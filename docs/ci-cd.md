@@ -56,6 +56,13 @@ flowchart LR
   pull request ([paths-filter](https://github.com/dorny/paths-filter)). The filtering is done
   in the jobs, not in the workflow's `paths`: a workflow that does not run never reports
   `CI result`, and the required check would block the merge. A manual run checks everything.
+- **Fuzzing** (EDIFACT engine): property-based fuzzing of the tokenizer, parser, serializer,
+  validator and CONTRL, 20,000 seeded runs of each property, when the engine changes. A manual run
+  takes a `fuzz-seed` and `fuzz-runs`. See [Performance](performance.md#fuzzing).
+- **Performance** (engine against main): on a pull request that changes the engine, measures the
+  engine of the base and of the pull request alternately on one runner and fails when a throughput
+  falls by more than 20 % or a memory grows by more than 25 %; the table goes to the summary of the
+  run. See [Performance](performance.md#the-gate).
 - **Workspace**: [Biome](https://biomejs.dev/) over the whole repository, `scripts/check-pins.sh`
   (the Node.js, pnpm, Go and Biome versions agree across the files that pin them), then
   typecheck and tests of the shared packages, including the checks of the files in

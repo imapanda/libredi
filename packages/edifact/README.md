@@ -573,6 +573,10 @@ position in the terms of the registry (segment, tag, element, component counted 
   the file (without its line breaks), and the tree written as data with `serializeData` gives the
   same bytes, with text values and with byte values; the five syntax 4 samples also parse to the
   same tree without their UNA string;
+- fuzzing (`src/fuzz.test.ts`): the corpus cut, bent, joined and edited, and noise, through the
+  tokenizer, the splitter, the parser, the serializer, the validator and the CONTRL, with the
+  invariants of [Performance](../../docs/performance.md#fuzzing); 300 seeded runs of each property
+  here, 20,000 in the CI;
 - CONTRL: the CONTRL generated for each interchange the four CONTRL samples answer is the sample, byte
   for byte; the file it makes validates and reads back as what it says; UNB 0031, no UNB, no
   address, syntax and character set (a value the set cannot hold is replaced, not an exception),
@@ -623,8 +627,10 @@ pnpm --filter @libredi/edifact bench -- --size-mb=100 --runs=5 --no-baseline  # 
 
 It generates a deterministic ORDERS interchange (1,087 orders of 80 lines, 443,498 segments,
 9.25 MB, the shape measured in [languages](../../docs/research/languages.md)) and prints
-throughput and memory. MB means 10^6 bytes. There is no threshold yet: issue #54 adds fuzzing
-and a regression check in CI.
+throughput and memory. MB means 10^6 bytes. The thresholds are those of the
+[performance gate](../../docs/performance.md#the-gate), which compares a pull request with `main`
+on `bench/gate.ts` (the same figures, steadier and cheaper); `bench/per-message.ts` gives the CPU
+of one order with its 95th percentile, the figure of the rewrite trigger of ADR 4.
 
 Measured on 2026-10-24, Node.js 26.12.1, AMD EPYC 9R45 (one core of a shared cloud machine, on a
 quiet moment; runs agree within 5 %, but expect other machines to differ):
