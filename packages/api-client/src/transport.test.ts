@@ -35,7 +35,7 @@ describe("the API client", () => {
     const { fetch, calls } = fakeFetch(() => json({ status: "ok", service: "api" }));
     let token = "first";
     const client = createApiClient({ baseUrl: "/api", fetch, token: () => token });
-    const traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+    const traceparent = "00-12345678901234567890123456789012-1234567890123456-01";
     await client.getHealth({ requestId: "req-1", traceparent });
     token = "second";
     await client.getHealth();

@@ -111,24 +111,24 @@ describe("request ids and trace context", () => {
   });
 
   it("continues the trace of a valid traceparent with a new span", async () => {
-    const traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+    const traceparent = "00-12345678901234567890123456789012-1234567890123456-01";
     const response = await app.inject({ url: "/test/trace", headers: { traceparent } });
     const context = response.json();
-    expect(context.traceId).toBe("4bf92f3577b34da6a3ce929d0e0e4736");
+    expect(context.traceId).toBe("12345678901234567890123456789012");
     expect(context.spanId).toMatch(/^[0-9a-f]{16}$/);
-    expect(context.spanId).not.toBe("00f067aa0ba902b7");
+    expect(context.spanId).not.toBe("1234567890123456");
     expect(context.flags).toBe("01");
   });
 
   it.each([
     ["malformed", "garbage"],
-    ["an all-zero trace id", "00-00000000000000000000000000000000-00f067aa0ba902b7-01"],
-    ["an upper-case trace id", "00-4BF92F3577B34DA6A3CE929D0E0E4736-00f067aa0ba902b7-01"],
+    ["an all-zero trace id", "00-00000000000000000000000000000000-1234567890123456-01"],
+    ["an upper-case trace id", "00-1234567890ABCDEF1234567890ABCDEF-1234567890123456-01"],
   ])("starts a new trace when traceparent is %s", async (_label, traceparent) => {
     const response = await app.inject({ url: "/test/trace", headers: { traceparent } });
     const context = response.json();
     expect(context.traceId).toMatch(/^[0-9a-f]{32}$/);
-    expect(context.traceId).not.toBe("4bf92f3577b34da6a3ce929d0e0e4736");
+    expect(context.traceId).not.toBe(traceparent.split("-")[1]?.toLowerCase());
   });
 });
 
