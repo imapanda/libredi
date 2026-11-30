@@ -8,6 +8,8 @@ packages:
 # Packages refer to them with "catalog:" so they cannot drift apart.
 catalog:
   "@biomejs/biome": 2.5.15
+  "@modelcontextprotocol/client": 2.4.0
+  "@modelcontextprotocol/server": 2.4.0
   "@seriousme/openapi-schema-validator": 2.11.0
   "@types/node": 26.6.5
   ajv: 8.20.0
@@ -19,6 +21,7 @@ catalog:
   typescript: 7.0.2
   vitest: 4.1.12
   yaml: 2.9.1
+  zod: 4.6.7
 
 # Supply chain: ignore versions published less than 7 days ago (same cooldown as
 # Dependabot, see .github/dependabot.yml), and refuse install scripts by default.
