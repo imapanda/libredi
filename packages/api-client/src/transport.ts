@@ -28,11 +28,14 @@ export interface Route {
   readonly path: string;
   /** Statuses whose JSON body is the result; any other status is an error. */
   readonly statuses: readonly number[];
+  /** "binary": the body is bytes, sent as application/octet-stream. JSON otherwise. */
+  readonly body?: "binary";
 }
 
 export interface CallInput {
   readonly params?: { readonly [name: string]: string | number };
   readonly query?: { readonly [name: string]: string | number | boolean | undefined };
+  readonly headers?: { readonly [name: string]: string | undefined };
   readonly body?: unknown;
 }
 
@@ -110,8 +113,13 @@ export function createTransport(options: ClientOptions): Transport {
       if (token !== undefined && token !== "") headers.set("authorization", `Bearer ${token}`);
       if (call.requestId !== undefined) headers.set("x-request-id", call.requestId);
       if (call.traceparent !== undefined) headers.set("traceparent", call.traceparent);
+      for (const [name, value] of Object.entries(input?.headers ?? {})) {
+        if (value !== undefined) headers.set(name, value);
+      }
       const hasBody = input?.body !== undefined;
-      if (hasBody) headers.set("content-type", "application/json");
+      const binary = route.body === "binary";
+      if (hasBody)
+        headers.set("content-type", binary ? "application/octet-stream" : "application/json");
 
       const timeout = AbortSignal.timeout(
         call.timeoutMs ?? options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
@@ -125,7 +133,13 @@ export function createTransport(options: ClientOptions): Transport {
           method: route.method,
           headers,
           signal,
-          ...(hasBody ? { body: JSON.stringify(input.body) } : {}),
+          ...(hasBody
+            ? {
+                body: binary
+                  ? (input.body as NonNullable<RequestInit["body"]>)
+                  : JSON.stringify(input.body),
+              }
+            : {}),
         });
       } catch (error) {
         throw new ApiError(

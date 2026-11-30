@@ -51,6 +51,32 @@ describe("generated operations", () => {
     );
   });
 
+  it("type header parameters and send a binary body as bytes", () => {
+    const source = generateOperations({
+      paths: {
+        "/files": {
+          post: {
+            operationId: "upload",
+            parameters: [{ name: "Idempotency-Key", in: "header", schema: { type: "string" } }],
+            requestBody: {
+              required: true,
+              content: {
+                "application/octet-stream": { schema: { type: "string", format: "binary" } },
+              },
+            },
+            responses: {
+              "201": { content: { "application/json": { schema: { type: "object" } } } },
+            },
+          },
+        },
+      },
+    });
+    expect(source).toContain(
+      'upload(input: { headers?: { "Idempotency-Key"?: string }; body: Blob | Uint8Array<ArrayBuffer> | string }',
+    );
+    expect(source).toContain('statuses: [201], body: "binary" }');
+  });
+
   it.each([
     [
       "an operation without operationId",
@@ -58,17 +84,17 @@ describe("generated operations", () => {
       /operationId/,
     ],
     [
-      "a header parameter",
+      "a cookie parameter",
       {
         "/a": {
           get: {
             operationId: "a",
-            parameters: [{ name: "x", in: "header" }],
+            parameters: [{ name: "x", in: "cookie" }],
             responses: { "200": { content: { "application/json": {} } } },
           },
         },
       },
-      /path and query parameters/,
+      /path, query and header parameters/,
     ],
     [
       "an inline object schema with properties",
@@ -111,6 +137,19 @@ describe("generated operations", () => {
         },
       },
       /summary/,
+    ],
+    [
+      "a header name that would need escaping",
+      {
+        "/a": {
+          get: {
+            operationId: "a",
+            parameters: [{ name: 'x"y', in: "header" }],
+            responses: { "200": { content: { "application/json": {} } } },
+          },
+        },
+      },
+      /not supported/,
     ],
     [
       "an operation with only problem responses",

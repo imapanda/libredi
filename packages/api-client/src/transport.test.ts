@@ -72,6 +72,23 @@ describe("the API client", () => {
     await expect(client.getHealth()).rejects.toMatchObject({ name: "ApiError", status: 0 });
   });
 
+  it("sends header parameters and binary bodies as they are", async () => {
+    const message = { id: "m" };
+    const { fetch, calls } = fakeFetch(() => json(message, 201));
+    const client = createApiClient({ baseUrl: "/api", fetch });
+    const bytes = new TextEncoder().encode("UNA:+.? 'UNB+UNOC:3'");
+    await client.receiveMessage({
+      query: { environment: "test" },
+      headers: { "Idempotency-Key": "k-1" },
+      body: bytes,
+    });
+    const headers = new Headers(calls[0]?.init.headers);
+    expect(calls[0]?.url).toBe("/api/messages?environment=test");
+    expect(headers.get("idempotency-key")).toBe("k-1");
+    expect(headers.get("content-type")).toBe("application/octet-stream");
+    expect(calls[0]?.init.body).toBe(bytes);
+  });
+
   it("builds URLs with encoded path parameters and without undefined query values", () => {
     const route = { method: "GET", path: "/partners/{id}", statuses: [200] };
     expect(
