@@ -6,6 +6,9 @@
 *.edifact -text diff
 *.x12 -text diff
 
+# The fixtures of the reference flows are files as the ERP or the partner exchanges them.
+examples/flows/*/fixtures/** -text diff
+
 # Code generated from contracts/: collapsed in pull requests.
 packages/*/src/generated/** linguist-generated=true
 services/*/internal/generated/** linguist-generated=true
