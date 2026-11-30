@@ -39,6 +39,7 @@ describe("startService", () => {
         server.on("close", () => events.push("server closed"));
         return server;
       },
+      onShutdown: () => events.push("onShutdown"),
       onClose: async () => {
         events.push("onClose");
       },
@@ -48,7 +49,7 @@ describe("startService", () => {
     expect(await (await fetch(`http://127.0.0.1:${running.port}/`)).text()).toBe("late");
     await running.close();
     await running.close();
-    expect(events).toEqual(["server closed", "onClose"]);
+    expect(events).toEqual(["onShutdown", "server closed", "onClose"]);
   });
 
   it("can be closed twice", async () => {

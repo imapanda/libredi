@@ -1,7 +1,7 @@
 import { openapi } from "@libredi/contracts/openapi";
 import Ajv2020 from "ajv/dist/2020.js";
 import type { RouteOptions } from "fastify";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { buildApp } from "./app.ts";
 import { COMPONENTS } from "./schemas.ts";
@@ -18,17 +18,40 @@ const METHODS = ["get", "put", "post", "delete", "patch"];
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 
-/** Drops annotations and trivial defaults, so that only constraints are compared. */
+const SCHEMA_REF = "#/components/schemas/";
+
+/**
+ * Reduces a schema to its constraints, so that the contract and the JSON Schema Zod produces can
+ * be compared: annotations and trivial defaults are dropped, references are inlined, Zod's
+ * `anyOf: [X, null]` becomes `type: [X, "null"]`, the pattern Zod adds to `date-time` goes, and so
+ * do the safe-integer bounds of z.int().
+ */
 function constraints(schema: Json): Json {
   if (Array.isArray(schema)) return schema.map(constraints);
   if (schema === null || typeof schema !== "object") return schema;
+  const ref = schema["$ref"];
+  if (typeof ref === "string" && ref.startsWith(SCHEMA_REF)) {
+    return constraints(contractSchema(ref.slice(SCHEMA_REF.length)));
+  }
+  const anyOf = schema["anyOf"];
+  if (
+    Array.isArray(anyOf) &&
+    anyOf.length === 2 &&
+    JSON.stringify(anyOf[1]) === '{"type":"null"}'
+  ) {
+    const nonNull = constraints(anyOf[0] as Json) as Record<string, Json>;
+    return { ...nonNull, type: [nonNull["type"] as Json, "null"] };
+  }
   const result: Record<string, Json> = {};
   for (const [key, value] of Object.entries(schema)) {
     if (["$schema", "title", "description", "examples", "default"].includes(key)) continue;
+    if (key === "pattern" && schema["format"] === "date-time") continue;
+    if (key === "maximum" && value === Number.MAX_SAFE_INTEGER) continue;
+    if (key === "minimum" && value === Number.MIN_SAFE_INTEGER) continue;
     if (key === "propertyNames" && JSON.stringify(value) === '{"type":"string"}') continue;
     if (key === "additionalProperties" && JSON.stringify(value) === "{}") continue;
     if (key === "required" && Array.isArray(value)) {
-      result[key] = [...value].sort();
+      if (value.length > 0) result[key] = [...value].sort();
       continue;
     }
     result[key] = constraints(value);
@@ -42,31 +65,132 @@ function contractSchema(name: string): Json {
   return schema as Json;
 }
 
+const fromZod = (schema: unknown, io: "input" | "output"): Json =>
+  constraints(z.toJSONSchema(schema as z.ZodType, { target: "draft-2020-12", io }) as Json);
+
+interface Parameter {
+  name: string;
+  in: string;
+  required?: boolean;
+  schema?: Json;
+}
+interface Operation {
+  parameters?: Parameter[];
+  requestBody?: { content?: Record<string, { schema?: Json }> };
+  responses?: Record<string, { $ref?: string; content?: Record<string, { schema?: Json }> }>;
+}
+interface RouteSchemas {
+  params?: unknown;
+  querystring?: unknown;
+  headers?: unknown;
+  body?: unknown;
+  response?: Record<string, unknown>;
+}
+
+/** The object schema Fastify validates for one kind of parameter, as the contract describes it. */
+function parametersSchema(
+  operation: Operation,
+  location: string,
+  strict: boolean,
+): Json | undefined {
+  const parameters = (operation.parameters ?? []).filter((parameter) => parameter.in === location);
+  if (parameters.length === 0) return undefined;
+  // Header names reach Fastify in lower case.
+  const name = (parameter: Parameter) =>
+    location === "header" ? parameter.name.toLowerCase() : parameter.name;
+  return constraints({
+    type: "object",
+    properties: Object.fromEntries(
+      parameters.map((parameter) => [name(parameter), parameter.schema ?? {}]),
+    ),
+    required: parameters.filter((parameter) => parameter.required).map(name),
+    ...(strict ? { additionalProperties: false } : {}),
+  });
+}
+
 describe("the routes of the api service are the operations of the contract", () => {
-  const routes: string[] = [];
-  buildApp({
+  const routes = new Map<string, RouteSchemas>();
+  const app = buildApp({
     onRoute: (route: RouteOptions) => {
       const methods = Array.isArray(route.method) ? route.method : [route.method];
       for (const method of methods) {
-        if (method !== "HEAD") routes.push(`${method} ${route.url}`);
+        if (method !== "HEAD") {
+          // OpenAPI path templates use {id}, Fastify uses :id.
+          routes.set(
+            `${method} ${route.url.replace(/:(\w+)/g, "{$1}")}`,
+            (route.schema ?? {}) as RouteSchemas,
+          );
+        }
       }
     },
   });
+  // Routes are declared in plugins: they exist once the application is ready.
+  beforeAll(() => app.ready());
+
   const operations = Object.entries(contract.paths).flatMap(([path, item]) =>
-    METHODS.filter((method) => method in item).map((method) => `${method.toUpperCase()} ${path}`),
+    METHODS.filter((method) => method in item).map(
+      (method) => [`${method.toUpperCase()} ${path}`, item[method] as Operation] as const,
+    ),
   );
 
   it("declares exactly the routes of the contract", () => {
-    // OpenAPI path templates use {id}, Fastify uses :id.
-    const normalized = routes.map((route) => route.replace(/:(\w+)/g, "{$1}"));
-    expect(normalized.sort()).toEqual(operations.sort());
+    expect([...routes.keys()].sort()).toEqual(operations.map(([name]) => name).sort());
+  });
+
+  describe.each(operations)("%s", (name, operation) => {
+    const route = () => {
+      const found = routes.get(name);
+      if (found === undefined) throw new Error(`${name} is not a route of the service`);
+      return found;
+    };
+
+    it("answers the statuses of the contract, each with its schema", () => {
+      const documented = Object.entries(operation.responses ?? {}).filter(
+        ([status]) => status !== "default",
+      );
+      const declared = route().response ?? {};
+      expect(Object.keys(declared).sort()).toEqual(documented.map(([status]) => status).sort());
+      for (const [status, response] of documented) {
+        const json = response.content?.["application/json"];
+        // A status without content (204) has no body to compare.
+        if (json === undefined) continue;
+        expect(fromZod(declared[status], "output"), `response ${status}`).toEqual(
+          constraints(json.schema ?? {}),
+        );
+      }
+    });
+
+    it.each([
+      ["params", "path", true],
+      ["querystring", "query", true],
+      ["headers", "header", false],
+    ] as const)("validates %s as the contract describes them", (kind, location, strict) => {
+      const expected = parametersSchema(operation, location, strict);
+      const declared = route()[kind];
+      if (expected === undefined) {
+        expect(declared, `${kind} are not in the contract`).toBeUndefined();
+      } else {
+        expect(declared, `${kind} must be validated`).toBeDefined();
+        expect(fromZod(declared, "input")).toEqual(expected);
+      }
+    });
+
+    it("validates the request body as the contract describes it", () => {
+      const json = operation.requestBody?.content?.["application/json"];
+      const declared = route().body;
+      if (json === undefined) {
+        // No body, or bytes taken as they are (application/octet-stream).
+        expect(declared).toBeUndefined();
+      } else {
+        expect(fromZod(declared, "input")).toEqual(constraints(json.schema ?? {}));
+      }
+    });
   });
 });
 
 describe.each(Object.entries(COMPONENTS))("the Zod schema %s", (name, schema) => {
   it("has the constraints of the contract's schema", () => {
-    const fromZod = z.toJSONSchema(schema, { target: "draft-2020-12", io: "output" }) as Json;
-    expect(constraints(fromZod)).toEqual(constraints(contractSchema(name)));
+    expect(fromZod(schema, "output")).toEqual(constraints(contractSchema(name)));
   });
 });
 

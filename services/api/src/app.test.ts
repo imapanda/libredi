@@ -1,9 +1,9 @@
 import type { AddressInfo } from "node:net";
 import { createServer as createNetServer, type Server as NetServer } from "node:net";
 import { openapi } from "@libredi/contracts/openapi";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import { z } from "zod";
-import { buildApp } from "./app.ts";
+import { buildApp, ShutdownSignal } from "./app.ts";
 import { tcpCheck } from "./readiness.ts";
 import type { ZodTypeProvider } from "./zod.ts";
 
@@ -210,16 +210,37 @@ describe("problem details (RFC 9457)", () => {
 });
 
 describe("shutdown", () => {
-  let app: ReturnType<typeof buildApp>;
-  beforeAll(async () => {
-    app = buildApp();
-    await app.ready();
+  it("refuses new API requests with 503 and Connection: close once shutdown begins", async () => {
+    const shutdown = new ShutdownSignal();
+    const app = buildApp({
+      shutdown,
+      readiness: { database: ok },
+      v1Routes: (scope) => scope.get("/test/work", () => ({ ok: true })),
+    });
+    expect((await app.inject("/test/work")).statusCode).toBe(200);
+    expect((await app.inject("/readyz")).statusCode).toBe(200);
+
+    shutdown.begin();
+    const refused = await app.inject("/test/work");
+    expect(refused.statusCode).toBe(503);
+    expect(refused.headers["connection"]).toBe("close");
+    expect(refused.headers["content-type"]).toMatch(/^application\/problem\+json/);
+
+    const readiness = await app.inject("/readyz");
+    expect(readiness.statusCode).toBe(503);
+    expect(readiness.json()).toMatchObject({ status: "not_ready" });
+    // Liveness stays up: the process is draining, not broken.
+    expect((await app.inject("/healthz")).statusCode).toBe(200);
   });
 
-  it("answers 503 while closing", async () => {
-    const closing = app.close();
-    const response = await app.inject("/healthz").catch(() => undefined);
-    await closing;
-    expect(response === undefined || response.statusCode === 503).toBe(true);
+  it("runs the close hooks, where pools are released", async () => {
+    const app = buildApp();
+    let closed = false;
+    app.addHook("onClose", async () => {
+      closed = true;
+    });
+    await app.ready();
+    await app.close();
+    expect(closed).toBe(true);
   });
 });
