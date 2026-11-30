@@ -65,6 +65,12 @@ describe.each(["thread", "process"] as const)("createMappingPool, isolation %s",
     await expect(pool.run(one(doubling), {})).rejects.toMatchObject({ code: "TOO_LONG" });
   });
 
+  it("refuses an output too large as JSON instead of aborting the process", async () => {
+    const tree = '$reduce([1..22], function($a, $i){ {"l": $a, "r": $a} }, 1)';
+    await expect(pool.run(one(tree), {})).rejects.toMatchObject({ code: "TOO_LONG" });
+    expect(await pool.run(one("3"), {})).toEqual({ a: 3 });
+  });
+
   // Fills 16 MiB, which a slow runner can take a few seconds over.
   it("stops a document that needs more memory than the limit", { timeout: 15_000 }, async () => {
     // A long time limit: this test is about memory, and a slow runner fills 16 MiB slowly.
