@@ -1,0 +1,180 @@
+package remote
+
+import (
+	"context"
+	"crypto/subtle"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"strconv"
+	"time"
+
+	"github.com/pkg/sftp"
+	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/knownhosts"
+
+	"github.com/imapanda/libredi/services/connectors/internal/secret"
+)
+
+// SFTPConfig describes an SFTP endpoint. The server's host key is always checked: set
+// HostKeyFingerprint (as printed by ssh-keygen -lf, "SHA256:...") or KnownHostsFile.
+type SFTPConfig struct {
+	Host               string        `json:"host"`
+	Port               int           `json:"port,omitempty"` // 22 when zero
+	User               string        `json:"user"`
+	Password           secret.Ref    `json:"password,omitzero"`
+	PrivateKey         secret.Ref    `json:"privateKey,omitzero"` // PEM or OpenSSH private key
+	HostKeyFingerprint string        `json:"hostKeyFingerprint,omitempty"`
+	KnownHostsFile     string        `json:"knownHostsFile,omitempty"`
+	Timeout            time.Duration `json:"timeout,omitempty"` // connection timeout, 30 s when zero
+}
+
+// Validate checks the configuration without reading any secret.
+func (c SFTPConfig) Validate() error {
+	var errs []error
+	if c.Host == "" {
+		errs = append(errs, errors.New("host is required"))
+	}
+	if c.Port < 0 || c.Port > 65535 {
+		errs = append(errs, fmt.Errorf("port %d is out of range", c.Port))
+	}
+	if c.User == "" {
+		errs = append(errs, errors.New("user is required"))
+	}
+	if c.Password.IsZero() && c.PrivateKey.IsZero() {
+		errs = append(errs, errors.New("set a password or a private key"))
+	}
+	for _, s := range []secret.Ref{c.Password, c.PrivateKey} {
+		if !s.IsZero() {
+			errs = append(errs, s.Validate())
+		}
+	}
+	if (c.HostKeyFingerprint == "") == (c.KnownHostsFile == "") {
+		errs = append(errs, errors.New("set exactly one of hostKeyFingerprint or knownHostsFile: the host key is always verified"))
+	}
+	if err := errors.Join(errs...); err != nil {
+		return fmt.Errorf("sftp %s: %w", c.Host, err)
+	}
+	return nil
+}
+
+// Dialer validates the configuration, reads its secrets once and returns a Dialer.
+func (c SFTPConfig) Dialer(getenv func(string) string) (Dialer, error) {
+	if err := c.Validate(); err != nil {
+		return nil, err
+	}
+	sshConfig := &ssh.ClientConfig{User: c.User, Timeout: c.Timeout}
+	if sshConfig.Timeout == 0 {
+		sshConfig.Timeout = 30 * time.Second
+	}
+	if !c.PrivateKey.IsZero() {
+		pem, err := c.PrivateKey.Resolve(getenv)
+		if err != nil {
+			return nil, err
+		}
+		signer, err := ssh.ParsePrivateKey(pem)
+		if err != nil {
+			return nil, fmt.Errorf("sftp %s: private key: %w", c.Host, err)
+		}
+		sshConfig.Auth = append(sshConfig.Auth, ssh.PublicKeys(signer))
+	}
+	if !c.Password.IsZero() {
+		password, err := c.Password.Resolve(getenv)
+		if err != nil {
+			return nil, err
+		}
+		sshConfig.Auth = append(sshConfig.Auth, ssh.Password(string(password)))
+	}
+	if c.KnownHostsFile != "" {
+		callback, err := knownhosts.New(c.KnownHostsFile)
+		if err != nil {
+			return nil, fmt.Errorf("sftp %s: known hosts: %w", c.Host, err)
+		}
+		sshConfig.HostKeyCallback = callback
+	} else {
+		sshConfig.HostKeyCallback = pinnedHostKey(c.HostKeyFingerprint)
+	}
+	port := c.Port
+	if port == 0 {
+		port = 22
+	}
+	addr := net.JoinHostPort(c.Host, strconv.Itoa(port))
+	return func(ctx context.Context) (Session, error) {
+		conn, err := (&net.Dialer{Timeout: sshConfig.Timeout}).DialContext(ctx, "tcp", addr)
+		if err != nil {
+			return nil, err
+		}
+		// Bound the handshake by ctx as well as by the timeout.
+		stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+		sshConn, chans, reqs, err := ssh.NewClientConn(conn, addr, sshConfig)
+		stop()
+		if err != nil {
+			_ = conn.Close()
+			return nil, err
+		}
+		client := ssh.NewClient(sshConn, chans, reqs)
+		sc, err := sftp.NewClient(client)
+		if err != nil {
+			_ = client.Close()
+			return nil, err
+		}
+		return &sftpSession{c: sc, ssh: client}, nil
+	}, nil
+}
+
+func pinnedHostKey(fingerprint string) ssh.HostKeyCallback {
+	return func(hostname string, _ net.Addr, key ssh.PublicKey) error {
+		got := ssh.FingerprintSHA256(key)
+		if subtle.ConstantTimeCompare([]byte(got), []byte(fingerprint)) != 1 {
+			return fmt.Errorf("host key mismatch for %s: got %s", hostname, got)
+		}
+		return nil
+	}
+}
+
+type sftpSession struct {
+	c   *sftp.Client
+	ssh *ssh.Client
+}
+
+func (s *sftpSession) List(dir string) ([]Entry, error) {
+	infos, err := s.c.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	entries := make([]Entry, 0, len(infos))
+	for _, fi := range infos {
+		entries = append(entries, entryOf(fi))
+	}
+	return entries, nil
+}
+
+func entryOf(fi os.FileInfo) Entry {
+	return Entry{Name: fi.Name(), Size: fi.Size(), ModTime: fi.ModTime(), Dir: !fi.Mode().IsRegular()}
+}
+
+func (s *sftpSession) Stat(p string) (Entry, error) {
+	fi, err := s.c.Stat(p)
+	if err != nil {
+		return Entry{}, err // pkg/sftp maps "no such file" to os.ErrNotExist
+	}
+	return entryOf(fi), nil
+}
+
+func (s *sftpSession) Open(p string) (io.ReadCloser, error) { return s.c.Open(p) }
+
+func (s *sftpSession) Create(p string) (io.WriteCloser, error) {
+	return s.c.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
+}
+
+// Rename is the plain SFTP rename, which fails when the target exists: a file never
+// silently replaces another one.
+func (s *sftpSession) Rename(from, to string) error { return s.c.Rename(from, to) }
+
+func (s *sftpSession) Remove(p string) error { return s.c.Remove(p) }
+
+func (s *sftpSession) Close() error {
+	return errors.Join(s.c.Close(), s.ssh.Close())
+}
