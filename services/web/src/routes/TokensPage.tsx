@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, useId, useState } from "react";
+import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import { useI18n } from "../i18n/i18n.tsx";
+import { PageHeading } from "../PageHeading.tsx";
 import { type ApiToken, type Role, roleAllows, useMe, useSession } from "../session.tsx";
 
 const ROLES: readonly Role[] = ["viewer", "operator", "admin"];
@@ -16,8 +17,8 @@ export function TokensPage() {
   const me = useMe();
   if (!roleAllows(me.role, "admin")) {
     return (
-      <section aria-labelledby="tokens-title">
-        <h1 id="tokens-title">{t("tokens.title")}</h1>
+      <section>
+        <PageHeading title="tokens.title" />
         <p role="alert">{t("tokens.forbidden")}</p>
       </section>
     );
@@ -30,7 +31,7 @@ function TokensAdmin() {
   const { api } = useSession();
   const queryClient = useQueryClient();
   const tokens = useQuery({ queryKey: ["tokens"], queryFn: () => api.listTokens() });
-  const [secret, setSecret] = useState<string | undefined>();
+  const [created, setCreated] = useState<{ name: string; secret: string } | undefined>();
   const dates = new Intl.DateTimeFormat(language, { dateStyle: "medium", timeStyle: "short" });
   const now = Date.now();
 
@@ -40,12 +41,16 @@ function TokensAdmin() {
   });
 
   return (
-    <section aria-labelledby="tokens-title">
-      <h1 id="tokens-title">{t("tokens.title")}</h1>
-      {secret !== undefined && (
-        <CreatedSecret secret={secret} onDismiss={() => setSecret(undefined)} />
+    <section>
+      <PageHeading title="tokens.title" />
+      {/* Announced politely, apart from the interactive block that takes the focus. */}
+      <p className="visually-hidden" aria-live="polite">
+        {created === undefined ? "" : t("tokens.created.announce", { name: created.name })}
+      </p>
+      {created !== undefined && (
+        <CreatedSecret secret={created.secret} onDismiss={() => setCreated(undefined)} />
       )}
-      <CreateTokenForm onCreated={setSecret} />
+      <CreateTokenForm onCreated={setCreated} />
       {tokens.isPending ? (
         <p role="status">{t("tokens.loading")}</p>
       ) : tokens.isError ? (
@@ -105,7 +110,11 @@ function TokensAdmin() {
   );
 }
 
-function CreateTokenForm({ onCreated }: { onCreated: (secret: string) => void }) {
+function CreateTokenForm({
+  onCreated,
+}: {
+  onCreated: (created: { name: string; secret: string }) => void;
+}) {
   const { t } = useI18n();
   const { api } = useSession();
   const queryClient = useQueryClient();
@@ -120,7 +129,7 @@ function CreateTokenForm({ onCreated }: { onCreated: (secret: string) => void })
         body: { name: name.trim(), role, ...(days === "" ? {} : { expiresInDays: Number(days) }) },
       }),
     onSuccess: (created) => {
-      onCreated(created.secret);
+      onCreated({ name: created.token.name, secret: created.secret });
       setName("");
       setDays("");
       return queryClient.invalidateQueries({ queryKey: ["tokens"] });
@@ -173,12 +182,30 @@ function CreateTokenForm({ onCreated }: { onCreated: (secret: string) => void })
   );
 }
 
+/** The secret of a new token, shown once. It takes the focus, so that it is not missed. */
 function CreatedSecret({ secret, onDismiss }: { secret: string; onDismiss: () => void }) {
   const { t } = useI18n();
   const id = useId();
+  const heading = useRef<HTMLHeadingElement>(null);
+  const [copy, setCopy] = useState<"tokens.created.copied" | "tokens.created.copyFailed">();
+  useEffect(() => {
+    heading.current?.focus();
+  }, []);
+
+  const copyToClipboard = async () => {
+    try {
+      await navigator.clipboard.writeText(secret);
+      setCopy("tokens.created.copied");
+    } catch {
+      setCopy("tokens.created.copyFailed");
+    }
+  };
+
   return (
-    <div role="alert" className="notice">
-      <h2>{t("tokens.created.title")}</h2>
+    <section className="notice" aria-labelledby={`${id}-title`}>
+      <h2 id={`${id}-title`} ref={heading} tabIndex={-1}>
+        {t("tokens.created.title")}
+      </h2>
       <p id={`${id}-warning`}>{t("tokens.created.warning")}</p>
       <input
         readOnly
@@ -187,9 +214,13 @@ function CreatedSecret({ secret, onDismiss }: { secret: string; onDismiss: () =>
         aria-describedby={`${id}-warning`}
         onFocus={(event) => event.target.select()}
       />
+      <button type="button" onClick={copyToClipboard}>
+        {t("tokens.created.copy")}
+      </button>{" "}
       <button type="button" onClick={onDismiss}>
         {t("tokens.created.dismiss")}
       </button>
-    </div>
+      <p role="status">{copy === undefined ? "" : t(copy)}</p>
+    </section>
   );
 }

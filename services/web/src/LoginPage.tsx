@@ -1,5 +1,5 @@
 import { ApiError } from "@libredi/api-client";
-import { type FormEvent, useId, useState } from "react";
+import { type FormEvent, useEffect, useId, useState } from "react";
 import { useI18n } from "./i18n/i18n.tsx";
 import { LanguageSelect } from "./LanguageSelect.tsx";
 import { useSession } from "./session.tsx";
@@ -12,6 +12,9 @@ export function LoginPage() {
   const [remember, setRemember] = useState(false);
   const [error, setError] = useState<"login.invalid" | "login.unreachable" | undefined>();
   const [pending, setPending] = useState(false);
+  useEffect(() => {
+    document.title = t("app.pageTitle", { page: t("login.title") });
+  }, [t]);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -51,10 +54,14 @@ export function LoginPage() {
           <input
             type="checkbox"
             checked={remember}
+            aria-describedby={`${id}-remember-hint`}
             onChange={(event) => setRemember(event.target.checked)}
           />
           {t("login.remember")}
         </label>
+        <p id={`${id}-remember-hint`} className="hint">
+          {t("login.rememberHint")}
+        </p>
         <button type="submit" disabled={pending}>
           {pending ? t("login.submitting") : t("login.submit")}
         </button>

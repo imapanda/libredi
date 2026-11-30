@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useI18n } from "../i18n/i18n.tsx";
+import { PageHeading } from "../PageHeading.tsx";
 import { useMe, useSession } from "../session.tsx";
 
 export function DashboardPage() {
@@ -17,8 +18,8 @@ export function DashboardPage() {
     .map(([name]) => name);
 
   return (
-    <section aria-labelledby="dashboard-title">
-      <h1 id="dashboard-title">{t("dashboard.title")}</h1>
+    <section>
+      <PageHeading title="dashboard.title" />
       <p>{t("dashboard.signedInAs", { name: me.name, role: t(`role.${me.role}`) })}</p>
       <h2>{t("dashboard.service")}</h2>
       <p role="status">

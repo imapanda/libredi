@@ -26,7 +26,7 @@ export function roleAllows(granted: Role, required: Role): boolean {
  * localStorage when the user asks to stay signed in. The api only knows bearer tokens, so there
  * is no cookie, and therefore no cross-site request forgery to defend against.
  */
-export type SessionStatus = "anonymous" | "restoring" | "signed-in";
+export type SessionStatus = "anonymous" | "restoring" | "unreachable" | "signed-in";
 
 export interface Session {
   readonly api: LibrediApi;
@@ -39,12 +39,45 @@ export interface Session {
   readonly signOut: () => void;
   /** Ends the session because the api refused the token (revoked or expired meanwhile). */
   readonly expire: () => void;
+  /** Checks a saved token again, after the api could not be reached. */
+  readonly retry: () => void;
 }
 
 const SessionContext = createContext<Session | undefined>(undefined);
 
-export function storedToken(): string | undefined {
-  return readSetting(TOKEN_KEY, "session") ?? readSetting(TOKEN_KEY, "local");
+/** A token kept on the device, with the date it expires: it is forgotten at that date. */
+interface RememberedToken {
+  readonly token: string;
+  readonly expiresAt: string;
+}
+
+/** Remembered tokens are kept at most this long, even when the token itself lives longer. */
+const REMEMBER_MAX_MS = 30 * 24 * 60 * 60 * 1000;
+
+function rememberedToken(now: number): string | undefined {
+  const raw = readSetting(TOKEN_KEY, "local");
+  if (raw === undefined) return undefined;
+  try {
+    const saved = JSON.parse(raw) as Partial<RememberedToken>;
+    const expires = Date.parse(saved.expiresAt ?? "");
+    if (typeof saved.token === "string" && expires > now) return saved.token;
+  } catch {
+    // Not what this version writes: forget it.
+  }
+  writeSetting(TOKEN_KEY, undefined, "local");
+  return undefined;
+}
+
+/** The token of this tab (sessionStorage), else one remembered on the device and not expired. */
+export function storedToken(now: number = Date.now()): string | undefined {
+  return readSetting(TOKEN_KEY, "session") ?? rememberedToken(now);
+}
+
+/** When a remembered token is forgotten: its expiry, but never more than 30 days from now. */
+export function rememberUntil(record: ApiToken, now: number = Date.now()): string {
+  const cap = now + REMEMBER_MAX_MS;
+  const expires = record.expiresAt === null ? cap : Math.min(Date.parse(record.expiresAt), cap);
+  return new Date(expires).toISOString();
 }
 
 export interface SessionProviderProps {
@@ -65,6 +98,8 @@ export function SessionProvider({
   const [token, setToken] = useState<string | undefined>(() => storedToken());
   const [me, setMe] = useState<ApiToken | undefined>(initialMe);
   const [ended, setEnded] = useState<"expired" | undefined>(undefined);
+  const [unreachable, setUnreachable] = useState(false);
+  const [attempt, setAttempt] = useState(0);
 
   const api = useMemo(
     () =>
@@ -84,10 +119,12 @@ export function SessionProvider({
     setEnded("expired");
   }, [signOut]);
 
-  // A token saved by an earlier visit: check it is still valid before showing anything.
+  // A token saved by an earlier visit: check it is still valid before showing anything. Only an
+  // explicit 401 ends the session; a network error keeps the token and offers to try again.
   useEffect(() => {
     if (token === undefined || me !== undefined) return;
     let cancelled = false;
+    setUnreachable(false);
     api.getCurrentToken().then(
       (record) => {
         if (!cancelled) setMe(record);
@@ -95,13 +132,15 @@ export function SessionProvider({
       (error: unknown) => {
         if (cancelled) return;
         if (error instanceof ApiError && error.status === 401) expire();
-        else signOut();
+        else setUnreachable(true);
       },
     );
     return () => {
       cancelled = true;
     };
-  }, [api, token, me, expire, signOut]);
+  }, [api, token, me, expire, attempt]);
+
+  const retry = useCallback(() => setAttempt((count) => count + 1), []);
 
   const signIn = useCallback(
     async (candidate: string, remember: boolean) => {
@@ -112,7 +151,12 @@ export function SessionProvider({
       });
       const record = await probe.getCurrentToken();
       signOut();
-      writeSetting(TOKEN_KEY, candidate, remember ? "local" : "session");
+      if (remember) {
+        const saved: RememberedToken = { token: candidate, expiresAt: rememberUntil(record) };
+        writeSetting(TOKEN_KEY, JSON.stringify(saved), "local");
+      } else {
+        writeSetting(TOKEN_KEY, candidate, "session");
+      }
       setToken(candidate);
       setMe(record);
       setEnded(undefined);
@@ -121,10 +165,16 @@ export function SessionProvider({
   );
 
   const status: SessionStatus =
-    me !== undefined ? "signed-in" : token !== undefined ? "restoring" : "anonymous";
+    me !== undefined
+      ? "signed-in"
+      : token === undefined
+        ? "anonymous"
+        : unreachable
+          ? "unreachable"
+          : "restoring";
   const value = useMemo<Session>(
-    () => ({ api, status, ended, me, signIn, signOut, expire }),
-    [api, status, ended, me, signIn, signOut, expire],
+    () => ({ api, status, ended, me, signIn, signOut, expire, retry }),
+    [api, status, ended, me, signIn, signOut, expire, retry],
   );
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
 }

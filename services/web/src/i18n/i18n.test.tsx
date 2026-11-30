@@ -49,7 +49,7 @@ describe("translations", () => {
         (m) => m[1],
       );
       return [...textNodes, ...labels]
-        .filter((value) => /\p{L}/u.test(value ?? ""))
+        .filter((value) => /\p{L}/u.test(value ?? "") && !(value !== undefined && value in en))
         .map((value) => `${file}: ${value}`);
     });
     expect(offending).toEqual([]);

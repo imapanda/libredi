@@ -4,6 +4,9 @@ import type { Messages } from "./en.ts";
 export const fr: Messages = {
   "app.name": "Libredi",
   "app.skipToContent": "Aller au contenu",
+  "app.pageTitle": "{page} – Libredi",
+  "session.unreachable": "L’API est injoignable. Vous restez connecté.",
+  "session.retry": "Réessayer",
   "nav.label": "Principale",
   "nav.dashboard": "Tableau de bord",
   "nav.tokens": "Jetons d’API",
@@ -21,6 +24,8 @@ export const fr: Messages = {
     "Collez un jeton d’API. Un administrateur crée les jetons, ou utilise celui du fichier .env.",
   "login.token": "Jeton d’API",
   "login.remember": "Rester connecté sur cet appareil",
+  "login.rememberHint":
+    "Le jeton reste alors dans ce navigateur jusqu’à son expiration, 30 jours au plus. Toute personne qui utilise cet appareil peut agir avec : ne cochez que sur un appareil personnel.",
   "login.submit": "Se connecter",
   "login.submitting": "Connexion…",
   "login.invalid": "Ce jeton est inconnu, révoqué ou expiré.",
@@ -60,6 +65,12 @@ export const fr: Messages = {
   "tokens.created.title": "Jeton créé",
   "tokens.created.warning": "Copiez ce jeton maintenant : il ne sera plus affiché.",
   "tokens.created.dismiss": "Je l’ai copié",
+  "tokens.created.copy": "Copier le jeton",
+  "tokens.created.copied": "Le jeton est copié dans le presse-papiers.",
+  "tokens.created.copyFailed":
+    "Le navigateur a refusé la copie : sélectionnez le jeton et copiez-le.",
+  "tokens.created.announce":
+    "Jeton « {name} » créé. Copiez-le maintenant : il ne sera plus affiché.",
   "error.title": "Une erreur est survenue",
   "error.notFound": "Cette page n’existe pas.",
   "error.back": "Retour au tableau de bord",

@@ -8,6 +8,7 @@ export function fakeApi() {
   const tokens = new Map<string, ApiToken>();
   const calls: string[] = [];
   let ready = true;
+  let offline = false;
   let counter = 0;
 
   const add = (name: string, role: Role): string => {
@@ -36,6 +37,7 @@ export function fakeApi() {
     const url = new URL(String(input), "http://console.test");
     const method = init?.method ?? "GET";
     calls.push(`${method} ${url.pathname}`);
+    if (offline) throw new TypeError("Failed to fetch");
     const path = url.pathname.replace(/^\/api/, "");
     if (path === "/readyz") {
       return json(ready ? 200 : 503, {
@@ -72,6 +74,9 @@ export function fakeApi() {
     fetch,
     calls,
     add,
+    setOffline: (value: boolean) => {
+      offline = value;
+    },
     setReady: (value: boolean) => {
       ready = value;
     },

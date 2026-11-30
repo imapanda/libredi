@@ -195,3 +195,19 @@ td {
   border-bottom: 1px solid var(--color-border);
   text-align: start;
 }
+
+.hint {
+  margin: 0;
+  color: var(--color-muted);
+  font-size: 0.875rem;
+}
+
+h1:focus,
+h2:focus {
+  outline: none;
+}
+
+h1:focus-visible,
+h2:focus-visible {
+  outline: 3px solid var(--color-focus);
+}

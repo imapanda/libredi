@@ -49,7 +49,10 @@ describe("sign-in", () => {
     const first = renderApp(api);
     await signIn(token, true);
     await screen.findByRole("heading", { name: "Dashboard" });
-    expect(localStorage.getItem("libredi.token")).toBe(token);
+    const saved = JSON.parse(localStorage.getItem("libredi.token") ?? "{}");
+    expect(saved.token).toBe(token);
+    // Kept 30 days at most, the token itself never expiring in the fake api.
+    expect(Date.parse(saved.expiresAt) - Date.now()).toBeLessThanOrEqual(30 * 24 * 60 * 60 * 1000);
     first.unmount();
 
     renderApp(api);
@@ -221,5 +224,82 @@ describe("between sessions", () => {
     await signIn(viewer);
     expect(await screen.findByText("Only administrators manage API tokens.")).toBeTruthy();
     expect(screen.queryByRole("table")).toBeNull();
+  });
+});
+
+describe("remembered sessions", () => {
+  it("forgets a remembered token once it has expired", () => {
+    const api = fakeApi();
+    const token = api.add("desk", "viewer");
+    localStorage.setItem(
+      "libredi.token",
+      JSON.stringify({ token, expiresAt: new Date(Date.now() - 1000).toISOString() }),
+    );
+    renderApp(api);
+    expect(screen.getByRole("heading", { name: "Sign in" })).toBeTruthy();
+    expect(localStorage.getItem("libredi.token")).toBeNull();
+  });
+
+  it("explains the risk next to the remember box", () => {
+    renderApp(fakeApi());
+    const box = screen.getByLabelText("Stay signed in on this device");
+    const hint = document.getElementById(box.getAttribute("aria-describedby") ?? "");
+    expect(hint?.textContent).toMatch(/personal device/);
+  });
+
+  it("keeps the session when the api cannot be reached, and offers to try again", async () => {
+    const api = fakeApi();
+    const token = api.add("desk", "viewer");
+    sessionStorage.setItem("libredi.token", token);
+    api.setOffline(true);
+    renderApp(api);
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "The API cannot be reached. You are still signed in.",
+    );
+    expect(sessionStorage.getItem("libredi.token")).toBe(token);
+    api.setOffline(false);
+    await userEvent.setup().click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("heading", { name: "Dashboard" })).toBeTruthy();
+  });
+});
+
+describe("page titles and focus", () => {
+  it("names each page in the document title and moves the focus to its heading", async () => {
+    const api = fakeApi();
+    renderApp(api);
+    expect(document.title).toBe("Sign in – Libredi");
+    const user = await signIn(api.add("root", "admin"));
+    const dashboard = await screen.findByRole("heading", { name: "Dashboard", level: 1 });
+    expect(document.title).toBe("Dashboard – Libredi");
+    expect(document.activeElement).toBe(dashboard);
+
+    await user.click(screen.getByRole("link", { name: "API tokens" }));
+    const tokens = await screen.findByRole("heading", { name: "API tokens", level: 1 });
+    expect(document.title).toBe("API tokens – Libredi");
+    expect(document.activeElement).toBe(tokens);
+
+    await user.selectOptions(screen.getByLabelText("Language"), "fr");
+    await waitFor(() => expect(document.title).toBe(`${fr["tokens.title"]} – Libredi`));
+  });
+
+  it("moves the focus to a created secret, announces it politely and copies it", async () => {
+    const api = fakeApi();
+    renderApp(api, "/tokens");
+    const user = await signIn(api.add("root", "admin"));
+    await screen.findByRole("table");
+    await user.type(screen.getByLabelText("Name"), "erp import");
+    await user.click(screen.getByRole("button", { name: "Create" }));
+    const heading = await screen.findByRole("heading", { name: "Token created" });
+    expect(document.activeElement).toBe(heading);
+    const live = document.querySelector('[aria-live="polite"]');
+    expect(live?.textContent).toBe(
+      "Token “erp import” created. Copy it now: it will not be shown again.",
+    );
+
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    await user.click(screen.getByRole("button", { name: "Copy the token" }));
+    expect(writeText).toHaveBeenCalledWith(expect.stringMatching(/^libredi_/));
+    expect(await screen.findByText("The token is copied to the clipboard.")).toBeTruthy();
   });
 });

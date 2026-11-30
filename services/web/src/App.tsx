@@ -17,7 +17,7 @@ export interface AppProps {
 
 /** Shows the sign-in page until a token is accepted, then the routed console. */
 function Gate({ history }: { history: RouterHistory | undefined }) {
-  const { status, expire } = useSession();
+  const { status, expire, retry, signOut } = useSession();
   const { t } = useI18n();
   const [queryClient] = useState(() => {
     // A 401 anywhere means the token was revoked or expired meanwhile: back to sign-in.
@@ -43,6 +43,19 @@ function Gate({ history }: { history: RouterHistory | undefined }) {
 
   if (status === "anonymous") return <LoginPage />;
   if (status === "restoring") return <p role="status">{t("dashboard.loading")}</p>;
+  if (status === "unreachable") {
+    return (
+      <main id="content" className="login">
+        <p role="alert">{t("session.unreachable")}</p>
+        <button type="button" onClick={retry}>
+          {t("session.retry")}
+        </button>{" "}
+        <button type="button" onClick={signOut}>
+          {t("nav.signOut")}
+        </button>
+      </main>
+    );
+  }
   return (
     <QueryClientProvider client={queryClient}>
       <RouterProvider router={router} />
