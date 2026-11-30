@@ -1,4 +1,4 @@
-# Alert rules for Prometheus, on the metrics of docs/observability.md. Load them with
+# Alert rules for Prometheus, on the metrics of docs/health-dashboards.md. Load them with
 # `rule_files` in prometheus.yml. Thresholds are starting points: tune them to your traffic.
 groups:
   - name: libredi
@@ -22,21 +22,26 @@ groups:
           description: "Failed messages wait for a person: read their explanation in the console, fix, and replay."
 
       - alert: LibrediQueueStuck
-        expr: libredi_queue_oldest_message_age_seconds > 600
-        for: 5m
+        expr: >-
+          max by (queue) (libredi_queue_depth) > 0
+          and sum by (queue) (rate(libredi_jobs_total[10m])) == 0
+        for: 10m
         labels:
           severity: critical
         annotations:
           summary: "Queue {{ $labels.queue }} is not drained"
-          description: "Its oldest job has waited more than 10 minutes: no worker reads it, or every job fails."
+          description: "Jobs wait in it and none was processed for 10 minutes: no worker reads it."
 
-      - alert: LibrediJobsDeadLettered
-        expr: sum by (queue) (increase(libredi_jobs_total{outcome="dead_lettered"}[15m])) > 0
+      - alert: LibrediJobsFailing
+        expr: >-
+          sum by (queue) (rate(libredi_jobs_total{outcome="error"}[15m]))
+          / sum by (queue) (rate(libredi_jobs_total[15m])) > 0.1
+        for: 15m
         labels:
           severity: warning
         annotations:
-          summary: "Jobs of {{ $labels.queue }} went to the dead-letter queue"
-          description: "They failed every retry. Look at their error, then redrive them."
+          summary: "More than 10 % of the jobs of {{ $labels.queue }} fail"
+          description: "Read the logs of the worker: each failed job is logged with its message id."
 
       - alert: LibrediAcknowledgementsOverdue
         expr: sum by (environment) (libredi_acknowledgements_overdue) > 0
@@ -49,8 +54,8 @@ groups:
 
       - alert: LibrediServerErrors
         expr: >-
-          sum by (service) (rate(libredi_http_requests_total{status=~"5.."}[5m]))
-          / sum by (service) (rate(libredi_http_requests_total[5m])) > 0.05
+          sum by (service) (rate(http_server_requests_total{status=~"5.."}[5m]))
+          / sum by (service) (rate(http_server_requests_total[5m])) > 0.05
         for: 10m
         labels:
           severity: warning

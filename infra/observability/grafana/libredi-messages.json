@@ -395,8 +395,8 @@
     },
     {
       "type": "timeseries",
-      "title": "Oldest job",
-      "description": "Age of the oldest job waiting: a queue that is not drained.",
+      "title": "Wait in the queue, 95th percentile",
+      "description": "How long jobs wait before a worker takes them.",
       "id": 10,
       "datasource": {
         "type": "prometheus",
@@ -423,7 +423,7 @@
       },
       "targets": [
         {
-          "expr": "libredi_queue_oldest_message_age_seconds",
+          "expr": "histogram_quantile(0.95, sum by (queue, le) (rate(libredi_job_wait_seconds_bucket[10m])))",
           "legendFormat": "{{queue}}",
           "datasource": {
             "type": "prometheus",
@@ -436,7 +436,7 @@
     {
       "type": "timeseries",
       "title": "Jobs by outcome",
-      "description": "Per minute: succeeded, retried, dead-lettered.",
+      "description": "Per minute, by queue: ok or error.",
       "id": 11,
       "datasource": {
         "type": "prometheus",
@@ -463,8 +463,48 @@
       },
       "targets": [
         {
-          "expr": "sum by (outcome) (rate(libredi_jobs_total[5m])) * 60",
-          "legendFormat": "{{outcome}}",
+          "expr": "sum by (queue, outcome) (rate(libredi_jobs_total[5m])) * 60",
+          "legendFormat": "{{queue}} {{outcome}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Job duration, 95th percentile",
+      "description": "By job type.",
+      "id": 12,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 34
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum by (type, le) (rate(libredi_job_duration_seconds_bucket[5m])))",
+          "legendFormat": "{{type}}",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -476,13 +516,13 @@
     {
       "type": "row",
       "title": "Translation and transports",
-      "id": 12,
+      "id": 13,
       "collapsed": false,
       "gridPos": {
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 34
+        "y": 42
       },
       "panels": []
     },
@@ -490,7 +530,7 @@
       "type": "timeseries",
       "title": "Mapping errors by code",
       "description": "Per minute, by the code of the mapping runner.",
-      "id": 13,
+      "id": 14,
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -499,7 +539,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 35
+        "y": 43
       },
       "fieldConfig": {
         "defaults": {
@@ -530,7 +570,7 @@
       "type": "timeseries",
       "title": "Translation time, 95th percentile",
       "description": "By operation: parse, validate, map, render.",
-      "id": 14,
+      "id": 15,
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -539,7 +579,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 35
+        "y": 43
       },
       "fieldConfig": {
         "defaults": {
@@ -570,7 +610,7 @@
       "type": "timeseries",
       "title": "Transfers that failed",
       "description": "Per minute, by protocol and direction.",
-      "id": 15,
+      "id": 16,
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -579,7 +619,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 35
+        "y": 43
       },
       "fieldConfig": {
         "defaults": {

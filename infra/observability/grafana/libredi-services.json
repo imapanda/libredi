@@ -136,7 +136,7 @@
       },
       "targets": [
         {
-          "expr": "sum by (service) (rate(libredi_http_requests_total[5m]))",
+          "expr": "sum by (service) (rate(http_server_requests_total[5m]))",
           "legendFormat": "{{service}}",
           "datasource": {
             "type": "prometheus",
@@ -176,7 +176,7 @@
       },
       "targets": [
         {
-          "expr": "sum by (service) (rate(libredi_http_requests_total{status=~\"5..\"}[5m])) / sum by (service) (rate(libredi_http_requests_total[5m]))",
+          "expr": "sum by (service) (rate(http_server_requests_total{status=~\"5..\"}[5m])) / sum by (service) (rate(http_server_requests_total[5m]))",
           "legendFormat": "{{service}}",
           "datasource": {
             "type": "prometheus",
@@ -216,7 +216,7 @@
       },
       "targets": [
         {
-          "expr": "histogram_quantile(0.95, sum by (service, le) (rate(libredi_http_request_duration_seconds_bucket[5m])))",
+          "expr": "histogram_quantile(0.95, sum by (service, le) (rate(http_server_request_duration_seconds_bucket[5m])))",
           "legendFormat": "{{service}}",
           "datasource": {
             "type": "prometheus",
@@ -281,8 +281,8 @@
     },
     {
       "type": "timeseries",
-      "title": "CPU",
-      "description": "CPU time used per second, by replica.",
+      "title": "Heap",
+      "description": "JavaScript heap in use, by replica: a heap that only grows is a leak.",
       "id": 9,
       "datasource": {
         "type": "prometheus",
@@ -296,7 +296,7 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "percentunit"
+          "unit": "bytes"
         },
         "overrides": []
       },
@@ -309,7 +309,7 @@
       },
       "targets": [
         {
-          "expr": "rate(process_cpu_seconds_total{job=\"libredi\"}[5m])",
+          "expr": "nodejs_heap_used_bytes{job=\"libredi\"}",
           "legendFormat": "{{service}} {{instance}}",
           "datasource": {
             "type": "prometheus",
@@ -321,8 +321,8 @@
     },
     {
       "type": "timeseries",
-      "title": "Event loop lag",
-      "description": "Node.js services: a lag that grows means a replica is overloaded.",
+      "title": "Event loop delay, 99th percentile",
+      "description": "A delay that grows means a replica is overloaded.",
       "id": 10,
       "datasource": {
         "type": "prometheus",
@@ -349,7 +349,7 @@
       },
       "targets": [
         {
-          "expr": "nodejs_eventloop_lag_seconds{job=\"libredi\"}",
+          "expr": "nodejs_eventloop_delay_p99_seconds{job=\"libredi\"}",
           "legendFormat": "{{service}} {{instance}}",
           "datasource": {
             "type": "prometheus",
