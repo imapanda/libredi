@@ -151,6 +151,7 @@ jobs:
     outputs:
       workspace: ${{ steps.plan.outputs.workspace }}
       compose: ${{ steps.plan.outputs.compose }}
+      archive: ${{ steps.plan.outputs.archive }}
       ts-services: ${{ steps.plan.outputs.ts-services }}
       connectors: ${{ steps.plan.outputs.connectors }}
     steps:
@@ -205,6 +206,10 @@ jobs:
               - 'scripts/check-pins.sh'
               - 'services/**'
               - 'tools/codegen/go.mod'
+            archive:
+              - *ts-shared
+              - 'packages/archive/**'
+              - 'scripts/test-archive.sh'
             compose:
               - *ts-shared
               - '.env.example'
@@ -219,11 +224,12 @@ jobs:
         run: |
           # A manual run has no base to compare with: check everything.
           if [ "$EVENT" = workflow_dispatch ]; then
-            CHANGES='["workspace","compose","api","worker","translator","mcp","connectors"]'
+            CHANGES='["workspace","compose","archive","api","worker","translator","mcp","connectors"]'
           fi
           {
             echo "workspace=$(jq 'any(.[]; . == "workspace")' <<< "$CHANGES")"
             echo "compose=$(jq 'any(.[]; . == "compose")' <<< "$CHANGES")"
+            echo "archive=$(jq 'any(.[]; . == "archive")' <<< "$CHANGES")"
             echo "connectors=$(jq 'any(.[]; . == "connectors")' <<< "$CHANGES")"
             echo "ts-services=$(jq -c '[.[] | select(IN("api", "worker", "translator", "mcp"))]' <<< "$CHANGES")"
           } >> "$GITHUB_OUTPUT"
@@ -332,6 +338,27 @@ jobs:
         working-directory: .
         run: scripts/smoke-image.sh connectors
 
+  archive:
+    name: Archive (filesystem and S3 drivers)
+    needs: changes
+    if: needs.changes.outputs.archive == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --filter "@libredi/archive..."
+      - name: The same suite on both drivers, S3 against S3Mock
+        run: scripts/test-archive.sh
+
   compose:
     name: Compose (3 workers)
     needs: changes
@@ -363,6 +390,7 @@ jobs:
       - workspace
       - typescript-service
       - connectors
+      - archive
       - compose
     runs-on: ubuntu-latest
     timeout-minutes: 5

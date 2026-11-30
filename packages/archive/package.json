@@ -1,0 +1,24 @@
+{
+  "name": "@libredi/archive",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The content-addressed archive: files stored once under their SHA-256, written once and checked on read, on a filesystem or in an S3 bucket",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "aws4fetch": "catalog:"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "fast-check": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}
