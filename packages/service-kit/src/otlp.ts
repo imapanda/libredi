@@ -78,7 +78,10 @@ export function otlpTracesBody(
 }
 
 export function createOtlpHttpExporter(options: OtlpExporterOptions): SpanExporter {
-  const base = options.endpoint.replace(/\/+$/, "");
+  // The trailing slashes are cut by hand: a regular expression on a value of the environment can be slow.
+  let end = options.endpoint.length;
+  while (end > 0 && options.endpoint[end - 1] === "/") end -= 1;
+  const base = options.endpoint.slice(0, end);
   const url = base.endsWith("/v1/traces") ? base : `${base}/v1/traces`;
   const send = options.fetch ?? fetch;
   return {

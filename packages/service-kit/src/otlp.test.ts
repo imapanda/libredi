@@ -138,6 +138,19 @@ describe("createOtlpHttpExporter", () => {
     }
   });
 
+  it("takes any number of trailing slashes, and a long run of them, as one", async () => {
+    const target = await collector();
+    try {
+      await createOtlpHttpExporter({
+        endpoint: `${target.url}${"/".repeat(50_000)}`,
+        service: "api",
+      }).export([span]);
+      expect(target.received[0]?.url).toBe("/v1/traces");
+    } finally {
+      await target.stop();
+    }
+  });
+
   it("takes a full traces URL as it is", async () => {
     const target = await collector();
     try {
