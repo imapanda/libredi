@@ -7,6 +7,7 @@ them. A service in any language reads these files; none of them is generated fro
 | --- | --- | --- |
 | [`openapi/api.yaml`](openapi/api.yaml) | The REST API of the `api` service (OpenAPI 3.1) | Synchronous calls between services, the web console and the MCP server |
 | [`jobs/job-envelope.schema.json`](jobs/job-envelope.schema.json) | The envelope of every job in the PostgreSQL queue (JSON Schema 2020-12) | Asynchronous steps, through pgmq |
+| [`alerts/alert-event.schema.json`](alerts/alert-event.schema.json) | What Libredi sends when a message needs attention: the body of a webhook alert, signed with `Libredi-Signature` (JSON Schema 2020-12). See [`packages/alerts`](../packages/alerts/README.md) | Webhook receivers (chat, ticketing, monitoring) and the alert emails |
 | [`canonical/`](canonical/README.md) | The neutral order, order response, despatch advice and invoice (JSON Schema 2020-12, versioned) | The documents partner mappings produce and ERP exports read |
 | [`mapping/`](mapping/README.md) | The YAML format of a mapping, with its JSON Schema and examples | Declarative conversion between a message and a canonical document |
 | [`erp-formats/`](erp-formats/README.md) | The CSV, fixed-width, JSON and XML formats of ERP files, as configurations with their JSON Schemas (versioned) and examples | Writing the files ERPs import and reading the ones they export |
