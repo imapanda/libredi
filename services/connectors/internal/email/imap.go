@@ -1,0 +1,262 @@
+package email
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"net"
+	"path"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/emersion/go-imap/v2"
+	"github.com/emersion/go-imap/v2/imapclient"
+	"github.com/emersion/go-message/mail"
+
+	"github.com/imapanda/libredi/services/connectors/internal/archive"
+	"github.com/imapanda/libredi/services/connectors/internal/lease"
+)
+
+// IMAPConfig describes a mailbox to poll.
+type IMAPConfig struct {
+	Server
+	Mailbox string `json:"mailbox,omitempty"` // INBOX when empty
+	// AllowedSenders lists the addresses ("orders@partner.example") or domains
+	// ("@partner.example") whose attachments are accepted. It is required: a mailbox is
+	// open to the world. The From header can be forged, so the mail server should also
+	// reject mail that fails SPF, DKIM or DMARC.
+	AllowedSenders []string `json:"allowedSenders"`
+	// MoveTo is the mailbox processed messages move to; empty marks them as seen.
+	MoveTo string `json:"moveTo,omitempty"`
+	// MaxMessageSize skips larger messages, in bytes; 25 MiB when zero.
+	MaxMessageSize int64 `json:"maxMessageSize,omitempty"`
+}
+
+// Validate checks the configuration without reading the password.
+func (c IMAPConfig) Validate() error {
+	err := c.validate("imap", true)
+	if len(c.AllowedSenders) == 0 {
+		err = errors.Join(err, fmt.Errorf("imap %s: allowedSenders is required", c.Host))
+	}
+	return err
+}
+
+// Received is one attachment stored in the archive.
+type Received struct {
+	Endpoint  string
+	MessageID string // Message-ID header, for idempotency: the same message is never processed twice
+	From      string
+	Subject   string
+	Filename  string
+	Ref       archive.Ref
+	Size      int64
+}
+
+// Poller polls one mailbox.
+type Poller struct {
+	Endpoint string
+	Config   IMAPConfig
+	Archive  archive.Archive
+	// Deliver hands an attachment over. It must be idempotent on MessageID and Ref: a crash
+	// before the message is flagged delivers it again.
+	Deliver func(ctx context.Context, r Received) error
+	// Rejected, when set, is told about messages from senders not allowed.
+	Rejected func(from, messageID string)
+	Leases   lease.Leaser
+	Owner    string
+	password string
+}
+
+// NewPoller validates the configuration and reads the password once.
+func NewPoller(endpoint string, c IMAPConfig, getenv func(string) string) (*Poller, error) {
+	if err := c.Validate(); err != nil {
+		return nil, err
+	}
+	pw, err := c.Password.Resolve(getenv)
+	if err != nil {
+		return nil, err
+	}
+	return &Poller{Endpoint: endpoint, Config: c, password: string(pw)}, nil
+}
+
+// PollOnce processes the unseen messages under the mailbox lease. It returns
+// lease.ErrHeld when another replica holds it.
+func (p *Poller) PollOnce(ctx context.Context) ([]Received, error) {
+	var got []Received
+	err := lease.Hold(ctx, p.Leases, "imap:"+p.Endpoint, p.Owner, time.Minute, func(ctx context.Context) error {
+		var err error
+		got, err = p.poll(ctx)
+		return err
+	})
+	return got, err
+}
+
+func (p *Poller) dial(ctx context.Context) (*imapclient.Client, error) {
+	c := p.Config
+	tlsConfig, err := c.tlsConfig()
+	if err != nil {
+		return nil, err
+	}
+	port := c.Port
+	if port == 0 {
+		port = map[string]int{"": 993, TLSImplicit: 993, TLSStartTLS: 143, TLSNone: 143}[c.TLS]
+	}
+	conn, err := (&net.Dialer{Timeout: c.timeout()}).DialContext(ctx, "tcp", net.JoinHostPort(c.Host, strconv.Itoa(port)))
+	if err != nil {
+		return nil, err
+	}
+	options := &imapclient.Options{TLSConfig: tlsConfig}
+	switch c.TLS {
+	case "", TLSImplicit:
+		return imapclient.New(tls.Client(conn, tlsConfig), options), nil
+	case TLSStartTLS:
+		client, err := imapclient.NewStartTLS(conn, options)
+		if err != nil {
+			_ = conn.Close()
+		}
+		return client, err
+	default:
+		return imapclient.New(conn, options), nil
+	}
+}
+
+func (p *Poller) poll(ctx context.Context) ([]Received, error) {
+	c := p.Config
+	client, err := p.dial(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("imap %s: connect: %w", c.Host, err)
+	}
+	stop := context.AfterFunc(ctx, func() { _ = client.Close() })
+	defer func() {
+		if stop() {
+			_ = client.Logout().Wait()
+			_ = client.Close()
+		}
+	}()
+	if err := client.Login(c.User, p.password).Wait(); err != nil {
+		return nil, fmt.Errorf("imap %s: login: %w", c.Host, err)
+	}
+	mailbox := c.Mailbox
+	if mailbox == "" {
+		mailbox = "INBOX"
+	}
+	if _, err := client.Select(mailbox, nil).Wait(); err != nil {
+		return nil, fmt.Errorf("imap %s: select %s: %w", c.Host, mailbox, err)
+	}
+	search, err := client.UIDSearch(&imap.SearchCriteria{NotFlag: []imap.Flag{imap.FlagSeen}}, nil).Wait()
+	if err != nil {
+		return nil, fmt.Errorf("imap %s: search: %w", c.Host, err)
+	}
+	var got []Received
+	var errs []error
+	for _, uid := range search.AllUIDs() {
+		if ctx.Err() != nil {
+			return got, errors.Join(append(errs, ctx.Err())...)
+		}
+		r, err := p.process(ctx, client, uid)
+		got = append(got, r...)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("imap %s: message %d: %w", c.Host, uid, err))
+		}
+	}
+	return got, errors.Join(errs...)
+}
+
+// process handles one message, then flags or moves it unless delivery failed.
+func (p *Poller) process(ctx context.Context, client *imapclient.Client, uid imap.UID) ([]Received, error) {
+	limit := p.Config.MaxMessageSize
+	if limit <= 0 {
+		limit = 25 << 20
+	}
+	uids := imap.UIDSetNum(uid)
+	head, err := client.Fetch(uids, &imap.FetchOptions{Envelope: true, RFC822Size: true}).Collect()
+	if err != nil || len(head) != 1 || head[0].Envelope == nil {
+		return nil, errors.Join(errors.New("fetch envelope"), err)
+	}
+	env := head[0].Envelope
+	from := ""
+	if len(env.From) == 1 {
+		from = env.From[0].Addr()
+	}
+	switch {
+	case from == "" || !Allowed(from, p.Config.AllowedSenders):
+		if p.Rejected != nil {
+			p.Rejected(from, env.MessageID)
+		}
+		return nil, p.done(client, uids)
+	case head[0].RFC822Size > limit:
+		return nil, errors.Join(fmt.Errorf("message of %d bytes over the %d limit", head[0].RFC822Size, limit), p.done(client, uids))
+	}
+
+	section := &imap.FetchItemBodySection{Peek: true}
+	body, err := client.Fetch(uids, &imap.FetchOptions{BodySection: []*imap.FetchItemBodySection{section}}).Collect()
+	if err != nil || len(body) != 1 {
+		return nil, errors.Join(errors.New("fetch body"), err)
+	}
+	reader, err := mail.CreateReader(bytes.NewReader(body[0].FindBodySection(section)))
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("parse: %w", err), p.done(client, uids))
+	}
+	messageID := env.MessageID
+	if id, err := reader.Header.MessageID(); err == nil && id != "" {
+		messageID = id
+	}
+	var got []Received
+	for i := 0; ; i++ {
+		part, err := reader.NextPart()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return got, fmt.Errorf("parse part %d: %w", i, err)
+		}
+		h, ok := part.Header.(*mail.AttachmentHeader)
+		if !ok {
+			continue
+		}
+		name, _ := h.Filename()
+		ref, size, err := p.Archive.Put(ctx, part.Body)
+		if err != nil {
+			return got, fmt.Errorf("archive %q: %w", name, err)
+		}
+		r := Received{Endpoint: p.Endpoint, MessageID: messageID, From: from, Subject: env.Subject,
+			Filename: safeName(name), Ref: ref, Size: size}
+		if err := p.Deliver(ctx, r); err != nil {
+			return got, fmt.Errorf("deliver %q: %w", name, err)
+		}
+		got = append(got, r)
+	}
+	return got, p.done(client, uids)
+}
+
+func (p *Poller) done(client *imapclient.Client, uids imap.UIDSet) error {
+	if p.Config.MoveTo != "" {
+		_, err := client.Move(uids, p.Config.MoveTo).Wait()
+		return err
+	}
+	return client.Store(uids, &imap.StoreFlags{Op: imap.StoreFlagsAdd, Silent: true, Flags: []imap.Flag{imap.FlagSeen}}, nil).Close()
+}
+
+// safeName keeps the last path element of an attachment name, decoded, without control
+// characters: senders choose it, and it may end up as a file name.
+func safeName(name string) string {
+	if decoded, err := new(mime.WordDecoder).DecodeHeader(name); err == nil {
+		name = decoded
+	}
+	name = path.Base(strings.ReplaceAll(name, `\`, "/"))
+	name = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, name)
+	if name == "." || name == "/" || name == ".." {
+		return ""
+	}
+	return name
+}
