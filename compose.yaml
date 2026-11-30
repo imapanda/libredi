@@ -92,6 +92,14 @@ services:
       api:
         condition: service_healthy
 
+  # The console: static files, calling the api through the proxy (/api).
+  web:
+    <<: *service
+    networks: [edge]
+    build:
+      context: .
+      dockerfile: services/web/Dockerfile
+
   connectors:
     <<: *service
     networks: [db, egress]
@@ -116,11 +124,12 @@ services:
       - "127.0.0.1:${LIBREDI_PORT:-8080}:80"
     volumes:
       - ./infra/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
-      - ./infra/caddy/site:/srv/placeholder:ro
     depends_on:
       api:
         condition: service_healthy
       mcp:
+        condition: service_healthy
+      web:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "wget", "--quiet", "--spider", "http://127.0.0.1/healthz"]

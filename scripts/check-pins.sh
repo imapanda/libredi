@@ -45,6 +45,12 @@ for dockerfile in services/api services/worker services/translator services/mcp;
   expect "esbuild target in $dockerfile/package.json" "--target=node$node_major" \
     "$(grep -o -e '--target=node[0-9]*' "$dockerfile/package.json")"
 done
+# The console has no esbuild target (Vite builds for browsers), and serves with the proxy's image.
+expect "Node.js images in services/web/Dockerfile" "node:$node-alpine" \
+  "$(grep -o 'node:[0-9.]*-alpine' services/web/Dockerfile | sort -u)"
+expect "pnpm in services/web/Dockerfile" "pnpm@$pnpm" "$(grep -o 'pnpm@[0-9.]*' services/web/Dockerfile | sort -u)"
+expect "Caddy image of services/web/Dockerfile and the proxy" \
+  "$(grep -o 'caddy:[^ ]*' compose.yaml)" "$(grep -o 'caddy:[^ ]*' services/web/Dockerfile)"
 expect "Go image in services/connectors/Dockerfile" "golang:$go-alpine" \
   "$(grep -o 'golang:[0-9.]*-alpine' services/connectors/Dockerfile | sort -u)"
 

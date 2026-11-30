@@ -24,7 +24,7 @@ pnpm install                              # all TypeScript packages and services
 pnpm verify                               # Biome, typecheck, tests
 
 scripts/init-env.sh                       # once: creates .env with a random database password
-docker compose up --build --wait          # PostgreSQL + pgmq, five services, reverse proxy
+docker compose up --build --wait          # PostgreSQL + pgmq, six services, reverse proxy
 curl http://127.0.0.1:8080/api/healthz    # {"status":"ok","service":"api"}
 
 docker compose up --wait --scale worker=5 # five workers; --scale translator=2 works too
@@ -47,6 +47,7 @@ access; only `connectors` can reach partners. `scripts/smoke-compose.sh` checks 
 | Path | Content |
 | --- | --- |
 | `services/api`, `worker`, `translator`, `mcp` | TypeScript services. Each has its `Dockerfile`, a `src/main.ts` entry point and tests. |
+| `services/web` | The console: a React single-page app (Vite, TanStack Router and Query, the generated API client, English and French), built into static files that Caddy serves. The proxy sends it every path but `/api` and `/mcp`. |
 | `services/connectors` | Go service, with its own `go.mod` and `Dockerfile`. |
 | `packages/service-kit` | Shared runtime of the TypeScript services: `/healthz`, port handling, graceful shutdown. |
 | `packages/contracts` | Tests that check that the files in `contracts/` are valid, and the TypeScript types generated from them (`@libredi/contracts/canonical/v1`, `/api`, `/jobs`), plus the OpenAPI document as data (`/openapi`). Each service tests its own responses against the contracts. |
@@ -92,12 +93,14 @@ milestones of the [roadmap](roadmap.md).
 | `pnpm check` / `pnpm fix` | Lint and format check / apply the safe fixes (Biome, whole repository). |
 | `pnpm typecheck` | `tsc --noEmit` in every package. |
 | `pnpm test` | Vitest (with fast-check for property tests) in every package. |
-| `pnpm build` | Bundle every service into `dist/main.js` with esbuild. |
+| `pnpm build` | Bundle every service into `dist/main.js` with esbuild, and the console into `services/web/dist` with Vite. |
 | `pnpm --filter @libredi/edifact bench` | Benchmark the EDIFACT tokenizer, parser and serializer on a generated 10 MB interchange: throughput and memory. Never part of `verify`. |
 | `pnpm verify` | `check`, `typecheck` and `test`. Run it before every push. |
 | `pnpm --filter @libredi/contracts generate` | Regenerate the TypeScript types after changing a contract in `contracts/`. The tests fail when they are out of date. |
 | `scripts/generate-go.sh` | Regenerate the Go code of `services/connectors/internal/generated` from the contracts. The Go job of the CI fails when it is out of date. |
 | `pnpm --filter @libredi/api dev` | Run a service from source with `node --watch`. |
+| `pnpm --filter @libredi/web dev` | Run the console with Vite; it forwards `/api` to `API_URL` (default `http://127.0.0.1:8080`, the api run as above with `PORT=8080`). Sign in with an API token. |
+| `pnpm --filter @libredi/api-client generate` | Regenerate the API client after `pnpm --filter @libredi/contracts generate`. |
 | `scripts/check-pins.sh` | Check that the Node.js, pnpm, Go and Biome versions agree across files. |
 | `scripts/check-derived-data.sh` | Check that Git tracks no UN/EDIFACT directory file and no registry built from one ([ADR 7](adr/0007-standards-licensing.md)). |
 | `pnpm --filter @libredi/cli libredi inspect <file>` | Show an EDIFACT file, validate it (`--json`, `--registry <path>`, exit status 0, 1, 2 or 3): see the [README](../packages/cli/README.md). |

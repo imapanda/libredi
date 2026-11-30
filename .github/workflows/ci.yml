@@ -187,6 +187,12 @@ jobs:
             mcp:
               - *ts-shared
               - 'services/mcp/**'
+            web:
+              - *ts-shared
+              - 'contracts/openapi/**'
+              - 'packages/api-client/**'
+              - 'packages/contracts/**'
+              - 'services/web/**'
             connectors:
               - '.github/workflows/ci.yml'
               - 'contracts/jobs/**'
@@ -222,13 +228,13 @@ jobs:
         run: |
           # A manual run has no base to compare with: check everything.
           if [ "$EVENT" = workflow_dispatch ]; then
-            CHANGES='["workspace","compose","api","worker","translator","mcp","connectors"]'
+            CHANGES='["workspace","compose","api","worker","translator","mcp","web","connectors"]'
           fi
           {
             echo "workspace=$(jq 'any(.[]; . == "workspace")' <<< "$CHANGES")"
             echo "compose=$(jq 'any(.[]; . == "compose")' <<< "$CHANGES")"
             echo "connectors=$(jq 'any(.[]; . == "connectors")' <<< "$CHANGES")"
-            echo "ts-services=$(jq -c '[.[] | select(IN("api", "worker", "translator", "mcp"))]' <<< "$CHANGES")"
+            echo "ts-services=$(jq -c '[.[] | select(IN("api", "worker", "translator", "mcp", "web"))]' <<< "$CHANGES")"
           } >> "$GITHUB_OUTPUT"
 
   workspace:
