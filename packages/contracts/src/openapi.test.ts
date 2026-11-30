@@ -41,3 +41,29 @@ describe("contracts/openapi/api.yaml", () => {
     expect(new Set(ids).size).toBe(ids.length);
   });
 });
+
+describe("contracts/openapi/translator.yaml", () => {
+  const translator = loadYaml("openapi/translator.yaml") as Record<string, unknown>;
+
+  it("is a valid OpenAPI 3.1 document", async () => {
+    const result = await new Validator().validate(structuredClone(translator));
+    expect(result.errors ?? []).toEqual([]);
+    expect(result.valid).toBe(true);
+  });
+
+  it("gives every operation a unique operationId, none shared with the api", () => {
+    const paths = (translator as unknown as OpenApiDocument).paths;
+    const ids = Object.values(paths).flatMap((item) =>
+      HTTP_METHODS.filter((method) => method in item).map(
+        (method) => (item[method] as { operationId?: unknown }).operationId,
+      ),
+    );
+    const api = Object.values(document.paths).flatMap((item) =>
+      HTTP_METHODS.filter((method) => method in item).map(
+        (method) => (item[method] as { operationId?: unknown }).operationId,
+      ),
+    );
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids.filter((id) => api.includes(id))).toEqual([]);
+  });
+});
