@@ -1,0 +1,61 @@
+import { ApiError } from "@libredi/api-client";
+import { MutationCache, QueryCache, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type RouterHistory, RouterProvider } from "@tanstack/react-router";
+import { useState } from "react";
+import { I18nProvider, type Language, useI18n } from "./i18n/i18n.tsx";
+import { LoginPage } from "./LoginPage.tsx";
+import { createAppRouter } from "./router.tsx";
+import { type ApiToken, SessionProvider, useSession } from "./session.tsx";
+
+export interface AppProps {
+  readonly baseUrl?: string;
+  readonly fetch?: typeof fetch;
+  readonly history?: RouterHistory;
+  readonly language?: Language;
+  readonly initialMe?: ApiToken;
+}
+
+/** Shows the sign-in page until a token is accepted, then the routed console. */
+function Gate({ history }: { history: RouterHistory | undefined }) {
+  const { status, expire } = useSession();
+  const { t } = useI18n();
+  const [queryClient] = useState(() => {
+    // A 401 anywhere means the token was revoked or expired meanwhile: back to sign-in.
+    const onError = (error: unknown) => {
+      if (error instanceof ApiError && error.status === 401) expire();
+    };
+    return new QueryClient({
+      queryCache: new QueryCache({ onError }),
+      mutationCache: new MutationCache({ onError }),
+      defaultOptions: {
+        queries: {
+          retry: (count, error) =>
+            !(error instanceof ApiError && error.status >= 400 && error.status < 500) && count < 2,
+        },
+      },
+    });
+  });
+  const [router] = useState(() => createAppRouter(history));
+
+  if (status === "anonymous") return <LoginPage />;
+  if (status === "restoring") return <p role="status">{t("dashboard.loading")}</p>;
+  return (
+    <QueryClientProvider client={queryClient}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>
+  );
+}
+
+export function App({ baseUrl, fetch, history, language, initialMe }: AppProps) {
+  return (
+    <I18nProvider {...(language === undefined ? {} : { language })}>
+      <SessionProvider
+        {...(baseUrl === undefined ? {} : { baseUrl })}
+        {...(fetch === undefined ? {} : { fetch })}
+        {...(initialMe === undefined ? {} : { initialMe })}
+      >
+        <Gate history={history} />
+      </SessionProvider>
+    </I18nProvider>
+  );
+}
