@@ -201,3 +201,37 @@ func TestAFileRewrittenWhileReadIsLeftForTheNextScan(t *testing.T) {
 		t.Fatalf("delivered %v, want version 2 once", delivered)
 	}
 }
+
+// flakyArchive fails its first Put, like a backend briefly unreachable.
+type flakyArchive struct {
+	archive.Memory
+	failed bool
+}
+
+func (f *flakyArchive) Put(ctx context.Context, r io.Reader) (archive.Ref, int64, error) {
+	if !f.failed {
+		f.failed = true
+		return "", 0, errors.New("disk full")
+	}
+	return f.Memory.Put(ctx, r)
+}
+
+func TestATransientArchiveFailureLeavesTheFileInPlace(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "order.csv"), []byte("a;b"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var delivered []Received
+	w := &Watcher{Config: Config{Dir: dir}, Archive: &flakyArchive{},
+		Deliver: func(_ context.Context, r Received) error { delivered = append(delivered, r); return nil }}
+	_, _ = w.Scan(t.Context()) // first sighting
+	if _, err := w.Scan(t.Context()); err == nil {
+		t.Fatal("no error for the archive failure")
+	}
+	if fs := files(t, dir); len(fs) != 1 || fs[0] != "order.csv" {
+		t.Fatalf("folder holds %v, want order.csv left in place", fs)
+	}
+	if _, err := w.Scan(t.Context()); err != nil || len(delivered) != 1 {
+		t.Fatalf("next scan: %v, %v", delivered, err)
+	}
+}

@@ -21,10 +21,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/lease"
+	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
 
 // Pickup modes.
@@ -181,6 +183,7 @@ type Watcher struct {
 	Leases lease.Leaser
 	Owner  string
 
+	mu   sync.Mutex
 	seen map[string]observation
 }
 
@@ -190,8 +193,9 @@ type observation struct {
 }
 
 // Scan picks up complete files once. Delivered files move to the done folder; files the
-// archive refuses move to the error folder; a failed delivery leaves the file for the
-// next scan. It returns lease.ErrHeld when another replica holds the folder's lease.
+// archive refuses for good (too large) move to the error folder; a transient archive
+// failure or a failed delivery leaves the file for the next scan. Concurrent calls on one
+// Watcher run one after the other. It returns lease.ErrHeld when another replica holds the folder's lease.
 func (w *Watcher) Scan(ctx context.Context) ([]Received, error) {
 	if err := w.Config.Validate(); err != nil {
 		return nil, err
@@ -209,6 +213,8 @@ func (w *Watcher) Scan(ctx context.Context) ([]Received, error) {
 }
 
 func (w *Watcher) scan(ctx context.Context, h *lease.Held) ([]Received, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	c := w.Config
 	root, err := os.OpenRoot(c.Dir)
 	if err != nil {
@@ -285,7 +291,9 @@ func (w *Watcher) take(ctx context.Context, root *os.Root, h *lease.Held, name s
 	ref, size, err := w.Archive.Put(ctx, f)
 	_ = f.Close()
 	if err != nil {
-		if ctx.Err() == nil {
+		// Only a refusal that will not change sends the file to the error folder; a
+		// transient failure (disk full, backend unreachable) leaves it for the next scan.
+		if errors.Is(err, archive.ErrTooLarge) || retry.IsPermanent(err) {
 			err = errors.Join(err, moveAside(root, name, c.ErrorDir))
 		}
 		return Received{}, fmt.Errorf("archive %s: %w", name, err)
