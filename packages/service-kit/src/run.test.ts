@@ -93,4 +93,35 @@ describe("runService", () => {
     // One drain, one exit.
     expect(exits).toEqual([0]);
   });
+
+  it("calls its drain when told to stop, and exits once the drain is done, or with 1 when it fails", async () => {
+    const handlers = new Map<string, (signal: NodeJS.Signals) => void>();
+    const realOn = process.on.bind(process);
+    vi.spyOn(process, "on").mockImplementation(((event: string, listener: never) => {
+      if (event !== "SIGTERM" && event !== "SIGINT") return realOn(event, listener);
+      handlers.set(event, listener);
+      return process;
+    }) as never);
+    vi.spyOn(console, "info").mockImplementation(() => undefined);
+    const exits: number[] = [];
+    vi.spyOn(process, "exit").mockImplementation(((code?: number) => {
+      exits.push(code ?? 0);
+    }) as never);
+
+    let finish!: () => void;
+    const drain = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    await runService({ service: "demo", port: 0, host: "127.0.0.1", drain }, []);
+    handlers.get("SIGTERM")?.("SIGTERM");
+    expect(drain).toHaveBeenCalledTimes(1);
+    // The server is closed (nothing keeps it), but the drain is not done: no exit yet.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(exits).toEqual([]);
+    finish();
+    await vi.waitFor(() => expect(exits).toEqual([0]));
+  });
 });

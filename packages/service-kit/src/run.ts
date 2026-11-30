@@ -12,6 +12,13 @@ export interface ServiceOptions {
   readonly port?: number;
   /** Interface to listen on. Defaults to every interface (needed inside a container). */
   readonly host?: string;
+  /**
+   * Called when the service is told to stop, while the server stops taking connections: it stops
+   * taking other work, such as the jobs of a queue, and finishes or gives back what it holds. The
+   * service exits once both are done, and in any case after 10 seconds, so it must take less.
+   * If it rejects, the service exits with status 1.
+   */
+  readonly drain?: () => Promise<unknown>;
 }
 
 export interface RunningService {
@@ -109,7 +116,7 @@ export async function runService(
       log({ level: "error", msg: "shutdown timed out", service: options.service });
       process.exit(1);
     }, SHUTDOWN_TIMEOUT_MS).unref();
-    running.close().then(
+    Promise.all([running.close(), options.drain?.()]).then(
       () => process.exit(0),
       (error: unknown) => {
         log({
