@@ -1,53 +1,107 @@
-import { readFileSync } from "node:fs";
-import type { AddressInfo } from "node:net";
-import { fileURLToPath } from "node:url";
+import { openapi } from "@libredi/contracts/openapi";
 import Ajv2020 from "ajv/dist/2020.js";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { parse } from "yaml";
-import { createServer } from "./server.ts";
+import type { RouteOptions } from "fastify";
+import { describe, expect, it } from "vitest";
+import { z } from "zod";
+import { buildApp } from "./app.ts";
+import { COMPONENTS } from "./schemas.ts";
 
-// The service tests its own responses against the contract it implements.
-const contractFile = fileURLToPath(new URL("../../../contracts/openapi/api.yaml", import.meta.url));
-const contract = parse(readFileSync(contractFile, "utf8")) as {
+// The service checks itself against the contract it implements, contracts/openapi/api.yaml, as
+// generated into @libredi/contracts/openapi: same routes, same schemas, conforming responses.
+
+interface Contract {
+  paths: Record<string, Record<string, unknown>>;
   components: { schemas: Record<string, object> };
-};
+}
+const contract = openapi as unknown as Contract;
+const METHODS = ["get", "put", "post", "delete", "patch"];
 
-function schemaOf(name: string): object {
-  const schema = contract.components.schemas[name];
-  if (schema === undefined) {
-    throw new Error(`components.schemas.${name} is missing from contracts/openapi/api.yaml`);
+type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
+
+/** Drops annotations and trivial defaults, so that only constraints are compared. */
+function constraints(schema: Json): Json {
+  if (Array.isArray(schema)) return schema.map(constraints);
+  if (schema === null || typeof schema !== "object") return schema;
+  const result: Record<string, Json> = {};
+  for (const [key, value] of Object.entries(schema)) {
+    if (["$schema", "title", "description", "examples", "default"].includes(key)) continue;
+    if (key === "propertyNames" && JSON.stringify(value) === '{"type":"string"}') continue;
+    if (key === "additionalProperties" && JSON.stringify(value) === "{}") continue;
+    if (key === "required" && Array.isArray(value)) {
+      result[key] = [...value].sort();
+      continue;
+    }
+    result[key] = constraints(value);
   }
-  return schema;
+  return result;
 }
 
-describe("the api service honours contracts/openapi/api.yaml", () => {
-  const server = createServer();
-  const ajv = new Ajv2020({ strict: true });
-  let base = "";
+function contractSchema(name: string): Json {
+  const schema = contract.components.schemas[name];
+  if (schema === undefined) throw new Error(`components.schemas.${name} is not in the contract`);
+  return schema as Json;
+}
 
-  beforeAll(async () => {
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+describe("the routes of the api service are the operations of the contract", () => {
+  const routes: string[] = [];
+  buildApp({
+    onRoute: (route: RouteOptions) => {
+      const methods = Array.isArray(route.method) ? route.method : [route.method];
+      for (const method of methods) {
+        if (method !== "HEAD") routes.push(`${method} ${route.url}`);
+      }
+    },
   });
+  const operations = Object.entries(contract.paths).flatMap(([path, item]) =>
+    METHODS.filter((method) => method in item).map((method) => `${method.toUpperCase()} ${path}`),
+  );
 
-  afterAll(async () => {
-    await new Promise<void>((resolve) => {
-      server.close(() => resolve());
-      server.closeAllConnections();
-    });
+  it("declares exactly the routes of the contract", () => {
+    // OpenAPI path templates use {id}, Fastify uses :id.
+    const normalized = routes.map((route) => route.replace(/:(\w+)/g, "{$1}"));
+    expect(normalized.sort()).toEqual(operations.sort());
   });
+});
+
+describe.each(Object.entries(COMPONENTS))("the Zod schema %s", (name, schema) => {
+  it("has the constraints of the contract's schema", () => {
+    const fromZod = z.toJSONSchema(schema, { target: "draft-2020-12", io: "output" }) as Json;
+    expect(constraints(fromZod)).toEqual(constraints(contractSchema(name)));
+  });
+});
+
+describe("responses conform to the contract", () => {
+  const ajv = new Ajv2020({ strict: false });
+  const validate = (name: string, body: unknown) => {
+    const check = ajv.compile(contractSchema(name) as object);
+    expect(check(body), JSON.stringify(check.errors)).toBe(true);
+  };
 
   it("GET /healthz returns a Health document", async () => {
-    const validate = ajv.compile(schemaOf("Health"));
-    const body: unknown = await (await fetch(`${base}/healthz`)).json();
-    expect(validate(body), JSON.stringify(validate.errors)).toBe(true);
+    validate("Health", (await buildApp().inject("/healthz")).json());
+  });
+
+  it("GET /readyz returns a Readiness document, ready or not", async () => {
+    const up = buildApp({ readiness: { database: async () => {} } });
+    const down = buildApp({
+      readiness: {
+        database: async () => {
+          throw new Error("down");
+        },
+      },
+    });
+    validate("Readiness", (await up.inject("/readyz")).json());
+    validate("Readiness", (await down.inject("/readyz")).json());
   });
 
   it("errors are Problem documents", async () => {
-    const validate = ajv.compile(schemaOf("Problem"));
-    const response = await fetch(`${base}/missing`);
-    expect(response.headers.get("content-type")).toMatch(/^application\/problem\+json/);
-    const body: unknown = await response.json();
-    expect(validate(body), JSON.stringify(validate.errors)).toBe(true);
+    const response = await buildApp().inject("/missing");
+    expect(response.headers["content-type"]).toMatch(/^application\/problem\+json/);
+    validate("Problem", response.json());
+  });
+
+  it("every response carries an X-Request-Id that the contract accepts", async () => {
+    const response = await buildApp().inject("/healthz");
+    expect(response.headers["x-request-id"]).toMatch(/^[A-Za-z0-9._:-]{1,128}$/);
   });
 });

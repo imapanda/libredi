@@ -1,4 +1,15 @@
 import { runService } from "@libredi/service-kit";
-import { createServer, SERVICE } from "./server.ts";
+import { type ApiServer, createApiServer, SERVICE } from "./server.ts";
 
-await runService({ service: SERVICE, createServer });
+// Built only when the service starts: `main healthcheck` must stay a cheap probe.
+let api: ApiServer | undefined;
+await runService({
+  service: SERVICE,
+  createServer: async () => {
+    api = await createApiServer();
+    return api.server;
+  },
+  onClose: async () => {
+    await api?.close();
+  },
+});
