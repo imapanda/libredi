@@ -21,6 +21,7 @@ export interface Components {
     NewApiToken: NewApiToken;
     CreatedApiToken: CreatedApiToken;
     Message: Message;
+    MessageList: MessageList;
     Problem: Problem;
   };
 }
@@ -110,6 +111,13 @@ export interface Message {
    */
   duplicateOf: string | null;
   receivedAt: string;
+}
+export interface MessageList {
+  items: Message[];
+  /**
+   * Where the next page starts, or null on the last page.
+   */
+  nextCursor: string | null;
 }
 /**
  * Problem details for HTTP APIs (RFC 9457).
