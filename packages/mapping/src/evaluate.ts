@@ -125,6 +125,31 @@ const tooLong = (maxStringLength: number): MappingError =>
  * limit: `$pad("", 500000000)` would allocate it in one step, which the memory limit of a worker
  * cannot stop (V8 then aborts the whole process).
  */
+/** What JSONata's `$toMillis` accepts without a picture: an ISO 8601 date, time optional. */
+const ISO_8601 =
+  /^\d{4}(-[01]\d)?(-[0-3]\d)?(T[0-2]\d:[0-5]\d:[0-5]\d)?(\.\d+)?([+-][0-2]\d:?[0-5]\d|Z)?$/;
+const WITHOUT_OFFSET = /T[^Z+-]*$/;
+
+/** JSONata's own `$toMillis`, for a timestamp read with a picture, which does not use the clock. */
+const builtinToMillis = jsonata("$toMillis($timestamp, $picture)");
+
+/**
+ * `$toMillis` that reads a timestamp without an offset as UTC: JSONata hands it to `Date.parse`,
+ * which reads it in the time zone of the machine, so the same mapping would give another result
+ * on another server or in the browser.
+ */
+async function toMillisUtc(timestamp: unknown, picture?: unknown): Promise<number | undefined> {
+  if (timestamp === undefined) return undefined;
+  if (picture !== undefined) {
+    return (await builtinToMillis.evaluate({}, { timestamp, picture })) as number | undefined;
+  }
+  if (typeof timestamp !== "string" || !ISO_8601.test(timestamp)) {
+    // The error JSONata gives, so that the message is the same as with its own function.
+    throw { code: "D3110", value: timestamp, stack: new Error().stack };
+  }
+  return Date.parse(WITHOUT_OFFSET.test(timestamp) ? `${timestamp}Z` : timestamp);
+}
+
 function boundedPad(maxPadLength: number) {
   return (text: string | undefined, width: number, char?: string): string | undefined => {
     if (text === undefined) return undefined;
@@ -179,6 +204,7 @@ function compileExpression(source: string, field: string, limits: Limits): Expre
     });
   }
   expression.registerFunction("pad", boundedPad(limits.maxPadLength), "<s-ns?:s>");
+  expression.registerFunction("toMillis", toMillisUtc, "<s-s?:n>");
   expression.registerFunction("join", boundedJoin(limits.maxStringLength), "<a<s>s?:s>");
   // Every step: doubling a string with & would otherwise reach hundreds of megabytes in a few
   // steps, and the first use of it would allocate them at once. Reading the length is free.
