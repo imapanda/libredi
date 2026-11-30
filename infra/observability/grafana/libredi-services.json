@@ -117,7 +117,7 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 8,
+        "w": 6,
         "x": 0,
         "y": 10
       },
@@ -136,7 +136,7 @@
       },
       "targets": [
         {
-          "expr": "sum by (service) (rate(http_server_requests_total[5m]))",
+          "expr": "sum by (service) (rate(libredi_http_requests_total[5m]))",
           "legendFormat": "{{service}}",
           "datasource": {
             "type": "prometheus",
@@ -157,8 +157,8 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 8,
-        "x": 8,
+        "w": 6,
+        "x": 6,
         "y": 10
       },
       "fieldConfig": {
@@ -176,7 +176,7 @@
       },
       "targets": [
         {
-          "expr": "sum by (service) (rate(http_server_requests_total{status=~\"5..\"}[5m])) / sum by (service) (rate(http_server_requests_total[5m]))",
+          "expr": "sum by (service) (rate(libredi_http_requests_total{status=~\"5..\"}[5m])) / sum by (service) (rate(libredi_http_requests_total[5m]))",
           "legendFormat": "{{service}}",
           "datasource": {
             "type": "prometheus",
@@ -197,8 +197,8 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 8,
-        "x": 16,
+        "w": 6,
+        "x": 12,
         "y": 10
       },
       "fieldConfig": {
@@ -216,7 +216,47 @@
       },
       "targets": [
         {
-          "expr": "histogram_quantile(0.95, sum by (service, le) (rate(http_server_request_duration_seconds_bucket[5m])))",
+          "expr": "histogram_quantile(0.95, sum by (service, le) (rate(libredi_http_request_duration_seconds_bucket[5m])))",
+          "legendFormat": "{{service}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Requests in flight",
+      "description": "Requests being handled, by service.",
+      "id": 7,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 18,
+        "y": 10
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum by (service) (libredi_http_requests_in_flight)",
           "legendFormat": "{{service}}",
           "datasource": {
             "type": "prometheus",
@@ -229,7 +269,7 @@
     {
       "type": "row",
       "title": "Resources",
-      "id": 7,
+      "id": 8,
       "collapsed": false,
       "gridPos": {
         "h": 1,
@@ -241,17 +281,57 @@
     },
     {
       "type": "timeseries",
-      "title": "Memory",
-      "description": "Resident memory of each replica.",
-      "id": 8,
+      "title": "CPU",
+      "description": "CPU time per second of each replica: 1 is one core in full use.",
+      "id": 9,
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
       },
       "gridPos": {
         "h": 8,
-        "w": 8,
+        "w": 6,
         "x": 0,
+        "y": 19
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
+      "targets": [
+        {
+          "expr": "rate(process_cpu_seconds_total{job=\"libredi\"}[5m])",
+          "legendFormat": "{{service}} {{instance}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Memory",
+      "description": "Resident memory of each replica.",
+      "id": 10,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 6,
         "y": 19
       },
       "fieldConfig": {
@@ -283,15 +363,15 @@
       "type": "timeseries",
       "title": "Heap",
       "description": "JavaScript heap in use, by replica: a heap that only grows is a leak.",
-      "id": 9,
+      "id": 11,
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
       },
       "gridPos": {
         "h": 8,
-        "w": 8,
-        "x": 8,
+        "w": 6,
+        "x": 12,
         "y": 19
       },
       "fieldConfig": {
@@ -321,17 +401,17 @@
     },
     {
       "type": "timeseries",
-      "title": "Event loop delay, 99th percentile",
-      "description": "A delay that grows means a replica is overloaded.",
-      "id": 10,
+      "title": "Event loop lag, 99th percentile",
+      "description": "A lag that grows means a replica is overloaded.",
+      "id": 12,
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
       },
       "gridPos": {
         "h": 8,
-        "w": 8,
-        "x": 16,
+        "w": 6,
+        "x": 18,
         "y": 19
       },
       "fieldConfig": {
@@ -349,13 +429,75 @@
       },
       "targets": [
         {
-          "expr": "nodejs_eventloop_delay_p99_seconds{job=\"libredi\"}",
+          "expr": "nodejs_eventloop_lag_seconds{job=\"libredi\"}",
           "legendFormat": "{{service}} {{instance}}",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
           },
           "refId": "A"
+        }
+      ]
+    },
+    {
+      "type": "row",
+      "title": "Traces",
+      "id": 13,
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 27
+      },
+      "panels": []
+    },
+    {
+      "type": "timeseries",
+      "title": "Spans per minute",
+      "description": "Sent to the collector, and lost (an export that failed or a full queue).",
+      "id": 14,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 28
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum by (service) (rate(tracing_spans_exported_total[5m])) * 60",
+          "legendFormat": "exported {{service}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "A"
+        },
+        {
+          "expr": "sum by (service) (rate(tracing_spans_dropped_total[5m])) * 60",
+          "legendFormat": "dropped {{service}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "B"
         }
       ]
     }

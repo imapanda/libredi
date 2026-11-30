@@ -7,9 +7,9 @@ describes them in `docs/observability.md`).
 | File | Shows |
 | --- | --- |
 | [`prometheus.yml`](../infra/observability/prometheus/prometheus.yml) | A scrape configuration for the Compose stack: every replica of each service, labelled `service` |
-| [`alerts.yml`](../infra/observability/prometheus/alerts.yml) | A service down, a queue not drained, failing jobs, more than 5 % server errors; and, once the worker exposes them, failed messages and overdue acknowledgements |
-| [`libredi-services.json`](../infra/observability/grafana/libredi-services.json) | Replicas up, requests per second, server errors, latency, memory, heap and event loop delay, by service |
-| [`libredi-messages.json`](../infra/observability/grafana/libredi-messages.json) | Queues (depth, wait, outcome, duration of jobs) and, once exposed, messages, translation and transports |
+| [`alerts.yml`](../infra/observability/prometheus/alerts.yml) | A service down, a queue not drained, failing jobs, dead-lettered jobs, more than 5 % server errors; and, once the worker exposes them, failed messages and overdue acknowledgements |
+| [`libredi-services.json`](../infra/observability/grafana/libredi-services.json) | Replicas up, requests per second, server errors, latency, requests in flight, CPU, memory, heap, event loop lag and spans, by service |
+| [`libredi-messages.json`](../infra/observability/grafana/libredi-messages.json) | Queues (depth, oldest job, wait, outcome and duration of jobs) and, once exposed, messages, translation and transports |
 
 ## Use
 
@@ -22,16 +22,21 @@ describes them in `docs/observability.md`).
 
 ## Metrics the dashboards read
 
-From `@libredi/service-kit`, for every service (see its documentation for the details):
+From `@libredi/service-kit`, for every service, with the names of its documentation
+(`docs/observability.md`), which are final:
 
 | Metric | Labels | Panels |
 | --- | --- | --- |
 | `up` (Prometheus itself) | `service` | Replicas up; alert when none answers |
-| `http_server_requests_total`, `http_server_request_duration_seconds` | `method`, `route`, `status` | Requests, server errors, latency |
-| `process_resident_memory_bytes`, `nodejs_heap_used_bytes`, `nodejs_eventloop_delay_p99_seconds` | | Memory, heap, event loop delay |
-| `libredi_queue_depth` | `queue` | Depth; a queue not drained |
-| `libredi_jobs_total` | `queue`, `type`, `outcome` (`ok`, `error`) | Jobs by outcome; failing jobs |
+| `libredi_http_requests_total` | `method`, `route`, `status` | Requests, server errors; alert above 5 % of 5xx |
+| `libredi_http_request_duration_seconds` | `method`, `route` | Latency |
+| `libredi_http_requests_in_flight` | | Requests in flight |
+| `process_cpu_seconds_total`, `process_resident_memory_bytes`, `nodejs_heap_used_bytes`, `nodejs_eventloop_lag_seconds` | | CPU, memory, heap, event loop lag |
+| `libredi_queue_depth` | `queue` | Depth |
+| `libredi_queue_oldest_message_age_seconds` | `queue` | Oldest job waiting; alert when a queue is not drained |
+| `libredi_jobs_total` | `queue`, `type`, `outcome` (`succeeded`, `retried`, `dead_lettered`) | Jobs by outcome; alerts on failing and dead-lettered jobs |
 | `libredi_job_wait_seconds`, `libredi_job_duration_seconds` | `queue`, `type` | Wait in the queue, duration of jobs |
+| `tracing_spans_exported_total`, `tracing_spans_dropped_total` | | Spans sent and lost |
 
 **Proposed**, for the services that do the work, which do not expose them yet. The panels that read
 them stay empty until then; rename here if their authors choose other names:
