@@ -7,7 +7,12 @@ export interface ServiceOptions {
   /** Name reported by /healthz and in logs, for example "api". */
   readonly service: string;
   /** Builds the HTTP server. Defaults to a server that only answers /healthz. */
-  readonly createServer?: () => Server;
+  readonly createServer?: () => Server | Promise<Server>;
+  /**
+   * Releases what the service holds (application hooks, pools) once the server has stopped and
+   * the requests in flight have finished.
+   */
+  readonly onClose?: () => Promise<void>;
   /** Port to listen on; 0 picks a free one. Defaults to the PORT variable, then 8080. */
   readonly port?: number;
   /** Interface to listen on. Defaults to every interface (needed inside a container). */
@@ -33,7 +38,8 @@ function listeningPort(server: Server): number {
 }
 
 export async function startService(options: ServiceOptions): Promise<RunningService> {
-  const server = options.createServer?.() ?? createHealthServer({ service: options.service });
+  const server =
+    (await options.createServer?.()) ?? createHealthServer({ service: options.service });
   const port = options.port ?? readPort();
   const host = options.host ?? "0.0.0.0";
 
@@ -53,7 +59,7 @@ export async function startService(options: ServiceOptions): Promise<RunningServ
         server.close((error) => (error ? reject(error) : resolve()));
         server.closeIdleConnections();
         setTimeout(() => server.closeAllConnections(), FORCE_CLOSE_AFTER_MS).unref();
-      });
+      }).then(() => options.onClose?.());
       return closing;
     },
   };
