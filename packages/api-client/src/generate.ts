@@ -88,6 +88,10 @@ export function typeOf(schema: Schema | undefined, where: string): string {
 }
 
 const identifier = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+// Path templates are written into the generated code: only plain segments and {name} parameters.
+const pathTemplate =
+  /^\/(?:[A-Za-z0-9._~-]+|\{[A-Za-z_]\w*\})(?:\/(?:[A-Za-z0-9._~-]+|\{[A-Za-z_]\w*\}))*$/;
+const summaryText = /^[^\r\n*/]*$/;
 const key = (name: string) => (identifier.test(name) ? name : JSON.stringify(name));
 
 function objectType(parameters: readonly Parameter[], where: string): string {
@@ -162,8 +166,13 @@ function operationSource(method: string, path: string, operation: Operation): Op
     input.length === 0
       ? `options?: CallOptions`
       : `input${required ? "" : "?"}: { ${input.join("; ")} }, options?: CallOptions`;
+  if (!pathTemplate.test(path)) throw new Error(`${where}: the path has unsupported characters`);
+  if (operation.summary !== undefined && !summaryText.test(operation.summary)) {
+    throw new Error(`${where}: the summary must be one line without "*" or "/"`);
+  }
   const summary = operation.summary === undefined ? [] : [`  /** ${operation.summary}. */`];
-  const route = `{ method: ${JSON.stringify(method.toUpperCase())}, path: ${JSON.stringify(path)}, statuses: [${statuses.join(", ")}] }`;
+  // Both are checked above against strict patterns, so they are safe inside quotes.
+  const route = `{ method: "${method.toUpperCase()}", path: "${path}", statuses: [${statuses.join(", ")}] }`;
   const call =
     input.length === 0
       ? `(options) => transport.call(${route}, undefined, options)`
