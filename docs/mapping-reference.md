@@ -154,8 +154,9 @@ Pitfalls:
 
 `$eval`, `$now`, `$millis`, `$random` and `$shuffle` are not available: the result must depend on
 the input alone. A document is also stopped by limits on time (1 s), recursion depth, sequence
-length, string length, padding and memory; [`@libredi/mapping`](../packages/mapping/README.md#what-a-mapping-cannot-do) lists them
-with their error codes.
+length, string length, padding and memory;
+[`@libredi/mapping`](../packages/mapping/README.md#what-a-mapping-cannot-do) lists them with their
+error codes.
 
 ## Testing and reviewing
 
