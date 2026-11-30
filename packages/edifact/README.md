@@ -698,6 +698,32 @@ position in the terms of the registry (segment, tag, element, component counted 
   arbitrary bytes, on random envelopes and on real samples that are cut, bent, joined or have a
   byte changed.
 
+## StAEDI as an oracle
+
+`scripts/staedi-oracle.sh` (and the CI job `EDIFACT oracle (StAEDI)`, when the engine, the samples,
+the reference flows or the oracle change) has [StAEDI](https://github.com/xlate/staedi) 1.26.7
+(Apache-2.0), an EDIFACT reader written in Java by others, read the same files as the engine:
+
+- the sample corpus, valid and invalid;
+- the fixtures of the reference flows (`examples/flows/*/fixtures/*.edi`);
+- what the engine **writes**: the interchange `buildInterchange` makes back from each valid sample
+  but CONTRL (`oracle/oracle.ts build`, as the document tests do).
+
+StAEDI is given no message schema (they would come from the UN directories, which the repository
+does not hold, [ADR 7](../../docs/adr/0007-standards-licensing.md)), so it judges the file and the
+envelopes: the service string, the characters, a file cut short, the values of UNB, and the counts
+and references of UNT, UNE and UNZ. `oracle/oracle.ts compare` puts both verdicts in the same words
+(`count@UNT`, `character@NAD`, `end-of-file`...) and, when both read the whole file, compares every
+segment and element (trailing empty components and elements aside). It reads each file in the
+encoding its UNB names (UNOC as ISO 8859-1, UNOW as UTF-8), as a receiver would configure it.
+
+Today 58 of the 64 files agree in full; the 6 others are the UNOW files, and each difference is
+listed with its reason in [`oracle/known-differences.json`](oracle/known-differences.json): all three
+are limits of StAEDI (no UNOW in its syntax 4 control schema, no character outside the Basic
+Multilingual Plane, and malformed UTF-8 replaced without a word). A difference that is not listed,
+or a listed one that no longer happens, fails the job. The jar is checked against its SHA-256 and
+runs in a JDK image pinned by digest, without network.
+
 ## Benchmark
 
 ```bash

@@ -163,6 +163,7 @@ jobs:
       ts-services: ${{ steps.plan.outputs.ts-services }}
       connectors: ${{ steps.plan.outputs.connectors }}
       fuzz: ${{ steps.plan.outputs.fuzz }}
+      oracle: ${{ steps.plan.outputs.oracle }}
       performance: ${{ steps.plan.outputs.performance }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -229,6 +230,15 @@ jobs:
               - 'samples/edifact/**'
               - 'contracts/registry/**'
               - 'contracts/overrides/**'
+            # What StAEDI reads and what it is compared with: the engine, the files and the oracle.
+            oracle:
+              - '.github/workflows/ci.yml'
+              - '.nvmrc'
+              - 'packages/edifact/**'
+              - 'samples/edifact/**'
+              - 'examples/flows/**'
+              - 'tools/staedi-oracle/**'
+              - 'scripts/staedi-oracle.sh'
             # The engine has no dependency: only its code, the harness and the Node.js version count.
             performance:
               - '.github/workflows/ci.yml'
@@ -249,13 +259,14 @@ jobs:
         run: |
           # A manual run has no base to compare with: check everything.
           if [ "$EVENT" = workflow_dispatch ]; then
-            CHANGES='["workspace","compose","api","worker","translator","mcp","connectors","fuzz","performance"]'
+            CHANGES='["workspace","compose","api","worker","translator","mcp","connectors","fuzz","oracle","performance"]'
           fi
           {
             echo "workspace=$(jq 'any(.[]; . == "workspace")' <<< "$CHANGES")"
             echo "compose=$(jq 'any(.[]; . == "compose")' <<< "$CHANGES")"
             echo "connectors=$(jq 'any(.[]; . == "connectors")' <<< "$CHANGES")"
             echo "fuzz=$(jq 'any(.[]; . == "fuzz")' <<< "$CHANGES")"
+            echo "oracle=$(jq 'any(.[]; . == "oracle")' <<< "$CHANGES")"
             echo "performance=$(jq 'any(.[]; . == "performance")' <<< "$CHANGES")"
             echo "ts-services=$(jq -c '[.[] | select(IN("api", "worker", "translator", "mcp"))]' <<< "$CHANGES")"
           } >> "$GITHUB_OUTPUT"
@@ -311,6 +322,27 @@ jobs:
       - run: pnpm install --frozen-lockfile --filter "@libredi/edifact..."
       - name: Fuzz the engine (the seed and the runs are in the report of a failure)
         run: pnpm --filter @libredi/edifact exec vitest run src/fuzz.test.ts
+
+  # StAEDI, an independent EDIFACT reader in Java, reads the corpus, the fixtures of the reference
+  # flows and the interchanges Libredi builds; its verdict on the file and the envelopes, and the
+  # segments it sees, are compared with the engine's (#53). The table goes to the summary of the run.
+  oracle:
+    name: EDIFACT oracle (StAEDI)
+    needs: changes
+    if: needs.changes.outputs.oracle == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+      - name: Compare the engine with StAEDI
+        run: scripts/staedi-oracle.sh
 
   # The performance gate: the engine of the pull request against the engine of its base, measured
   # alternately on this one machine, so that the noise of a shared runner mostly cancels. It fails
@@ -469,6 +501,7 @@ jobs:
       - changes
       - workspace
       - fuzz
+      - oracle
       - performance
       - typescript-service
       - connectors
