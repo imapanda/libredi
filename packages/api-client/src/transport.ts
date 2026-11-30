@@ -77,7 +77,9 @@ export function buildUrl(baseUrl: string, route: Route, input: CallInput | undef
     if (value !== undefined) query.append(name, String(value));
   }
   const search = query.size > 0 ? `?${query.toString()}` : "";
-  return `${baseUrl.replace(/\/+$/, "")}${path}${search}`;
+  let base = baseUrl;
+  while (base.endsWith("/")) base = base.slice(0, -1);
+  return `${base}${path}${search}`;
 }
 
 function isProblem(value: unknown): value is Problem {

@@ -91,6 +91,28 @@ describe("generated operations", () => {
       /add a component/,
     ],
     [
+      "a path with characters that need escaping",
+      {
+        '/a"b': {
+          get: { operationId: "a", responses: { "200": { content: { "application/json": {} } } } },
+        },
+      },
+      /unsupported characters/,
+    ],
+    [
+      "a summary that would end the comment",
+      {
+        "/a": {
+          get: {
+            operationId: "a",
+            summary: "x */ y",
+            responses: { "200": { content: { "application/json": {} } } },
+          },
+        },
+      },
+      /summary/,
+    ],
+    [
       "an operation with only problem responses",
       { "/a": { get: { operationId: "a", responses: { default: problem } } } },
       /no response with a JSON body/,
