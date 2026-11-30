@@ -110,10 +110,11 @@ What a flow file says beyond that (the ERP format, the envelope of outbound inte
 - **Duplicates are refused by the database** (#77, ADR 5): a partial unique index allows one
   original per environment, direction, partner and content hash (two partners may send the same
   bytes; a message whose partner is not known yet counts as one partner, `NULLS NOT DISTINCT`), and
-  one original interchange per environment, direction, sender, recipient and control reference. A resend is still recorded,
-  with `duplicate_of`, so that it can be seen and explained; a row that is a duplicate is outside
-  the unique indexes. A message is a duplicate if and only if it has an original, never itself;
-  an interchange's `duplicate_of` is set when it is recorded and cannot be changed afterwards. Outbound, the same index is the last guard against a reference used twice.
+  one original interchange per environment, direction, sender, recipient and control reference. A
+  resend is still recorded, with `duplicate_of`, so that it can be seen and explained; a row that is
+  a duplicate is outside the unique indexes. A message is a duplicate if and only if it has an
+  original, never itself; an interchange's `duplicate_of` is set when it is recorded and cannot be
+  changed afterwards. Outbound, the same index is the last guard against a reference used twice.
 - **One environment per message**: composite foreign keys tie a message to the environment of its
   flow and endpoint, and an interchange to the environment and direction of its message, so that
   no row can claim another environment to escape a duplicate index or reach another flow.
@@ -213,14 +214,14 @@ works in a database of its own, copied from a template.
   started at once apply each migration once; a failing migration leaves nothing and can be fixed;
   a changed or misnumbered migration is refused; versions from a newer release are reported.
 - **Constraints and privileges**: one original per content and per interchange reference, with
-  duplicates recorded, the same bytes from two partners, a message without a partner, an
-  interchange that claims another environment; a message that would enter beyond `received`;
-  the HOT updates of three steps, measured; the whole lifecycle through `record_transition` as the worker, a move the
-  lifecycle does not have, a message no longer in the expected state, the error kept and cleared
-  on replay; the worker cannot read the tables of the api, the api cannot change a state directly,
-  write a transition, move a counter back or change an audit entry, no service writes in `public`
-  or another service's schema; a queue created by a migration used by the services it was granted
-  to, and refused to the others; a promoted mapping version frozen.
+  duplicates recorded, the same bytes from two partners, a message without a partner, an interchange
+  that claims another environment; a message that would enter beyond `received`; the HOT updates of
+  three steps, measured; the whole lifecycle through `record_transition` as the worker, a move the
+  lifecycle does not have, a message no longer in the expected state, the error kept and cleared on
+  replay; the worker cannot read the tables of the api, the api cannot change a state directly,
+  write a transition, move a counter back or change an audit entry, no service writes in `public` or
+  another service's schema; a queue created by a migration used by the services it was granted to,
+  and refused to the others; a promoted mapping version frozen.
 - **Numbering**: a [fast-check](https://fast-check.dev) property runs up to 40 transactions at once
   on 8 connections, for two partners and both kinds of counter, each allocating as the worker,
   holding the counter a few milliseconds, then committing or rolling back: the committed references
