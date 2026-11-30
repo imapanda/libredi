@@ -237,8 +237,8 @@ and, outbound, the envelope it names. The direction is that of the flow.
   validated before anything is written: an interchange with errors is not written. Give the files
   of a format with several files each under the name the format gives it.
 - The output goes to standard output, or to `--output`: a file, or, for a format of several files,
-  a folder where each keeps its name. Bytes are written as they are: a CSV in Windows-1252 stays
-  Windows-1252.
+  a folder, which must exist, where each keeps its name. Bytes are written as they are: a CSV in
+  Windows-1252 stays Windows-1252.
 
 ```bash
 # An order from a distributor to the CSV of the ERP.

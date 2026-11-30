@@ -94,6 +94,58 @@ describe("libredi convert", () => {
     expect(missing.err).toContain("this flow writes 2 files: give a folder with --output");
   });
 
+  it("refuses a format whose file names are not plain names, before writing anything (3)", async () => {
+    const format = (
+      await readFile(`${root}contracts/erp-formats/v1/examples/order-two-files.csv.yaml`, "utf8")
+    ).replace("- name: order-lines.csv", "- name: ../order-lines.csv");
+    await write("escaping.csv.yaml", format);
+    const flow = await write(
+      "escaping.flow.yaml",
+      `formatVersion: 1\nname: Escaping\nmappings: [${ORDERS}orders.mapping.yaml]\nformat: escaping.csv.yaml\n`,
+    );
+    const folder = join(work, "escaping");
+    await mkdir(folder);
+    const ran = await convert(`${ORDERS}fixtures/po-0100.edi`, "--flow", flow, "--output", folder);
+    expect(ran.status).toBe(3);
+    expect(ran.err).toBe(
+      "libredi: the format names a file ../order-lines.csv, which is not a plain file name\n",
+    );
+    await expect(readFile(join(folder, "order-headers.csv"))).rejects.toThrow("ENOENT");
+  });
+
+  it("adds up a line spread over two pallets, and refuses pallets given to some rows only", async () => {
+    const DESADV = `${flows}csv-to-desadv/`;
+    const header = (await readFile(`${DESADV}fixtures/des-0001.csv`, "utf8")).split("\n")[0];
+    const row = (sscc: string, quantity: string) =>
+      `DES-0009,2030-10-20,,PO-0009,9520000000035,9520000000011,,${sscc},1,9520000010010,${quantity},PCE,`;
+    const run = async (rows: string[]) => {
+      const csv = await write("despatch.csv", `${[header, ...rows].join("\n")}\n`);
+      return convert(
+        csv,
+        "--flow",
+        `${DESADV}flow.yaml`,
+        "--reference",
+        "R",
+        "--prepared-at",
+        "2030-10-20T08:30",
+      );
+    };
+    const split = await run([row("395200000000000012", "40"), row("395200000000000029", "8")]);
+    expect([split.status, split.err]).toEqual([0, ""]);
+    const text = Buffer.from(split.bytes).toString("latin1");
+    expect(text).toContain(
+      "CPS+1'PAC+1++PX'PCI+33E'GIN+BJ+395200000000000012'LIN+1++9520000010010:EN'QTY+12:40:PCE'".replaceAll(
+        "'",
+        "'\n",
+      ),
+    );
+    expect(text).toContain("CPS+2'");
+    expect(text).toContain("CNT+2:1'");
+    const mixed = await run([row("395200000000000012", "40"), row("", "8")]);
+    expect(mixed.status).toBe(1);
+    expect(mixed.err).toContain("some rows have an SSCC and others none");
+  });
+
   it("refuses an EDIFACT file with errors, or with another message (1)", async () => {
     const invalid = await convert(
       samplePath("invalid", "missing-mandatory-element"),

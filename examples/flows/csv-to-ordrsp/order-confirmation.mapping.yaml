@@ -2,8 +2,9 @@
 formatVersion: 1
 name: ERP order confirmation (CSV) to order response
 description: >-
-  Drafted by an AI assistant from the export guide of the ERP, to be reviewed. Reads the rows of
-  the confirmation file, one per order line, and builds the canonical order response.
+  Reads the rows of the confirmation file, one per order line, and builds the canonical order
+  response. A copy of contracts/mapping/examples/csv-to-order-response.mapping.yaml, reviewed for
+  the flow: an unknown unit is refused, and a rejected line without a confirmed quantity has 0.
 version: 1
 flow:
   direction: inbound
@@ -74,13 +75,14 @@ fields:
           value:
             expression: ordered_qty
           unit:
-            expression: $lookup($lookups.units, unit)
+            expression: 'unit ? ($lookup($lookups.units, unit) ?? $error("unknown unit " & unit))'
       confirmedQuantity:
         fields:
           value:
-            expression: confirmed_qty
+            expression: 'confirmed_qty ?? (status_code = "R" ? "0")'
+            note: A rejected line often comes without a confirmed quantity; it is 0.
           unit:
-            expression: $lookup($lookups.units, unit)
+            expression: 'unit ? ($lookup($lookups.units, unit) ?? $error("unknown unit " & unit))'
       unitPrice:
         fields:
           amount:

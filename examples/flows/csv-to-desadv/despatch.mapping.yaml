@@ -44,18 +44,30 @@ fields:
       type: { expression: '"order"' }
       value: { expression: $ }
   lines:
-    forEach: rows
+    forEach: $distinct(rows.line)
+    note: >-
+      A line can be spread over several pallets, one row each: the despatch line adds their
+      quantities up, and each pallet keeps its own part in its contents.
     fields:
-      lineNumber: { expression: $number(line) }
+      lineNumber: { expression: $number($) }
       product:
         fields:
-          gtin: { expression: gtin }
+          gtin: { expression: '($line := $; $root.rows[line = $line][0].gtin)' }
       quantity:
         fields:
-          value: { expression: quantity }
-          unit: { expression: unit }
+          value:
+            expression: >-
+              ($rows := ($line := $; $root.rows[line = $line]);
+              $count($rows) = 1 ? $rows.quantity : $string($sum($rows.$number(quantity))))
+            note: >-
+              One row keeps its quantity as written; several are added up as numbers, which is
+              exact for whole quantities.
+          unit: { expression: '($line := $; $root.rows[line = $line][0].unit)' }
   packages:
-    forEach: $distinct(rows.sscc)
+    forEach: >-
+      $count(rows[sscc]) > 0 and $count(rows[sscc]) < $count(rows)
+        ? $error("some rows have an SSCC and others none: give every row its pallet, or none")
+        : $distinct(rows.sscc)
     fields:
       type: { expression: '"pallet"' }
       sscc: { expression: $ }
@@ -116,3 +128,23 @@ fixtures:
           contents:
             - { lineNumber: 1, quantity: { value: "48", unit: PCE }, batchNumber: LOT-0001 }
             - { lineNumber: 2, quantity: { value: "24", unit: PCE } }
+  - name: a line spread over two pallets
+    input:
+      rows:
+        - { despatch_number: DES-0003, despatch_date: "2030-10-20", sscc: "395200000000000012", line: "1", gtin: "9520000010010", quantity: "40", unit: PCE }
+        - { despatch_number: DES-0003, despatch_date: "2030-10-20", sscc: "395200000000000029", line: "1", gtin: "9520000010010", quantity: "8", unit: PCE }
+    expected:
+      documentType: despatchAdvice
+      schemaVersion: 1
+      documentNumber: DES-0003
+      issueDate: "2030-10-20"
+      despatchDate: "2030-10-20"
+      lines:
+        - { lineNumber: 1, product: { gtin: "9520000010010" }, quantity: { value: "48", unit: PCE } }
+      packages:
+        - type: pallet
+          sscc: "395200000000000012"
+          contents: [{ lineNumber: 1, quantity: { value: "40", unit: PCE } }]
+        - type: pallet
+          sscc: "395200000000000029"
+          contents: [{ lineNumber: 1, quantity: { value: "8", unit: PCE } }]

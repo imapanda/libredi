@@ -34,11 +34,12 @@ fields:
     expression: >-
       [
         {"e1": {"c1": "137", "c2": $replace($substring(issueDate, 0, 10), "-", ""), "c3": "102"}},
-        despatchDate ? {"e1": {"c1": "11", "c2": $replace(despatchDate, "-", ""), "c3": "102"}},
+        despatchDate
+          ? {"e1": {"c1": "11", "c2": $replace($substring(despatchDate, 0, 10), "-", ""), "c3": "102"}},
         estimatedDeliveryDate
-          ? {"e1": {"c1": "132", "c2": $replace(estimatedDeliveryDate, "-", ""), "c3": "102"}}
+          ? {"e1": {"c1": "132", "c2": $replace($substring(estimatedDeliveryDate, 0, 10), "-", ""), "c3": "102"}}
       ]
-    note: Dates in format 102 (CCYYMMDD); the time of an issue date is not sent.
+    note: Dates in format 102 (CCYYMMDD); the time of a date and time is not sent.
   SG1:
     forEach: references[type = "order"]
     fields:
@@ -64,7 +65,13 @@ fields:
               c1: { expression: party.gln }
               c3: { expression: 'party.gln ? "9"' }
   SG10:
-    forEach: 'packages ? packages : {"contents": lines.{"lineNumber": lineNumber, "quantity": quantity}}'
+    forEach: >-
+      $exists(packages.packages)
+        ? $error("packages inside packages are not supported by this mapping: one level only")
+        : packages ? packages : {"contents": lines.{"lineNumber": lineNumber, "quantity": quantity}}
+    note: >-
+      One hierarchy level: the distributor receives pallets only. A despatch whose pallets hold
+      cartons is refused rather than written without them.
     fields:
       CPS:
         fields:
@@ -77,7 +84,9 @@ fields:
               e1: { expression: '"1"' }
               e3:
                 fields:
-                  c1: { expression: '$lookup($lookups.packageTypes, type)' }
+                  c1:
+                    expression: >-
+                      $lookup($lookups.packageTypes, type) ?? $error("unknown package type " & type)
           SG13:
             forEach: sscc
             fields:

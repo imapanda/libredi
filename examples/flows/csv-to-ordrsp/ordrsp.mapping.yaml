@@ -40,9 +40,9 @@ fields:
       [
         {"e1": {"c1": "137", "c2": $replace($substring(issueDate, 0, 10), "-", ""), "c3": "102"}},
         confirmedDeliveryDate
-          ? {"e1": {"c1": "2", "c2": $replace(confirmedDeliveryDate, "-", ""), "c3": "102"}}
+          ? {"e1": {"c1": "2", "c2": $replace($substring(confirmedDeliveryDate, 0, 10), "-", ""), "c3": "102"}}
       ]
-    note: Dates in format 102 (CCYYMMDD); the time of an issue date is not sent.
+    note: Dates in format 102 (CCYYMMDD); the time of a date and time is not sent.
   SG1:
     forEach: references[type = "order"]
     fields:

@@ -85,5 +85,8 @@ fixtures:
   name; outbound, `input` is the files of the format by name and `expected` the EDIFACT file,
   with the `reference` and `preparedAt` it was built with. Paths are relative to the flow file.
 
+A flow file names files to read wherever they are, and its mappings run code, in the sandbox:
+run the flows you trust, as you would a script.
+
 Fixture files are kept byte for byte (`.gitattributes`, `.editorconfig`): an ERP file may have
 CRLF, a byte order mark or another character set.

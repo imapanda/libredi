@@ -146,6 +146,19 @@ export async function convert(argv: readonly string[], context: CliContext): Pro
   }
 
   const names = formatFiles(flow);
+  if (flow.direction === "inbound" && names.length > 1) {
+    if (args.output === undefined) {
+      return usage(`this flow writes ${names.length} files: give a folder with --output`);
+    }
+    // Checked before anything is converted, so that a bad name never leaves half the files.
+    const unsafe = names.find((name) => basename(name) !== name || name === "." || name === "..");
+    if (unsafe !== undefined) {
+      return fail(
+        EXIT.unreadable,
+        `the format names a file ${unsafe}, which is not a plain file name`,
+      );
+    }
+  }
   if (flow.direction === "inbound" && args.inputs.length !== 1) {
     return usage(`an inbound flow converts one EDIFACT file, not ${args.inputs.length}`);
   }
@@ -217,10 +230,7 @@ export async function convert(argv: readonly string[], context: CliContext): Pro
   }
   const output = resolve(cwd, args.output);
   for (const file of outputs) {
-    // A folder for several files, which keep the names of the format.
-    if (outputs.length > 1 && basename(file.name) !== file.name) {
-      return fail(EXIT.failed, `the format names a file ${file.name}, which is not a plain name`);
-    }
+    // A folder for several files, which keep the names of the format (checked above).
     const path = outputs.length === 1 ? output : join(output, file.name);
     try {
       await writeFile(path, file.bytes);
