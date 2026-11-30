@@ -8,7 +8,7 @@ How to build, test and run Libredi on your machine. For how a change reaches `ma
 | Tool | Version | Notes |
 | --- | --- | --- |
 | Docker | Engine 28 or later, with Compose v2 | Runs the whole stack and builds the images. Older engines can expose a port published on `127.0.0.1` to other hosts of the same network. |
-| Node.js | 26.12.1 | Pinned in [`.nvmrc`](../.nvmrc); `engine-strict` refuses other majors. |
+| Node.js | 26.13.1 | Pinned in [`.nvmrc`](../.nvmrc); `engine-strict` refuses other majors. |
 | pnpm | 12.15.0 | Pinned in `package.json` (`packageManager`). Node.js no longer ships Corepack: `npm install --global pnpm@12.15.0`. |
 | Go | 1.27.3 | For `services/connectors` and `tools/codegen`; pinned in their `go.mod`. |
 
@@ -61,7 +61,7 @@ access; only `connectors` can reach partners. `scripts/smoke-compose.sh` checks 
 | `infra/postgres`, `infra/caddy` | Image of PostgreSQL with pgmq; configuration of the reverse proxy. |
 | `compose.yaml`, `.env.example` | The stack on one machine. |
 | `tools/codegen` | Go module that pins the generators of the Go code (`oapi-codegen`, `go-jsonschema`). |
-| `scripts/` | `init-env.sh`, `check-pins.sh`, `check-derived-data.sh`, `generate-go.sh`, `smoke-image.sh`, `smoke-compose.sh`. |
+| `scripts/` | `init-env.sh`, `check-pins.sh`, `check-derived-data.sh`, `generate-go.sh`, `smoke-image.sh`, `scan-image.sh`, `smoke-compose.sh`. |
 
 Services are stubs for now: each answers `GET /healthz` and nothing else. Business logic comes
 with the milestones of the [roadmap](roadmap.md).
@@ -86,6 +86,7 @@ with the milestones of the [roadmap](roadmap.md).
 | `pnpm --filter @libredi/mapping bench` | Throughput of the mapping runner, on the main thread and in the worker pool: see the [README](../packages/mapping/README.md#throughput). |
 | `pnpm --filter @libredi/cli libredi registry build` | Build the EDIFACT definition registry from the UN/ECE directories ([docs](registry-generator.md)). |
 | `scripts/smoke-image.sh api` | Build one image, run it locked down, check health, user and shutdown. |
+| `scripts/scan-image.sh api` | Scan that image for vulnerabilities with Grype (needs `docker`, `jq`, `curl`). |
 | `scripts/smoke-compose.sh` | The acceptance test: whole stack, three workers, routes, network isolation, pgmq. |
 
 Go, from `services/connectors`:
@@ -142,9 +143,12 @@ repository root (the shared packages are in the context); `connectors` builds fr
 directory.
 
 - Multi-stage builds; the TypeScript images ship one bundled `dist/main.js` on
-  `node:26.12.1-alpine`, the Go image one static binary on distroless.
+  `node:26.13.1-alpine`, the Go image one static binary on distroless.
 - Non-root user, no write access needed (Compose runs them read-only, without capabilities).
-- Base images are pinned by tag **and digest**; Dependabot proposes updates.
+- Base images are pinned by tag **and digest**; Dependabot proposes updates. The runtime stage
+  upgrades the Alpine packages (`apk upgrade`) and the Node.js images drop npm.
+- Every image is scanned for vulnerabilities in CI and every week (`scripts/scan-image.sh`,
+  see [CI and release](ci-cd.md)); a new service adds its image to that script.
 - `HEALTHCHECK` runs `main.js healthcheck` (or `connectors healthcheck`), which probes the
   local `/healthz`. Distroless has no `curl` or shell, so the binary checks itself.
 - `org.opencontainers.image.source` points to the repository, so that GitHub Container
@@ -164,7 +168,9 @@ To add a service, copy `services/api` (or `services/connectors`), then:
    [`dependabot.yml`](../.github/dependabot.yml);
 3. add it to `compose.yaml` with its networks, to the
    [Caddyfile](../infra/caddy/Caddyfile) if it must be reachable from outside, to the `case` of
-   `scripts/smoke-image.sh` and to the Dockerfile list of `scripts/check-pins.sh`;
+   `scripts/smoke-image.sh` and `scripts/scan-image.sh`, to the matrix of
+   [`image-scan.yml`](../.github/workflows/image-scan.yml) and to the Dockerfile list of
+   `scripts/check-pins.sh`;
 4. run `pnpm install` and commit the lockfile: the CI and the Docker builds use
    `--frozen-lockfile`.
 
