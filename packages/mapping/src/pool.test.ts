@@ -67,7 +67,13 @@ describe.each(["thread", "process"] as const)("createMappingPool, isolation %s",
 
   // Fills 16 MiB, which a slow runner can take a few seconds over.
   it("stops a document that needs more memory than the limit", { timeout: 15_000 }, async () => {
-    const big = createMappingPool({ size: 1, memoryMb: 16, isolation });
+    // A long time limit: this test is about memory, and a slow runner fills 16 MiB slowly.
+    const big = createMappingPool({
+      size: 1,
+      memoryMb: 16,
+      isolation,
+      limits: { timeoutMs: 10_000 },
+    });
     try {
       await expect(
         big.run(one("$count($keys($merge([1..999999].{$string($): 1})))"), {}),
