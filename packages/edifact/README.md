@@ -655,7 +655,9 @@ It generates a deterministic ORDERS interchange (1,087 orders of 80 lines, 443,4
 throughput and memory. MB means 10^6 bytes. The thresholds are those of the
 [performance gate](../../docs/performance.md#the-gate), which compares a pull request with `main`
 on `bench/gate.ts` (the same figures, steadier and cheaper); `bench/per-message.ts` gives the CPU
-of one order with its 95th percentile, the figure of the rewrite trigger of ADR 4.
+of one order, each on its own, with the 95th percentile of its best case (the pauses of the machine
+left out), the figure the rewrite triggers of the `translator` are checked with
+([ADR 11](../../docs/adr/0011-translator-language-checkpoint.md)).
 
 Measured on 2026-10-24, Node.js 26.12.1, AMD EPYC 9R45 (one core of a shared cloud machine, on a
 quiet moment; runs agree within 5 %, but expect other machines to differ):

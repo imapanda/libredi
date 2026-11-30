@@ -1,95 +1,113 @@
-# 11. Translator language checkpoint after two weeks of milestone 1
+# 11. Translator language checkpoint of milestone 1
 
 - Status: accepted
-- Date: 2026-10-30
+- Date: 2026-11-30
 
 ## Context
 
-[ADR 4](0004-language-per-service.md) chose TypeScript for the `translator` and named three
-triggers for rewriting its core in Rust or Go: a 95th percentile CPU time above about 20 ms per
-typical message, more than about 8 to 10 cores needed, or unbounded memory on large interchanges.
-[ADR 10](0010-service-boundaries-and-communication.md) added an objective of at least 500
-typical orders per second per core and kept Rust as the candidate if the budget is missed. The
-roadmap asks for a checkpoint after two weeks of milestone 1 ([#55](https://github.com/imapanda/libredi/issues/55)).
+[ADR 4](0004-language-per-service.md) chose TypeScript for the `translator` and gave it rewrite
+triggers; [languages](../research/languages.md#rewrite-triggers), which ADR 4 relies on, states them
+in full, and [ADR 10](0010-service-boundaries-and-communication.md) added an objective:
 
-Two weeks in, the engine of milestone 1 exists: the tokenizer, splitter, parser, serializer,
-validator with registries and overrides, CONTRL, and the mapping runner of milestone 2 has landed
-early. The `translator` service itself is still a skeleton, and there is no inbound EDIFACT mapping
-yet, so the figures below are those of the parts the translator will run, taken separately and
-added up. All of them are on generated orders (invented data of the shape measured in
-[languages](../research/languages.md): a typical order of 80 lines is 8.3 KiB), never partner data.
+1. a 95th percentile of CPU above about 20 ms per typical 50 KB message, with validation and
+   mapping;
+2. more than about 8 to 10 cores needed;
+3. memory that cannot be bounded on large interchanges;
+4. JSONata above about 70 % of profiles after caching and pooling;
+5. objective of ADR 10: at least 500 typical orders per second per core, with Rust the candidate if
+   the budget is missed.
 
-Measured on 2026-10-29 and 2026-10-30, Node.js 26.12.1, AMD EPYC 9R45 (16 vCPUs of a shared cloud
-machine, quiet), one core, x64. Reproduce with `node --expose-gc bench/per-message.ts --lines=N` in
-`packages/edifact`, `node bench/run.ts` in `packages/mapping`, and `node --expose-gc bench/run.ts`
-in `packages/edifact`.
+The roadmap asks for a checkpoint on milestone 1 ([#55](https://github.com/imapanda/libredi/issues/55)).
+It was run later than two weeks in, with more than milestone 1 to measure: the tokenizer, splitter,
+parser, serializer, validator with registries and partner overrides, CONTRL, the mapping runner and
+the ERP formats are in `main`. The `translator` service itself is still a skeleton and there is no
+inbound EDIFACT mapping yet, so the figures are those of the parts it will run, measured separately
+and added up. Everything is on generated orders and the two example mappings of
+[`contracts/mapping`](../../contracts/mapping/README.md), never on partner data.
 
-## Findings
+**What a typical message is.** The sources disagree: ADR 4 sizes the 600 orders per second on a
+**100-line** order (about 10 KB of EDIFACT), the trigger of languages is a **50 KB** message
+(480 lines), and the benchmark of the engine uses 80 lines (8.3 KiB). This ADR reports 20, 80, 100
+and 480 lines and uses the 100-line order for the objective of orders per second and the 50 KB one
+for the 20 ms trigger, as their sources do.
 
-CPU of one order, each on its own, fastest of seven repeats (the cost of the code without pauses of
-the machine), in microseconds; the 95th percentile of 2,000 orders:
+### Measurements
 
-| Order | Parse | Validate | Validate with a registry | Map (median, main thread) |
-| --- | ---: | ---: | ---: | ---: |
-| 3 lines, 0.5 KiB | 21 | 23 | 28 | 80 to 100 |
-| 20 lines, 2.2 KiB | 33 | 46 | 168 | 520 |
-| 80 lines, 8.3 KiB | 84 | 90 | 216 | 2,000 |
+Measured on 2026-11-30, Node.js 26.12.1, AMD EPYC 9R45 (16 vCPUs of a shared cloud machine, quiet
+during the runs), x64, one core. The engine part is `bench/per-message.ts` in `packages/edifact`
+(each order on its own, fastest of seven repeats, the 95th percentile of 1,000 orders, read and
+validated against a registry, which includes the parse); the mapping part is the order to CSV rows
+mapping of the examples, one document at a time on the main thread, the 95th percentile of the runs
+of 3 s (`packages/mapping/bench/run.ts` gives the throughput; the percentile is taken with the same
+code). Microseconds, except where milliseconds are said.
 
-The mapping column is the order to CSV rows mapping of `contracts/mapping/examples`, with the
-number of lines of the row; the inbound one costs the same within 30 % (the small documents differ
-most).
+| Order | Read and validate (p95) | Map (p95) | Total | Orders per second per core | Share of the mapping |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 20 lines, 2.2 KiB | 72 | 630 | 0.70 ms | 1,430 | 90 % |
+| 80 lines, 8.3 KiB | 212 | 2,260 | 2.47 ms | 405 | 91 % |
+| 100 lines, 10.4 KiB | 250 | 2,650 | 2.90 ms | 345 | 91 % |
+| 480 lines, 49.5 KiB | 1,140 | 12,990 | 14.1 ms | 71 | 92 % |
 
-- **CPU per typical message.** For an order of 80 lines, reading, validating against a registry and
-  mapping cost about 2.2 ms; the mapping is 90 % of it. The trigger is 20 ms: the margin is more
-  than 9. The 95th percentile of the mapping alone has not been measured (the benchmark of the
-  runner gives throughput, so its median is used above). For the rest, the 99th percentile is
-  within 15 % of the median for 3 and 80 lines; for 20 lines, validating against a registry has two
-  groups of orders, about 73 and about 170 µs, which the generated orders cause and which was not
-  investigated further, since it is a tenth of the mapping.
-- **Orders per core.** An order of 20 lines (the typical order of the objective) costs about
-  0.7 ms in all: about 1,450 orders per second per core, nearly three times the 500 of ADR 10. An
-  order of 80 lines costs 2.2 ms: 450 per second per core, 10 % under 500. The worker pool scales
-  almost linearly (1,750 documents per second per worker for 20 lines with two workers; 460 for
-  80 lines).
-- **Cores needed.** 10 cores at 2.2 ms per order make 4,500 orders per second, which is 390
-  million a day. No such volume is expected before the objective of 500 per second is met many
-  times over.
-- **Memory.** The parser holds the arrays of one message at a time: 40 KiB for an order of
-  8.3 KiB, 1.4 to 2 MiB of live heap for an interchange of 9 MB and of 92 MB alike, and a budget
-  (64 MiB by default) that turns an oversized message into an error. Mappings run in worker threads
-  with a heap limit and a time limit, and are terminated when they exceed it. The whole-tree API and
-  the validator's summary (`summary: true`) keep a record per message, about 9 times the size of the
-  file for small orders; the translator uses neither.
+- The 95th percentile is close to the median for the mapping (within 5 % for 80 lines and more,
+  within 17 % for 20) and for reading and validating (within 5 %). The inbound mapping of the
+  examples (CSV rows to order response) costs the same within 10 %.
+- The mapping is the one of the examples: not tuned, and with few lookups. A real partner mapping
+  may cost more. The JSON the mapping reads is larger than the EDIFACT it comes from (72 KB for the
+  480-line order).
+- **Cores.** The trigger is 8 to 10 cores: at 2.9 ms per 100-line order that is 2,800 to 3,450 orders
+  per second (240 to 300 million a day); at 14.1 ms per 50 KB message, 570 to 710 per second (49 to
+  61 million a day). No document states a target volume; the objective of 500 orders per second
+  needs 1.5 cores for 100-line orders.
+- **Memory.** The parser holds the arrays of one message: 40 KiB for an order of 8.3 KiB, and 1.4 to
+  2 MiB of live heap for an interchange of 9 MB and of 92 MB alike, under a budget (64 MiB by
+  default) that turns an oversized message into an error. Mappings run in worker threads with a
+  heap limit and a time limit. The whole tree and the validator's summary keep a record per message
+  (about 7 to 9 times the size of the file for small orders), and the translator uses neither.
+- The worker pool scales with the workers: 1,760 and 1,690 documents per second per worker for 20
+  lines, 443 and 458 for 80 lines, with two workers.
 
 ## Decision
 
-- **No trigger is reached; the `translator` stays in TypeScript.** No part of the service is
-  rewritten and the narrow interface of `@libredi/edifact` (bytes in, tree out) stays what it was.
-  ADR 4 and ADR 10 are unchanged.
-- **The mapping is the budget, not the language.** JSONata is 85 to 90 % of the CPU of an order,
-  and ADR 6 chose it for its reference implementation in JavaScript: a rewrite of the parser
-  would change little. If orders of 80 lines or more must reach 500 per second per core, the work is
-  on the expressions and on the compiled mapping (compile once, cache lookups, fewer passes over the
-  lines), measured with `packages/mapping/bench`, before any other language is considered.
-- **The checkpoint is repeated at milestone 3**, when the `translator` runs the whole path
-  (parse, validate, inbound mapping, canonical document, outbound mapping and ERP file) and the pgmq
-  load test has run, with these additions to this one:
-  - the 95th percentile of the mapping of each document, not its median;
-  - the writing of the ERP file ([erp-formats](../../packages/erp-formats)), not measured here;
-  - the same figures on ARM64, the hardware ADR 4 asks for, which this one did not use (the CI
-    runs x64);
-  - real-world-shaped inbound samples, which this checkpoint cannot have: the corpus and the
-    generator are invented.
-- **The gate keeps the engine honest in the meantime.** The pull requests are compared with `main`
-  on the figures above and fail on a fall above the thresholds of
-  [Performance](../performance.md), so that a slow change is seen when it is made and not at the
-  next checkpoint.
+- **Triggers 1, 2 and 3 are not reached; trigger 4 is, and the objective of ADR 10 is missed for the
+  100-line order.** A message of 50 KB costs 14.1 ms at the 95th percentile against 20 ms: no
+  trigger, but a margin of 1.4 on mappings that are not tuned. The objective of 500 orders per
+  second needs 1.5 cores, far from 8 to 10. Memory is bounded. JSONata is 90 to 92 % of the CPU,
+  above the 70 % of the trigger. An order of 100 lines runs at 345 per second per core, 31 % under
+  the 500 of ADR 10; an order of 20 lines at 1,430, nearly three times over. The 600 of ADR 4 came
+  from a mapping of 1.36 ms on Node.js 24 in a throwaway benchmark; the mapping of the examples
+  takes 2.5 ms.
+- **The `translator` is not rewritten now, and ADR 4 and ADR 10 are unchanged.** Trigger 4 says where
+  the time goes: in the mapping engine, not in the parser, the validator or the language of the
+  service. Rewriting the translator in another language would save at most the other 8 to 10 % of
+  an order, and the console must preview a mapping exactly as the server runs it
+  ([ADR 6](0006-declarative-mappings-with-jsonata.md)), which only the JavaScript reference engine
+  guarantees. What the trigger asks is whether the mapping engine is fast enough, and the answer is
+  not yet, for the 100-line order.
+- **The work is on the mapping, in this order.** First profile and speed up the mapping runner and
+  the way the examples are written (compile once is done; what remains is in the expressions and the
+  runner, and has not been profiled), with `packages/mapping/bench`, up to 500 orders of 100 lines per
+  second per core at the 95th percentile. A tracking issue is to be opened for it. Only if that
+  fails, a spike of a second JSONata engine (a Go port or a Rust core as WebAssembly, the
+  options named in languages) behind the interface of `@libredi/mapping`, accepted only if it passes
+  the whole mapping test suite and the fixtures of the mappings against the reference engine.
+- **The checkpoint is repeated at milestone 3**, when the `translator` runs the whole path (parse,
+  validate, inbound mapping, canonical document, outbound mapping and ERP file) and the pgmq load
+  test has run, with these additions to this one: the writing of the ERP file
+  ([erp-formats](../../packages/erp-formats), not measured here), the same figures on ARM64 (the
+  hardware ADR 4 asks for, which this checkpoint did not use and the CI does not either), mappings of
+  real partners' shape, and the result of the work above. It then decides the second JSONata engine.
+- **The gate keeps the engine honest in the meantime.** Pull requests are compared with `main` on the
+  engine's figures and fail on a fall above the thresholds of [Performance](../performance.md). The
+  mapping runner is not in that gate yet; it joins it when the `translator` calls it.
 
 ## Consequences
 
-- No rewrite is planned, and none should be started on the strength of the speed of the engine.
-- The objective of 500 typical orders per second per core is met for an order of 20 lines and
-  missed by 10 % for an order of 80 lines: that is a mapping task, tracked with the performance
-  budget and not with the language.
-- A checkpoint on a skeleton service is only as good as its stand-ins. This one measures the parts;
-  the next must measure the whole, on ARM64 and on 95th percentiles.
+- No rewrite is planned, and none should be started on the strength of the speed of the engine: it
+  is not where the time goes.
+- The objective of 500 typical orders per second per core is **not confirmed** for the 100-line
+  order. [Performance](../performance.md) says so, and the work on the mapping is what changes it.
+- Anyone who reads "no rewrite" as "all clear" is wrong: one trigger is reached and one objective is
+  missed. What ADR 11 records is the reason for not acting on them yet, and the condition for acting.
+- A checkpoint on a skeleton service is only as good as its stand-ins. This one measures the parts
+  on one architecture with example mappings; the next must measure the whole, on ARM64, with the
+  mappings of real partners.
