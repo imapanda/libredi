@@ -58,15 +58,45 @@ Other errors (a full disk, no permission) are the system's own and are thrown as
   local filesystem, or a shared volume that does (not every network share). Several processes and
   machines may share it.
 
+## The S3 backend
+
+`new S3Archive(client, { bucket, prefix? })` keeps each object under the key
+`<prefix>objects/<2 hex>/<2 hex>/<64 hex>` of a bucket. `client` is the `S3` client of
+`@aws-sdk/client-s3` version 3, passed as it is: the package does not depend on the AWS SDK and
+calls only `putObject`, `getObject` and `headObject`. Any S3-compatible store works if it
+supports conditional writes (`If-None-Match: *`) and SHA-256 checksums.
+
+```ts
+import { S3 } from "@aws-sdk/client-s3";
+import { S3Archive } from "@libredi/archive";
+
+const archive = new S3Archive(new S3({ region: "eu-west-3" }), { bucket: "libredi-archive", prefix: "production/" });
+```
+
+- **Write-once.** A write sends `If-None-Match: *`, so the store refuses to replace an existing
+  key (412); two writers of the same bytes store them once. S3 makes an object visible whole or
+  not at all, so a write is atomic.
+- **Integrity on the way.** A write sends the SHA-256 of the body (`ChecksumSHA256`), and the store
+  refuses a body damaged in transit. Every read is checked against the address, as on the
+  filesystem, and a damaged object is repaired by a new `put` of the right bytes.
+- **Size.** The content is held in memory to be hashed before it is sent, so an object is at most
+  what one PUT takes (5 GiB on AWS) and what the process can hold. Larger files would need a
+  multipart upload, not done yet.
+- **Errors.** A missing key (404) is `NOT_FOUND`; any other error of the store (no permission, a
+  network failure) is thrown as the client gives it.
+
+It is tested with `FakeS3`, an in-process bucket that answers as AWS does for these calls (404,
+412, `BadDigest`), against the same conformance suite as the other backends. It has not run
+against a real account yet: no network, no credentials in the tests.
+
 ## Other backends
 
 `Archive` is the interface every backend implements; `MemoryArchive` keeps objects in memory for
-the tests of other packages. An S3 backend will implement the same interface, with the checksum
-sent to the store, conditional writes (`If-None-Match: *`) for write-once, and a check on read.
+the tests of other packages.
 
-`@libredi/archive/testing` exports `archiveConformance(name, subject)`, the Vitest suite that every
-backend must pass: random bytes cut into random chunks come back under their SHA-256; twelve
-concurrent writers store one object; a write that fails at a random point leaves nothing; a wrong
-`expectedSha256` stores nothing; a damaged object is detected by `get` and `read` and repaired by a
-new `put`; a missing object or a bad address gives the right code. The filesystem and memory
-backends both pass it.
+`@libredi/archive/testing` exports `FakeS3` and `archiveConformance(name, subject)`, the Vitest
+suite that every backend must pass: random bytes cut into random chunks come back under their
+SHA-256; twelve concurrent writers store one object; a write that fails at a random point leaves
+nothing; a wrong `expectedSha256` stores nothing; a damaged object is detected by `get` and `read`
+and repaired by a new `put`; a missing object or a bad address gives the right code. The
+filesystem, memory and S3 backends all pass it.

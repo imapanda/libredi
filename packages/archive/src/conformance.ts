@@ -5,6 +5,8 @@ import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { type Archive, ArchiveError, type Sha256 } from "./archive.ts";
 
+export { FakeS3 } from "./fake-s3.ts";
+
 export interface ConformanceSubject {
   /** A new, empty archive. */
   create(): Promise<Archive>;
