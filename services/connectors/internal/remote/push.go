@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"path"
+	"time"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
@@ -16,15 +17,31 @@ import (
 var ErrConflict = errors.New("remote: a different file already exists under that name")
 
 // Pusher uploads archived files into one remote directory.
+//
+// Guarantees, and their limits:
+//   - The partner never sees a partial file: bytes go to a unique temporary name
+//     (".<name>.<ref>.<nonce>.part"), created exclusively on SFTP, renamed at the end.
+//   - Once the rename succeeded, the file counts as delivered and is never sent again by
+//     this push, even if the confirmation that follows fails.
+//   - A push retried after a lost reply, or repeated later, finds the same bytes under the
+//     target name and does not upload them again. This only holds while the file is still
+//     in the folder: once the partner consumed it, a new push delivers it again. The
+//     caller's own record of deliveries is the real guard against duplicates.
+//   - No overwrite: a different file under the target name fails with ErrConflict, and
+//     the rename itself refuses to replace a file on servers whose rename fails when the
+//     target exists (OpenSSH's sftp-server). Most FTP servers replace the target on RNTO,
+//     and a LIST-based check can miss a file the server hides, so on FTP the guarantee is
+//     best effort between the check and the rename.
 type Pusher struct {
 	Dial    Dialer
 	Dir     string // remote directory, for example "/in"
 	Archive archive.Archive
 	Retry   retry.Policy // zero value means retry.Default
+	// AttemptTimeout bounds one attempt, connection included; ten minutes when zero.
+	AttemptTimeout time.Duration
 }
 
-// Delivery is the confirmation of an upload: the file is in place under its final name
-// with the expected size.
+// Delivery is the confirmation of an upload: the file is in place under its final name.
 type Delivery struct {
 	RemotePath     string
 	Ref            archive.Ref
@@ -33,11 +50,9 @@ type Delivery struct {
 	AlreadyPresent bool // an earlier attempt or push had already delivered the same bytes
 }
 
-// Push uploads the archived file ref as name. Each attempt writes ".<name>.<ref>.part"
-// then renames it, so the partner never sees a partial file. Before writing, and after a
-// failed rename, Push checks the target: the same bytes mean the file was delivered (a
-// reply was lost), different bytes are a permanent ErrConflict. Transient errors are
-// retried with backoff.
+// Push uploads the archived file ref as name. Transient errors are retried with backoff;
+// authentication failures, host key mismatches, missing folders and refused permissions
+// are not.
 func (p *Pusher) Push(ctx context.Context, name string, ref archive.Ref) (Delivery, error) {
 	if err := checkName(name); err != nil {
 		return Delivery{}, err
@@ -49,11 +64,17 @@ func (p *Pusher) Push(ctx context.Context, name string, ref archive.Ref) (Delive
 	if policy == (retry.Policy{}) {
 		policy = retry.Default
 	}
+	timeout := p.AttemptTimeout
+	if timeout <= 0 {
+		timeout = 10 * time.Minute
+	}
 	d := Delivery{RemotePath: path.Join(p.Dir, name), Ref: ref}
 	attempts, err := retry.Do(ctx, policy, func(ctx context.Context, _ int) error {
+		ctx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
 		size, present, err := p.attempt(ctx, d.RemotePath, ref)
 		d.Size, d.AlreadyPresent = size, present
-		return err
+		return classify(err)
 	})
 	d.Attempts = attempts
 	if err != nil {
@@ -78,32 +99,43 @@ func (p *Pusher) attempt(ctx context.Context, target string, ref archive.Ref) (i
 		return 0, false, retry.Permanent(err)
 	}
 	defer func() { _ = src.Close() }()
-	temp := path.Join(path.Dir(target), "."+path.Base(target)+"."+string(ref[:16])+".part")
+	temp := path.Join(path.Dir(target), "."+path.Base(target)+"."+string(ref[:16])+"."+nonce()+".part")
 	w, err := s.Create(temp)
 	if err != nil {
 		return 0, false, fmt.Errorf("create %s: %w", temp, err)
 	}
+	renamed := false
+	defer func() {
+		if !renamed {
+			_ = s.Remove(temp) // best effort: never leave a temporary file behind
+		}
+	}()
 	size, err := io.Copy(w, src)
 	if closeErr := w.Close(); err == nil {
 		err = closeErr
 	}
 	if err != nil {
-		_ = s.Remove(temp)
 		return 0, false, fmt.Errorf("write %s: %w", temp, err)
 	}
 	if err := s.Rename(temp, target); err != nil {
-		// The rename may have happened with its reply lost: check before retrying.
+		// The rename may have happened with its reply lost, or another replica delivered
+		// the same bytes first: check before retrying. The deferred Remove clears the
+		// temporary file if it is still there.
 		if _, same, checkErr := delivered(s, target, ref); checkErr == nil && same {
 			return size, false, nil
 		}
 		return 0, false, fmt.Errorf("rename %s: %w", temp, err)
 	}
+	renamed = true
+	// Delivered. The partner may already have taken the file, so "not found" is fine; a
+	// different size means someone else wrote there, which a retry cannot fix.
 	e, err := s.Stat(target)
-	if err != nil {
-		return 0, false, fmt.Errorf("confirm %s: %w", target, err)
-	}
-	if e.Size != size {
-		return 0, false, fmt.Errorf("confirm %s: remote size %d, sent %d", target, e.Size, size)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+	case err != nil:
+		return size, false, nil // delivered; only the confirmation failed
+	case e.Size != size:
+		return size, false, retry.Permanent(fmt.Errorf("confirm %s: remote size %d, sent %d", target, e.Size, size))
 	}
 	return size, false, nil
 }
@@ -117,6 +149,9 @@ func delivered(s Session, target string, ref archive.Ref) (int64, bool, error) {
 		return 0, false, fmt.Errorf("stat %s: %w", target, err)
 	}
 	sum, size, err := remoteSHA256(s, target)
+	if errors.Is(err, fs.ErrNotExist) {
+		return 0, false, nil // consumed meanwhile
+	}
 	if err != nil {
 		return 0, false, fmt.Errorf("read back %s: %w", target, err)
 	}

@@ -43,6 +43,7 @@ type faults struct {
 	sftp.FileCmder
 	failWrites     atomic.Int32 // fail this many file opens for writing
 	loseRenameAcks atomic.Int32 // rename, then report a failure, this many times
+	failRenames    atomic.Int32 // fail this many renames without renaming
 }
 
 func (f *faults) Filewrite(r *sftp.Request) (io.WriterAt, error) {
@@ -53,6 +54,9 @@ func (f *faults) Filewrite(r *sftp.Request) (io.WriterAt, error) {
 }
 
 func (f *faults) Filecmd(r *sftp.Request) error {
+	if r.Method == "Rename" && f.failRenames.Add(-1) >= 0 {
+		return errors.New("injected rename failure")
+	}
 	err := f.FileCmder.Filecmd(r)
 	if err == nil && r.Method == "Rename" && f.loseRenameAcks.Add(-1) >= 0 {
 		return errors.New("injected lost reply")
