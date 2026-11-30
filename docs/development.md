@@ -10,7 +10,7 @@ How to build, test and run Libredi on your machine. For how a change reaches `ma
 | Docker | Engine 28 or later, with Compose v2 | Runs the whole stack and builds the images. Older engines can expose a port published on `127.0.0.1` to other hosts of the same network. |
 | Node.js | 26.12.1 | Pinned in [`.nvmrc`](../.nvmrc); `engine-strict` refuses other majors. |
 | pnpm | 12.15.0 | Pinned in `package.json` (`packageManager`). Node.js no longer ships Corepack: `npm install --global pnpm@12.15.0`. |
-| Go | 1.27.3 | For `services/connectors` and `tools/codegen`; pinned in their `go.mod`. |
+| Go | 1.27.4 | For `services/connectors` and `tools/codegen`; pinned in their `go.mod`. |
 
 No local install is needed in a Codespace or the VS Code dev container
 ([`.devcontainer`](../.devcontainer/devcontainer.json)): it provides all of the above and runs
@@ -97,7 +97,7 @@ go vet ./... && go test -race ./...
 Without a local Go installation, from the repository root:
 
 ```bash
-docker run --rm -v "$PWD/services/connectors":/src -w /src golang:1.27.3 go test -race ./...
+docker run --rm -v "$PWD/services/connectors":/src -w /src golang:1.27.4 go test -race ./...
 ```
 
 ## TypeScript conventions
