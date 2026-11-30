@@ -11,6 +11,7 @@ export function describeTokenRepository(name: string, create: () => Promise<Toke
     createdAt: new Date(createdAt),
     expiresAt: null,
     revokedAt: null,
+    bootstrap: false,
   });
 
   describe(`${name} token repository`, () => {

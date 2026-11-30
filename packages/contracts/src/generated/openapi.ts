@@ -189,7 +189,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "auth"
         ],
         "summary": "Create an API token",
-        "description": "The secret is in this response only: the service keeps a SHA-256 hash of it, so it cannot\nbe shown again. Store it at once.\n",
+        "description": "The secret is in this response only: the service keeps a SHA-256 hash of it, so it cannot\nbe shown again. Store it at once. Creating an admin token with the bootstrap token of\n`.env` (LIBREDI_ADMIN_TOKEN) revokes the bootstrap token.\n",
         "x-libredi-role": "admin",
         "requestBody": {
           "required": true,
@@ -225,7 +225,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "auth"
         ],
         "summary": "Revoke an API token",
-        "description": "The token stops working at once. Revoking a revoked token changes nothing.",
+        "description": "The token stops working at once. Revoking a revoked token changes nothing. The last\nactive admin token cannot be revoked (409): create another admin token first.\n",
         "x-libredi-role": "admin",
         "parameters": [
           {
@@ -373,7 +373,7 @@ export const openapi: { readonly [key: string]: unknown } = {
               "null"
             ],
             "format": "date-time",
-            "description": "Null when the token does not expire."
+            "description": "When the token stops working. Tokens created through the API always have one."
           },
           "revokedAt": {
             "type": [
@@ -419,7 +419,8 @@ export const openapi: { readonly [key: string]: unknown } = {
             "type": "integer",
             "minimum": 1,
             "maximum": 3650,
-            "description": "Lifetime of the token. Without it, the token does not expire."
+            "default": 90,
+            "description": "Lifetime of the token, 90 days unless a longer or shorter one is asked for."
           }
         }
       },

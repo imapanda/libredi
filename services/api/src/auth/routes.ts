@@ -43,7 +43,7 @@ export function registerAuthRoutes(app: FastifyInstance, tokens: TokenService): 
       schema: { body: NewApiToken, response: { 201: CreatedApiToken } },
     },
     async (request, reply) => {
-      const created = await tokens.create(request.body);
+      const created = await tokens.create(request.body, request.token ?? undefined);
       request.log.info(
         { createdTokenId: created.token.id, role: created.token.role },
         "token created",
