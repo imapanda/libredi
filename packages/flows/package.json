@@ -1,0 +1,28 @@
+{
+  "name": "@libredi/flows",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Flows: a chain of mappings and an ERP format checked against each other, and the conversions they run, bytes in and bytes out, for the command line and the translator service",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@libredi/edifact": "workspace:*",
+    "@libredi/erp-formats": "workspace:*",
+    "@libredi/mapping": "workspace:*",
+    "ajv": "catalog:",
+    "ajv-formats": "catalog:"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:",
+    "yaml": "catalog:"
+  }
+}

@@ -19,10 +19,9 @@
   "dependencies": {
     "@libredi/edifact": "workspace:*",
     "@libredi/erp-formats": "workspace:*",
+    "@libredi/flows": "workspace:*",
     "@libredi/mapping": "workspace:*",
     "@libredi/registry": "workspace:*",
-    "ajv": "catalog:",
-    "ajv-formats": "catalog:",
     "yaml": "catalog:"
   },
   "devDependencies": {

@@ -33,9 +33,9 @@ A package of its own, `packages/cli`, and not the registry generator or the EDIF
   exported as `@libredi/registry/cli`; the program here hands it the arguments that follow
   `registry`. Its own `libredi` script still works.
 - `@libredi/mapping` runs mappings; `libredi test` gives it the mapping and its fixtures.
-- `@libredi/erp-formats` reads and writes the files of the ERP. `libredi convert` chains it with
-  the EDIFACT engine and the mappings (`src/pipeline.ts`, bytes in and bytes out, which the
-  translator service can take over), and reads the flow file (`src/flow.ts`).
+- `@libredi/flows` builds a flow from its documents and runs its conversions, bytes in and bytes
+  out, for this program and the translator service. `libredi convert` reads the flow file and the
+  files it names (`src/flow.ts`) and hands them over.
 - This package depends on them, reads files, and is where the next commands (`validate` against a
   partner's rules, `ack`, `translate`) will go, one file for each.
 

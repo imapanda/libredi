@@ -1,10 +1,10 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { ConvertError, type ConvertedFile, convertInbound, convertOutbound } from "@libredi/flows";
 import { createMappingPool } from "@libredi/mapping/pool";
 import { type CliContext, EXIT } from "./context.ts";
-import { type Flow, FlowError, loadFlow } from "./flow.ts";
-import { ConvertError, type ConvertedFile, convertInbound, convertOutbound } from "./pipeline.ts";
+import { FlowError, type LoadedFlow, loadFlow } from "./flow.ts";
 import { plain, reason } from "./plain.ts";
 import { InputError, loadRegistries } from "./registries.ts";
 
@@ -95,7 +95,7 @@ function now(): string {
 }
 
 /** The names of the files the ERP format reads or writes. */
-function formatFiles(flow: Flow): string[] {
+function formatFiles(flow: LoadedFlow): string[] {
   return "files" in flow.format ? flow.format.files.map((file) => file.name) : [flow.outputName];
 }
 
@@ -130,7 +130,7 @@ export async function convert(argv: readonly string[], context: CliContext): Pro
   };
 
   const cwd = context.cwd ?? process.cwd();
-  let flow: Flow;
+  let flow: LoadedFlow;
   let registries: Awaited<ReturnType<typeof loadRegistries>>;
   try {
     flow = await loadFlow(resolve(cwd, args.flow));

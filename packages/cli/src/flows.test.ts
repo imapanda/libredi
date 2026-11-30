@@ -4,11 +4,11 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { validate } from "@libredi/edifact";
 import { corpusRegistries } from "@libredi/edifact/testing/corpus-registry";
+import { convertInbound, convertOutbound } from "@libredi/flows";
 import { compileMapping, diffJson } from "@libredi/mapping";
 import { createMappingPool } from "@libredi/mapping/pool";
 import { afterAll, describe, expect, it } from "vitest";
 import { loadFlow } from "./flow.ts";
-import { convertInbound, convertOutbound } from "./pipeline.ts";
 
 /*
  * The reference flows of examples/flows: each mapping passes its own fixtures, and each fixture of

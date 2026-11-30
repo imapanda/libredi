@@ -248,18 +248,15 @@ importers:
       '@libredi/erp-formats':
         specifier: workspace:*
         version: link:../erp-formats
+      '@libredi/flows':
+        specifier: workspace:*
+        version: link:../flows
       '@libredi/mapping':
         specifier: workspace:*
         version: link:../mapping
       '@libredi/registry':
         specifier: workspace:*
         version: link:../registry
-      ajv:
-        specifier: 'catalog:'
-        version: 8.20.0
-      ajv-formats:
-        specifier: 'catalog:'
-        version: 3.0.1(ajv@8.20.0)
       yaml:
         specifier: 'catalog:'
         version: 2.9.1
@@ -334,6 +331,37 @@ importers:
       fast-check:
         specifier: 'catalog:'
         version: 4.10.2
+      typescript:
+        specifier: 'catalog:'
+        version: 7.0.2
+      vitest:
+        specifier: 'catalog:'
+        version: 4.1.12(@types/node@26.6.5)(vite@8.3.4(@types/node@26.6.5)(esbuild@0.28.2)(yaml@2.9.1))
+      yaml:
+        specifier: 'catalog:'
+        version: 2.9.1
+
+  packages/flows:
+    dependencies:
+      '@libredi/edifact':
+        specifier: workspace:*
+        version: link:../edifact
+      '@libredi/erp-formats':
+        specifier: workspace:*
+        version: link:../erp-formats
+      '@libredi/mapping':
+        specifier: workspace:*
+        version: link:../mapping
+      ajv:
+        specifier: 'catalog:'
+        version: 8.20.0
+      ajv-formats:
+        specifier: 'catalog:'
+        version: 3.0.1(ajv@8.20.0)
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 26.6.5
       typescript:
         specifier: 'catalog:'
         version: 7.0.2
