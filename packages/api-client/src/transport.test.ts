@@ -72,6 +72,31 @@ describe("the API client", () => {
     await expect(client.getHealth()).rejects.toMatchObject({ name: "ApiError", status: 0 });
   });
 
+  it.each([
+    ["an HTML page from a proxy", "<html>Bad gateway</html>", 503],
+    ["an empty body", "", 200],
+  ])("throws an ApiError when a documented status comes with %s", async (_label, text, status) => {
+    const { fetch } = fakeFetch(
+      () => new Response(text, { status, headers: { "content-type": "text/html" } }),
+    );
+    const client = createApiClient({ baseUrl: "/api", fetch });
+    await expect(client.getReadiness()).rejects.toMatchObject({ name: "ApiError", status });
+  });
+
+  it("sends per-call headers", async () => {
+    const { fetch, calls } = fakeFetch(() => json({ status: "ok", service: "api" }));
+    await createApiClient({ baseUrl: "/api", fetch }).getHealth({
+      headers: { "idempotency-key": "k-1" },
+    });
+    expect(new Headers(calls[0]?.init.headers).get("idempotency-key")).toBe("k-1");
+  });
+
+  it("reports an invalid token or header as an ApiError, not a TypeError", async () => {
+    const { fetch } = fakeFetch(() => json({ status: "ok", service: "api" }));
+    const client = createApiClient({ baseUrl: "/api", fetch, token: "line\nbreak" });
+    await expect(client.getHealth()).rejects.toMatchObject({ name: "ApiError", status: 0 });
+  });
+
   it("builds URLs with encoded path parameters and without undefined query values", () => {
     const route = { method: "GET", path: "/partners/{id}", statuses: [200] };
     expect(
