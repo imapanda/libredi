@@ -14,12 +14,16 @@ async function setup() {
     secrets[role] = created.secret;
     ids[role] = created.token.id;
   }
-  const app = buildApp({ tokens });
-  // A route per role, to test the hook on each of them.
-  const api = app.withTypeProvider<ZodTypeProvider>();
-  for (const role of ROLES) {
-    api.get(`/test/${role}`, { config: { access: role } }, () => ({ ok: true }));
-  }
+  // A route per role inside the authenticated plugin, to test the hook on each of them.
+  const app = buildApp({
+    tokens,
+    v1Routes: (scope) => {
+      const api = scope.withTypeProvider<ZodTypeProvider>();
+      for (const role of ROLES) {
+        api.get(`/test/${role}`, { config: { access: role } }, () => ({ ok: true }));
+      }
+    },
+  });
   const as = (role: Role) => ({ authorization: `Bearer ${secrets[role]}` });
   return { app, tokens, secrets, ids, as };
 }
@@ -55,9 +59,18 @@ describe("authentication", () => {
     expect(response.statusCode).toBe(401);
   });
 
-  it("refuses to declare a route without an access rule", () => {
-    const app = buildApp();
-    expect(() => app.get("/test/open", () => "x")).toThrow(/config\.access/);
+  it("refuses to start with an authenticated route that has no access rule", async () => {
+    const app = buildApp({ v1Routes: (scope) => scope.get("/test/open", () => "x") });
+    await expect(app.ready()).rejects.toThrow(/config\.access/);
+  });
+
+  it("keeps the public routes out of the authentication", async () => {
+    const { app } = await setup();
+    const response = await app.inject({
+      url: "/readyz",
+      headers: { authorization: "Bearer garbage" },
+    });
+    expect(response.statusCode).toBe(200);
   });
 });
 

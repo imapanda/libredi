@@ -9,6 +9,11 @@ export interface ServiceOptions {
   /** Builds the HTTP server. Defaults to a server that only answers /healthz. */
   readonly createServer?: () => Server | Promise<Server>;
   /**
+   * Called once, synchronously, as shutdown begins and before the server stops accepting
+   * connections: the service starts refusing new requests (503) while those in flight finish.
+   */
+  readonly onShutdown?: () => void;
+  /**
    * Releases what the service holds (application hooks, pools) once the server has stopped and
    * the requests in flight have finished.
    */
@@ -56,6 +61,7 @@ export async function startService(options: ServiceOptions): Promise<RunningServ
     port: listeningPort(server),
     close() {
       closing ??= new Promise<void>((resolve, reject) => {
+        options.onShutdown?.();
         server.close((error) => (error ? reject(error) : resolve()));
         server.closeIdleConnections();
         setTimeout(() => server.closeAllConnections(), FORCE_CLOSE_AFTER_MS).unref();
