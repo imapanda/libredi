@@ -3,7 +3,7 @@
   "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
   "features": {
     "ghcr.io/devcontainers/features/node:2": {
-      "version": "26.12.1",
+      "version": "26.13.1",
       "pnpmVersion": "none"
     },
     "ghcr.io/devcontainers/features/go:1": {
