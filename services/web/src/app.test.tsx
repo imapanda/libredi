@@ -1,5 +1,5 @@
 import { createMemoryHistory } from "@tanstack/react-router";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { getDefaultNormalizer, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { App } from "./App.tsx";
@@ -189,7 +189,10 @@ describe("languages", () => {
       .type(screen.getByLabelText(fr["login.token"]), api.add("bureau", "viewer"));
     await userEvent.setup().click(screen.getByRole("button", { name: fr["login.submit"] }));
     expect(
-      await screen.findByText(fr["dashboard.notReady"].replace("{checks}", "database")),
+      await screen.findByText(fr["dashboard.notReady"].replace("{checks}", "database"), {
+        // Keep the non-breaking space before the colon as it is.
+        normalizer: getDefaultNormalizer({ collapseWhitespace: false }),
+      }),
     ).toBeTruthy();
   });
 });
@@ -244,7 +247,7 @@ describe("remembered sessions", () => {
     renderApp(fakeApi());
     const box = screen.getByLabelText("Stay signed in on this device");
     const hint = document.getElementById(box.getAttribute("aria-describedby") ?? "");
-    expect(hint?.textContent).toMatch(/personal device/);
+    expect(hint?.textContent).toMatch(/device that is yours/);
   });
 
   it("keeps the session when the api cannot be reached, and offers to try again", async () => {

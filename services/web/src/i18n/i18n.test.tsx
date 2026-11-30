@@ -29,6 +29,13 @@ describe("translations", () => {
     }
   });
 
+  it("French messages put a non-breaking space before : ; ? ! and inside « »", () => {
+    const wrong = Object.entries(fr).filter(([, text]) =>
+      / [:;?!]|« | »|«[^\u00A0]|[^\u00A0]»/.test(text),
+    );
+    expect(wrong).toEqual([]);
+  });
+
   it("every key used with t() exists", () => {
     const used = sources.flatMap(({ text }) =>
       [...text.matchAll(/\bt\("([^"]+)"/g)].map((m) => m[1]),
