@@ -1,0 +1,21 @@
+{
+  "name": "@libredi/jobs",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Job queue port with leases, and a consumer that renews them, retries with backoff, dead-letters poison jobs and releases its jobs when it is told to stop",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./contract": "./src/queue.contract.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}
