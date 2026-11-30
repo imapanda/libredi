@@ -86,8 +86,17 @@ const dataElements: Record<string, DataElementView> = {
   "4441": element("text reference", "an", 1, 17),
   "4451": element("text subject", "an", 1, 3),
   "4453": element("text function", "an", 1, 3),
+  "5004": element("amount", "n", 1, 18),
+  "5025": element("amount qualifier", "an", 1, 3),
   "5118": element("price", "n", 1, 15),
   "5125": element("price qualifier", "an", 1, 3),
+  "5153": element("tax type", "an", 1, 3),
+  "5278": element("tax rate", "n", 1, 17),
+  "5279": element("tax rate identification", "an", 1, 7),
+  "5283": element("duty function", "an", 1, 3),
+  "5286": element("tax assessment basis", "an", 1, 15),
+  "5289": element("tax account", "an", 1, 6),
+  "5305": element("tax category", "an", 1, 3),
   "5375": element("price type", "an", 1, 3),
   "6060": element("quantity", "an", 1, 35),
   "6063": element("quantity qualifier", "an", 1, 3),
@@ -147,7 +156,14 @@ const composites: RegistryView["composites"] = {
   C531: { name: "Test packaging details", components: [C("7075")] },
   C506: { name: "Test reference", components: [M("1153"), C("1154"), C("1060")] },
   C507: { name: "Test date and time", components: [M("2005"), C("2380"), C("2379")] },
+  C241: { name: "Test tax type", components: [C("5153")] },
+  C243: {
+    name: "Test tax rate",
+    components: [C("5279"), C("1131"), C("3055"), C("5278")],
+  },
   C509: { name: "Test price information", components: [M("5125"), C("5118"), C("5375")] },
+  C516: { name: "Test monetary amount", components: [M("5025"), C("5004"), C("6345")] },
+  C533: { name: "Test tax account", components: [C("5289")] },
   C819: { name: "Test country subdivision", components: [C("3229")] },
   C829: { name: "Test sub-line", components: [C("1082")] },
 };
@@ -167,6 +183,7 @@ const segments = (repeatedText: number): RegistryView["segments"] => ({
   },
   GIN: { name: "Test identity", elements: [M("7405"), M("C208"), C("C208")] },
   IMD: { name: "Test item description", elements: [C("7077"), C("7081"), C("C273")] },
+  MOA: { name: "Test monetary amount", elements: [M("C516")] },
   LIN: { name: "Test line", elements: [C("1082"), C("1229"), C("C212"), C("C829")] },
   NAD: {
     name: "Test party",
@@ -191,6 +208,10 @@ const segments = (repeatedText: number): RegistryView["segments"] => ({
   PRI: { name: "Test price", elements: [C("C509")] },
   QTY: { name: "Test quantity", elements: [M("C186")] },
   RFF: { name: "Test reference", elements: [M("C506")] },
+  TAX: {
+    name: "Test duty or tax",
+    elements: [M("5283"), C("C241"), C("C533"), C("5286"), C("C243"), C("5305")],
+  },
   UNS: { name: "Test section control", elements: [M("0081")] },
 });
 
@@ -233,6 +254,25 @@ const messages: RegistryView["messages"] = {
       ...parties,
       group("SG27", "LIN", 9999, [seg("QTY", "C", 99), seg("PRI", "C", 25)]),
       ...trailer,
+    ],
+  },
+  INVOIC: {
+    nodes: [
+      ...header,
+      group("SG1", "RFF", 99, [seg("DTM", "C", 5)]),
+      ...parties,
+      group("SG7", "CUX", 5, [seg("DTM", "C", 5)]),
+      group("SG25", "LIN", 9999, [
+        seg("PIA", "C", 25),
+        seg("IMD", "C", 99),
+        seg("QTY", "C", 99),
+        seg("MOA", "C", 99),
+        seg("PRI", "C", 25),
+        group("SG33", "TAX", 99, [seg("MOA", "C", 1)]),
+      ]),
+      ...trailer,
+      group("SG48", "MOA", 100),
+      group("SG50", "TAX", 10, [seg("MOA", "C", 9)]),
     ],
   },
   DESADV: {

@@ -1,0 +1,50 @@
+# yaml-language-server: $schema=../../../contracts/erp-formats/v1/csv.schema.json
+formatVersion: 1
+format: csv
+name: ERP supplier invoices, header, lines and VAT in one file
+description: >-
+  The supplier invoice file of a fictitious ERP: one H row per invoice or credit note, one L row
+  per line, then one T row per VAT rate. French conventions: semicolons, a decimal comma, UTF-8
+  with a byte order mark, CRLF.
+encoding: utf-8
+bom: true
+lineEnding: crlf
+separator: ";"
+decimalMark: ","
+files:
+  - name: supplier-invoices.csv
+    records:
+      - name: header
+        columns:
+          - { name: RECORD, value: H }
+          - { name: KIND, field: header.kind, required: true }
+          - { name: INVOICE_NO, field: header.invoiceNumber, required: true }
+          - { name: INVOICE_DATE, field: header.invoiceDate, required: true }
+          - { name: SUPPLIER_GLN, field: header.supplierGln, required: true }
+          - { name: SUPPLIER_VAT, field: header.supplierVat }
+          - { name: ORDER_NO, field: header.orderNumber }
+          - { name: DESPATCH_NO, field: header.despatchNumber }
+          - { name: CURRENCY, field: header.currency, required: true }
+          - { name: NET_TOTAL, field: header.netTotal, type: decimal, scale: 2, required: true }
+          - { name: VAT_TOTAL, field: header.taxTotal, type: decimal, scale: 2, required: true }
+          - { name: GROSS_TOTAL, field: header.grossTotal, type: decimal, scale: 2, required: true }
+          - { name: DUE_DATE, field: header.dueDate }
+      - name: line
+        source: lines
+        columns:
+          - { name: RECORD, value: L }
+          - { name: LINE, field: line, type: integer, required: true }
+          - { name: GTIN, field: gtin }
+          - { name: SUPPLIER_ITEM, field: supplierItem }
+          - { name: QUANTITY, field: quantity, type: decimal, required: true }
+          - { name: UNIT, field: unit }
+          - { name: UNIT_PRICE, field: unitPrice, type: decimal }
+          - { name: LINE_AMOUNT, field: lineAmount, type: decimal, scale: 2, required: true }
+          - { name: VAT_RATE, field: vatRate, type: decimal }
+      - name: tax
+        source: taxes
+        columns:
+          - { name: RECORD, value: T }
+          - { name: VAT_RATE, field: vatRate, type: decimal }
+          - { name: TAXABLE_AMOUNT, field: taxableAmount, type: decimal, scale: 2, required: true }
+          - { name: VAT_AMOUNT, field: taxAmount, type: decimal, scale: 2, required: true }

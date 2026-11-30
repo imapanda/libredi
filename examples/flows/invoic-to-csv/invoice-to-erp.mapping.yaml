@@ -1,0 +1,96 @@
+# yaml-language-server: $schema=../../../contracts/mapping/mapping.schema.json
+formatVersion: 1
+name: Canonical invoice to the supplier invoice file of the ERP
+description: >-
+  Turns a canonical invoice or credit note into what the accounts payable of the ERP import: a
+  header with the supplier, the order and the totals, one line per invoice line, and one line per
+  VAT rate, so that the ERP can match the invoice with its order and receipt and book the VAT.
+version: 1
+flow:
+  direction: outbound
+  message:
+    syntax: csv
+    type: supplier-invoices
+    version: "1"
+  canonical:
+    documentType: invoice
+    schemaVersion: 1
+lookups:
+  kinds:
+    invoice: INV
+    creditNote: CRN
+fields:
+  header:
+    fields:
+      kind: { expression: "$lookup($lookups.kinds, invoiceKind)" }
+      invoiceNumber: { expression: documentNumber }
+      invoiceDate: { expression: "$substring(issueDate, 0, 10)" }
+      supplierGln: { expression: parties.supplier.gln }
+      supplierVat: { expression: 'parties.supplier.identifiers[scheme = "vat"][0].value' }
+      orderNumber: { expression: '$join(references[type = "order"].value, " ")' }
+      despatchNumber: { expression: '$join(references[type = "despatchAdvice"].value, " ")' }
+      currency: { expression: currency }
+      netTotal: { expression: totals.netTotal }
+      taxTotal: { expression: totals.taxTotal }
+      grossTotal: { expression: totals.grossTotal }
+      dueDate: { expression: payment.dueDate }
+  lines:
+    forEach: lines
+    fields:
+      line: { expression: lineNumber }
+      gtin: { expression: product.gtin }
+      supplierItem: { expression: product.supplierItemId }
+      quantity: { expression: quantity.value }
+      unit: { expression: quantity.unit }
+      unitPrice: { expression: unitPrice.amount }
+      lineAmount: { expression: lineAmount }
+      vatRate: { expression: tax.rate }
+  taxes:
+    forEach: taxSubtotals
+    fields:
+      vatRate: { expression: rate }
+      taxableAmount: { expression: taxableAmount }
+      taxAmount: { expression: taxAmount }
+fixtures:
+  - name: a credit note of one line
+    input:
+      documentType: invoice
+      schemaVersion: 1
+      invoiceKind: creditNote
+      documentNumber: CN-2030-0001
+      issueDate: "2030-10-30"
+      currency: EUR
+      parties:
+        supplier: { gln: "9520000000035" }
+        buyer: { gln: "9520000000011" }
+      references: [{ type: invoice, value: INV-2030-0001 }]
+      lines:
+        - lineNumber: 1
+          product: { gtin: "9520000010034" }
+          quantity: { value: "1", unit: PCE }
+          unitPrice: { amount: "12.00" }
+          lineAmount: "12.00"
+          tax: { category: standard, rate: "20" }
+      taxSubtotals:
+        - { category: standard, rate: "20", taxableAmount: "12.00", taxAmount: "2.40" }
+      totals: { netTotal: "12.00", taxTotal: "2.40", grossTotal: "14.40", payableAmount: "14.40" }
+    expected:
+      header:
+        kind: CRN
+        invoiceNumber: CN-2030-0001
+        invoiceDate: "2030-10-30"
+        supplierGln: "9520000000035"
+        currency: EUR
+        netTotal: "12.00"
+        taxTotal: "2.40"
+        grossTotal: "14.40"
+      lines:
+        - line: 1
+          gtin: "9520000010034"
+          quantity: "1"
+          unit: PCE
+          unitPrice: "12.00"
+          lineAmount: "12.00"
+          vatRate: "20"
+      taxes:
+        - { vatRate: "20", taxableAmount: "12.00", taxAmount: "2.40" }

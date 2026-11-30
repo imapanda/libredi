@@ -2,7 +2,7 @@
 
 ## Reference flows
 
-Three flows, each complete in its folder, show how a file goes from a partner to the ERP and back.
+Six flows, each complete in its folder, show how a file goes from a partner to the ERP and back.
 The partners, companies, products and numbers are fictitious, like the
 [sample corpus](../samples/edifact/README.md).
 
@@ -11,6 +11,9 @@ The partners, companies, products and numbers are fictitious, like the
 | [`orders-to-csv`](flows/orders-to-csv) | inbound | ORDERS D.96A → partner mapping → canonical order → CSV of the ERP (header and line rows) |
 | [`csv-to-ordrsp`](flows/csv-to-ordrsp) | outbound | CSV of the ERP → ERP mapping → canonical order response → partner mapping → ORDRSP D.96A |
 | [`csv-to-desadv`](flows/csv-to-desadv) | outbound | CSV of the ERP → ERP mapping → canonical despatch advice → partner mapping → DESADV D.96A |
+| [`ordrsp-to-csv`](flows/ordrsp-to-csv) | inbound | ORDRSP D.96A of a supplier → partner mapping → canonical order response → ERP mapping → CSV of the ERP (the order it answers, and per line the ordered and confirmed quantities) |
+| [`desadv-to-csv`](flows/desadv-to-csv) | inbound | DESADV D.96A of a supplier → partner mapping → canonical despatch advice → ERP mapping → CSV of the expected receipts (each line with the SSCC of its pallet) |
+| [`invoic-to-csv`](flows/invoic-to-csv) | inbound | INVOIC D.96A of a supplier → partner mapping → canonical invoice → ERP mapping → CSV of the supplier invoices (totals, lines, one row per VAT rate) |
 
 Each folder holds:
 
@@ -38,6 +41,10 @@ The registry is the one `libredi registry build` writes from the UN/ECE director
 machine ([ADR 7](../docs/adr/0007-standards-licensing.md)). The CI runs every fixture against
 the hand-written registries of the sample corpus instead (`packages/cli/src/flows.test.ts`): the
 messages are valid against them, and have never been checked against the real D.96A directory.
+For an inbound flow, the CI also checks that the canonical document its partner mapping gives
+for each fixture follows the [canonical schemas](../contracts/canonical/README.md). The
+INVOIC message, its money amounts (MOA) and its duties and taxes (TAX) were added to those
+registries for `invoic-to-csv`, in the EANCOM style of the fixture.
 
 ## Flow files
 
