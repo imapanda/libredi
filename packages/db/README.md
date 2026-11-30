@@ -155,6 +155,24 @@ environment, in a transaction, with no gap on retries (#78).
   transaction short (number, record the interchange, send the job, commit), and build the file
   before. A number that does not fit is refused, and the counter rolled back, rather than cut.
 
+### Outbox ([`0006`](migrations/0006_outbox.sql))
+
+The transactional outbox (#88, reliability rule 4): a state change and the job it triggers are
+written in one transaction, so that there is never a job without its state change, nor a state
+change without its job.
+
+- `api.enqueuing_moves` lists the moves that must send a job, and the queue it goes to. The
+  migrations that create the queues of the worker fill it.
+- `api.move_and_enqueue(message, from, to, component, job, ...)` makes such a move: it records the
+  transition and sends the job (`pgmq.send`) in one call, in the caller's transaction. The queue
+  is the one the table names, not one the caller chooses; the job must be an envelope about the
+  message moved. One call per step also saves a round trip (load-test question 3).
+- `api.record_transition` refuses a move listed there, and `move_and_enqueue` a move that is not:
+  a move that triggers a job cannot be made without it. The function of `0003` is now internal
+  (`api.apply_transition`), and no service may call it.
+- The job is checked against its JSON Schema by the caller (`packages/queue`) before the call;
+  the database checks what it can without the schemas.
+
 ### Audit log ([`0005`](migrations/0005_audit_log.sql))
 
 Who did what: changes of configuration, replays, manual resends. Each entry has an actor (a user,
@@ -222,6 +240,10 @@ works in a database of its own, copied from a template.
   write a transition, move a counter back or change an audit entry, no service writes in `public` or
   another service's schema; a queue created by a migration used by the services it was granted to,
   and refused to the others; a promoted mapping version frozen.
+- **Outbox**: a move and its job in one call; a move that sends a job refused without it, and the
+  reverse; a job about another message refused, with nothing sent; and a fast-check property with
+  several workers at once, faults (stale state, wrong message, rollback): the jobs of the queue
+  are exactly the moves that committed, and a message moves once.
 - **Numbering**: a [fast-check](https://fast-check.dev) property runs up to 40 transactions at once
   on 8 connections, for two partners and both kinds of counter, each allocating as the worker,
   holding the counter a few milliseconds, then committing or rolling back: the committed references
