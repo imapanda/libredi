@@ -1,0 +1,22 @@
+{
+  "name": "@libredi/archive",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The content-addressed archive of raw and rendered files: SHA-256 addresses, write-once atomic writes, verification on read; a filesystem backend and an interface ready for S3",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./testing": "./src/conformance.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "fast-check": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}
