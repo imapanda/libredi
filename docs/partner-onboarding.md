@@ -94,10 +94,13 @@ The mapping produces a canonical document; the ERP reads a file. Describe that f
 from the canonical document to its rows when the ERP needs another shape. One ERP format serves
 every partner whose mappings produce the same canonical document.
 
+Then run the whole chain on the samples: a flow file names the mappings, the ERP format and the
+envelope of outbound interchanges, and [`libredi convert`](../packages/cli/README.md#libredi-convert)
+turns a sample into the files of the ERP, or the files of the ERP into an interchange, checked by
+the validator on the EDIFACT side. The reference flows of `examples/flows` show three of them.
+
 ## Next, with the coming milestones
 
-- **Converting files end to end** (`libredi convert`, with a flow that chains the mappings and the
-  ERP format) is in review in [#227](https://github.com/imapanda/libredi/pull/227).
 - **A test environment, promotion to production and the console** come with milestones 3 and 5:
   a mapping revision is promoted only when all its fixtures pass and no field is of `low`
   confidence.
