@@ -51,7 +51,7 @@ export const en = {
   "tokens.create.title": "Create a token",
   "tokens.create.name": "Name",
   "tokens.create.role": "Role",
-  "tokens.create.expires": "Expires after (days, empty for never)",
+  "tokens.create.expires": "Expires after (days, 90 if empty)",
   "tokens.create.submit": "Create",
   "tokens.create.error": "The token could not be created.",
   "tokens.created.title": "Token created",

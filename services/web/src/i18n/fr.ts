@@ -54,7 +54,7 @@ export const fr: Messages = {
   "tokens.create.title": "Créer un jeton",
   "tokens.create.name": "Nom",
   "tokens.create.role": "Rôle",
-  "tokens.create.expires": "Expire après (jours, vide pour jamais)",
+  "tokens.create.expires": "Expire après (jours, 90 si vide)",
   "tokens.create.submit": "Créer",
   "tokens.create.error": "Le jeton n’a pas pu être créé.",
   "tokens.created.title": "Jeton créé",
