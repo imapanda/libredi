@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
-import { describe, expect, it } from "vitest";
-import { checkHealth, startService } from "./run.ts";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { checkHealth, runService, startService } from "./run.ts";
 
 describe("startService", () => {
   it("listens, passes its own health check, then refuses connections once closed", async () => {
@@ -42,5 +42,55 @@ describe("checkHealth", () => {
     const { port } = running;
     await running.close();
     expect(await checkHealth(port, "127.0.0.1", 500)).toBe(false);
+  });
+});
+
+describe("runService", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("installs its signal handlers before it says it is listening, and ignores a repeated signal", async () => {
+    // A process that has said "listening" but has no handler yet is killed by SIGTERM instead of
+    // draining (issue #200): what is checked is the order, not how long anything takes.
+    const events: string[] = [];
+    const handlers = new Map<string, (signal: NodeJS.Signals) => void>();
+    const realOn = process.on.bind(process);
+    vi.spyOn(process, "on").mockImplementation(((event: string, listener: never) => {
+      if (event !== "SIGTERM" && event !== "SIGINT") {
+        return realOn(event, listener);
+      }
+      events.push(`on ${event}`);
+      handlers.set(event, listener);
+      return process;
+    }) as never);
+    vi.spyOn(console, "info").mockImplementation((line: string) => {
+      events.push(`log ${(JSON.parse(line) as { msg: string }).msg}`);
+    });
+    const exits: number[] = [];
+    let exited: () => void = () => {};
+    const done = new Promise<void>((resolve) => {
+      exited = resolve;
+    });
+    vi.spyOn(process, "exit").mockImplementation(((code?: number) => {
+      exits.push(code ?? 0);
+      exited();
+    }) as never);
+
+    await runService({ service: "demo", port: 0, host: "127.0.0.1" }, []);
+    expect(events).toEqual(["on SIGTERM", "on SIGINT", "log listening"]);
+
+    const terminate = handlers.get("SIGTERM") as (signal: NodeJS.Signals) => void;
+    terminate("SIGTERM");
+    terminate("SIGTERM");
+    handlers.get("SIGINT")?.("SIGINT");
+    await done;
+    expect(events.slice(3)).toEqual([
+      "log shutting down",
+      "log already shutting down",
+      "log already shutting down",
+    ]);
+    // One drain, one exit.
+    expect(exits).toEqual([0]);
   });
 });
