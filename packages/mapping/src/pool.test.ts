@@ -5,8 +5,8 @@ import { example, exampleNames } from "./testing.ts";
 
 const one = (expression: string): Mapping => ({ fields: { a: { expression } } });
 
-describe("createMappingPool", () => {
-  const pool = createMappingPool({ size: 2, limits: { timeoutMs: 300 }, memoryMb: 32 });
+describe.each(["thread", "process"] as const)("createMappingPool, isolation %s", (isolation) => {
+  const pool = createMappingPool({ size: 2, limits: { timeoutMs: 300 }, memoryMb: 32, isolation });
   afterAll(() => pool.close());
 
   it("runs the fixtures of the examples", async () => {
@@ -67,7 +67,7 @@ describe("createMappingPool", () => {
 
   // Fills 16 MiB, which a slow runner can take a few seconds over.
   it("stops a document that needs more memory than the limit", { timeout: 15_000 }, async () => {
-    const big = createMappingPool({ size: 1, memoryMb: 16 });
+    const big = createMappingPool({ size: 1, memoryMb: 16, isolation });
     try {
       await expect(
         big.run(one("$count($keys($merge([1..999999].{$string($): 1})))"), {}),
@@ -93,12 +93,41 @@ describe("createMappingPool", () => {
   });
 
   it("refuses work once closed", async () => {
-    const closing = createMappingPool({ size: 1 });
+    const closing = createMappingPool({ size: 1, isolation });
     const queued = expect(closing.run(one("1"), {})).rejects.toMatchObject({
       code: "WORKER_FAILED",
     });
     await closing.close();
     await queued;
     await expect(closing.run(one("1"), {})).rejects.toMatchObject({ code: "WORKER_FAILED" });
+  });
+});
+
+describe("a pool of processes", () => {
+  // Fills the heap of several processes one after the other, which a slow runner takes seconds over.
+  it("survives documents that exhaust their memory, one after the other", {
+    timeout: 15_000,
+  }, async () => {
+    const pool = createMappingPool({
+      size: 2,
+      memoryMb: 32,
+      isolation: "process",
+      limits: { timeoutMs: 5000 },
+    });
+    try {
+      const exhausting = [
+        "$count($sort([1..1000000], function($a, $b){ $a < $b }))",
+        "$count($keys($merge([1..999999].{$string($): 1})))",
+      ];
+      for (let round = 0; round < 3; round++) {
+        const results = await Promise.allSettled(exhausting.map((e) => pool.run(one(e), {})));
+        for (const result of results) {
+          expect(result).toMatchObject({ status: "rejected", reason: { code: "OUT_OF_MEMORY" } });
+        }
+      }
+      expect(await pool.run(one("1 + 1"), {})).toEqual({ a: 2 });
+    } finally {
+      await pool.close();
+    }
   });
 });

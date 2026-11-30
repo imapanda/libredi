@@ -1,8 +1,10 @@
+import { fork } from "node:child_process";
 import { availableParallelism } from "node:os";
+import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
 import { MappingError, type MappingErrorCode } from "./errors.ts";
 import { DEFAULT_LIMITS, type Limits, type Mapping } from "./evaluate.ts";
-import type { Job, Reply } from "./worker.ts";
+import type { Job, Reply } from "./serve.ts";
 
 export interface PoolOptions {
   /** Most worker threads. Default: one per core the process may use. */
@@ -17,6 +19,13 @@ export interface PoolOptions {
    * that does not end, such as a regular expression that backtracks. Default 100.
    */
   readonly graceMs?: number;
+  /**
+   * Where each worker runs. `thread` (the default): a worker thread, light (about 16 MiB) and
+   * quick to start, but a document that exhausts its heap can now and then abort the whole
+   * process instead of the worker alone. `process`: a child process of its own (about 40 MiB),
+   * whose end never takes the pool down; use it where hostile mappings run, as in the translator.
+   */
+  readonly isolation?: "thread" | "process";
 }
 
 /** Runs mappings in worker threads that can be stopped: Node.js only. */
@@ -36,8 +45,24 @@ interface Pending {
   readonly reject: (error: MappingError) => void;
 }
 
+/** A worker, thread or process, as the pool drives it. */
+interface Runner {
+  /** Throws when the job cannot be sent, such as an input that cannot be copied. */
+  post(job: Job): void;
+  /** Stops the worker; resolves once it is gone. */
+  terminate(): Promise<void>;
+  ref(): void;
+  unref(): void;
+}
+
+interface Events {
+  message(reply: Reply | "ready"): void;
+  /** The worker cannot go on: it crashed, ran out of memory or exited. */
+  failure(error: MappingError): void;
+}
+
 interface Slot {
-  readonly worker: Worker;
+  readonly worker: Runner;
   current: Pending | undefined;
   timer: ReturnType<typeof setTimeout> | undefined;
   /** The worker has loaded its code: until then, the time it takes to start does not count. */
@@ -52,6 +77,7 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
   const limits: Limits = { ...DEFAULT_LIMITS, ...options.limits };
   const memoryMb = options.memoryMb ?? 128;
   const graceMs = options.graceMs ?? 100;
+  const isolation = options.isolation ?? "thread";
   if (!Number.isSafeInteger(size) || size < 1) {
     throw new RangeError(`The pool needs at least one worker, not ${size}`);
   }
@@ -80,38 +106,116 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
     dispatch();
   };
 
-  const start = (): Slot => {
+  const outOfMemory = () =>
+    failure("OUT_OF_MEMORY", `The document needed more than ${memoryMb} MiB of memory.`);
+
+  const thread = (events: Events): Runner => {
     const worker = new Worker(new URL("./worker.ts", import.meta.url), {
       workerData: limits,
       resourceLimits: { maxOldGenerationSizeMb: memoryMb },
     });
-    const slot: Slot = { worker, current: undefined, timer: undefined, ready: false };
-    worker.on("message", (reply: Reply | "ready") => {
-      if (reply === "ready") {
-        slot.ready = true;
-        if (slot.current !== undefined) arm(slot);
-        return;
-      }
-      if (slot.current?.job.id !== reply.id) return;
-      const pending = settle(slot);
-      if (reply.ok) pending?.resolve(reply.output);
-      else pending?.reject(new MappingError(reply.error));
-      worker.unref();
-      dispatch();
-    });
+    worker.on("message", events.message);
     worker.on("error", (error: NodeJS.ErrnoException) => {
-      discard(
-        slot,
+      events.failure(
         error.code === "ERR_WORKER_OUT_OF_MEMORY"
-          ? failure("OUT_OF_MEMORY", `The document needed more than ${memoryMb} MiB of memory.`)
+          ? outOfMemory()
           : failure("WORKER_FAILED", `The worker stopped: ${error.message}`),
       );
     });
     worker.on("exit", (code) => {
-      discard(slot, failure("WORKER_FAILED", `The worker exited with status ${code}.`));
+      events.failure(failure("WORKER_FAILED", `The worker exited with status ${code}.`));
     });
+    return {
+      post: (job) => worker.postMessage(job),
+      terminate: async () => {
+        await worker.terminate();
+      },
+      ref: () => worker.ref(),
+      unref: () => worker.unref(),
+    };
+  };
+
+  const childProcess = (events: Events): Runner => {
+    // Nothing of the environment of the pool reaches the process but its limits: no secret.
+    const child = fork(fileURLToPath(new URL("./worker-process.ts", import.meta.url)), [], {
+      execArgv: [`--max-old-space-size=${memoryMb}`],
+      env: { LIBREDI_MAPPING_LIMITS: JSON.stringify(limits) },
+      serialization: "advanced",
+      stdio: ["ignore", "ignore", "pipe", "ipc"],
+    });
+    // The end of what the process wrote on its standard error says why it stopped.
+    let stderr = "";
+    child.stderr?.on("data", (chunk: Buffer) => {
+      stderr = (stderr + chunk.toString("utf8")).slice(-4096);
+    });
+    child.on("message", events.message);
+    child.on("error", (error) => {
+      events.failure(failure("WORKER_FAILED", `The worker process failed: ${error.message}`));
+    });
+    const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+    child.on("exit", (code, signal) => {
+      events.failure(
+        /heap limit|heap out of memory/i.test(stderr)
+          ? outOfMemory()
+          : failure(
+              "WORKER_FAILED",
+              `The worker process exited with ${signal ?? `status ${code}`}.`,
+            ),
+      );
+    });
+    return {
+      post: (job) => {
+        child.send(job);
+      },
+      terminate: async () => {
+        if (child.exitCode === null && child.signalCode === null) {
+          // Held, so that the event loop waits for the exit of an idle (unreferenced) process.
+          child.ref();
+          child.kill("SIGKILL");
+        }
+        await exited;
+      },
+      ref: () => {
+        child.ref();
+        child.channel?.ref();
+      },
+      unref: () => {
+        child.unref();
+        child.channel?.unref();
+      },
+    };
+  };
+
+  const start = (): Slot => {
+    // The events reach the slot, which holds the worker that sends them.
+    let self: Slot | undefined;
+    const events: Events = {
+      message: (reply) => {
+        if (self) onMessage(self, reply);
+      },
+      failure: (error) => {
+        if (self) discard(self, error);
+      },
+    };
+    const worker = isolation === "process" ? childProcess(events) : thread(events);
+    const slot: Slot = { worker, current: undefined, timer: undefined, ready: false };
+    self = slot;
     slots.add(slot);
     return slot;
+  };
+
+  const onMessage = (slot: Slot, reply: Reply | "ready"): void => {
+    if (reply === "ready") {
+      slot.ready = true;
+      if (slot.current !== undefined) arm(slot);
+      return;
+    }
+    if (slot.current?.job.id !== reply.id) return;
+    const pending = settle(slot);
+    if (reply.ok) pending?.resolve(reply.output);
+    else pending?.reject(new MappingError(reply.error));
+    slot.worker.unref();
+    dispatch();
   };
 
   const arm = (slot: Slot): void => {
@@ -125,7 +229,7 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
     slot.worker.ref();
     if (slot.ready) arm(slot);
     try {
-      slot.worker.postMessage(pending.job);
+      slot.worker.post(pending.job);
     } catch (thrown) {
       // The input cannot be copied to a worker (a function, a symbol): the worker is fine.
       settle(slot)?.reject(failure("WORKER_FAILED", `The input cannot be sent: ${String(thrown)}`));
