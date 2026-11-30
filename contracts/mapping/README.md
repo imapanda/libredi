@@ -36,9 +36,51 @@ flow:
 - `canonical` names the document and the version of its schema, so a mapping keeps working when
   a version 2 appears.
 
-The input and the output are JSON documents. Their shape depends on the syntax: the tree of the
-EDIFACT parser, the rows of the CSV reader, and so on. Each fixture shows it, so a mapping can
-be read without knowing the parser.
+The input and the output are JSON documents. Their shape depends on the syntax: an EDIFACT
+message as below, the document an [ERP format](../erp-formats/README.md) reads or writes, and so
+on. Each fixture shows it, so a mapping can be read without knowing the parser.
+
+### EDIFACT messages
+
+An inbound mapping of an EDIFACT message reads it, and an outbound one writes it, as JSON laid out
+by the structure of the message in the registry of its directory, so that both directions agree:
+
+```yaml
+interchange: { sender: { id: "9520000000011", qualifier: "14" }, reference: IC000108, ... }
+message: { reference: "1", type: ORDRSP, version: D, release: 96A, agency: UN }
+BGM: { e1: { c1: "231" }, e2: { c1: ORS-0100 }, e3: "29" }
+DTM:
+  - { e1: { c1: "137", c2: "20301016", c3: "102" } }
+SG2:
+  - NAD: { e1: BY, e2: { c1: "9520000000011", c3: "9" } }
+SG27:
+  - LIN: { e1: "1", e2: "5", e3: { c1: "9520000010010", c2: EN } }
+    QTY: [{ e1: { c1: "21", c2: "12", c3: PCE } }]
+UNS: { e1: S }
+```
+
+- A segment is a property named by its tag, a group by its id (`SG2`), in the object of the
+  message or of the group occurrence it belongs to. A group occurrence holds its first segment
+  (the trigger) under its tag, then what follows it. A tag that stands at two places of one group
+  is `UNS` at the first and `UNS_2` at the second; so is a tag that comes back after the trigger
+  of its group (`DTM`, then `DTM_2`).
+- A segment or group that may occur more than once (`maxOccurs` above 1 in the registry) is an
+  array, otherwise an object. When writing, one object is also accepted where an array is
+  expected, since JSONata gives a single value for a list of one; an array where one object is
+  expected writes each item, and the validation of the result reports the extra ones.
+- Element n of a segment is `en`: text for a simple data element, an object of components `c1`,
+  `c2`... for a composite, and an array of those when the element may repeat (syntax version 4).
+  An empty element or component is left out, so nothing shifts when a value is missing.
+- Values are text as written in the message: numbers keep the decimal mark of the interchange,
+  and dates their EDIFACT format (`20301015` with format `102`). When writing, a whole number is
+  accepted for text, and an empty text is left out like a missing value.
+- Inbound, `interchange` (what UNB says: `syntax`, `sender`, `recipient`, `date` and `time` as
+  written, `reference`, `applicationReference`, `acknowledgementRequest`, `test`) and `message`
+  (the reference and the five parts of the message identifier of UNH) come with the segments. A
+  value the registry has no place for (an element or component too many) stops the reading
+  instead of being lost: validate the message against the registry first.
+- Outbound, the envelope (UNB, UNH, UNT, UNZ) comes from the settings of the flow and is not
+  written by the mapping.
 
 ## Fields
 

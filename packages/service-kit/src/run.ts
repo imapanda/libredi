@@ -95,12 +95,12 @@ export async function runService(
   }
 
   const running = await startService(options);
-  log({ level: "info", msg: "listening", service: options.service, port: running.port });
 
   let shuttingDown = false;
   const shutdown = (signal: NodeJS.Signals): void => {
-    // `on`, not `once`: a repeated signal is ignored instead of killing the drain.
+    // A repeated signal is ignored, and said so, instead of killing the drain.
     if (shuttingDown) {
+      log({ level: "info", msg: "already shutting down", service: options.service, signal });
       return;
     }
     shuttingDown = true;
@@ -122,6 +122,10 @@ export async function runService(
       },
     );
   };
+  // The handlers come first: "listening" is what an orchestrator, or a test, waits for before it
+  // sends SIGTERM, and a process that has said it is listening but has no handler yet is killed by
+  // the signal instead of draining (issue #200).
   process.on("SIGTERM", shutdown);
   process.on("SIGINT", shutdown);
+  log({ level: "info", msg: "listening", service: options.service, port: running.port });
 }
