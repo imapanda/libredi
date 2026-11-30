@@ -27,6 +27,11 @@ export interface Limits {
   readonly maxPadLength: number;
   /** Longest string an expression, or a step of it, may give. */
   readonly maxStringLength: number;
+  /**
+   * Largest output, in characters of JSON, counted before the output is serialized: a part
+   * shared in memory counts each time it appears, as it would be written.
+   */
+  readonly maxOutputSize: number;
 }
 
 export const DEFAULT_LIMITS: Limits = {
@@ -35,6 +40,7 @@ export const DEFAULT_LIMITS: Limits = {
   maxSequence: 1_000_000,
   maxPadLength: 100_000,
   maxStringLength: 1_000_000,
+  maxOutputSize: 10_000_000,
 };
 
 /**
@@ -211,6 +217,54 @@ function compileFields(
   });
 }
 
+/** What is left of the output budget of one document, in characters of JSON. */
+interface Budget {
+  left: number;
+}
+
+const isFunction = (value: unknown): boolean =>
+  typeof value === "function" ||
+  (typeof value === "object" &&
+    value !== null &&
+    ("_jsonata_function" in value || "_jsonata_lambda" in value));
+
+/**
+ * Counts what a value adds to the output, as JSON, before anything is serialized: an output whose
+ * parts are shared in memory can be small there and huge as JSON, and serializing it in one
+ * allocation would abort the process. Refuses a function, which JSON cannot hold.
+ */
+function measure(value: unknown, field: string, budget: Budget, limit: number): void {
+  const fail = (code: "TOO_LONG" | "EXPRESSION_FAILED", message: string) =>
+    new MappingError({ code, message, field, position: null });
+  const stack: unknown[] = [value];
+  while (stack.length > 0) {
+    const item = stack.pop();
+    if (isFunction(item)) {
+      throw fail(
+        "EXPRESSION_FAILED",
+        "The expression gives a function, and a function cannot be part of the output: call it.",
+      );
+    }
+    if (typeof item === "string") budget.left -= item.length + 2;
+    else if (item === null || typeof item !== "object") budget.left -= 8;
+    else if (Array.isArray(item)) {
+      budget.left -= 2 + item.length;
+      for (let i = item.length - 1; i >= 0; i--) stack.push(item[i]);
+    } else {
+      const keys = Object.keys(item);
+      budget.left -= 2;
+      for (let i = keys.length - 1; i >= 0; i--) {
+        const key = keys[i] as string;
+        budget.left -= key.length + 4;
+        stack.push((item as Record<string, unknown>)[key]);
+      }
+    }
+    if (budget.left < 0) {
+      throw fail("TOO_LONG", `The output may have at most ${limit} characters as JSON.`);
+    }
+  }
+}
+
 /**
  * Parses the expressions of a mapping and checks that they call no unavailable function. Pure:
  * no Node.js API, so that the browser preview runs exactly what the translator runs. It applies
@@ -226,6 +280,7 @@ export function compileMapping(mapping: Mapping, limits: Limits = DEFAULT_LIMITS
   return {
     async run(input) {
       const deadline = Date.now() + limits.timeoutMs;
+      const budget: Budget = { left: limits.maxOutputSize };
 
       const evaluate = async (
         expression: Expression,
@@ -274,7 +329,11 @@ export function compileMapping(mapping: Mapping, limits: Limits = DEFAULT_LIMITS
         context: unknown,
         index: number,
       ): Promise<unknown> => {
-        if (node.expression !== undefined) return evaluate(node.expression, field, context, index);
+        if (node.expression !== undefined) {
+          const value = await evaluate(node.expression, field, context, index);
+          measure(value, field, budget, limits.maxOutputSize);
+          return value;
+        }
         const fields = node.fields ?? [];
         if (node.forEach === undefined) return build(fields, field, context, index);
         const selected = await evaluate(node.forEach, field, context, index);
