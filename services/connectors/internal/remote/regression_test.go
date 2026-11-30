@@ -339,3 +339,24 @@ func TestClassifyMarksUnfixableErrorsPermanent(t *testing.T) {
 		t.Error("550 is not fs.ErrNotExist")
 	}
 }
+
+func TestRunStopsOnAPermanentConnectionFailure(t *testing.T) {
+	cfg, _ := startSFTP(t)
+	d, err := cfg.Dialer(func(string) string { return "wrong" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &Poller{Endpoint: "e", Dial: d, Dir: "/", Archive: &archive.Memory{}, Leases: &lease.Memory{}, Owner: "r1",
+		Deliver: func(context.Context, Received) error { return nil }}
+	var reported int
+	done := make(chan error, 1)
+	go func() { done <- p.Run(t.Context(), time.Millisecond, func(error) { reported++ }) }()
+	select {
+	case err := <-done:
+		if !retry.IsPermanent(err) || reported != 1 {
+			t.Fatalf("got %v after %d reports", err, reported)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run kept polling with a wrong password")
+	}
+}

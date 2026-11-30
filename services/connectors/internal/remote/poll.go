@@ -12,6 +12,7 @@ import (
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/lease"
+	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
 
 // Received is one file downloaded into the archive. The job that follows carries Ref,
@@ -202,17 +203,25 @@ func checkUnchanged(s Session, remotePath string, listed Entry) error {
 }
 
 // Run polls every interval until ctx is done. Polls skipped because another replica holds
-// the lease are silent; other errors go to onError, which may be nil.
-func (p *Poller) Run(ctx context.Context, interval time.Duration, onError func(error)) {
+// the lease are silent; other errors go to onError, which may be nil. A permanent
+// connection failure (wrong password, host key mismatch, missing folder) stops Run after
+// reporting it: polling again with a wrong password could lock the partner's account.
+func (p *Poller) Run(ctx context.Context, interval time.Duration, onError func(error)) error {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
-		if _, err := p.PollOnce(ctx); err != nil && !errors.Is(err, lease.ErrHeld) && onError != nil && ctx.Err() == nil {
-			onError(err)
+		_, err := p.PollOnce(ctx)
+		if err != nil && !errors.Is(err, lease.ErrHeld) && ctx.Err() == nil {
+			if onError != nil {
+				onError(err)
+			}
+			if retry.IsPermanent(err) {
+				return err
+			}
 		}
 		select {
 		case <-ctx.Done():
-			return
+			return nil
 		case <-ticker.C:
 		}
 	}
