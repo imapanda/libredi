@@ -180,6 +180,9 @@ jobs:
               - 'services/worker/**'
             translator:
               - *ts-shared
+              - 'contracts/mapping/**'
+              - 'contracts/openapi/translator.yaml'
+              - 'packages/mapping/**'
               - 'services/translator/**'
             mcp:
               - *ts-shared
