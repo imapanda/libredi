@@ -87,6 +87,13 @@ The secret is in that response only: the service stores a SHA-256 hash of it. To
 memory until the PostgreSQL repository lands with the M3 schema, so tokens created through the API
 are lost when the api restarts, and the bootstrap token of `.env` is registered again, for a new
 24 hours: only the PostgreSQL repository will remember that it was used up.
+Configuration (`/partners`, `/environments/{environment}/endpoints`, `/mappings` and their
+versions, `/environments/{environment}/flows`) is read by any token and changed by an admin. A
+mapping version is checked against `contracts/mapping` and compiled when it is added, and never
+changes. Flows are edited in `test` only: `POST /environments/test/flows/{id}/promotion` runs the
+fixtures of every mapping of the flow and copies it to `production` (its endpoints found there by
+name), or answers 422 with the report when a fixture fails or a field has low confidence. All of
+it is in memory until the M3 schema lands.
 The other services are stubs that answer `GET /healthz` only. Business logic comes with the
 milestones of the [roadmap](roadmap.md).
 

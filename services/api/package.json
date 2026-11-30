@@ -13,14 +13,16 @@
   },
   "dependencies": {
     "@libredi/contracts": "workspace:*",
+    "@libredi/mapping": "workspace:*",
     "@libredi/service-kit": "workspace:*",
+    "ajv": "catalog:",
+    "ajv-formats": "catalog:",
     "fastify": "catalog:",
     "zod": "catalog:"
   },
   "devDependencies": {
     "@libredi/api-client": "workspace:*",
     "@types/node": "catalog:",
-    "ajv": "catalog:",
     "esbuild": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"

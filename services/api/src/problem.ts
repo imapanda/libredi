@@ -20,7 +20,7 @@ export function sendProblem(
   request: FastifyRequest,
   reply: FastifyReply,
   status: number,
-  fields: Partial<Pick<Problem, "detail" | "errors">> = {},
+  fields: Partial<Pick<Problem, "detail" | "errors" | "promotion">> = {},
 ): FastifyReply {
   const problem: Problem = {
     type: "about:blank",

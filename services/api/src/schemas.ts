@@ -41,6 +41,174 @@ export const NewApiToken = z.strictObject({
 
 export const CreatedApiToken = z.strictObject({ token: ApiToken, secret: z.string() });
 
+const EnvironmentKey = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/);
+const JsonObject = z.record(z.string(), z.unknown());
+const list = <T extends z.ZodType>(item: T) => z.strictObject({ items: z.array(item) });
+
+export const Environment = z.strictObject({
+  key: EnvironmentKey,
+  name: z.string(),
+  isProduction: z.boolean(),
+});
+export const EnvironmentList = list(Environment);
+
+export const PartnerIdentifier = z.strictObject({
+  scheme: z.enum(["gln", "siret", "duns", "edifact", "x12", "other"]),
+  qualifier: z.string().max(4),
+  value: z.string().min(1).max(35),
+});
+export const Partner = z.strictObject({
+  id: z.string(),
+  name: z.string(),
+  active: z.boolean(),
+  identifiers: z.array(PartnerIdentifier),
+  createdAt: DateTime,
+  updatedAt: DateTime,
+});
+export const PartnerList = list(Partner);
+const PartnerName = z.string().min(1).max(200);
+const Identifiers = z.array(PartnerIdentifier).max(50);
+export const NewPartner = z.strictObject({
+  name: PartnerName,
+  identifiers: Identifiers.optional(),
+});
+export const PartnerUpdate = z.strictObject({
+  name: PartnerName.optional(),
+  active: z.boolean().optional(),
+  identifiers: Identifiers.optional(),
+});
+
+export const EndpointKind = z.enum([
+  "sftp-folder",
+  "sftp-remote",
+  "ftp-remote",
+  "as2",
+  "http-webhook",
+  "mailbox",
+  "local-folder",
+]);
+export const Endpoint = z.strictObject({
+  id: z.string(),
+  environment: z.string(),
+  partnerId: z.string().nullable(),
+  name: z.string(),
+  kind: EndpointKind,
+  settings: JsonObject,
+  enabled: z.boolean(),
+  createdAt: DateTime,
+  updatedAt: DateTime,
+});
+export const EndpointList = list(Endpoint);
+const Name = z.string().min(1).max(200);
+export const NewEndpoint = z.strictObject({
+  partnerId: z.string().nullable().optional(),
+  name: Name,
+  kind: EndpointKind,
+  settings: JsonObject.optional(),
+  enabled: z.boolean().optional(),
+});
+export const EndpointUpdate = z.strictObject({
+  name: Name.optional(),
+  settings: JsonObject.optional(),
+  enabled: z.boolean().optional(),
+});
+
+export const Mapping = z.strictObject({
+  id: z.string(),
+  name: z.string(),
+  latestVersion: z.int().nullable(),
+  createdAt: DateTime,
+});
+export const MappingList = list(Mapping);
+export const NewMapping = z.strictObject({ name: Name });
+export const MappingVersion = z.strictObject({
+  mappingId: z.string(),
+  version: z.int().min(1),
+  status: z.enum(["draft", "promoted", "retired"]),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  document: JsonObject,
+  createdAt: DateTime,
+  promotedAt: DateTime.nullable(),
+});
+export const MappingVersionList = list(MappingVersion);
+export const NewMappingVersion = z.strictObject({ document: JsonObject });
+
+export const FlowMapping = z.strictObject({ mappingId: z.string(), version: z.int().min(1) });
+const Direction = z.enum(["inbound", "outbound"]);
+const Syntax = z.enum(["edifact", "x12"]);
+const MessageType = z.string().regex(/^[A-Z0-9]{1,6}$/);
+const MessageVersion = z.string().min(1).max(17);
+const Validation = z.enum(["strict", "lenient"]);
+const Acknowledgement = z.enum(["none", "contrl"]);
+const Chain = z.array(FlowMapping).max(10);
+export const Flow = z.strictObject({
+  id: z.string(),
+  environment: z.string(),
+  partnerId: z.string(),
+  name: z.string(),
+  direction: Direction,
+  syntax: Syntax,
+  messageType: MessageType,
+  messageVersion: MessageVersion,
+  associationCode: z.string(),
+  sourceEndpointId: z.string().nullable(),
+  destinationEndpointId: z.string().nullable(),
+  validation: Validation,
+  acknowledgement: Acknowledgement,
+  settings: JsonObject,
+  enabled: z.boolean(),
+  mappings: z.array(FlowMapping),
+  createdAt: DateTime,
+  updatedAt: DateTime,
+});
+export const FlowList = list(Flow);
+export const NewFlow = z.strictObject({
+  partnerId: z.string(),
+  name: Name,
+  direction: Direction,
+  syntax: Syntax.optional(),
+  messageType: MessageType,
+  messageVersion: MessageVersion,
+  associationCode: z.string().max(35).optional(),
+  sourceEndpointId: z.string().nullable().optional(),
+  destinationEndpointId: z.string().nullable().optional(),
+  validation: Validation.optional(),
+  acknowledgement: Acknowledgement.optional(),
+  settings: JsonObject.optional(),
+  enabled: z.boolean().optional(),
+  mappings: Chain,
+});
+export const FlowUpdate = z.strictObject({
+  name: Name.optional(),
+  sourceEndpointId: z.string().nullable().optional(),
+  destinationEndpointId: z.string().nullable().optional(),
+  validation: Validation.optional(),
+  acknowledgement: Acknowledgement.optional(),
+  settings: JsonObject.optional(),
+  enabled: z.boolean().optional(),
+  mappings: Chain.optional(),
+});
+
+export const FixtureResult = z.strictObject({
+  name: z.string(),
+  passed: z.boolean(),
+  differences: z.array(z.string()),
+  error: z.string().nullable(),
+});
+export const MappingCheck = z.strictObject({
+  mappingId: z.string(),
+  name: z.string(),
+  version: z.int(),
+  fixtures: z.array(FixtureResult),
+  lowConfidence: z.array(z.string()),
+});
+export const PromotionReport = z.strictObject({
+  passed: z.boolean(),
+  mappings: z.array(MappingCheck),
+  problems: z.array(z.string()),
+});
+export const PromotionResult = z.strictObject({ flow: Flow, report: PromotionReport });
+
 export const ValidationIssue = z.strictObject({
   location: z.enum(["body", "querystring", "params", "headers"]),
   path: z.string().optional(),
@@ -55,6 +223,7 @@ export const Problem = z.looseObject({
   instance: z.string().optional(),
   requestId: z.string().optional(),
   errors: z.array(ValidationIssue).optional(),
+  promotion: PromotionReport.optional(),
 });
 
 export type Problem = z.infer<typeof Problem>;
@@ -70,4 +239,31 @@ export const COMPONENTS = {
   ApiTokenList,
   NewApiToken,
   CreatedApiToken,
+  Environment,
+  EnvironmentList,
+  PartnerIdentifier,
+  Partner,
+  PartnerList,
+  NewPartner,
+  PartnerUpdate,
+  EndpointKind,
+  Endpoint,
+  EndpointList,
+  NewEndpoint,
+  EndpointUpdate,
+  Mapping,
+  MappingList,
+  NewMapping,
+  MappingVersion,
+  MappingVersionList,
+  NewMappingVersion,
+  FlowMapping,
+  Flow,
+  FlowList,
+  NewFlow,
+  FlowUpdate,
+  FixtureResult,
+  MappingCheck,
+  PromotionReport,
+  PromotionResult,
 } as const;
