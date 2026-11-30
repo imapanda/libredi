@@ -290,6 +290,8 @@ validate(bytes, { registries: [registry] }).valid;
   a segment that does not fit the structure stops it (`SEGMENT_OUT_OF_PLACE`), so does a value the
   registry has no place for (`UNEXPECTED_DATA`: an element, a component or a repetition too many),
   which would otherwise be lost, and a segment repeated too often keeps its last occurrence.
+  Numbers (data elements of type `n`) come with a point as decimal mark, whatever the UNA string
+  declares; `buildInterchange` writes them with the decimal mark of `separators`.
 - **`buildInterchange(envelope, messages, registries)`** writes the segments of each document in
   the order of the structure, whatever the order of its properties, and the envelope from the
   settings: the syntax identifier (which is also the character set) and version, the sender and
