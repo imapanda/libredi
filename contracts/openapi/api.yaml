@@ -30,6 +30,8 @@ tags:
     description: Description of the API itself.
   - name: auth
     description: API tokens and the identity of the caller.
+  - name: messages
+    description: Files received from partners or the ERP, and their processing.
 security:
   - bearerToken: []
 paths:
@@ -166,6 +168,91 @@ paths:
           description: The token is revoked.
         default:
           $ref: "#/components/responses/Problem"
+  /messages:
+    post:
+      operationId: receiveMessage
+      tags: [messages]
+      summary: Receive a file
+      description: |
+        Archives the bytes, then records the message, then answers: once the answer is sent, the
+        file is safe (archive first). The body is the file as received, of any content type.
+
+        - A retry with the same `Idempotency-Key` (same environment) returns the message recorded
+          the first time, with 200, and records nothing. The same key with other bytes is 409.
+        - A file already received as an original (same environment, partner and bytes) is
+          recorded too, in state `duplicate` with `duplicateOf` set, and is not processed.
+      x-libredi-role: operator
+      parameters:
+        - name: environment
+          in: query
+          required: true
+          description: Key of the environment, for example `test` or `production`.
+          schema:
+            type: string
+            pattern: "^[a-z][a-z0-9-]{0,31}$"
+        - name: partnerId
+          in: query
+          description: The partner, when the caller knows it; otherwise found later from the interchange.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 64
+        - name: fileName
+          in: query
+          description: Name of the file, as the partner or the ERP gave it.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 1024
+        - name: Idempotency-Key
+          in: header
+          description: Chosen by the caller, the same for every retry of one intake.
+          schema:
+            type: string
+            pattern: "^[A-Za-z0-9._:-]{1,255}$"
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        "201":
+          description: The message is recorded, as received or as a duplicate.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
+        "200":
+          description: A retry of an intake already recorded, with its message.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
+        default:
+          $ref: "#/components/responses/Problem"
+  /messages/{id}:
+    get:
+      operationId: getMessage
+      tags: [messages]
+      summary: Read a message
+      x-libredi-role: viewer
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The message.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
+        default:
+          $ref: "#/components/responses/Problem"
 components:
   securitySchemes:
     bearerToken:
@@ -276,6 +363,42 @@ components:
         secret:
           type: string
           description: The full token, to send as a bearer token. Shown once.
+    Message:
+      type: object
+      required:
+        [id, environment, direction, partnerId, fileSha256, fileName, size, state, duplicateOf, receivedAt]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          description: UUID version 7 (lower case), ordered by reception time.
+        environment:
+          type: string
+        direction:
+          type: string
+          enum: [inbound, outbound]
+        partnerId:
+          type: [string, "null"]
+        fileSha256:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+          description: Address of the bytes in the archive.
+        fileName:
+          type: [string, "null"]
+        size:
+          type: integer
+          minimum: 0
+        state:
+          type: string
+          description: Where the message is in its processing (docs/architecture.md). The intake records `received` or `duplicate`.
+          enum: [received, duplicate, parsed, validated, mapped, delivered, acknowledged, failed]
+        duplicateOf:
+          type: [string, "null"]
+          description: The original message, when this one is a duplicate.
+        receivedAt:
+          type: string
+          format: date-time
     Problem:
       description: Problem details for HTTP APIs (RFC 9457).
       type: object

@@ -1,0 +1,241 @@
+import { describe, expect, it } from "vitest";
+import { buildApp } from "../app.ts";
+import { InMemoryTokenRepository } from "../auth/repository.ts";
+import { TokenService } from "../auth/service.ts";
+import { IdempotencyConflict, IntakeService } from "./intake.ts";
+import { type IntakeArchive, MemoryIntakeArchive, sha256Of } from "./ports.ts";
+import { MemoryMessageRepository } from "./repository.ts";
+import { uuidv7 } from "./uuid.ts";
+
+const FILE = new TextEncoder().encode(
+  "UNB+UNOC:3+SENDER:14+RECEIVER:14+261201:0100+IC0001'UNZ+0+IC0001'",
+);
+const OTHER = new TextEncoder().encode(
+  "UNB+UNOC:3+SENDER:14+RECEIVER:14+261201:0101+IC0002'UNZ+0+IC0002'",
+);
+const UUID7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+function service() {
+  const archive = new MemoryIntakeArchive();
+  const messages = new MemoryMessageRepository();
+  return { archive, messages, intake: new IntakeService({ archive, messages }) };
+}
+
+describe("uuidv7", () => {
+  it("is a version 7 UUID whose order follows time", () => {
+    const first = uuidv7(1_000);
+    const second = uuidv7(2_000);
+    expect(first).toMatch(UUID7);
+    expect(first < second).toBe(true);
+  });
+});
+
+describe("IntakeService", () => {
+  it("archives the bytes and records the message as received", async () => {
+    const { intake, archive } = service();
+    const { message, replayed } = await intake.receive({
+      environment: "test",
+      bytes: FILE,
+      fileName: "orders.edi",
+    });
+    expect(replayed).toBe(false);
+    expect(message).toMatchObject({
+      environment: "test",
+      direction: "inbound",
+      partnerId: null,
+      fileSha256: sha256Of(FILE),
+      fileName: "orders.edi",
+      size: FILE.byteLength,
+      state: "received",
+      duplicateOf: null,
+    });
+    expect(message.id).toMatch(UUID7);
+    expect(archive.objects.get(sha256Of(FILE))).toEqual(FILE);
+    expect(await intake.get(message.id)).toEqual(message);
+  });
+
+  it("returns the same message for a retry with the same idempotency key, and records nothing", async () => {
+    const { intake } = service();
+    const first = await intake.receive({ environment: "test", bytes: FILE, idempotencyKey: "k1" });
+    const retry = await intake.receive({ environment: "test", bytes: FILE, idempotencyKey: "k1" });
+    expect(retry).toEqual({ message: first.message, replayed: true });
+  });
+
+  it("refuses the same idempotency key with other bytes", async () => {
+    const { intake } = service();
+    await intake.receive({ environment: "test", bytes: FILE, idempotencyKey: "k1" });
+    await expect(
+      intake.receive({ environment: "test", bytes: OTHER, idempotencyKey: "k1" }),
+    ).rejects.toBeInstanceOf(IdempotencyConflict);
+  });
+
+  it("keeps idempotency keys apart per environment", async () => {
+    const { intake } = service();
+    const test = await intake.receive({ environment: "test", bytes: FILE, idempotencyKey: "k1" });
+    const production = await intake.receive({
+      environment: "production",
+      bytes: OTHER,
+      idempotencyKey: "k1",
+    });
+    expect(production.message.id).not.toBe(test.message.id);
+  });
+
+  it("records a file received again as a duplicate of the original", async () => {
+    const { intake } = service();
+    const original = await intake.receive({ environment: "test", partnerId: "p1", bytes: FILE });
+    const again = await intake.receive({ environment: "test", partnerId: "p1", bytes: FILE });
+    expect(again.message).toMatchObject({ state: "duplicate", duplicateOf: original.message.id });
+    expect(again.message.id).not.toBe(original.message.id);
+  });
+
+  it.each([
+    ["another partner", { environment: "test", partnerId: "p2" }],
+    ["another environment", { environment: "production", partnerId: "p1" }],
+  ])("does not count the same bytes from %s as a duplicate", async (_label, other) => {
+    const { intake } = service();
+    await intake.receive({ environment: "test", partnerId: "p1", bytes: FILE });
+    const second = await intake.receive({ ...other, bytes: FILE });
+    expect(second.message.state).toBe("received");
+  });
+
+  it("records one message for concurrent retries with the same key", async () => {
+    const { intake } = service();
+    const results = await Promise.all(
+      Array.from({ length: 5 }, () =>
+        intake.receive({ environment: "test", bytes: FILE, idempotencyKey: "same" }),
+      ),
+    );
+    expect(new Set(results.map((result) => result.message.id)).size).toBe(1);
+    expect(results.filter((result) => !result.replayed)).toHaveLength(1);
+  });
+
+  it("records nothing when the archive fails: no record without its bytes", async () => {
+    const messages = new MemoryMessageRepository();
+    const failing: IntakeArchive = {
+      put: async () => {
+        throw new Error("disk full");
+      },
+    };
+    const intake = new IntakeService({ archive: failing, messages });
+    await expect(
+      intake.receive({ environment: "test", bytes: FILE, idempotencyKey: "k" }),
+    ).rejects.toThrow("disk full");
+    expect(await messages.findByIdempotencyKey("test", "k")).toBeUndefined();
+  });
+});
+
+describe("POST /messages and GET /messages/{id}", () => {
+  async function setup() {
+    const tokens = new TokenService(new InMemoryTokenRepository());
+    const operator = (await tokens.create({ name: "erp", role: "operator" })).secret;
+    const viewer = (await tokens.create({ name: "reader", role: "viewer" })).secret;
+    const app = buildApp({ tokens });
+    const post = (
+      bytes: Uint8Array | string,
+      headers: Record<string, string> = {},
+      query = "environment=test",
+    ) =>
+      app.inject({
+        method: "POST",
+        url: `/messages?${query}`,
+        headers: {
+          authorization: `Bearer ${operator}`,
+          "content-type": "application/octet-stream",
+          ...headers,
+        },
+        payload: typeof bytes === "string" ? bytes : Buffer.from(bytes),
+      });
+    return { app, operator, viewer, post };
+  }
+
+  it("answers 201 with the message, which can be read back", async () => {
+    const { app, post, viewer } = await setup();
+    const created = await post(FILE, {}, "environment=test&fileName=orders.edi&partnerId=p1");
+    expect(created.statusCode).toBe(201);
+    const message = created.json();
+    expect(message).toMatchObject({
+      state: "received",
+      fileName: "orders.edi",
+      partnerId: "p1",
+      size: FILE.byteLength,
+    });
+    expect(created.headers["location"]).toBe(`messages/${message.id}`);
+
+    const read = await app.inject({
+      url: `/messages/${message.id}`,
+      headers: { authorization: `Bearer ${viewer}` },
+    });
+    expect(read.statusCode).toBe(200);
+    expect(read.json()).toEqual(message);
+  });
+
+  it("answers a repeated intake with the same message id (Idempotency-Key)", async () => {
+    const { post } = await setup();
+    const first = await post(FILE, { "idempotency-key": "erp-batch-42" });
+    const retry = await post(FILE, { "idempotency-key": "erp-batch-42" });
+    expect(first.statusCode).toBe(201);
+    expect(retry.statusCode).toBe(200);
+    expect(retry.json().id).toBe(first.json().id);
+
+    const conflict = await post(OTHER, { "idempotency-key": "erp-batch-42" });
+    expect(conflict.statusCode).toBe(409);
+    expect(conflict.json().detail).toContain(first.json().id);
+  });
+
+  it("records a resent file as a duplicate", async () => {
+    const { post } = await setup();
+    const first = await post(FILE);
+    const again = await post(FILE);
+    expect(again.statusCode).toBe(201);
+    expect(again.json()).toMatchObject({ state: "duplicate", duplicateOf: first.json().id });
+  });
+
+  it.each(["application/edifact", "text/plain", "application/xml"])(
+    "takes a %s body as bytes",
+    async (type) => {
+      const { post } = await setup();
+      const response = await post(FILE, { "content-type": type });
+      expect(response.statusCode).toBe(201);
+      expect(response.json().fileSha256).toBe(sha256Of(FILE));
+    },
+  );
+
+  it.each([
+    ["an empty body", "", {}, "environment=test", 400],
+    ["no environment", FILE, {}, "", 400],
+    ["an invalid environment", FILE, {}, "environment=Prod!", 400],
+    [
+      "an invalid idempotency key",
+      FILE,
+      { "idempotency-key": "has spaces" },
+      "environment=test",
+      400,
+    ],
+  ] as const)("refuses %s", async (_label, body, headers, query, status) => {
+    const { post } = await setup();
+    const response = await post(body, headers, query);
+    expect(response.statusCode).toBe(status);
+    expect(response.headers["content-type"]).toMatch(/^application\/problem\+json/);
+  });
+
+  it("needs the operator role to receive, and the viewer role to read", async () => {
+    const { app, viewer } = await setup();
+    const forbidden = await app.inject({
+      method: "POST",
+      url: "/messages?environment=test",
+      headers: { authorization: `Bearer ${viewer}`, "content-type": "application/octet-stream" },
+      payload: Buffer.from(FILE),
+    });
+    expect(forbidden.statusCode).toBe(403);
+    expect((await app.inject({ url: `/messages/${uuidv7()}` })).statusCode).toBe(401);
+  });
+
+  it("answers 404 for an unknown message", async () => {
+    const { app, viewer } = await setup();
+    const response = await app.inject({
+      url: `/messages/${uuidv7()}`,
+      headers: { authorization: `Bearer ${viewer}` },
+    });
+    expect(response.statusCode).toBe(404);
+  });
+});

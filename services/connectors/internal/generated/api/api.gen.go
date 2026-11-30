@@ -29,6 +29,60 @@ func (e HealthStatus) Valid() bool {
 	}
 }
 
+// Defines values for MessageDirection.
+const (
+	MessageDirectionInbound  MessageDirection = "inbound"
+	MessageDirectionOutbound MessageDirection = "outbound"
+)
+
+// Valid indicates whether the value is a known member of the MessageDirection enum.
+func (e MessageDirection) Valid() bool {
+	switch e {
+	case MessageDirectionInbound:
+		return true
+	case MessageDirectionOutbound:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for MessageState.
+const (
+	MessageStateAcknowledged MessageState = "acknowledged"
+	MessageStateDelivered    MessageState = "delivered"
+	MessageStateDuplicate    MessageState = "duplicate"
+	MessageStateFailed       MessageState = "failed"
+	MessageStateMapped       MessageState = "mapped"
+	MessageStateParsed       MessageState = "parsed"
+	MessageStateReceived     MessageState = "received"
+	MessageStateValidated    MessageState = "validated"
+)
+
+// Valid indicates whether the value is a known member of the MessageState enum.
+func (e MessageState) Valid() bool {
+	switch e {
+	case MessageStateAcknowledged:
+		return true
+	case MessageStateDelivered:
+		return true
+	case MessageStateDuplicate:
+		return true
+	case MessageStateFailed:
+		return true
+	case MessageStateMapped:
+		return true
+	case MessageStateParsed:
+		return true
+	case MessageStateReceived:
+		return true
+	case MessageStateValidated:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ProblemErrorsLocation.
 const (
 	ProblemErrorsLocationBody        ProblemErrorsLocation = "body"
@@ -151,6 +205,34 @@ type Health struct {
 
 // HealthStatus defines model for Health.Status.
 type HealthStatus string
+
+// Message defines model for Message.
+type Message struct {
+	Direction MessageDirection `json:"direction"`
+
+	// DuplicateOf The original message, when this one is a duplicate.
+	DuplicateOf *string `json:"duplicateOf"`
+	Environment string  `json:"environment"`
+	FileName    *string `json:"fileName"`
+
+	// FileSha256 Address of the bytes in the archive.
+	FileSha256 string `json:"fileSha256"`
+
+	// Id UUID version 7 (lower case), ordered by reception time.
+	Id         string    `json:"id"`
+	PartnerId  *string   `json:"partnerId"`
+	ReceivedAt time.Time `json:"receivedAt"`
+	Size       int       `json:"size"`
+
+	// State Where the message is in its processing (docs/architecture.md). The intake records `received` or `duplicate`.
+	State MessageState `json:"state"`
+}
+
+// MessageDirection defines model for Message.Direction.
+type MessageDirection string
+
+// MessageState Where the message is in its processing (docs/architecture.md). The intake records `received` or `duplicate`.
+type MessageState string
 
 // NewApiToken defines model for NewApiToken.
 type NewApiToken struct {

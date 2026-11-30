@@ -92,7 +92,14 @@ const identifier = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 const pathTemplate =
   /^\/(?:[A-Za-z0-9._~-]+|\{[A-Za-z_]\w*\})(?:\/(?:[A-Za-z0-9._~-]+|\{[A-Za-z_]\w*\}))*$/;
 const summaryText = /^[^\r\n*/]*$/;
-const key = (name: string) => (identifier.test(name) ? name : JSON.stringify(name));
+const headerName = /^[A-Za-z][A-Za-z0-9-]*$/;
+// Parameter names are written into the generated code: identifiers as they are, header names
+// (letters, digits and dashes, checked) in quotes.
+const key = (name: string) => {
+  if (identifier.test(name)) return name;
+  if (headerName.test(name)) return `"${name}"`;
+  throw new Error(`parameter name ${JSON.stringify(name)} is not supported`);
+};
 
 function objectType(parameters: readonly Parameter[], where: string): string {
   const fields = parameters.map(
@@ -126,12 +133,13 @@ function operationSource(method: string, path: string, operation: Operation): Op
   }
   const parameters = operation.parameters ?? [];
   for (const parameter of parameters) {
-    if (parameter.$ref !== undefined || !["path", "query"].includes(parameter.in)) {
-      throw new Error(`${where}: only inline path and query parameters are supported`);
+    if (parameter.$ref !== undefined || !["path", "query", "header"].includes(parameter.in)) {
+      throw new Error(`${where}: only inline path, query and header parameters are supported`);
     }
   }
   const pathParameters = parameters.filter((parameter) => parameter.in === "path");
   const queryParameters = parameters.filter((parameter) => parameter.in === "query");
+  const headerParameters = parameters.filter((parameter) => parameter.in === "header");
 
   const input: string[] = [];
   if (pathParameters.length > 0) {
@@ -141,12 +149,28 @@ function operationSource(method: string, path: string, operation: Operation): Op
     const optional = queryParameters.every((parameter) => !parameter.required);
     input.push(`query${optional ? "?" : ""}: ${objectType(queryParameters, `${where} query`)}`);
   }
-  if (operation.requestBody !== undefined) {
-    const json = operation.requestBody.content?.["application/json"];
-    if (json === undefined) throw new Error(`${where}: only JSON request bodies are supported`);
+  if (headerParameters.length > 0) {
+    const optional = headerParameters.every((parameter) => !parameter.required);
     input.push(
-      `body${operation.requestBody.required ? "" : "?"}: ${typeOf(json.schema, `${where} body`)}`,
+      `headers${optional ? "?" : ""}: ${objectType(headerParameters, `${where} headers`)}`,
     );
+  }
+  let binary = false;
+  if (operation.requestBody !== undefined) {
+    const content = operation.requestBody.content ?? {};
+    const optional = operation.requestBody.required ? "" : "?";
+    const json = content["application/json"];
+    if (json !== undefined) {
+      input.push(`body${optional}: ${typeOf(json.schema, `${where} body`)}`);
+    } else if (content["application/octet-stream"] !== undefined) {
+      // Bytes, sent as they are: the file of an intake.
+      binary = true;
+      input.push(`body${optional}: Blob | Uint8Array<ArrayBuffer> | string`);
+    } else {
+      throw new Error(
+        `${where}: only JSON and application/octet-stream request bodies are supported`,
+      );
+    }
   }
 
   const statuses: number[] = [];
@@ -172,7 +196,7 @@ function operationSource(method: string, path: string, operation: Operation): Op
   }
   const summary = operation.summary === undefined ? [] : [`  /** ${operation.summary}. */`];
   // Both are checked above against strict patterns, so they are safe inside quotes.
-  const route = `{ method: "${method.toUpperCase()}", path: "${path}", statuses: [${statuses.join(", ")}] }`;
+  const route = `{ method: "${method.toUpperCase()}", path: "${path}", statuses: [${statuses.join(", ")}]${binary ? ', body: "binary"' : ""} }`;
   const call =
     input.length === 0
       ? `(options) => transport.call(${route}, undefined, options)`
