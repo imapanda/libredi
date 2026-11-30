@@ -1,0 +1,24 @@
+{
+  "name": "@libredi/api-client",
+  "version": "0.0.0",
+  "private": true,
+  "description": "TypeScript client of the Libredi REST API, generated from contracts/openapi/api.yaml",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "generate": "node src/generate.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@libredi/contracts": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}
