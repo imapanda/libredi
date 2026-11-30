@@ -254,7 +254,7 @@ libredi convert despatch.csv --flow examples/flows/csv-to-desadv/flow.yaml \
 | 0 | Converted |
 | 1 | The input is not valid (its issues are listed), is another message, a mapping fails (which one, the error and the field), or what is built is not valid (its issues are listed): nothing is written |
 | 2 | The command line is wrong: no input, no `--flow` or `--registry`, an outbound flow without `--reference`, the wrong number of files, several output files and no `--output` |
-| 3 | A file, the flow, a mapping, the format or a registry cannot be read or is not valid |
+| 3 | A file, the flow, a mapping, the format or a registry cannot be read or is not valid, or the mappings and the format of the flow do not fit (checked when the flow is loaded: see [`contracts/flow`](../../contracts/flow/README.md#the-chain)) |
 | 4 | Something else went wrong: the output cannot be written, or a bug |
 
 The interchange reference is given each time: allocating it without gaps, per partner and
