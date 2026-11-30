@@ -173,6 +173,27 @@ change without its job.
 - The job is checked against its JSON Schema by the caller (`packages/queue`) before the call;
   the database checks what it can without the schemas.
 
+### Schedules ([`0007`](migrations/0007_schedules.sql))
+
+Recurring jobs without a leader (#89): retention cleanup, certificate checks, sweeps of the
+acknowledgements that never came.
+
+- `worker.schedules` has one row per schedule: the queue and the job it sends, and either `every`
+  (an interval of a minute or more) or `daily_at` (a time of day, UTC), with the time it is next
+  due.
+- Every replica of the worker calls `worker.run_due_schedules()` now and then. The call takes the
+  due rows no other replica holds (`FOR UPDATE SKIP LOCKED`), sends each job (with `enqueuedAt`
+  and the `scheduledFor` time in its payload), and moves the row to its next time, in one
+  transaction. A due time gives one job, whatever the number of replicas, and a replica that dies
+  changes nothing: there is no leader.
+- After a stop, a schedule sends one job, not one per missed period, and keeps its grid: a job
+  every hour stays on the hour.
+- The function runs with the rights of its caller: the worker sends only to the queues it was
+  granted.
+- A job due once (an acknowledgement expected by a given time) needs no schedule: it is sent with
+  a delay (`pgmq.send(queue, job, seconds)`, `sendJob(..., { delaySeconds })` in
+  `packages/queue`), and any replica takes it when it is due.
+
 ### Audit log ([`0005`](migrations/0005_audit_log.sql))
 
 Who did what: changes of configuration, replays, manual resends. Each entry has an actor (a user,
@@ -244,6 +265,10 @@ works in a database of its own, copied from a template.
   reverse; a job about another message refused, with nothing sent; and a fast-check property with
   several workers at once, faults (stale state, wrong message, rollback): the jobs of the queue
   are exactly the moves that committed, and a message moves once.
+- **Schedules**: due and not due, one job after a long stop and the grid kept, a daily schedule
+  in UTC, schedules refused (both or neither of `every` and `daily_at`, too frequent), and a
+  fast-check property: 2 to 6 replicas calling at the same moments send exactly the jobs one
+  replica alone would.
 - **Numbering**: a [fast-check](https://fast-check.dev) property runs up to 40 transactions at once
   on 8 connections, for two partners and both kinds of counter, each allocating as the worker,
   holding the counter a few milliseconds, then committing or rolling back: the committed references
