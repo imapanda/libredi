@@ -147,6 +147,8 @@ Pitfalls:
   `e1.c2 = "10"`, or `$number(e1.c2) = 10`.
 - **A hyphen or a space in a name needs backticks**: `` `order-number` ``. Without them,
   `order-number` is a subtraction and gives nothing.
+- **A function without parentheses** (`$string` instead of `$string(x)`) is refused as output,
+  with `EXPRESSION_FAILED`.
 - **Numbers keep the decimal mark of the interchange** when read from EDIFACT: a file whose UNA
   declares a comma gives `"12,50"` (see [#235](https://github.com/imapanda/libredi/issues/235)).
 
@@ -154,7 +156,7 @@ Pitfalls:
 
 `$eval`, `$now`, `$millis`, `$random` and `$shuffle` are not available: the result must depend on
 the input alone. A document is also stopped by limits on time (1 s), recursion depth, sequence
-length, string length, padding and memory;
+length, string length, padding, the size of its output (10,000,000 characters of JSON) and memory;
 [`@libredi/mapping`](../packages/mapping/README.md#what-a-mapping-cannot-do) lists them with their
 error codes.
 
