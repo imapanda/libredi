@@ -226,12 +226,35 @@ describe("compileMapping", () => {
       }
     });
 
-    it("$now bound in one place and called in another, when it is reached", async () => {
-      const mapping = { fields: { a: { expression: "(function($now){ $now }(1); $now())" } } };
-      await expect(compileMapping(mapping).run({})).rejects.toMatchObject({
-        code: "UNAVAILABLE_FUNCTION",
-        field: "a",
-      });
+    it("$now bound in one place and called in another, when it is written", () => {
+      for (const expression of [
+        "(function($now){ $now }(1); $now())",
+        "($now := 1; 0) & $now()",
+        "false ? $now() : ($now := 1)",
+        "($x := $now(); $now := 1; $x)",
+        "(rows@$now.v; $now())",
+      ]) {
+        expect(() => compileMapping({ fields: { a: { expression } } }), expression).toThrow(
+          expect.objectContaining({ code: "UNAVAILABLE_FUNCTION", field: "a" }),
+        );
+      }
+    });
+
+    it("follows the scopes of names it may bind: blocks, parameters, paths, recursion", async () => {
+      const allowed: [string, unknown][] = [
+        ["($shuffle := 1; $shuffle + 1)", 2],
+        ["function($now){ $now + 1 }(1)", 2],
+        ["($f := function($n){ $n = 0 ? 0 : $f($n - 1) + 1 }; $f(3))", 3],
+        ["rows@$random.($random.v)", [1, 2]],
+      ];
+      for (const [expression, value] of allowed) {
+        expect(
+          await compileMapping({ fields: { a: { expression } } }).run({
+            rows: [{ v: 1 }, { v: 2 }],
+          }),
+          expression,
+        ).toEqual({ a: value });
+      }
     });
 
     it("$eval given another name, and in a forEach", () => {

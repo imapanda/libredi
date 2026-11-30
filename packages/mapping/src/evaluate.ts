@@ -71,37 +71,75 @@ export interface CompiledMapping {
 }
 
 /**
- * The variables an expression reads but never binds itself (with `:=`, as a parameter of a
- * function, or with `@$` and `#$` in a path), from its syntax tree: those come from outside.
+ * The variables an expression reads where nothing in it has bound them yet: those come from
+ * outside. Scopes are followed as JSONata has them: a binding (`:=`) holds from where it is made to
+ * the end of its block `( ... )`, a parameter inside its function, and `@$` and `#$` in the rest of
+ * their path. So a name bound in one branch and read in another, or before it is bound, is free.
  */
 function freeVariables(ast: unknown): Set<string> {
-  const read = new Set<string>();
-  const bound = new Set<string>();
-  const seen = new Set<object>();
+  const free = new Set<string>();
   const nameOf = (variable: unknown): unknown => (variable as { value?: unknown } | null)?.value;
-  const visit = (node: unknown): void => {
-    if (typeof node !== "object" || node === null || seen.has(node)) return;
-    seen.add(node);
-    const {
-      type,
-      value,
-      lhs,
-      arguments: parameters,
-      focus,
-      index,
-    } = node as Record<string, unknown>;
-    if (type === "variable") read.add(String(value));
-    const binds = [
-      type === "bind" ? nameOf(lhs) : undefined,
-      ...(type === "lambda" && Array.isArray(parameters) ? parameters.map(nameOf) : []),
-      focus,
-      index,
-    ];
-    for (const name of binds) if (typeof name === "string") bound.add(name);
-    for (const child of Object.values(node)) visit(child);
+  const isNode = (value: unknown): value is Record<string, unknown> =>
+    typeof value === "object" && value !== null;
+
+  // JSONata's tree may share an object between two places: each is read once.
+  const seen = new Set<object>();
+  const visit = (node: unknown, scope: Set<string>): void => {
+    if (typeof node === "object" && node !== null) {
+      if (seen.has(node)) return;
+      seen.add(node);
+    }
+    if (Array.isArray(node)) {
+      for (const item of node) visit(item, scope);
+      return;
+    }
+    if (!isNode(node)) return;
+    const { type } = node;
+    if (type === "variable") {
+      const name = String(node["value"]);
+      if (name !== "" && !scope.has(name)) free.add(name);
+      return;
+    }
+    if (type === "block") {
+      const inner = new Set(scope);
+      for (const expression of (node["expressions"] as unknown[]) ?? []) visit(expression, inner);
+      return;
+    }
+    if (type === "bind") {
+      const name = nameOf(node["lhs"]);
+      const rhs = node["rhs"];
+      // A function bound to a name may call itself by that name.
+      const self = isNode(rhs) && rhs["type"] === "lambda" && typeof name === "string";
+      visit(rhs, self ? new Set([...scope, name as string]) : scope);
+      if (typeof name === "string") scope.add(name);
+      return;
+    }
+    if (type === "lambda") {
+      const inner = new Set(scope);
+      for (const parameter of (node["arguments"] as unknown[]) ?? []) {
+        const name = nameOf(parameter);
+        if (typeof name === "string") inner.add(name);
+      }
+      visit(node["body"], inner);
+      return;
+    }
+    if (type === "path") {
+      const inner = new Set(scope);
+      for (const step of (node["steps"] as unknown[]) ?? []) {
+        if (isNode(step)) {
+          for (const key of ["focus", "index"]) {
+            if (typeof step[key] === "string") inner.add(step[key] as string);
+          }
+        }
+        visit(step, inner);
+      }
+      for (const [key, child] of Object.entries(node)) if (key !== "steps") visit(child, inner);
+      return;
+    }
+    for (const child of Object.values(node)) visit(child, scope);
   };
-  visit(ast);
-  return new Set([...read].filter((name) => !bound.has(name)));
+  visit(ast, new Set());
+  return free;
 }
 
 /**
