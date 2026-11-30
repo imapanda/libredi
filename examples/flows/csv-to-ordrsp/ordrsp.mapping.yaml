@@ -1,0 +1,151 @@
+# yaml-language-server: $schema=../../../contracts/mapping/mapping.schema.json
+formatVersion: 1
+name: Canonical order response to the distributor's ORDRSP (EDIFACT D.96A)
+description: >-
+  Writes the order response that a fictitious distributor expects for its orders: the response
+  number and dates, the order it answers, buyer and supplier, and per line the action, the ordered
+  and confirmed quantities and the price. The envelope (UNB, UNH, UNT, UNZ) comes from the flow.
+version: 1
+flow:
+  direction: outbound
+  message:
+    syntax: edifact
+    type: ORDRSP
+    version: D.96A
+  canonical:
+    documentType: orderResponse
+    schemaVersion: 1
+lookups:
+  messageFunction:
+    accepted: "29"
+    changed: "4"
+    rejected: "27"
+  lineAction:
+    accepted: "5"
+    changed: "3"
+    rejected: "7"
+fields:
+  BGM:
+    fields:
+      e1:
+        fields:
+          c1: { expression: '"231"' }
+      e2:
+        fields:
+          c1: { expression: documentNumber }
+      e3:
+        expression: $lookup($lookups.messageFunction, responseStatus)
+  DTM:
+    expression: >-
+      [
+        {"e1": {"c1": "137", "c2": $replace($substring(issueDate, 0, 10), "-", ""), "c3": "102"}},
+        confirmedDeliveryDate
+          ? {"e1": {"c1": "2", "c2": $replace($substring(confirmedDeliveryDate, 0, 10), "-", ""), "c3": "102"}}
+      ]
+    note: Dates in format 102 (CCYYMMDD); the time of a date and time is not sent.
+  SG1:
+    forEach: references[type = "order"]
+    fields:
+      RFF:
+        fields:
+          e1:
+            fields:
+              c1: { expression: '"ON"' }
+              c2: { expression: value }
+  SG2:
+    forEach: >-
+      [{"qualifier": "BY", "party": parties.buyer}, {"qualifier": "SU", "party": parties.supplier}][party]
+    fields:
+      NAD:
+        fields:
+          e1: { expression: qualifier }
+          e2:
+            fields:
+              c1: { expression: party.gln }
+              c3: { expression: 'party.gln ? "9"' }
+          e4:
+            fields:
+              c1: { expression: party.name }
+          e5:
+            fields:
+              c1: { expression: party.address.street }
+          e6: { expression: party.address.city }
+          e8: { expression: party.address.postalCode }
+          e9: { expression: party.address.country }
+  SG27:
+    forEach: lines
+    fields:
+      LIN:
+        fields:
+          e1: { expression: $string(lineNumber) }
+          e2: { expression: '$lookup($lookups.lineAction, status)' }
+          e3:
+            fields:
+              c1: { expression: product.gtin }
+              c2: { expression: 'product.gtin ? "EN"' }
+      QTY:
+        expression: >-
+          [
+            orderedQuantity
+              ? {"e1": {"c1": "21", "c2": orderedQuantity.value, "c3": orderedQuantity.unit}},
+            confirmedQuantity
+              ? {"e1": {"c1": "113", "c2": confirmedQuantity.value, "c3": confirmedQuantity.unit}}
+          ]
+      PRI:
+        expression: 'unitPrice ? [{"e1": {"c1": "AAA", "c2": unitPrice.amount}}]'
+  UNS:
+    fields:
+      e1: { expression: '"S"' }
+  CNT:
+    expression: '[{"e1": {"c1": "2", "c2": $string($count(lines))}}]'
+    note: Control total 2, the number of lines.
+fixtures:
+  - name: a response that changes one line
+    input:
+      documentType: orderResponse
+      schemaVersion: 1
+      documentNumber: ORS-1000
+      issueDate: "2030-10-16"
+      responseStatus: changed
+      confirmedDeliveryDate: "2030-10-24"
+      parties:
+        buyer: { gln: "9520000000011", name: SAMPLE RETAIL SA }
+        supplier: { gln: "9520000000035" }
+      references:
+        - { type: order, value: PO-1000 }
+      lines:
+        - lineNumber: 1
+          product: { gtin: "9520000010010" }
+          status: accepted
+          orderedQuantity: { value: "12", unit: PCE }
+          confirmedQuantity: { value: "12", unit: PCE }
+          unitPrice: { amount: "1.00" }
+        - lineNumber: 2
+          product: { gtin: "9520000010027" }
+          status: changed
+          orderedQuantity: { value: "24", unit: PCE }
+          confirmedQuantity: { value: "18", unit: PCE }
+    expected:
+      BGM: { e1: { c1: "231" }, e2: { c1: ORS-1000 }, e3: "4" }
+      DTM:
+        - { e1: { c1: "137", c2: "20301016", c3: "102" } }
+        - { e1: { c1: "2", c2: "20301024", c3: "102" } }
+      SG1:
+        - RFF: { e1: { c1: "ON", c2: PO-1000 } }
+      SG2:
+        - NAD: { e1: BY, e2: { c1: "9520000000011", c3: "9" }, e4: { c1: SAMPLE RETAIL SA } }
+        - NAD: { e1: SU, e2: { c1: "9520000000035", c3: "9" } }
+      SG27:
+        - LIN: { e1: "1", e2: "5", e3: { c1: "9520000010010", c2: EN } }
+          QTY:
+            - { e1: { c1: "21", c2: "12", c3: PCE } }
+            - { e1: { c1: "113", c2: "12", c3: PCE } }
+          PRI:
+            - { e1: { c1: AAA, c2: "1.00" } }
+        - LIN: { e1: "2", e2: "3", e3: { c1: "9520000010027", c2: EN } }
+          QTY:
+            - { e1: { c1: "21", c2: "24", c3: PCE } }
+            - { e1: { c1: "113", c2: "18", c3: PCE } }
+      UNS: { e1: S }
+      CNT:
+        - { e1: { c1: "2", c2: "2" } }

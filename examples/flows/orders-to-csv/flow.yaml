@@ -1,0 +1,16 @@
+# A reference flow: the orders of a fictitious distributor, in EDIFACT, to the CSV file the ERP
+# imports. Run it with
+#   libredi convert examples/flows/orders-to-csv/fixtures/po-0100.edi \
+#     --flow examples/flows/orders-to-csv/flow.yaml --registry <registry of D.96A>
+formatVersion: 1
+name: Distributor orders to the ERP
+description: >-
+  Reads the ORDERS D.96A messages of a fictitious distributor and writes them into the order
+  file of the ERP: one H line per order, one L line per order line.
+mappings: [orders.mapping.yaml]
+format: orders.csv.yaml
+fixtures:
+  - name: an order of three lines, from the sample corpus
+    input: fixtures/po-0100.edi
+    expected:
+      orders.csv: fixtures/po-0100.orders.csv
