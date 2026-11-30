@@ -114,7 +114,7 @@ func (e Role) Valid() bool {
 type ApiToken struct {
 	CreatedAt time.Time `json:"createdAt"`
 
-	// ExpiresAt Null when the token does not expire.
+	// ExpiresAt When the token stops working. Tokens created through the API always have one.
 	ExpiresAt *time.Time `json:"expiresAt"`
 
 	// Id Public identifier, the part of the token after `libredi_`.
@@ -154,7 +154,7 @@ type HealthStatus string
 
 // NewApiToken defines model for NewApiToken.
 type NewApiToken struct {
-	// ExpiresInDays Lifetime of the token. Without it, the token does not expire.
+	// ExpiresInDays Lifetime of the token, 90 days unless a longer or shorter one is asked for.
 	ExpiresInDays *int   `json:"expiresInDays,omitempty"`
 	Name          string `json:"name"`
 

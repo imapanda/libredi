@@ -10,6 +10,28 @@ export interface NewToken {
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+/** Lifetime of a token created without `expiresInDays`. Longer only when asked for. */
+export const DEFAULT_TOKEN_DAYS = 90;
+
+/** Lifetime of the bootstrap token of .env: long enough to create the first admin token. */
+export const BOOTSTRAP_TOKEN_HOURS = 24;
+export const BOOTSTRAP_TOKEN_NAME = "LIBREDI_ADMIN_TOKEN";
+
+/** Revoking this token would leave no admin able to manage tokens. */
+export class LastAdminToken extends Error {
+  override readonly name = "LastAdminToken";
+  readonly statusCode = 409;
+  constructor() {
+    super(
+      "This is the last active admin token: revoking it would lock every administrator out. Create another admin token first.",
+    );
+  }
+}
+
+function isActive(token: StoredToken, now: number): boolean {
+  return token.revokedAt === null && (token.expiresAt === null || token.expiresAt.getTime() > now);
+}
+
 // Compared with when the token id is unknown, so that a miss costs the same time as a hit.
 const DUMMY_HASH = hashSecret("no such token");
 
@@ -29,8 +51,15 @@ export class TokenService {
     this.#now = now;
   }
 
-  /** Creates a token. The returned secret is the only copy: it is not stored. */
-  async create(request: NewToken): Promise<{ token: StoredToken; secret: string }> {
+  /**
+   * Creates a token, valid DEFAULT_TOKEN_DAYS days unless asked otherwise. The returned secret is
+   * the only copy: it is not stored. An admin token created with the bootstrap token of .env
+   * revokes the bootstrap token: it has served its purpose.
+   */
+  async create(
+    request: NewToken,
+    createdBy?: StoredToken,
+  ): Promise<{ token: StoredToken; secret: string }> {
     const generated = generateToken();
     const createdAt = this.#now();
     const token: StoredToken = {
@@ -39,33 +68,41 @@ export class TokenService {
       role: request.role,
       secretHash: hashSecret(generated.secret),
       createdAt,
-      expiresAt:
-        request.expiresInDays === undefined
-          ? null
-          : new Date(createdAt.getTime() + request.expiresInDays * DAY_MS),
+      expiresAt: new Date(
+        createdAt.getTime() + (request.expiresInDays ?? DEFAULT_TOKEN_DAYS) * DAY_MS,
+      ),
       revokedAt: null,
+      bootstrap: false,
     };
     await this.#repository.insert(token);
+    if (token.role === "admin" && createdBy?.bootstrap === true) {
+      await this.#repository.revoke(createdBy.id, createdAt);
+    }
     return { token, secret: generated.value };
   }
 
   /**
-   * Registers a token generated outside the service, such as the first admin token that
-   * scripts/init-env.sh writes to .env. Does nothing when its id is already known.
+   * Registers the bootstrap admin token that scripts/init-env.sh writes to .env: it expires
+   * BOOTSTRAP_TOKEN_HOURS hours later, or as soon as an admin token is created with it. Does
+   * nothing when its id is already known, so a revoked or expired one stays unusable: generate
+   * a new value to bootstrap again (docs/development.md).
    */
-  async register(value: string, name: string, role: Role): Promise<"registered" | "known"> {
+  async registerBootstrap(value: string): Promise<"registered" | "known"> {
     const parsed = parseToken(value);
-    if (parsed === undefined)
+    if (parsed === undefined) {
       throw new Error("the token does not have the libredi_<id>_<secret> format");
+    }
     if ((await this.#repository.findById(parsed.id)) !== undefined) return "known";
+    const now = this.#now();
     await this.#repository.insert({
       id: parsed.id,
-      name,
-      role,
+      name: BOOTSTRAP_TOKEN_NAME,
+      role: "admin",
       secretHash: hashSecret(parsed.secret),
-      createdAt: this.#now(),
-      expiresAt: null,
+      createdAt: now,
+      expiresAt: new Date(now.getTime() + BOOTSTRAP_TOKEN_HOURS * 60 * 60 * 1000),
       revokedAt: null,
+      bootstrap: true,
     });
     return "registered";
   }
@@ -88,18 +125,28 @@ export class TokenService {
     return this.#repository.list();
   }
 
-  revoke(id: string): Promise<StoredToken | undefined> {
-    return this.#repository.revoke(id, this.#now());
+  /**
+   * Revokes a token, unless it is the last active admin token (LastAdminToken). The PostgreSQL
+   * repository must make the check and the revocation one transaction.
+   */
+  async revoke(id: string): Promise<StoredToken | undefined> {
+    const now = this.#now();
+    const tokens = await this.#repository.list();
+    const target = tokens.find((token) => token.id === id);
+    if (target !== undefined && target.role === "admin" && isActive(target, now.getTime())) {
+      const others = tokens.filter(
+        (token) => token.id !== id && token.role === "admin" && isActive(token, now.getTime()),
+      );
+      if (others.length === 0) throw new LastAdminToken();
+    }
+    return this.#repository.revoke(id, now);
   }
 
   /** True when an admin token that is neither revoked nor expired exists. */
   async hasActiveAdmin(): Promise<boolean> {
     const now = this.#now().getTime();
     return (await this.#repository.list()).some(
-      (token) =>
-        token.role === "admin" &&
-        token.revokedAt === null &&
-        (token.expiresAt === null || token.expiresAt.getTime() > now),
+      (token) => token.role === "admin" && isActive(token, now),
     );
   }
 }

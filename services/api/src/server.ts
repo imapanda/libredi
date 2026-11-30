@@ -30,7 +30,7 @@ export async function createApiServer(
   const adminToken = env["LIBREDI_ADMIN_TOKEN"];
   if (adminToken !== undefined && adminToken !== "") {
     try {
-      await tokens.register(adminToken, "LIBREDI_ADMIN_TOKEN", "admin");
+      await tokens.registerBootstrap(adminToken);
     } catch (error) {
       throw new Error(`LIBREDI_ADMIN_TOKEN is invalid: ${(error as Error).message}`);
     }
