@@ -1,0 +1,162 @@
+import { describe, expect, it } from "vitest";
+import { buildApp } from "../app.ts";
+import type { ZodTypeProvider } from "../zod.ts";
+import { InMemoryTokenRepository } from "./repository.ts";
+import { ROLES, type Role } from "./roles.ts";
+import { TokenService } from "./service.ts";
+
+async function setup() {
+  const tokens = new TokenService(new InMemoryTokenRepository());
+  const secrets = {} as Record<Role, string>;
+  const ids = {} as Record<Role, string>;
+  for (const role of ROLES) {
+    const created = await tokens.create({ name: role, role });
+    secrets[role] = created.secret;
+    ids[role] = created.token.id;
+  }
+  const app = buildApp({ tokens });
+  // A route per role, to test the hook on each of them.
+  const api = app.withTypeProvider<ZodTypeProvider>();
+  for (const role of ROLES) {
+    api.get(`/test/${role}`, { config: { access: role } }, () => ({ ok: true }));
+  }
+  const as = (role: Role) => ({ authorization: `Bearer ${secrets[role]}` });
+  return { app, tokens, secrets, ids, as };
+}
+
+describe("authentication", () => {
+  it("answers 401 with WWW-Authenticate when no token is sent", async () => {
+    const { app } = await setup();
+    const response = await app.inject("/auth/me");
+    expect(response.statusCode).toBe(401);
+    expect(response.headers["www-authenticate"]).toBe("Bearer");
+    expect(response.headers["content-type"]).toMatch(/^application\/problem\+json/);
+  });
+
+  it.each([
+    ["an unknown scheme", "Basic dXNlcjpwYXNz"],
+    ["a malformed token", "Bearer not-a-token"],
+    ["an unknown token", `Bearer libredi_ffffffffffffffff_${"a".repeat(43)}`],
+  ])("answers 401 to %s", async (_label, authorization) => {
+    const { app } = await setup();
+    const response = await app.inject({ url: "/auth/me", headers: { authorization } });
+    expect(response.statusCode).toBe(401);
+  });
+
+  it("lets public routes through without a token", async () => {
+    const { app } = await setup();
+    expect((await app.inject("/healthz")).statusCode).toBe(200);
+    expect((await app.inject("/openapi.json")).statusCode).toBe(200);
+  });
+
+  it("checks the token before reading the body", async () => {
+    const { app } = await setup();
+    const response = await app.inject({ method: "POST", url: "/tokens", payload: "{" });
+    expect(response.statusCode).toBe(401);
+  });
+
+  it("refuses to declare a route without an access rule", () => {
+    const app = buildApp();
+    expect(() => app.get("/test/open", () => "x")).toThrow(/config\.access/);
+  });
+});
+
+describe("roles", () => {
+  const cases = ROLES.flatMap((granted) =>
+    ROLES.map(
+      (required) => [granted, required, ROLES.indexOf(granted) >= ROLES.indexOf(required)] as const,
+    ),
+  );
+
+  it.each(cases)("a %s token on a %s route: allowed %s", async (granted, required, allowed) => {
+    const { app, as } = await setup();
+    const response = await app.inject({ url: `/test/${required}`, headers: as(granted) });
+    expect(response.statusCode).toBe(allowed ? 200 : 403);
+  });
+
+  it.each([
+    ["GET", "/tokens"],
+    ["POST", "/tokens"],
+    ["DELETE", "/tokens/0123456789abcdef"],
+  ] as const)("%s %s needs the admin role", async (method, url) => {
+    const { app, as } = await setup();
+    for (const role of ["viewer", "operator"] as const) {
+      const response = await app.inject({
+        method,
+        url,
+        headers: as(role),
+        ...(method === "POST" ? { payload: { name: "x", role: "viewer" } } : {}),
+      });
+      expect(response.statusCode).toBe(403);
+      expect(response.json().detail).toMatch(/admin role/);
+    }
+  });
+});
+
+describe("token endpoints", () => {
+  it("/auth/me describes the caller's token", async () => {
+    const { app, as, ids } = await setup();
+    const response = await app.inject({ url: "/auth/me", headers: as("operator") });
+    expect(response.json()).toMatchObject({ id: ids.operator, role: "operator", revokedAt: null });
+  });
+
+  it("creates a token whose secret is shown once and works at once", async () => {
+    const { app, as } = await setup();
+    const created = await app.inject({
+      method: "POST",
+      url: "/tokens",
+      headers: as("admin"),
+      payload: { name: "erp import", role: "operator", expiresInDays: 30 },
+    });
+    expect(created.statusCode).toBe(201);
+    expect(created.headers["cache-control"]).toBe("no-store");
+    const { token, secret } = created.json();
+    expect(token).toMatchObject({ name: "erp import", role: "operator" });
+
+    const me = await app.inject({
+      url: "/auth/me",
+      headers: { authorization: `Bearer ${secret}` },
+    });
+    expect(me.json().id).toBe(token.id);
+
+    const list = await app.inject({ url: "/tokens", headers: as("admin") });
+    expect(list.json().items.map((item: { id: string }) => item.id)).toContain(token.id);
+    expect(list.body).not.toContain(secret.slice(-43));
+    expect(list.body).not.toMatch(/secretHash|[0-9a-f]{64}/);
+  });
+
+  it("validates the new token", async () => {
+    const { app, as } = await setup();
+    const response = await app.inject({
+      method: "POST",
+      url: "/tokens",
+      headers: as("admin"),
+      payload: { name: "", role: "root" },
+    });
+    expect(response.statusCode).toBe(400);
+  });
+
+  it("revokes a token, which then gets 401", async () => {
+    const { app, as, ids } = await setup();
+    const revoked = await app.inject({
+      method: "DELETE",
+      url: `/tokens/${ids.viewer}`,
+      headers: as("admin"),
+    });
+    expect(revoked.statusCode).toBe(204);
+    expect((await app.inject({ url: "/auth/me", headers: as("viewer") })).statusCode).toBe(401);
+
+    const again = await app.inject({
+      method: "DELETE",
+      url: `/tokens/${ids.viewer}`,
+      headers: as("admin"),
+    });
+    expect(again.statusCode).toBe(204);
+    const missing = await app.inject({
+      method: "DELETE",
+      url: "/tokens/ffff",
+      headers: as("admin"),
+    });
+    expect(missing.statusCode).toBe(404);
+  });
+});

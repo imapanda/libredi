@@ -6,6 +6,10 @@ import Fastify, {
   type RouteOptions,
 } from "fastify";
 import { z } from "zod";
+import { registerAuth } from "./auth/plugin.ts";
+import { InMemoryTokenRepository } from "./auth/repository.ts";
+import { registerAuthRoutes } from "./auth/routes.ts";
+import { TokenService } from "./auth/service.ts";
 import { registerProblemHandlers } from "./problem.ts";
 import { type ReadinessCheck, runChecks } from "./readiness.ts";
 import { Health, Readiness } from "./schemas.ts";
@@ -19,6 +23,8 @@ export interface AppOptions {
   readonly readiness?: Readonly<Record<string, ReadinessCheck>>;
   /** Pino logger options; false in tests. */
   readonly logger?: FastifyServerOptions["logger"];
+  /** API tokens; an empty in-memory store by default. */
+  readonly tokens?: TokenService;
   /** Called for each route as it is declared; the contract test lists the routes with it. */
   readonly onRoute?: (route: RouteOptions) => void;
 }
@@ -53,18 +59,24 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
   app.setSerializerCompiler(serializerCompiler);
   registerTracing(app);
   registerProblemHandlers(app);
+  const tokens = options.tokens ?? new TokenService(new InMemoryTokenRepository());
+  registerAuth(app, tokens);
 
   const api = app.withTypeProvider<ZodTypeProvider>();
   const checks = options.readiness ?? {};
 
-  api.get("/healthz", { schema: { response: { 200: Health } } }, () => ({
-    status: "ok" as const,
-    service: SERVICE,
-  }));
+  api.get(
+    "/healthz",
+    { config: { access: "public" }, schema: { response: { 200: Health } } },
+    () => ({
+      status: "ok" as const,
+      service: SERVICE,
+    }),
+  );
 
   api.get(
     "/readyz",
-    { schema: { response: { 200: Readiness, 503: Readiness } } },
+    { config: { access: "public" }, schema: { response: { 200: Readiness, 503: Readiness } } },
     async (request, reply) => {
       const results = await runChecks(checks, (name, error) =>
         request.log.warn({ check: name, err: error }, "readiness check failed"),
@@ -81,9 +93,14 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
 
   api.get(
     "/openapi.json",
-    { schema: { response: { 200: z.record(z.string(), z.unknown()) } } },
+    {
+      config: { access: "public" },
+      schema: { response: { 200: z.record(z.string(), z.unknown()) } },
+    },
     () => openapi,
   );
+
+  registerAuthRoutes(app, tokens);
 
   return app;
 }

@@ -6,10 +6,20 @@
  * The tests fail when this file is out of date.
  */
 
+/**
+ * What a token may do. viewer reads, operator also acts on messages, admin also manages configuration and tokens.
+ */
+export type Role = "viewer" | "operator" | "admin";
+
 export interface Components {
   schemas: {
     Health: Health;
     Readiness: Readiness;
+    Role: Role;
+    ApiToken: ApiToken;
+    ApiTokenList: ApiTokenList;
+    NewApiToken: NewApiToken;
+    CreatedApiToken: CreatedApiToken;
     Problem: Problem;
   };
 }
@@ -32,6 +42,41 @@ export interface Readiness {
   checks: {
     [k: string]: "ok" | "failed";
   };
+}
+export interface ApiToken {
+  /**
+   * Public identifier, the part of the token after `libredi_`.
+   */
+  id: string;
+  /**
+   * What the token is for.
+   */
+  name: string;
+  role: Role;
+  createdAt: string;
+  /**
+   * Null when the token does not expire.
+   */
+  expiresAt: string | null;
+  revokedAt: string | null;
+}
+export interface ApiTokenList {
+  items: ApiToken[];
+}
+export interface NewApiToken {
+  name: string;
+  role: Role;
+  /**
+   * Lifetime of the token. Without it, the token does not expire.
+   */
+  expiresInDays?: number;
+}
+export interface CreatedApiToken {
+  token: ApiToken;
+  /**
+   * The full token, to send as a bearer token. Shown once.
+   */
+  secret: string;
 }
 /**
  * Problem details for HTTP APIs (RFC 9457).

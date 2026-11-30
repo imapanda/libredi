@@ -20,6 +20,7 @@ function appWithTestRoutes(readiness = {}) {
   api.post(
     "/test/echo",
     {
+      config: { access: "public" },
       schema: {
         body: z.strictObject({ name: z.string().min(1), items: z.array(z.int()) }),
         response: { 200: z.strictObject({ name: z.string() }) },
@@ -27,13 +28,16 @@ function appWithTestRoutes(readiness = {}) {
     },
     (request) => ({ name: request.body.name }),
   );
-  api.get("/test/trace", (request) => request.traceContext);
-  api.get("/test/crash", () => {
+  api.get("/test/trace", { config: { access: "public" } }, (request) => request.traceContext);
+  api.get("/test/crash", { config: { access: "public" } }, () => {
     throw new Error("secret connection string postgres://user:pw@db");
   });
   api.get(
     "/test/leak",
-    { schema: { response: { 200: z.strictObject({ name: z.string() }) } } },
+    {
+      config: { access: "public" },
+      schema: { response: { 200: z.strictObject({ name: z.string() }) } },
+    },
     () => ({ name: "x", password: "hunter2" }) as unknown as { name: string },
   );
   return app;

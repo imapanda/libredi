@@ -1,0 +1,53 @@
+import type { Role } from "./roles.ts";
+
+export interface StoredToken {
+  readonly id: string;
+  readonly name: string;
+  readonly role: Role;
+  /** SHA-256 of the secret, in hex. The secret itself is never stored. */
+  readonly secretHash: string;
+  readonly createdAt: Date;
+  readonly expiresAt: Date | null;
+  readonly revokedAt: Date | null;
+}
+
+/**
+ * Where tokens are kept. The in-memory implementation serves tests and the first releases; the
+ * PostgreSQL one comes with the database schema of M3 and must pass the same tests
+ * (repository.test.ts runs against any implementation).
+ */
+export interface TokenRepository {
+  insert(token: StoredToken): Promise<void>;
+  findById(id: string): Promise<StoredToken | undefined>;
+  /** Every token, newest first. */
+  list(): Promise<StoredToken[]>;
+  /** Marks the token revoked at `at`, unless it already is. Undefined when it does not exist. */
+  revoke(id: string, at: Date): Promise<StoredToken | undefined>;
+}
+
+export class InMemoryTokenRepository implements TokenRepository {
+  readonly #tokens = new Map<string, StoredToken>();
+
+  async insert(token: StoredToken): Promise<void> {
+    if (this.#tokens.has(token.id)) throw new Error(`token ${token.id} already exists`);
+    this.#tokens.set(token.id, token);
+  }
+
+  async findById(id: string): Promise<StoredToken | undefined> {
+    return this.#tokens.get(id);
+  }
+
+  async list(): Promise<StoredToken[]> {
+    return [...this.#tokens.values()].sort(
+      (a, b) => b.createdAt.getTime() - a.createdAt.getTime() || a.id.localeCompare(b.id),
+    );
+  }
+
+  async revoke(id: string, at: Date): Promise<StoredToken | undefined> {
+    const token = this.#tokens.get(id);
+    if (token === undefined || token.revokedAt !== null) return token;
+    const revoked = { ...token, revokedAt: at };
+    this.#tokens.set(id, revoked);
+    return revoked;
+  }
+}

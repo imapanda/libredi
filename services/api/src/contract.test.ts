@@ -18,12 +18,32 @@ const METHODS = ["get", "put", "post", "delete", "patch"];
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 
-/** Drops annotations and trivial defaults, so that only constraints are compared. */
+const SCHEMA_REF = "#/components/schemas/";
+
+/**
+ * Reduces a schema to its constraints, so that the contract and the JSON Schema Zod produces can
+ * be compared: annotations and trivial defaults are dropped, references are inlined, Zod's
+ * `anyOf: [X, null]` becomes `type: [X, "null"]`, and the pattern Zod adds to `date-time` goes.
+ */
 function constraints(schema: Json): Json {
   if (Array.isArray(schema)) return schema.map(constraints);
   if (schema === null || typeof schema !== "object") return schema;
+  const ref = schema["$ref"];
+  if (typeof ref === "string" && ref.startsWith(SCHEMA_REF)) {
+    return constraints(contractSchema(ref.slice(SCHEMA_REF.length)));
+  }
+  const anyOf = schema["anyOf"];
+  if (
+    Array.isArray(anyOf) &&
+    anyOf.length === 2 &&
+    JSON.stringify(anyOf[1]) === '{"type":"null"}'
+  ) {
+    const nonNull = constraints(anyOf[0] as Json) as Record<string, Json>;
+    return { ...nonNull, type: [nonNull["type"] as Json, "null"] };
+  }
   const result: Record<string, Json> = {};
   for (const [key, value] of Object.entries(schema)) {
+    if (key === "pattern" && schema["format"] === "date-time") continue;
     if (["$schema", "title", "description", "examples", "default"].includes(key)) continue;
     if (key === "propertyNames" && JSON.stringify(value) === '{"type":"string"}') continue;
     if (key === "additionalProperties" && JSON.stringify(value) === "{}") continue;
@@ -60,6 +80,28 @@ describe("the routes of the api service are the operations of the contract", () 
     // OpenAPI path templates use {id}, Fastify uses :id.
     const normalized = routes.map((route) => route.replace(/:(\w+)/g, "{$1}"));
     expect(normalized.sort()).toEqual(operations.sort());
+  });
+});
+
+describe("each route requires the role the contract declares", () => {
+  const access = new Map<string, string | undefined>();
+  buildApp({
+    onRoute: (route: RouteOptions) => {
+      const methods = Array.isArray(route.method) ? route.method : [route.method];
+      for (const method of methods) access.set(`${method} ${route.url}`, route.config?.access);
+    },
+  });
+  const operations = Object.entries(contract.paths).flatMap(([path, item]) =>
+    METHODS.filter((method) => method in item).map((method) => {
+      const operation = item[method] as { security?: unknown[]; "x-libredi-role"?: string };
+      const expected = operation.security?.length === 0 ? "public" : operation["x-libredi-role"];
+      return [`${method.toUpperCase()} ${path.replace(/\{(\w+)\}/g, ":$1")}`, expected] as const;
+    }),
+  );
+
+  it.each(operations)("%s: %s", (route, expected) => {
+    expect(expected, "the contract must set security: [] or x-libredi-role").toBeDefined();
+    expect(access.get(route)).toBe(expected);
   });
 });
 
