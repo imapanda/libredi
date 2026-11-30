@@ -17,7 +17,7 @@ import {
  * The calls the S3 backend makes, as the `S3` client of `@aws-sdk/client-s3` (version 3) names
  * them: pass `new S3({ region, endpoint, ... })` as it is. Any S3-compatible store that supports
  * conditional writes (`If-None-Match: *`) and SHA-256 checksums works. The package does not depend
- * on the AWS SDK; the tests use an in-process fake.
+ * on the AWS SDK; `s3-server.test.ts` checks that the SDK's client is accepted as it is.
  */
 export interface S3Client {
   putObject(input: {
@@ -31,7 +31,10 @@ export interface S3Client {
     ChecksumSHA256: string;
   }): Promise<unknown>;
   getObject(input: { Bucket: string; Key: string }): Promise<{ Body?: unknown }>;
-  headObject(input: { Bucket: string; Key: string }): Promise<{ ContentLength?: number }>;
+  headObject(input: {
+    Bucket: string;
+    Key: string;
+  }): Promise<{ ContentLength?: number | undefined }>;
 }
 
 export interface S3ArchiveOptions {

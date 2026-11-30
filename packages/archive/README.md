@@ -85,9 +85,19 @@ const archive = new S3Archive(new S3({ region: "eu-west-3" }), { bucket: "libred
 - **Errors.** A missing key (404) is `NOT_FOUND`; any other error of the store (no permission, a
   network failure) is thrown as the client gives it.
 
-It is tested with `FakeS3`, an in-process bucket that answers as AWS does for these calls (404,
-412, `BadDigest`), against the same conformance suite as the other backends. It has not run
-against a real account yet: no network, no credentials in the tests.
+It passes the same conformance suite as the other backends twice:
+
+- with `FakeS3`, an in-process bucket that answers as AWS does for these calls (404, 412,
+  `BadDigest`), in every test run;
+- through the `S3` client of the AWS SDK v3, as production uses it, against a real S3-compatible
+  server: `scripts/test-archive-s3.sh` starts [versitygw](https://github.com/versity/versitygw)
+  (Apache-2.0, pinned by digest) in a container and runs `src/s3-server.test.ts`, which is
+  skipped otherwise. CI runs it when this package or the script changes. versitygw was chosen
+  because it honours `If-None-Match: *` (412, one winner among twelve concurrent writers) and
+  `x-amz-checksum-sha256` as AWS does; S3Mock ignores the condition, and MinIO no longer
+  publishes images.
+
+It has not run against an AWS account: no credentials in the tests.
 
 ## Other backends
 
