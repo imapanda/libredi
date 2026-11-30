@@ -1,7 +1,7 @@
 import { openapi } from "@libredi/contracts/openapi";
 import Ajv2020 from "ajv/dist/2020.js";
 import type { RouteOptions } from "fastify";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { buildApp } from "./app.ts";
 import { COMPONENTS } from "./schemas.ts";
@@ -44,6 +44,9 @@ function constraints(schema: Json): Json {
   const result: Record<string, Json> = {};
   for (const [key, value] of Object.entries(schema)) {
     if (key === "pattern" && schema["format"] === "date-time") continue;
+    // z.int() states the safe-integer range, which JSON numbers of the contract imply.
+    if (key === "maximum" && value === Number.MAX_SAFE_INTEGER) continue;
+    if (key === "minimum" && value === Number.MIN_SAFE_INTEGER) continue;
     if (["$schema", "title", "description", "examples", "default"].includes(key)) continue;
     if (key === "propertyNames" && JSON.stringify(value) === '{"type":"string"}') continue;
     if (key === "additionalProperties" && JSON.stringify(value) === "{}") continue;
@@ -64,7 +67,7 @@ function contractSchema(name: string): Json {
 
 describe("the routes of the api service are the operations of the contract", () => {
   const routes: string[] = [];
-  buildApp({
+  const app = buildApp({
     onRoute: (route: RouteOptions) => {
       const methods = Array.isArray(route.method) ? route.method : [route.method];
       for (const method of methods) {
@@ -72,6 +75,8 @@ describe("the routes of the api service are the operations of the contract", () 
       }
     },
   });
+  // Routes declared in plugins (the intake has its own scope) exist once the app is ready.
+  beforeAll(() => app.ready());
   const operations = Object.entries(contract.paths).flatMap(([path, item]) =>
     METHODS.filter((method) => method in item).map((method) => `${method.toUpperCase()} ${path}`),
   );
@@ -85,12 +90,13 @@ describe("the routes of the api service are the operations of the contract", () 
 
 describe("each route requires the role the contract declares", () => {
   const access = new Map<string, string | undefined>();
-  buildApp({
+  const app = buildApp({
     onRoute: (route: RouteOptions) => {
       const methods = Array.isArray(route.method) ? route.method : [route.method];
       for (const method of methods) access.set(`${method} ${route.url}`, route.config?.access);
     },
   });
+  beforeAll(() => app.ready());
   const operations = Object.entries(contract.paths).flatMap(([path, item]) =>
     METHODS.filter((method) => method in item).map((method) => {
       const operation = item[method] as { security?: unknown[]; "x-libredi-role"?: string };

@@ -82,6 +82,11 @@ curl -H "Authorization: Bearer $LIBREDI_ADMIN_TOKEN" -H 'content-type: applicati
 The secret is in that response only: the service stores a SHA-256 hash of it. Tokens live in
 memory until the PostgreSQL repository lands with the M3 schema, so tokens created through the API
 are lost when the api restarts (the one from `.env` is registered again).
+`POST /api/messages?environment=test` (operator role) receives a file: the body is the file as
+is, whatever its content type, up to 50 MiB. The api archives the bytes, records the message,
+then answers 201; a retry with the same `Idempotency-Key` answers 200 with the same message, and
+a file received again is recorded as a `duplicate` of the original. Archive, duplicate keys and
+records are in memory until `@libredi/archive`, `@libredi/duplicates` and the M3 schema plug in.
 The other services are stubs that answer `GET /healthz` only. Business logic comes with the
 milestones of the [roadmap](roadmap.md).
 

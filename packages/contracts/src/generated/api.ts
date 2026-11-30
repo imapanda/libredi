@@ -20,6 +20,7 @@ export interface Components {
     ApiTokenList: ApiTokenList;
     NewApiToken: NewApiToken;
     CreatedApiToken: CreatedApiToken;
+    Message: Message;
     Problem: Problem;
   };
 }
@@ -77,6 +78,38 @@ export interface CreatedApiToken {
    * The full token, to send as a bearer token. Shown once.
    */
   secret: string;
+}
+export interface Message {
+  /**
+   * UUID version 7 (lower case), ordered by reception time.
+   */
+  id: string;
+  environment: string;
+  direction: "inbound" | "outbound";
+  partnerId: string | null;
+  /**
+   * Address of the bytes in the archive.
+   */
+  fileSha256: string;
+  fileName: string | null;
+  size: number;
+  /**
+   * Where the message is in its processing (docs/architecture.md). The intake records `received` or `duplicate`.
+   */
+  state:
+    | "received"
+    | "duplicate"
+    | "parsed"
+    | "validated"
+    | "mapped"
+    | "delivered"
+    | "acknowledged"
+    | "failed";
+  /**
+   * The original message, when this one is a duplicate.
+   */
+  duplicateOf: string | null;
+  receivedAt: string;
 }
 /**
  * Problem details for HTTP APIs (RFC 9457).

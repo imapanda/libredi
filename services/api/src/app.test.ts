@@ -1,7 +1,7 @@
 import type { AddressInfo } from "node:net";
 import { createServer as createNetServer, type Server as NetServer } from "node:net";
 import { openapi } from "@libredi/contracts/openapi";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { buildApp } from "./app.ts";
 import { tcpCheck } from "./readiness.ts";
@@ -214,16 +214,15 @@ describe("problem details (RFC 9457)", () => {
 });
 
 describe("shutdown", () => {
-  let app: ReturnType<typeof buildApp>;
-  beforeAll(async () => {
-    app = buildApp();
+  it("runs the close hooks, where pools are released, and then refuses requests", async () => {
+    const app = buildApp();
+    let closed = false;
+    app.addHook("onClose", async () => {
+      closed = true;
+    });
     await app.ready();
-  });
-
-  it("answers 503 while closing", async () => {
-    const closing = app.close();
-    const response = await app.inject("/healthz").catch(() => undefined);
-    await closing;
-    expect(response === undefined || response.statusCode === 503).toBe(true);
+    await app.close();
+    expect(closed).toBe(true);
+    await expect(app.inject("/healthz")).rejects.toThrow(/closed/);
   });
 });

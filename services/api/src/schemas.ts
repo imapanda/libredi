@@ -41,6 +41,28 @@ export const NewApiToken = z.strictObject({
 
 export const CreatedApiToken = z.strictObject({ token: ApiToken, secret: z.string() });
 
+export const Message = z.strictObject({
+  id: z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/),
+  environment: z.string(),
+  direction: z.enum(["inbound", "outbound"]),
+  partnerId: z.string().nullable(),
+  fileSha256: z.string().regex(/^[0-9a-f]{64}$/),
+  fileName: z.string().nullable(),
+  size: z.int().min(0),
+  state: z.enum([
+    "received",
+    "duplicate",
+    "parsed",
+    "validated",
+    "mapped",
+    "delivered",
+    "acknowledged",
+    "failed",
+  ]),
+  duplicateOf: z.string().nullable(),
+  receivedAt: DateTime,
+});
+
 export const ValidationIssue = z.strictObject({
   location: z.enum(["body", "querystring", "params", "headers"]),
   path: z.string().optional(),
@@ -70,4 +92,5 @@ export const COMPONENTS = {
   ApiTokenList,
   NewApiToken,
   CreatedApiToken,
+  Message,
 } as const;

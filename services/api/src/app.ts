@@ -10,6 +10,8 @@ import { registerAuth } from "./auth/plugin.ts";
 import { InMemoryTokenRepository } from "./auth/repository.ts";
 import { registerAuthRoutes } from "./auth/routes.ts";
 import { TokenService } from "./auth/service.ts";
+import { IntakeService } from "./messages/intake.ts";
+import { registerMessageRoutes } from "./messages/routes.ts";
 import { registerProblemHandlers } from "./problem.ts";
 import { type ReadinessCheck, runChecks } from "./readiness.ts";
 import { Health, Readiness } from "./schemas.ts";
@@ -25,6 +27,8 @@ export interface AppOptions {
   readonly logger?: FastifyServerOptions["logger"];
   /** API tokens; an empty in-memory store by default. */
   readonly tokens?: TokenService;
+  /** Message intake; in memory (archive, duplicates, records) by default. */
+  readonly intake?: IntakeService;
   /** Called for each route as it is declared; the contract test lists the routes with it. */
   readonly onRoute?: (route: RouteOptions) => void;
 }
@@ -101,6 +105,7 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
   );
 
   registerAuthRoutes(app, tokens);
+  registerMessageRoutes(app, options.intake ?? new IntakeService());
 
   return app;
 }
