@@ -1,12 +1,13 @@
 import { Link, Outlet } from "@tanstack/react-router";
-import { LANGUAGE_NAMES, LANGUAGES, type Language, useI18n } from "./i18n/i18n.tsx";
+import { useI18n } from "./i18n/i18n.tsx";
+import { LanguageSelect } from "./LanguageSelect.tsx";
 import { navigationFor } from "./navigation.ts";
 import { useMe, useSession } from "./session.tsx";
 import { THEMES, type Theme, useTheme } from "./theme.tsx";
 
 /** Header with the role-aware navigation and the settings, then the page. */
 export function Layout() {
-  const { t, language, setLanguage } = useI18n();
+  const { t } = useI18n();
   const { signOut } = useSession();
   const me = useMe();
   const [theme, setTheme] = useTheme();
@@ -34,19 +35,7 @@ export function Layout() {
           </ul>
         </nav>
         <div className="settings">
-          <label>
-            {t("settings.language")}
-            <select
-              value={language}
-              onChange={(event) => setLanguage(event.target.value as Language)}
-            >
-              {(Object.keys(LANGUAGES) as Language[]).map((code) => (
-                <option key={code} value={code} lang={code}>
-                  {LANGUAGE_NAMES[code]}
-                </option>
-              ))}
-            </select>
-          </label>
+          <LanguageSelect />
           <label>
             {t("settings.theme")}
             <select value={theme} onChange={(event) => setTheme(event.target.value as Theme)}>

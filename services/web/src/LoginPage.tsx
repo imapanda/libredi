@@ -1,6 +1,7 @@
 import { ApiError } from "@libredi/api-client";
 import { type FormEvent, useId, useState } from "react";
 import { useI18n } from "./i18n/i18n.tsx";
+import { LanguageSelect } from "./LanguageSelect.tsx";
 import { useSession } from "./session.tsx";
 
 export function LoginPage() {
@@ -29,6 +30,7 @@ export function LoginPage() {
   return (
     <main id="content" className="login">
       <h1>{t("app.name")}</h1>
+      <LanguageSelect />
       <form onSubmit={submit} aria-labelledby={`${id}-title`}>
         <h2 id={`${id}-title`}>{t("login.title")}</h2>
         {ended === "expired" && error === undefined && <p role="status">{t("login.expired")}</p>}

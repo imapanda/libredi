@@ -203,3 +203,23 @@ describe("theme", () => {
     expect(document.documentElement.dataset["theme"]).toBeUndefined();
   });
 });
+
+describe("between sessions", () => {
+  it("lets the language be chosen on the sign-in page", async () => {
+    renderApp(fakeApi());
+    await userEvent.setup().selectOptions(screen.getByLabelText("Language"), "fr");
+    expect(screen.getByRole("heading", { name: fr["login.title"] })).toBeTruthy();
+  });
+
+  it("forgets what the previous token fetched", async () => {
+    const api = fakeApi();
+    renderApp(api, "/tokens");
+    const user = await signIn(api.add("root", "admin"));
+    await screen.findByRole("table");
+    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    const viewer = api.add("reader", "viewer");
+    await signIn(viewer);
+    expect(await screen.findByText("Only administrators manage API tokens.")).toBeTruthy();
+    expect(screen.queryByRole("table")).toBeNull();
+  });
+});

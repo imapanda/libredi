@@ -9,15 +9,22 @@ function isTheme(value: unknown): value is Theme {
   return typeof value === "string" && (THEMES as readonly string[]).includes(value);
 }
 
-/** The colour theme, saved in the browser. "system" follows prefers-color-scheme (styles.css). */
+export function savedTheme(): Theme {
+  const saved = readSetting(STORAGE_KEY);
+  return isTheme(saved) ? saved : "system";
+}
+
+/** Sets the theme on <html>; "system" follows prefers-color-scheme (styles.css). */
+export function applyTheme(theme: Theme): void {
+  if (theme === "system") delete document.documentElement.dataset["theme"];
+  else document.documentElement.dataset["theme"] = theme;
+}
+
+/** The colour theme, saved in the browser. */
 export function useTheme(): [Theme, (theme: Theme) => void] {
-  const [theme, setTheme] = useState<Theme>(() => {
-    const saved = readSetting(STORAGE_KEY);
-    return isTheme(saved) ? saved : "system";
-  });
+  const [theme, setTheme] = useState<Theme>(savedTheme);
   useEffect(() => {
-    if (theme === "system") delete document.documentElement.dataset["theme"];
-    else document.documentElement.dataset["theme"] = theme;
+    applyTheme(theme);
     writeSetting(STORAGE_KEY, theme);
   }, [theme]);
   return [theme, setTheme];
