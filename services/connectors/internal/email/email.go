@@ -8,10 +8,12 @@
 package email
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"strings"
 	"time"
@@ -103,4 +105,29 @@ func Allowed(address string, patterns []string) bool {
 		}
 	}
 	return false
+}
+
+// idleConn bounds every read and write by the idle timeout: a server that stops answering
+// makes the next read or write fail instead of blocking the poll or the submission.
+type idleConn struct {
+	net.Conn
+	idle time.Duration
+}
+
+func (c idleConn) Read(b []byte) (int, error) {
+	_ = c.SetReadDeadline(time.Now().Add(c.idle))
+	return c.Conn.Read(b)
+}
+
+func (c idleConn) Write(b []byte) (int, error) {
+	_ = c.SetWriteDeadline(time.Now().Add(c.idle))
+	return c.Conn.Write(b)
+}
+
+func dialIdle(ctx context.Context, addr string, timeout time.Duration) (net.Conn, error) {
+	conn, err := (&net.Dialer{Timeout: timeout, KeepAlive: 15 * time.Second}).DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	return idleConn{Conn: conn, idle: timeout}, nil
 }

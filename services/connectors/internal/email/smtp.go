@@ -181,13 +181,12 @@ func (s *Sender) submit(ctx context.Context, to []string, msg []byte) error {
 	if port == 0 {
 		port = map[string]int{"": 587, TLSStartTLS: 587, TLSImplicit: 465, TLSNone: 25}[c.TLS]
 	}
-	conn, err := (&net.Dialer{Timeout: c.timeout()}).DialContext(ctx, "tcp", net.JoinHostPort(c.Host, strconv.Itoa(port)))
+	conn, err := dialIdle(ctx, net.JoinHostPort(c.Host, strconv.Itoa(port)), c.timeout())
 	if err != nil {
 		return err
 	}
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
-	_ = conn.SetDeadline(time.Now().Add(c.timeout()))
 	tlsConfig, err := c.tlsConfig()
 	if err != nil {
 		_ = conn.Close()

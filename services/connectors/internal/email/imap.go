@@ -20,6 +20,7 @@ import (
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/lease"
+	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
 
 // IMAPConfig describes a mailbox to poll.
@@ -88,9 +89,14 @@ func NewPoller(endpoint string, c IMAPConfig, getenv func(string) string) (*Poll
 // lease.ErrHeld when another replica holds it.
 func (p *Poller) PollOnce(ctx context.Context) ([]Received, error) {
 	var got []Received
-	err := lease.Hold(ctx, p.Leases, "imap:"+p.Endpoint, p.Owner, time.Minute, func(ctx context.Context) error {
+	if p.Archive == nil || p.Deliver == nil || p.Leases == nil || p.Owner == "" {
+		return nil, errors.New("imap poller: Archive, Deliver, Leases and Owner are required")
+	}
+	err := lease.Hold(ctx, p.Leases, "imap:"+p.Endpoint, p.Owner, time.Minute, func(ctx context.Context, h *lease.Held) error {
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Minute) // bounds one poll
+		defer cancel()
 		var err error
-		got, err = p.poll(ctx)
+		got, err = p.poll(ctx, h)
 		return err
 	})
 	return got, err
@@ -106,7 +112,7 @@ func (p *Poller) dial(ctx context.Context) (*imapclient.Client, error) {
 	if port == 0 {
 		port = map[string]int{"": 993, TLSImplicit: 993, TLSStartTLS: 143, TLSNone: 143}[c.TLS]
 	}
-	conn, err := (&net.Dialer{Timeout: c.timeout()}).DialContext(ctx, "tcp", net.JoinHostPort(c.Host, strconv.Itoa(port)))
+	conn, err := dialIdle(ctx, net.JoinHostPort(c.Host, strconv.Itoa(port)), c.timeout())
 	if err != nil {
 		return nil, err
 	}
@@ -125,7 +131,7 @@ func (p *Poller) dial(ctx context.Context) (*imapclient.Client, error) {
 	}
 }
 
-func (p *Poller) poll(ctx context.Context) ([]Received, error) {
+func (p *Poller) poll(ctx context.Context, h *lease.Held) ([]Received, error) {
 	c := p.Config
 	client, err := p.dial(ctx)
 	if err != nil {
@@ -139,7 +145,8 @@ func (p *Poller) poll(ctx context.Context) ([]Received, error) {
 		}
 	}()
 	if err := client.Login(c.User, p.password).Wait(); err != nil {
-		return nil, fmt.Errorf("imap %s: login: %w", c.Host, err)
+		// Not retried by Run: a wrong password tried again and again may lock the account.
+		return nil, retry.Permanent(fmt.Errorf("imap %s: login: %w", c.Host, err))
 	}
 	mailbox := c.Mailbox
 	if mailbox == "" {
@@ -158,7 +165,7 @@ func (p *Poller) poll(ctx context.Context) ([]Received, error) {
 		if ctx.Err() != nil {
 			return got, errors.Join(append(errs, ctx.Err())...)
 		}
-		r, err := p.process(ctx, client, uid)
+		r, err := p.process(ctx, client, h, uid)
 		got = append(got, r...)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("imap %s: message %d: %w", c.Host, uid, err))
@@ -168,7 +175,7 @@ func (p *Poller) poll(ctx context.Context) ([]Received, error) {
 }
 
 // process handles one message, then flags or moves it unless delivery failed.
-func (p *Poller) process(ctx context.Context, client *imapclient.Client, uid imap.UID) ([]Received, error) {
+func (p *Poller) process(ctx context.Context, client *imapclient.Client, h *lease.Held, uid imap.UID) ([]Received, error) {
 	limit := p.Config.MaxMessageSize
 	if limit <= 0 {
 		limit = 25 << 20
@@ -231,6 +238,9 @@ func (p *Poller) process(ctx context.Context, client *imapclient.Client, uid ima
 		}
 		got = append(got, r)
 	}
+	if err := h.Confirm(ctx); err != nil {
+		return got, err
+	}
 	return got, p.done(client, uids)
 }
 
@@ -259,4 +269,28 @@ func safeName(name string) string {
 		return ""
 	}
 	return name
+}
+
+// Run polls every interval until ctx is done. Polls skipped because another replica holds
+// the lease are silent; other errors go to onError, which may be nil. A failed login stops
+// Run after reporting it.
+func (p *Poller) Run(ctx context.Context, interval time.Duration, onError func(error)) error {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		_, err := p.PollOnce(ctx)
+		if err != nil && !errors.Is(err, lease.ErrHeld) && ctx.Err() == nil {
+			if onError != nil {
+				onError(err)
+			}
+			if retry.IsPermanent(err) {
+				return err
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+		}
+	}
 }

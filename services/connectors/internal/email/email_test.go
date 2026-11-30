@@ -360,3 +360,24 @@ func TestConfigValidation(t *testing.T) {
 		t.Error("Allowed")
 	}
 }
+
+func TestIMAPRunStopsOnAFailedLogin(t *testing.T) {
+	cfg, _ := startIMAP(t)
+	p, err := NewPoller("mailbox-1", cfg, func(string) string { return "wrong" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Archive, p.Leases, p.Owner = &archive.Memory{}, &lease.Memory{}, "r1"
+	p.Deliver = func(context.Context, Received) error { return nil }
+	var reports int
+	done := make(chan error, 1)
+	go func() { done <- p.Run(t.Context(), time.Millisecond, func(error) { reports++ }) }()
+	select {
+	case err := <-done:
+		if !retry.IsPermanent(err) || reports != 1 {
+			t.Fatalf("got %v after %d reports", err, reports)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run kept logging in with a wrong password")
+	}
+}
