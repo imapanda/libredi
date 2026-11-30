@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import {
-  type Archive,
   type Content,
   checkAddress,
   chunksOf,
@@ -10,6 +9,7 @@ import {
   notFound,
   type PutOptions,
   type PutResult,
+  type RemovableArchive,
   type Sha256,
 } from "./archive.ts";
 
@@ -32,6 +32,8 @@ export interface S3Client {
   }): Promise<unknown>;
   getObject(input: { Bucket: string; Key: string }): Promise<{ Body?: unknown }>;
   headObject(input: { Bucket: string; Key: string }): Promise<{ ContentLength?: number }>;
+  /** Only for retention (`remove`). */
+  deleteObject(input: { Bucket: string; Key: string }): Promise<unknown>;
 }
 
 export interface S3ArchiveOptions {
@@ -83,7 +85,7 @@ async function* bodyOf(body: unknown): AsyncIterable<Uint8Array> {
  *   a multipart upload, which this backend does not do yet.
  * - Every read is checked against the address, as on the filesystem.
  */
-export class S3Archive implements Archive {
+export class S3Archive implements RemovableArchive {
   readonly #client: S3Client;
   readonly #bucket: string;
   readonly #prefix: string;
@@ -182,6 +184,13 @@ export class S3Archive implements Archive {
 
   async has(sha256: Sha256): Promise<boolean> {
     return (await this.stat(sha256)) !== undefined;
+  }
+
+  /** S3 answers a delete of a missing key with success: the existence is asked first. */
+  async remove(sha256: Sha256): Promise<boolean> {
+    if (!(await this.has(sha256))) return false;
+    await this.#client.deleteObject({ Bucket: this.#bucket, Key: this.keyOf(sha256) });
+    return true;
   }
 
   async #intact(sha256: Sha256): Promise<boolean> {
