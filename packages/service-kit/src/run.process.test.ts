@@ -1,5 +1,6 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { createServer } from "node:net";
+import { createServer as createHttpServer } from "node:http";
+import { createServer as createTcpServer } from "node:net";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { checkHealth } from "./run.ts";
@@ -14,7 +15,7 @@ afterEach(() => {
 });
 
 async function freePort(): Promise<number> {
-  const probe = createServer();
+  const probe = createTcpServer();
   await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
   const address = probe.address();
   await new Promise<void>((resolve) => probe.close(() => resolve()));
@@ -124,5 +125,70 @@ describe("the service process", () => {
     const { code } = await service.exit;
     expect(code).not.toBe(0);
     expect(service.stderr()).toMatch(/PORT must be an integer/);
+  });
+
+  describe("observability", () => {
+    it("serves metrics on a port of its own, and sends its spans to the collector before it exits", async () => {
+      const bodies: string[] = [];
+      const collector = createHttpServer((request, response) => {
+        const chunks: Buffer[] = [];
+        request.on("data", (chunk: Buffer) => chunks.push(chunk));
+        request.on("end", () => {
+          bodies.push(Buffer.concat(chunks).toString("utf8"));
+          response.writeHead(200).end("{}");
+        });
+      });
+      await new Promise<void>((resolve) => collector.listen(0, "127.0.0.1", resolve));
+      const collectorPort = (collector.address() as { port: number }).port;
+      try {
+        const port = await freePort();
+        const metricsPort = await freePort();
+        const service = run({
+          PORT: String(port),
+          METRICS_PORT: String(metricsPort),
+          OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${collectorPort}`,
+          OTEL_SERVICE_NAME: "fixture-svc",
+        });
+        await service.listening();
+
+        const trace = "0af7651916cd43dd8448eb211c80319c";
+        const answered = await fetch(`http://127.0.0.1:${port}/nothing`, {
+          headers: {
+            traceparent: `00-${trace}-b7ad6b7169203331-01`,
+            baggage: "libredi.message_id=m-42",
+          },
+        });
+        expect(answered.status).toBe(404);
+
+        // The metrics are not a route of the service, which the proxy could expose.
+        expect((await fetch(`http://127.0.0.1:${port}/metrics`)).status).toBe(404);
+        const metrics = await (await fetch(`http://127.0.0.1:${metricsPort}/metrics`)).text();
+        expect(metrics).toContain(
+          'http_server_requests_total{method="GET",route="other",status="404"} 2\n',
+        );
+        expect(metrics).toContain("process_uptime_seconds");
+
+        service.child.kill("SIGTERM");
+        expect(await service.exit).toEqual({ code: 0, signal: null });
+        // The spans of the last requests were sent before the exit, not after the delay of the batch.
+        const sent = bodies.join("\n");
+        expect(sent).toContain(trace);
+        expect(sent).toContain('"stringValue":"fixture-svc"');
+        expect(sent).toContain("b7ad6b7169203331");
+      } finally {
+        collector.closeAllConnections();
+        await new Promise<void>((resolve) => collector.close(() => resolve()));
+      }
+    });
+
+    it("refuses to start with a METRICS_PORT or an OpenTelemetry setting it cannot honour", async () => {
+      const metrics = run({ PORT: String(await freePort()), METRICS_PORT: "nope" });
+      expect((await metrics.exit).code).not.toBe(0);
+      expect(metrics.stderr()).toMatch(/METRICS_PORT must be an integer/);
+
+      const sampler = run({ PORT: String(await freePort()), OTEL_TRACES_SAMPLER_ARG: "lots" });
+      expect((await sampler.exit).code).not.toBe(0);
+      expect(sampler.stderr()).toMatch(/OTEL_TRACES_SAMPLER_ARG/);
+    });
   });
 });

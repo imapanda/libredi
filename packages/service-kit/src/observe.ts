@@ -235,6 +235,8 @@ export async function startObservability(
   service: string,
   env: NodeJS.ProcessEnv = process.env,
   registry: Registry = defaultRegistry,
+  /** The longest `stop` waits for the collector, in milliseconds. */
+  stopTimeoutMs = 2000,
 ): Promise<Observability> {
   const logger = createLogger({ service });
   registerProcessMetrics(registry);
@@ -278,7 +280,7 @@ export async function startObservability(
       await Promise.race([
         tracer.shutdown().catch(() => undefined),
         new Promise<void>((resolve) => {
-          timer = setTimeout(resolve, 2000);
+          timer = setTimeout(resolve, stopTimeoutMs);
         }),
       ]);
       clearTimeout(timer);
