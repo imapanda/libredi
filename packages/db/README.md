@@ -194,6 +194,24 @@ acknowledgements that never came.
   a delay (`pgmq.send(queue, job, seconds)`, `sendJob(..., { delaySeconds })` in
   `packages/queue`), and any replica takes it when it is due.
 
+### Replay and delivery ([`0008`](migrations/0008_replay.sql))
+
+Replay (#98, reliability rule 6) and idempotent delivery (rule 3).
+
+- `api.outputs`: each run of the mappings of a message gives an output, version 1, then a new
+  version at each replay, linked to the one before (`replay_of`), with the mapping versions it used
+  and its files (`api.output_files`). The worker records it with `api.record_output`.
+- Each output has an **idempotency key**. `api.record_delivery(output, endpoint, delivered)` records
+  an attempt and gives the key to send with it: the same at every attempt, so that a delivery
+  retried after a timeout cannot be imported twice by an ERP or partner that checks it, and says
+  when the output was delivered already. A replay is a new output, with a new key, delivered on
+  purpose.
+- `api.replay_message(message, actor, versions, reason, job)` replays a failed message with the
+  mapping versions chosen: they must be versions of the mappings of its flow, in the same order,
+  and promoted in a production environment (a draft may be tried in test). The message goes back
+  to `received`, the transition records the versions and the reason, the job of that move is sent
+  when it sends one, and the audit log keeps who asked. Only the api may replay.
+
 ### Audit log ([`0005`](migrations/0005_audit_log.sql))
 
 Who did what: changes of configuration, replays, manual resends. Each entry has an actor (a user,
@@ -269,6 +287,9 @@ works in a database of its own, copied from a template.
   in UTC, schedules refused (both or neither of `every` and `daily_at`, too frequent), and a
   fast-check property: 2 to 6 replicas calling at the same moments send exactly the jobs one
   replica alone would.
+- **Replay**: outputs numbered and linked, a delivery retried with its key, a replay with the
+  versions chosen and its audit entry, versions refused (wrong order, too few, unknown, a draft in
+  production), a message that has not failed, the worker refused, and the job of the move sent.
 - **Numbering**: a [fast-check](https://fast-check.dev) property runs up to 40 transactions at once
   on 8 connections, for two partners and both kinds of counter, each allocating as the worker,
   holding the counter a few milliseconds, then committing or rolling back: the committed references
