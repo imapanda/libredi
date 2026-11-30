@@ -33,7 +33,7 @@ import { bytesOf, tokenize } from "./testing/helpers.ts";
 const RUNS = positive("LIBREDI_FUZZ_RUNS", 300);
 const SEED = positive("LIBREDI_FUZZ_SEED", 20261029);
 /** A property that runs tens of thousands of times needs more than the usual 15 seconds. */
-const TIMEOUT = Math.max(15_000, RUNS * 60);
+const TIMEOUT = Math.min(Math.max(15_000, RUNS * 60), 10 * 60_000);
 const settings = { numRuns: RUNS, seed: SEED };
 
 function positive(name: string, fallback: number): number {
@@ -42,8 +42,10 @@ function positive(name: string, fallback: number): number {
     return fallback;
   }
   const number = Number(value);
-  if (!Number.isSafeInteger(number) || number < 0) {
-    throw new Error(`${name} must be a whole number, not "${value}"`);
+  if (!Number.isSafeInteger(number) || number < 0 || (name === "LIBREDI_FUZZ_RUNS" && number < 1)) {
+    throw new Error(
+      `${name} must be a whole number${name === "LIBREDI_FUZZ_RUNS" ? " of at least 1" : ""}, not "${value}"`,
+    );
   }
   return number;
 }
@@ -272,7 +274,7 @@ describe(`fuzzing: ${RUNS} runs of each property, seed ${SEED}`, () => {
   );
 
   it(
-    "the splitter, the parser and the stream agree on the messages of any input",
+    "the splitter, the parser and the stream stop on the same bytes and find the same messages",
     () => {
       fc.assert(
         fc.property(anything, (bytes) => {
@@ -306,12 +308,18 @@ describe(`fuzzing: ${RUNS} runs of each property, seed ${SEED}`, () => {
           expect(sliceError).toBe(result === null);
           expect(streamed).toBe(sliced);
           if (result !== null) {
-            const counted = result.interchanges.reduce(
-              (n, interchange) =>
-                n + interchange.items.filter((item) => "unh" in item || "items" in item).length,
-              0,
-            );
-            expect(counted).toBeGreaterThanOrEqual(0);
+            // The whole tree holds the messages the stream delivered, those in groups included.
+            let inTree = 0;
+            for (const interchange of result.interchanges) {
+              for (const item of interchange.items) {
+                if (item.kind === "message") {
+                  inTree++;
+                } else if (item.kind === "group") {
+                  inTree += item.items.filter((inside) => inside.kind === "message").length;
+                }
+              }
+            }
+            expect(inTree).toBe(streamed);
           }
         }),
         settings,

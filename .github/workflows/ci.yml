@@ -162,7 +162,8 @@ jobs:
       compose: ${{ steps.plan.outputs.compose }}
       ts-services: ${{ steps.plan.outputs.ts-services }}
       connectors: ${{ steps.plan.outputs.connectors }}
-      engine: ${{ steps.plan.outputs.engine }}
+      fuzz: ${{ steps.plan.outputs.fuzz }}
+      performance: ${{ steps.plan.outputs.performance }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -215,13 +216,19 @@ jobs:
               - 'scripts/check-pins.sh'
               - 'services/**'
               - 'tools/codegen/go.mod'
-            engine:
+            # What the engine's fuzzing reads or runs on: the engine, its samples and registries.
+            fuzz:
               - '.github/workflows/ci.yml'
               - '.nvmrc'
-              - 'package.json'
               - 'pnpm-lock.yaml'
-              - 'pnpm-workspace.yaml'
-              - 'tsconfig.base.json'
+              - 'packages/edifact/**'
+              - 'samples/edifact/**'
+              - 'contracts/registry/**'
+              - 'contracts/overrides/**'
+            # The engine has no dependency: only its code, the harness and the Node.js version count.
+            performance:
+              - '.github/workflows/ci.yml'
+              - '.nvmrc'
               - 'packages/edifact/**'
               - 'scripts/bench-gate.sh'
             compose:
@@ -238,13 +245,14 @@ jobs:
         run: |
           # A manual run has no base to compare with: check everything.
           if [ "$EVENT" = workflow_dispatch ]; then
-            CHANGES='["workspace","compose","api","worker","translator","mcp","connectors","engine"]'
+            CHANGES='["workspace","compose","api","worker","translator","mcp","connectors","fuzz","performance"]'
           fi
           {
             echo "workspace=$(jq 'any(.[]; . == "workspace")' <<< "$CHANGES")"
             echo "compose=$(jq 'any(.[]; . == "compose")' <<< "$CHANGES")"
             echo "connectors=$(jq 'any(.[]; . == "connectors")' <<< "$CHANGES")"
-            echo "engine=$(jq 'any(.[]; . == "engine")' <<< "$CHANGES")"
+            echo "fuzz=$(jq 'any(.[]; . == "fuzz")' <<< "$CHANGES")"
+            echo "performance=$(jq 'any(.[]; . == "performance")' <<< "$CHANGES")"
             echo "ts-services=$(jq -c '[.[] | select(IN("api", "worker", "translator", "mcp"))]' <<< "$CHANGES")"
           } >> "$GITHUB_OUTPUT"
 
@@ -279,7 +287,7 @@ jobs:
   fuzz:
     name: Fuzzing (EDIFACT engine)
     needs: changes
-    if: needs.changes.outputs.engine == 'true'
+    if: needs.changes.outputs.fuzz == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -308,7 +316,7 @@ jobs:
   performance:
     name: Performance (engine against main)
     needs: changes
-    if: github.event_name == 'pull_request' && needs.changes.outputs.engine == 'true'
+    if: github.event_name == 'pull_request' && needs.changes.outputs.performance == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -327,8 +335,9 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: pr/.nvmrc
+          package-manager-cache: false
       - name: Measure the base and the pull request alternately, and compare
-        run: pr/scripts/bench-gate.sh base pr "$RUNNER_TEMP/bench" 5
+        run: pr/scripts/bench-gate.sh base pr "$RUNNER_TEMP/bench" 6
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

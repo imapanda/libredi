@@ -259,7 +259,7 @@ function checkOptions(
  * gets none (see {@link NotAnswered}): no UNB says who sent it, or its UNB does not ask for an
  * acknowledgement (its element 0031 is not 1) and `always` is not set. What is taken from the
  * interchange answered (references, parties, identifiers) is copied as it was received, with "?" for
- * a character the set of the CONTRL cannot hold.
+ * a character that the set of the CONTRL does not allow in data or cannot encode.
  */
 export function contrlData(
   summary: InterchangeSummary,

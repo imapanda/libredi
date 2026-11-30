@@ -55,6 +55,8 @@ interface Metric {
   value: number;
   unit: string;
   better: "higher" | "lower";
+  /** What the call returned: the same for two engines that did the same work on the same bytes. */
+  check?: number;
 }
 const metrics: Record<string, Metric> = {};
 
@@ -66,11 +68,18 @@ function median(values: number[]): number {
     : ((sorted[middle - 1] as number) + (sorted[middle] as number)) / 2;
 }
 
-/** The median time of one call, in milliseconds, after the warm-up runs the JIT needs. */
-function time(work: () => number): number {
+/**
+ * The median time of one call, in milliseconds, after the warm-up runs the JIT needs, and what the
+ * call returned the last time. The collector is not forced between the timed runs: a collection
+ * forced while the engine is still being optimised keeps V8 in its slow mode for the rest of the
+ * process (a 3 times lower throughput), and the median of the runs is what absorbs a pause.
+ */
+function time(work: () => number): { ms: number; check: number } {
+  let last = 0;
   const once = (): number => {
     const start = performance.now();
-    sink ^= work();
+    last = work();
+    sink ^= last;
     const took = performance.now() - start;
     if (options.slowdown > 1) {
       const until = performance.now() + took * (options.slowdown - 1);
@@ -85,10 +94,9 @@ function time(work: () => number): number {
   }
   const samples: number[] = [];
   for (let i = 0; i < options.runs; i++) {
-    gc?.();
     samples.push(once());
   }
-  return median(samples);
+  return { ms: median(samples), check: last };
 }
 
 function throughput(
@@ -100,17 +108,19 @@ function throughput(
   if (!has(...needs)) {
     return;
   }
-  const ms = time(work);
+  const { ms, check } = time(work);
   metrics[`${name}.mbps`] = {
     value: bytes.length / 1e6 / (ms / 1000),
     unit: "MB/s",
     better: "higher",
+    check,
   };
   if (withMessages) {
     metrics[`${name}.msgps`] = {
       value: big.messages.length / (ms / 1000),
       unit: "messages/s",
       better: "higher",
+      check,
     };
   }
 }
@@ -249,7 +259,9 @@ function parseOptions(argv: string[]): {
     slowdown: 1,
   };
   for (const arg of argv) {
-    const [name, value = ""] = arg.split("=");
+    const at = arg.indexOf("=");
+    const name = at === -1 ? arg : arg.slice(0, at);
+    const value = at === -1 ? "" : arg.slice(at + 1);
     const number = Number(value);
     switch (name) {
       case "--engine":

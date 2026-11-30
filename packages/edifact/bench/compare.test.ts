@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -71,7 +71,15 @@ describe("a throughput", () => {
     expect(added.rows.find((row) => row.name === "extra")?.status).toBe("only-pr");
     const removed = compare([{ metrics: { gone: throughput(1), parse: throughput(100) } }], base);
     expect(removed.rows.find((row) => row.name === "gone")?.status).toBe("only-base");
-    expect(added.failed || removed.failed).toBe(false);
+    // A metric that is new is not judged; one that is gone fails (see below), unless it is allowed.
+    expect(added.failed).toBe(false);
+    expect(removed.failed).toBe(true);
+    expect(
+      compare([{ metrics: { gone: throughput(1), parse: throughput(100) } }], base, {
+        ...DEFAULTS,
+        allowMissing: true,
+      }).failed,
+    ).toBe(false);
   });
 
   it("measured by a machine that is too noisy is flagged and not judged", () => {
@@ -91,6 +99,65 @@ describe("a throughput", () => {
     expect(compare(a, b, { ...DEFAULTS, maxSlowdown: 0.1 }).failed).toBe(true);
   });
 });
+
+describe("a pull request that lacks what the base has", () => {
+  const both = (names: string[]): Result => ({
+    metrics: Object.fromEntries(names.map((name) => [name, throughput(100)])),
+  });
+  const base = both(["a", "b", "c", "d"]);
+
+  it("fails: the gate would otherwise be disarmed by an engine that lost an API", () => {
+    const verdict = compare([base], [both(["a", "b", "c"])]);
+    expect(verdict.failed).toBe(true);
+    expect(verdict.reasons.join(" ")).toContain("The pull request lacks metrics of the base (d)");
+    expect(verdict.rows.find((row) => row.name === "d")?.status).toBe("only-base");
+  });
+
+  it("passes when it is said to be wanted, and when the pull request only adds metrics", () => {
+    expect(
+      compare([base], [both(["a", "b", "c"])], { ...DEFAULTS, allowMissing: true }).failed,
+    ).toBe(false);
+    expect(compare([base], [both(["a", "b", "c", "d", "e"])]).failed).toBe(false);
+  });
+
+  it("fails when too few metrics could be compared, whatever the reason", () => {
+    const none = compare([base], [{ metrics: {} }], { ...DEFAULTS, allowMissing: true });
+    expect(none.failed).toBe(true);
+    expect(none.reasons).toEqual(["Only 0 metrics could be compared, 2 were needed."]);
+    const one = compare([base], [both(["a"])], { ...DEFAULTS, allowMissing: true });
+    expect(one.reasons).toEqual(["Only 1 metrics could be compared, 2 were needed."]);
+    expect(compare([base], [both(["a", "b"])], { ...DEFAULTS, allowMissing: true }).failed).toBe(
+      false,
+    );
+    expect(
+      compare([base], [both(["a"])], { ...DEFAULTS, allowMissing: true, minCompared: 1 }).failed,
+    ).toBe(false);
+  });
+});
+
+describe("two engines that did not do the same work", () => {
+  const withCheck = (check: number): Result => ({
+    metrics: { validate: { ...throughput(100), check } },
+  });
+
+  it("are not like for like, and the table says so without failing", () => {
+    const verdict = compare([withCheck(1), withCheck(1)], [withCheck(99), withCheck(99)]);
+    expect(verdict.rows[0]?.sameWork).toBe(false);
+    expect(markdown(verdict, DEFAULTS, [2, 2])).toContain(
+      "(the two engines did not return the same",
+    );
+    expect(compare([withCheck(1)], [withCheck(1)]).rows[0]?.sameWork).toBe(true);
+    // A call that returns different things from one run to the next is not like for like either.
+    expect(compare([withCheck(1), withCheck(2)], [withCheck(1)]).rows[0]?.sameWork).toBe(false);
+    expect(compare([withCheck(1)], [withCheck(1), withCheck(2)]).rows[0]?.sameWork).toBe(false);
+    // No check on either side (an older result): nothing to compare.
+    expect(compare([base0()], [base0()]).rows[0]?.sameWork).toBe(true);
+  });
+});
+
+function base0(): Result {
+  return { metrics: { validate: throughput(100) } };
+}
 
 describe("a quantity of memory", () => {
   const base = runs("tree", memory, [1000, 1000, 1000]);
@@ -127,8 +194,19 @@ describe("the summary", () => {
       "| parse (MB/s) | 100 | 60.0 | -40.0 % | 0.0 % / 0.0 % | **REGRESSION** |",
     );
     expect(text).toContain("| steady (MB/s) | 100 | 100 | +0.0 % | 0.0 % / 0.0 % | ok |");
-    expect(text).toContain("**The gate fails: the engine got slower or hungrier.**");
+    expect(text).toContain("**The gate fails.** The engine got slower or hungrier: parse.");
     expect(markdown(compare(base, base), DEFAULTS, [3, 3])).toContain("The gate passes.");
+    // A change that rounds to zero is not written as a loss.
+    const tiny = markdown(
+      compare(
+        runs("parse", throughput, [100, 100, 100]),
+        runs("parse", throughput, [99.99, 99.99, 99.99]),
+      ),
+      DEFAULTS,
+      [3, 3],
+    );
+    expect(tiny).toContain("| parse (MB/s) | 100 | 100.0 | +0.0 % |");
+    expect(tiny).not.toContain("-0.0");
   });
 });
 
@@ -162,9 +240,32 @@ describe("the command", () => {
     const summary = join(folder, "summary.md");
     run("--base", good, "--pr", slow, "--quiet", "--summary", summary);
     run("--base", good, "--pr", good, "--quiet", "--summary", summary);
-    const text = spawnSync("cat", [summary], { encoding: "utf8" }).stdout;
+    const text = readFileSync(summary, "utf8");
     expect(text.match(/\| Metric \|/g)).toHaveLength(2);
     expect(run("--base", good, "--pr", slow, "--quiet", "--max-slowdown=0.6").status).toBe(0);
+  });
+
+  it("fails when the pull request lacks a metric, unless --allow-missing says it is wanted", () => {
+    const few = join(folder, "few.json");
+    writeFileSync(few, JSON.stringify({ schema: 1, metrics: { other: throughput(100) } }));
+    const both = join(folder, "both.json");
+    writeFileSync(
+      both,
+      JSON.stringify({ schema: 1, metrics: { parse: throughput(100), other: throughput(100) } }),
+    );
+    const lacking = run("--base", both, "--pr", good);
+    expect(lacking.status).toBe(1);
+    expect(lacking.stdout).toContain("The pull request lacks metrics of the base (other)");
+    expect(
+      run("--base", both, "--pr", good, "--quiet", "--allow-missing", "--min-compared=1").status,
+    ).toBe(0);
+    // One metric in common, two wanted.
+    expect(
+      run("--base", both, "--pr", good, "--quiet", "--allow-missing", "--min-compared=2").status,
+    ).toBe(1);
+    // Nothing in common at all: whatever is allowed, there is nothing to compare.
+    expect(run("--base", good, "--pr", few, "--quiet", "--allow-missing").status).toBe(1);
+    expect(run("--base", good, "--pr", good, "--min-compared=x").status).toBe(2);
   });
 
   it("exits 2, and says why on standard error, for a command line or a file it cannot use", () => {
@@ -258,6 +359,13 @@ describe("the harness of the measurements", () => {
         verdict.rows.filter((row) => row.status === "only-pr").map((row) => row.name),
       ).toContain("parse.mbps");
       expect(verdict.rows.some((row) => row.status === "only-base")).toBe(false);
+      expect(verdict.failed).toBe(false);
+      // The other way round, a pull request whose engine lost the APIs fails: the gate is not disarmed.
+      const lost = compare([today], [old]);
+      expect(lost.failed).toBe(true);
+      expect(lost.reasons.join(" ")).toContain(
+        "The pull request lacks metrics of the base (parse.mbps",
+      );
     } finally {
       rmSync(folder, { recursive: true, force: true });
     }
