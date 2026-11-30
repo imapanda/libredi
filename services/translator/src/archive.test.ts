@@ -29,7 +29,7 @@ describe("createFileArchive", () => {
     expect(readFileSync(join(root, "a", SHARD, ABC), "utf8")).toBe("abc");
   });
 
-  it("writes a file once: the same bytes again change nothing and leave nothing behind", async () => {
+  it("takes the same bytes again without a change, and leaves nothing behind", async () => {
     const before = readdirSync(join(root, "a", SHARD));
     expect(await archive.put(bytes("abc"))).toEqual({ sha256: ABC, size: 3 });
     expect(readdirSync(join(root, "a", SHARD))).toEqual(before);

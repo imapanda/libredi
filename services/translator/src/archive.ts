@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, open, rename, rm, stat } from "node:fs/promises";
+import { mkdir, open, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 
 /** A file of the archive, named by the SHA-256 of its bytes. */
@@ -39,7 +39,7 @@ export class ArchiveTooLargeError extends Error {
 
 /**
  * What the translator needs of the content-addressed archive: files are read and written by the
- * SHA-256 of their bytes, written once, and checked when they are read. The shared drivers of the
+ * SHA-256 of their bytes, never changed (the same bytes again give the same file), and checked when they are read. The shared drivers of the
  * archive (filesystem and S3) will implement this; until then {@link createFileArchive} does.
  */
 export interface Archive {
@@ -61,8 +61,7 @@ const isMissing = (error: unknown): boolean =>
 
 /**
  * The archive as a directory: `<root>/<first two hex digits>/<sha256>`. A file is written to a
- * temporary name in its directory, then renamed, so a reader sees all of a file or none of it, and
- * a file that exists is never rewritten.
+ * temporary name in its directory, then renamed, so a reader sees all of a file or none of it.
  */
 export function createFileArchive(root: string): Archive {
   const pathOf = (sha256: string): string => join(root, sha256.slice(0, 2), sha256);
@@ -72,12 +71,13 @@ export function createFileArchive(root: string): Archive {
       const path = pathOf(sha256);
       let bytes: Uint8Array;
       try {
-        const { size } = await stat(path);
-        if (size > maxBytes) {
-          throw new ArchiveTooLargeError(size, maxBytes);
-        }
+        // The size is asked of the file that is open, not of its name: what is checked is what is read.
         const file = await open(path, "r");
         try {
+          const { size } = await file.stat();
+          if (size > maxBytes) {
+            throw new ArchiveTooLargeError(size, maxBytes);
+          }
           const buffer = await file.readFile();
           bytes = new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
         } finally {
@@ -99,13 +99,9 @@ export function createFileArchive(root: string): Archive {
       const path = pathOf(sha256);
       const temporary = `${path}.${randomUUID()}.tmp`;
       try {
-        try {
-          if ((await stat(path)).size === bytes.byteLength) {
-            return { sha256, size: bytes.byteLength };
-          }
-        } catch (error) {
-          if (!isMissing(error)) throw error;
-        }
+        // Always written, then renamed over the name: a file that is there is replaced by the same
+        // bytes, atomically, which also repairs one that was cut short. Asking first whether it is
+        // there would leave a gap between the question and the write.
         await mkdir(join(root, sha256.slice(0, 2)), { recursive: true });
         const file = await open(temporary, "wx", 0o644);
         try {

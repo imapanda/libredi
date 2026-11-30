@@ -74,7 +74,7 @@ the work of the scaling and failure tests of milestone 3 and of the per-service 
 ## What this is not yet
 
 - The archive is a directory with a provisional driver in the service
-  (`services/translator/src/archive.ts`: `<root>/<two hex digits>/<sha256>`, written once, checked
+  (`services/translator/src/archive.ts`: `<root>/<two hex digits>/<sha256>`, written atomically, checked
   when read). The shared drivers of the archive (filesystem and S3) replace it, and Compose gets its
   volume, with that work.
 - Only mappings run here. Parsing, validating and serializing EDIFACT are not exposed yet.
