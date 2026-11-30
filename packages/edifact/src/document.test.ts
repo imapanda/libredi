@@ -1,0 +1,392 @@
+import { describe, expect, it } from "vitest";
+import { buildInterchange, type EnvelopeSettings, type MessageToBuild } from "./build.ts";
+import { type MessageDocument, readMessage } from "./document.ts";
+import { parseInterchanges } from "./parser.ts";
+import type { RegistryView } from "./registry.ts";
+import { serializeData } from "./serialize.ts";
+import { readSample, samples } from "./testing/corpus.ts";
+import { corpusRegistries } from "./testing/corpus-registry.ts";
+import type { Message } from "./tree.ts";
+import { validate } from "./validate.ts";
+
+const text = (bytes: Uint8Array): string => new TextDecoder().decode(bytes);
+const encode = (value: string): Uint8Array => new TextEncoder().encode(value);
+
+/** The messages of a file, groups included. */
+function messagesOf(bytes: Uint8Array): Message[] {
+  return parseInterchanges(bytes).interchanges.flatMap((interchange) =>
+    interchange.items.flatMap((item) =>
+      item.kind === "message"
+        ? [item]
+        : item.kind === "group"
+          ? item.items.filter((inner): inner is Message => inner.kind === "message")
+          : [],
+    ),
+  );
+}
+
+const ENVELOPE: EnvelopeSettings = {
+  syntax: { identifier: "UNOC", version: 3 },
+  sender: { id: "9520000000035", qualifier: "14" },
+  recipient: { id: "9520000000011", qualifier: "14" },
+  reference: "IC000900",
+  preparedAt: "2030-10-15T08:30",
+};
+
+const message = (type: string, document: MessageDocument, release = "96A"): MessageToBuild => ({
+  reference: "1",
+  type,
+  version: "D",
+  release,
+  agency: "UN",
+  document,
+});
+
+/** Builds, writes and checks an interchange. */
+function build(messages: MessageToBuild[], envelope = ENVELOPE, registries = corpusRegistries) {
+  const bytes = serializeData(buildInterchange(envelope, messages, registries));
+  const report = validate(bytes, { registries: [...registries] });
+  expect(report.issues, text(bytes)).toEqual([]);
+  return bytes;
+}
+
+/** The same, as text (for ASCII content). */
+const built = (...args: Parameters<typeof build>): string => text(build(...args));
+
+const ORDRSP = "ordrsp-d96a-s3-unoa-accepted";
+const bodies = samples("valid").filter((name) => !name.startsWith("contrl"));
+
+describe("readMessage", () => {
+  it("lays a message out as the structure of its registry places it", () => {
+    const [ordrsp] = messagesOf(readSample("valid", ORDRSP));
+    const document = readMessage(ordrsp as Message, corpusRegistries);
+    expect(document["interchange"]).toEqual({
+      syntax: { identifier: "UNOA", version: "3" },
+      sender: { id: "9520000000035", qualifier: "14" },
+      recipient: { id: "9520000000011", qualifier: "14" },
+      date: "301015",
+      time: "0830",
+      reference: "IC000108",
+    });
+    expect(document["message"]).toEqual({
+      reference: "1",
+      type: "ORDRSP",
+      version: "D",
+      release: "96A",
+      agency: "UN",
+      associationCode: "LBR001",
+    });
+    // A composite is an object of components, a simple element a string.
+    expect(document["BGM"]).toEqual({ e1: { c1: "231" }, e2: { c1: "ORS-0100" }, e3: "29" });
+    expect(document["DTM"]).toEqual([
+      { e1: { c1: "137", c2: "20301016", c3: "102" } },
+      { e1: { c1: "2", c2: "20301022", c3: "102" } },
+    ]);
+    // A group occurrence holds its trigger; empty components and elements are left out.
+    expect((document["SG2"] as MessageDocument[])[0]).toEqual({
+      NAD: {
+        e1: "BY",
+        e2: { c1: "9520000000011", c3: "9" },
+        e4: { c1: "SAMPLE RETAIL SA" },
+        e5: { c1: "1 RUE FICTIVE" },
+        e6: "EXEMPLEVILLE",
+        e8: "00000",
+        e9: "FR",
+      },
+    });
+    expect((document["SG27"] as MessageDocument[])[1]).toEqual({
+      LIN: { e1: "2", e2: "5", e3: { c1: "9520000010027", c2: "EN" } },
+      QTY: [{ e1: { c1: "21", c2: "24", c3: "PCE" } }, { e1: { c1: "113", c2: "24", c3: "PCE" } }],
+      PRI: [{ e1: { c1: "AAA", c2: "2.50" } }],
+    });
+    expect(document["UNS"]).toEqual({ e1: "S" });
+  });
+
+  it("gives an element that may repeat as an array, decoded with the character set", () => {
+    const [desadv] = messagesOf(readSample("valid", "desadv-d01b-s4-unow-packaging-levels"));
+    const document = readMessage(desadv as Message, corpusRegistries);
+    expect(document["FTX"]).toEqual([
+      { e1: "AAI", e4: [{ c1: "Entrepôt de Łódź — quai n°7" }], e5: "FR" },
+    ]);
+    const packages = document["SG10"] as MessageDocument[];
+    expect(packages[1]).toMatchObject({
+      CPS: { e1: "2", e2: "1" },
+      SG15: [{ LIN: { e1: "1", e3: { c1: "9520000010010", c2: "EN" } } }],
+    });
+  });
+
+  it("refuses a message no registry describes, and a segment out of place", () => {
+    const [ordrsp] = messagesOf(readSample("valid", ORDRSP));
+    expect(() => readMessage(ordrsp as Message, [])).toThrow(
+      expect.objectContaining({ code: "NO_REGISTRY" }),
+    );
+    const bytes = encode(
+      "UNB+UNOA:3+A+B+301015:0830+R'UNH+1+ORDRSP:D:96A:UN'BGM+231'UNS+S'LIN+1'UNT+5+1'UNZ+1+R'",
+    );
+    const [out] = messagesOf(bytes);
+    expect(() => readMessage(out as Message, corpusRegistries)).toThrow(
+      expect.objectContaining({
+        code: "SEGMENT_OUT_OF_PLACE",
+        message: expect.stringContaining("(LIN)"),
+      }),
+    );
+  });
+  it.each([
+    ["an element past the last", "BGM+231+X+9+AA+BB"],
+    ["a component past the last", "BGM+231::::EXTRA"],
+    ["a component on a simple element", "BGM+231+X+9:EXTRA"],
+  ])("refuses %s rather than lose it", (_label, bgm) => {
+    const bytes = encode(
+      `UNB+UNOA:3+A+B+301015:0830+R'UNH+1+ORDRSP:D:96A:UN'${bgm}'UNT+3+1'UNZ+1+R'`,
+    );
+    const [read] = messagesOf(bytes);
+    expect(() => readMessage(read as Message, corpusRegistries)).toThrow(
+      expect.objectContaining({ code: "UNEXPECTED_DATA" }),
+    );
+  });
+});
+
+describe("buildInterchange", () => {
+  it.each(bodies)("builds back what it reads of %s, and the result is valid", (name) => {
+    const original = messagesOf(readSample("valid", name));
+    const documents = original.map((m) => readMessage(m, corpusRegistries));
+    const first = documents[0] as MessageDocument;
+    const header = first["interchange"] as Record<string, Record<string, string>>;
+    const identity = first["message"] as Record<string, string>;
+    const version = header["syntax"]?.["version"] === "4" ? 4 : 3;
+    const { declared: _, ...separators } = (original[0] as Message).interchange.separators;
+    const written = build(
+      documents.map((document, i) => ({
+        ...message(identity["type"] as string, document, identity["release"]),
+        reference: String(i + 1),
+      })),
+      {
+        ...ENVELOPE,
+        syntax: { identifier: header["syntax"]?.["identifier"] as string, version },
+        preparedAt: version === 4 ? "2030-10-20T08:30" : "2030-10-15T08:30",
+        separators,
+      },
+    );
+    const again = messagesOf(written).map((m) => readMessage(m, corpusRegistries));
+    const body = (d: MessageDocument) =>
+      Object.fromEntries(
+        Object.entries(d).filter(([key]) => key !== "interchange" && key !== "message"),
+      );
+    expect(again.map(body)).toEqual(documents.map(body));
+  });
+
+  it("writes the envelope from the settings, with the counts and the references", () => {
+    const document = {
+      BGM: { e1: { c1: "231" }, e2: { c1: "ORS-1" }, e3: "29" },
+      UNS: { e1: "S" },
+    };
+    expect(
+      built([message("ORDRSP", document), { ...message("ORDRSP", document), reference: "2" }], {
+        ...ENVELOPE,
+        sender: { id: "SENDER", qualifier: "ZZ", routingAddress: "ROUTE" },
+        recipient: { id: "RECEIVER" },
+        applicationReference: "ORDRSP",
+        acknowledgementRequest: true,
+        test: true,
+        lineBreak: "\n",
+      }),
+    ).toBe(
+      [
+        "UNA:+.? '",
+        "UNB+UNOC:3+SENDER:ZZ:ROUTE+RECEIVER+301015:0830+IC000900++ORDRSP++1++1'",
+        "UNH+1+ORDRSP:D:96A:UN'",
+        "BGM+231+ORS-1+29'",
+        "UNS+S'",
+        "UNT+4+1'",
+        "UNH+2+ORDRSP:D:96A:UN'",
+        "BGM+231+ORS-1+29'",
+        "UNS+S'",
+        "UNT+4+2'",
+        "UNZ+2+IC000900'",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("orders the segments as the structure does, whatever the order of the properties", () => {
+    const document = {
+      UNS: { e1: "S" },
+      SG27: [
+        {
+          PRI: { e1: { c1: "AAA", c2: "1.00" } },
+          QTY: { e1: { c1: "21", c2: "1" } },
+          LIN: { e1: 1 },
+        },
+      ],
+      SG2: { NAD: { e1: "BY", e2: { c1: "9520000000011", c3: "9" } } },
+      BGM: { e1: { c1: "231" } },
+    };
+    const written = built([{ ...message("ORDRSP", document), associationCode: "EAN005" }], {
+      ...ENVELOPE,
+      syntax: { identifier: "UNOW", version: 4 },
+      una: false,
+    });
+    expect(written).toBe(
+      "UNB+UNOW:4+9520000000035:14+9520000000011:14+20301015:0830+IC000900'" +
+        "UNH+1+ORDRSP:D:96A:UN:EAN005'BGM+231'NAD+BY+9520000000011::9'" +
+        "LIN+1'QTY+21:1'PRI+AAA:1.00'UNS+S'UNT+8+1'UNZ+1+IC000900'",
+    );
+  });
+
+  it("writes repetitions and escapes the service characters", () => {
+    const document = {
+      BGM: { e1: { c1: "351" } },
+      FTX: { e1: "AAI", e4: [{ c1: "ONE+TWO" }, { c1: "THREE?", c2: "4" }] },
+    };
+    const written = built([message("DESADV", document, "01B")], {
+      ...ENVELOPE,
+      syntax: { identifier: "UNOC", version: 4 },
+    });
+    expect(written).toContain("FTX+AAI+++ONE?+TWO*THREE??:4'");
+  });
+
+  it("names the second place of a tag in one group TAG_2", () => {
+    const registry: RegistryView = {
+      ...(corpusRegistries[0] as RegistryView),
+      messages: {
+        TWICE: {
+          nodes: [
+            { kind: "segment", tag: "BGM", status: "M", maxOccurs: 1 },
+            { kind: "segment", tag: "UNS", status: "M", maxOccurs: 1 },
+            { kind: "group", id: "SG1", status: "C", maxOccurs: 9, trigger: { tag: "LIN" } },
+            { kind: "segment", tag: "UNS", status: "M", maxOccurs: 1 },
+          ],
+        },
+      },
+    };
+    const document = {
+      BGM: { e1: { c1: "1" } },
+      UNS: { e1: "D" },
+      SG1: [{ LIN: { e1: "1" } }],
+      UNS_2: { e1: "S" },
+    };
+    const written = built([message("TWICE", document)], ENVELOPE, [registry]);
+    expect(written).toContain("BGM+1'UNS+D'LIN+1'UNS+S'UNT+6+1'");
+    const [read] = messagesOf(encode(written));
+    expect(readMessage(read as Message, [registry])).toMatchObject(document);
+  });
+
+  it("keeps a trigger and the same tag after it apart (DTM, DTM_2)", () => {
+    const registry: RegistryView = {
+      ...(corpusRegistries[0] as RegistryView),
+      messages: {
+        DATES: {
+          nodes: [
+            { kind: "segment", tag: "BGM", status: "M", maxOccurs: 1 },
+            {
+              kind: "group",
+              id: "SG1",
+              status: "C",
+              maxOccurs: 9,
+              trigger: { tag: "DTM" },
+              nodes: [{ kind: "segment", tag: "DTM", status: "C", maxOccurs: 3 }],
+            },
+          ],
+        },
+      },
+    };
+    const document = {
+      BGM: { e1: { c1: "1" } },
+      SG1: [
+        {
+          DTM: { e1: { c1: "137", c2: "20301015" } },
+          DTM_2: [{ e1: { c1: "2", c2: "20301016" } }, { e1: { c1: "3", c2: "20301017" } }],
+        },
+      ],
+    };
+    const written = built([message("DATES", document)], ENVELOPE, [registry]);
+    expect(written).toContain("DTM+137:20301015'DTM+2:20301016'DTM+3:20301017'UNT+6+1'");
+    const [read] = messagesOf(encode(written));
+    expect(readMessage(read as Message, [registry])).toMatchObject(document);
+  });
+
+  it("writes a message of 150,000 segments", () => {
+    const lines = Array.from({ length: 50_000 }, (_, i) => ({
+      LIN: { e1: String(i + 1) },
+      QTY: { e1: { c1: "21", c2: "1" } },
+      PRI: { e1: { c1: "AAA", c2: "1.00" } },
+    }));
+    const data = buildInterchange(ENVELOPE, [message("ORDRSP", { SG27: lines })], corpusRegistries);
+    expect(data.segments.length).toBe(150_004);
+    expect(data.segments.at(-2)).toEqual({ tag: "UNT", elements: ["150002", "1"] });
+  });
+
+  it("leaves out empty values, as readMessage does", () => {
+    const document = {
+      BGM: { e1: { c1: "231" }, e3: "" },
+      SG27: [{ LIN: { e1: "1", e3: { c1: "", c2: "" } } }],
+      UNS: { e1: "S" },
+    };
+    expect(built([message("ORDRSP", document)])).toContain("BGM+231'LIN+1'UNS+S'");
+    const repeated = { BGM: { e1: { c1: "351" } }, FTX: { e1: "AAI", e4: [{}, { c1: "Y" }] } };
+    const empty = { BGM: { e1: { c1: "351" } }, FTX: { e1: "AAI", e4: [] } };
+    const syntax4 = { ...ENVELOPE, syntax: { identifier: "UNOC", version: 4 as const } };
+    expect(built([message("DESADV", repeated, "01B")], syntax4)).toContain("FTX+AAI+++Y'");
+    expect(built([message("DESADV", empty, "01B")], syntax4)).toContain("FTX+AAI'");
+  });
+
+  it.each([
+    ["an unknown segment", { BGN: {} }, "UNKNOWN_PROPERTY", "BGN"],
+    ["an element past the last", { BGM: { e5: "1" } }, "UNKNOWN_PROPERTY", "BGM.e5"],
+    ["a component past the last", { BGM: { e1: { c5: "1" } } }, "UNKNOWN_PROPERTY", "BGM.e1.c5"],
+    ["text for a composite", { BGM: { e1: "231" } }, "INVALID_VALUE", "BGM.e1"],
+    [
+      "a list for an element that does not repeat",
+      { BGM: { e3: ["1", "2"] } },
+      "INVALID_VALUE",
+      "BGM.e3",
+    ],
+    ["a number with decimals", { BGM: { e3: 1.5 } }, "INVALID_VALUE", "BGM.e3"],
+    [
+      "a group without its trigger",
+      { SG27: [{ QTY: { e1: { c1: "21" } } }] },
+      "MISSING_TRIGGER",
+      "SG27[0]",
+    ],
+    ["a segment that is not an object", { UNS: "S" }, "INVALID_VALUE", "UNS"],
+    ["a date for a segment", { UNS: new Date(0) }, "INVALID_VALUE", "UNS"],
+    ["a document that is not an object", null, "INVALID_VALUE", ""],
+  ])("refuses %s, with the path", (_label, document, code, path) => {
+    expect(() =>
+      buildInterchange(
+        ENVELOPE,
+        [message("ORDRSP", document as MessageDocument)],
+        corpusRegistries,
+      ),
+    ).toThrow(expect.objectContaining({ code, path }));
+  });
+
+  it("says which message is wrong, and refuses a directory with no registry or a bad date", () => {
+    const good = message("ORDRSP", { BGM: { e1: { c1: "231" } } });
+    expect(() =>
+      buildInterchange(ENVELOPE, [good, message("ORDRSP", { BGM: { e9: "1" } })], corpusRegistries),
+    ).toThrow(expect.objectContaining({ code: "UNKNOWN_PROPERTY", path: "messages[1].BGM.e9" }));
+    expect(() =>
+      buildInterchange(ENVELOPE, [{ ...good, release: "99B" }], corpusRegistries),
+    ).toThrow("no registry describes the directory D.99B (UN)");
+    expect(() =>
+      buildInterchange({ ...ENVELOPE, preparedAt: "15/10/2030" }, [good], corpusRegistries),
+    ).toThrow(expect.objectContaining({ code: "INVALID_VALUE", path: "preparedAt" }));
+  });
+  it.each([
+    ["a date that does not exist", { preparedAt: "2030-02-30T08:30" }, "preparedAt"],
+    ["an hour that does not exist", { preparedAt: "2030-10-15T24:00" }, "preparedAt"],
+    ["an empty interchange reference", { reference: "" }, "reference"],
+    ["an empty sender", { sender: { id: "" } }, "sender.id"],
+    [
+      "an unknown syntax identifier",
+      { syntax: { identifier: "UNOZ", version: 3 as const } },
+      "syntax",
+    ],
+  ])("refuses an envelope with %s", (_label, change, path) => {
+    const good = message("ORDRSP", { BGM: { e1: { c1: "231" } } });
+    expect(() => buildInterchange({ ...ENVELOPE, ...change }, [good], corpusRegistries)).toThrow(
+      expect.objectContaining({ code: "INVALID_VALUE", path }),
+    );
+  });
+});

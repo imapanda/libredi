@@ -1,0 +1,92 @@
+# Examples
+
+## Reference flows
+
+Three flows, each complete in its folder, show how a file goes from a partner to the ERP and back.
+The partners, companies, products and numbers are fictitious, like the
+[sample corpus](../samples/edifact/README.md).
+
+| Flow | Direction | Chain |
+| --- | --- | --- |
+| [`orders-to-csv`](flows/orders-to-csv) | inbound | ORDERS D.96A → partner mapping → canonical order → CSV of the ERP (header and line rows) |
+| [`csv-to-ordrsp`](flows/csv-to-ordrsp) | outbound | CSV of the ERP → ERP mapping → canonical order response → partner mapping → ORDRSP D.96A |
+| [`csv-to-desadv`](flows/csv-to-desadv) | outbound | CSV of the ERP → ERP mapping → canonical despatch advice → partner mapping → DESADV D.96A |
+
+Each folder holds:
+
+- `flow.yaml`, the flow file (below);
+- the mappings ([`contracts/mapping`](../contracts/mapping/README.md)), each with fixtures of its
+  own: the **partner mapping** between the EDIFACT message, laid out as in
+  [EDIFACT messages](../contracts/mapping/README.md#edifact-messages), and the
+  [canonical document](../contracts/canonical/README.md); and, when the ERP file is not the
+  canonical document itself, an **ERP mapping** between the rows of the ERP file and the
+  canonical document;
+- the ERP format ([`contracts/erp-formats`](../contracts/erp-formats/README.md));
+- `fixtures/`, the files a conversion reads and the files it must give, byte for byte.
+
+Run a flow with [`libredi convert`](../packages/cli/README.md#libredi-convert):
+
+```bash
+pnpm --filter @libredi/cli libredi convert examples/flows/orders-to-csv/fixtures/po-0100.edi \
+  --flow examples/flows/orders-to-csv/flow.yaml --registry ~/.local/share/libredi/registry
+pnpm --filter @libredi/cli libredi convert examples/flows/csv-to-ordrsp/fixtures/ors-1000.csv \
+  --flow examples/flows/csv-to-ordrsp/flow.yaml --registry ~/.local/share/libredi/registry \
+  --reference IC000900 --output ors-1000.edi
+```
+
+The registry is the one `libredi registry build` writes from the UN/ECE directories, on your
+machine ([ADR 7](../docs/adr/0007-standards-licensing.md)). The CI runs every fixture against
+the hand-written registries of the sample corpus instead (`packages/cli/src/flows.test.ts`): the
+messages are valid against them, and have never been checked against the real D.96A directory.
+
+## Flow files
+
+A flow file says which mappings and which ERP format a conversion chains, and, outbound, what the
+envelope of the interchange says. It is a local file for the command line: flows will be stored
+by the api service from M3, with their numbering.
+
+```yaml
+formatVersion: 1
+name: ERP order confirmations to the distributor
+mappings:                       # in the order they run
+  - order-confirmation.mapping.yaml
+  - ordrsp.mapping.yaml
+format: order-confirmation.csv.yaml
+message:                        # optional
+  agency: UN                    # default UN
+  associationCode: EAN008       # fifth part of the message identifier of UNH
+envelope:                       # outbound only
+  syntax: { identifier: UNOA, version: 3 }
+  sender: { id: "9520000000035", qualifier: "14" }
+  recipient: { id: "9520000000011", qualifier: "14" }
+  lineBreak: lf                 # lf or crlf; none by default
+fixtures:
+  - name: a confirmation of three lines
+    input: { order-confirmation.csv: fixtures/ors-1000.csv }
+    reference: IC000900          # outbound: the interchange control reference
+    preparedAt: "2030-10-16T09:00"
+    expected: fixtures/ors-1000.edi
+```
+
+- **`mappings`** has one partner mapping, of an EDIFACT message: first in an inbound flow, last
+  in an outbound one, which is what its `flow.direction` says. The other mappings are ERP
+  mappings going the other way (an outbound one after an inbound partner mapping), all for the
+  same canonical document. The message type and version (`ORDRSP`, `D.96A`) are those of the
+  partner mapping.
+- **`format`** is an ERP format. An outbound flow reads ERP files, so its format is CSV or
+  fixed-width; JSON and XML are written only.
+- **`envelope`** is what UNB says: `syntax` (UNOA, UNOB, UNOC or UNOW, which is also the
+  character set, and version 3 or 4), `sender` and `recipient` (`id`, `qualifier`,
+  `routingAddress`), and optionally `applicationReference`, `acknowledgementRequest`, `test`,
+  `una` (default true) and `lineBreak`. The interchange reference and the date and time change
+  with each interchange: `libredi convert` takes them as options. Messages are numbered 1, 2...
+  in the interchange.
+- **`fixtures`**: inbound, `input` is the EDIFACT file and `expected` the files of the format by
+  name; outbound, `input` is the files of the format by name and `expected` the EDIFACT file,
+  with the `reference` and `preparedAt` it was built with. Paths are relative to the flow file.
+
+A flow file names files to read wherever they are, and its mappings run code, in the sandbox:
+run the flows you trust, as you would a script.
+
+Fixture files are kept byte for byte (`.gitattributes`, `.editorconfig`): an ERP file may have
+CRLF, a byte order mark or another character set.
