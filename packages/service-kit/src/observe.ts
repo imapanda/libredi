@@ -34,16 +34,16 @@ const httpMetrics = new WeakMap<Registry, ReturnType<typeof createHttpMetrics>>(
 function createHttpMetrics(registry: Registry) {
   return {
     requests: registry.counter(
-      "http_server_requests_total",
+      "libredi_http_requests_total",
       "HTTP requests answered, by method, route and status.",
       ["method", "route", "status"],
     ),
     durations: registry.histogram(
-      "http_server_request_duration_seconds",
-      "Time to answer an HTTP request, by method, route and status.",
-      ["method", "route", "status"],
+      "libredi_http_request_duration_seconds",
+      "Time to answer an HTTP request, by method and route.",
+      ["method", "route"],
     ),
-    inFlight: registry.gauge("http_server_requests_in_flight", "HTTP requests being handled."),
+    inFlight: registry.gauge("libredi_http_requests_in_flight", "HTTP requests being handled."),
   };
 }
 
@@ -86,9 +86,8 @@ export function observeRequest(
     response.once("close", () => {
       const aborted = !response.writableFinished;
       const status = aborted ? "aborted" : String(response.statusCode);
-      const labels = { method, route, status };
-      requests.inc(labels);
-      durations.observe(labels, Number(process.hrtime.bigint() - timer) / 1e9);
+      requests.inc({ method, route, status });
+      durations.observe({ method, route }, Number(process.hrtime.bigint() - timer) / 1e9);
       inFlight.dec();
       span?.setAttribute("http.response.status_code", response.statusCode);
       if (aborted || response.statusCode >= 500) span?.setError(`HTTP ${status}`);

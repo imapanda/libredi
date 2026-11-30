@@ -58,15 +58,21 @@ served when `METRICS_PORT` is not set, which is the default; Compose publishes n
 
 | Metric | Type | Labels | Meaning |
 | --- | --- | --- | --- |
-| `http_server_requests_total` | counter | `method`, `route`, `status` | Requests answered; `status` is `aborted` when the client left |
-| `http_server_request_duration_seconds` | histogram | `method`, `route`, `status` | Time to answer |
-| `http_server_requests_in_flight` | gauge | | Requests being handled |
-| `libredi_jobs_total` | counter | `queue`, `type`, `outcome` | Jobs processed; `outcome` is `ok` or `error` |
+| `libredi_http_requests_total` | counter | `method`, `route`, `status` | Requests answered; `status` is `aborted` when the client left |
+| `libredi_http_request_duration_seconds` | histogram | `method`, `route` | Time to answer |
+| `libredi_http_requests_in_flight` | gauge | | Requests being handled |
+| `libredi_jobs_total` | counter | `queue`, `type`, `outcome` | Jobs processed; `outcome` is `succeeded`, `retried` or `dead_lettered` (a failure on the last attempt) |
 | `libredi_job_duration_seconds` | histogram | `queue`, `type` | Time to process a job |
 | `libredi_job_wait_seconds` | histogram | `queue`, `type` | Time a job waited in its queue before it was taken (latency) |
 | `libredi_queue_depth` | gauge | `queue` | Messages waiting in a queue |
-| `process_resident_memory_bytes`, `nodejs_heap_used_bytes`, `process_uptime_seconds`, `nodejs_eventloop_delay_p99_seconds` | gauge | | The process |
+| `libredi_queue_oldest_message_age_seconds` | gauge | `queue` | Age of the oldest message waiting: a queue that is not drained |
+| `process_resident_memory_bytes`, `nodejs_heap_used_bytes`, `process_uptime_seconds`, `nodejs_eventloop_lag_seconds` | gauge | | The process (the event loop lag is the 99th percentile since the last reading) |
+| `process_cpu_seconds_total` | counter | | CPU time of the process |
 | `tracing_spans_exported_total`, `tracing_spans_dropped_total` | counter | | Spans sent to the collector, and spans lost |
+
+The names are the ones that the dashboards and alerts of the pull request that adds
+`infra/observability` read: `libredi_` prefix, seconds and bytes, `_total` for counters. The
+`service` label is not in the table because Prometheus adds it when it scrapes.
 
 `route` is one of the paths a service declares (`runService({ routes: [...] })`) or `other`: **a
 label is never made of what a client sends**. A metric also stops recording new label sets beyond
@@ -76,8 +82,11 @@ service adds its own with `defaultRegistry.counter(name, help, labelNames)` (als
 
 A consumer wraps each job in `createJobTracker({ service }).track(job, run)`: it runs the job in
 the trace and with the ids of its envelope, counts it, times it and its wait in the queue, and logs
-it; a job that throws is counted as an error, logged with its message and the error goes on.
-`setQueueDepth(queue, depth)` is called by whatever reads the size of a queue.
+it; a job that throws is counted as `retried` (`dead_lettered` on its last attempt), logged with its
+message, and the error goes on.
+`setQueueDepth(queue, depth)` and `setOldestMessageAge(queue, seconds)` are called by whatever reads
+the state of a queue; `lastAttempt` in the job tells the tracker that a failure sends the job to the
+dead-letter queue.
 
 ## Traces
 

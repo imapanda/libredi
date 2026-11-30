@@ -93,9 +93,23 @@ abstract class Metric {
 
 export class Counter extends Metric {
   private readonly values = new Map<string, number>();
+  private readonly collect: ((counter: Counter) => void) | undefined;
 
-  constructor(name: string, help: string, labelNames: readonly string[]) {
+  /** `collect` is called when the metrics are read, for a total that something else keeps. */
+  constructor(
+    name: string,
+    help: string,
+    labelNames: readonly string[],
+    collect?: (counter: Counter) => void,
+  ) {
     super(name, help, labelNames, "counter");
+    this.collect = collect;
+  }
+
+  /** Sets the total of a counter that something else keeps, such as the CPU time of the process. */
+  setTotal(labels: Labels | undefined, total: number): void {
+    const key = this.key(labels);
+    if (key !== undefined && total >= (this.values.get(key) ?? 0)) this.values.set(key, total);
   }
 
   inc(labels?: Labels, by = 1): void {
@@ -105,6 +119,7 @@ export class Counter extends Metric {
   }
 
   render(): string[] {
+    this.collect?.(this);
     return [
       ...this.header(),
       ...[...this.series].map(
@@ -249,8 +264,13 @@ export class Registry {
   }
 
   /** The counter of that name, created the first time. */
-  counter(name: string, help: string, labelNames: readonly string[] = []): Counter {
-    return this.register(new Counter(name, help, labelNames));
+  counter(
+    name: string,
+    help: string,
+    labelNames: readonly string[] = [],
+    collect?: (counter: Counter) => void,
+  ): Counter {
+    return this.register(new Counter(name, help, labelNames, collect));
   }
 
   gauge(
@@ -301,9 +321,18 @@ export function registerProcessMetrics(registry: Registry = defaultRegistry): vo
   registry.gauge("process_uptime_seconds", "Seconds since the process started.", [], (gauge) =>
     gauge.set(undefined, process.uptime()),
   );
+  registry.counter(
+    "process_cpu_seconds_total",
+    "CPU time of the process, user and system, in seconds.",
+    [],
+    (counter) => {
+      const { user, system } = process.cpuUsage();
+      counter.setTotal(undefined, (user + system) / 1e6);
+    },
+  );
   registry.gauge(
-    "nodejs_eventloop_delay_p99_seconds",
-    "99th percentile of the delay of the event loop since the last reading.",
+    "nodejs_eventloop_lag_seconds",
+    "99th percentile of the lag of the event loop since the last reading.",
     [],
     (gauge) => {
       gauge.set(undefined, delay.percentile(99) / 1e9);

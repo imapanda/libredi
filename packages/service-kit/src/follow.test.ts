@@ -129,13 +129,13 @@ describe("following a message across services", () => {
     // The metrics of the three services are in one place each, with no id in a label.
     const text = registry.render();
     expect(text).toContain(
-      'http_server_requests_total{method="POST",route="/v1/messages",status="202"} 1\n',
+      'libredi_http_requests_total{method="POST",route="/v1/messages",status="202"} 1\n',
     );
     expect(text).toContain(
-      'http_server_requests_total{method="GET",route="/v1/mappings/run",status="200"} 2\n',
+      'libredi_http_requests_total{method="GET",route="/v1/mappings/run",status="200"} 2\n',
     );
     expect(text).toContain(
-      'libredi_jobs_total{queue="parse",type="message.parse",outcome="ok"} 1\n',
+      'libredi_jobs_total{queue="parse",type="message.parse",outcome="succeeded"} 1\n',
     );
     expect(text).not.toContain(MESSAGE);
     expect(text).not.toContain(trace);

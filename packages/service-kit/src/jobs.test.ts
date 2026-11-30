@@ -83,13 +83,33 @@ describe("createJobTracker.track", () => {
     ).rejects.toThrow("could not parse");
     const text = registry.render();
     expect(text).toContain(
-      'libredi_jobs_total{queue="parse",type="message.parse",outcome="ok"} 2\n',
+      'libredi_jobs_total{queue="parse",type="message.parse",outcome="succeeded"} 2\n',
     );
     expect(text).toContain(
-      'libredi_jobs_total{queue="parse",type="message.parse",outcome="error"} 1\n',
+      'libredi_jobs_total{queue="parse",type="message.parse",outcome="retried"} 1\n',
     );
     expect(text).toContain(
       'libredi_job_duration_seconds_count{queue="parse",type="message.parse"} 3\n',
+    );
+  });
+
+  it("counts a failure on the last attempt as dead-lettered, the others as retried", async () => {
+    const { jobs, registry } = setup();
+    const fail = async () => {
+      throw new Error("no");
+    };
+    await expect(jobs.track({ ...info, lastAttempt: false }, fail)).rejects.toThrow("no");
+    await expect(jobs.track({ ...info, lastAttempt: true }, fail)).rejects.toThrow("no");
+    await jobs.track({ ...info, lastAttempt: true }, async () => undefined);
+    const text = registry.render();
+    expect(text).toContain(
+      'libredi_jobs_total{queue="parse",type="message.parse",outcome="retried"} 1\n',
+    );
+    expect(text).toContain(
+      'libredi_jobs_total{queue="parse",type="message.parse",outcome="dead_lettered"} 1\n',
+    );
+    expect(text).toContain(
+      'libredi_jobs_total{queue="parse",type="message.parse",outcome="succeeded"} 1\n',
     );
   });
 
@@ -171,8 +191,12 @@ describe("createJobTracker.track", () => {
 });
 
 describe("createJobTracker.setQueueDepth", () => {
-  it("tells how many messages wait in each queue", () => {
+  it("tells how many messages wait in each queue, and how old the oldest is", () => {
     const { jobs, registry } = setup();
+    jobs.setOldestMessageAge("parse", 42.5);
+    expect(registry.render()).toContain(
+      'libredi_queue_oldest_message_age_seconds{queue="parse"} 42.5\n',
+    );
     jobs.setQueueDepth("parse", 12);
     jobs.setQueueDepth("deliver", 0);
     jobs.setQueueDepth("parse", 9);

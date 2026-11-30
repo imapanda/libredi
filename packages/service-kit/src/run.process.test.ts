@@ -164,7 +164,7 @@ describe("the service process", () => {
         expect((await fetch(`http://127.0.0.1:${port}/metrics`)).status).toBe(404);
         const metrics = await (await fetch(`http://127.0.0.1:${metricsPort}/metrics`)).text();
         expect(metrics).toContain(
-          'http_server_requests_total{method="GET",route="other",status="404"} 2\n',
+          'libredi_http_requests_total{method="GET",route="other",status="404"} 2\n',
         );
         expect(metrics).toContain("process_uptime_seconds");
 

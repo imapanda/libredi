@@ -66,26 +66,26 @@ describe("instrumentServer", () => {
     await fetch(`${base}/users/67890?x=1`);
     const text = registry.render();
     expect(text).toContain(
-      'http_server_requests_total{method="POST",route="/v1/run",status="200"} 1\n',
+      'libredi_http_requests_total{method="POST",route="/v1/run",status="200"} 1\n',
     );
     expect(text).toContain(
-      'http_server_requests_total{method="GET",route="/v1/run",status="200"} 1\n',
+      'libredi_http_requests_total{method="GET",route="/v1/run",status="200"} 1\n',
     );
     expect(text).toContain(
-      'http_server_requests_total{method="GET",route="/boom",status="503"} 1\n',
+      'libredi_http_requests_total{method="GET",route="/boom",status="503"} 1\n',
     );
     expect(text).toContain(
-      'http_server_requests_total{method="GET",route="/healthz",status="200"} 1\n',
+      'libredi_http_requests_total{method="GET",route="/healthz",status="200"} 1\n',
     );
     // What a client sends never becomes a label.
     expect(text).toContain(
-      'http_server_requests_total{method="GET",route="other",status="404"} 2\n',
+      'libredi_http_requests_total{method="GET",route="other",status="404"} 2\n',
     );
     expect(text).not.toContain("12345");
     expect(text).toContain(
-      'http_server_request_duration_seconds_count{method="GET",route="other",status="404"} 2\n',
+      'libredi_http_request_duration_seconds_count{method="GET",route="other"} 2\n',
     );
-    expect(text).toContain("http_server_requests_in_flight 0\n");
+    expect(text).toContain("libredi_http_requests_in_flight 0\n");
   });
 
   it("runs the service's handlers inside the context of the request, across awaits", async () => {
@@ -177,9 +177,9 @@ describe("instrumentServer", () => {
     client.destroy();
     await closed;
     expect(registry.render()).toContain(
-      'http_server_requests_total{method="GET",route="/hold",status="aborted"} 1\n',
+      'libredi_http_requests_total{method="GET",route="/hold",status="aborted"} 1\n',
     );
-    expect(registry.render()).toContain("http_server_requests_in_flight 0\n");
+    expect(registry.render()).toContain("libredi_http_requests_in_flight 0\n");
     await tracer.flush();
     expect(exporter.spans[0]).toMatchObject({ status: "error", statusMessage: "HTTP aborted" });
   });

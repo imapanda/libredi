@@ -78,6 +78,22 @@ app_latency_seconds_count{route="/x"} 3
   });
 });
 
+describe("a counter that something else keeps", () => {
+  it("is set from the total when the metrics are read, and never goes back", () => {
+    const registry = new Registry();
+    let total = 5;
+    const counter = registry.counter("kept_total", "Kept.", [], (c) =>
+      c.setTotal(undefined, total),
+    );
+    expect(registry.render()).toContain("kept_total 5\n");
+    total = 9;
+    expect(registry.render()).toContain("kept_total 9\n");
+    total = 3;
+    expect(registry.render()).toContain("kept_total 9\n");
+    expect(counter.type).toBe("counter");
+  });
+});
+
 describe("what a metric refuses", () => {
   const registry = new Registry();
 
@@ -155,7 +171,10 @@ describe("registerProcessMetrics", () => {
     expect(text).toMatch(/process_resident_memory_bytes \d+/);
     expect(text).toMatch(/nodejs_heap_used_bytes \d+/);
     expect(text).toMatch(/process_uptime_seconds [\d.]+/);
-    expect(text).toMatch(/nodejs_eventloop_delay_p99_seconds [\d.e-]+/);
+    expect(text).toMatch(/nodejs_eventloop_lag_seconds [\d.e-]+/);
+    expect(text).toMatch(
+      /# TYPE process_cpu_seconds_total counter\nprocess_cpu_seconds_total [\d.]+/,
+    );
     expect(text.match(/# TYPE process_uptime_seconds/g)).toHaveLength(1);
   });
 });
