@@ -39,6 +39,18 @@ configure. Libredi aims to be the simple, reliable one.
 See [CONTRIBUTING.md](CONTRIBUTING.md) for how changes are proposed, checked and released, and
 [SECURITY.md](SECURITY.md) to report a vulnerability privately.
 
+## Third-party components
+
+Libredi runs some proven open-source servers unmodified, as their own containers, under
+their own licences ([ADR 3](docs/adr/0003-reuse-before-build.md)):
+
+- **SFTPGo** serves file transfers over SFTP and FTPS (the `sftp-gateway` service). SFTPGo
+  is by Nicola Murino and contributors, licensed under the GNU AGPL v3.0 with
+  [additional terms](https://github.com/drakkan/sftpgo/blob/v2.7.6/NOTICE). Libredi is not
+  affiliated with or endorsed by the SFTPGo project. Source code of the SFTPGo version in
+  use: <https://github.com/drakkan/sftpgo/tree/v2.7.6>. See
+  [the SFTP gateway](docs/sftp-gateway.md).
+
 ## License
 
 Libredi is free software, licensed under the [GNU Affero General Public License v3.0](LICENSE).
