@@ -164,6 +164,7 @@ jobs:
       connectors: ${{ steps.plan.outputs.connectors }}
       fuzz: ${{ steps.plan.outputs.fuzz }}
       performance: ${{ steps.plan.outputs.performance }}
+      observability: ${{ steps.plan.outputs.observability }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -235,6 +236,11 @@ jobs:
               - '.nvmrc'
               - 'packages/edifact/**'
               - 'scripts/bench-gate.sh'
+            # The Prometheus files of the health dashboards, checked with promtool.
+            observability:
+              - '.github/workflows/ci.yml'
+              - 'infra/observability/**'
+              - 'scripts/check-observability.sh'
             compose:
               - *ts-shared
               - '.env.example'
@@ -249,7 +255,7 @@ jobs:
         run: |
           # A manual run has no base to compare with: check everything.
           if [ "$EVENT" = workflow_dispatch ]; then
-            CHANGES='["workspace","compose","api","worker","translator","mcp","connectors","fuzz","performance"]'
+            CHANGES='["workspace","compose","api","worker","translator","mcp","connectors","fuzz","performance","observability"]'
           fi
           {
             echo "workspace=$(jq 'any(.[]; . == "workspace")' <<< "$CHANGES")"
@@ -257,6 +263,7 @@ jobs:
             echo "connectors=$(jq 'any(.[]; . == "connectors")' <<< "$CHANGES")"
             echo "fuzz=$(jq 'any(.[]; . == "fuzz")' <<< "$CHANGES")"
             echo "performance=$(jq 'any(.[]; . == "performance")' <<< "$CHANGES")"
+            echo "observability=$(jq 'any(.[]; . == "observability")' <<< "$CHANGES")"
             echo "ts-services=$(jq -c '[.[] | select(IN("api", "worker", "translator", "mcp"))]' <<< "$CHANGES")"
           } >> "$GITHUB_OUTPUT"
 
@@ -454,6 +461,22 @@ jobs:
       - name: Scan the PostgreSQL image for known vulnerabilities
         run: scripts/scan-image.sh postgres
 
+  # The alert rules and the scrape configuration of infra/observability, with promtool at a pinned
+  # version: no Prometheus is started. See docs/health-dashboards.md.
+  observability:
+    name: Observability (promtool)
+    needs: changes
+    if: needs.changes.outputs.observability == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/check-observability.sh
+
   ci-result:
     name: CI result
     if: always()
@@ -473,6 +496,7 @@ jobs:
       - typescript-service
       - connectors
       - compose
+      - observability
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}

@@ -54,5 +54,13 @@ them stay empty until then; rename here if their authors choose other names:
 The same rules as for the metrics of `service-kit`: no partner, message, file or token in a label
 (they are in the logs and traces, with the message id), and only a few values per label.
 
-Not checked yet: the import into a real Grafana and the queries against a real Prometheus. The
-stack has no Prometheus or Grafana add-on; running them is a choice of the deployment.
+## Checks
+
+`scripts/check-observability.sh` runs `promtool check rules` on `alerts.yml` and `promtool check
+config` on `prometheus.yml`: the syntax, the PromQL of every alert and the templates of their
+annotations. It downloads promtool from the release of Prometheus, at a pinned version and checksum,
+and needs no Docker. CI runs it when `infra/observability` or the script changes.
+
+Not checked yet: the queries of the dashboards (promtool does not read Grafana files), the import
+into a real Grafana, and the alerts against real series. The stack has no Prometheus or Grafana
+add-on; running them is a choice of the deployment.
