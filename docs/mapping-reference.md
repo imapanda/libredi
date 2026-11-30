@@ -1,0 +1,169 @@
+# Mapping reference
+
+A one-page reference for writing and reviewing a mapping: the keys of the file, what each field
+can be, what the input looks like, and a JSONata cheat sheet for EDI. The format itself, with its
+rules and their reasons, is [`contracts/mapping`](../contracts/mapping/README.md); its schema is
+[`mapping.schema.json`](../contracts/mapping/mapping.schema.json). Where the two pages differ, the
+contract wins.
+
+## The file
+
+```yaml
+# yaml-language-server: $schema=../mapping.schema.json
+formatVersion: 1
+name: ORDERS D.96A to canonical order
+description: The orders of a fictitious retailer.
+version: 1
+flow:
+  direction: inbound
+  message: { syntax: edifact, type: ORDERS, version: D.96A }
+  canonical: { documentType: order, schemaVersion: 1 }
+lookups:
+  units: { PCE: PCE, KGM: KGM }
+fields:
+  documentType: { expression: '"order"' }
+  schemaVersion: { expression: "1" }
+  documentNumber: { expression: BGM.e2.c1 }
+  lines:
+    forEach: SG28
+    fields:
+      lineNumber: { expression: $number(LIN.e1) }
+fixtures:
+  - name: one line
+    input: { ... }
+    expected: { ... }
+```
+
+| Key | Required | Content |
+| --- | --- | --- |
+| `formatVersion` | yes | `1` |
+| `name` | yes | What the mapping is for, 1 to 1,000 characters |
+| `description` | no | More words for the reviewer |
+| `version` | yes | Revision, a whole number from 1; a promoted revision is never edited |
+| `flow.direction` | yes | `inbound` (message to canonical) or `outbound` (canonical to message) |
+| `flow.message` | yes | `syntax` (`edifact`, `x12`, `csv`, `fixed-width`, `json`, `xml`), `type`, optional `version` |
+| `flow.canonical` | yes | `documentType` (`order`, `orderResponse`, `despatchAdvice`, `invoice`), `schemaVersion: 1` |
+| `lookups` | no | Tables of string keys to string values, by name |
+| `fields` | yes | The properties of the output, by name (below) |
+| `fixtures` | yes | At least one: `name` (unique), `input`, `expected` |
+
+## Fields
+
+Each property of `fields` is one of three things:
+
+| Kind | Keys | Gives |
+| --- | --- | --- |
+| Value | `expression` | The result of one JSONata expression |
+| Object | `fields` | An object of the properties listed |
+| Array | `forEach` and `fields` | One object per item that `forEach` selects; inside, `$` is the item |
+
+Any field may also carry review metadata: `confidence` (`high`, `medium`, `low`; a `low` field
+blocks promotion until a person reviews it), `specRef` (`source`, `location`, optional `url`) and
+`note`.
+
+What an expression can use:
+
+| Name | Is |
+| --- | --- |
+| `$` | The input; inside a `forEach`, the current item |
+| `$root` | The whole input, also inside a `forEach` (not `$$` or `%`) |
+| `$lookups` | The lookup tables: `$lookup($lookups.units, "PCE")` |
+| `$index` | Position of the current item in the innermost `forEach`, from 0 |
+
+The rules that matter most when reading a result:
+
+- **Nothing is left out loud.** An expression that gives nothing (a missing input, an unknown
+  lookup key, `null`) leaves its property out; an object or an item left empty is left out too.
+- **A `forEach` of nothing** leaves the property out, not an empty array. One value is a list of
+  one.
+- **To fail instead of leaving out**, write `value ?? $error("why")`: the whole document fails,
+  nothing partial is kept.
+- **Numbers stay text.** Canonical amounts and quantities are decimal strings (`"2.50"`): copy
+  them as they are. Use `$number` only where the target is a number, such as `lineNumber`.
+
+## The input and the output
+
+The shape depends on the other side of the flow, and every fixture shows it.
+
+| Syntax | Inbound input, outbound output |
+| --- | --- |
+| `edifact` | The message as the parser lays it out: segments by tag (`BGM`), groups by id (`SG28`), elements `e1`, `e2`..., components `c1`, `c2`...; plus `interchange` and `message` when reading. See [EDIFACT messages](../contracts/mapping/README.md#edifact-messages) |
+| `csv`, `fixed-width` | `{ "rows": [...] }` or the shape the [ERP format](../contracts/erp-formats/README.md) describes: what its columns name |
+| canonical | A document of [`contracts/canonical`](../contracts/canonical/README.md) (inbound output, outbound input) |
+
+An ORDERS message, as a mapping reads it (`orders-d96a-s3-unoa-minimal.edi` of the sample
+corpus, shortened):
+
+```json
+{
+  "interchange": { "sender": { "id": "9520000000011", "qualifier": "14" }, "reference": "IC000001" },
+  "message": { "reference": "1", "type": "ORDERS", "version": "D", "release": "96A", "agency": "UN" },
+  "BGM": { "e1": { "c1": "220" }, "e2": { "c1": "PO-0001" }, "e3": "9" },
+  "DTM": [{ "e1": { "c1": "137", "c2": "20301015", "c3": "102" } }],
+  "SG2": [
+    { "NAD": { "e1": "BY", "e2": { "c1": "9520000000011", "c3": "9" } } },
+    { "NAD": { "e1": "SU", "e2": { "c1": "9520000000035", "c3": "9" } } }
+  ],
+  "SG28": [
+    { "LIN": { "e1": "1", "e3": { "c1": "9520000010010", "c2": "EN" } },
+      "QTY": [{ "e1": { "c1": "21", "c2": "10", "c3": "PCE" } }] }
+  ]
+}
+```
+
+## JSONata cheat sheet
+
+Each result below was computed by the runner on the message above, with
+`lookups: { units: { PCE: ST } }`.
+
+| To | Write | Gives |
+| --- | --- | --- |
+| Read a component | `BGM.e2.c1` | `"PO-0001"` |
+| Pick a repetition by its qualifier | `DTM[e1.c1 = "137"].e1.c2` | `"20301015"` |
+| Pick a party by its role | `SG2[NAD.e1 = "BY"].NAD.e2.c1` | `"9520000000011"` |
+| Turn a `102` date into ISO 8601 | `$fromMillis($toMillis(d, "[Y0001][M01][D01]"), "[Y0001]-[M01]-[D01]")` | `"2030-10-15"` for `d` = `"20301015"` |
+| The same, with substrings | `$substring(d, 0, 4) & "-" & $substring(d, 4, 2) & "-" & $substring(d, 6, 2)` | `"2030-10-15"` |
+| Translate a code | `$lookup($lookups.units, SG28[0].QTY[0].e1.c3)` | `"ST"` |
+| A default value | `CUX[0].e1.c2 ?? "EUR"` | `"EUR"` (no CUX) |
+| Fail when a value is missing | `BGM.e9 ?? $error("BGM has no element 9")` | `EXPRESSION_FAILED` |
+| Always get an array | `DTM.e1.c2[]` | `["20301015"]` |
+| Test that a value is there | `$exists(BGM.e4)` | `false` |
+| Choose between two values | `SG2[0].NAD.e1 = "BY" ? "buyer" : "other"` | `"buyer"` |
+| Count | `$count(SG28)` | `1` |
+| A number, where the target is one | `$number(LIN.e1)` (in a `forEach` of `SG28`) | `1` |
+| The position of an item, from 1 | `$index + 1` (in a `forEach`) | `1` |
+| Read the document from an item | `$root.BGM.e2.c1` (in a `forEach`) | `"PO-0001"` |
+| What UNB and UNH say | `interchange.sender.id`, `message.type & " " & message.version & message.release` | `"9520000000011"`, `"ORDERS D96A"` |
+| A decimal comma to a point | `$replace("12,50", ",", ".")` | `"12.50"` |
+| Pad with zeros | `$pad("12", -6, "0")` | `"000012"` |
+| Trim and join | `$trim("  A  B ")`, `$join(SG2.NAD.e1, ",")` | `"A B"`, `"BY,SU"` |
+
+Pitfalls:
+
+- **`$sum` and arithmetic go through floating point.** `$sum(...)` of quantities gives the number
+  `10`, and `0.1 + 0.2` is not `0.3`. Copy amounts from the message; compute totals only where a
+  rounding error cannot reach an invoice, or check them in a fixture.
+- **A comparison is between text.** `e1.c2 = 10` is false when `c2` is `"10"`: write
+  `e1.c2 = "10"`, or `$number(e1.c2) = 10`.
+- **A hyphen or a space in a name needs backticks**: `` `order-number` ``. Without them,
+  `order-number` is a subtraction and gives nothing.
+- **Numbers keep the decimal mark of the interchange** when read from EDIFACT: a file whose UNA
+  declares a comma gives `"12,50"` (see [#235](https://github.com/imapanda/libredi/issues/235)).
+
+## What the sandbox refuses
+
+`$eval`, `$now`, `$millis`, `$random` and `$shuffle` are not available: the result must depend on
+the input alone. A document is also stopped by limits on time (1 s), recursion depth, sequence
+length, string length, padding and memory; [`@libredi/mapping`](../packages/mapping/README.md#what-a-mapping-cannot-do) lists them
+with their error codes.
+
+## Testing and reviewing
+
+- `libredi test <mapping>` runs every fixture in the sandbox and shows each difference with its
+  path ([CLI](../packages/cli/README.md#libredi-test)); the local MCP server has the same tool,
+  `test_mapping` ([Local MCP server](mcp-local.md)).
+- Start the file with the `yaml-language-server` comment so that an editor checks it as you type.
+- No YAML anchors or merge keys; quote lookup keys and values (`"01"`, not `01`).
+- A reviewer reads every field of `medium` and `low` confidence, checks each `specRef` against the
+  partner's guide, and adds a fixture for each case the guide describes (a missing optional
+  segment, several repetitions, an unknown code).
