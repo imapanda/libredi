@@ -90,8 +90,8 @@ tenants; the repository and what it pulls in.
 - **Mappings run in a sandbox** ([`@libredi/mapping`](../packages/mapping/README.md)): no
   `$eval` or clock, limits on time, depth, sequences, strings and heap, worker threads that can be
   terminated.
-- **The archive checks every read** against the SHA-256 of the file
-  ([`@libredi/archive`](../packages/archive/README.md), in review in #229).
+- **The archive checks every read** against the SHA-256 of the file (`@libredi/archive`, in
+  review in #229).
 - **The local MCP server only reads**, only inside the folders it is given, and marks text taken
   from files as untrusted ([local MCP server](mcp-local.md)).
 - **Supply chain**: CodeQL, OpenSSF Scorecard, zizmor on the workflows, dependency review on pull
@@ -111,7 +111,7 @@ gap when there is one.
 | | Threat | Mitigation | Gap |
 | --- | --- | --- | --- |
 | S | A web page reaches the local stack through DNS rebinding | Host allow-list, HTTP 421 | |
-| I | TLS is missing or weak once exposed | Today: loopback only, TLS is the operator's proxy ([install](install.md)) | Built-in TLS and a hardened configuration before any exposure (M7) |
+| I | TLS is missing or weak once exposed | Today: loopback only, TLS is the operator's proxy (install guide, #243) | Built-in TLS and a hardened configuration before any exposure (M7) |
 | D | Floods of requests or slow clients | None yet | Rate limits and timeouts per route and per client |
 | E | A route exposes an internal service | Only `/api/*` and `/mcp/*` are routed; a test checks the routes | |
 
