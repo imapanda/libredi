@@ -1,0 +1,41 @@
+# yaml-language-server: $schema=../../../contracts/erp-formats/v1/csv.schema.json
+formatVersion: 1
+format: csv
+name: ERP orders, header and lines in one file
+description: >-
+  The order file of a fictitious ERP: one H row per order, then one L row per line, written from
+  the canonical order. UTF-8 with a byte order mark, which some spreadsheet programs need to show
+  accents. A copy of contracts/erp-formats/v1/examples/order-header-lines.csv.yaml, so that the
+  flow is complete in its folder.
+encoding: utf-8
+bom: true
+lineEnding: crlf
+separator: ";"
+decimalMark: ","
+files:
+  - name: orders.csv
+    records:
+      - name: header
+        columns:
+          - { name: RECORD, value: H }
+          - { name: DOCUMENT_TYPE, field: documentType, required: true }
+          - { name: SCHEMA_VERSION, field: schemaVersion, type: integer, required: true }
+          - { name: ORDER_NO, field: documentNumber, required: true }
+          - { name: ORDER_DATE, field: issueDate, required: true }
+          - { name: DELIVERY_DATE, field: requestedDeliveryDate }
+          - { name: CURRENCY, field: currency }
+          - { name: BUYER_GLN, field: parties.buyer.gln }
+          - { name: BUYER_NAME, field: parties.buyer.name }
+          - { name: SUPPLIER_GLN, field: parties.supplier.gln }
+          - { name: SHIP_TO_GLN, field: parties.shipTo.gln }
+      - name: line
+        source: lines
+        columns:
+          - { name: RECORD, value: L }
+          - { name: LINE, field: lineNumber, type: integer, required: true }
+          - { name: GTIN, field: product.gtin }
+          - { name: SUPPLIER_ITEM, field: product.supplierItemId }
+          - { name: DESCRIPTION, field: product.description }
+          - { name: QUANTITY, field: quantity.value, type: decimal, required: true }
+          - { name: UNIT, field: quantity.unit }
+          - { name: UNIT_PRICE, field: unitPrice.amount, type: decimal, scale: 2 }

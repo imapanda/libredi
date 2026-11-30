@@ -1,0 +1,29 @@
+# A reference flow: the order confirmations the ERP exports, as CSV, to the ORDRSP messages a
+# fictitious distributor receives. Run it with
+#   libredi convert examples/flows/csv-to-ordrsp/fixtures/ors-1000.csv \
+#     --flow examples/flows/csv-to-ordrsp/flow.yaml --registry <registry of D.96A> \
+#     --reference IC000900
+formatVersion: 1
+name: ERP order confirmations to the distributor
+description: >-
+  Reads the confirmation file of the ERP, turns each confirmation into a canonical order response
+  (an ERP mapping), then into an ORDRSP D.96A message (the distributor's mapping), in one
+  interchange.
+mappings:
+  - order-confirmation.mapping.yaml
+  - ordrsp.mapping.yaml
+format: order-confirmation.csv.yaml
+message:
+  associationCode: EAN008
+envelope:
+  syntax: { identifier: UNOA, version: 3 }
+  sender: { id: "9520000000035", qualifier: "14" }
+  recipient: { id: "9520000000011", qualifier: "14" }
+  lineBreak: lf
+fixtures:
+  - name: a confirmation of three lines, one changed and one rejected
+    input:
+      order-confirmation.csv: fixtures/ors-1000.csv
+    reference: IC000900
+    preparedAt: "2030-10-16T09:00"
+    expected: fixtures/ors-1000.edi
