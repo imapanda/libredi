@@ -318,22 +318,41 @@ describe("the harness of the measurements", () => {
       "parse.workingBytes",
       "parseInterchanges.retainedBytes",
     ]);
-    const slow = measure("--slowdown=4");
-    expect(slow.settings.slowdown).toBe(4);
-    // The wait is four times the time of the call: whatever the machine, far below the plain run.
-    for (const name of ["tokenizer.mbps", "parse.mbps", "validate.mbps", "serializeData.mbps"]) {
-      expect((slow.metrics[name] as Metric).value, name).toBeLessThan(
-        (plain.metrics[name] as Metric).value * 0.6,
-      );
+    // Two processes timed one after the other on a machine that others share: one of them can be
+    // caught by a busy moment, and a run that is four times as slow can still look as fast as the
+    // plain one. So the comparison is tried up to three times, and fails only if it never holds.
+    const holds = (first: typeof plain, slow: typeof plain): string[] => {
+      const problems: string[] = [];
+      // The wait is four times the time of the call: far below the plain run.
+      for (const name of ["tokenizer.mbps", "parse.mbps", "validate.mbps", "serializeData.mbps"]) {
+        const ratio = (slow.metrics[name] as Metric).value / (first.metrics[name] as Metric).value;
+        if (!(ratio < 0.6)) {
+          problems.push(`${name} is ${ratio.toFixed(2)} of the plain run, not under 0.6`);
+        }
+      }
+      // ... and that is what the gate reads as a regression, in every metric of time.
+      const verdict = compare([first, first], [slow, slow]);
+      const regressions = verdict.rows.filter((row) => row.status === "regression").length;
+      if (!verdict.failed || regressions < 9) {
+        problems.push(`the gate saw ${regressions} regressions, 9 or more were expected`);
+      }
+      // Memory is not slowed down.
+      if (verdict.rows.find((row) => row.name === "parse.workingBytes")?.status !== "ok") {
+        problems.push("parse.workingBytes is not ok");
+      }
+      return problems;
+    };
+    let problems: string[] = [];
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      const first = attempt === 1 ? plain : measure(`--engine=${engine}`);
+      const slow = measure("--slowdown=4");
+      expect(slow.settings.slowdown).toBe(4);
+      problems = holds(first, slow);
+      if (problems.length === 0) {
+        break;
+      }
     }
-    // ... and that is what the gate reads as a regression, in every metric of time.
-    const verdict = compare([plain, plain], [slow, slow]);
-    expect(verdict.failed).toBe(true);
-    expect(verdict.rows.filter((row) => row.status === "regression").length).toBeGreaterThanOrEqual(
-      9,
-    );
-    // Memory is not slowed down.
-    expect(verdict.rows.find((row) => row.name === "parse.workingBytes")?.status).toBe("ok");
+    expect(problems).toEqual([]);
   }, 60_000);
 
   it("measures what an engine has and leaves out what it lacks, for an API that changed", () => {
@@ -354,14 +373,21 @@ describe("the harness of the measurements", () => {
       ]);
       // Against today's, the others are only on one side, and that is not a regression.
       const today = measure(`--engine=${engine}`);
-      const verdict = compare([old], [today]);
+      // What is looked at is which metrics each side has, not how fast two processes happened to be on
+      // a machine that others share: the values are made equal.
+      const levelled = (result: Result): Result => ({
+        metrics: Object.fromEntries(
+          Object.entries(result.metrics).map(([name, metric]) => [name, { ...metric, value: 100 }]),
+        ),
+      });
+      const verdict = compare([levelled(old)], [levelled(today)]);
       expect(
         verdict.rows.filter((row) => row.status === "only-pr").map((row) => row.name),
       ).toContain("parse.mbps");
       expect(verdict.rows.some((row) => row.status === "only-base")).toBe(false);
       expect(verdict.failed).toBe(false);
       // The other way round, a pull request whose engine lost the APIs fails: the gate is not disarmed.
-      const lost = compare([today], [old]);
+      const lost = compare([levelled(today)], [levelled(old)]);
       expect(lost.failed).toBe(true);
       expect(lost.reasons.join(" ")).toContain(
         "The pull request lacks metrics of the base (parse.mbps",
