@@ -40,10 +40,12 @@ kept. `libredi test <mapping>` runs the fixtures of a mapping with the pool
 | Sequence length | 1,000,000 items (`maxSequence`), ranges `[1..n]` included | JSONata | `TOO_LONG` |
 | Padding added by `$pad` | 100,000 characters (`maxPadLength`) | the runner's own `$pad`, the same as JSONata's otherwise | `TOO_LONG` |
 | Length of a string | 1,000,000 characters (`maxStringLength`) | a check of the result of every step of an evaluation, and the runner's own `$join`, which checks before it builds | `TOO_LONG` |
+| Size of the output | 10,000,000 characters of JSON (`maxOutputSize`), for the whole document | the runner, which counts each field as it is computed, a part shared in memory as many times as it appears, before anything is serialized | `TOO_LONG` |
 | Heap of a worker | 128 MiB (`memoryMb`) | `resourceLimits.maxOldGenerationSizeMb` of the worker | `OUT_OF_MEMORY` |
 
 An expression that does not parse is `INVALID_EXPRESSION`, one that fails (`$error`, a number that
-is not one) `EXPRESSION_FAILED`, and a worker that stops for another reason `WORKER_FAILED`.
+is not one, or a function given as a value, such as `$string` without parentheses)
+`EXPRESSION_FAILED`, and a worker that stops for another reason `WORKER_FAILED`.
 
 The time limit of the pure layer is checked between two steps: a single step that never ends, such
 as a regular expression that backtracks (`$match(s, /(a+)+$/)`), is stopped only by the pool. Use
@@ -53,7 +55,9 @@ The memory limit is enforced by V8 as the heap grows. One allocation larger than
 the limit plus 16 MiB makes V8 abort the whole process, not just the worker; this is how Node.js
 worker threads are built. The ways found for an expression to make such an allocation from a
 small input are capped: ranges and sequences by `maxSequence`, `$pad` by `maxPadLength`, a string
-that doubles with `&` and `$join` of the same string many times by `maxStringLength`. The guard is
+that doubles with `&` and `$join` of the same string many times by `maxStringLength`, and an
+output whose parts are shared in memory (a tree that reuses its branches, one string repeated
+in many items), which is small until it is serialized, by `maxOutputSize`. The guard is
 a list of known paths, not a proof: a document of hundreds of megabytes, or a function not yet
 found, could still get there. The translator must bound the size of what it is given, and runs as
 a service of its own whose crash restarts it; running each worker in a process of its own would
