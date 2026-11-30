@@ -9,6 +9,8 @@ package lease
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"sync"
@@ -32,15 +34,45 @@ type Leaser interface {
 	Release(ctx context.Context, key, owner string) error
 }
 
+// Held is a lease that Hold holds on behalf of the work it runs.
+type Held struct {
+	l     Leaser
+	key   string
+	token string
+	ttl   time.Duration
+}
+
+// Confirm renews the lease now and returns an error wrapping ErrLost if it is no longer
+// held. Call it right before an irreversible step, such as deleting a remote file.
+func (h *Held) Confirm(ctx context.Context) error {
+	renewCtx, cancel := context.WithTimeout(ctx, h.ttl/3)
+	defer cancel()
+	ok, err := h.l.Renew(renewCtx, h.key, h.token, h.ttl)
+	if err != nil || !ok {
+		return fmt.Errorf("lease %s: %w", h.key, errors.Join(ErrLost, err))
+	}
+	return nil
+}
+
 // Hold acquires the lease for key, runs fn while renewing the lease every ttl/3, then
-// releases it. It returns ErrHeld without running fn when another owner holds the lease.
-// If a renewal fails, fn's context is cancelled with ErrLost as its cause, and Hold returns
-// an error wrapping ErrLost.
-func Hold(ctx context.Context, l Leaser, key, owner string, ttl time.Duration, fn func(ctx context.Context) error) error {
+// releases it. It returns ErrHeld without running fn when another holder has the lease.
+//
+// Each call holds the lease under its own token, owner plus a random nonce, so two calls
+// in one replica never mistake each other's lease for theirs. Every renewal is bounded by
+// ttl/3. fn's context is cancelled with ErrLost as its cause when a renewal reports the
+// lease lost, or when no renewal has succeeded for 2/3 of the TTL (the lease may expire
+// before the next try); Hold then returns an error wrapping ErrLost.
+func Hold(ctx context.Context, l Leaser, key, owner string, ttl time.Duration, fn func(ctx context.Context, h *Held) error) error {
 	if ttl <= 0 {
 		return errors.New("lease: ttl must be positive")
 	}
-	ok, err := l.Acquire(ctx, key, owner, ttl)
+	if owner == "" || l == nil {
+		return errors.New("lease: a leaser and an owner are required")
+	}
+	nonce := make([]byte, 8)
+	_, _ = rand.Read(nonce)
+	h := &Held{l: l, key: key, token: owner + "/" + hex.EncodeToString(nonce), ttl: ttl}
+	ok, err := l.Acquire(ctx, key, h.token, ttl)
 	if err != nil {
 		return fmt.Errorf("lease: acquire %s: %w", key, err)
 	}
@@ -51,7 +83,7 @@ func Hold(ctx context.Context, l Leaser, key, owner string, ttl time.Duration, f
 		// Release even when ctx is cancelled, so another replica does not wait for the TTL.
 		releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		_ = l.Release(releaseCtx, key, owner)
+		_ = l.Release(releaseCtx, key, h.token)
 	}()
 
 	workCtx, cancel := context.WithCancelCause(ctx)
@@ -62,6 +94,7 @@ func Hold(ctx context.Context, l Leaser, key, owner string, ttl time.Duration, f
 		defer close(renewed)
 		ticker := time.NewTicker(ttl / 3)
 		defer ticker.Stop()
+		lastOK := time.Now()
 		for {
 			select {
 			case <-done:
@@ -69,15 +102,20 @@ func Hold(ctx context.Context, l Leaser, key, owner string, ttl time.Duration, f
 			case <-workCtx.Done():
 				return
 			case <-ticker.C:
-				ok, err := l.Renew(workCtx, key, owner, ttl)
-				if err != nil || !ok {
+				renewCtx, cancelRenew := context.WithTimeout(workCtx, ttl/3)
+				ok, err := l.Renew(renewCtx, key, h.token, ttl)
+				cancelRenew()
+				switch {
+				case err == nil && ok:
+					lastOK = time.Now()
+				case err == nil || time.Since(lastOK) >= ttl*2/3:
 					cancel(errors.Join(ErrLost, err))
 					return
 				}
 			}
 		}
 	}()
-	err = fn(workCtx)
+	err = fn(workCtx, h)
 	close(done)
 	<-renewed
 	if cause := context.Cause(workCtx); errors.Is(cause, ErrLost) {

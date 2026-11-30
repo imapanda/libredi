@@ -197,18 +197,18 @@ func (w *Watcher) Scan(ctx context.Context) ([]Received, error) {
 		return nil, err
 	}
 	if w.Leases == nil {
-		return w.scan(ctx)
+		return w.scan(ctx, nil)
 	}
 	var got []Received
-	err := lease.Hold(ctx, w.Leases, "folder:"+w.Config.Dir, w.Owner, time.Minute, func(ctx context.Context) error {
+	err := lease.Hold(ctx, w.Leases, "folder:"+w.Config.Dir, w.Owner, time.Minute, func(ctx context.Context, h *lease.Held) error {
 		var err error
-		got, err = w.scan(ctx)
+		got, err = w.scan(ctx, h)
 		return err
 	})
 	return got, err
 }
 
-func (w *Watcher) scan(ctx context.Context) ([]Received, error) {
+func (w *Watcher) scan(ctx context.Context, h *lease.Held) ([]Received, error) {
 	c := w.Config
 	root, err := os.OpenRoot(c.Dir)
 	if err != nil {
@@ -263,7 +263,7 @@ func (w *Watcher) scan(ctx context.Context) ([]Received, error) {
 			errs = append(errs, ctx.Err())
 			break
 		}
-		r, err := w.take(ctx, root, name)
+		r, err := w.take(ctx, root, h, name, observation{info.Size(), info.ModTime()})
 		if r.Ref != "" {
 			got = append(got, r)
 			delete(seen, name)
@@ -276,7 +276,7 @@ func (w *Watcher) scan(ctx context.Context) ([]Received, error) {
 	return got, errors.Join(errs...)
 }
 
-func (w *Watcher) take(ctx context.Context, root *os.Root, name string) (Received, error) {
+func (w *Watcher) take(ctx context.Context, root *os.Root, h *lease.Held, name string, listed observation) (Received, error) {
 	c := w.Config
 	f, err := root.Open(name)
 	if err != nil {
@@ -290,9 +290,18 @@ func (w *Watcher) take(ctx context.Context, root *os.Root, name string) (Receive
 		}
 		return Received{}, fmt.Errorf("archive %s: %w", name, err)
 	}
+	// The ERP may have rewritten the file while it was read: leave it for the next scan.
+	if size != listed.size || !unchanged(root, name, listed) {
+		return Received{}, nil
+	}
 	r := Received{Dir: c.Dir, Name: name, Ref: ref, Size: size}
 	if err := w.Deliver(ctx, r); err != nil {
 		return Received{}, fmt.Errorf("deliver %s: %w", name, err)
+	}
+	if h != nil {
+		if err := h.Confirm(ctx); err != nil {
+			return r, fmt.Errorf("%s left in place: %w", name, err)
+		}
 	}
 	if err := moveAside(root, name, c.DoneDir); err != nil {
 		return r, err
@@ -301,6 +310,11 @@ func (w *Watcher) take(ctx context.Context, root *os.Root, name string) (Receive
 		_ = root.Remove(name + c.MarkerSuffix)
 	}
 	return r, nil
+}
+
+func unchanged(root *os.Root, name string, listed observation) bool {
+	info, err := root.Lstat(name)
+	return err == nil && info.Size() == listed.size && info.ModTime().Equal(listed.modTime)
 }
 
 // moveAside moves name into the subfolder sub, adding a timestamp when the name is taken.

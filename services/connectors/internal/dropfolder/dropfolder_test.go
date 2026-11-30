@@ -3,6 +3,7 @@ package dropfolder
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -153,5 +154,50 @@ func TestConfigValidation(t *testing.T) {
 		if err := c.Validate(); err == nil {
 			t.Errorf("%+v accepted", c)
 		}
+	}
+}
+
+// rewriting is an archive that lets the test change the file while it is being read.
+type rewriting struct {
+	archive.Memory
+	during func()
+}
+
+func (r *rewriting) Put(ctx context.Context, src io.Reader) (archive.Ref, int64, error) {
+	if r.during != nil {
+		r.during()
+		r.during = nil
+	}
+	return r.Memory.Put(ctx, src)
+}
+
+func TestAFileRewrittenWhileReadIsLeftForTheNextScan(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "order.csv")
+	if err := os.WriteFile(p, []byte("v1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := &rewriting{}
+	var delivered []Received
+	w := &Watcher{Config: Config{Dir: dir}, Archive: a, Leases: &lease.Memory{}, Owner: "r1",
+		Deliver: func(_ context.Context, r Received) error { delivered = append(delivered, r); return nil }}
+	if _, err := w.Scan(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	a.during = func() {
+		if err := os.WriteFile(p, []byte("version 2"), 0o600); err != nil {
+			t.Error(err)
+		}
+	}
+	if _, err := w.Scan(t.Context()); err != nil || len(delivered) != 0 {
+		t.Fatalf("took a file rewritten during the read: %v, %v", delivered, err)
+	}
+	for range 2 {
+		if _, err := w.Scan(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(delivered) != 1 || delivered[0].Size != 9 {
+		t.Fatalf("delivered %v, want version 2 once", delivered)
 	}
 }

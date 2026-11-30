@@ -235,6 +235,9 @@ func TestPollKeepsTheFileWhenDeliveryFails(t *testing.T) {
 			return nil
 		},
 	}
+	if got, err := p.PollOnce(t.Context()); err != nil || len(got) != 0 {
+		t.Fatalf("first poll took %v, %v; want only an observation", got, err)
+	}
 	if got, err := p.PollOnce(t.Context()); err == nil || len(got) != 0 {
 		t.Fatalf("got %v, %v; want the delivery error", got, err)
 	}
@@ -267,8 +270,10 @@ func TestFTPSPushAndPollWithMove(t *testing.T) {
 		Leases: &lease.Memory{}, Owner: "r1",
 		Deliver: func(_ context.Context, r Received) error { refs = append(refs, r.Ref); return nil },
 	}
-	if _, err := poller.PollOnce(t.Context()); err != nil {
-		t.Fatal(err)
+	for range 2 { // the first poll only observes the file
+		if _, err := poller.PollOnce(t.Context()); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if len(refs) != 1 || refs[0] != ref {
 		t.Fatalf("delivered %v, want %s", refs, ref)
@@ -280,8 +285,14 @@ func TestFTPSPushAndPollWithMove(t *testing.T) {
 	if b, _ := io.ReadAll(r); !bytes.Equal(b, []byte("UNH+1+ORDERS:D:96A:UN'")) {
 		t.Fatalf("archived %q", b)
 	}
-	if files := remoteFiles(t, dial, "/out/done"); files["orders.edi"] == "" {
+	files := remoteFiles(t, dial, "/out/done")
+	if len(files) != 1 {
 		t.Fatalf("done folder holds %v", files)
+	}
+	for name := range files {
+		if !strings.HasSuffix(name, "-"+string(ref[:12])+"-orders.edi") {
+			t.Fatalf("moved as %q, want a time and reference prefix", name)
+		}
 	}
 }
 
