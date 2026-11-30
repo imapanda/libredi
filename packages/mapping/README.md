@@ -47,6 +47,12 @@ An expression that does not parse is `INVALID_EXPRESSION`, one that fails (`$err
 is not one, or a function given as a value, such as `$string` without parentheses)
 `EXPRESSION_FAILED`, and a worker that stops for another reason `WORKER_FAILED`.
 
+**The output depends on the input alone.** The functions that read the clock are refused above, and
+`$toMillis` reads a timestamp that has a time and no offset, such as `"2020-01-01T00:00:00"`, as
+UTC: JSONata would read it in the time zone of the machine, and the same mapping would give a
+different number in the browser, in a translator in Paris and in one in Tokyo. The runner's own
+`$toMillis` (`src/to-millis.ts`) is JSONata's in every other case, picture strings and errors included.
+
 The time limit of the pure layer is checked between two steps: a single step that never ends, such
 as a regular expression that backtracks (`$match(s, /(a+)+$/)`), is stopped only by the pool. Use
 the pool for anything that is not a preview.

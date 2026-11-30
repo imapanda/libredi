@@ -1,5 +1,6 @@
 import jsonata from "jsonata";
 import { MappingError, toMappingError } from "./errors.ts";
+import { toMillisInUtc } from "./to-millis.ts";
 
 /** A field of a mapping (contracts/mapping): a leaf with an expression, or a group of fields. */
 export interface FieldNode {
@@ -186,6 +187,7 @@ function compileExpression(source: string, field: string, limits: Limits): Expre
   }
   expression.registerFunction("pad", boundedPad(limits.maxPadLength), "<s-ns?:s>");
   expression.registerFunction("join", boundedJoin(limits.maxStringLength), "<a<s>s?:s>");
+  expression.registerFunction("toMillis", toMillisInUtc, "<s-s?:n>");
   // Every step: doubling a string with & would otherwise reach hundreds of megabytes in a few
   // steps, and the first use of it would allocate them at once. Reading the length is free.
   const checkLength = (_node: unknown, _input: unknown, _env: unknown, result: unknown): void => {
