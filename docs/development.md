@@ -68,6 +68,20 @@ The `api` service runs Fastify with Zod schemas: it answers `GET /healthz` (live
 `GET /readyz` (readiness, 503 while the database is unreachable) and `GET /openapi.json` (its
 contract), with request ids, W3C trace context, request limits and problem details (RFC 9457) for
 every error; a test fails when its routes or schemas and `contracts/openapi/api.yaml` disagree.
+Every other route needs an API token
+(`Authorization: Bearer libredi_<id>_<secret>`) with the role the contract names in
+`x-libredi-role` (viewer < operator < admin); a route declared without an access rule makes the
+service fail at start-up. `scripts/init-env.sh` writes a first admin token to `.env`
+(`LIBREDI_ADMIN_TOKEN`); create named tokens with it, then revoke what you no longer use:
+
+```bash
+curl -H "Authorization: Bearer $LIBREDI_ADMIN_TOKEN" -H 'content-type: application/json' \
+  -d '{"name":"erp import","role":"operator","expiresInDays":90}' http://127.0.0.1:8080/api/tokens
+```
+
+The secret is in that response only: the service stores a SHA-256 hash of it. Tokens live in
+memory until the PostgreSQL repository lands with the M3 schema, so tokens created through the API
+are lost when the api restarts (the one from `.env` is registered again).
 The other services are stubs that answer `GET /healthz` only. Business logic comes with the
 milestones of the [roadmap](roadmap.md).
 
