@@ -23,15 +23,16 @@ flowchart LR
 
 ## Workflows
 
-| Workflow                                              | Runs on                       | Purpose                                  |
-| ----------------------------------------------------- | ----------------------------- | ---------------------------------------- |
-| [`ci.yml`](../.github/workflows/ci.yml)               | pull requests, `main`         | Linting, services, images, Compose       |
-| [`pr-title.yml`](../.github/workflows/pr-title.yml)   | pull requests                 | Conventional Commit title                |
-| [`dco.yml`](../.github/workflows/dco.yml)             | pull requests                 | DCO sign-off of every commit             |
-| [`codeql.yml`](../.github/workflows/codeql.yml)       | pull requests, `main`, weekly | CodeQL: workflows, TypeScript and Go     |
-| [`scorecard.yml`](../.github/workflows/scorecard.yml) | `main`, weekly                | OpenSSF Scorecard and README badge       |
-| [`release.yml`](../.github/workflows/release.yml)     | `main`                        | Release pull request, tags and releases  |
-| [`links.yml`](../.github/workflows/links.yml)         | weekly                        | External links in the documentation      |
+| Workflow                                              | Runs on                        | Purpose                                 |
+| ----------------------------------------------------- | ------------------------------ | --------------------------------------- |
+| [`ci.yml`](../.github/workflows/ci.yml)               | pull requests, `main`          | Linting, services, images, Compose      |
+| [`pr-title.yml`](../.github/workflows/pr-title.yml)   | pull requests                  | Conventional Commit title               |
+| [`dco.yml`](../.github/workflows/dco.yml)             | pull requests                  | DCO sign-off of every commit            |
+| [`codeql.yml`](../.github/workflows/codeql.yml)       | pull requests, `main`, weekly  | CodeQL: workflows, TypeScript and Go    |
+| [`scorecard.yml`](../.github/workflows/scorecard.yml) | `main`, weekly                 | OpenSSF Scorecard and README badge      |
+| [`release.yml`](../.github/workflows/release.yml)     | `main`                         | Release pull request, tags and releases |
+| [`links.yml`](../.github/workflows/links.yml)         | weekly                         | External links in the documentation     |
+| [`images.yml`](../.github/workflows/images.yml)       | pull requests (images), weekly | Images built and run on amd64 and arm64 |
 
 `ci.yml` runs these jobs in parallel:
 
@@ -74,6 +75,38 @@ flowchart LR
   reach PostgreSQL and that a message goes through a pgmq queue.
 - **CI result** waits for all of them and fails if any failed or was cancelled. A job that
   was skipped because nothing it checks changed counts as a success.
+
+### Multi-architecture images
+
+[`images.yml`](../.github/workflows/images.yml) builds the image of each service, and the PostgreSQL
+image, **natively** on both architectures: a matrix of image × architecture on `ubuntu-24.04`
+(amd64) and `ubuntu-24.04-arm` (arm64), with no emulation, which is slow and hides what only fails
+on arm64. Each job:
+
+1. checks that Docker runs on the architecture the job is named for;
+2. builds the image and runs it as `ci.yml` does: `scripts/smoke-image.sh` for the five services
+   (read-only, no capabilities, healthy, not root, clean stop on `SIGTERM`), and
+   `scripts/smoke-postgres-image.sh` for PostgreSQL (accepts connections over TCP, and a message goes
+   through a pgmq queue);
+3. checks that the image is for that architecture, and writes its size in the summary of the job.
+
+It runs on the pull requests that can break a build on one architecture only (the Dockerfiles,
+`infra/postgres`, the two smoke scripts, the workflow itself, `.dockerignore`), every Monday, and on
+demand; a Dependabot update of a base image therefore shows whether it has an arm64 variant. It is
+not part of `CI result`, and not a required check: `ci.yml` keeps testing the amd64 image of what a
+pull request touches.
+
+**Nothing is pushed or published.** The workflow has `contents: read` only: no login to a registry,
+no package, no attestation. Publishing the images to GitHub Container Registry is a decision of the
+maintainer, because it makes packages public. What it adds to this workflow, on a release only:
+
+- `packages: write` and a login to `ghcr.io`, and the push of each architecture **by digest**
+  (`docker/build-push-action`, `push-by-digest=true`);
+- a job that merges the digests of the two architectures into one tag with
+  `docker buildx imagetools create`;
+- an SBOM and a signed build provenance attestation (`actions/attest`, with `id-token: write` and
+  `attestations: write`), checked with `gh attestation verify`;
+- the visibility of each package set to public in its settings.
 
 ### DCO sign-off
 
