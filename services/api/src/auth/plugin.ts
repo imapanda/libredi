@@ -1,13 +1,16 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { sendProblem } from "../problem.ts";
 import type { StoredToken } from "./repository.ts";
-import { type Access, ROLES, roleAllows } from "./roles.ts";
+import { ROLES, type Role, roleAllows } from "./roles.ts";
 import type { TokenService } from "./service.ts";
 
 declare module "fastify" {
   interface FastifyContextConfig {
-    /** Who may call the route. Every route must say it: a route without it fails at start-up. */
-    access?: Access;
+    /**
+     * Least role allowed to call the route. Every route of the authenticated plugin must say it:
+     * a route without it fails at start-up. Public routes live in another plugin.
+     */
+    access?: Role;
   }
   interface FastifyRequest {
     /** The token of the caller, on routes that are not public. */
@@ -15,7 +18,6 @@ declare module "fastify" {
   }
 }
 
-const ACCESS: readonly Access[] = ["public", ...ROLES];
 const BEARER = /^Bearer +(\S+)$/i;
 
 function unauthorized(
@@ -30,7 +32,8 @@ function unauthorized(
 }
 
 /**
- * Checks the API token of every request against the role its route requires.
+ * Checks the API token of every request of the plugin it is registered in (v1Routes) against
+ * the role its route requires.
  *
  * Deny by default: declaring a route without `config.access` throws, so no endpoint can be added
  * without a permission check. The hook runs on `onRequest`, before the body is read.
@@ -40,9 +43,9 @@ export function registerAuth(app: FastifyInstance, tokens: TokenService): void {
 
   app.addHook("onRoute", (route) => {
     const access = route.config?.access;
-    if (access === undefined || !ACCESS.includes(access)) {
+    if (access === undefined || !ROLES.includes(access)) {
       throw new Error(
-        `${String(route.method)} ${route.url}: config.access must be one of ${ACCESS.join(", ")}`,
+        `${String(route.method)} ${route.url}: config.access must be one of ${ROLES.join(", ")}`,
       );
     }
   });
@@ -50,7 +53,7 @@ export function registerAuth(app: FastifyInstance, tokens: TokenService): void {
   app.addHook("onRequest", async (request, reply) => {
     const access = request.routeOptions.config.access;
     // No access means no route matched: the not-found handler answers.
-    if (access === undefined || access === "public") return;
+    if (access === undefined) return;
 
     const header = request.headers.authorization;
     const value = header === undefined ? undefined : BEARER.exec(header)?.[1];

@@ -55,14 +55,17 @@ export function registerAuthRoutes(app: FastifyInstance, tokens: TokenService): 
 
   api.delete(
     "/tokens/:id",
-    { config: { access: "admin" }, schema: { params: z.strictObject({ id: z.string() }) } },
+    {
+      config: { access: "admin" },
+      schema: { params: z.strictObject({ id: z.string() }), response: { 204: z.null() } },
+    },
     async (request, reply) => {
       const revoked = await tokens.revoke(request.params.id);
       if (revoked === undefined) {
         return sendProblem(request, reply, 404, { detail: "There is no token with this id." });
       }
       request.log.info({ revokedTokenId: revoked.id }, "token revoked");
-      return reply.code(204).send();
+      return reply.code(204).send(null);
     },
   );
 }

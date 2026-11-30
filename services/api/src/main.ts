@@ -9,6 +9,7 @@ await runService({
     api = await createApiServer();
     return api.server;
   },
+  onShutdown: () => api?.beginShutdown(),
   onClose: async () => {
     await api?.close();
   },

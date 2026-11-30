@@ -20,6 +20,8 @@ export interface CallOptions {
   /** W3C trace context of the caller, propagated to the api. */
   readonly traceparent?: string;
   readonly timeoutMs?: number;
+  /** More headers for this call, such as an Idempotency-Key. */
+  readonly headers?: { readonly [name: string]: string };
 }
 
 export interface Route {
@@ -94,13 +96,18 @@ function isProblem(value: unknown): value is Problem {
   );
 }
 
-async function readJson(response: Response): Promise<unknown> {
-  const text = await response.text();
-  if (text === "") return undefined;
+/** Statuses that never carry a body. */
+const NO_CONTENT = new Set([204, 205]);
+
+/** The parsed JSON body, or NOT_JSON when the body is empty or is not JSON. */
+const NOT_JSON = Symbol("not JSON");
+
+function parseJson(text: string): unknown {
+  if (text === "") return NOT_JSON;
   try {
     return JSON.parse(text);
   } catch {
-    return undefined;
+    return NOT_JSON;
   }
 }
 
@@ -108,27 +115,30 @@ export function createTransport(options: ClientOptions): Transport {
   const fetchImpl = options.fetch ?? globalThis.fetch;
   return {
     async call<Result>(route: Route, input: CallInput | undefined, call: CallOptions = {}) {
-      const headers = new Headers({ accept: "application/json, application/problem+json" });
-      const token = typeof options.token === "function" ? options.token() : options.token;
-      if (token !== undefined && token !== "") headers.set("authorization", `Bearer ${token}`);
-      if (call.requestId !== undefined) headers.set("x-request-id", call.requestId);
-      if (call.traceparent !== undefined) headers.set("traceparent", call.traceparent);
-      for (const [name, value] of Object.entries(input?.headers ?? {})) {
-        if (value !== undefined) headers.set(name, value);
-      }
-      const hasBody = input?.body !== undefined;
-      const binary = route.body === "binary";
-      if (hasBody)
-        headers.set("content-type", binary ? "application/octet-stream" : "application/json");
-
-      const timeout = AbortSignal.timeout(
-        call.timeoutMs ?? options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-      );
-      const signal = call.signal === undefined ? timeout : AbortSignal.any([call.signal, timeout]);
       const where = `${route.method} ${route.path}`;
-
+      const binary = route.body === "binary";
+      const hasBody = input?.body !== undefined;
       let response: Response;
+      let text: string;
       try {
+        // Inside the try: an invalid header value or token is reported as an ApiError too.
+        const headers = new Headers({ accept: "application/json, application/problem+json" });
+        const token = typeof options.token === "function" ? options.token() : options.token;
+        if (token !== undefined && token !== "") headers.set("authorization", `Bearer ${token}`);
+        if (call.requestId !== undefined) headers.set("x-request-id", call.requestId);
+        if (call.traceparent !== undefined) headers.set("traceparent", call.traceparent);
+        for (const [name, value] of Object.entries({ ...input?.headers, ...call.headers })) {
+          if (value !== undefined) headers.set(name, value);
+        }
+        if (hasBody) {
+          headers.set("content-type", binary ? "application/octet-stream" : "application/json");
+        }
+
+        const timeout = AbortSignal.timeout(
+          call.timeoutMs ?? options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+        );
+        const signal =
+          call.signal === undefined ? timeout : AbortSignal.any([call.signal, timeout]);
         response = await fetchImpl(buildUrl(options.baseUrl, route, input), {
           method: route.method,
           headers,
@@ -141,6 +151,7 @@ export function createTransport(options: ClientOptions): Transport {
               }
             : {}),
         });
+        text = await response.text();
       } catch (error) {
         throw new ApiError(
           `${where} failed: ${String(error)}`,
@@ -150,9 +161,20 @@ export function createTransport(options: ClientOptions): Transport {
           error,
         );
       }
-      const requestId = response.headers.get("x-request-id") ?? call.requestId;
-      const body = await readJson(response);
-      if (route.statuses.includes(response.status)) return body as Result;
+      const requestId = response.headers.get("x-request-id") ?? call.requestId ?? undefined;
+      const body = parseJson(text);
+
+      if (route.statuses.includes(response.status)) {
+        if (NO_CONTENT.has(response.status)) return undefined as Result;
+        if (body !== NOT_JSON) return body as Result;
+        // A documented status without a JSON body: a proxy page, a truncated answer.
+        throw new ApiError(
+          `${where} answered ${response.status} without the JSON body the contract documents`,
+          response.status,
+          undefined,
+          requestId,
+        );
+      }
 
       const problem = isProblem(body) ? body : undefined;
       const detail = problem?.detail ?? problem?.title ?? response.statusText;
@@ -160,7 +182,7 @@ export function createTransport(options: ClientOptions): Transport {
         `${where} answered ${response.status}: ${detail}`,
         response.status,
         problem,
-        requestId ?? undefined,
+        requestId,
       );
     },
   };
