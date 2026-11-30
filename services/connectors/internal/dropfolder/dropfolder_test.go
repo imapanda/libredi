@@ -1,0 +1,157 @@
+package dropfolder
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/imapanda/libredi/services/connectors/internal/archive"
+	"github.com/imapanda/libredi/services/connectors/internal/lease"
+)
+
+func files(t *testing.T, dir string) []string {
+	t.Helper()
+	var names []string
+	err := filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			rel, _ := filepath.Rel(dir, p)
+			names = append(names, filepath.ToSlash(rel))
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return names
+}
+
+func TestWriteIsAtomicAndNeverOverwrites(t *testing.T) {
+	c := Config{Dir: t.TempDir()}
+	if err := Write(t.Context(), c, "order.csv", strings.NewReader("a;b\n")); err != nil {
+		t.Fatal(err)
+	}
+	if got := files(t, c.Dir); len(got) != 1 || got[0] != "order.csv" {
+		t.Fatalf("folder holds %v, want order.csv and no temporary file", got)
+	}
+	if err := Write(t.Context(), c, "order.csv", strings.NewReader("other")); !errors.Is(err, ErrExists) {
+		t.Fatalf("got %v, want ErrExists", err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(c.Dir, "order.csv")); string(b) != "a;b\n" {
+		t.Fatalf("content %q", b)
+	}
+	if got := files(t, c.Dir); len(got) != 1 {
+		t.Fatalf("a failed write left %v", got)
+	}
+}
+
+func TestWriteRejectsPathTraversal(t *testing.T) {
+	c := Config{Dir: t.TempDir()}
+	for _, name := range []string{"../escape.csv", "sub/x.csv", "..", ".hidden", "/etc/passwd", `a\b`} {
+		if err := Write(t.Context(), c, name, strings.NewReader("x")); err == nil {
+			t.Errorf("name %q accepted", name)
+		}
+	}
+	// A symbolic link to a file outside the folder is never read.
+	secret := filepath.Join(t.TempDir(), "secret.csv")
+	if err := os.WriteFile(secret, []byte("outside"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secret, filepath.Join(c.Dir, "evil.csv")); err != nil {
+		t.Skip(err)
+	}
+	w := &Watcher{Config: c, Archive: &archive.Memory{},
+		Deliver: func(context.Context, Received) error { t.Error("read through a link"); return nil }}
+	for range 2 {
+		if _, err := w.Scan(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestStablePickupWaitsForAnUnchangedFile(t *testing.T) {
+	dir := t.TempDir()
+	a := &archive.Memory{}
+	var delivered []Received
+	w := &Watcher{Config: Config{Dir: dir, Pattern: "*.csv"}, Archive: a,
+		Deliver: func(_ context.Context, r Received) error { delivered = append(delivered, r); return nil }}
+	p := filepath.Join(dir, "invoice.csv")
+	if err := os.WriteFile(p, []byte("half"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := w.Scan(t.Context()); err != nil || len(got) != 0 {
+		t.Fatalf("first scan took %v, %v", got, err)
+	}
+	// The ERP is still writing: the size changes between scans.
+	if err := os.WriteFile(p, []byte("half and the rest"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := w.Scan(t.Context()); len(got) != 0 {
+		t.Fatalf("took a changing file: %v", got)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := w.Scan(t.Context())
+	if err != nil || len(got) != 1 || got[0].Name != "invoice.csv" || got[0].Size != 17 {
+		t.Fatalf("got %v, %v", got, err)
+	}
+	if fs := files(t, dir); len(fs) != 2 || fs[0] != "done/invoice.csv" || fs[1] != "notes.txt" {
+		t.Fatalf("folder holds %v", fs)
+	}
+}
+
+func TestMarkerPickupAndFailedDelivery(t *testing.T) {
+	dir := t.TempDir()
+	c := Config{Dir: dir, Pickup: PickupMarker}
+	if err := Write(t.Context(), c, "desadv.xml", strings.NewReader("<x/>")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "unannounced.xml"), []byte("y"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fail := true
+	w := &Watcher{Config: c, Archive: &archive.Memory{}, Leases: &lease.Memory{}, Owner: "r1",
+		Deliver: func(context.Context, Received) error {
+			if fail {
+				return errors.New("queue down")
+			}
+			return nil
+		}}
+	if got, err := w.Scan(t.Context()); err == nil || len(got) != 0 {
+		t.Fatalf("got %v, %v; want the delivery error", got, err)
+	}
+	fail = false
+	if got, err := w.Scan(t.Context()); err != nil || len(got) != 1 || got[0].Name != "desadv.xml" {
+		t.Fatalf("got %v, %v", got, err)
+	}
+	if fs := files(t, dir); len(fs) != 2 || fs[0] != "done/desadv.xml" || fs[1] != "unannounced.xml" {
+		t.Fatalf("folder holds %v", fs)
+	}
+}
+
+func TestRefusedFilesMoveToTheErrorFolder(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "huge.csv"), []byte("too big"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w := &Watcher{Config: Config{Dir: dir}, Archive: &archive.Memory{MaxSize: 3},
+		Deliver: func(context.Context, Received) error { t.Error("delivered"); return nil }}
+	_, _ = w.Scan(t.Context())
+	if _, err := w.Scan(t.Context()); err == nil {
+		t.Fatal("no error for a refused file")
+	}
+	if fs := files(t, dir); len(fs) != 1 || fs[0] != "error/huge.csv" {
+		t.Fatalf("folder holds %v", fs)
+	}
+}
+
+func TestConfigValidation(t *testing.T) {
+	for _, c := range []Config{{Dir: "relative"}, {Dir: "/x", Pickup: "soon"}, {Dir: "/x", DoneDir: "../up"}, {Dir: "/x", Pattern: "["}} {
+		if err := c.Validate(); err == nil {
+			t.Errorf("%+v accepted", c)
+		}
+	}
+}
