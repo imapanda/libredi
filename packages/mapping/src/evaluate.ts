@@ -120,11 +120,6 @@ const tooLong = (maxStringLength: number): MappingError =>
     position: null,
   });
 
-/**
- * `$pad()` as JSONata writes it, counting in code points, but refusing a padding longer than the
- * limit: `$pad("", 500000000)` would allocate it in one step, which the memory limit of a worker
- * cannot stop (V8 then aborts the whole process).
- */
 /** What JSONata's `$toMillis` accepts without a picture: an ISO 8601 date, time optional. */
 const ISO_8601 =
   /^\d{4}(-[01]\d)?(-[0-3]\d)?(T[0-2]\d:[0-5]\d:[0-5]\d)?(\.\d+)?([+-][0-2]\d:?[0-5]\d|Z)?$/;
@@ -150,6 +145,11 @@ async function toMillisUtc(timestamp: unknown, picture?: unknown): Promise<numbe
   return Date.parse(WITHOUT_OFFSET.test(timestamp) ? `${timestamp}Z` : timestamp);
 }
 
+/**
+ * `$pad()` as JSONata writes it, counting in code points, but refusing a padding longer than the
+ * limit: `$pad("", 500000000)` would allocate it in one step, which the memory limit of a worker
+ * cannot stop (V8 then aborts the whole process).
+ */
 function boundedPad(maxPadLength: number) {
   return (text: string | undefined, width: number, char?: string): string | undefined => {
     if (text === undefined) return undefined;
