@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/pkg/sftp"
@@ -21,14 +22,19 @@ import (
 // SFTPConfig describes an SFTP endpoint. The server's host key is always checked: set
 // HostKeyFingerprint (as printed by ssh-keygen -lf, "SHA256:...") or KnownHostsFile.
 type SFTPConfig struct {
-	Host               string        `json:"host"`
-	Port               int           `json:"port,omitempty"` // 22 when zero
-	User               string        `json:"user"`
-	Password           secret.Ref    `json:"password,omitzero"`
-	PrivateKey         secret.Ref    `json:"privateKey,omitzero"` // PEM or OpenSSH private key
-	HostKeyFingerprint string        `json:"hostKeyFingerprint,omitempty"`
-	KnownHostsFile     string        `json:"knownHostsFile,omitempty"`
-	Timeout            time.Duration `json:"timeout,omitempty"` // connection timeout, 30 s when zero
+	Host               string     `json:"host"`
+	Port               int        `json:"port,omitempty"` // 22 when zero
+	User               string     `json:"user"`
+	Password           secret.Ref `json:"password,omitzero"`
+	PrivateKey         secret.Ref `json:"privateKey,omitzero"` // PEM or OpenSSH private key
+	HostKeyFingerprint string     `json:"hostKeyFingerprint,omitempty"`
+	KnownHostsFile     string     `json:"knownHostsFile,omitempty"`
+	// HostKeyAlgorithms limits the host key types accepted, for example
+	// ["ssh-ed25519"], so the server cannot negotiate a type other than the pinned key's.
+	HostKeyAlgorithms []string `json:"hostKeyAlgorithms,omitempty"`
+	// Timeout bounds the connection and the handshake, and is the idle timeout of every
+	// read and write afterwards; 30 s when zero.
+	Timeout time.Duration `json:"timeout,omitempty"`
 }
 
 // Validate checks the configuration without reading any secret.
@@ -65,7 +71,7 @@ func (c SFTPConfig) Dialer(getenv func(string) string) (Dialer, error) {
 	if err := c.Validate(); err != nil {
 		return nil, err
 	}
-	sshConfig := &ssh.ClientConfig{User: c.User, Timeout: c.Timeout}
+	sshConfig := &ssh.ClientConfig{User: c.User, Timeout: c.Timeout, HostKeyAlgorithms: c.HostKeyAlgorithms}
 	if sshConfig.Timeout == 0 {
 		sshConfig.Timeout = 30 * time.Second
 	}
@@ -101,15 +107,19 @@ func (c SFTPConfig) Dialer(getenv func(string) string) (Dialer, error) {
 		port = 22
 	}
 	addr := net.JoinHostPort(c.Host, strconv.Itoa(port))
+	timeout := sshConfig.Timeout
 	return func(ctx context.Context) (Session, error) {
-		conn, err := (&net.Dialer{Timeout: sshConfig.Timeout}).DialContext(ctx, "tcp", addr)
+		conn, err := dialIdle(ctx, addr, timeout)
 		if err != nil {
 			return nil, err
 		}
-		// Bound the handshake by ctx as well as by the timeout.
+		// ssh.ClientConfig.Timeout only covers the TCP connection: bound the handshake too,
+		// by the timeout and by ctx.
+		conn.until.Store(time.Now().Add(timeout).UnixNano())
 		stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 		sshConn, chans, reqs, err := ssh.NewClientConn(conn, addr, sshConfig)
 		stop()
+		conn.until.Store(0)
 		if err != nil {
 			_ = conn.Close()
 			return nil, err
@@ -120,7 +130,9 @@ func (c SFTPConfig) Dialer(getenv func(string) string) (Dialer, error) {
 			_ = client.Close()
 			return nil, err
 		}
-		return &sftpSession{c: sc, ssh: client}, nil
+		s := &sftpSession{c: sc, ssh: client, done: make(chan struct{})}
+		go s.keepAlive(timeout / 3)
+		return s, nil
 	}, nil
 }
 
@@ -128,15 +140,36 @@ func pinnedHostKey(fingerprint string) ssh.HostKeyCallback {
 	return func(hostname string, _ net.Addr, key ssh.PublicKey) error {
 		got := ssh.FingerprintSHA256(key)
 		if subtle.ConstantTimeCompare([]byte(got), []byte(fingerprint)) != 1 {
-			return fmt.Errorf("host key mismatch for %s: got %s", hostname, got)
+			return fmt.Errorf("%w for %s: got %s", ErrHostKey, hostname, got)
 		}
 		return nil
 	}
 }
 
 type sftpSession struct {
-	c   *sftp.Client
-	ssh *ssh.Client
+	c    *sftp.Client
+	ssh  *ssh.Client
+	done chan struct{}
+	once sync.Once
+}
+
+// keepAlive sends an SSH keepalive every interval. The answers keep an idle but healthy
+// connection under the read timeout; a dead peer makes the read time out and the
+// session fail instead of hanging.
+func (s *sftpSession) keepAlive(interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-s.done:
+			return
+		case <-ticker.C:
+			if _, _, err := s.ssh.SendRequest("keepalive@openssh.com", true, nil); err != nil {
+				_ = s.Close()
+				return
+			}
+		}
+	}
 }
 
 func (s *sftpSession) List(dir string) ([]Entry, error) {
@@ -165,8 +198,9 @@ func (s *sftpSession) Stat(p string) (Entry, error) {
 
 func (s *sftpSession) Open(p string) (io.ReadCloser, error) { return s.c.Open(p) }
 
+// Create opens a new file exclusively: it fails if the name exists.
 func (s *sftpSession) Create(p string) (io.WriteCloser, error) {
-	return s.c.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
+	return s.c.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
 }
 
 // Rename is the plain SFTP rename, which fails when the target exists: a file never
@@ -176,5 +210,10 @@ func (s *sftpSession) Rename(from, to string) error { return s.c.Rename(from, to
 func (s *sftpSession) Remove(p string) error { return s.c.Remove(p) }
 
 func (s *sftpSession) Close() error {
-	return errors.Join(s.c.Close(), s.ssh.Close())
+	var err error
+	s.once.Do(func() {
+		close(s.done)
+		err = errors.Join(s.c.Close(), s.ssh.Close())
+	})
+	return err
 }
