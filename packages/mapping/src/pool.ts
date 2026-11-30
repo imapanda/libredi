@@ -17,6 +17,11 @@ export interface PoolOptions {
    * that does not end, such as a regular expression that backtracks. Default 100.
    */
   readonly graceMs?: number;
+  /**
+   * The module the worker threads run. Default: `worker.ts` next to this file, which a bundled
+   * service does not have: it bundles `src/worker.ts` of this package on its own and gives its URL.
+   */
+  readonly workerUrl?: URL;
 }
 
 /** Runs mappings in worker threads that can be stopped: Node.js only. */
@@ -81,7 +86,7 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
   };
 
   const start = (): Slot => {
-    const worker = new Worker(new URL("./worker.ts", import.meta.url), {
+    const worker = new Worker(options.workerUrl ?? new URL("./worker.ts", import.meta.url), {
       workerData: limits,
       resourceLimits: { maxOldGenerationSizeMb: memoryMb },
     });

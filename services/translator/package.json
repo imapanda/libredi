@@ -2,22 +2,29 @@
   "name": "@libredi/translator",
   "version": "0.0.0",
   "private": true,
-  "description": "Libredi translator service",
+  "description": "Libredi translator service: converts files through a flow, the files by reference to the archive",
   "license": "AGPL-3.0-only",
   "type": "module",
   "scripts": {
-    "build": "esbuild src/main.ts --bundle --platform=node --format=esm --target=node26 --sourcemap --outfile=dist/main.js",
+    "build": "esbuild src/main.ts ../../packages/mapping/src/worker.ts --bundle --platform=node --format=esm --target=node26 --sourcemap --outdir=dist --entry-names=[name]",
     "dev": "node --watch src/main.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
   "dependencies": {
+    "@libredi/archive": "workspace:*",
+    "@libredi/edifact": "workspace:*",
+    "@libredi/flows": "workspace:*",
+    "@libredi/mapping": "workspace:*",
+    "@libredi/registry": "workspace:*",
     "@libredi/service-kit": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "catalog:",
+    "ajv": "catalog:",
     "esbuild": "catalog:",
     "typescript": "catalog:",
-    "vitest": "catalog:"
+    "vitest": "catalog:",
+    "yaml": "catalog:"
   }
 }

@@ -11,12 +11,26 @@ RUN npm install --global pnpm@12.15.0
 # Dependencies first, so that a source change does not reinstall them.
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY packages/service-kit/package.json packages/service-kit/
+COPY packages/archive/package.json packages/archive/
+COPY packages/edifact/package.json packages/edifact/
+COPY packages/erp-formats/package.json packages/erp-formats/
+COPY packages/flows/package.json packages/flows/
+COPY packages/mapping/package.json packages/mapping/
+COPY packages/registry/package.json packages/registry/
 COPY services/translator/package.json services/translator/
 RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
     pnpm install --frozen-lockfile --filter @libredi/translator...
 
 COPY tsconfig.base.json ./
 COPY packages/service-kit packages/service-kit
+COPY packages/archive packages/archive
+COPY packages/edifact packages/edifact
+COPY packages/erp-formats packages/erp-formats
+COPY packages/flows packages/flows
+COPY packages/mapping packages/mapping
+COPY packages/registry packages/registry
+# The JSON Schemas the packages import, bundled into the service.
+COPY contracts contracts
 COPY services/translator services/translator
 RUN pnpm --filter @libredi/translator build
 

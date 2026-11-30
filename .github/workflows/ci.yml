@@ -182,6 +182,13 @@ jobs:
             translator:
               - *ts-shared
               - 'services/translator/**'
+              - 'contracts/**'
+              - 'packages/archive/**'
+              - 'packages/edifact/**'
+              - 'packages/erp-formats/**'
+              - 'packages/flows/**'
+              - 'packages/mapping/**'
+              - 'packages/registry/**'
             mcp:
               - *ts-shared
               - 'services/mcp/**'
