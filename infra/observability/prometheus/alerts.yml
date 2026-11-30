@@ -1,0 +1,59 @@
+# Alert rules for Prometheus, on the metrics of docs/observability.md. Load them with
+# `rule_files` in prometheus.yml. Thresholds are starting points: tune them to your traffic.
+groups:
+  - name: libredi
+    rules:
+      - alert: LibrediServiceDown
+        expr: sum by (service) (up{job="libredi"}) == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "No replica of {{ $labels.service }} answers"
+          description: "Prometheus has not reached any replica of {{ $labels.service }} for 2 minutes."
+
+      - alert: LibrediMessagesFailed
+        expr: sum by (environment) (libredi_messages_in_state{state="failed"}) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} failed messages in {{ $labels.environment }}"
+          description: "Failed messages wait for a person: read their explanation in the console, fix, and replay."
+
+      - alert: LibrediQueueStuck
+        expr: libredi_queue_oldest_message_age_seconds > 600
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Queue {{ $labels.queue }} is not drained"
+          description: "Its oldest job has waited more than 10 minutes: no worker reads it, or every job fails."
+
+      - alert: LibrediJobsDeadLettered
+        expr: sum by (queue) (increase(libredi_jobs_total{outcome="dead_lettered"}[15m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Jobs of {{ $labels.queue }} went to the dead-letter queue"
+          description: "They failed every retry. Look at their error, then redrive them."
+
+      - alert: LibrediAcknowledgementsOverdue
+        expr: sum by (environment) (libredi_acknowledgements_overdue) > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Acknowledgements overdue in {{ $labels.environment }}"
+          description: "A partner did not acknowledge an interchange in time (CONTRL, APERAK or MDN)."
+
+      - alert: LibrediServerErrors
+        expr: >-
+          sum by (service) (rate(libredi_http_requests_total{status=~"5.."}[5m]))
+          / sum by (service) (rate(libredi_http_requests_total[5m])) > 0.05
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.service }} answers more than 5 % of requests with an error"
+          description: "Read the logs of the service: every request carries its request id."
