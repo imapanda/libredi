@@ -1,3 +1,9 @@
+export {
+  buildInterchange,
+  type EnvelopeSettings,
+  type InterchangeParty,
+  type MessageToBuild,
+} from "./build.ts";
 export type { CharacterSet } from "./charset.ts";
 export { decodeText } from "./charset.ts";
 export {
@@ -28,6 +34,12 @@ export {
   type SentInterchange,
   sentFrom,
 } from "./contrl.ts";
+export {
+  DocumentError,
+  type DocumentErrorCode,
+  type MessageDocument,
+  readMessage,
+} from "./document.ts";
 export type { CodeListCheck } from "./elements.ts";
 export {
   ParseError,

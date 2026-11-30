@@ -259,6 +259,56 @@ a problem with the service characters, the line break or the UNA string):
 | `INVALID_CHARACTER` | A text value has a character the set cannot hold, or a value has a character the set does not allow in data. |
 | `OUTPUT_TOO_LARGE` | The output would be larger than `maxBytes`. |
 
+## Read and build messages as documents
+
+A mapping reads and writes a message as JSON laid out by the structure of the message in a
+registry ([the layout](../../contracts/mapping/README.md#edifact-messages)): `BGM`, `SG2[0].NAD`,
+`e2.c1`. These two functions are the two directions.
+
+```ts
+import { buildInterchange, readMessage, serializeData, validate } from "@libredi/edifact";
+
+const document = readMessage(message, [registry]); // a parsed message as JSON
+
+const data = buildInterchange(
+  {
+    syntax: { identifier: "UNOC", version: 3 },
+    sender: { id: "9520000000035", qualifier: "14" },
+    recipient: { id: "9520000000011", qualifier: "14" },
+    reference: "IC000900",
+    preparedAt: "2030-10-15T08:30",
+  },
+  [{ reference: "1", type: "ORDRSP", version: "D", release: "96A", agency: "UN", document }],
+  [registry],
+);
+const bytes = serializeData(data); // UNA, UNB, then UNH, the segments, UNT for each message, UNZ
+validate(bytes, { registries: [registry] }).valid;
+```
+
+- **`readMessage(message, registries)`** takes a message of `parseMessages` or `parseInterchanges`
+  and the registries; the one that matches its UNH is used. Validate the message against it first:
+  a segment that does not fit the structure stops it (`SEGMENT_OUT_OF_PLACE`), so does a value the
+  registry has no place for (`UNEXPECTED_DATA`: an element, a component or a repetition too many),
+  which would otherwise be lost, and a segment repeated too often keeps its last occurrence.
+- **`buildInterchange(envelope, messages, registries)`** writes the segments of each document in
+  the order of the structure, whatever the order of its properties, and the envelope from the
+  settings: the syntax identifier (which is also the character set) and version, the sender and
+  recipient (S002, S003, with qualifier and routing address), the date and time (YYMMDD or, in
+  version 4, CCYYMMDD), the interchange reference, and optionally the application reference, the
+  acknowledgement request and the test indicator; `separators`, `una` and `lineBreak` as
+  `serializeData` takes them. UNT counts the segments of its message, UNH and UNT included, and
+  UNZ the messages. The references are given by the caller: allocating them is the job of the
+  numbering of a flow, not of this package.
+- It checks the shape of each document and throws a `DocumentError` with a `code` and the `path`
+  of the value (`messages[1].SG27[0].QTY.e1.c5`): `UNKNOWN_PROPERTY` (a segment, group, element or
+  component that is not there in the structure), `INVALID_VALUE` (text for a composite, a list for
+  an element that does not repeat, a number that is not whole, a document that is not a plain
+  object, an envelope without a reference or a sender, or with a date that does not exist),
+  `MISSING_TRIGGER` (a group occurrence without its first segment) and `NO_REGISTRY`. Empty text is
+  left out like a missing value, so no separator trails. What it does not check, the mandatory
+  segments and elements, the lengths and the code lists, `validate` does: check what you built
+  before sending it.
+
 ## Syntax version 4
 
 Syntax version 4 adds the **repetition separator**: an element can occur several times in a row,
@@ -598,6 +648,12 @@ position in the terms of the registry (segment, tag, element, component counted 
   the file (without its line breaks), and the tree written as data with `serializeData` gives the
   same bytes, with text values and with byte values; the five syntax 4 samples also parse to the
   same tree without their UNA string;
+- documents: every message of every valid sample (CONTRL aside) read as a document, built back into
+  an interchange with the separators and syntax of the sample, valid against the corpus registries
+  and read back as the same document; the layout of a document (composites, repetitions, groups,
+  `UNS_2`, a trigger that comes back as `DTM_2`), the envelope from the settings, the order of the
+  structure whatever the order of the properties, escaping, empty values, a message of 150,000
+  segments, data the registry has no place for, and each `DocumentError` with its path;
 - fuzzing (`src/fuzz.test.ts`): the corpus cut, bent, joined and edited, and noise, through the
   tokenizer, the splitter, the parser, the serializer, the validator and the CONTRL, with the
   invariants of [Performance](../../docs/performance.md#fuzzing); 300 seeded runs of each property
