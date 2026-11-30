@@ -75,6 +75,8 @@ export class RetentionPolicyError extends Error {
 }
 
 const DURATION = /^P([1-9][0-9]{0,2})(Y|M|D)$/;
+/** A date, or a date and time with an offset: never a time that depends on the machine's zone. */
+const MOMENT = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2}))?$/;
 const ENVIRONMENT = /^[a-z][a-z0-9-]{0,62}$/;
 const DOCUMENT_TYPE = /^[a-zA-Z][a-zA-Z0-9]{0,62}$/;
 
@@ -195,6 +197,8 @@ export function planRetention(
   /** By file: undefined once a record needs it; otherwise the latest expiry and the count. */
   const files = new Map<Sha256, { expiredAt: number; records: number } | null>();
   const unknown = new Set<string>();
+  /** Environments that have a policy, but no retention for some document types. */
+  const uncovered = new Set<string>();
 
   for (const record of records) {
     checkAddress(record.sha256);
@@ -212,13 +216,25 @@ export function planRetention(
     }
     counts.records++;
     const archivedAt = new Date(record.archivedAt);
-    if (Number.isNaN(archivedAt.getTime())) {
+    if (
+      typeof record.archivedAt !== "string" ||
+      !MOMENT.test(record.archivedAt) ||
+      Number.isNaN(archivedAt.getTime())
+    ) {
       throw new RangeError(
-        `record of ${record.sha256}: archivedAt ${JSON.stringify(record.archivedAt)} is not a date`,
+        `record of ${record.sha256}: archivedAt ${JSON.stringify(record.archivedAt)} is not a date, or a date and time with an offset`,
       );
     }
     const retention = retentionOf(policy, record);
-    if (retention === undefined) unknown.add(record.environment);
+    if (retention === undefined) {
+      if (Object.hasOwn(policy.environments, record.environment)) {
+        uncovered.add(
+          `${record.environment}\u0000${record.documentType ?? "files of no document"}`,
+        );
+      } else {
+        unknown.add(record.environment);
+      }
+    }
     const expiry =
       retention === undefined ? undefined : addDuration(archivedAt, retention).getTime();
     const expired = expiry !== undefined && expiry <= now.getTime();
@@ -238,6 +254,12 @@ export function planRetention(
 
   for (const name of [...unknown].sort()) {
     warnings.push(`Environment ${name} has no retention policy: its files are kept.`);
+  }
+  for (const key of [...uncovered].sort()) {
+    const [name, type] = key.split("\u0000");
+    warnings.push(
+      `Environment ${name} has no retention for ${type === "files of no document" ? type : `${type} documents`} and no default: they are kept.`,
+    );
   }
   for (const [name, environment] of Object.entries(policy.environments)) {
     const defaults = Object.hasOwn(DEFAULT_RETENTION.environments, name)

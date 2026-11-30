@@ -148,6 +148,34 @@ describe("planning retention", () => {
     });
   });
 
+  it("says which files a policy without a default does not cover", () => {
+    const policy = loadRetentionPolicy({
+      schemaVersion: 1,
+      environments: { staging: { documents: { invoice: "P1Y" } } },
+    });
+    const records: ArchivedRecord[] = [
+      {
+        sha256: "a".repeat(64),
+        environment: "staging",
+        documentType: "order",
+        archivedAt: "2030-01-01",
+      },
+      { sha256: "b".repeat(64), environment: "staging", archivedAt: "2030-01-01" },
+      {
+        sha256: "c".repeat(64),
+        environment: "staging",
+        documentType: "invoice",
+        archivedAt: "2030-01-01",
+      },
+    ];
+    const plan = planRetention(policy, records, NOW);
+    expect(plan.removals.map((removal) => removal.sha256)).toEqual(["c".repeat(64)]);
+    expect(plan.warnings).toEqual([
+      "Environment staging has no retention for files of no document and no default: they are kept.",
+      "Environment staging has no retention for order documents and no default: they are kept.",
+    ]);
+  });
+
   it("warns when a policy keeps documents less than the defaults", () => {
     const policy = loadRetentionPolicy({
       schemaVersion: 1,
@@ -174,6 +202,14 @@ describe("planning retention", () => {
         NOW,
       ),
     ).toThrow("is not a date");
+    // A time without an offset would be read in the time zone of the machine.
+    expect(() =>
+      planRetention(
+        DEFAULT_RETENTION,
+        [{ sha256: "0".repeat(64), environment: "test", archivedAt: "2030-01-01T00:00:00" }],
+        NOW,
+      ),
+    ).toThrow("is not a date, or a date and time with an offset");
   });
 });
 
