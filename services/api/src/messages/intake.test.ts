@@ -239,3 +239,83 @@ describe("POST /messages and GET /messages/{id}", () => {
     expect(response.statusCode).toBe(404);
   });
 });
+
+describe("GET /messages", () => {
+  async function setup() {
+    const tokens = new TokenService(new InMemoryTokenRepository());
+    const viewer = (await tokens.create({ name: "reader", role: "viewer" })).secret;
+    let clock = Date.parse("2026-11-01T00:00:00Z");
+    // One minute between messages, so that dates and ids are ordered.
+    const now = () => {
+      clock += 60_000;
+      return new Date(clock);
+    };
+    const intake = new IntakeService({ now });
+    const app = buildApp({ tokens, intake });
+    const list = (query: string) =>
+      app.inject({ url: `/messages?${query}`, headers: { authorization: `Bearer ${viewer}` } });
+    return { intake, list };
+  }
+  const bytes = (n: number) =>
+    new TextEncoder().encode(`UNB+UNOC:3+A:14+B:14+261101:0000+REF${n}'`);
+
+  it("lists the messages of an environment, newest first, a page at a time", async () => {
+    const { intake, list } = await setup();
+    for (let n = 1; n <= 5; n++) {
+      await intake.receive({ environment: "test", bytes: bytes(n), fileName: `orders-${n}.edi` });
+    }
+    await intake.receive({ environment: "production", bytes: bytes(9) });
+
+    const first = (await list("environment=test&limit=2")).json();
+    expect(first.items.map((m: { fileName: string }) => m.fileName)).toEqual([
+      "orders-5.edi",
+      "orders-4.edi",
+    ]);
+    expect(first.nextCursor).toBe(first.items[1].id);
+    const second = (await list(`environment=test&limit=2&cursor=${first.nextCursor}`)).json();
+    expect(second.items.map((m: { fileName: string }) => m.fileName)).toEqual([
+      "orders-3.edi",
+      "orders-2.edi",
+    ]);
+    const last = (await list(`environment=test&limit=2&cursor=${second.nextCursor}`)).json();
+    expect(last.items).toHaveLength(1);
+    expect(last.nextCursor).toBeNull();
+  });
+
+  it("filters on state, partner, dates and text", async () => {
+    const { intake, list } = await setup();
+    const a = await intake.receive({
+      environment: "test",
+      partnerId: "p1",
+      bytes: bytes(1),
+      fileName: "INVOIC.edi",
+    });
+    await intake.receive({ environment: "test", partnerId: "p1", bytes: bytes(1) }); // duplicate
+    const c = await intake.receive({
+      environment: "test",
+      partnerId: "p2",
+      bytes: bytes(3),
+      fileName: "orders.edi",
+    });
+    const names = async (query: string) =>
+      (await list(`environment=test&${query}`)).json().items.map((m: { id: string }) => m.id);
+
+    expect(await names("state=duplicate")).toHaveLength(1);
+    expect(await names("partnerId=p2")).toEqual([c.message.id]);
+    expect(await names("q=invoic")).toEqual([a.message.id]);
+    expect(await names(`q=${c.message.id.slice(0, 13)}`)).toEqual([c.message.id]);
+    const from = encodeURIComponent(c.message.receivedAt.toISOString());
+    expect(await names(`receivedFrom=${from}`)).toEqual([c.message.id]);
+    expect(await names(`receivedTo=${from}`)).toHaveLength(2);
+  });
+
+  it.each([
+    "",
+    "environment=test&limit=0",
+    "environment=test&limit=101",
+    "environment=test&state=lost",
+  ])("refuses the query %j", async (query) => {
+    const { list } = await setup();
+    expect((await list(query)).statusCode).toBe(400);
+  });
+});

@@ -8,6 +8,7 @@ import {
 import {
   IdempotencyKeyTaken,
   MemoryMessageRepository,
+  type MessageFilter,
   type MessageRepository,
   type StoredMessage,
 } from "./repository.ts";
@@ -108,6 +109,19 @@ export class IntakeService {
       return this.#replay(earlier, sha256);
     }
     return { message, replayed: false };
+  }
+
+  /** A page of messages, and the cursor of the next page when there is one. */
+  async list(
+    filter: MessageFilter,
+  ): Promise<{ items: StoredMessage[]; nextCursor: string | null }> {
+    const items = await this.#messages.list({ ...filter, limit: filter.limit + 1 });
+    const page = items.slice(0, filter.limit);
+    const last = page.at(-1);
+    return {
+      items: page,
+      nextCursor: items.length > filter.limit && last !== undefined ? last.id : null,
+    };
   }
 
   get(id: string): Promise<StoredMessage | undefined> {

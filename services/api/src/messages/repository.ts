@@ -31,6 +31,20 @@ export class IdempotencyKeyTaken extends Error {
   }
 }
 
+/** What a list of messages is filtered on. Messages come newest first (ids are UUID v7). */
+export interface MessageFilter {
+  readonly environment: string;
+  readonly state?: MessageState | undefined;
+  readonly partnerId?: string | undefined;
+  readonly receivedFrom?: Date | undefined;
+  readonly receivedTo?: Date | undefined;
+  /** Text found in the file name or the id, ignoring case. */
+  readonly text?: string | undefined;
+  /** Only messages older than this id: where the previous page stopped. */
+  readonly before?: string | undefined;
+  readonly limit: number;
+}
+
 /**
  * Where messages are recorded. In memory for now; the PostgreSQL implementation writes
  * api.messages of the data model (PR #237) and needs a unique idempotency key per environment.
@@ -43,6 +57,8 @@ export interface MessageRepository {
   insert(message: StoredMessage, idempotencyKey?: string): Promise<void>;
   findById(id: string): Promise<StoredMessage | undefined>;
   findByIdempotencyKey(environment: string, key: string): Promise<StoredMessage | undefined>;
+  /** At most `limit` messages that match, newest first. */
+  list(filter: MessageFilter): Promise<StoredMessage[]>;
 }
 
 export class MemoryMessageRepository implements MessageRepository {
@@ -67,5 +83,24 @@ export class MemoryMessageRepository implements MessageRepository {
   async findByIdempotencyKey(environment: string, key: string): Promise<StoredMessage | undefined> {
     const id = this.#keys.get(JSON.stringify([environment, key]));
     return id === undefined ? undefined : this.#messages.get(id);
+  }
+
+  async list(filter: MessageFilter): Promise<StoredMessage[]> {
+    const text = filter.text?.toLowerCase();
+    return [...this.#messages.values()]
+      .filter(
+        (message) =>
+          message.environment === filter.environment &&
+          (filter.state === undefined || message.state === filter.state) &&
+          (filter.partnerId === undefined || message.partnerId === filter.partnerId) &&
+          (filter.receivedFrom === undefined || message.receivedAt >= filter.receivedFrom) &&
+          (filter.receivedTo === undefined || message.receivedAt < filter.receivedTo) &&
+          (filter.before === undefined || message.id < filter.before) &&
+          (text === undefined ||
+            message.id.includes(text) ||
+            (message.fileName?.toLowerCase().includes(text) ?? false)),
+      )
+      .sort((a, b) => (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
+      .slice(0, filter.limit);
   }
 }

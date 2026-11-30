@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { sendProblem } from "../problem.ts";
-import { Message } from "../schemas.ts";
+import { Message, MessageList } from "../schemas.ts";
 import type { ZodTypeProvider } from "../zod.ts";
 import type { IntakeService } from "./intake.ts";
 import type { StoredMessage } from "./repository.ts";
@@ -17,6 +17,22 @@ const IntakeQuery = z.strictObject({
   environment: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/),
   partnerId: z.string().min(1).max(64).optional(),
   fileName: z.string().min(1).max(1024).optional(),
+});
+
+const States = Message.shape.state;
+
+const ListQuery = z.strictObject({
+  environment: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/),
+  state: States.optional(),
+  partnerId: z.string().min(1).max(64).optional(),
+  receivedFrom: z.iso.datetime().optional(),
+  receivedTo: z.iso.datetime().optional(),
+  q: z.string().min(1).max(200).optional(),
+  limit: z
+    .string()
+    .regex(/^(?:[1-9][0-9]?|100)$/)
+    .optional(),
+  cursor: z.string().min(1).max(64).optional(),
 });
 
 const IntakeHeaders = z.looseObject({
@@ -78,6 +94,28 @@ export function registerMessageRoutes(app: FastifyInstance, intake: IntakeServic
     );
     done();
   });
+
+  app.withTypeProvider<ZodTypeProvider>().get(
+    "/messages",
+    {
+      config: { access: "viewer" },
+      schema: { querystring: ListQuery, response: { 200: MessageList } },
+    },
+    async (request) => {
+      const query = request.query;
+      const page = await intake.list({
+        environment: query.environment,
+        state: query.state,
+        partnerId: query.partnerId,
+        receivedFrom: query.receivedFrom === undefined ? undefined : new Date(query.receivedFrom),
+        receivedTo: query.receivedTo === undefined ? undefined : new Date(query.receivedTo),
+        text: query.q,
+        before: query.cursor,
+        limit: query.limit === undefined ? 50 : Number(query.limit),
+      });
+      return { items: page.items.map(messageView), nextCursor: page.nextCursor };
+    },
+  );
 
   app.withTypeProvider<ZodTypeProvider>().get(
     "/messages/:id",

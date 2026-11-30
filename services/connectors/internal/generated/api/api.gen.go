@@ -234,6 +234,14 @@ type MessageDirection string
 // MessageState Where the message is in its processing (docs/architecture.md). The intake records `received` or `duplicate`.
 type MessageState string
 
+// MessageList defines model for MessageList.
+type MessageList struct {
+	Items []Message `json:"items"`
+
+	// NextCursor Where the next page starts, or null on the last page.
+	NextCursor *string `json:"nextCursor"`
+}
+
 // NewApiToken defines model for NewApiToken.
 type NewApiToken struct {
 	// ExpiresInDays Lifetime of the token, 90 days unless a longer or shorter one is asked for.

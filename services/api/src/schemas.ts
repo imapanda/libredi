@@ -63,6 +63,11 @@ export const Message = z.strictObject({
   receivedAt: DateTime,
 });
 
+export const MessageList = z.strictObject({
+  items: z.array(Message),
+  nextCursor: z.string().nullable(),
+});
+
 export const ValidationIssue = z.strictObject({
   location: z.enum(["body", "querystring", "params", "headers"]),
   path: z.string().optional(),
@@ -93,4 +98,5 @@ export const COMPONENTS = {
   NewApiToken,
   CreatedApiToken,
   Message,
+  MessageList,
 } as const;
