@@ -3,7 +3,7 @@
 # mcp service. Build from the repository root, because the workspace packages are shared:
 #   docker build --file services/mcp/Dockerfile --tag libredi/mcp .
 
-FROM node:26.12.1-alpine@sha256:40cd011b55415bc894e45b02fdd5a5dfde056921b7d23a64c74f80497af48797 AS build
+FROM node:26.13.1-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS build
 WORKDIR /repo
 # Node.js 26 no longer ships Corepack: install the pnpm version pinned in package.json.
 RUN npm install --global pnpm@12.15.0
@@ -20,11 +20,15 @@ COPY packages/service-kit packages/service-kit
 COPY services/mcp services/mcp
 RUN pnpm --filter @libredi/mcp build
 
-FROM node:26.12.1-alpine@sha256:40cd011b55415bc894e45b02fdd5a5dfde056921b7d23a64c74f80497af48797 AS runtime
+FROM node:26.13.1-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS runtime
 LABEL org.opencontainers.image.title="libredi-mcp" \
       org.opencontainers.image.description="Libredi mcp service" \
       org.opencontainers.image.source="https://github.com/imapanda/libredi" \
       org.opencontainers.image.licenses="AGPL-3.0-only"
+# The image of Node.js lags behind Alpine's security fixes (OpenSSL, zlib...): take them now. The
+# service runs `node` and nothing else, so npm, whose bundled packages the scans flag, goes.
+RUN apk upgrade --no-cache && \
+    rm -rf /usr/local/lib/node_modules /usr/local/bin/npm /usr/local/bin/npx
 ENV NODE_ENV=production PORT=8080
 WORKDIR /app
 COPY --from=build /repo/services/mcp/dist ./dist
