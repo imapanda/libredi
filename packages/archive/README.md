@@ -18,7 +18,7 @@ await archive.has(sha256);
 
 | Guarantee | Filesystem | S3 |
 | --- | --- | --- |
-| Written once | Written to `.incoming`, flushed, then `link`ed to its address, which fails if it exists | `If-None-Match: *`: the server refuses to replace an object (412) |
+| Written once | Written to `.incoming`, flushed, then `link`ed to its address, which fails if it exists | `If-None-Match: *`: AWS refuses to replace an object (412). A server that ignores it, as S3Mock does, rewrites the same bytes, which changes nothing |
 | Never half written | A reader sees the address only once the file is whole | An object appears whole |
 | Same bytes at once, from several replicas | One file; the others find it | One object; the others find it |
 | Checked on read | SHA-256 of what is read, `CORRUPT` if it differs | The same, and the SHA-256 is sent on write (`x-amz-checksum-sha256`) so that the server refuses damaged bytes |
@@ -39,7 +39,9 @@ network, the server).
 ## Tests
 
 `archiveContract` (`src/contract.ts`) is one suite that every driver passes: store and read back,
-write once, the same bytes from 8 writers at once, an empty file and a 6 MB one, a file that is not
+write once, the same bytes from 8 writers at once (one of them creates the file where the storage
+refuses a second write: the filesystem, AWS; set `LIBREDI_TEST_S3_EXCLUSIVE=true` against such a
+server), an empty file and a 6 MB one, a file that is not
 there, addresses that are not addresses (`../etc/passwd`), bytes damaged behind the driver's back,
 and a fast-check property that any bytes come back as stored. `pnpm --filter @libredi/archive test`
 runs it on the filesystem; `scripts/test-archive.sh` also runs it on S3, against

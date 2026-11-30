@@ -18,6 +18,8 @@ describe.skipIf(endpoint === "")("the S3 archive", () => {
     const raw = new AwsClient({ ...credentials, service: "s3" });
     return {
       archive: new S3Archive({ endpoint, bucket: "libredi", prefix, ...credentials }),
+      // S3Mock ignores If-None-Match; AWS honours it.
+      exclusiveWrites: process.env["LIBREDI_TEST_S3_EXCLUSIVE"] === "true",
       async corrupt(sha256, bytes) {
         // An overwrite without the conditions of the driver, as an operator could.
         const response = await raw.fetch(`${endpoint}/libredi/${prefix}${sha256}`, {
@@ -38,6 +40,21 @@ describe.skipIf(endpoint === "")("the S3 archive", () => {
 });
 
 describe("the S3 archive, without a server", () => {
+  it("trims the slashes after the endpoint, however many", async () => {
+    const urls: string[] = [];
+    const archive = new S3Archive({
+      endpoint: `http://s3.test${"/".repeat(10_000)}`,
+      bucket: "b",
+      ...credentials,
+      fetch: async (request) => {
+        urls.push((request as Request).url);
+        return new Response(null, { status: 404 });
+      },
+    });
+    expect(await archive.has("a".repeat(64))).toBe(false);
+    expect(urls).toEqual([`http://s3.test/b/${"a".repeat(64)}`]);
+  });
+
   it("refuses a prefix that is not folder names", () => {
     expect(
       () => new S3Archive({ endpoint: "http://s3", bucket: "b", prefix: "../x/", ...credentials }),

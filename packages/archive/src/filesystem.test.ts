@@ -19,6 +19,7 @@ archiveContract("filesystem", () => {
   roots.push(root);
   return {
     archive: new FilesystemArchive(root),
+    exclusiveWrites: true,
     async corrupt(sha256, bytes) {
       await chmod(path(root, sha256), 0o640);
       await writeFile(path(root, sha256), bytes);

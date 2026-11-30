@@ -7,7 +7,8 @@ import { type Archive, ArchiveError, checkAddress, sha256Of, verified } from "./
  *
  * - A file is written with `If-None-Match: *`, so that the server refuses to replace an object
  *   (412): two writers of the same bytes end with one object. A server that ignores the header
- *   would let the second write the same bytes again, which changes nothing.
+ *   (S3Mock, older servers) lets the second write the same bytes again, which changes nothing
+ *   but tells both writers that they created the file. AWS honours it (since 2024).
  * - The SHA-256 goes with the bytes (`x-amz-checksum-sha256`), so that the server refuses bytes
  *   damaged on the way; and the bytes read are checked again, as on a filesystem.
  * - Lock the bucket against deletion and overwrite where the server can (S3 Object Lock, a
@@ -45,7 +46,10 @@ export class S3Archive implements Archive {
       region: options.region,
       service: "s3",
     });
-    this.#base = `${options.endpoint.replace(/\/+$/, "")}/${encodeURIComponent(options.bucket)}/${prefix}`;
+    // Without its trailing slashes; a loop, as a regular expression would be slow on many of them.
+    let end = options.endpoint.length;
+    while (end > 0 && options.endpoint[end - 1] === "/") end--;
+    this.#base = `${options.endpoint.slice(0, end)}/${encodeURIComponent(options.bucket)}/${prefix}`;
     this.#fetch = options.fetch ?? fetch;
   }
 

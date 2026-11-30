@@ -11,6 +11,8 @@ import { type Archive, ArchiveError, sha256Of } from "./archive.ts";
 
 export interface ArchiveUnderTest {
   readonly archive: Archive;
+  /** The storage refuses a second write of an address (a filesystem, AWS S3; not S3Mock). */
+  readonly exclusiveWrites: boolean;
   corrupt(sha256: string, bytes: Uint8Array): Promise<void>;
 }
 
@@ -44,10 +46,12 @@ export function archiveContract(name: string, make: () => ArchiveUnderTest): voi
     });
 
     it("stores the same bytes once when they are written at the same moment", async () => {
-      const { archive } = make();
+      const { archive, exclusiveWrites } = make();
       const bytes = randomBytes(64 * 1024);
       const results = await Promise.all(Array.from({ length: 8 }, () => archive.put(bytes)));
-      expect(results.filter((r) => r.created).length).toBeLessThanOrEqual(1);
+      // Every writer succeeds; where the storage refuses a second write, only one created the file.
+      expect(results.every((r) => r.sha256 === sha256Of(bytes))).toBe(true);
+      if (exclusiveWrites) expect(results.filter((r) => r.created).length).toBe(1);
       expect(await archive.get(sha256Of(bytes))).toEqual(new Uint8Array(bytes));
     });
 
