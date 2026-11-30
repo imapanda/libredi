@@ -1,0 +1,125 @@
+# Install
+
+How to install what Libredi can do today, on one machine. Libredi is not ready for production
+traffic: the services of the stack start, answer health checks and scale, but do not process
+messages yet (that is [milestone 3](roadmap.md)). What works today is the command line and the
+local MCP server. This page will grow with each milestone; it promises nothing about hosting.
+
+| What | Works today | Section |
+| --- | --- | --- |
+| `libredi inspect`: show and validate an EDIFACT file | yes | [Command line](#command-line) |
+| `libredi test`: run the fixtures of a mapping in the sandbox | yes | [Command line](#command-line) |
+| `libredi registry build`: build the EDIFACT definition registry | yes | [Registry](#the-edifact-registry) |
+| Local MCP server for Claude Code or Claude Desktop | yes | [Local MCP server](mcp-local.md) |
+| The stack: PostgreSQL with pgmq, `api`, `worker`, `translator`, `mcp`, `connectors`, reverse proxy | starts, answers `/healthz`, scales; no message processing yet | [The stack](#the-stack-with-docker-compose) |
+
+## Command line
+
+Requirements: Git, [Node.js 26.12.1](https://nodejs.org/) and pnpm 12.15.0
+(`npm install --global pnpm@12.15.0`), on Linux, macOS or Windows. The versions are pinned:
+pnpm refuses another major version of Node.js.
+
+```bash
+git clone https://github.com/imapanda/libredi.git
+cd libredi
+pnpm install
+pnpm --filter @libredi/cli libredi --help
+```
+
+```bash
+pnpm --filter @libredi/cli libredi inspect ~/edi/orders.edi
+pnpm --filter @libredi/cli libredi inspect ~/edi/orders.edi --registry ~/.local/share/libredi/registry
+pnpm --filter @libredi/cli libredi test contracts/mapping/examples/order-to-csv.mapping.yaml
+```
+
+There is no package to install yet: the program runs from the clone. Its options, outputs and exit
+statuses are in the [CLI README](../packages/cli/README.md). To update, `git pull` then
+`pnpm install`.
+
+### The EDIFACT registry
+
+Without a registry, `inspect` checks the syntax and the envelopes of a file only. To check the
+messages themselves (segments, data elements, code lists), build the registry of your directories
+once. Libredi does not ship it: the UN/EDIFACT licence forbids distributing a modified directory, so
+each installation downloads the official files from the UN/ECE and builds its own
+([ADR 7](adr/0007-standards-licensing.md)).
+
+```bash
+pnpm --filter @libredi/cli libredi registry build --out ~/.local/share/libredi/registry
+```
+
+The [registry generator](registry-generator.md) page explains the download, the checksums and the
+offline mode, for a machine without Internet access.
+
+## The stack with Docker Compose
+
+Requirements: a Linux server or a workstation with Docker Engine 28 or later and Compose v2, and
+Git. Older engines can expose a port published on `127.0.0.1` to other hosts of the same network.
+
+```bash
+git clone https://github.com/imapanda/libredi.git
+cd libredi
+scripts/init-env.sh                       # once: creates .env with a random database password
+docker compose up --build --wait          # builds the images, starts, waits until healthy
+curl http://127.0.0.1:8080/api/healthz    # {"status":"ok","service":"api"}
+```
+
+`scripts/init-env.sh` copies `.env.example` to `.env` with a random PostgreSQL password, and never
+overwrites an existing `.env`. Keep that file out of Git and backed up with the database: the
+password is needed to reach the data.
+
+| Setting in `.env` | Default | Meaning |
+| --- | --- | --- |
+| `POSTGRES_PASSWORD` | none: required | Password of the PostgreSQL user `libredi` |
+| `LIBREDI_PORT` | `8080` | Port of the reverse proxy, published on `127.0.0.1` only |
+| `LIBREDI_HOSTS` | `localhost 127.0.0.1` | Host names the proxy answers to; any other gets HTTP 421 |
+
+What runs:
+
+- The reverse proxy (Caddy) is the only container with a port on the host, on `127.0.0.1`. It
+  routes `/api/*` to `api` and `/mcp/*` to `mcp`.
+- PostgreSQL keeps its data in the Compose volume `libredi_postgres-data`. The `translator` cannot
+  reach the database, and only `connectors` can reach the Internet; `scripts/smoke-compose.sh`
+  checks these rules.
+- The services of Libredi run read-only, without capabilities and as non-root users; every
+  container restarts unless stopped.
+
+Everyday commands:
+
+```bash
+docker compose ps                                       # state and health of each service
+docker compose logs --follow worker                     # the logs of a service (JSON lines)
+docker compose up --wait --scale worker=3 --scale translator=2
+docker compose down                                     # stop; the data volume stays
+```
+
+To update: `git pull`, then `docker compose up --build --wait`.
+
+### Reaching it from another machine
+
+The proxy listens on `127.0.0.1` on purpose. To reach Libredi from elsewhere, put your own reverse
+proxy or tunnel in front of it, with TLS and access control, and add its host name to
+`LIBREDI_HOSTS`. There is no login yet: do not expose the stack to the Internet.
+
+### Backup
+
+The state is the PostgreSQL database. Until the backup tooling of milestone 7, a dump does it:
+
+```bash
+docker compose exec -T postgres pg_dump --username=libredi --format=custom libredi > libredi.dump
+```
+
+### Remove
+
+```bash
+docker compose down --volumes    # also deletes the database
+```
+
+## Not yet
+
+- Processing messages end to end (receive, translate, deliver, acknowledge): milestone 3 onwards.
+- Partner transports (SFTP, AS2, HTTP, email) and the web console: milestones 4 and 5.
+- Several machines (Kubernetes, Helm), managed PostgreSQL and S3 archive in production: later
+  milestones; the services are built for it ([architecture](architecture.md#where-it-runs)), but
+  it is not documented or tested yet.
+- A hosted offer: not available.
