@@ -36,7 +36,20 @@ export interface AlertSettings {
   readonly channels: readonly Channel[];
 }
 
-const EMAIL = /^[^\s@<>()",;:\\[\]]+@[^\s@<>()",;:\\[\]]+\.[^\s@<>()",;:\\[\]]+$/;
+/** What an address may not hold: spaces, controls, and what would start a header or a list. */
+const FORBIDDEN = /[\s<>()",;:\\[\]]/;
+
+/**
+ * A plain address `local@domain.tld`, checked without a regular expression that backtracks: one
+ * `@`, nothing forbidden, and a domain of non-empty labels.
+ */
+function isEmail(address: string): boolean {
+  if (address.length > 254 || FORBIDDEN.test(address)) return false;
+  const at = address.indexOf("@");
+  if (at < 1 || at !== address.lastIndexOf("@")) return false;
+  const labels = address.slice(at + 1).split(".");
+  return labels.length >= 2 && labels.every((label) => label.length > 0);
+}
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
 function webUrl(value: string): URL | undefined {
@@ -74,7 +87,7 @@ export function checkSettings(settings: AlertSettings): string[] {
     if (channel.type === "email") {
       if (channel.to.length === 0) problems.push(`${at}: an email channel needs an address`);
       for (const address of channel.to) {
-        if (!EMAIL.test(address) || address.length > 254) {
+        if (!isEmail(address)) {
           problems.push(`${at}: ${JSON.stringify(address)} is not an email address`);
         }
       }

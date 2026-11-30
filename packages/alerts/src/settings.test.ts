@@ -72,6 +72,30 @@ describe("alert settings", () => {
     expect(problems.join("\n")).toContain(problem);
   });
 
+  it("checks email addresses quickly, whatever their length", () => {
+    const slow = `!@!.${"!.".repeat(50_000)}`;
+    const started = performance.now();
+    expect(checkSettings({ ...settings, channels: [{ type: "email", to: [slow] }] })).toHaveLength(
+      1,
+    );
+    expect(performance.now() - started).toBeLessThan(100);
+    const accepted = ["a@example.com", "first.last+edi@sub.example.co.uk"];
+    const refused = [
+      "a@b",
+      "@example.com",
+      "a@@example.com",
+      "a@example..com",
+      "a@example.com.",
+      "a b@example.com",
+    ];
+    expect(checkSettings({ ...settings, channels: [{ type: "email", to: accepted }] })).toEqual([]);
+    for (const address of refused) {
+      expect(
+        checkSettings({ ...settings, channels: [{ type: "email", to: [address] }] }),
+      ).toHaveLength(1);
+    }
+  });
+
   it("lets a local relay receive webhooks over http", () => {
     const local = { type: "webhook", url: "http://127.0.0.1:9000/alerts", secret: SECRET } as const;
     expect(checkSettings({ ...settings, channels: [local] })).toEqual([]);
