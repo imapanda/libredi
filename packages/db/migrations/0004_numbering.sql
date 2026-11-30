@@ -56,5 +56,9 @@ $$;
 REVOKE ALL ON FUNCTION api.allocate_reference FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION api.allocate_reference TO libredi_api, libredi_worker;
 
--- The api sets up counters (prefix, width, a starting number agreed with the partner).
-GRANT SELECT, INSERT, UPDATE ON api.reference_counters TO libredi_api;
+-- The api sets up counters: a prefix, a width, and a starting number agreed with the partner when
+-- it creates the counter. Afterwards it may change how numbers are written, never the next number:
+-- going back would reuse references. Any call of api.allocate_reference that commits uses a number,
+-- by contract; the unique index of api.interchanges refuses a reference used twice.
+GRANT SELECT, INSERT ON api.reference_counters TO libredi_api;
+GRANT UPDATE (prefix, width) ON api.reference_counters TO libredi_api;

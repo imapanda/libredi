@@ -74,38 +74,45 @@ describe.skipIf(TEST_DATABASE_URL === "")("api.allocate_reference", () => {
         fc.array(
           fc.record({
             kind: fc.constantFrom("interchange", "message"),
+            // Two partners at once: their counters are independent and do not wait for each other.
+            partner: fc.constantFrom(0, 1),
             commit: fc.boolean(),
             pauseMs: fc.integer({ min: 0, max: 3 }),
           }),
           { minLength: 1, maxLength: 40 },
         ),
         async (operations) => {
-          // A partner per run, so that each run starts its counters at 1.
-          const partner = Number(
-            (await pool.query("INSERT INTO api.partners (name) VALUES ('Run') RETURNING id"))
-              .rows[0]?.id,
+          // New partners for each run, so that each run starts its counters at 1.
+          const { rows: created } = await pool.query<{ id: string }>(
+            "INSERT INTO api.partners (name) VALUES ('Run A'), ('Run B') RETURNING id",
           );
+          const partners = created.map((row) => Number(row.id));
           await Promise.all(
-            operations.map((op) => allocate(partner, op.kind, op.commit, op.pauseMs)),
+            operations.map((op) =>
+              allocate(partners[op.partner] as number, op.kind, op.commit, op.pauseMs),
+            ),
           );
-          for (const kind of ["interchange", "message"]) {
-            const committed = operations.filter((op) => op.kind === kind && op.commit).length;
-            const { rows } = await pool.query<{ reference: string }>(
-              "SELECT reference FROM public.allocated WHERE partner_id = $1 AND kind = $2",
-              [partner, kind],
-            );
-            const numbers = rows.map((row) => Number(row.reference)).sort((a, b) => a - b);
-            expect(numbers).toEqual(Array.from({ length: committed }, (_, i) => i + 1));
-            const next = await pool.query<{ next_value: string }>(
-              "SELECT next_value FROM api.reference_counters WHERE partner_id = $1 AND kind = $2",
-              [partner, kind],
-            );
-            // A counter first used by a transaction that rolled back is not there at all.
-            expect(Number(next.rows[0]?.next_value ?? 1)).toBe(committed + 1);
-          }
+          for (const [index, partner] of partners.entries())
+            for (const kind of ["interchange", "message"]) {
+              const committed = operations.filter(
+                (op) => op.partner === index && op.kind === kind && op.commit,
+              ).length;
+              const { rows } = await pool.query<{ reference: string }>(
+                "SELECT reference FROM public.allocated WHERE partner_id = $1 AND kind = $2",
+                [partner, kind],
+              );
+              const numbers = rows.map((row) => Number(row.reference)).sort((a, b) => a - b);
+              expect(numbers).toEqual(Array.from({ length: committed }, (_, i) => i + 1));
+              const next = await pool.query<{ next_value: string }>(
+                "SELECT next_value FROM api.reference_counters WHERE partner_id = $1 AND kind = $2",
+                [partner, kind],
+              );
+              // A counter first used by a transaction that rolled back is not there at all.
+              expect(Number(next.rows[0]?.next_value ?? 1)).toBe(committed + 1);
+            }
         },
       ),
-      { numRuns: 25 },
+      { numRuns: 30 },
     );
   });
 

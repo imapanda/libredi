@@ -35,18 +35,18 @@ describe.skipIf(TEST_DATABASE_URL === "")("the schema", () => {
       }
     });
 
-  /** Inserts, as the api, a message and returns its id. */
-  const message = async (content: string, extra = ""): Promise<number> => {
+  /** Inserts a message and returns its id; `extra` gives its state and duplicate_of. */
+  const message = async (content: string, extra = ""): Promise<string> => {
     await client.query(
       "INSERT INTO api.archive_objects (sha256, size) VALUES ($1, 1) ON CONFLICT DO NOTHING",
       [sha(content)],
     );
-    const { rows } = await client.query<{ id: number }>(
+    const { rows } = await client.query<{ id: string }>(
       `INSERT INTO api.messages (environment_id, direction, partner_id, file_sha256${extra === "" ? "" : ", state, duplicate_of"})
         VALUES ($1, 'inbound', $2, $3${extra === "" ? "" : `, ${extra}`}) RETURNING id`,
       [environment, partner, sha(content)],
     );
-    return Number(rows[0]?.id);
+    return String(rows[0]?.id);
   };
 
   beforeAll(async () => {
@@ -79,24 +79,60 @@ describe.skipIf(TEST_DATABASE_URL === "")("the schema", () => {
     it("allows one original per content, and records a resend as its duplicate", async () => {
       const original = await message("same bytes");
       expect(await sqlState(() => message("same bytes"))).toBe("23505");
-      const resend = await message("same bytes", `'duplicate', ${original}`);
-      expect(resend).toBeGreaterThan(original);
-      expect(await sqlState(() => message("other bytes", `'parsed', ${original}`))).toBe("23514");
+      const resend = await message("same bytes", `'duplicate', '${original}'`);
+      expect(resend > original).toBe(true);
+      // A duplicate has an original, and only a duplicate has one; a message is not its own.
+      expect(await sqlState(() => message("other bytes", `'received', '${original}'`))).toBe(
+        "23514",
+      );
+      expect(await sqlState(() => message("other bytes", "'duplicate', NULL"))).toBe("23514");
+      // A message enters as received or duplicate, never further on.
+      expect(await sqlState(() => message("other bytes", "'acknowledged', NULL"))).toBe("23514");
+    });
+
+    it("tells partners apart: the same bytes from two partners are two originals", async () => {
+      const other = Number(
+        (await client.query("INSERT INTO api.partners (name) VALUES ('Other') RETURNING id"))
+          .rows[0]?.id,
+      );
+      await message("price list");
+      await client.query(
+        "INSERT INTO api.messages (environment_id, direction, partner_id, file_sha256) VALUES ($1, 'inbound', $2, $3)",
+        [environment, other, sha("price list")],
+      );
+      // Without a partner, still one original: NULLS NOT DISTINCT.
+      const noPartner = () =>
+        client.query(
+          "INSERT INTO api.messages (environment_id, direction, file_sha256) VALUES ($1, 'inbound', $2)",
+          [environment, sha("price list")],
+        );
+      await noPartner();
+      expect(await sqlState(noPartner)).toBe("23505");
     });
 
     it("allows one original interchange per sender, recipient and control reference", async () => {
       const first = await message("interchange A");
       const second = await message("interchange B");
-      const insert = (messageId: number, duplicateOf: number | null) =>
+      const insert = (messageId: string, duplicateOf: number | null, environmentId = environment) =>
         client.query(
           `INSERT INTO api.interchanges (message_id, position, environment_id, direction, sender_id, sender_qualifier,
             recipient_id, recipient_qualifier, control_reference, duplicate_of)
             VALUES ($1, 1, $2, 'inbound', '9520000000011', '14', '9520000000035', '14', 'IC000101', $3) RETURNING id`,
-          [messageId, environment, duplicateOf],
+          [messageId, environmentId, duplicateOf],
         );
       const original = Number((await insert(first, null)).rows[0]?.id);
       expect(await sqlState(() => insert(second, null))).toBe("23505");
       expect(await sqlState(() => insert(second, original))).toBeNull();
+      // An interchange is in the environment of its message: it cannot claim another to escape.
+      const production = Number(
+        (
+          await client.query(
+            "INSERT INTO api.environments (key, name) VALUES ('production', 'Production') RETURNING id",
+          )
+        ).rows[0]?.id,
+      );
+      const third = await message("interchange C");
+      expect(await sqlState(() => insert(third, null, production))).toBe("23503");
     });
   });
 
@@ -127,6 +163,51 @@ describe.skipIf(TEST_DATABASE_URL === "")("the schema", () => {
       ]);
       const state = await client.query("SELECT state FROM api.messages WHERE id = $1", [id]);
       expect(state.rows[0]?.state).toBe("acknowledged");
+    });
+
+    it("keeps a message in the environment of its flow, and its updates on their page (HOT)", async () => {
+      const id = await message("hot");
+      const other = Number(
+        (
+          await client.query(
+            "INSERT INTO api.environments (key, name) VALUES ('other', 'Other') RETURNING id",
+          )
+        ).rows[0]?.id,
+      );
+      const flow = Number(
+        (
+          await client.query(
+            "INSERT INTO api.flows (environment_id, partner_id, name, direction, message_type, message_version) VALUES ($1, $2, 'f', 'inbound', 'ORDERS', 'D.96A') RETURNING id",
+            [other, partner],
+          )
+        ).rows[0]?.id,
+      );
+      expect(
+        await as(
+          "libredi_worker",
+          "SELECT api.record_transition($1, 'received', 'parsed', 'worker', NULL, $2)",
+          [id, flow],
+        ),
+      ).toBe("23503");
+      const counts = async () =>
+        (
+          await client.query<{ updated: string; hot: string }>(
+            "SELECT pg_stat_get_xact_tuples_updated('api.messages'::regclass) AS updated, pg_stat_get_xact_tuples_hot_updated('api.messages'::regclass) AS hot",
+          )
+        ).rows[0];
+      await client.query("BEGIN");
+      const before = await counts();
+      for (const [from, to] of [
+        ["received", "parsed"],
+        ["parsed", "validated"],
+        ["validated", "mapped"],
+      ]) {
+        await client.query("SELECT api.record_transition($1, $2, $3, 'worker')", [id, from, to]);
+      }
+      const after = await counts();
+      await client.query("ROLLBACK");
+      expect(Number(after?.updated) - Number(before?.updated)).toBe(3);
+      expect(Number(after?.hot) - Number(before?.hot)).toBe(3);
     });
 
     it("refuses a move the lifecycle does not have, and a message no longer in the state given", async () => {
@@ -191,6 +272,22 @@ describe.skipIf(TEST_DATABASE_URL === "")("the schema", () => {
       expect(await as("libredi_api", "UPDATE api.audit_log SET actor = 'x'")).toBe("42501");
       expect(await as("libredi_api", "DELETE FROM api.audit_log")).toBe("42501");
       expect(await as("libredi_api", "DELETE FROM api.messages")).toBe("42501");
+      expect(
+        await as(
+          "libredi_api",
+          "INSERT INTO api.transitions (message_id, from_state, to_state, component) SELECT id, 'received', 'parsed', 'api' FROM api.messages LIMIT 1",
+        ),
+      ).toBe("42501");
+      expect(
+        await as(
+          "libredi_api",
+          "INSERT INTO api.messages (environment_id, direction, error) VALUES (1, 'inbound', '{}')",
+        ),
+      ).toBe("42501");
+      expect(await as("libredi_api", "UPDATE api.reference_counters SET next_value = 1")).toBe(
+        "42501",
+      );
+      expect(await as("libredi_api", "UPDATE api.reference_counters SET width = 6")).toBeNull();
     });
 
     it("keeps every service out of the schemas of the others, and of public", async () => {
@@ -203,7 +300,13 @@ describe.skipIf(TEST_DATABASE_URL === "")("the schema", () => {
       await client.query("BEGIN");
       await client.query("SET LOCAL ROLE libredi_owner");
       await client.query("SELECT pgmq.create('translate')");
+      await client.query("SELECT api.grant_queue('translate', 'libredi_api')");
+      await client.query("SELECT api.grant_queue('translate', 'libredi_worker')");
       await client.query("COMMIT");
+      // A service that was not given the queue cannot read it.
+      expect(await as("libredi_connectors", "SELECT * FROM pgmq.read('translate', 30, 1)")).toBe(
+        "42501",
+      );
       expect(
         await as("libredi_api", `SELECT pgmq.send('translate', '{"type": "translate"}')`),
       ).toBeNull();

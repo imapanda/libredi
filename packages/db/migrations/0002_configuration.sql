@@ -52,7 +52,9 @@ CREATE TABLE api.endpoints (
   enabled boolean NOT NULL DEFAULT true,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
-  UNIQUE (environment_id, name)
+  UNIQUE (environment_id, name),
+  -- For the composite foreign keys that keep a message in the environment of its endpoint.
+  UNIQUE (id, environment_id)
 );
 CREATE INDEX ON api.endpoints (partner_id);
 
@@ -113,16 +115,20 @@ CREATE TABLE api.flows (
   message_version text NOT NULL CHECK (length(message_version) BETWEEN 1 AND 17),
   association_code text NOT NULL DEFAULT '',
   -- Where an inbound flow reads and an outbound flow writes, and the other side.
-  source_endpoint_id bigint REFERENCES api.endpoints,
-  destination_endpoint_id bigint REFERENCES api.endpoints,
+  source_endpoint_id bigint,
+  destination_endpoint_id bigint,
   validation text NOT NULL DEFAULT 'strict' CHECK (validation IN ('strict', 'lenient')),
   acknowledgement text NOT NULL DEFAULT 'none' CHECK (acknowledgement IN ('none', 'contrl')),
   settings jsonb NOT NULL DEFAULT '{}' CHECK (jsonb_typeof(settings) = 'object'),
   enabled boolean NOT NULL DEFAULT true,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
+  FOREIGN KEY (source_endpoint_id, environment_id) REFERENCES api.endpoints (id, environment_id),
+  FOREIGN KEY (destination_endpoint_id, environment_id) REFERENCES api.endpoints (id, environment_id),
   -- One flow decides what to do with a given message from or to a partner.
-  UNIQUE (environment_id, partner_id, direction, message_type, message_version, association_code)
+  UNIQUE (environment_id, partner_id, direction, message_type, message_version, association_code),
+  -- For the composite foreign keys that keep a message in the environment of its flow.
+  UNIQUE (id, environment_id)
 );
 CREATE INDEX ON api.flows (partner_id);
 

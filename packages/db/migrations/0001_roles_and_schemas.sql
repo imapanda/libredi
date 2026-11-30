@@ -20,7 +20,7 @@ BEGIN
     IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = name) THEN
       BEGIN
         EXECUTE format('CREATE ROLE %I NOLOGIN', name);
-      EXCEPTION WHEN duplicate_object THEN
+      EXCEPTION WHEN duplicate_object OR unique_violation THEN
         -- Another database of the cluster created it at the same moment.
         NULL;
       END;
@@ -33,7 +33,11 @@ $roles$;
 DO $member$
 BEGIN
   IF NOT pg_catalog.pg_has_role(current_user, 'libredi_owner', 'MEMBER') THEN
-    EXECUTE format('GRANT libredi_owner TO %I', current_user);
+    BEGIN
+      EXECUTE format('GRANT libredi_owner TO %I', current_user);
+    EXCEPTION WHEN duplicate_object OR unique_violation THEN
+      NULL;
+    END;
   END IF;
 END
 $member$;
@@ -66,15 +70,31 @@ BEGIN
   END IF;
 END
 $pgmq$;
--- Queues are created by migrations, as the owner (pgmq.create makes a table for each queue);
--- the services use them.
+-- Queues are created by migrations, as the owner (pgmq.create makes two tables for each queue),
+-- and each migration that creates one grants it to the services that send to it or read it, and
+-- to no other: pgmq functions run with the rights of their caller, so a service can only touch
+-- the queues it was given. api.grant_queue does it.
 GRANT USAGE, CREATE ON SCHEMA pgmq TO libredi_owner;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA pgmq TO libredi_owner;
 GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA pgmq TO libredi_owner;
 GRANT USAGE ON SCHEMA pgmq TO libredi_api, libredi_worker, libredi_connectors;
 GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA pgmq TO libredi_api, libredi_worker, libredi_connectors;
-GRANT SELECT ON ALL TABLES IN SCHEMA pgmq TO libredi_api, libredi_worker, libredi_connectors;
-ALTER DEFAULT PRIVILEGES FOR ROLE libredi_owner IN SCHEMA pgmq
-  GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO libredi_api, libredi_worker, libredi_connectors;
-ALTER DEFAULT PRIVILEGES FOR ROLE libredi_owner IN SCHEMA pgmq
-  GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO libredi_api, libredi_worker, libredi_connectors;
+-- The list of queues, which pgmq reads in send and read.
+GRANT SELECT ON pgmq.meta TO libredi_api, libredi_worker, libredi_connectors;
+
+-- Gives a service the tables of one queue. Run by migrations, as the owner.
+CREATE FUNCTION api.grant_queue(p_queue text, p_role text) RETURNS void
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF p_role NOT IN ('libredi_api', 'libredi_worker', 'libredi_connectors') THEN
+    RAISE EXCEPTION '% is not the role of a service', p_role;
+  END IF;
+  EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON pgmq.%I, pgmq.%I TO %I',
+    'q_' || p_queue, 'a_' || p_queue, p_role);
+  EXECUTE format('GRANT USAGE, SELECT ON SEQUENCE pgmq.%I TO %I', 'q_' || p_queue || '_msg_id_seq', p_role);
+END
+$$;
+ALTER FUNCTION api.grant_queue OWNER TO libredi_owner;
+REVOKE ALL ON FUNCTION api.grant_queue FROM PUBLIC;

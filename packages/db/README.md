@@ -53,7 +53,9 @@ another. [`0001`](migrations/0001_roles_and_schemas.sql) creates:
 | `libredi_worker` | `worker` | Its own tables; in `api`, only `record_transition` and `allocate_reference` |
 | `libredi_connectors` | `connectors` | Its own tables (cursors, files seen on remote servers, to come) |
 
-All three use the pgmq queues; queues are created by migrations, as the owner.
+Queues are created by migrations, as the owner, and each is granted (`api.grant_queue`) only to
+the services that send to it or read it: pgmq functions run with the rights of their caller, so a
+service cannot read or delete the jobs of a queue it was not given.
 
 - **Group roles without a login.** A deployment creates the login roles and makes each a member
   of its group, so that no password is in a migration and a password can be changed without one:
@@ -70,8 +72,11 @@ All three use the pgmq queues; queues are created by migrations, as the owner.
   per state change also saves round trips (load-test question 3). The reads the worker needs (a
   message, its flow) will be functions of the same kind, added with the worker.
 - **No object in `public`**, which every role could otherwise create objects in.
-- Even the api changes a message's state only through the function (column privileges), so the
-  lifecycle is enforced the same way for both services. The audit log can only be added to.
+- Even the api changes a message's state only through the function, so the lifecycle has one
+  gate: it inserts a message only as `received` (or `duplicate` of an original, checked by a
+  trigger) through column privileges, cannot update `state` or `error`, and cannot write
+  `transitions`, which only the function writes. The audit log can only be added to. Counters
+  can be set up, but their next number never moved back.
 
 ## Tables
 
@@ -95,7 +100,7 @@ What a flow file says beyond that (the ERP format, the envelope of outbound inte
 | Table | Is | Why this way |
 | --- | --- | --- |
 | `archive_objects` | a file of the content-addressed archive | Stored once by SHA-256, whatever refers to it (ADR 5); the bytes are in the archive, the row says they are there |
-| `messages` | a file received or produced, the unit that goes through the states | Recorded before receipt is acknowledged (reliability rule 1); one row updated at each step |
+| `messages` | a file received or produced, the unit that goes through the states | Recorded before receipt is acknowledged (reliability rule 1); one row updated at each step, on its page (HOT). Its id is a UUID version 7, as `messageId` in the job envelope (`contracts/jobs`): ordered by time like a sequence, and safe to show |
 | `interchanges` | the interchanges (UNB to UNZ) of a message | Sender, recipient and control reference: the second duplicate key, and what outbound numbering writes |
 | `documents` | the documents of a message (UNH to UNT, or ERP documents) | What a mapping reads or writes, with its canonical document in the archive |
 | `message_files` | rendered ERP files, CONTRL sent or received | Links to the archive, by role |
@@ -103,10 +108,15 @@ What a flow file says beyond that (the ERP format, the envelope of outbound inte
 | `message_states`, `state_moves` | the lifecycle of `docs/architecture.md` | Data, so that the foreign key of `transitions` refuses a move the lifecycle does not have |
 
 - **Duplicates are refused by the database** (#77, ADR 5): a partial unique index allows one
-  original per environment, direction and content hash, and one original interchange per
-  environment, direction, sender, recipient and control reference. A resend is still recorded,
+  original per environment, direction, partner and content hash (two partners may send the same
+  bytes; a message whose partner is not known yet counts as one partner, `NULLS NOT DISTINCT`), and
+  one original interchange per environment, direction, sender, recipient and control reference. A resend is still recorded,
   with `duplicate_of`, so that it can be seen and explained; a row that is a duplicate is outside
-  the unique indexes. Outbound, the same index is the last guard against a reference used twice.
+  the unique indexes. A message is a duplicate if and only if it has an original, never itself;
+  an interchange's `duplicate_of` is set when it is recorded and cannot be changed afterwards. Outbound, the same index is the last guard against a reference used twice.
+- **One environment per message**: composite foreign keys tie a message to the environment of its
+  flow and endpoint, and an interchange to the environment and direction of its message, so that
+  no row can claim another environment to escape a duplicate index or reach another flow.
 - **The lifecycle is enforced by constraints**: a state is a row of `message_states`, a move a row
   of `state_moves`, and `record_transition` checks that the message is in the state the caller
   believes. Of two workers that got the same job (delivery is at least once), the second gets a
@@ -115,8 +125,15 @@ What a flow file says beyond that (the ERP format, the envelope of outbound inte
   replay `failed → received`, which clears the error.
 - **Text with `CHECK`**, not enum types, for closed lists: adding a value is a migration either
   way, but a check can be changed without the restrictions of `ALTER TYPE`.
-- **`bigint` identities** for rows that grow with traffic: compact, ordered, cheap to index.
-  Whether the API shows them, or public identifiers, is the api's choice.
+- **`bigint` identities** for the other rows that grow with traffic: compact, ordered, cheap to
+  index. Messages have UUIDs because jobs and the API name them.
+- **Foreign keys to configuration are not indexed** on the tables that grow (`messages.flow_id`,
+  `endpoint_id`, `transitions.flow_id`...): an index there costs a write per message, and is only
+  needed to delete the parent row, which the services cannot do (configuration is deactivated, not
+  deleted). Foreign keys between growing tables are indexed.
+- **`record_transition` records who**: the component the caller names and the login role it
+  connected as (`session_user`), the flow of the message after the move, and the mapping versions.
+  An error goes only with a move to `failed`, and is at most 16 KB, as is `detail`.
 
 ### Numbering ([`0004`](migrations/0004_numbering.sql))
 
@@ -150,7 +167,7 @@ schema with the same write pattern. Its findings shaped these choices:
 
 | Finding | In this schema |
 | --- | --- |
-| `messages` updates were 98 % HOT, because no index is on `state` (finding 6, question 8) | No index on `state`. One partial index on failed messages (`messages_failed`), which a message enters or leaves rarely, so the steps between stay HOT. Stuck messages are found by time (`received_at`), not by state |
+| `messages` updates were 98 % HOT, because no index is on `state` (finding 6, question 8) | No index has `state` or `updated_at`, even as a predicate (a partial index on `state = 'failed'` made every update non-HOT, as the review measured), and `fillfactor` is 80 so that each page has room. A test measures it: three steps, three HOT updates. Failed and stuck messages are found from `transitions` (BRIN on time) |
 | Commits, not CPU, are the cost: 7 write commits per message (finding 3, questions 1 to 3) | One `record_transition` call per step makes the update, the history row and the check one statement, sent with the job in the caller's transaction. How many steps are durable jobs is the worker's design |
 | The content-hash unique index is probably the costliest of `messages` (question 5) | Kept: ADR 5 asks for it and #77 for constraints. It is partial (originals only) and the hash is stored once in `archive_objects` as `bytea` (32 bytes, not 64 characters of hex). Measuring it is listed below |
 | Foreign keys cost a row lock per child insert, about 0.25 KB of WAL per message (question 6) | Kept: correctness first, at a measured small cost. `transitions` has one foreign key to `messages` and one to the moves table |
@@ -196,12 +213,16 @@ works in a database of its own, copied from a template.
   started at once apply each migration once; a failing migration leaves nothing and can be fixed;
   a changed or misnumbered migration is refused; versions from a newer release are reported.
 - **Constraints and privileges**: one original per content and per interchange reference, with
-  duplicates recorded; the whole lifecycle through `record_transition` as the worker, a move the
+  duplicates recorded, the same bytes from two partners, a message without a partner, an
+  interchange that claims another environment; a message that would enter beyond `received`;
+  the HOT updates of three steps, measured; the whole lifecycle through `record_transition` as the worker, a move the
   lifecycle does not have, a message no longer in the expected state, the error kept and cleared
-  on replay; the worker cannot read the tables of the api, the api cannot change a state directly
-  or an audit entry, no service writes in `public` or another service's schema; a queue created
-  by a migration used by the api and the worker; a promoted mapping version frozen.
+  on replay; the worker cannot read the tables of the api, the api cannot change a state directly,
+  write a transition, move a counter back or change an audit entry, no service writes in `public`
+  or another service's schema; a queue created by a migration used by the services it was granted
+  to, and refused to the others; a promoted mapping version frozen.
 - **Numbering**: a [fast-check](https://fast-check.dev) property runs up to 40 transactions at once
-  on 8 connections, each allocating as the worker, holding the counter a few milliseconds, then
-  committing or rolling back: the committed references are 1 to n with no gap and no repeat, and
-  the counter says n + 1. Also the prefix and width, and a number that does not fit.
+  on 8 connections, for two partners and both kinds of counter, each allocating as the worker,
+  holding the counter a few milliseconds, then committing or rolling back: the committed references
+  are 1 to n with no gap and no repeat, and the counter says n + 1. Also the prefix and width, and a
+  number that does not fit.

@@ -15,7 +15,7 @@ import pg from "pg";
 /** The folder of the migrations of this package. */
 export const MIGRATIONS = fileURLToPath(new URL("../migrations/", import.meta.url));
 
-/** The advisory lock of the runner, one number for every Libredi database. */
+/** The advisory lock of the runner. Advisory locks are per database: each database has its own. */
 export const MIGRATION_LOCK = 4_726_190_352_001n;
 
 const FILE = /^([0-9]{4})_([a-z0-9_]+)\.sql$/;
@@ -141,8 +141,11 @@ async function applyMissing(
     await client.query("BEGIN");
     try {
       await client.query(migration.sql);
-      // A migration may act as another role (SET LOCAL ROLE libredi_owner): record it as the runner.
+      // A migration may act as another role (SET LOCAL ROLE libredi_owner) or change a setting:
+      // record it as the runner, and start the next one from the defaults. (A migration must not
+      // COMMIT itself: it would end the transaction the runner records it in.)
       await client.query("RESET ROLE");
+      await client.query("RESET ALL");
       const durationMs = Math.round(performance.now() - started);
       await client.query(
         "INSERT INTO libredi_migrations.applied (version, name, checksum, duration_ms) VALUES ($1, $2, $3, $4)",
