@@ -1,0 +1,31 @@
+{
+  "name": "@libredi/mcp-local",
+  "version": "0.0.0",
+  "private": true,
+  "description": "A local MCP server over stdio: lets an AI assistant inspect and validate EDIFACT files, test mappings and explain validation errors, read-only, on the files of the folders it is given",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "bin": {
+    "libredi-mcp": "./src/main.ts"
+  },
+  "exports": {
+    ".": "./src/server.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "start": "node src/main.ts"
+  },
+  "dependencies": {
+    "@libredi/cli": "workspace:*",
+    "@libredi/edifact": "workspace:*",
+    "@modelcontextprotocol/server": "catalog:",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "catalog:",
+    "@types/node": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}
