@@ -1,0 +1,94 @@
+import { readdir, realpath, stat } from "node:fs/promises";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
+
+/** A problem to report to the assistant as it is: the text says what to do. */
+export class ToolProblem extends Error {
+  override readonly name = "ToolProblem";
+}
+
+/** The largest file a tool reads, in bytes. */
+export const MAX_FILE_BYTES = 64 * 1024 * 1024;
+
+/**
+ * The folders the server may read, resolved once: a tool can only name a file inside one of them,
+ * links followed, so that an assistant led astray by a file cannot read the rest of the disk.
+ */
+export class Folders {
+  readonly #roots: readonly string[];
+
+  private constructor(roots: readonly string[]) {
+    this.#roots = roots;
+  }
+
+  static async open(paths: readonly string[], cwd: string): Promise<Folders> {
+    const roots: string[] = [];
+    for (const path of paths) {
+      const real = await realpath(resolve(cwd, path)).catch(() => {
+        throw new ToolProblem(`The folder ${path} does not exist or cannot be read.`);
+      });
+      if (!(await stat(real)).isDirectory()) throw new ToolProblem(`${path} is not a folder.`);
+      roots.push(real);
+    }
+    if (roots.length === 0) throw new ToolProblem("The server needs at least one folder to read.");
+    return new Folders(roots);
+  }
+
+  get roots(): readonly string[] {
+    return this.#roots;
+  }
+
+  /**
+   * The real path of an existing path inside the folders. A relative path is looked for in each
+   * folder in turn. Refuses a path outside the folders, and one that does not exist.
+   */
+  async #resolve(path: string): Promise<string> {
+    const candidates = isAbsolute(path) ? [path] : this.#roots.map((root) => resolve(root, path));
+    let found: string | undefined;
+    for (const candidate of candidates) {
+      const real = await realpath(candidate).catch(() => undefined);
+      if (real === undefined) continue;
+      if (this.#inside(real)) return real;
+      found ??= real;
+    }
+    if (found === undefined) throw new ToolProblem(`${path} does not exist or cannot be read.`);
+    throw new ToolProblem(
+      `${path} is outside the folders this server may read. Copy it into one of them, or start the server with its folder.`,
+    );
+  }
+
+  /** The real path of a regular file inside the folders, no larger than MAX_FILE_BYTES. */
+  async file(path: string): Promise<string> {
+    const real = await this.#resolve(path);
+    const info = await stat(real);
+    if (!info.isFile()) throw new ToolProblem(`${path} is not a file.`);
+    if (info.size > MAX_FILE_BYTES) {
+      throw new ToolProblem(`${path} is larger than ${MAX_FILE_BYTES / 1024 / 1024} MB.`);
+    }
+    return real;
+  }
+
+  /**
+   * The registry files a path names: the file itself, or the `.json` files of a folder (hidden ones
+   * left out), as `libredi inspect --registry` reads them. Each is checked like `file`, so a link
+   * in the folder cannot lead outside the folders of the server.
+   */
+  async registries(path: string): Promise<string[]> {
+    const real = await this.#resolve(path);
+    if (!(await stat(real)).isDirectory()) return [await this.file(real)];
+    const names = (await readdir(real))
+      .filter((name) => name.endsWith(".json") && !name.startsWith("."))
+      .sort();
+    const files: string[] = [];
+    for (const name of names) files.push(await this.file(join(real, name)));
+    if (files.length === 0)
+      throw new ToolProblem(`The folder ${path} holds no registry (.json file).`);
+    return files;
+  }
+
+  #inside(real: string): boolean {
+    return this.#roots.some((root) => {
+      const rest = relative(root, real);
+      return rest === "" || (!rest.startsWith(`..${sep}`) && rest !== ".." && !isAbsolute(rest));
+    });
+  }
+}
