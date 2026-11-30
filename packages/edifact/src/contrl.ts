@@ -2,6 +2,7 @@ import { CharacterChecker, type CharacterSet, encodeText, findUnencodable } from
 import { ParseError, TokenizeError } from "./errors.ts";
 import type { IssueCode } from "./issues.ts";
 import { type ParseOptions, parseMessages } from "./parser.ts";
+import type { Separators } from "./separators.ts";
 import {
   type ElementData,
   type InterchangeData,
@@ -141,16 +142,34 @@ const SIMPLE_ELEMENTS: Readonly<Record<string, readonly number[]>> = {
   UNT: [1, 2],
 };
 
-/** A value taken from the interchange answered, as it can be written in the set: what cannot is "?". */
-function echo(value: string, set: CharacterSet): string {
-  if (findUnencodable(value, set) === -1) {
-    return value;
-  }
-  let out = "";
-  for (const char of value) {
-    out += findUnencodable(char, set) === -1 ? char : "?";
-  }
-  return out;
+/**
+ * A value taken from the interchange answered, as the CONTRL may hold it: a character that the set
+ * does not allow in data, or cannot encode (a control character, a lowercase letter in UNOA, a
+ * letter outside the set), is "?". The file answered may hold such a character and be rejected for
+ * it; the answer must not repeat it, or the CONTRL would not be valid itself.
+ */
+function echoer(set: CharacterSet, separators: Separators): (value: string) => string {
+  const checker = new CharacterChecker(set, separators);
+  const allowed = (char: string): boolean => {
+    if (findUnencodable(char, set) !== -1) {
+      return false;
+    }
+    const bytes = encodeText(char, set);
+    return checker.find(bytes, 0, bytes.length) === -1;
+  };
+  return (value) => {
+    let out = "";
+    let changed = false;
+    for (const char of value) {
+      if (allowed(char)) {
+        out += char;
+      } else {
+        out += "?";
+        changed = true;
+      }
+    }
+    return changed ? out : value;
+  };
 }
 
 function position(note: ErrorNote): ElementData | null {
@@ -179,11 +198,8 @@ function codeOf(note: ErrorNote): string {
 }
 
 /** The UCM of a message, and the UCS and UCD after it when the error is in its body. */
-function messageSegments(summary: MessageSummary, set: CharacterSet): SegmentData[] {
-  const head: ElementData[] = [
-    echo(summary.reference, set),
-    summary.identifier.slice(0, 4).map((part) => echo(part, set)),
-  ];
+function messageSegments(summary: MessageSummary, echo: (value: string) => string): SegmentData[] {
+  const head: ElementData[] = [echo(summary.reference), summary.identifier.slice(0, 4).map(echo)];
   const bad = summary.errorCount > 0 ? summary.firstError : null;
   if (bad === null) {
     return [{ tag: "UCM", elements: [...head, ACTION.accepted] }];
@@ -243,7 +259,7 @@ function checkOptions(
  * gets none (see {@link NotAnswered}): no UNB says who sent it, or its UNB does not ask for an
  * acknowledgement (its element 0031 is not 1) and `always` is not set. What is taken from the
  * interchange answered (references, parties, identifiers) is copied as it was received, with "?" for
- * a character the set of the CONTRL cannot hold.
+ * a character that the set of the CONTRL does not allow in data or cannot encode.
  */
 export function contrlData(
   summary: InterchangeSummary,
@@ -259,13 +275,14 @@ export function contrlData(
   checkOptions(options, set, summary);
   const [date, time] = dateAndTime(options.now ?? new Date(), version);
   const outcome = outcomeOf(summary);
-  const party = (parts: readonly string[]): string[] => parts.map((part) => echo(part, set));
+  const echo = echoer(set, summary.separators);
+  const party = (parts: readonly string[]): string[] => parts.map(echo);
 
   // The interchange: accepted, or rejected with the first thing that was wrong with it.
   const uci: SegmentData = {
     tag: "UCI",
     elements: [
-      echo(summary.reference as string, set),
+      echo(summary.reference as string),
       party(sender),
       party(recipient),
       ...(outcome === "rejected" && summary.firstError !== null
@@ -274,7 +291,7 @@ export function contrlData(
     ],
   };
   const messages =
-    outcome === "rejected" ? [] : summary.messages.flatMap((m) => messageSegments(m, set));
+    outcome === "rejected" ? [] : summary.messages.flatMap((m) => messageSegments(m, echo));
   const body: SegmentData[] = [
     {
       tag: "UNH",
