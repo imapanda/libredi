@@ -17,3 +17,7 @@ fixtures:
     input: fixtures/inv-2030-0001.edi
     expected:
       supplier-invoices.csv: fixtures/inv-2030-0001.supplier-invoices.csv
+  - name: a credit note for two items of the third line of that invoice
+    input: fixtures/inv-2030-0002.edi
+    expected:
+      supplier-invoices.csv: fixtures/inv-2030-0002.supplier-invoices.csv

@@ -13,7 +13,7 @@ The partners, companies, products and numbers are fictitious, like the
 | [`csv-to-desadv`](flows/csv-to-desadv) | outbound | CSV of the ERP → ERP mapping → canonical despatch advice → partner mapping → DESADV D.96A |
 | [`ordrsp-to-csv`](flows/ordrsp-to-csv) | inbound | ORDRSP D.96A of a supplier → partner mapping → canonical order response → ERP mapping → CSV of the ERP (the order it answers, and per line the ordered and confirmed quantities) |
 | [`desadv-to-csv`](flows/desadv-to-csv) | inbound | DESADV D.96A of a supplier → partner mapping → canonical despatch advice → ERP mapping → CSV of the expected receipts (each line with the SSCC of its pallet) |
-| [`invoic-to-csv`](flows/invoic-to-csv) | inbound | INVOIC D.96A of a supplier → partner mapping → canonical invoice → ERP mapping → CSV of the supplier invoices (totals, lines, one row per VAT rate) |
+| [`invoic-to-csv`](flows/invoic-to-csv) | inbound | INVOIC D.96A of a supplier → partner mapping → canonical invoice or credit note → ERP mapping → CSV of the supplier invoices (totals, lines, one row per VAT rate, the invoice a credit note refers to) |
 
 Each folder holds:
 

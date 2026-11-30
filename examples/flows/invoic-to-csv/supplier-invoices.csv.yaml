@@ -24,6 +24,7 @@ files:
           - { name: SUPPLIER_VAT, field: header.supplierVat }
           - { name: ORDER_NO, field: header.orderNumber }
           - { name: DESPATCH_NO, field: header.despatchNumber }
+          - { name: CREDITED_INVOICE_NO, field: header.creditedInvoice }
           - { name: CURRENCY, field: header.currency, required: true }
           - { name: NET_TOTAL, field: header.netTotal, type: decimal, scale: 2, required: true }
           - { name: VAT_TOTAL, field: header.taxTotal, type: decimal, scale: 2, required: true }

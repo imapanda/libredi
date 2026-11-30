@@ -29,6 +29,7 @@ fields:
       supplierVat: { expression: 'parties.supplier.identifiers[scheme = "vat"][0].value' }
       orderNumber: { expression: '$join(references[type = "order"].value, " ")' }
       despatchNumber: { expression: '$join(references[type = "despatchAdvice"].value, " ")' }
+      creditedInvoice: { expression: '$join(references[type = "invoice"].value, " ")' }
       currency: { expression: currency }
       netTotal: { expression: totals.netTotal }
       taxTotal: { expression: totals.taxTotal }
@@ -80,6 +81,7 @@ fixtures:
         invoiceNumber: CN-2030-0001
         invoiceDate: "2030-10-30"
         supplierGln: "9520000000035"
+        creditedInvoice: INV-2030-0001
         currency: EUR
         netTotal: "12.00"
         taxTotal: "2.40"
