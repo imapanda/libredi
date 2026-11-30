@@ -56,7 +56,7 @@ export interface ApiToken {
   role: Role;
   createdAt: string;
   /**
-   * Null when the token does not expire.
+   * When the token stops working. Tokens created through the API always have one.
    */
   expiresAt: string | null;
   revokedAt: string | null;
@@ -68,7 +68,7 @@ export interface NewApiToken {
   name: string;
   role: Role;
   /**
-   * Lifetime of the token. Without it, the token does not expire.
+   * Lifetime of the token, 90 days unless a longer or shorter one is asked for.
    */
   expiresInDays?: number;
 }

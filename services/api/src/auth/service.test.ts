@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { InMemoryTokenRepository } from "./repository.ts";
 import { roleAllows } from "./roles.ts";
-import { TokenService } from "./service.ts";
+import { BOOTSTRAP_TOKEN_HOURS, LastAdminToken, TokenService } from "./service.ts";
 
 function serviceAt(start: string) {
   let now = new Date(start);
@@ -51,14 +51,61 @@ describe("TokenService", () => {
     expect(await service.verify(secret)).toMatchObject({ ok: false, reason: "expired" });
   });
 
-  it("registers an externally generated token once, and refuses a malformed one", async () => {
+  it("gives a created token a 90-day lifetime unless asked otherwise", async () => {
     const { service } = serviceAt("2026-01-01T00:00:00Z");
+    const { token } = await service.create({ name: "ci", role: "viewer" });
+    expect(token.expiresAt?.toISOString()).toBe("2026-04-01T00:00:00.000Z");
+    const long = await service.create({ name: "erp", role: "operator", expiresInDays: 365 });
+    expect(long.token.expiresAt?.toISOString()).toBe("2027-01-01T00:00:00.000Z");
+  });
+
+  it("refuses to revoke the last active admin token", async () => {
+    const { service, advance } = serviceAt("2026-01-01T00:00:00Z");
+    const first = await service.create({ name: "first admin", role: "admin" });
+    await expect(service.revoke(first.token.id)).rejects.toBeInstanceOf(LastAdminToken);
+    const second = await service.create({ name: "second admin", role: "admin", expiresInDays: 1 });
+    expect((await service.revoke(first.token.id))?.revokedAt).not.toBeNull();
+    // An expired admin does not count: the last active one is still protected.
+    const third = await service.create({ name: "third admin", role: "admin" });
+    advance(DAY);
+    expect((await service.verify(second.secret)).ok).toBe(false);
+    await expect(service.revoke(third.token.id)).rejects.toBeInstanceOf(LastAdminToken);
+  });
+
+  describe("the bootstrap token of .env", () => {
     const value = `libredi_0123456789abcdef_${"b".repeat(43)}`;
-    expect(await service.register(value, "bootstrap", "admin")).toBe("registered");
-    expect(await service.register(value, "bootstrap", "admin")).toBe("known");
-    expect(await service.verify(value)).toMatchObject({ ok: true, token: { role: "admin" } });
-    expect(await service.hasActiveAdmin()).toBe(true);
-    await expect(service.register("libredi_short", "x", "admin")).rejects.toThrow(/format/);
+
+    it("is registered once as a short-lived admin token, and a malformed one is refused", async () => {
+      const { service } = serviceAt("2026-01-01T00:00:00Z");
+      expect(await service.registerBootstrap(value)).toBe("registered");
+      expect(await service.registerBootstrap(value)).toBe("known");
+      const verified = await service.verify(value);
+      expect(verified).toMatchObject({ ok: true, token: { role: "admin", bootstrap: true } });
+      expect(verified.ok && verified.token.expiresAt?.toISOString()).toBe(
+        "2026-01-02T00:00:00.000Z",
+      );
+      await expect(service.registerBootstrap("libredi_short")).rejects.toThrow(/format/);
+    });
+
+    it(`expires ${BOOTSTRAP_TOKEN_HOURS} hours after it is registered`, async () => {
+      const { service, advance } = serviceAt("2026-01-01T00:00:00Z");
+      await service.registerBootstrap(value);
+      advance(BOOTSTRAP_TOKEN_HOURS * 60 * 60 * 1000);
+      expect(await service.verify(value)).toMatchObject({ ok: false, reason: "expired" });
+    });
+
+    it("is revoked as soon as an admin token is created with it, and stays revoked", async () => {
+      const { service } = serviceAt("2026-01-01T00:00:00Z");
+      await service.registerBootstrap(value);
+      const bootstrap = await service.verify(value);
+      if (!bootstrap.ok) throw new Error("the bootstrap token must work at first");
+      await service.create({ name: "viewer", role: "viewer" }, bootstrap.token);
+      expect((await service.verify(value)).ok).toBe(true);
+      await service.create({ name: "admin", role: "admin" }, bootstrap.token);
+      expect(await service.verify(value)).toMatchObject({ ok: false, reason: "revoked" });
+      expect(await service.registerBootstrap(value)).toBe("known");
+      expect((await service.verify(value)).ok).toBe(false);
+    });
   });
 
   it("knows whether an active admin token exists", async () => {

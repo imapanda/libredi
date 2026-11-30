@@ -9,6 +9,8 @@ export interface StoredToken {
   readonly createdAt: Date;
   readonly expiresAt: Date | null;
   readonly revokedAt: Date | null;
+  /** The bootstrap token of .env (LIBREDI_ADMIN_TOKEN), short-lived. Not shown in the API. */
+  readonly bootstrap: boolean;
 }
 
 /**

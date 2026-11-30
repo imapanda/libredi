@@ -149,6 +149,30 @@ describe("token endpoints", () => {
     expect(response.statusCode).toBe(400);
   });
 
+  it("refuses to revoke the last active admin token with 409", async () => {
+    const { app, as, ids } = await setup();
+    const response = await app.inject({
+      method: "DELETE",
+      url: `/tokens/${ids.admin}`,
+      headers: as("admin"),
+    });
+    expect(response.statusCode).toBe(409);
+    expect(response.json().detail).toMatch(/last active admin token/);
+    expect((await app.inject({ url: "/auth/me", headers: as("admin") })).statusCode).toBe(200);
+  });
+
+  it("returns the expiry of a created token, 90 days by default", async () => {
+    const { app, as } = await setup();
+    const created = await app.inject({
+      method: "POST",
+      url: "/tokens",
+      headers: as("admin"),
+      payload: { name: "default", role: "viewer" },
+    });
+    const { createdAt, expiresAt } = created.json().token;
+    expect(Date.parse(expiresAt) - Date.parse(createdAt)).toBe(90 * 24 * 60 * 60 * 1000);
+  });
+
   it("revokes a token, which then gets 401", async () => {
     const { app, as, ids } = await setup();
     const revoked = await app.inject({
