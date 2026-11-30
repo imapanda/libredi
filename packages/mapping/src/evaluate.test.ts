@@ -208,6 +208,39 @@ describe("compileMapping", () => {
     expect(Object.keys(output)).toEqual(["__proto__"]);
   });
 
+  describe("refuses a mapping of the wrong shape with a message", () => {
+    it("instead of a TypeError", () => {
+      const cases: [unknown, string, string | null][] = [
+        [null, "A mapping is an object.", null],
+        [{}, "fields is an object of at least one field.", null],
+        [{ fields: null }, "fields is an object of at least one field.", null],
+        [{ fields: { a: 5 } }, "A field is an object.", "a"],
+        [{ fields: { a: { expression: 5 } } }, "An expression is text.", "a"],
+        [{ fields: { a: {} } }, "A field has either an expression or fields.", "a"],
+        [
+          { fields: { a: { forEach: "x", expression: "1" } } },
+          "forEach is text, in a field that has fields.",
+          "a",
+        ],
+        [
+          { fields: { a: { fields: { b: { fields: {} } } } } },
+          "fields is an object of at least one field.",
+          "a.b",
+        ],
+        [
+          { lookups: { units: { PCE: 1 } }, fields: { a: { expression: "1" } } },
+          "lookups holds tables of string keys to string values.",
+          null,
+        ],
+      ];
+      for (const [mapping, message, field] of cases) {
+        expect(() => compileMapping(mapping as never), JSON.stringify(mapping)).toThrow(
+          expect.objectContaining({ code: "INVALID_MAPPING", message, field }),
+        );
+      }
+    });
+  });
+
   describe("refuses the unavailable functions", () => {
     it.each(UNAVAILABLE_FUNCTIONS)("$%s, when the mapping is compiled", (name) => {
       const compile = () =>

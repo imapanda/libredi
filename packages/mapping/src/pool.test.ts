@@ -87,9 +87,50 @@ describe("createMappingPool", () => {
 
   it("fails an input that cannot be copied, and the documents after it run", async () => {
     await expect(pool.run(one("1"), { f: () => 1 })).rejects.toMatchObject({
-      code: "WORKER_FAILED",
+      code: "INVALID_INPUT",
     });
     expect(await pool.run(one("1"), {})).toEqual({ a: 1 });
+  });
+
+  it("refuses an input that is not JSON data, as the browser preview would never see it", async () => {
+    const cycle: Record<string, unknown> = { a: 1 };
+    cycle["self"] = cycle;
+    const holes = new Array<number>(2);
+    const cases: [unknown, string][] = [
+      [cycle, "the input.self contains itself"],
+      [{ when: new Date(0) }, "the input.when is a Date"],
+      [{ codes: new Map() }, "the input.codes is a Map"],
+      [{ n: 10n }, "the input.n is a bigint"],
+      [{ n: Number.NaN }, "the input.n is NaN"],
+      [{ list: holes }, "the input.list[1] is missing"],
+      [() => 1, "the input is a function"],
+    ];
+    for (const [input, message] of cases) {
+      await expect(pool.run(one("1"), input)).rejects.toMatchObject({
+        code: "INVALID_INPUT",
+        message: `The input is not JSON data: ${message}.`,
+      });
+    }
+    const shared = { x: 1 };
+    expect(
+      await pool.run(one("$count(list)"), { list: [shared, shared], skipped: undefined }),
+    ).toEqual({
+      a: 2,
+    });
+  });
+
+  it("refuses a document at once when too many are waiting", async () => {
+    const busy = createMappingPool({ size: 1, maxQueue: 1, limits: { timeoutMs: 300 } });
+    try {
+      const slow = one("($f := function($n){ $f($n) }; $f(1))");
+      const first = busy.run(slow, {});
+      const second = busy.run(one("1"), {});
+      await expect(busy.run(one("2"), {})).rejects.toMatchObject({ code: "BUSY" });
+      await expect(first).rejects.toMatchObject({ code: "TIMEOUT" });
+      expect(await second).toEqual({ a: 1 });
+    } finally {
+      await busy.close();
+    }
   });
 
   it("refuses work once closed", async () => {
