@@ -18,7 +18,35 @@ const KIND: Record<AlertEvent["kind"], string> = {
   failed: "Failed",
   stuck: "Stuck",
   "missing-acknowledgement": "No acknowledgement",
+  "certificate-expiring": "Certificate expiring",
+  "certificate-expired": "Certificate expired",
+  "certificate-untrusted": "Certificate not trusted",
+  "host-key-changed": "SFTP host key changed",
 };
+
+/** The lines about the subject: a message, or an endpoint. */
+function subjectLines(event: AlertEvent): string[] {
+  if ("messageId" in event) {
+    return [
+      `Message:     ${event.messageId}`,
+      ...(event.reference === undefined ? [] : [`Reference:   ${event.reference}`]),
+      ...(event.partner === undefined ? [] : [`Partner:     ${event.partner}`]),
+      `State:       ${event.state} since ${event.since}`,
+      ...(event.error === undefined ? [] : ["", `Error ${event.error.code}:`, event.error.message]),
+    ];
+  }
+  return [
+    `Endpoint:    ${event.endpointId}`,
+    ...(event.notAfter === undefined ? [] : [`Expires:     ${event.notAfter}`]),
+    ...(event.daysLeft === undefined ? [] : [`Days left:   ${event.daysLeft}`]),
+    ...(event.hostKeyFingerprint === undefined ? [] : [`Host key:    ${event.hostKeyFingerprint}`]),
+    `Found:       ${event.since}`,
+    "",
+    event.kind === "host-key-changed"
+      ? "Check with the partner that the key changed before trusting it: until then, Libredi does not connect."
+      : "Renew or replace the certificate before it stops transfers with this endpoint.",
+  ];
+}
 
 /**
  * The email of an event. The subject is the summary (one line already); the text gives the facts
@@ -30,11 +58,7 @@ export function alertEmail(event: AlertEvent, to: readonly string[]): EmailMessa
     "",
     `What:        ${KIND[event.kind]}`,
     `Environment: ${event.environment}`,
-    `Message:     ${event.messageId}`,
-    ...(event.reference === undefined ? [] : [`Reference:   ${event.reference}`]),
-    ...(event.partner === undefined ? [] : [`Partner:     ${event.partner}`]),
-    `State:       ${event.state} since ${event.since}`,
-    ...(event.error === undefined ? [] : ["", `Error ${event.error.code}:`, event.error.message]),
+    ...subjectLines(event),
     "",
     `Open it in Libredi: ${event.link}`,
     "",
