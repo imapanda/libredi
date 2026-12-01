@@ -33,7 +33,9 @@ function appWithTestRoutes(readiness = {}) {
   });
   api.get(
     "/test/leak",
-    { schema: { response: { 200: z.strictObject({ name: z.string() }) } } },
+    {
+      schema: { response: { 200: z.strictObject({ name: z.string() }) } },
+    },
     () => ({ name: "x", password: "hunter2" }) as unknown as { name: string },
   );
   return app;
@@ -215,9 +217,11 @@ describe("shutdown", () => {
     const app = buildApp({
       shutdown,
       readiness: { database: ok },
-      v1Routes: (scope) => scope.get("/test/work", () => ({ ok: true })),
+      v1Routes: (scope) =>
+        scope.get("/test/work", { config: { access: "viewer" } }, () => ({ ok: true })),
     });
-    expect((await app.inject("/test/work")).statusCode).toBe(200);
+    // Without a token: refused by the authentication, until shutdown refuses everything first.
+    expect((await app.inject("/test/work")).statusCode).toBe(401);
     expect((await app.inject("/readyz")).statusCode).toBe(200);
 
     shutdown.begin();
