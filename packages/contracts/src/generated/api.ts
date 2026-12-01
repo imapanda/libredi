@@ -292,6 +292,7 @@ export interface Components {
     SampleToValidate: SampleToValidate;
     SampleIssue: SampleIssue;
     SampleValidationResult: SampleValidationResult;
+    SampleLibraryView: SampleLibraryView;
     MappingRunInput: MappingRunInput;
     MappingRunResult: MappingRunResult;
     AuditAction: AuditAction;
@@ -842,6 +843,8 @@ export interface SampleIssue {
   found: string | null;
   segment: number;
   tag: string | null;
+  element: number | null;
+  component: number | null;
   line: number;
   column: number;
   offset: number;
@@ -860,6 +863,20 @@ export interface SampleValidationResult {
   registries: string[];
   overrides: string[];
   issues: SampleIssue[];
+}
+export interface SampleLibraryView {
+  /**
+   * The directories the deployment has a registry of, such as `D.96A (UN)`.
+   */
+  registries: string[];
+  overrides: {
+    /**
+     * The name to give `validateSample`.
+     */
+    name: string;
+    directory: string;
+    description: string | null;
+  }[];
 }
 export interface MappingRunInput {
   /**

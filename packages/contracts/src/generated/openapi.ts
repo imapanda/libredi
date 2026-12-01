@@ -585,6 +585,43 @@ export const openapi: { readonly [key: string]: unknown } = {
         }
       }
     },
+    "/environments/{environment}/samples/library": {
+      "get": {
+        "operationId": "getSampleLibrary",
+        "tags": [
+          "configuration"
+        ],
+        "summary": "What samples are validated against",
+        "description": "The directories the deployment has a registry of, and the partner overrides it has, by\nname, for `validateSample`. A test environment only (409 in production).\n",
+        "x-libredi-role": "operator",
+        "parameters": [
+          {
+            "name": "environment",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,31}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The registries and overrides.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SampleLibraryView"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
     "/environments/{environment}/samples/validate": {
       "post": {
         "operationId": "validateSample",
@@ -2948,6 +2985,8 @@ export const openapi: { readonly [key: string]: unknown } = {
           "found",
           "segment",
           "tag",
+          "element",
+          "component",
           "line",
           "column",
           "offset"
@@ -3002,6 +3041,20 @@ export const openapi: { readonly [key: string]: unknown } = {
               "string",
               "null"
             ]
+          },
+          "element": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1
+          },
+          "component": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1
           },
           "line": {
             "type": "integer",
@@ -3076,6 +3129,50 @@ export const openapi: { readonly [key: string]: unknown } = {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/SampleIssue"
+            }
+          }
+        }
+      },
+      "SampleLibraryView": {
+        "type": "object",
+        "required": [
+          "registries",
+          "overrides"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "registries": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The directories the deployment has a registry of, such as `D.96A (UN)`."
+          },
+          "overrides": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "name",
+                "directory",
+                "description"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "description": "The name to give `validateSample`."
+                },
+                "directory": {
+                  "type": "string"
+                },
+                "description": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
             }
           }
         }

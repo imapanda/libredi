@@ -44,6 +44,8 @@ export interface LibrediApi {
   checkFlowPromotion(input: { params: { environment: string; id: string } }, options?: CallOptions): Promise<Schemas["PromotionReport"]>;
   /** Run a mapping version on an input in test. */
   runMappingVersion(input: { params: { environment: string; id: string; version: string }; body: Schemas["MappingRunInput"] }, options?: CallOptions): Promise<Schemas["MappingRunResult"]>;
+  /** What samples are validated against. */
+  getSampleLibrary(input: { params: { environment: string } }, options?: CallOptions): Promise<Schemas["SampleLibraryView"]>;
   /** Validate a sample file in test. */
   validateSample(input: { params: { environment: string }; body: Schemas["SampleToValidate"] }, options?: CallOptions): Promise<Schemas["SampleValidationResult"]>;
   /** Liveness of the process. */
@@ -104,6 +106,7 @@ export function bindOperations(transport: Transport): LibrediApi {
     promoteFlow: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/flows/{id}/promotion", statuses: [200] }, input, options),
     checkFlowPromotion: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/flows/{id}/promotion/check", statuses: [200] }, input, options),
     runMappingVersion: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/mappings/{id}/versions/{version}/run", statuses: [200] }, input, options),
+    getSampleLibrary: (input, options) => transport.call({ method: "GET", path: "/environments/{environment}/samples/library", statuses: [200] }, input, options),
     validateSample: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/samples/validate", statuses: [200] }, input, options),
     getHealth: (options) => transport.call({ method: "GET", path: "/healthz", statuses: [200] }, undefined, options),
     listMappings: (options) => transport.call({ method: "GET", path: "/mappings", statuses: [200] }, undefined, options),
