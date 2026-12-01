@@ -1,5 +1,6 @@
 import type { Components } from "@libredi/contracts/api";
 import { useInfiniteQuery } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { type FormEvent, useId, useState } from "react";
 import { useI18n } from "../i18n/i18n.tsx";
 import { PageHeading } from "../PageHeading.tsx";
@@ -135,7 +136,11 @@ export function MessagesPage() {
               {items.map((message) => (
                 <tr key={message.id}>
                   <td>{dates.format(new Date(message.receivedAt))}</td>
-                  <th scope="row">{message.fileName ?? t("messages.noFileName")}</th>
+                  <th scope="row">
+                    <Link to="/messages/$id" params={{ id: message.id }}>
+                      {message.fileName ?? t("messages.noFileName")}
+                    </Link>
+                  </th>
                   <td>{message.partnerId ?? t("messages.noPartner")}</td>
                   <td>{t(`state.${message.state}`)}</td>
                   <td>{sizes.format(message.size)}</td>

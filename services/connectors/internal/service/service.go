@@ -1,0 +1,461 @@
+package service
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/imapanda/libredi/services/connectors/internal/archive"
+	"github.com/imapanda/libredi/services/connectors/internal/dropfolder"
+	"github.com/imapanda/libredi/services/connectors/internal/email"
+	genjobs "github.com/imapanda/libredi/services/connectors/internal/generated/jobs"
+	"github.com/imapanda/libredi/services/connectors/internal/jobs"
+	"github.com/imapanda/libredi/services/connectors/internal/lease"
+	"github.com/imapanda/libredi/services/connectors/internal/obs"
+	"github.com/imapanda/libredi/services/connectors/internal/remote"
+	"github.com/imapanda/libredi/services/connectors/internal/retry"
+	"github.com/imapanda/libredi/services/connectors/internal/sftpgateway"
+	"github.com/imapanda/libredi/services/connectors/internal/webhook"
+)
+
+// DeliverJobType is the job the connectors service takes from its queue.
+const (
+	DeliverJobType    = "transport.deliver"
+	DeliverJobVersion = 1
+	DefaultQueue      = "connectors_deliver"
+)
+
+// Service runs the pollers and the job consumer of one replica.
+type Service struct {
+	log      *slog.Logger
+	pollers  []func(ctx context.Context)
+	consumer *jobs.Consumer
+	queue    jobs.Queue
+	queueNm  string
+	senders  map[string]sender
+	archive  archive.Archive
+	closers  []func()
+	now      func() time.Time
+	metrics  *serviceMetrics
+	hook     http.Handler // SFTPGo's upload action, when configured
+}
+
+// sender sends one archived file to one destination.
+type sender func(ctx context.Context, d Delivery) error
+
+// Delivery is one transport.deliver job, decoded.
+type Delivery struct {
+	MessageID   string
+	Endpoint    string `json:"endpoint"`
+	FileName    string `json:"fileName"`
+	Ref         string `json:"archiveSha256"`
+	ContentType string `json:"contentType,omitempty"`
+}
+
+// Options lets tests replace the parts that need the outside world.
+type Options struct {
+	Queue   jobs.Queue    // instead of pgmq on Config.Database
+	Metrics *obs.Registry // where to count jobs, files and queues; nil counts nothing
+}
+
+type serviceMetrics struct {
+	received, delivered, pollErrors, depth, oldest *obs.Metric
+}
+
+func newServiceMetrics(r *obs.Registry) *serviceMetrics {
+	if r == nil {
+		return nil
+	}
+	// The endpoint label is the name from the configuration, a bounded set.
+	return &serviceMetrics{
+		received:   r.Counter("libredi_connector_files_received_total", "Files received from an endpoint and recorded by the intake", "endpoint"),
+		delivered:  r.Counter("libredi_connector_files_delivered_total", "Files delivered to an endpoint", "endpoint"),
+		pollErrors: r.Counter("libredi_connector_poll_errors_total", "Polls or scans of an endpoint that failed", "endpoint"),
+		depth:      r.Gauge("libredi_queue_depth", "Messages waiting in a queue", "queue"),
+		oldest:     r.Gauge("libredi_queue_oldest_message_age_seconds", "Age of the oldest message waiting in a queue", "queue"),
+	}
+}
+
+func (m *serviceMetrics) inc(c func(*serviceMetrics) *obs.Metric, label string) {
+	if m != nil {
+		c(m).Inc(label)
+	}
+}
+
+// New builds the service: it reads every secret and checks every endpoint now, so a
+// configuration mistake stops the start-up instead of failing hours later.
+func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog.Logger, opt Options) (*Service, error) {
+	s := &Service{log: log, senders: map[string]sender{}, archive: &archive.Filesystem{Root: cfg.ArchiveDir}, now: time.Now,
+		metrics: newServiceMetrics(opt.Metrics)}
+	owner := cfg.ReplicaID
+	if owner == "" {
+		host, err := os.Hostname()
+		if err != nil {
+			return nil, err
+		}
+		owner = host
+	}
+
+	var leaser lease.Leaser = &lease.Memory{}
+	queue := opt.Queue
+	if !cfg.Database.IsZero() {
+		dsn, err := cfg.Database.Resolve(getenv)
+		if err != nil {
+			return nil, err
+		}
+		pgcfg, err := pgx.ParseConfig(string(dsn))
+		if err != nil {
+			return nil, fmt.Errorf("database: %w", err)
+		}
+		leaser = &lease.Postgres{Config: pgcfg}
+		if queue == nil && cfg.Deliver != nil {
+			pool, err := pgxpool.New(ctx, string(dsn))
+			if err != nil {
+				return nil, fmt.Errorf("database: %w", err)
+			}
+			s.closers = append(s.closers, pool.Close)
+			queue = &jobs.Postgres{Pool: pool}
+		}
+	} else {
+		log.Warn("no database: leases hold within this replica only; run a single replica")
+	}
+
+	var in *intake
+	if cfg.Intake != nil {
+		var err error
+		if in, err = newIntake(cfg.Intake, getenv); err != nil {
+			return nil, err
+		}
+	}
+
+	if g := cfg.SFTPGateway; g != nil && in != nil {
+		password, err := g.Password.Resolve(getenv)
+		if err != nil {
+			return nil, fmt.Errorf("sftpGateway: %w", err)
+		}
+		s.hook = &sftpgateway.Hook{
+			Intake: &sftpgateway.APIIntake{BaseURL: cfg.Intake.URL, Token: in.token,
+				Environment: cfg.Intake.Environment, Partners: g.Partners},
+			Archive:  s.archive,
+			Username: g.Username,
+			Password: password,
+		}
+	}
+
+	var errs []error
+	for _, e := range cfg.Endpoints {
+		if err := s.addEndpoint(e, getenv, in, leaser, owner); err != nil {
+			errs = append(errs, fmt.Errorf("endpoint %q: %w", e.Name, err))
+		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		s.Close()
+		return nil, err
+	}
+
+	if cfg.Deliver != nil {
+		s.queueNm = cfg.Deliver.Queue
+		if s.queueNm == "" {
+			s.queueNm = DefaultQueue
+		}
+		if pg, ok := queue.(*jobs.Postgres); ok {
+			// The migrations create the queues and grant this role its rights; the service
+			// only checks they are there, and says so clearly when they are not.
+			if err := pg.CheckQueues(ctx, s.queueNm, s.queueNm+jobs.DeadLetterSuffix, ResultQueue); err != nil {
+				s.Close()
+				return nil, err
+			}
+		}
+		s.queue = queue
+		c, err := jobs.NewConsumer(jobs.Options{Queue: queue, Queues: []string{s.queueNm},
+			Handler: s.handle, Concurrency: cfg.Deliver.Concurrency, Logger: log, Result: s.result, Metrics: opt.Metrics})
+		if err != nil {
+			s.Close()
+			return nil, err
+		}
+		s.consumer = c
+	}
+	return s, nil
+}
+
+func (s *Service) addEndpoint(e Endpoint, getenv func(string) string, in *intake, leaser lease.Leaser, owner string) error {
+	received := func(ctx context.Context, remoteName string, ref archive.Ref, size int64) error {
+		// A file found on a partner's server starts a trace, which the intake continues.
+		trace := obs.NewTrace()
+		log := s.log.With(obs.WorkFields(trace, "", "")...).With("endpoint", e.Name)
+		if err := in.receive(obs.WithTrace(ctx, trace), e.Name, e.Partner, remoteName, ref, size); err != nil {
+			obs.LogWarn(ctx, log, "the intake did not record the file: it stays for the next poll", err)
+			return err
+		}
+		s.metrics.inc(func(m *serviceMetrics) *obs.Metric { return m.received }, e.Name)
+		log.Info("file received", "size", size)
+		log.Debug("file received", "remoteName", remoteName, "archiveSha256", string(ref))
+		return nil
+	}
+	onError := func(err error) {
+		s.metrics.inc(func(m *serviceMetrics) *obs.Metric { return m.pollErrors }, e.Name)
+		obs.LogError(context.Background(), s.log, "poll failed", err, "endpoint", e.Name)
+	}
+	switch e.Kind {
+	case KindSFTP, KindFTP:
+		var dial remote.Dialer
+		var err error
+		if e.SFTP != nil {
+			dial, err = e.SFTP.Dialer(getenv)
+		} else {
+			dial, err = e.FTP.Dialer(getenv)
+		}
+		if err != nil {
+			return err
+		}
+		if p := e.Poll; p != nil {
+			poller := &remote.Poller{Endpoint: e.Name, Dial: dial, Dir: p.Dir, Pattern: p.Pattern, MoveTo: p.MoveTo,
+				Archive: s.archive, Leases: leaser, Owner: owner,
+				Deliver: func(ctx context.Context, r remote.Received) error {
+					return received(ctx, r.RemotePath, r.Ref, r.Size)
+				}}
+			s.pollers = append(s.pollers, func(ctx context.Context) {
+				if err := poller.Run(ctx, time.Duration(p.Interval), onError); err != nil {
+					obs.LogError(ctx, s.log, "polling stopped: fix the endpoint's configuration and restart", err, "endpoint", e.Name)
+				}
+			})
+		}
+		if e.Push != nil {
+			pusher := &remote.Pusher{Dial: dial, Dir: e.Push.Dir, Archive: s.archive,
+				Retry: retry.Policy{MaxAttempts: 2, Initial: time.Second, Max: 5 * time.Second}} // the job retries too
+			s.senders[e.Name] = func(ctx context.Context, d Delivery) error {
+				_, err := pusher.Push(ctx, d.FileName, archive.Ref(d.Ref))
+				return err
+			}
+		}
+	case KindFolder:
+		folder := *e.Folder
+		if p := e.Poll; p != nil {
+			w := &dropfolder.Watcher{Config: folder, Archive: s.archive, Leases: leaser, Owner: owner,
+				Deliver: func(ctx context.Context, r dropfolder.Received) error {
+					return received(ctx, filepath.Join(r.Dir, r.Name), r.Ref, r.Size)
+				}}
+			s.pollers = append(s.pollers, func(ctx context.Context) { s.every(ctx, time.Duration(p.Interval), e.Name, w.Scan) })
+		} else {
+			s.senders[e.Name] = func(ctx context.Context, d Delivery) error { return s.writeFolder(ctx, folder, d) }
+		}
+	case KindIMAP:
+		p, err := email.NewPoller(e.Name, *e.IMAP, getenv)
+		if err != nil {
+			return err
+		}
+		p.Archive, p.Leases, p.Owner = s.archive, leaser, owner
+		p.Deliver = func(ctx context.Context, r email.Received) error { return received(ctx, r.Filename, r.Ref, r.Size) }
+		p.Rejected = func(from, id string) {
+			s.log.Warn("mail refused: sender not allowed", "endpoint", e.Name)
+			s.log.Debug("mail refused: sender not allowed", "endpoint", e.Name, "from", from, "mailMessageId", id)
+		}
+		interval := time.Duration(e.Poll.Interval)
+		s.pollers = append(s.pollers, func(ctx context.Context) {
+			if err := p.Run(ctx, interval, onError); err != nil {
+				obs.LogError(ctx, s.log, "polling stopped: fix the endpoint's configuration and restart", err, "endpoint", e.Name)
+			}
+		})
+	case KindSMTP:
+		snd, err := email.NewSender(e.SMTP.SMTPConfig, getenv, s.archive)
+		if err != nil {
+			return err
+		}
+		to, subject := e.SMTP.To, e.SMTP.Subject
+		s.senders[e.Name] = func(ctx context.Context, d Delivery) error {
+			subj := subject
+			if subj == "" {
+				subj = d.FileName
+			}
+			_, err := snd.Send(ctx, email.Mail{To: to, Subject: subj, Text: "File attached: " + d.FileName,
+				Attachments: []email.Attachment{{Filename: d.FileName, ContentType: d.ContentType, Ref: archive.Ref(d.Ref)}},
+				MessageID:   d.MessageID + "@connectors.libredi"})
+			return err
+		}
+	case KindWebhook:
+		snd, err := webhook.NewSender(*e.Webhook, getenv, nil)
+		if err != nil {
+			return err
+		}
+		s.senders[e.Name] = func(ctx context.Context, d Delivery) error {
+			body, err := s.read(ctx, d.Ref)
+			if err != nil {
+				return err
+			}
+			contentType := d.ContentType
+			if contentType == "" {
+				contentType = "application/octet-stream"
+			}
+			_, err = snd.Send(ctx, d.MessageID, contentType, body)
+			return err
+		}
+	}
+	return nil
+}
+
+// every runs scan every interval until ctx is done; a lease held elsewhere is silent.
+func (s *Service) every(ctx context.Context, interval time.Duration, name string, scan func(context.Context) ([]dropfolder.Received, error)) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		if _, err := scan(ctx); err != nil && !errors.Is(err, lease.ErrHeld) && ctx.Err() == nil {
+			s.metrics.inc(func(m *serviceMetrics) *obs.Metric { return m.pollErrors }, name)
+			obs.LogError(ctx, s.log, "scan failed", err, "endpoint", name)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func (s *Service) read(ctx context.Context, ref string) ([]byte, error) {
+	r, err := s.archive.Get(ctx, archive.Ref(ref))
+	if err != nil {
+		if errors.Is(err, archive.ErrNotFound) {
+			return nil, retry.Permanent(err)
+		}
+		return nil, err
+	}
+	defer func() { _ = r.Close() }()
+	return io.ReadAll(r)
+}
+
+// writeFolder writes into an ERP drop folder. A retry that finds the same bytes already
+// there (in the folder or already moved to its done folder) counts as delivered.
+func (s *Service) writeFolder(ctx context.Context, folder dropfolder.Config, d Delivery) error {
+	body, err := s.read(ctx, d.Ref)
+	if err != nil {
+		return err
+	}
+	err = dropfolder.Write(ctx, folder, d.FileName, bytes.NewReader(body))
+	if !errors.Is(err, dropfolder.ErrExists) {
+		return err
+	}
+	existing, readErr := os.ReadFile(filepath.Join(folder.Dir, d.FileName))
+	if sum := sha256.Sum256(existing); readErr == nil && hex.EncodeToString(sum[:]) == d.Ref {
+		return nil
+	}
+	return retry.Permanent(err) // another file under that name: a person must look
+}
+
+// decode reads a transport.deliver job: its envelope, with the generated checks, and its
+// payload.
+func decode(message []byte) (genjobs.JobEnvelope, Delivery, error) {
+	var env genjobs.JobEnvelope
+	if err := json.Unmarshal(message, &env); err != nil {
+		return env, Delivery{}, fmt.Errorf("%w: envelope: %w", errInvalidJob, err)
+	}
+	if env.Type != DeliverJobType || env.Version != DeliverJobVersion {
+		return env, Delivery{}, fmt.Errorf("%w: %s v%d", errInvalidJob, env.Type, env.Version)
+	}
+	raw, _ := json.Marshal(env.Payload)
+	var d Delivery
+	if err := json.Unmarshal(raw, &d); err != nil {
+		return env, d, fmt.Errorf("%w: payload: %w", errInvalidJob, err)
+	}
+	d.MessageID = env.MessageID
+	if dropfolder.CheckName(d.FileName) != nil || !archive.Ref(d.Ref).Valid() {
+		return env, d, fmt.Errorf("%w: payload fields", errInvalidJob)
+	}
+	return env, d, nil
+}
+
+// handle runs one transport.deliver job.
+func (s *Service) handle(ctx context.Context, job jobs.ClaimedJob, _ jobs.JobContext) error {
+	_, d, err := decode(job.Message)
+	if err != nil {
+		return retry.Permanent(err)
+	}
+	send, ok := s.senders[d.Endpoint]
+	if !ok {
+		return retry.Permanent(fmt.Errorf("%w: %q", errUnknownEndpoint, d.Endpoint))
+	}
+	if err := send(ctx, d); err != nil {
+		return err
+	}
+	s.metrics.inc(func(m *serviceMetrics) *obs.Metric { return m.delivered }, d.Endpoint)
+	obs.Logger(ctx, s.log).Info("delivered", "endpoint", d.Endpoint, "deliveryId", job.ID, "attempt", job.Attempt)
+	return nil
+}
+
+// Run starts the pollers and the job consumer and blocks until ctx is done. Then it
+// stops taking jobs, gives the running ones up to grace to finish, gives the others back,
+// and waits for the pollers to return.
+func (s *Service) Run(ctx context.Context, grace time.Duration) {
+	var wg sync.WaitGroup
+	for _, poll := range s.pollers {
+		wg.Go(func() { poll(ctx) })
+	}
+	if s.consumer != nil {
+		s.consumer.Start()
+	}
+	if s.metrics != nil && s.queue != nil {
+		wg.Go(func() { s.watchQueue(ctx, 15*time.Second) })
+	}
+	s.log.Info("connectors running", "pollers", len(s.pollers), "destinations", len(s.senders), "queue", s.queueNm)
+	<-ctx.Done()
+	if s.consumer != nil {
+		report := s.consumer.Stop(grace)
+		s.log.Info("jobs stopped", "finished", report.Finished, "released", report.Released)
+	}
+	wg.Wait()
+	s.Close()
+}
+
+// watchQueue reads the depth and the oldest message of the deliver queue for the gauges.
+func (s *Service) watchQueue(ctx context.Context, every time.Duration) {
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+	for {
+		if st, err := s.queue.Stats(ctx, s.queueNm); err == nil {
+			s.metrics.depth.Set(float64(st.Depth), s.queueNm)
+			s.metrics.oldest.Set(float64(st.OldestAgeSeconds), s.queueNm)
+		} else if ctx.Err() == nil {
+			obs.LogWarn(ctx, s.log, "could not read the queue", err, "queue", s.queueNm)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// Close releases the database pool.
+func (s *Service) Close() {
+	for _, c := range s.closers {
+		c()
+	}
+	s.closers = nil
+}
+
+// HookPath is where SFTPGo's upload action posts (infra/sftpgo/upload-rule.json).
+const HookPath = "/hooks/sftpgo/upload"
+
+// Handler serves SFTPGo's upload hook at HookPath when it is configured, and base for
+// everything else.
+func (s *Service) Handler(base http.Handler) http.Handler {
+	if s == nil || s.hook == nil {
+		return base
+	}
+	mux := http.NewServeMux()
+	mux.Handle(HookPath, s.hook)
+	mux.Handle("/", base)
+	return mux
+}
