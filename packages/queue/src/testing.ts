@@ -1,41 +1,38 @@
 import { createHash } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { fileURLToPath } from "node:url";
 import { PGlite } from "@electric-sql/pglite";
 
 /*
  * Helpers of the tests: a PostgreSQL in the process (PGlite, PostgreSQL compiled to WebAssembly)
- * with pgmq installed from its SQL file, the one infra/postgres installs: the URL and the checksum
- * are read from its Dockerfile, so that both always agree. The file is downloaded once and kept in
- * node_modules/.cache.
+ * with pgmq installed from its SQL file, the one infra/postgres installs. The URL and the checksum
+ * are the ones its Dockerfile pins: `testing.test.ts` checks that they agree. The file is
+ * downloaded once per test process, checked, and kept in memory.
  */
 
-const root = new URL("../../../", import.meta.url);
-const cache = fileURLToPath(new URL("node_modules/.cache/libredi-pgmq/", root));
+/** The pgmq SQL file that infra/postgres/Dockerfile installs. */
+export const PGMQ_SQL_URL =
+  "https://raw.githubusercontent.com/pgmq/pgmq/v1.13.1/pgmq-extension/sql/pgmq.sql";
+/** Its SHA-256, as the Dockerfile pins it. */
+export const PGMQ_SQL_SHA256 = "e861fcbd8c602df70a00eb9d230b1a2f591860a2230b9a6084172e3eff463642";
 
-async function pgmqSql(): Promise<string> {
-  const dockerfile = await readFile(new URL("infra/postgres/Dockerfile", root), "utf8");
-  const pinned = /--checksum=sha256:([0-9a-f]{64})[\s\\]+[\s\S]*?(https:\/\/\S+\/pgmq\.sql)/.exec(
-    dockerfile,
-  );
-  if (pinned === null) throw new Error("infra/postgres/Dockerfile no longer pins pgmq.sql");
-  const [, checksum, url] = pinned as unknown as [string, string, string];
-  const file = `${cache}${checksum}.sql`;
-  const verify = (text: string) => createHash("sha256").update(text).digest("hex") === checksum;
-  try {
-    const text = await readFile(file, "utf8");
-    if (verify(text)) return text;
-  } catch {
-    // Not downloaded yet.
-  }
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`cannot download ${url}: ${response.status}`);
+let download: Promise<string> | undefined;
+
+async function fetchPgmqSql(): Promise<string> {
+  const response = await fetch(PGMQ_SQL_URL);
+  if (!response.ok) throw new Error(`cannot download ${PGMQ_SQL_URL}: ${response.status}`);
   const text = await response.text();
-  if (!verify(text))
-    throw new Error(`${url} does not have the checksum infra/postgres/Dockerfile pins`);
-  await mkdir(cache, { recursive: true });
-  await writeFile(file, text);
+  if (createHash("sha256").update(text).digest("hex") !== PGMQ_SQL_SHA256) {
+    throw new Error(`${PGMQ_SQL_URL} does not have the checksum infra/postgres/Dockerfile pins`);
+  }
   return text;
+}
+
+/** The SQL of pgmq, downloaded once per process; a failed download is tried again next time. */
+function pgmqSql(): Promise<string> {
+  download ??= fetchPgmqSql().catch((error: unknown) => {
+    download = undefined;
+    throw error;
+  });
+  return download;
 }
 
 /** A new database in memory, with pgmq. */
