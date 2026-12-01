@@ -191,6 +191,19 @@ func TestStopGivesRunningJobsBack(t *testing.T) {
 	}
 }
 
+func TestLongestQueueNameAndItsDeadLetterQueueAreUsable(t *testing.T) {
+	long := "q" + strings.Repeat("x", 42)
+	if err := CheckQueue(long); err != nil {
+		t.Fatal(err)
+	}
+	if len(long+DeadLetterSuffix) > 47 {
+		t.Fatalf("%q is over pgmq's 47 characters", long+DeadLetterSuffix)
+	}
+	if err := CheckQueue(long + "x"); err == nil {
+		t.Fatal("a name with no room for the suffix accepted")
+	}
+}
+
 func TestNewConsumerValidates(t *testing.T) {
 	h := func(context.Context, ClaimedJob, JobContext) error { return nil }
 	for _, o := range []Options{

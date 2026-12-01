@@ -184,10 +184,9 @@ func (p *Postgres) Stats(ctx context.Context, queue string) (Stats, error) {
 	if err != nil {
 		return Stats{}, err
 	}
-	dlq, _, err := tables(queue + DeadLetterSuffix)
-	if err != nil {
-		return Stats{}, err
-	}
+	// The dead-letter queue's name is the checked name plus a fixed suffix: quote it
+	// directly, as CheckQueue's length limit is for names that still get the suffix.
+	dlq := pgx.Identifier{"pgmq", "q_" + queue + DeadLetterSuffix}.Sanitize()
 	var s Stats
 	err = p.Pool.QueryRow(ctx, `select
 		count(*) filter (where vt <= clock_timestamp()),
