@@ -3,7 +3,7 @@
 | Document | Content |
 | --- | --- |
 | [Vision](vision.md) | Problem, principles, non-goals, first target user |
-| [Architecture](architecture.md) | Concepts, message lifecycle, reliability model, services and scaling |
+| [Architecture](architecture.md) | As built: services, queues and contracts, an inbound and an outbound message, what is on `main` and what is in review |
 | [Roadmap](roadmap.md) | Milestones in order, with their epics |
 | [Pilot exit criteria](pilot-exit-criteria.md) | Draft: when the shadow pilot with the current EDI provider ends, how `libredi compare` checks it, and what is done with a difference |
 | [Architecture decisions](adr/) | ADRs 1–10 |
