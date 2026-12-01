@@ -91,6 +91,15 @@ function messagesOf(bytes: Uint8Array): Message[] {
   );
 }
 
+/** Whether a file holds CONTRL messages: its first message is one. A file that cannot be read is not. */
+function isContrl(bytes: Uint8Array): boolean {
+  try {
+    return messagesOf(bytes)[0]?.unh.text(2, 1) === "CONTRL";
+  } catch {
+    return false;
+  }
+}
+
 /** The error of a failed message, from the first issues of a validation. */
 function validationError(issues: readonly ValidationIssue[], count: number) {
   const [first] = issues;
@@ -191,11 +200,11 @@ export function createPipeline(dependencies: PipelineDependencies) {
   async function parse(job: Job, client: SqlClient): Promise<void> {
     const { message, flow } = await load(client, job);
     if (message.state !== "received") return; // done already
-    if (flow.direction === "outbound") return parseErpFile(job, client, message, flow);
     const bytes = await archive.get(message.fileSha256);
-    // INTEGRATION PATCH (#325, to be carried by #316): a CONTRL from the partner arrives like any
-    // file of its endpoint; the intake cannot tell it apart, the worker can, from UNH.
-    if (messagesOf(bytes)[0]?.unh.text(2, 1) === "CONTRL") return receiveContrl(job, client);
+    // A CONTRL from the partner arrives like any file of its endpoint: the intake cannot tell it
+    // apart, the worker can, from UNH. An ERP file is never one.
+    if (isContrl(bytes)) return receiveContrl(job, client);
+    if (flow.direction === "outbound") return parseErpFile(job, client, message, flow);
     await checkEdifact(job, client, message, flow, bytes);
     // Whatever the check found, the partner gets the CONTRL its interchange asks for, in the same
     // transaction: it exists if and only if the step committed.

@@ -90,21 +90,25 @@ export class PgMessageRepository implements MessageRepository {
       // message, and its direction and partner, from the endpoint it came from (by id or by name,
       // as the connectors name endpoints): an ERP folder feeds an outbound flow. Without an
       // endpoint flow, the only flow of the partner in the direction the intake gave.
+      // The column of the idempotency key comes with the schema of #237: named only when a key is
+      // given, so that an intake without one works on the schema of main.
+      const [keyColumn, keyValue] =
+        idempotencyKey === undefined ? ["", ""] : [", idempotency_key", ", $11"];
       await client.query(
         `WITH env AS (SELECT id FROM api.environments WHERE key = $2),
-           ep AS (SELECT en.id FROM api.endpoints en JOIN env ON en.environment_id = env.id
+            ep AS (SELECT en.id FROM api.endpoints en JOIN env ON en.environment_id = env.id
                   WHERE en.id::text = $5 OR en.name = $5 LIMIT 1),
-           fl AS (SELECT f.id, f.direction, f.partner_id FROM api.flows f JOIN env ON f.environment_id = env.id
+            fl AS (SELECT f.id, f.direction, f.partner_id FROM api.flows f JOIN env ON f.environment_id = env.id
                   WHERE f.enabled AND f.source_endpoint_id = (SELECT id FROM ep) LIMIT 1),
-           fallback AS (SELECT min(f.id) AS id FROM api.flows f JOIN env ON f.environment_id = env.id
+            fallback AS (SELECT min(f.id) AS id FROM api.flows f JOIN env ON f.environment_id = env.id
                   WHERE f.enabled AND f.direction = $3 AND f.partner_id = $4::bigint HAVING count(*) = 1)
-         INSERT INTO api.messages (id, environment_id, direction, partner_id, endpoint_id, flow_id,
-           file_sha256, file_name, state, duplicate_of, idempotency_key, received_at)
-         SELECT $1, env.id, coalesce((SELECT direction FROM fl), $3),
-           coalesce($4::bigint, (SELECT partner_id FROM fl)), (SELECT id FROM ep),
-           coalesce((SELECT id FROM fl), (SELECT id FROM fallback)),
-           decode($6, 'hex'), $7, $8, $9, $10, $11
-         FROM env`,
+          INSERT INTO api.messages (id, environment_id, direction, partner_id, endpoint_id, flow_id,
+            file_sha256, file_name, state, duplicate_of, received_at${keyColumn})
+          SELECT $1, env.id, coalesce((SELECT direction FROM fl), $3),
+            coalesce($4::bigint, (SELECT partner_id FROM fl)), (SELECT id FROM ep),
+            coalesce((SELECT id FROM fl), (SELECT id FROM fallback)),
+            decode($6, 'hex'), $7, $8, $9, $10${keyValue}
+          FROM env`,
         [
           value.id,
           value.environment,
@@ -115,8 +119,8 @@ export class PgMessageRepository implements MessageRepository {
           value.fileName,
           value.state,
           value.duplicateOf,
-          idempotencyKey ?? null,
           value.receivedAt,
+          ...(idempotencyKey === undefined ? [] : [idempotencyKey]),
         ],
       );
       await client.query("COMMIT");
@@ -193,8 +197,8 @@ export class PgDuplicateCheck implements DuplicateCheck {
     const [row] = (
       await this.#pool.query<{ id: string }>(
         `SELECT m.id FROM api.messages m JOIN api.environments e ON e.id = m.environment_id
-         WHERE e.key = $1 AND m.direction = $2 AND m.partner_id IS NOT DISTINCT FROM $3::bigint
-           AND m.file_sha256 = decode($4, 'hex') AND m.duplicate_of IS NULL AND m.id <> $5::uuid`,
+          WHERE e.key = $1 AND m.direction = $2 AND m.partner_id IS NOT DISTINCT FROM $3::bigint
+            AND m.file_sha256 = decode($4, 'hex') AND m.duplicate_of IS NULL AND m.id <> $5::uuid`,
         [
           intake.environment,
           intake.direction,

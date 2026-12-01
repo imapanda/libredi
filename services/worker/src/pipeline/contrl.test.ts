@@ -162,6 +162,17 @@ describe("acknowledgements (CONTRL) of what the worker sent", () => {
     expect(history(contrl)).toEqual(["received>parsed", "parsed>validated"]);
   });
 
+  it("recognises a CONTRL that comes with the first job of any received file, as the intake sends it", async () => {
+    const sent = await sentAndDelivered();
+    const id = randomUUID();
+    const fileSha256 = await archive.put(partnerContrl(sent.edifact));
+    store.add({ id, environment: "test", flowId: "csv-to-ordrsp", state: "received", fileSha256 });
+    await send("message.parse", id, fileSha256);
+    await drain();
+    expect(history(sent.id)?.slice(-1)).toEqual(["delivered>acknowledged"]);
+    expect(history(id)).toEqual(["received>parsed", "parsed>validated"]);
+  });
+
   it("fails a delivered message the partner rejects, with its reasons in plain words", async () => {
     const sent = await sentAndDelivered();
     // What the partner received had a wrong segment count in UNT.
