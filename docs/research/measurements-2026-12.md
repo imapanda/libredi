@@ -40,7 +40,7 @@ An earlier run of 200 orders gave 24 and 45 orders/s with 1 and 3 workers.
 | Objective | Measured | Verdict |
 | --- | --- | --- |
 | 95 % of messages delivered within 5 s of receipt, at nominal load | p95 of 1.1 s when the workers keep up (5 workers); 3.8 s with 3 workers and 8.5 s with 1 worker for a burst of 300, because orders wait in the queue | **Met** when the workers keep up with the arrivals. A burst larger than the workers absorb waits in the queue: one worker sustains about 25 orders/s |
-| Idle memory: 150 MiB per TypeScript replica | api 87–101, worker 39–46, translator 47 at start | **Met** at start. The translator then stays at 155–290 MiB at rest after load: the compiled copies of the defect below, which #330 fixes. To measure again with #330 |
+| Idle memory: 150 MiB per TypeScript replica | api 87–109, worker 39–49, translator 47 at start, 109 after load with #330 | **Met** with #330. Without it, the translator stayed at 155–290 MiB at rest after load: the compiled copies of the defect below |
 | Idle memory: 50 MiB per Go replica | connectors 9–13, SFTPGo 23–25 | **Met** |
 | Translator: 500 orders/s per core | not measured alone | **Not measured** here: the chain delivered at most 56 orders/s, for 0.4 to 0.7 core of translator on average |
 | Cost per 1,000 messages | about 25 to 31 CPU-seconds for the whole stack (sum of the mean CPU of the containers, times the duration, per order) | **Rough**: sampled by `docker stats` every 2 s. At a typical cloud price per vCPU-hour, under one euro cent per 1,000 orders in compute; storage and the database's disk are not counted |
@@ -48,6 +48,24 @@ An earlier run of 200 orders gave 24 and 45 orders/s with 1 and 3 workers.
 Two defects showed up, both described below: one order in about 180 per mapping thread failed with
 `OUT_OF_MEMORY` (a bug of the mapping pool, fixed in #330), and an ERP format that names every
 file the same makes the next order fail while the ERP has not taken the previous file.
+
+## With the fix of #330
+
+The same measurement with #330 merged (`E2E_MEASURE=300 E2E_WORKERS="1 5"`):
+
+| | 1 worker, before | 1 worker, with #330 | 5 workers, before | 5 workers, with #330 |
+| --- | --- | --- | --- | --- |
+| Throughput | 25 orders/s | 28 orders/s | 56 orders/s | 47 orders/s |
+| Latency p95 | 8.5 s | 7.8 s | 1.1 s | 1.6 s |
+| `OUT_OF_MEMORY` | 1 | **0** | 1 | **0** |
+| Translator CPU, mean / highest (% of one core) | 46 / 151 | **6 / 16** | 40 / 120 | **5 / 15** |
+| Translator memory under load, highest | 173 MiB | **119 MiB** | 290 MiB | **130 MiB** |
+| Translator memory at rest, after load | 155–290 MiB | **109 MiB** | 290 MiB | **109 MiB** |
+
+The translator now compiles the mapping once per thread instead of once per request: its CPU falls
+by a factor of eight, and its memory at rest after load is back within the 150 MiB budget.
+Throughput does not change much, and moves both ways between runs on this shared host, as
+expected: the translator was not the limit.
 
 ## Chaos (#101)
 
@@ -159,8 +177,8 @@ Under load, highest value (MiB):
 | PostgreSQL | 72 | 98 | 123 |
 
 Every service stays within its budget, except the translator once it has worked: it keeps the
-compiled copies of the defect below. With #330, a mapping thread's heap stays between 33 and
-64 MiB; the translator's memory after load is to be measured again with it.
+compiled copies of the defect below. With #330, it stays at 109 MiB at rest after load (see
+"With the fix of #330").
 
 ## Defects found
 
@@ -207,7 +225,6 @@ To decide (for the founder or the connectors session):
   nominal load and check the 5 s objective against it.
 - More jobs at a time per worker, and a poller that hands several files to the intake at once:
   the two limits found here.
-- The translator's memory at rest after load, with #330.
 - The translator alone, per core (ADR 10's 500 orders per second per core), and several
   translator replicas.
 - Received over SFTP under load: the load here goes through a polled folder; #114 alone goes
