@@ -1,0 +1,19 @@
+{
+  "type": "transport.result",
+  "version": 1,
+  "messageId": "0b0a5f5e-5d0c-4f43-9d52-4a3f0d9d7a11",
+  "correlationId": "7c1d3a52-93f6-4a7b-8d19-2f6a1b0c5e34",
+  "environment": "test",
+  "enqueuedAt": "2026-01-15T09:31:02Z",
+  "payload": {
+    "deliveryId": "4217",
+    "archiveSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "outcome": "failed",
+    "at": "2026-01-15T09:31:01Z",
+    "attempt": 5,
+    "error": {
+      "code": "SFTP_AUTHENTICATION_FAILED",
+      "message": "The partner's SFTP server refused the key of the endpoint distributor-sftp."
+    }
+  }
+}
