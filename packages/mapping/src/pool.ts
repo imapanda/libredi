@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { availableParallelism } from "node:os";
 import { Worker } from "node:worker_threads";
 import { MappingError, type MappingErrorCode } from "./errors.ts";
@@ -33,6 +34,21 @@ export interface MappingPool {
   run(mapping: Mapping, input: unknown): Promise<Record<string, unknown>>;
   /** Stops every worker. The documents not mapped yet fail with `WORKER_FAILED`. */
   close(): Promise<void>;
+  /** The heap each running worker uses, in bytes: for metrics and tests. */
+  heapUsed(): Promise<number[]>;
+}
+
+/** JSON with the keys of every object sorted: equal mappings give the same text. */
+export function canonicalJson(value: unknown): string {
+  return JSON.stringify(value, (_key, item: unknown) =>
+    item !== null && typeof item === "object" && !Array.isArray(item)
+      ? Object.fromEntries(
+          Object.entries(item as Record<string, unknown>).sort(([a], [b]) =>
+            a < b ? -1 : a > b ? 1 : 0,
+          ),
+        )
+      : item,
+  );
 }
 
 interface Pending {
@@ -63,8 +79,11 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
   }
 
   // The mapping as JSON, taken when it is first given, and a key for the workers' caches.
-  const sources = new WeakMap<Mapping, { key: number; source: string }>();
-  let nextKey = 0;
+  // The key is the SHA-256 of the canonical JSON: it names the content, not the object. A service
+  // that parses its mapping again for each document (the translator, from each request) still gets
+  // one compiled copy per worker. Keyed by object, each worker compiled and kept a copy per
+  // document, until its heap ran out and the document in hand failed with OUT_OF_MEMORY.
+  const sources = new WeakMap<Mapping, { key: string; source: string }>();
   let nextJob = 0;
   const slots = new Set<Slot>();
   const queue: Pending[] = [];
@@ -155,7 +174,8 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
       if (closed) return Promise.reject(failure("WORKER_FAILED", "The pool is closed."));
       let known = sources.get(mapping);
       if (known === undefined) {
-        known = { key: nextKey++, source: JSON.stringify(mapping) };
+        const source = canonicalJson(mapping);
+        known = { key: createHash("sha256").update(source).digest("hex"), source };
         sources.set(mapping, known);
       }
       const job: Job = { id: nextJob++, key: known.key, source: known.source, input };
@@ -163,6 +183,20 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
         queue.push({ job, resolve, reject });
         dispatch();
       });
+    },
+
+    async heapUsed() {
+      return Promise.all(
+        [...slots].map(async (slot) => {
+          // An idle worker is unref'd: keep the process up until it answers.
+          slot.worker.ref();
+          try {
+            return (await slot.worker.getHeapStatistics()).used_heap_size;
+          } finally {
+            if (slot.current === undefined) slot.worker.unref();
+          }
+        }),
+      );
     },
 
     async close() {
