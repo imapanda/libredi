@@ -146,6 +146,13 @@ jobs:
         with:
           fail-on-severity: moderate
           comment-summary-in-pr: never
+          # go-jose v3 is compiled into the reverse proxy (infra/caddy) by Caddy's internal CA
+          # (smallstep). These three advisories have no fixed version of v3, only of v4, which
+          # smallstep does not use yet (go.step.sm/crypto 0.92 asks for a newer smallstep/certificates
+          # than the 0.30.2 that Caddy 2.11.9 requires). They are about JWK, JWS and JWE data from
+          # outside; the proxy parses none (no acme_server, no admin endpoint, a Caddyfile that we
+          # write). Remove them when Caddy takes a smallstep on go-jose v4; see docs/development.md.
+          allow-ghsas: GHSA-mgcc-cww5-fp2q, GHSA-4w3g-jfj2-cw2q, GHSA-vvm8-gf78-28g4
 
   # Decides which of the jobs below have something to check. The filtering happens in
   # the jobs, not on the workflow's `paths`: a workflow that does not run would never
@@ -243,6 +250,8 @@ jobs:
               - 'scripts/check-pins.sh'
               - 'services/**'
               - 'tools/codegen/go.mod'
+              - 'infra/caddy/Dockerfile'
+              - 'infra/caddy/go.mod'
             # What the engine's fuzzing reads or runs on: the engine, its samples and registries.
             fuzz:
               - '.github/workflows/ci.yml'
@@ -525,9 +534,12 @@ jobs:
           persist-credentials: false
       - name: Start the stack with 3 workers and check it
         run: scripts/smoke-compose.sh
-      # The only image of the stack that is not a service: PostgreSQL with pgmq.
+      # The images of the stack that are not services: PostgreSQL with pgmq, and the reverse proxy.
       - name: Scan the PostgreSQL image for known vulnerabilities
         run: scripts/scan-image.sh postgres
+      # The reverse proxy, the container that faces the network: Caddy built from its sources.
+      - name: Scan the reverse proxy image for known vulnerabilities
+        run: scripts/scan-image.sh proxy
 
   ci-result:
     name: CI result

@@ -172,8 +172,10 @@ services:
       retries: 6
       start_period: 10s
 
+  # Caddy built from its sources, with fixed libraries and Alpine packages (infra/caddy/Dockerfile),
+  # and scanned in CI like the services: it is the container that faces the network.
   proxy:
-    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    build: ./infra/caddy
     restart: unless-stopped
     networks: [edge]
     environment:
