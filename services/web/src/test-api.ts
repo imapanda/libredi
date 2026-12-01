@@ -12,6 +12,7 @@ export function fakeApi() {
   const tokens = new Map<string, ApiToken>();
   const calls: string[] = [];
   const messages: Message[] = [];
+  const contents = new Map<string, Uint8Array<ArrayBuffer>>();
   const config = {
     partners: [] as Schemas["Partner"][],
     endpoints: [] as Schemas["Endpoint"][],
@@ -66,6 +67,16 @@ export function fakeApi() {
     if (me === undefined || me.revokedAt !== null) return problem(401, "Unauthorized");
     if (path === "/auth/me") return json(200, me);
     if (failing !== undefined) return problem(failing, "Failing on purpose");
+    const messageRoute = /^\/messages\/([\w-]+)(\/content)?$/.exec(path);
+    if (messageRoute !== null && method === "GET") {
+      const found = messages.find((m) => m.id === messageRoute[1]);
+      if (found === undefined) return problem(404, "Not Found");
+      if (messageRoute[2] === undefined) return json(200, found);
+      return new Response(contents.get(found.id) ?? new Uint8Array(), {
+        status: 200,
+        headers: { "content-type": "application/octet-stream" },
+      });
+    }
     if (path === "/messages" && method === "GET") {
       const query = url.searchParams;
       const limit = Number(query.get("limit") ?? "50");
@@ -192,8 +203,10 @@ export function fakeApi() {
   }) as typeof globalThis.fetch;
 
   /** Adds a message; ids sort in the order messages are added. */
-  const addMessage = (fields: Partial<Message> = {}) => {
+  const addMessage = (fields: Partial<Message> = {}, content?: string) => {
     const n = String(messages.length + 1).padStart(12, "0");
+    if (content !== undefined)
+      contents.set(`01900000-0000-7000-8000-${n}`, new TextEncoder().encode(content));
     messages.push({
       id: `01900000-0000-7000-8000-${n}`,
       environment: "test",
@@ -208,6 +221,7 @@ export function fakeApi() {
       receivedAt: "2026-11-01T10:00:00.000Z",
       ...fields,
     });
+    return `01900000-0000-7000-8000-${n}`;
   };
 
   return {
