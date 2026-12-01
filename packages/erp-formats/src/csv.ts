@@ -17,7 +17,7 @@ import {
   throwIfAny,
   validateSchema,
 } from "./layout.ts";
-import { FileAssembler, joinFiles, renderRecords } from "./records.ts";
+import { FileAssembler, joinFiles, type ReadRecord, renderRecords } from "./records.ts";
 import type { DecimalMark, JsonObject } from "./values.ts";
 
 /** A CSV file of a format, with its defaults filled in. */
@@ -261,6 +261,83 @@ function matchRecord(file: CsvFile, row: Row, where: Position): RecordType {
 }
 
 /**
+ * Reads one file of a CSV format into its records, in the order of the file, without making
+ * documents of them: each record has its type and the text of each of its columns, as written.
+ * Stops at the first thing the format does not allow, with a FormatError and its position.
+ */
+export function* readCsvRecords(
+  format: CsvFormat,
+  file: CsvFile,
+  bytes: Uint8Array,
+): Generator<ReadRecord<Column>> {
+  const { text, offsetOf } = decode(bytes, format.encoding, file.name);
+  const at = (index: number, line: number, lineStart: number): Position => ({
+    file: file.name,
+    line,
+    character: [...text.slice(lineStart, index)].length + 1,
+    offset: offsetOf(index),
+  });
+  let first = true;
+  for (const row of parseRows(text, format, at)) {
+    const cellAt = (index: number) =>
+      at(row.starts[index] ?? 0, row.lines[index] ?? row.line, row.lineStarts[index] ?? 0);
+    const where = cellAt(0);
+    if (
+      row.cells.length === 1 &&
+      row.cells[0] === "" &&
+      text[row.starts[0] ?? 0] !== format.quote
+    ) {
+      throw new FormatError("is empty", {
+        file: file.name,
+        line: row.line,
+        character: 1,
+        offset: where.offset ?? 0,
+      });
+    }
+    if (first && file.header) {
+      first = false;
+      const columns = (file.records[0] as RecordType).columns;
+      columns.forEach((column, index) => {
+        if (row.cells[index] !== column.name) {
+          throw new FormatError(
+            `the header has ${JSON.stringify(row.cells[index] ?? "nothing")} where the format expects ${JSON.stringify(column.name)}`,
+            cellAt(Math.min(index, row.cells.length - 1)),
+          );
+        }
+      });
+      if (row.cells.length > columns.length) {
+        throw new FormatError(
+          `the header has ${row.cells.length} names, the format ${columns.length}`,
+          cellAt(columns.length),
+        );
+      }
+      continue;
+    }
+    first = false;
+    const record = matchRecord(file, row, where);
+    if (row.cells.length !== record.columns.length) {
+      throw new FormatError(
+        `has ${row.cells.length} values, record type ${record.name} has ${record.columns.length} columns`,
+        { ...where, record: record.name },
+      );
+    }
+    yield {
+      record,
+      cells: row.cells,
+      where: { ...where, record: record.name },
+      cellWhere: (index) => ({
+        ...cellAt(index),
+        record: record.name,
+        column: record.columns[index]?.name ?? "",
+      }),
+    };
+  }
+  if (first && file.header) {
+    throw new FormatError("the header line is missing", { file: file.name, line: 1, offset: 0 });
+  }
+}
+
+/**
  * Reads the files of a CSV format back into documents, one per document they hold, in the order
  * of the first file. `files` maps the name of each file of the format to its bytes. Anything the
  * format does not allow is an error with its position; nothing is guessed.
@@ -277,72 +354,8 @@ export function readCsv(
   const assemblers = format.files.map((file) => {
     const bytes = Object.hasOwn(files, file.name) ? files[file.name] : undefined;
     if (!bytes) throw new FormatError("is missing", { file: file.name });
-    const { text, offsetOf } = decode(bytes, format.encoding, file.name);
-    const at = (index: number, line: number, lineStart: number): Position => ({
-      file: file.name,
-      line,
-      character: [...text.slice(lineStart, index)].length + 1,
-      offset: offsetOf(index),
-    });
     const assembler = new FileAssembler<Column>(file);
-    let first = true;
-    for (const row of parseRows(text, format, at)) {
-      const cellAt = (index: number) =>
-        at(row.starts[index] ?? 0, row.lines[index] ?? row.line, row.lineStarts[index] ?? 0);
-      const where = cellAt(0);
-      if (
-        row.cells.length === 1 &&
-        row.cells[0] === "" &&
-        text[row.starts[0] ?? 0] !== format.quote
-      ) {
-        throw new FormatError("is empty", {
-          file: file.name,
-          line: row.line,
-          character: 1,
-          offset: where.offset ?? 0,
-        });
-      }
-      if (first && file.header) {
-        first = false;
-        const columns = (file.records[0] as RecordType).columns;
-        columns.forEach((column, index) => {
-          if (row.cells[index] !== column.name) {
-            throw new FormatError(
-              `the header has ${JSON.stringify(row.cells[index] ?? "nothing")} where the format expects ${JSON.stringify(column.name)}`,
-              cellAt(Math.min(index, row.cells.length - 1)),
-            );
-          }
-        });
-        if (row.cells.length > columns.length) {
-          throw new FormatError(
-            `the header has ${row.cells.length} names, the format ${columns.length}`,
-            cellAt(columns.length),
-          );
-        }
-        continue;
-      }
-      first = false;
-      const record = matchRecord(file, row, where);
-      if (row.cells.length !== record.columns.length) {
-        throw new FormatError(
-          `has ${row.cells.length} values, record type ${record.name} has ${record.columns.length} columns`,
-          { ...where, record: record.name },
-        );
-      }
-      assembler.add({
-        record,
-        cells: row.cells,
-        where: { ...where, record: record.name },
-        cellWhere: (index) => ({
-          ...cellAt(index),
-          record: record.name,
-          column: record.columns[index]?.name ?? "",
-        }),
-      });
-    }
-    if (first && file.header) {
-      throw new FormatError("the header line is missing", { file: file.name, line: 1, offset: 0 });
-    }
+    for (const read of readCsvRecords(format, file, bytes)) assembler.add(read);
     return assembler;
   });
   return joinFiles(assemblers);
