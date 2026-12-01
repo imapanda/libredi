@@ -43,10 +43,11 @@ only, so it cannot reach PostgreSQL; `postgres`, `worker` and `translator` have 
 access; only `connectors` can reach partners. `scripts/smoke-compose.sh` checks this.
 
 Every container has a limit on memory (swap included), on CPU and on processes, so that one service
-cannot take the whole machine: 512 MiB and one CPU for `api` and `worker` and `mcp` (their budget at
-rest is 150 MiB, [ADR 10](adr/0010-service-boundaries-and-communication.md)), 768 MiB and two CPUs
-for the `translator` (a worker process of the mapping pool takes about 77 MiB, and the pool has one
-per CPU), 256 MiB for `connectors` (50 MiB at rest), 1 GiB and two CPUs for PostgreSQL, 128 MiB for
+cannot take the whole machine: 512 MiB and one CPU for `api`, `worker`, `mcp`, `web` and
+`sftp-gateway` (the budget at rest of the first three is 150 MiB,
+[ADR 10](adr/0010-service-boundaries-and-communication.md)), 768 MiB and two CPUs for the
+`translator` (a worker process of the mapping pool takes about 77 MiB, and the pool has one per
+CPU), 256 MiB for `connectors` (50 MiB at rest), 1 GiB and two CPUs for PostgreSQL, 128 MiB for
 the proxy. A service over its memory limit is stopped and restarted. A host that needs other figures
 puts them in a `compose.override.yaml` (`services: { api: { mem_limit: 1g, memswap_limit: 1g } }`:
 set the two together). `packages/contracts/src/compose.test.ts` checks that every service has all
