@@ -133,7 +133,8 @@ in memory until the M3 schema lands.
 `POST /environments/test/samples/validate` (operator role) checks a sample EDIFACT file (base64,
 1 MiB at most) with `@libredi/edifact`: its envelopes, and its messages against the registries of
 the folder `LIBREDI_REGISTRY_DIR` with the partner overrides named from `LIBREDI_OVERRIDES_DIR`
-(both optional, checked at start-up). `POST /environments/test/mappings/{id}/versions/{version}/run`
+(both optional, checked at start-up), in a worker thread limited to 5 seconds and 384 MiB per
+sample, 10 samples a minute per token. `POST /environments/test/mappings/{id}/versions/{version}/run`
 runs a mapping version on an input in the workers of the mapping pool. Both refuse production
 (409), store nothing, and leave the outcome, not the content, in the audit log.
 `POST /environments/{environment}/endpoints/{id}/test` (operator role) tests the connection to an

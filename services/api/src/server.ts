@@ -10,6 +10,7 @@ import { ConfigurationService } from "./configuration/service.ts";
 import { endpointTesterFromEnv } from "./connectors/endpoint-test.ts";
 import { databaseCheck } from "./readiness.ts";
 import { loadSampleLibrary } from "./samples/library.ts";
+import { SampleValidator } from "./samples/validator.ts";
 
 export { SERVICE } from "./app.ts";
 
@@ -45,6 +46,7 @@ export async function createApiServer(
   // The bundle of the image places the worker of the mapping pool next to main.js; from source,
   // the pool finds its own.
   const bundledWorker = new URL("./mapping-worker.js", import.meta.url);
+  const bundledSampleWorker = new URL("./sample-worker.js", import.meta.url);
   const fixtures = new PooledFixtureRunner(
     existsSync(fileURLToPath(bundledWorker)) ? { workerUrl: bundledWorker } : {},
   );
@@ -55,7 +57,9 @@ export async function createApiServer(
     tokens,
     configuration,
     endpointTester: endpointTesterFromEnv(env),
-    samples: await loadSampleLibrary(env),
+    samples: new SampleValidator(await loadSampleLibrary(env), {
+      ...(existsSync(fileURLToPath(bundledSampleWorker)) ? { workerUrl: bundledSampleWorker } : {}),
+    }),
     readiness: { database: databaseCheck(env) },
   });
   await app.ready();

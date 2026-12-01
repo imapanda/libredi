@@ -10,12 +10,15 @@ import {
   SampleValidationResult,
 } from "../schemas.ts";
 import type { ZodTypeProvider } from "../zod.ts";
-import type { SampleLibrary } from "./library.ts";
-import { decodeSample, MAX_SAMPLE_BYTES, validateSample } from "./validate.ts";
+import { decodeSample, MAX_SAMPLE_BYTES } from "./validate.ts";
+import type { SampleValidator } from "./validator.ts";
 
 const EnvironmentParams = z.strictObject({
   environment: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/),
 });
+/** Samples one token may validate per minute. */
+export const SAMPLES_PER_MINUTE = 10;
+
 const RunParams = z.strictObject({
   environment: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/),
   id: z.string(),
@@ -30,10 +33,19 @@ const RunParams = z.strictObject({
 export function registerSampleRoutes(
   app: FastifyInstance,
   config: ConfigurationService,
-  library: SampleLibrary,
+  validator: SampleValidator,
   log: AuditLog,
 ): void {
   const api = app.withTypeProvider<ZodTypeProvider>();
+  const library = validator.library;
+  const directoryOf = (view: { directory: { agency: string; version: string; release: string } }) =>
+    `${view.directory.version}.${view.directory.release} (${view.directory.agency})`;
+  // A validation takes a worker for up to seconds: ten a minute per token is plenty to try files.
+  const perToken = app.createRateLimit({
+    max: SAMPLES_PER_MINUTE,
+    timeWindow: 60_000,
+    keyGenerator: (request) => `samples:${request.token?.id ?? ""}`,
+  });
   const testOnly = (environment: string) => !config.environment(environment).isProduction;
 
   api.post(
@@ -55,9 +67,17 @@ export function registerSampleRoutes(
           detail: "Samples are validated in a test environment only.",
         });
       }
+      const limited = await perToken(request);
+      if (!limited.isAllowed && limited.isExceeded) {
+        reply.header("retry-after", String(limited.ttlInSeconds));
+        return sendProblem(request, reply, 429, {
+          detail: `A token may validate ${SAMPLES_PER_MINUTE} samples a minute. Retry in ${limited.ttlInSeconds} seconds.`,
+        });
+      }
       const bytes = decodeSample(request.body.content);
-      const named = request.body.overrides ?? [];
-      const { report, registries, overrides } = validateSample(library, bytes, named);
+      const overrides = request.body.overrides ?? [];
+      const report = await validator.validate(bytes, overrides);
+      const registries = library.registries.map(directoryOf);
       await audit(log, request, {
         action: "sample.validate",
         environment,
