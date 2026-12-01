@@ -88,7 +88,8 @@ was lost), run `scripts/new-admin-token.sh` and restart the api.
 The secret is in that response only: the service stores a SHA-256 hash of it. Tokens live in
 memory until the PostgreSQL repository lands with the M3 schema, so tokens created through the API
 are lost when the api restarts, and the bootstrap token of `.env` is registered again, for a new
-24 hours: only the PostgreSQL repository will remember that it was used up.
+24 hours: only the PostgreSQL repository will remember that it was used up. Each replica also has
+its own tokens: run one api replica until then.
 `POST /api/messages?environment=test` (operator role) receives a file: the body is the file as
 is, whatever its content type, up to 50 MiB. The api archives the bytes, records the message,
 then answers 201; a retry with the same `Idempotency-Key` answers 200 with the same message, and
