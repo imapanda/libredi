@@ -17,7 +17,7 @@ const bytes = (text: string) => new TextEncoder().encode(text);
 // SHA-256 of "abc", from FIPS 180-2: the name is the hash, nothing else.
 const ABC = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
 // The directory of a file is the first two digits of its name.
-const SHARD = ABC.slice(0, 2);
+const SHARD = join("objects", ABC.slice(0, 2), ABC.slice(2, 4));
 
 describe("createFileArchive", () => {
   const archive = createFileArchive(join(root, "a"));
@@ -46,8 +46,11 @@ describe("createFileArchive", () => {
 
   it("checks the bytes against the name when it reads", async () => {
     const name = sha256Of(bytes("damaged"));
-    mkdirSync(join(root, "a", name.slice(0, 2)), { recursive: true });
-    writeFileSync(join(root, "a", name.slice(0, 2), name), "not what it was");
+    mkdirSync(join(root, "a", "objects", name.slice(0, 2), name.slice(2, 4)), { recursive: true });
+    writeFileSync(
+      join(root, "a", "objects", name.slice(0, 2), name.slice(2, 4), name),
+      "not what it was",
+    );
     await expect(archive.get(name, 100)).rejects.toBeInstanceOf(ArchiveCorruptedError);
   });
 
@@ -61,7 +64,7 @@ describe("createFileArchive", () => {
   it("repairs a file that was cut short when the same bytes come again", async () => {
     const whole = bytes("a file that will be cut short");
     const { sha256 } = await archive.put(whole);
-    const path = join(root, "a", sha256.slice(0, 2), sha256);
+    const path = join(root, "a", "objects", sha256.slice(0, 2), sha256.slice(2, 4), sha256);
     writeFileSync(path, "a file");
     await expect(archive.get(sha256, 100)).rejects.toBeInstanceOf(ArchiveCorruptedError);
     await archive.put(whole);
@@ -73,7 +76,13 @@ describe("createFileArchive", () => {
     const results = await Promise.all(Array.from({ length: 8 }, () => archive.put(same)));
     expect(new Set(results.map((reference) => reference.sha256)).size).toBe(1);
     expect(await archive.get(results[0]?.sha256 ?? "", 1000)).toEqual(same);
-    const directory = join(root, "a", (results[0]?.sha256 ?? "").slice(0, 2));
+    const directory = join(
+      root,
+      "a",
+      "objects",
+      (results[0]?.sha256 ?? "").slice(0, 2),
+      (results[0]?.sha256 ?? "").slice(2, 4),
+    );
     expect(readdirSync(directory).filter((name) => name.endsWith(".tmp"))).toEqual([]);
   });
 });

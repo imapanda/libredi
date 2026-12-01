@@ -60,11 +60,14 @@ const isMissing = (error: unknown): boolean =>
   typeof error === "object" && error !== null && (error as { code?: unknown }).code === "ENOENT";
 
 /**
- * The archive as a directory: `<root>/<first two hex digits>/<sha256>`. A file is written to a
+ * The archive as a directory, in the layout of @libredi/archive (#229) and of the Go connectors,
+ * which share it: `<root>/objects/<2 hex>/<2 hex>/<sha256>`. A file is written to a
  * temporary name in its directory, then renamed, so a reader sees all of a file or none of it.
  */
 export function createFileArchive(root: string): Archive {
-  const pathOf = (sha256: string): string => join(root, sha256.slice(0, 2), sha256);
+  const folderOf = (sha256: string): string =>
+    join(root, "objects", sha256.slice(0, 2), sha256.slice(2, 4));
+  const pathOf = (sha256: string): string => join(folderOf(sha256), sha256);
 
   return {
     async get(sha256, maxBytes) {
@@ -102,7 +105,7 @@ export function createFileArchive(root: string): Archive {
         // Always written, then renamed over the name: a file that is there is replaced by the same
         // bytes, atomically, which also repairs one that was cut short. Asking first whether it is
         // there would leave a gap between the question and the write.
-        await mkdir(join(root, sha256.slice(0, 2)), { recursive: true });
+        await mkdir(folderOf(sha256), { recursive: true });
         const file = await open(temporary, "wx", 0o644);
         try {
           await file.writeFile(bytes);
