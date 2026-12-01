@@ -2,16 +2,16 @@
 # Builds the image of one service, runs it locked down, and checks that it becomes healthy,
 # does not run as root and stops cleanly on SIGTERM. Used by CI and by developers.
 #
-#   scripts/smoke-image.sh api|worker|translator|mcp|connectors
+#   scripts/smoke-image.sh api|worker|translator|mcp|web|connectors
 set -eu
 
-service=${1:?usage: scripts/smoke-image.sh api|worker|translator|mcp|connectors}
+service=${1:?usage: scripts/smoke-image.sh api|worker|translator|mcp|web|connectors}
 root=$(cd "$(dirname "$0")/.." && pwd)
 tag="libredi/$service:smoke"
 
 case "$service" in
   connectors) docker build --tag "$tag" "$root/services/connectors" ;;
-  api | worker | translator | mcp)
+  api | worker | translator | mcp | web)
     docker build --tag "$tag" --file "$root/services/$service/Dockerfile" "$root"
     ;;
   *)

@@ -37,7 +37,7 @@ expect "Go in the devcontainer" "$go" \
 expect "pnpm in the devcontainer" "$pnpm" \
   "$(sed -n 's/.*install --global pnpm@\([0-9.]*\).*/\1/p' .devcontainer/devcontainer.json)"
 
-for dockerfile in services/api services/worker services/translator services/mcp; do
+for dockerfile in services/api services/worker services/translator services/mcp services/web; do
   file="$dockerfile/Dockerfile"
   expect "Node.js images in $file" "node:$node-alpine" \
     "$(grep -o 'node:[0-9.]*-alpine' "$file" | sort -u | tr '\n' ' ' | sed 's/ $//')"
