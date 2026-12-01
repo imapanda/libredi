@@ -136,6 +136,57 @@ describe.skipIf(TEST_DATABASE_URL === "")("the schema", () => {
     });
   });
 
+  describe("the idempotency key of the intake (#83)", () => {
+    const keyed = async (content: string, key: string | null, env = environment) => {
+      await client.query(
+        "INSERT INTO api.archive_objects (sha256, size) VALUES ($1, 1) ON CONFLICT DO NOTHING",
+        [sha(content)],
+      );
+      return sqlState(() =>
+        client.query(
+          "INSERT INTO api.messages (environment_id, direction, file_sha256, idempotency_key) VALUES ($1, 'outbound', $2, $3)",
+          [env, sha(content), key],
+        ),
+      );
+    };
+
+    it("allows a key once per environment, and messages without a key as often as they come", async () => {
+      const other = Number(
+        (
+          await client.query(
+            "INSERT INTO api.environments (key, name) VALUES ('idem-production', 'Idempotency production') RETURNING id",
+          )
+        ).rows[0]?.id,
+      );
+      expect(await keyed("idem-1", "order-2030-0001")).toBeNull();
+      expect(await keyed("idem-2", "order-2030-0001")).toBe("23505");
+      expect(await keyed("idem-2", "order-2030-0001", other)).toBeNull();
+      expect(await keyed("idem-3", null)).toBeNull();
+      expect(await keyed("idem-4", null)).toBeNull();
+    });
+
+    it("refuses a key that is not 1 to 255 letters, digits, dots, colons, dashes or underscores", async () => {
+      for (const bad of ["", "with space", "x".repeat(256), "é", "a/b"]) {
+        expect(await keyed(`idem-bad-${bad.length}-${bad.charCodeAt(0)}`, bad), bad).toBe("23514");
+      }
+      expect(await keyed("idem-ok", "A.b_c:d-9")).toBeNull();
+    });
+
+    it("lets the api set the key when it records a message", async () => {
+      await client.query(
+        "INSERT INTO api.archive_objects (sha256, size) VALUES ($1, 1) ON CONFLICT DO NOTHING",
+        [sha("idem-api")],
+      );
+      expect(
+        await as(
+          "libredi_api",
+          "INSERT INTO api.messages (environment_id, direction, file_sha256, idempotency_key) VALUES ($1, 'inbound', $2, 'k1')",
+          [environment, sha("idem-api")],
+        ),
+      ).toBeNull();
+    });
+  });
+
   describe("the lifecycle", () => {
     it("moves a message through api.record_transition, as the worker, and records each move", async () => {
       const id = await message("lifecycle");
@@ -294,6 +345,43 @@ describe.skipIf(TEST_DATABASE_URL === "")("the schema", () => {
       expect(await as("libredi_connectors", "SELECT * FROM api.partners")).toBe("42501");
       expect(await as("libredi_api", "CREATE TABLE public.shared (id int)")).toBe("42501");
       expect(await as("libredi_api", "SELECT pgmq.create('made_by_api')")).toBe("42501");
+    });
+
+    it("lets only the roles of Libredi connect to its database", async () => {
+      const { default: pgModule } = await import("pg");
+      const login = async (role: string, member: string | null) => {
+        await client.query(`DROP ROLE IF EXISTS ${role}`);
+        await client.query(`CREATE ROLE ${role} LOGIN PASSWORD 'test-only-password'`);
+        if (member !== null) await client.query(`GRANT ${member} TO ${role}`);
+        const url = new URL(database.url);
+        url.username = role;
+        url.password = "test-only-password";
+        const other = new pgModule.Client(url.toString());
+        const state = await sqlState(() => other.connect());
+        await other.end().catch(() => undefined);
+        await client.query(`DROP ROLE ${role}`);
+        return state;
+      };
+      // Another role of the cluster, such as the one of SFTPGo, is refused.
+      expect(await login("libredi_test_outsider", null)).toBe("42501");
+      // A login role of a service connects through its group role.
+      expect(await login("libredi_test_worker_login", "libredi_worker")).toBeNull();
+    });
+
+    it("gives a consumer the dead-letter queue of its queue too", async () => {
+      await client.query("BEGIN");
+      await client.query("SET LOCAL ROLE libredi_owner");
+      await client.query("SELECT pgmq.create('render')");
+      await client.query("SELECT pgmq.create('render_dlq')");
+      await client.query("SELECT api.grant_queue('render', 'libredi_worker')");
+      await client.query("COMMIT");
+      expect(await as("libredi_worker", `SELECT pgmq.send('render_dlq', '{"id": 1}')`)).toBeNull();
+      expect(
+        await as("libredi_worker", "UPDATE pgmq.q_render SET vt = now() WHERE msg_id = 0"),
+      ).toBeNull();
+      expect(await as("libredi_connectors", `SELECT pgmq.send('render_dlq', '{"id": 1}')`)).toBe(
+        "42501",
+      );
     });
 
     it("lets the services use a queue that a migration creates, as the owner", async () => {

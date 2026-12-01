@@ -1,0 +1,158 @@
+package email
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"strings"
+	"testing"
+
+	"github.com/emersion/go-imap/v2"
+	gomail "github.com/emersion/go-message/mail"
+
+	"github.com/imapanda/libredi/services/connectors/internal/archive"
+	"github.com/imapanda/libredi/services/connectors/internal/lease"
+)
+
+func TestAuthenticated(t *testing.T) {
+	const mx = "mx.libredi.test"
+	cases := []struct {
+		name    string
+		headers []string
+		domain  string
+		method  string
+		want    bool
+	}{
+		{"dkim pass", []string{mx + "; dkim=pass header.d=partner.test header.s=s1"}, "partner.test", AuthDKIM, true},
+		{"dkim parent domain", []string{mx + "; dkim=pass header.d=partner.test"}, "mail.partner.test", AuthDKIM, true},
+		{"dkim header.i", []string{mx + "; dkim=pass header.i=@partner.test"}, "partner.test", AuthDKIM, true},
+		{"dkim other domain", []string{mx + "; dkim=pass header.d=evil.test"}, "partner.test", AuthDKIM, false},
+		{"dkim suffix trick", []string{mx + "; dkim=pass header.d=rtner.test"}, "partner.test", AuthDKIM, false},
+		{"dkim fail", []string{mx + "; dkim=fail header.d=partner.test"}, "partner.test", AuthDKIM, false},
+		{"forged by the sender", []string{"mx.evil.test; dkim=pass header.d=partner.test"}, "partner.test", AuthDKIM, false},
+		{"another server above ours", []string{"mx.evil.test; dkim=pass header.d=partner.test", mx + "; dkim=pass header.d=partner.test"}, "partner.test", AuthDKIM, false},
+		{"forged with our id below our fail", []string{mx + "; dkim=fail header.d=partner.test", mx + "; dkim=pass header.d=partner.test"}, "partner.test", AuthDKIM, false},
+		{"our pass above a forged fail", []string{mx + "; dkim=pass header.d=partner.test", mx + "; dkim=fail header.d=partner.test"}, "partner.test", AuthDKIM, true},
+		{"dmarc pass with comment", []string{mx + " 1; spf=pass smtp.mailfrom=partner.test; dmarc=pass (p=reject dis=none) header.from=Partner.Test"}, "partner.test", AuthDMARC, true},
+		{"dmarc other domain", []string{mx + "; dmarc=pass header.from=evil.test"}, "partner.test", AuthDMARC, false},
+		{"dkim does not satisfy dmarc", []string{mx + "; dkim=pass header.d=partner.test"}, "partner.test", AuthDMARC, false},
+		{"no header", nil, "partner.test", AuthDKIM, false},
+	}
+	for _, c := range cases {
+		if got := Authenticated(c.headers, c.domain, mx, c.method); got != c.want {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// signedMessage is a mail with Authentication-Results headers and one attachment.
+func signedMessage(t *testing.T, from, id string, results []string, content string) []byte {
+	t.Helper()
+	var h gomail.Header
+	for _, r := range results {
+		h.Add("Authentication-Results", r)
+	}
+	h.SetAddressList("From", []*gomail.Address{{Address: from}})
+	h.SetMessageID(id)
+	h.SetSubject("orders")
+	var buf bytes.Buffer
+	w, err := gomail.CreateWriter(&buf, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ah gomail.AttachmentHeader
+	ah.SetFilename("orders.edi")
+	aw, _ := w.CreateAttachment(ah)
+	_, _ = io.WriteString(aw, content)
+	_ = aw.Close()
+	_ = w.Close()
+	return buf.Bytes()
+}
+
+func TestIMAPRequiresTheReceivingServersVerdict(t *testing.T) {
+	cfg, _ := startIMAP(t,
+		signedMessage(t, "orders@partner.test", "1@partner.test", []string{"mx.evil.test; dkim=pass header.d=partner.test"}, "forged"),
+		signedMessage(t, "orders@partner.test", "2@partner.test", []string{"mx.libredi.test; dkim=pass header.d=partner.test"}, "genuine"),
+	)
+	cfg.RequireAuthentication, cfg.AuthServID = AuthDKIM, "mx.libredi.test"
+	p, err := NewPoller("mailbox-1", cfg, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rejected []string
+	p.Archive, p.Leases, p.Owner = &archive.Memory{}, &lease.Memory{}, "r1"
+	p.Deliver = func(context.Context, Received) error { return nil }
+	p.Rejected = func(_, id string) { rejected = append(rejected, id) }
+	got, err := p.PollOnce(t.Context())
+	if err != nil || len(got) != 1 || got[0].MessageID != "2@partner.test" {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	if len(rejected) != 1 || !strings.Contains(rejected[0], "1@partner.test") {
+		t.Fatalf("rejected %v", rejected)
+	}
+	cfg.AuthServID = ""
+	if cfg.Validate() == nil {
+		t.Fatal("requireAuthentication without authServId accepted")
+	}
+}
+
+func TestIMAPMovesOversizedMessagesToTheErrorMailbox(t *testing.T) {
+	cfg, user := startIMAP(t, signedMessage(t, "orders@partner.test", "1@partner.test", nil, strings.Repeat("x", 4096)))
+	if err := user.Create("Errors", nil); err != nil {
+		t.Fatal(err)
+	}
+	cfg.ErrorMailbox, cfg.MaxMessageSize = "Errors", 1024
+	p, err := NewPoller("mailbox-1", cfg, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Archive, p.Leases, p.Owner = &archive.Memory{}, &lease.Memory{}, "r1"
+	p.Deliver = func(context.Context, Received) error { t.Error("delivered"); return nil }
+	if _, err := p.PollOnce(t.Context()); err == nil || !strings.Contains(err.Error(), "over the 1024 limit") {
+		t.Fatalf("got %v", err)
+	}
+	for mailbox, want := range map[string]uint32{"INBOX": 0, "Errors": 1} {
+		st, err := user.Status(mailbox, &imap.StatusOptions{NumMessages: true})
+		if err != nil || *st.NumMessages != want {
+			t.Fatalf("%s holds %v messages (%v), want %d", mailbox, st, err, want)
+		}
+	}
+}
+
+// raw builds a message with its header lines in exactly the given order, top first.
+func raw(from, id string, headerLines ...string) []byte {
+	return []byte(strings.Join(headerLines, "\r\n") + "\r\n" +
+		"From: " + from + "\r\nMessage-Id: <" + id + ">\r\nSubject: orders\r\nMIME-Version: 1.0\r\n" +
+		"Content-Type: multipart/mixed; boundary=b\r\n\r\n" +
+		"--b\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=orders.edi\r\n\r\nUNH+1+ORDERS'\r\n--b--\r\n")
+}
+
+// A sender's Authentication-Results with the receiving server's id, below the server's
+// own, never counts.
+func TestIMAPTrustsOnlyTheTopmostAuthenticationResults(t *testing.T) {
+	const mx = "mx.libredi.test"
+	cfg, _ := startIMAP(t,
+		raw("orders@partner.test", "1@partner.test",
+			"Authentication-Results: "+mx+"; dkim=fail header.d=partner.test",
+			"Authentication-Results: "+mx+"; dkim=pass header.d=partner.test"), // forged by the sender
+		raw("orders@partner.test", "2@partner.test",
+			"Authentication-Results: "+mx+"; dkim=pass header.d=partner.test",
+			"Authentication-Results: "+mx+"; dkim=fail header.d=partner.test"), // a stray one below
+	)
+	cfg.RequireAuthentication, cfg.AuthServID = AuthDKIM, mx
+	p, err := NewPoller("mailbox-1", cfg, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rejected []string
+	p.Archive, p.Leases, p.Owner = &archive.Memory{}, &lease.Memory{}, "r1"
+	p.Deliver = func(context.Context, Received) error { return nil }
+	p.Rejected = func(_, id string) { rejected = append(rejected, id) }
+	got, err := p.PollOnce(t.Context())
+	if err != nil || len(got) != 1 || got[0].MessageID != "2@partner.test" {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	if len(rejected) != 1 || !strings.Contains(rejected[0], "1@partner.test") {
+		t.Fatalf("rejected %v", rejected)
+	}
+}
