@@ -1,0 +1,22 @@
+{
+  "name": "@libredi/site",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The documentation site of Libredi: the Markdown of docs/ as an Astro Starlight site, published on GitHub Pages",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "scripts": {
+    "sync": "node scripts/sync-docs.ts",
+    "dev": "node scripts/sync-docs.ts && astro dev",
+    "build": "node scripts/sync-docs.ts && astro build",
+    "preview": "astro preview"
+  },
+  "dependencies": {
+    "@astrojs/starlight": "0.43.1",
+    "astro": "7.4.13",
+    "mermaid": "12.3.0"
+  },
+  "engines": {
+    "node": ">=26.13.1 <27"
+  }
+}
