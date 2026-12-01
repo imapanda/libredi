@@ -9,11 +9,12 @@ generate:
 # (contract first: schemas are added before the routes), and enumeration constants are prefixed
 # with their type, so that adding an enumeration elsewhere never renames an existing constant.
 #
-# Operations tagged auth (token management) and configuration are left out of the client:
-# connectors never call them, and their path parameters would make the client import github.com/oapi-codegen/runtime,
-# a dependency connectors does not need. Their schemas are still generated.
+# Operations tagged auth (token management), messages and configuration are left out of the
+# client for now: connectors do not call them yet, and their path, query and header parameters
+# would make the client import github.com/oapi-codegen/runtime, a dependency connectors does not
+# have. Their schemas are still generated. Add the dependency when connectors start calling them.
 output-options:
   skip-prune: true
-  exclude-tags: [auth, configuration]
+  exclude-tags: [auth, messages, configuration]
 compatibility:
   always-prefix-enum-values: true

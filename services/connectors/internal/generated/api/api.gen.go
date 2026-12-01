@@ -191,6 +191,60 @@ func (e MappingVersionStatus) Valid() bool {
 	}
 }
 
+// Defines values for MessageDirection.
+const (
+	MessageDirectionInbound  MessageDirection = "inbound"
+	MessageDirectionOutbound MessageDirection = "outbound"
+)
+
+// Valid indicates whether the value is a known member of the MessageDirection enum.
+func (e MessageDirection) Valid() bool {
+	switch e {
+	case MessageDirectionInbound:
+		return true
+	case MessageDirectionOutbound:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for MessageState.
+const (
+	MessageStateAcknowledged MessageState = "acknowledged"
+	MessageStateDelivered    MessageState = "delivered"
+	MessageStateDuplicate    MessageState = "duplicate"
+	MessageStateFailed       MessageState = "failed"
+	MessageStateMapped       MessageState = "mapped"
+	MessageStateParsed       MessageState = "parsed"
+	MessageStateReceived     MessageState = "received"
+	MessageStateValidated    MessageState = "validated"
+)
+
+// Valid indicates whether the value is a known member of the MessageState enum.
+func (e MessageState) Valid() bool {
+	switch e {
+	case MessageStateAcknowledged:
+		return true
+	case MessageStateDelivered:
+		return true
+	case MessageStateDuplicate:
+		return true
+	case MessageStateFailed:
+		return true
+	case MessageStateMapped:
+		return true
+	case MessageStateParsed:
+		return true
+	case MessageStateReceived:
+		return true
+	case MessageStateValidated:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for NewFlowAcknowledgement.
 const (
 	NewFlowAcknowledgementContrl NewFlowAcknowledgement = "contrl"
@@ -397,6 +451,25 @@ type ApiTokenList struct {
 	Items []ApiToken `json:"items"`
 }
 
+// ArchivedFile A file a connector received and wrote to the archive.
+type ArchivedFile struct {
+	// ArchiveSha256 Address of the bytes in the archive.
+	ArchiveSha256 string  `json:"archiveSha256"`
+	EndpointId    *string `json:"endpointId,omitempty"`
+	Environment   string  `json:"environment"`
+
+	// IdempotencyKey The same for every retry of one intake, such as the endpoint, the remote name and its time.
+	IdempotencyKey string  `json:"idempotencyKey"`
+	PartnerId      *string `json:"partnerId,omitempty"`
+
+	// ReceivedAt When the connector received the file.
+	ReceivedAt time.Time `json:"receivedAt"`
+
+	// RemoteName The name of the file where the connector found it.
+	RemoteName *string `json:"remoteName,omitempty"`
+	Size       int     `json:"size"`
+}
+
 // CreatedApiToken defines model for CreatedApiToken.
 type CreatedApiToken struct {
 	// Secret The full token, to send as a bearer token. Shown once.
@@ -579,6 +652,45 @@ type MappingVersionStatus string
 // MappingVersionList defines model for MappingVersionList.
 type MappingVersionList struct {
 	Items []MappingVersion `json:"items"`
+}
+
+// Message defines model for Message.
+type Message struct {
+	Direction MessageDirection `json:"direction"`
+
+	// DuplicateOf The original message, when this one is a duplicate.
+	DuplicateOf *string `json:"duplicateOf"`
+
+	// EndpointId The endpoint the file came through, when a connector received it.
+	EndpointId  *string `json:"endpointId"`
+	Environment string  `json:"environment"`
+	FileName    *string `json:"fileName"`
+
+	// FileSha256 Address of the bytes in the archive.
+	FileSha256 string `json:"fileSha256"`
+
+	// Id UUID version 7 (lower case), ordered by reception time.
+	Id         string    `json:"id"`
+	PartnerId  *string   `json:"partnerId"`
+	ReceivedAt time.Time `json:"receivedAt"`
+	Size       int       `json:"size"`
+
+	// State Where the message is in its processing (docs/architecture.md). The intake records `received` or `duplicate`.
+	State MessageState `json:"state"`
+}
+
+// MessageDirection defines model for Message.Direction.
+type MessageDirection string
+
+// MessageState Where the message is in its processing (docs/architecture.md). The intake records `received` or `duplicate`.
+type MessageState string
+
+// MessageList defines model for MessageList.
+type MessageList struct {
+	Items []Message `json:"items"`
+
+	// NextCursor Where the next page starts, or null on the last page.
+	NextCursor *string `json:"nextCursor"`
 }
 
 // NewApiToken defines model for NewApiToken.

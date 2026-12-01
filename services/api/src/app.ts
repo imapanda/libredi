@@ -13,6 +13,8 @@ import { registerAuthRoutes } from "./auth/routes.ts";
 import { TokenService } from "./auth/service.ts";
 import { registerConfigurationRoutes } from "./configuration/routes.ts";
 import { ConfigurationService } from "./configuration/service.ts";
+import { IntakeService } from "./messages/intake.ts";
+import { registerMessageRoutes } from "./messages/routes.ts";
 import { registerProblemHandlers, sendProblem } from "./problem.ts";
 import { type ReadinessCheck, runChecks } from "./readiness.ts";
 import { Health, Readiness } from "./schemas.ts";
@@ -49,6 +51,8 @@ export interface AppOptions {
   readonly shutdown?: ShutdownSignal;
   /** API tokens; an empty in-memory store by default. */
   readonly tokens?: TokenService;
+  /** Message intake; in memory (archive, duplicates, records) by default. */
+  readonly intake?: IntakeService;
   /** Partners, endpoints, mappings and flows; in memory by default. */
   readonly configuration?: ConfigurationService;
   /** More routes for the v1Routes plugin (tests use it for routes of their own). */
@@ -104,9 +108,11 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
   // reach the other, so the public routes need no list of exceptions.
   void app.register(publicRoutes(options.readiness ?? {}, shutdown));
   const tokens = options.tokens ?? new TokenService(new InMemoryTokenRepository());
+  const intake = options.intake ?? new IntakeService();
   const configuration = options.configuration ?? new ConfigurationService();
   void app.register(
     v1Routes(shutdown, tokens, (scope) => {
+      registerMessageRoutes(scope, intake);
       registerConfigurationRoutes(scope, configuration);
       options.v1Routes?.(scope);
     }),

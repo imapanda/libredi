@@ -41,6 +41,45 @@ export const NewApiToken = z.strictObject({
 
 export const CreatedApiToken = z.strictObject({ token: ApiToken, secret: z.string() });
 
+export const Message = z.strictObject({
+  id: z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/),
+  environment: z.string(),
+  direction: z.enum(["inbound", "outbound"]),
+  partnerId: z.string().nullable(),
+  endpointId: z.string().nullable(),
+  fileSha256: z.string().regex(/^[0-9a-f]{64}$/),
+  fileName: z.string().nullable(),
+  size: z.int().min(0),
+  state: z.enum([
+    "received",
+    "duplicate",
+    "parsed",
+    "validated",
+    "mapped",
+    "delivered",
+    "acknowledged",
+    "failed",
+  ]),
+  duplicateOf: z.string().nullable(),
+  receivedAt: DateTime,
+});
+
+export const ArchivedFile = z.strictObject({
+  environment: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/),
+  archiveSha256: z.string().regex(/^[0-9a-f]{64}$/),
+  size: z.int().min(1),
+  receivedAt: DateTime,
+  idempotencyKey: z.string().regex(/^[A-Za-z0-9._:-]{1,255}$/),
+  endpointId: z.string().min(1).max(64).optional(),
+  partnerId: z.string().min(1).max(64).optional(),
+  remoteName: z.string().min(1).max(1024).optional(),
+});
+
+export const MessageList = z.strictObject({
+  items: z.array(Message),
+  nextCursor: z.string().nullable(),
+});
+
 const EnvironmentKey = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/);
 const JsonObject = z.record(z.string(), z.unknown());
 const list = <T extends z.ZodType>(item: T) => z.strictObject({ items: z.array(item) });
@@ -239,6 +278,9 @@ export const COMPONENTS = {
   ApiTokenList,
   NewApiToken,
   CreatedApiToken,
+  Message,
+  MessageList,
+  ArchivedFile,
   Environment,
   EnvironmentList,
   PartnerIdentifier,

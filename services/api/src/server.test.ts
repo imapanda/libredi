@@ -60,6 +60,21 @@ describe("the api service over HTTP, through the generated client", () => {
     expect(error).toMatchObject({ status: 401, problem: { title: "Unauthorized" } });
   });
 
+  it("receives a file idempotently through the client", async () => {
+    const admin = createApiClient({ baseUrl, token: ADMIN_TOKEN });
+    const body = new TextEncoder().encode("UNB+UNOC:3+A:14+B:14+261201:0100+REF1'UNZ+0+REF1'");
+    const intake = {
+      query: { environment: "test" },
+      headers: { "Idempotency-Key": "upload-1" },
+      body,
+    };
+    const first = await admin.receiveMessage(intake);
+    const retry = await admin.receiveMessage(intake);
+    expect(retry.id).toBe(first.id);
+    await expect(admin.getMessage({ params: { id: first.id } })).resolves.toEqual(first);
+    await expect(admin.getMessageContent({ params: { id: first.id } })).resolves.toEqual(body);
+  });
+
   it("refuses an invalid PGPORT or LIBREDI_ADMIN_TOKEN at start-up", async () => {
     await expect(createApiServer({ PGPORT: "postgres" }, false)).rejects.toThrow(/PGPORT/);
     await expect(createApiServer({ LIBREDI_ADMIN_TOKEN: "secret" }, false)).rejects.toThrow(
