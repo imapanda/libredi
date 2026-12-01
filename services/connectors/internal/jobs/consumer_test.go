@@ -191,16 +191,21 @@ func TestStopGivesRunningJobsBack(t *testing.T) {
 	}
 }
 
-func TestLongestQueueNameAndItsDeadLetterQueueAreUsable(t *testing.T) {
-	long := "q" + strings.Repeat("x", 42)
-	if err := CheckQueue(long); err != nil {
+func TestQueueNamesAndRoomForTheDeadLetterQueue(t *testing.T) {
+	longest := "q" + strings.Repeat("x", 42) // 43 + len("_dlq") = 47, pgmq's limit
+	if err := checkWithDeadLetter(longest); err != nil {
 		t.Fatal(err)
 	}
-	if len(long+DeadLetterSuffix) > 47 {
-		t.Fatalf("%q is over pgmq's 47 characters", long+DeadLetterSuffix)
+	if err := CheckQueue(longest + DeadLetterSuffix); err != nil {
+		t.Fatalf("its dead-letter queue cannot be read: %v", err)
 	}
-	if err := CheckQueue(long + "x"); err == nil {
-		t.Fatal("a name with no room for the suffix accepted")
+	if err := checkWithDeadLetter(longest + "x"); err == nil {
+		t.Fatal("a queue with no room for its dead-letter queue accepted")
+	}
+	for _, bad := range []string{"", "Upper", "1st", "a-b", `a";drop`, strings.Repeat("x", 48)} {
+		if CheckQueue(bad) == nil {
+			t.Errorf("%q accepted", bad)
+		}
 	}
 }
 

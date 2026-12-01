@@ -33,7 +33,7 @@ func seconds(d time.Duration) float64 { return d.Seconds() }
 
 // Create creates the queue and its dead-letter queue if they do not exist.
 func (p *Postgres) Create(ctx context.Context, queue string) error {
-	if err := CheckQueue(queue); err != nil {
+	if err := checkWithDeadLetter(queue); err != nil {
 		return err
 	}
 	for _, name := range []string{queue, queue + DeadLetterSuffix} {
@@ -159,6 +159,9 @@ func (p *Postgres) Complete(ctx context.Context, c Claim) (bool, error) {
 // DeadLetter implements Queue: in one transaction, the job is archived and a DeadLetter
 // is sent to "<queue>_dlq".
 func (p *Postgres) DeadLetter(ctx context.Context, c Claim, reason string) (bool, error) {
+	if err := checkWithDeadLetter(c.Queue); err != nil {
+		return false, err
+	}
 	var done bool
 	err := pgx.BeginFunc(ctx, p.Pool, func(tx pgx.Tx) error {
 		msg, ok, err := archive(ctx, tx, c)
@@ -184,15 +187,16 @@ func (p *Postgres) Stats(ctx context.Context, queue string) (Stats, error) {
 	if err != nil {
 		return Stats{}, err
 	}
-	// The dead-letter queue's name is the checked name plus a fixed suffix: quote it
-	// directly, as CheckQueue's length limit is for names that still get the suffix.
-	dlq := pgx.Identifier{"pgmq", "q_" + queue + DeadLetterSuffix}.Sanitize()
 	var s Stats
 	err = p.Pool.QueryRow(ctx, `select
 		count(*) filter (where vt <= clock_timestamp()),
 		count(*) filter (where vt > clock_timestamp() and read_ct > 0),
-		coalesce(extract(epoch from clock_timestamp() - min(enqueued_at) filter (where vt <= clock_timestamp())), 0)::bigint,
-		(select count(*) from `+dlq+`)
-	from `+q).Scan(&s.Depth, &s.InFlight, &s.OldestAgeSeconds, &s.DeadLettered)
+		coalesce(extract(epoch from clock_timestamp() - min(enqueued_at) filter (where vt <= clock_timestamp())), 0)::bigint
+	from `+q).Scan(&s.Depth, &s.InFlight, &s.OldestAgeSeconds)
+	if err != nil || checkWithDeadLetter(queue) != nil {
+		return s, err // a queue with no room for "_dlq" has no dead-letter queue
+	}
+	dlq := pgx.Identifier{"pgmq", "q_" + queue + DeadLetterSuffix}.Sanitize()
+	err = p.Pool.QueryRow(ctx, "select count(*) from "+dlq).Scan(&s.DeadLettered)
 	return s, err
 }

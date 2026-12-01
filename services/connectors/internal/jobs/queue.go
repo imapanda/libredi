@@ -63,16 +63,28 @@ type DeadLetter struct {
 	Attempts int             `json:"attempts"`
 }
 
-var queueName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,42}$`)
+var queueName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,46}$`)
 
 // ErrInvalidQueue rejects a queue name that could not safely name pgmq's tables.
 var ErrInvalidQueue = errors.New("jobs: invalid queue name")
 
-// CheckQueue accepts lower-case names of letters, digits and underscores, short enough
-// for "<name>_dlq" to fit pgmq's 47-character limit.
+// CheckQueue accepts lower-case names of letters, digits and underscores, within pgmq's
+// 47-character limit.
 func CheckQueue(name string) error {
 	if !queueName.MatchString(name) {
 		return fmt.Errorf("%w: %q", ErrInvalidQueue, name)
+	}
+	return nil
+}
+
+// checkWithDeadLetter also requires room for "<name>_dlq": a queue whose jobs may be
+// dead-lettered.
+func checkWithDeadLetter(name string) error {
+	if err := CheckQueue(name); err != nil {
+		return err
+	}
+	if len(name)+len(DeadLetterSuffix) > 47 {
+		return fmt.Errorf("%w: %q leaves no room for %q", ErrInvalidQueue, name, DeadLetterSuffix)
 	}
 	return nil
 }

@@ -82,7 +82,7 @@ func NewConsumer(o Options) (*Consumer, error) {
 		return nil, errors.New("jobs: Queue, Queues and Handler are required")
 	}
 	for _, q := range o.Queues {
-		if err := CheckQueue(q); err != nil {
+		if err := checkWithDeadLetter(q); err != nil {
 			return nil, err
 		}
 	}
