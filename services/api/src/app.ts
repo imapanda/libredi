@@ -7,6 +7,8 @@ import Fastify, {
   type RouteOptions,
 } from "fastify";
 import { z } from "zod";
+import { registerAlertRoutes } from "./alerts/routes.ts";
+import { AlertSettingsService } from "./alerts/service.ts";
 import { registerAuth } from "./auth/plugin.ts";
 import { InMemoryTokenRepository } from "./auth/repository.ts";
 import { registerAuthRoutes } from "./auth/routes.ts";
@@ -46,6 +48,8 @@ export interface AppOptions {
   readonly readiness?: Readonly<Record<string, ReadinessCheck>>;
   /** Pino logger options; false in tests. */
   readonly logger?: FastifyServerOptions["logger"];
+  /** Alert settings; in memory by default. */
+  readonly alerts?: AlertSettingsService;
   /** Called for each route as it is declared; the contract test lists the routes with it. */
   readonly onRoute?: (route: RouteOptions) => void;
   readonly shutdown?: ShutdownSignal;
@@ -109,6 +113,7 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
   void app.register(publicRoutes(options.readiness ?? {}, shutdown));
   const tokens = options.tokens ?? new TokenService(new InMemoryTokenRepository());
   const configuration = options.configuration ?? new ConfigurationService();
+  const alerts = options.alerts ?? new AlertSettingsService();
   // The direction of a file comes from the endpoint it came through, in the configuration.
   const intake = options.intake ?? new IntakeService({ endpoints: configuration });
   app.addHook("onClose", () => configuration.close());
@@ -116,6 +121,7 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
     v1Routes(shutdown, tokens, (scope) => {
       registerMessageRoutes(scope, intake);
       registerConfigurationRoutes(scope, configuration);
+      registerAlertRoutes(scope, alerts);
       options.v1Routes?.(scope);
     }),
   );

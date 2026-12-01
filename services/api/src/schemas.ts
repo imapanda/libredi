@@ -248,6 +248,37 @@ export const PromotionReport = z.strictObject({
 });
 export const PromotionResult = z.strictObject({ flow: Flow, report: PromotionReport });
 
+const Minutes = z.int().min(1).max(10080).nullable();
+
+export const AlertChannelView = z.discriminatedUnion("type", [
+  z.strictObject({ type: z.literal("email"), to: z.array(z.string()) }),
+  z.strictObject({ type: z.literal("webhook"), url: z.string(), secretSet: z.boolean() }),
+]);
+export const AlertChannelInput = z.discriminatedUnion("type", [
+  z.strictObject({ type: z.literal("email"), to: z.array(z.string().max(254)).min(1).max(20) }),
+  z.strictObject({
+    type: z.literal("webhook"),
+    url: z.string().max(2000),
+    secret: z.string().min(32).max(200).optional(),
+  }),
+]);
+export const AlertSettingsView = z.strictObject({
+  environment: z.enum(["test", "production"]),
+  failed: z.boolean(),
+  stuckAfterMinutes: Minutes,
+  acknowledgementWithinMinutes: Minutes,
+  consoleUrl: z.string(),
+  channels: z.array(AlertChannelView),
+});
+export const AlertSettingsUpdate = z.strictObject({
+  failed: z.boolean(),
+  stuckAfterMinutes: Minutes,
+  acknowledgementWithinMinutes: Minutes,
+  consoleUrl: z.string().max(2000),
+  channels: z.array(AlertChannelInput).max(10),
+});
+export const AlertTestResult = z.strictObject({ id: z.string(), channels: z.int().min(1) });
+
 export const ValidationIssue = z.strictObject({
   location: z.enum(["body", "querystring", "params", "headers"]),
   path: z.string().optional(),
@@ -308,4 +339,9 @@ export const COMPONENTS = {
   MappingCheck,
   PromotionReport,
   PromotionResult,
+  AlertChannelView,
+  AlertChannelInput,
+  AlertSettingsView,
+  AlertSettingsUpdate,
+  AlertTestResult,
 } as const;

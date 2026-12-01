@@ -18,6 +18,209 @@ export type EndpointKind =
   | "http-webhook"
   | "mailbox"
   | "local-folder";
+export type AlertChannelView =
+  | {
+      type: "email";
+      to: string[];
+    }
+  | {
+      type: "webhook";
+      url: string;
+      /**
+       * A secret is kept for this webhook. The secret itself is never returned.
+       */
+      secretSet: boolean;
+    };
+export type AlertChannelInput =
+  | {
+      type: "email";
+      /**
+       * @minItems 1
+       * @maxItems 20
+       */
+      to:
+        | [string]
+        | [string, string]
+        | [string, string, string]
+        | [string, string, string, string]
+        | [string, string, string, string, string]
+        | [string, string, string, string, string, string]
+        | [string, string, string, string, string, string, string]
+        | [string, string, string, string, string, string, string, string]
+        | [string, string, string, string, string, string, string, string, string]
+        | [string, string, string, string, string, string, string, string, string, string]
+        | [string, string, string, string, string, string, string, string, string, string, string]
+        | [
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string
+          ]
+        | [
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string
+          ]
+        | [
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string
+          ]
+        | [
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string
+          ]
+        | [
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string
+          ]
+        | [
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string
+          ]
+        | [
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string
+          ]
+        | [
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string
+          ]
+        | [
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string
+          ];
+    }
+  | {
+      type: "webhook";
+      url: string;
+      /**
+       * Signs every request. Leave it out to keep the saved one.
+       */
+      secret?: string;
+    };
 
 export interface Components {
   schemas: {
@@ -58,6 +261,11 @@ export interface Components {
     Message: Message;
     ArchivedFile: ArchivedFile;
     MessageList: MessageList;
+    AlertChannelView: AlertChannelView;
+    AlertChannelInput: AlertChannelInput;
+    AlertSettingsView: AlertSettingsView;
+    AlertSettingsUpdate: AlertSettingsUpdate;
+    AlertTestResult: AlertTestResult;
     Problem: Problem;
   };
 }
@@ -493,6 +701,108 @@ export interface MessageList {
    * Where the next page starts, or null on the last page.
    */
   nextCursor: string | null;
+}
+export interface AlertSettingsView {
+  environment: "test" | "production";
+  /**
+   * Alert when a message moves to `failed`.
+   */
+  failed: boolean;
+  /**
+   * Alert when a message stays this long in a step; null for never.
+   */
+  stuckAfterMinutes: number | null;
+  /**
+   * Alert when a delivered message has no acknowledgement after this long; null for never.
+   */
+  acknowledgementWithinMinutes: number | null;
+  /**
+   * The address of the console, which alerts link to.
+   */
+  consoleUrl: string;
+  channels: AlertChannelView[];
+}
+export interface AlertSettingsUpdate {
+  failed: boolean;
+  stuckAfterMinutes: number | null;
+  acknowledgementWithinMinutes: number | null;
+  consoleUrl: string;
+  /**
+   * @maxItems 10
+   */
+  channels:
+    | []
+    | [AlertChannelInput]
+    | [AlertChannelInput, AlertChannelInput]
+    | [AlertChannelInput, AlertChannelInput, AlertChannelInput]
+    | [AlertChannelInput, AlertChannelInput, AlertChannelInput, AlertChannelInput]
+    | [
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput
+      ]
+    | [
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput
+      ]
+    | [
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput
+      ]
+    | [
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput
+      ]
+    | [
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput
+      ]
+    | [
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput
+      ];
+}
+export interface AlertTestResult {
+  /**
+   * Identifier of the test alert, as the receivers see it.
+   */
+  id: string;
+  /**
+   * How many channels it was handed over for.
+   */
+  channels: number;
 }
 /**
  * Problem details for HTTP APIs (RFC 9457).
