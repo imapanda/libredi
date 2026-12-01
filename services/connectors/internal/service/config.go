@@ -145,7 +145,16 @@ type SMTPEndpoint struct {
 	email.SMTPConfig
 	To      []string `json:"to"`
 	Subject string   `json:"subject,omitempty"`
+	// Body is how the delivered file travels: BodyAttachment (the default, for EDI
+	// files) or BodyInlineText, where the file is the text/plain body of the mail.
+	Body string `json:"body,omitempty"`
 }
+
+// The ways an smtp endpoint sends the delivered file.
+const (
+	BodyAttachment = "attachment"
+	BodyInlineText = "inline-text"
+)
 
 var endpointName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
 
@@ -270,6 +279,9 @@ func (e *Endpoint) validate() error {
 			return errors.New("kind smtp needs an smtp section with recipients")
 		}
 		err = e.SMTP.Validate()
+		if b := e.SMTP.Body; b != "" && b != BodyAttachment && b != BodyInlineText {
+			err = errors.Join(err, fmt.Errorf("smtp body must be %q or %q, got %q", BodyAttachment, BodyInlineText, b))
+		}
 	case KindWebhook:
 		if e.Webhook == nil {
 			return errors.New("kind webhook needs a webhook section")
