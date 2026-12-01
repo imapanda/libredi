@@ -50,14 +50,34 @@ function apiFailure(error: unknown): ToolResult {
   return result("Something went wrong while reading the API.", true);
 }
 
-const guarded =
-  <Input>(handler: (input: Input) => Promise<ToolResult>) =>
+/**
+ * Runs a tool, turns what the API refuses into words, and records the call in the API's audit log
+ * under the caller's token (#138): the tool, its arguments (the API keeps short values only) and
+ * whether it succeeded. A failure to record does not fail the tool.
+ */
+const guardedFor =
+  (api: LibrediApi) =>
+  (tool: string) =>
+  <Input extends object>(handler: (input: Input) => Promise<ToolResult>) =>
   async (input: Input): Promise<ToolResult> => {
+    let outcome: ToolResult;
     try {
-      return await handler(input);
+      outcome = await handler(input);
     } catch (error) {
-      return apiFailure(error);
+      outcome = apiFailure(error);
     }
+    try {
+      await api.recordMcpToolCall({
+        body: {
+          tool,
+          arguments: { ...input } as Record<string, unknown>,
+          outcome: outcome.isError === true ? "error" : "success",
+        },
+      });
+    } catch {
+      // The audit log is the API's: when it cannot be reached, the tool has already failed too.
+    }
+    return outcome;
   };
 
 const environment = z
@@ -84,6 +104,7 @@ export const STATISTICS_WINDOW = 1000;
  */
 export function createReadTools(api: LibrediApi, version = "0.0.0"): McpServer {
   const server = new McpServer({ name: "libredi", version }, { instructions: INSTRUCTIONS });
+  const guarded = guardedFor(api);
 
   server.registerTool(
     "list_messages",
@@ -101,7 +122,7 @@ export function createReadTools(api: LibrediApi, version = "0.0.0"): McpServer {
       }),
       annotations: { readOnlyHint: true },
     },
-    guarded(async (input) => {
+    guarded("list_messages")(async (input) => {
       const page = await api.listMessages({
         query: {
           environment: input.environment,
@@ -126,7 +147,7 @@ export function createReadTools(api: LibrediApi, version = "0.0.0"): McpServer {
       inputSchema: z.object({ id: z.string().min(1).max(64).describe("The message id (a UUID).") }),
       annotations: { readOnlyHint: true },
     },
-    guarded(async (input) =>
+    guarded("get_message")(async (input) =>
       result(untrusted(json(await api.getMessage({ params: { id: input.id } })))),
     ),
   );
@@ -140,7 +161,7 @@ export function createReadTools(api: LibrediApi, version = "0.0.0"): McpServer {
       inputSchema: z.object({}),
       annotations: { readOnlyHint: true },
     },
-    guarded(async () => {
+    guarded("list_partners")(async () => {
       const { items } = await api.listPartners();
       return result(`${items.length} partners.\n${untrusted(json(items))}`);
     }),
@@ -155,7 +176,7 @@ export function createReadTools(api: LibrediApi, version = "0.0.0"): McpServer {
       inputSchema: z.object({ environment }),
       annotations: { readOnlyHint: true },
     },
-    guarded(async (input) => {
+    guarded("list_flows")(async (input) => {
       const { items } = await api.listFlows({ params: { environment: input.environment } });
       return result(`${items.length} flows in ${input.environment}.\n${untrusted(json(items))}`);
     }),
@@ -169,7 +190,7 @@ export function createReadTools(api: LibrediApi, version = "0.0.0"): McpServer {
       inputSchema: z.object({ environment }),
       annotations: { readOnlyHint: true },
     },
-    guarded(async (input) => {
+    guarded("message_statistics")(async (input) => {
       const byState: Record<string, number> = {};
       const byDirection: Record<string, number> = {};
       const byPartner: Record<string, number> = {};
