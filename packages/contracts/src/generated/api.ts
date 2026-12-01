@@ -292,6 +292,7 @@ export interface Components {
     SampleToValidate: SampleToValidate;
     SampleIssue: SampleIssue;
     SampleValidationResult: SampleValidationResult;
+    MappingRunInput: MappingRunInput;
     MappingRunResult: MappingRunResult;
     AuditAction: AuditAction;
     AuditVia: AuditVia;
@@ -859,6 +860,14 @@ export interface SampleValidationResult {
   registries: string[];
   overrides: string[];
   issues: SampleIssue[];
+}
+export interface MappingRunInput {
+  /**
+   * The input of the mapping, as its fixtures have it.
+   */
+  input: {
+    [k: string]: unknown;
+  };
 }
 export interface MappingRunResult {
   ok: boolean;

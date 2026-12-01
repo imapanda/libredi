@@ -674,16 +674,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "required": [
-                  "input"
-                ],
-                "additionalProperties": false,
-                "properties": {
-                  "input": {
-                    "description": "The input of the mapping, as its fixtures have it."
-                  }
-                }
+                "$ref": "#/components/schemas/MappingRunInput"
               }
             }
           }
@@ -3041,6 +3032,18 @@ export const openapi: { readonly [key: string]: unknown } = {
             "items": {
               "$ref": "#/components/schemas/SampleIssue"
             }
+          }
+        }
+      },
+      "MappingRunInput": {
+        "type": "object",
+        "required": [
+          "input"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "input": {
+            "description": "The input of the mapping, as its fixtures have it."
           }
         }
       },

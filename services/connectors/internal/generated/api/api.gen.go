@@ -969,6 +969,12 @@ type MappingList struct {
 	Items []Mapping `json:"items"`
 }
 
+// MappingRunInput defines model for MappingRunInput.
+type MappingRunInput struct {
+	// Input The input of the mapping, as its fixtures have it.
+	Input interface{} `json:"input"`
+}
+
 // MappingRunResult defines model for MappingRunResult.
 type MappingRunResult struct {
 	DurationMs int `json:"durationMs"`

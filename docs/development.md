@@ -127,6 +127,12 @@ name), or answers 422 with the report when a fixture fails or a field has low co
 in the worker threads of `@libredi/mapping/pool` (one worker, 1 s per fixture, 128 MiB), so a
 mapping that loops or fills its heap fails its fixture and the api keeps answering. All of it is
 in memory until the M3 schema lands.
+`POST /environments/test/samples/validate` (operator role) checks a sample EDIFACT file (base64,
+1 MiB at most) with `@libredi/edifact`: its envelopes, and its messages against the registries of
+the folder `LIBREDI_REGISTRY_DIR` with the partner overrides named from `LIBREDI_OVERRIDES_DIR`
+(both optional, checked at start-up). `POST /environments/test/mappings/{id}/versions/{version}/run`
+runs a mapping version on an input in the workers of the mapping pool. Both refuse production
+(409), store nothing, and leave the outcome, not the content, in the audit log.
 `POST /environments/{environment}/endpoints/{id}/test` (operator role) tests the connection to an
 endpoint: the api asks the connectors (`contracts/openapi/connectors.yaml`) and answers their
 diagnosis as is, step by step, within 12 seconds, and records the test in the audit log. The api

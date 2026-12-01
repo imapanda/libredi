@@ -336,6 +336,7 @@ export const SampleValidationResult = z.strictObject({
   overrides: z.array(z.string()),
   issues: z.array(SampleIssue),
 });
+export const MappingRunInput = z.strictObject({ input: z.unknown() });
 export const MappingRunResult = z.strictObject({
   ok: z.boolean(),
   output: JsonObject.nullable(),
@@ -454,6 +455,7 @@ export const COMPONENTS = {
   SampleToValidate,
   SampleIssue,
   SampleValidationResult,
+  MappingRunInput,
   MappingRunResult,
   AuditAction,
   AuditVia,

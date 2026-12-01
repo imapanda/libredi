@@ -3,7 +3,12 @@ import { z } from "zod";
 import { type AuditLog, audit } from "../audit/log.ts";
 import type { ConfigurationService } from "../configuration/service.ts";
 import { sendProblem } from "../problem.ts";
-import { MappingRunResult, SampleToValidate, SampleValidationResult } from "../schemas.ts";
+import {
+  MappingRunInput,
+  MappingRunResult,
+  SampleToValidate,
+  SampleValidationResult,
+} from "../schemas.ts";
 import type { ZodTypeProvider } from "../zod.ts";
 import type { SampleLibrary } from "./library.ts";
 import { decodeSample, MAX_SAMPLE_BYTES, validateSample } from "./validate.ts";
@@ -16,7 +21,6 @@ const RunParams = z.strictObject({
   id: z.string(),
   version: z.string().regex(/^[1-9][0-9]{0,8}$/),
 });
-const RunBody = z.strictObject({ input: z.unknown() });
 
 /**
  * Trying things in test (#141): validating a sample file, running a mapping version on an input.
@@ -99,7 +103,7 @@ export function registerSampleRoutes(
     "/environments/:environment/mappings/:id/versions/:version/run",
     {
       config: { access: "operator" },
-      schema: { params: RunParams, body: RunBody, response: { 200: MappingRunResult } },
+      schema: { params: RunParams, body: MappingRunInput, response: { 200: MappingRunResult } },
     },
     async (request) => {
       const { environment, id, version } = request.params;

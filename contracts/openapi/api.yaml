@@ -459,12 +459,7 @@ paths:
         content:
           application/json:
             schema:
-              type: object
-              required: [input]
-              additionalProperties: false
-              properties:
-                input:
-                  description: The input of the mapping, as its fixtures have it.
+              $ref: "#/components/schemas/MappingRunInput"
       responses:
         "200":
           description: The run, with its output or what stopped it.
@@ -1880,6 +1875,13 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/SampleIssue"
+    MappingRunInput:
+      type: object
+      required: [input]
+      additionalProperties: false
+      properties:
+        input:
+          description: The input of the mapping, as its fixtures have it.
     MappingRunResult:
       type: object
       required: [ok, output, error, durationMs]
