@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 )
 
 // Defines values for HealthStatus.
@@ -88,6 +89,57 @@ func (e ReadinessStatus) Valid() bool {
 	}
 }
 
+// Defines values for Role.
+const (
+	RoleAdmin    Role = "admin"
+	RoleOperator Role = "operator"
+	RoleViewer   Role = "viewer"
+)
+
+// Valid indicates whether the value is a known member of the Role enum.
+func (e Role) Valid() bool {
+	switch e {
+	case RoleAdmin:
+		return true
+	case RoleOperator:
+		return true
+	case RoleViewer:
+		return true
+	default:
+		return false
+	}
+}
+
+// ApiToken defines model for ApiToken.
+type ApiToken struct {
+	CreatedAt time.Time `json:"createdAt"`
+
+	// ExpiresAt When the token stops working. Tokens created through the API always have one.
+	ExpiresAt *time.Time `json:"expiresAt"`
+
+	// Id Public identifier, the part of the token after `libredi_`.
+	Id string `json:"id"`
+
+	// Name What the token is for.
+	Name      string     `json:"name"`
+	RevokedAt *time.Time `json:"revokedAt"`
+
+	// Role What a token may do. viewer reads, operator also acts on messages, admin also manages configuration and tokens.
+	Role Role `json:"role"`
+}
+
+// ApiTokenList defines model for ApiTokenList.
+type ApiTokenList struct {
+	Items []ApiToken `json:"items"`
+}
+
+// CreatedApiToken defines model for CreatedApiToken.
+type CreatedApiToken struct {
+	// Secret The full token, to send as a bearer token. Shown once.
+	Secret string   `json:"secret"`
+	Token  ApiToken `json:"token"`
+}
+
 // Health defines model for Health.
 type Health struct {
 	// Service Name of the service that answered.
@@ -99,6 +151,16 @@ type Health struct {
 
 // HealthStatus defines model for Health.Status.
 type HealthStatus string
+
+// NewApiToken defines model for NewApiToken.
+type NewApiToken struct {
+	// ExpiresInDays Lifetime of the token, 90 days unless a longer or shorter one is asked for.
+	ExpiresInDays *int   `json:"expiresInDays,omitempty"`
+	Name          string `json:"name"`
+
+	// Role What a token may do. viewer reads, operator also acts on messages, admin also manages configuration and tokens.
+	Role Role `json:"role"`
+}
 
 // Problem Problem details for HTTP APIs (RFC 9457).
 type Problem struct {
@@ -145,6 +207,9 @@ type ReadinessChecks string
 
 // ReadinessStatus defines model for Readiness.Status.
 type ReadinessStatus string
+
+// Role What a token may do. viewer reads, operator also acts on messages, admin also manages configuration and tokens.
+type Role string
 
 // RequestEditorFn is the function signature for the RequestEditor callback function
 type RequestEditorFn func(ctx context.Context, req *http.Request) error
