@@ -1,0 +1,150 @@
+# yaml-language-server: $schema=../../../contracts/mapping/mapping.schema.json
+formatVersion: 1
+name: ERP despatches (CSV) to canonical despatch advice
+description: >-
+  Reads the rows of the despatch file of a fictitious ERP, one per order line and pallet, and
+  builds the canonical despatch advice: the lines, and one pallet per SSCC with what it holds.
+version: 1
+flow:
+  direction: inbound
+  message:
+    syntax: csv
+    type: despatch
+    version: "1"
+  canonical:
+    documentType: despatchAdvice
+    schemaVersion: 1
+fields:
+  documentType:
+    expression: '"despatchAdvice"'
+  schemaVersion:
+    expression: "1"
+  documentNumber:
+    expression: rows[0].despatch_number
+  issueDate:
+    expression: rows[0].despatch_date
+  despatchDate:
+    expression: rows[0].despatch_date
+  estimatedDeliveryDate:
+    expression: rows[0].delivery_date
+  parties:
+    fields:
+      supplier:
+        fields:
+          gln: { expression: 'rows[0].supplier_gln' }
+      buyer:
+        fields:
+          gln: { expression: 'rows[0].buyer_gln' }
+      shipTo:
+        fields:
+          gln: { expression: 'rows[0].ship_to_gln' }
+  references:
+    forEach: $distinct(rows.order_number)
+    fields:
+      type: { expression: '"order"' }
+      value: { expression: $ }
+  lines:
+    forEach: $distinct(rows.line)
+    note: >-
+      A line can be spread over several pallets, one row each: the despatch line adds their
+      quantities up, and each pallet keeps its own part in its contents.
+    fields:
+      lineNumber: { expression: $number($) }
+      product:
+        fields:
+          gtin: { expression: '($line := $; $root.rows[line = $line][0].gtin)' }
+      quantity:
+        fields:
+          value:
+            expression: >-
+              ($rows := ($line := $; $root.rows[line = $line]);
+              $count($rows) = 1 ? $rows.quantity : $string($sum($rows.$number(quantity))))
+            note: >-
+              One row keeps its quantity as written; several are added up as numbers, which is
+              exact for whole quantities.
+          unit: { expression: '($line := $; $root.rows[line = $line][0].unit)' }
+  packages:
+    forEach: >-
+      $count(rows[sscc]) > 0 and $count(rows[sscc]) < $count(rows)
+        ? $error("some rows have an SSCC and others none: give every row its pallet, or none")
+        : $distinct(rows.sscc)
+    fields:
+      type: { expression: '"pallet"' }
+      sscc: { expression: $ }
+      contents:
+        forEach: ($sscc := $; $root.rows[sscc = $sscc])
+        fields:
+          lineNumber: { expression: $number(line) }
+          quantity:
+            fields:
+              value: { expression: quantity }
+              unit: { expression: unit }
+          batchNumber: { expression: batch }
+fixtures:
+  - name: one pallet of two lines, one with a batch number
+    input:
+      rows:
+        - despatch_number: DES-0001
+          despatch_date: "2030-10-20"
+          delivery_date: "2030-10-21"
+          order_number: PO-0001
+          supplier_gln: "9520000000035"
+          buyer_gln: "9520000000011"
+          sscc: "395200000000000012"
+          line: "1"
+          gtin: "9520000010010"
+          quantity: "48"
+          unit: PCE
+          batch: LOT-0001
+        - despatch_number: DES-0001
+          despatch_date: "2030-10-20"
+          delivery_date: "2030-10-21"
+          order_number: PO-0001
+          supplier_gln: "9520000000035"
+          buyer_gln: "9520000000011"
+          sscc: "395200000000000012"
+          line: "2"
+          gtin: "9520000010027"
+          quantity: "24"
+          unit: PCE
+    expected:
+      documentType: despatchAdvice
+      schemaVersion: 1
+      documentNumber: DES-0001
+      issueDate: "2030-10-20"
+      despatchDate: "2030-10-20"
+      estimatedDeliveryDate: "2030-10-21"
+      parties:
+        supplier: { gln: "9520000000035" }
+        buyer: { gln: "9520000000011" }
+      references:
+        - { type: order, value: PO-0001 }
+      lines:
+        - { lineNumber: 1, product: { gtin: "9520000010010" }, quantity: { value: "48", unit: PCE } }
+        - { lineNumber: 2, product: { gtin: "9520000010027" }, quantity: { value: "24", unit: PCE } }
+      packages:
+        - type: pallet
+          sscc: "395200000000000012"
+          contents:
+            - { lineNumber: 1, quantity: { value: "48", unit: PCE }, batchNumber: LOT-0001 }
+            - { lineNumber: 2, quantity: { value: "24", unit: PCE } }
+  - name: a line spread over two pallets
+    input:
+      rows:
+        - { despatch_number: DES-0003, despatch_date: "2030-10-20", sscc: "395200000000000012", line: "1", gtin: "9520000010010", quantity: "40", unit: PCE }
+        - { despatch_number: DES-0003, despatch_date: "2030-10-20", sscc: "395200000000000029", line: "1", gtin: "9520000010010", quantity: "8", unit: PCE }
+    expected:
+      documentType: despatchAdvice
+      schemaVersion: 1
+      documentNumber: DES-0003
+      issueDate: "2030-10-20"
+      despatchDate: "2030-10-20"
+      lines:
+        - { lineNumber: 1, product: { gtin: "9520000010010" }, quantity: { value: "48", unit: PCE } }
+      packages:
+        - type: pallet
+          sscc: "395200000000000012"
+          contents: [{ lineNumber: 1, quantity: { value: "40", unit: PCE } }]
+        - type: pallet
+          sscc: "395200000000000029"
+          contents: [{ lineNumber: 1, quantity: { value: "8", unit: PCE } }]

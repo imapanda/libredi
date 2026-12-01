@@ -32,8 +32,16 @@ function run(env: Record<string, string>, args: string[] = []) {
   children.push(child);
   let stdout = "";
   let stderr = "";
+  const waiting: { text: string; resolve: () => void }[] = [];
   child.stdout.on("data", (chunk: Buffer) => {
     stdout += chunk.toString();
+    for (const waiter of waiting.splice(0)) {
+      if (stdout.includes(waiter.text)) {
+        waiter.resolve();
+      } else {
+        waiting.push(waiter);
+      }
+    }
   });
   child.stderr.on("data", (chunk: Buffer) => {
     stderr += chunk.toString();
@@ -41,16 +49,30 @@ function run(env: Record<string, string>, args: string[] = []) {
   const exit = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => {
     child.once("exit", (code, signal) => resolve({ code, signal }));
   });
-  const listening = async (): Promise<void> => {
-    const deadline = Date.now() + 4_000;
-    while (!stdout.includes('"msg":"listening"')) {
-      if (Date.now() > deadline) {
-        throw new Error(`service did not start: ${stderr}`);
+  /**
+   * Resolves when the child has written `text` to its standard output, and fails if it exits first:
+   * the test goes on from what the child says about itself, not from a delay.
+   */
+  const says = (text: string): Promise<void> => {
+    const found = new Promise<void>((resolve) => {
+      if (stdout.includes(text)) {
+        resolve();
+      } else {
+        waiting.push({ text, resolve });
       }
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
+    });
+    const exited = exit.then(({ code, signal }) => {
+      throw new Error(`the service exited (${code ?? signal}) before it said ${text}: ${stderr}`);
+    });
+    return Promise.race([found, exited]);
   };
-  return { child, exit, listening, stderr: () => stderr };
+  return {
+    child,
+    exit,
+    says,
+    listening: () => says('"msg":"listening"'),
+    stderr: () => stderr,
+  };
 }
 
 describe("the service process", () => {
@@ -65,13 +87,23 @@ describe("the service process", () => {
     expect(await checkHealth(port, "127.0.0.1", 500)).toBe(false);
   });
 
-  it("ignores a second SIGTERM while it drains", async () => {
+  it("ignores a second SIGTERM while it drains, and carries on draining", async () => {
     const port = await freePort();
-    const service = run({ PORT: String(port) });
+    const service = run({ PORT: String(port) }, ["hold"]);
     await service.listening();
 
+    // A request that is not answered keeps the service draining for as long as the test wants.
+    const answer = fetch(`http://127.0.0.1:${port}/hold`).then((response) => response.text());
+    await service.says('"msg":"holding"');
+
     service.child.kill("SIGTERM");
+    await service.says('"msg":"shutting down"');
     service.child.kill("SIGTERM");
+    // The child says that it received the second signal and left it alone.
+    await service.says('"msg":"already shutting down"');
+    // It is still draining: the request is answered, and only then does it exit.
+    service.child.kill("SIGUSR2");
+    expect(await answer).toBe("released");
     expect(await service.exit).toEqual({ code: 0, signal: null });
   });
 

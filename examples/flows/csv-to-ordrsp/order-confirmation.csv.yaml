@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=../../../contracts/erp-formats/v1/csv.schema.json
+formatVersion: 1
+format: csv
+name: ERP order confirmations
+description: >-
+  The confirmation file a fictitious ERP exports: one row per order line, the values of the
+  confirmation repeated on each row, French conventions. It is read into the rows that
+  order-confirmation.mapping.yaml turns into a canonical order response.
+encoding: windows-1252
+lineEnding: crlf
+separator: ";"
+decimalMark: ","
+files:
+  - name: order-confirmation.csv
+    header: true
+    records:
+      - name: row
+        source: rows
+        columns:
+          - { name: CONFIRMATION_NO, field: confirmation_number, groupBy: true, required: true }
+          - { name: CONFIRMATION_DATE, field: confirmation_date, required: true }
+          - { name: DELIVERY_DATE, field: delivery_date }
+          - { name: ORDER_NO, field: order_number, required: true }
+          - { name: BUYER_GLN, field: buyer_gln }
+          - { name: SUPPLIER_GLN, field: supplier_gln }
+          - { name: LINE, field: line, required: true }
+          - { name: GTIN, field: gtin }
+          - { name: STATUS_CODE, field: status_code, required: true }
+          - { name: ORDERED_QTY, field: ordered_qty, type: decimal }
+          - { name: CONFIRMED_QTY, field: confirmed_qty, type: decimal }
+          - { name: UNIT, field: unit }
+          - { name: UNIT_PRICE, field: unit_price, type: decimal, scale: 2 }
