@@ -12,6 +12,10 @@ cd "$(dirname "$0")/.."
 export COMPOSE_PROJECT_NAME=libredi-smoke
 export LIBREDI_PORT="${LIBREDI_PORT:-18080}"
 export POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')}"
+# The SFTP gateway (SFTPGo) is behind the "sftp" profile: the smoke test starts it too.
+export COMPOSE_PROFILES=sftp
+export LIBREDI_SFTP_PORT="${LIBREDI_SFTP_PORT:-12022}"
+export SFTPGO_DB_PASSWORD="${SFTPGO_DB_PASSWORD:-$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')}"
 workers="${WORKERS:-3}"
 base="http://127.0.0.1:$LIBREDI_PORT"
 
@@ -41,11 +45,19 @@ healthy_workers=$(echo "$ps_json" | jq -s '[.[] | select(.Service == "worker" an
 unhealthy=$(echo "$ps_json" | jq -rs '[.[] | select(.Health != "healthy") | .Service] | join(" ")')
 [ -z "$unhealthy" ] || fail "containers not healthy: $unhealthy"
 
-published=$(echo "$ps_json" | jq -rs '[.[] | select(.Service != "proxy") | .Publishers[]? | select(.PublishedPort != 0)] | length')
-[ "$published" -eq 0 ] || fail "a service other than the proxy publishes a host port"
+published=$(echo "$ps_json" | jq -rs '[.[] | select(.Service != "proxy" and .Service != "sftp-gateway") | .Publishers[]? | select(.PublishedPort != 0)] | length')
+[ "$published" -eq 0 ] || fail "a service other than the proxy and the SFTP gateway publishes a host port"
 
-exposed=$(echo "$ps_json" | jq -rs '[.[] | select(.Service == "proxy") | .Publishers[]? | select(.PublishedPort != 0 and .URL != "127.0.0.1")] | length')
-[ "$exposed" -eq 0 ] || fail "the proxy listens on an interface other than 127.0.0.1"
+exposed=$(echo "$ps_json" | jq -rs '[.[] | select(.Service == "proxy" or .Service == "sftp-gateway") | .Publishers[]? | select(.PublishedPort != 0 and .URL != "127.0.0.1")] | length')
+[ "$exposed" -eq 0 ] || fail "the proxy or the SFTP gateway listens on an interface other than 127.0.0.1"
+
+# SFTP gateway: healthy (checked above), answers the SSH handshake with a host key on its
+# port, and keeps its users in its own PostgreSQL database.
+ssh-keyscan -T 5 -p "$LIBREDI_SFTP_PORT" 127.0.0.1 2>/dev/null | grep -q ' ssh-' ||
+  fail "the SFTP gateway did not answer an SSH handshake on 127.0.0.1:$LIBREDI_SFTP_PORT"
+sftpgo_tables=$(docker compose exec -T postgres psql --username=libredi --dbname=sftpgo \
+  --tuples-only --no-align --command="select count(*) from information_schema.tables where table_schema = 'public'")
+[ "${sftpgo_tables:-0}" -gt 0 ] || fail "SFTPGo created no table in its sftpgo database"
 
 check_route() {
   path=$1

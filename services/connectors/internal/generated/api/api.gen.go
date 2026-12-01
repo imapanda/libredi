@@ -451,6 +451,25 @@ type ApiTokenList struct {
 	Items []ApiToken `json:"items"`
 }
 
+// ArchivedFile A file a connector received and wrote to the archive.
+type ArchivedFile struct {
+	// ArchiveSha256 Address of the bytes in the archive.
+	ArchiveSha256 string  `json:"archiveSha256"`
+	EndpointId    *string `json:"endpointId,omitempty"`
+	Environment   string  `json:"environment"`
+
+	// IdempotencyKey The same for every retry of one intake, such as the endpoint, the remote name and its time.
+	IdempotencyKey string  `json:"idempotencyKey"`
+	PartnerId      *string `json:"partnerId,omitempty"`
+
+	// ReceivedAt When the connector received the file.
+	ReceivedAt time.Time `json:"receivedAt"`
+
+	// RemoteName The name of the file where the connector found it.
+	RemoteName *string `json:"remoteName,omitempty"`
+	Size       int     `json:"size"`
+}
+
 // CreatedApiToken defines model for CreatedApiToken.
 type CreatedApiToken struct {
 	// Secret The full token, to send as a bearer token. Shown once.
@@ -641,6 +660,9 @@ type Message struct {
 
 	// DuplicateOf The original message, when this one is a duplicate.
 	DuplicateOf *string `json:"duplicateOf"`
+
+	// EndpointId The endpoint the file came through, when a connector received it.
+	EndpointId  *string `json:"endpointId"`
 	Environment string  `json:"environment"`
 	FileName    *string `json:"fileName"`
 

@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { sendProblem } from "../problem.ts";
-import { Message, MessageList } from "../schemas.ts";
+import { ArchivedFile, Message, MessageList } from "../schemas.ts";
 import type { ZodTypeProvider } from "../zod.ts";
 import type { IntakeService } from "./intake.ts";
 import type { StoredMessage } from "./repository.ts";
@@ -94,6 +94,33 @@ export function registerMessageRoutes(app: FastifyInstance, intake: IntakeServic
     );
     done();
   });
+
+  app.withTypeProvider<ZodTypeProvider>().post(
+    "/messages/archived",
+    {
+      config: { access: "operator" },
+      schema: { body: ArchivedFile, response: { 200: Message, 201: Message } },
+    },
+    async (request, reply) => {
+      const file = request.body;
+      const result = await intake.receiveArchived({
+        environment: file.environment,
+        sha256: file.archiveSha256,
+        size: file.size,
+        receivedAt: new Date(file.receivedAt),
+        idempotencyKey: file.idempotencyKey,
+        endpointId: file.endpointId,
+        partnerId: file.partnerId,
+        fileName: file.remoteName,
+      });
+      request.log.info(
+        { messageId: result.message.id, state: result.message.state, replayed: result.replayed },
+        "archived message recorded",
+      );
+      reply.code(result.replayed ? 200 : 201).header("location", `messages/${result.message.id}`);
+      return messageView(result.message);
+    },
+  );
 
   app.withTypeProvider<ZodTypeProvider>().get(
     "/messages",

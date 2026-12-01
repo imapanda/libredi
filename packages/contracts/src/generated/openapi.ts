@@ -1078,6 +1078,52 @@ export const openapi: { readonly [key: string]: unknown } = {
         }
       }
     },
+    "/messages/archived": {
+      "post": {
+        "operationId": "receiveArchivedMessage",
+        "tags": [
+          "messages"
+        ],
+        "summary": "Record a file already in the archive",
+        "description": "For services that write the file to the shared archive themselves (connectors, the SFTP\ngateway), so that the bytes do not travel twice (ADR 10). The api checks that the archive\nholds the object with this size (422 otherwise), then records the message exactly as\n`POST /messages` does: duplicates, idempotency, state `received`.\n",
+        "x-libredi-role": "operator",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ArchivedFile"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "A retry of an intake already recorded, with its message.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "The message is recorded, as received or as a duplicate.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
     "/messages/{id}": {
       "get": {
         "operationId": "getMessage",
@@ -2164,6 +2210,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "environment",
           "direction",
           "partnerId",
+          "endpointId",
           "fileSha256",
           "fileName",
           "size",
@@ -2193,6 +2240,13 @@ export const openapi: { readonly [key: string]: unknown } = {
               "string",
               "null"
             ]
+          },
+          "endpointId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The endpoint the file came through, when a connector received it."
           },
           "fileSha256": {
             "type": "string",
@@ -2233,6 +2287,59 @@ export const openapi: { readonly [key: string]: unknown } = {
           "receivedAt": {
             "type": "string",
             "format": "date-time"
+          }
+        }
+      },
+      "ArchivedFile": {
+        "type": "object",
+        "description": "A file a connector received and wrote to the archive.",
+        "required": [
+          "environment",
+          "archiveSha256",
+          "size",
+          "receivedAt",
+          "idempotencyKey"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "environment": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{0,31}$"
+          },
+          "archiveSha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "Address of the bytes in the archive."
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "receivedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the connector received the file."
+          },
+          "idempotencyKey": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9._:-]{1,255}$",
+            "description": "The same for every retry of one intake, such as the endpoint, the remote name and its time."
+          },
+          "endpointId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "partnerId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "remoteName": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "The name of the file where the connector found it."
           }
         }
       },

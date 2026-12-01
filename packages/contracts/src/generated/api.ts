@@ -56,6 +56,7 @@ export interface Components {
     PromotionReport: PromotionReport;
     PromotionResult: PromotionResult;
     Message: Message;
+    ArchivedFile: ArchivedFile;
     MessageList: MessageList;
     Problem: Problem;
   };
@@ -428,6 +429,10 @@ export interface Message {
   direction: "inbound" | "outbound";
   partnerId: string | null;
   /**
+   * The endpoint the file came through, when a connector received it.
+   */
+  endpointId: string | null;
+  /**
    * Address of the bytes in the archive.
    */
   fileSha256: string;
@@ -450,6 +455,31 @@ export interface Message {
    */
   duplicateOf: string | null;
   receivedAt: string;
+}
+/**
+ * A file a connector received and wrote to the archive.
+ */
+export interface ArchivedFile {
+  environment: string;
+  /**
+   * Address of the bytes in the archive.
+   */
+  archiveSha256: string;
+  size: number;
+  /**
+   * When the connector received the file.
+   */
+  receivedAt: string;
+  /**
+   * The same for every retry of one intake, such as the endpoint, the remote name and its time.
+   */
+  idempotencyKey: string;
+  endpointId?: string;
+  partnerId?: string;
+  /**
+   * The name of the file where the connector found it.
+   */
+  remoteName?: string;
 }
 export interface MessageList {
   items: Message[];
