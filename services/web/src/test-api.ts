@@ -23,6 +23,9 @@ export function fakeApi() {
     alertUpdates: [] as Schemas["AlertSettingsUpdate"][],
     /** Newest last, as the api appends them. */
     audit: [] as Schemas["AuditEntry"][],
+    /** What the connection test answers, and the queries it was called with. */
+    endpointTest: { ok: true, durationMs: 10, steps: [] } as Schemas["EndpointTestResult"],
+    endpointTests: [] as string[],
   };
   /** The Libredi-Client header of each call. */
   const clients: (string | null)[] = [];
@@ -119,6 +122,12 @@ export function fakeApi() {
         return json(200, { items: config.flows.filter((f) => f.environment === environment) });
       }
       if (path.endsWith("/alert-settings")) return json(200, alertsOf(environment ?? ""));
+    }
+    const endpointTest = /^\/environments\/\w+\/endpoints\/\w+\/test$/.exec(path);
+    if (endpointTest !== null && method === "POST") {
+      if (me.role === "viewer") return problem(403, "Forbidden");
+      config.endpointTests.push(`${path}${url.search}`);
+      return json(200, config.endpointTest);
     }
     if (me.role !== "admin") return problem(403, "Forbidden");
     if (path === "/audit" && method === "GET") {

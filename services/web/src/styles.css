@@ -269,3 +269,13 @@ code.wrap,
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
+
+/* The steps of a connection test: a symbol and a word say passed or failed, the weight helps. */
+.steps .step-mark {
+  display: inline-block;
+  min-width: 1.25em;
+}
+
+.steps .step-failed {
+  font-weight: 600;
+}
