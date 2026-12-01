@@ -1,4 +1,6 @@
+import { readFileSync } from "node:fs";
 import type { PGlite } from "@electric-sql/pglite";
+import Ajv2020 from "ajv/dist/2020.js";
 import fc from "fast-check";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { InvalidJobError, type Job, JobTypes } from "./jobs.ts";
@@ -179,7 +181,7 @@ describe("queues on pgmq", () => {
     );
     // The letter of the Go connectors (#300): id, the job as it was, why, and how often it was read.
     expect(letters.rows[0]?.message).toEqual({
-      id: 1,
+      id: "1",
       message: job(3),
       reason: "Error: the translator did not answer",
       attempts: 3,
@@ -232,6 +234,50 @@ describe("queues on pgmq", () => {
     // The letters left aside are still there, and visible for the next redrive.
     expect(await redrive(db, QUEUE)).toBe(2);
     expect(await count(QUEUE)).toBe(2);
+  });
+
+  it("writes letters that follow contracts/jobs/dead-letter.schema.json, and redrives one the Go connectors wrote", async () => {
+    const schema = JSON.parse(
+      readFileSync(
+        new URL("../../../contracts/jobs/dead-letter.schema.json", import.meta.url),
+        "utf8",
+      ),
+    );
+    const ajv = new Ajv2020({ strict: true, allErrors: true });
+    const valid = ajv.compile(schema);
+
+    await sendJob(db, types, QUEUE, job(5));
+    await processJobs(db, types, QUEUE, async () => {
+      throw new PermanentError("refused");
+    });
+    const [written] = (
+      await db.query<{ message: DeadLetter }>(
+        `SELECT message FROM pgmq.q_${deadLetterQueue(QUEUE)}`,
+      )
+    ).rows;
+    expect(valid(written?.message), JSON.stringify(valid.errors)).toBe(true);
+    expect(typeof written?.message.id).toBe("string");
+
+    // A letter as the Go connectors write it (contracts/jobs/examples/dead-letter.json), its id a
+    // string past 2^53, which a number would round.
+    const fromGo = {
+      id: "9007199254740993",
+      message: job(6),
+      reason: "dropfolder: a file already exists under that name: orders.csv",
+      attempts: 1,
+    };
+    expect(valid(fromGo)).toBe(true);
+    await db.query("DELETE FROM pgmq.q_" + deadLetterQueue(QUEUE));
+    await db.query("SELECT pgmq.send($1, $2::jsonb)", [
+      deadLetterQueue(QUEUE),
+      JSON.stringify(fromGo),
+    ]);
+    expect(await redrive(db, QUEUE)).toBe(1);
+    const back = await processJobs(db, types, QUEUE, async (j, _client, delivery) => {
+      expect(j).toEqual(job(6));
+      expect(delivery.attempt).toBe(1);
+    });
+    expect(back).toMatchObject([{ result: "done" }]);
   });
 
   it("refuses a queue name that is not one", async () => {

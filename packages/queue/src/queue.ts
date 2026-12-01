@@ -159,10 +159,12 @@ export type Outcome =
 
 /**
  * What the dead-letter queue `<queue>_dlq` keeps of a job, as the Go connectors write it (#300):
- * its id in the queue, the job as it was, why it was given up, and how many times it was read.
+ * its id in the queue, the job as it was, why it was given up, and how many times it was read
+ * (`contracts/jobs/dead-letter.schema.json`). The id is pgmq's `msg_id`, a `bigint`, written as a
+ * string: a JavaScript number cannot hold every bigint without loss.
  */
 export interface DeadLetter {
-  readonly id: number;
+  readonly id: string;
   readonly message: unknown;
   readonly reason: string;
   readonly attempts: number;
@@ -288,7 +290,7 @@ async function deadLetter(
   reason: string,
 ): Promise<Outcome> {
   const letter: DeadLetter = {
-    id: row.msg_id,
+    id: String(row.msg_id),
     message: row.message,
     reason,
     attempts: row.read_ct,

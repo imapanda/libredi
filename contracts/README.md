@@ -15,6 +15,7 @@ them. A service in any language reads these files; none of them is generated fro
 | [`overrides/overrides.schema.json`](overrides/overrides.schema.json) | The rules a partner or a flow changes in a registry: element rules, mandatory positions, code-list changes, structure cardinalities, severities (JSON Schema 2020-12). See its [README](overrides/README.md) | The validator applies it on top of a registry; a service stores it per partner |
 | [`jobs/transport-deliver.schema.json`](jobs/transport-deliver.schema.json) | The payload of `transport.deliver` v1: send one archived file to one endpoint | The connectors service, queue `connectors_deliver` |
 | [`jobs/transport-result.schema.json`](jobs/transport-result.schema.json) | The payload of `transport.result` v1: the outcome of one delivery | The worker, queue `worker_events` |
+| [`jobs/dead-letter.schema.json`](jobs/dead-letter.schema.json) | The letter a dead-letter queue `<queue>_dlq` keeps of a job given up on: its id (a string), the job, the reason, the attempts | `@libredi/queue` and the connectors write it; `redrive` and operators read it |
 
 ## Rules
 

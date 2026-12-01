@@ -119,7 +119,7 @@ describe("fencing, poison jobs and time limits", () => {
     );
     expect(letters.rows.map((row) => row.message)).toEqual([
       {
-        id: 1,
+        id: "1",
         message: job(1),
         reason: outcomes[0]?.result === "dead" ? outcomes[0].error : "",
         attempts: 4,
