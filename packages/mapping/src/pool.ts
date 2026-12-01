@@ -3,7 +3,7 @@ import { availableParallelism } from "node:os";
 import { Worker } from "node:worker_threads";
 import { MappingError, type MappingErrorCode } from "./errors.ts";
 import { DEFAULT_LIMITS, type Limits, type Mapping } from "./evaluate.ts";
-import type { Job, Reply } from "./worker.ts";
+import type { Job, Reply, StatsReply, StatsRequest } from "./worker.ts";
 
 export interface PoolOptions {
   /** Most worker threads. Default: one per core the process may use. */
@@ -36,6 +36,8 @@ export interface MappingPool {
   close(): Promise<void>;
   /** The heap each running worker uses, in bytes: for metrics and tests. */
   heapUsed(): Promise<number[]>;
+  /** How many mappings each running worker keeps compiled: for metrics and tests. */
+  compiledMappings(): Promise<number[]>;
 }
 
 /** JSON with the keys of every object sorted: equal mappings give the same text. */
@@ -63,6 +65,8 @@ interface Slot {
   timer: ReturnType<typeof setTimeout> | undefined;
   /** The worker has loaded its code: until then, the time it takes to start does not count. */
   ready: boolean;
+  /** Callers waiting for the worker's statistics, answered in order. */
+  readonly stats: ((compiled: number) => void)[];
 }
 
 const failure = (code: MappingErrorCode, message: string): MappingError =>
@@ -110,8 +114,12 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
       workerData: limits,
       resourceLimits: { maxOldGenerationSizeMb: memoryMb },
     });
-    const slot: Slot = { worker, current: undefined, timer: undefined, ready: false };
-    worker.on("message", (reply: Reply | "ready") => {
+    const slot: Slot = { worker, current: undefined, timer: undefined, ready: false, stats: [] };
+    worker.on("message", (reply: Reply | StatsReply | "ready") => {
+      if (typeof reply === "object" && "stats" in reply) {
+        slot.stats.shift()?.(reply.stats.compiled);
+        return;
+      }
       if (reply === "ready") {
         slot.ready = true;
         if (slot.current !== undefined) arm(slot);
@@ -192,6 +200,22 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
           slot.worker.ref();
           try {
             return (await slot.worker.getHeapStatistics()).used_heap_size;
+          } finally {
+            if (slot.current === undefined) slot.worker.unref();
+          }
+        }),
+      );
+    },
+
+    async compiledMappings() {
+      return Promise.all(
+        [...slots].map(async (slot) => {
+          slot.worker.ref();
+          try {
+            return await new Promise<number>((resolve) => {
+              slot.stats.push(resolve);
+              slot.worker.postMessage({ stats: true } satisfies StatsRequest);
+            });
           } finally {
             if (slot.current === undefined) slot.worker.unref();
           }
