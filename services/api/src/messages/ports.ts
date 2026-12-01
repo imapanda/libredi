@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { JobEnvelope } from "@libredi/contracts/jobs";
 
 /**
  * What the intake needs from the archive and from duplicate detection. The shapes are those of
@@ -71,6 +72,11 @@ export type DuplicateVerdict =
 export interface DuplicateCheck {
   /** Claims the keys of the message, atomically: the first message to claim a key is the original. */
   check(intake: DuplicateIntake): Promise<DuplicateVerdict>;
+  /**
+   * Gives back the keys a message claimed, when it could not be recorded after all. In
+   * PostgreSQL the claim and the record are one transaction, and a rollback does this.
+   */
+  release(messageId: string): Promise<void>;
 }
 
 /** The content key of @libredi/duplicates: environment, direction, partner, SHA-256. */
@@ -91,4 +97,45 @@ export class MemoryDuplicateCheck implements DuplicateCheck {
     this.#owners.set(key, intake.messageId);
     return { duplicate: false };
   }
+
+  async release(messageId: string): Promise<void> {
+    for (const [key, owner] of this.#owners) {
+      if (owner === messageId) this.#owners.delete(key);
+    }
+  }
 }
+
+/** The queue of the steps of the worker (#316). */
+export const MESSAGES_QUEUE = "messages";
+
+/**
+ * Where jobs for the worker go. The PostgreSQL implementation sends them with pgmq in the
+ * transaction that records the message (ADR 10: a job leaves with the state change that
+ * triggers it); in memory, they are kept for the tests and a service without a database.
+ */
+export interface ProcessingQueue {
+  send(queue: string, job: JobEnvelope): Promise<void>;
+}
+
+export class MemoryProcessingQueue implements ProcessingQueue {
+  readonly sent: { queue: string; job: JobEnvelope }[] = [];
+
+  async send(queue: string, job: JobEnvelope): Promise<void> {
+    this.sent.push({ queue, job });
+  }
+}
+
+/**
+ * The endpoints of the configuration, as the intake needs them: a file that came through an
+ * endpoint of a partner is inbound; through an endpoint of the ERP (no partner), outbound.
+ */
+export interface EndpointDirectory {
+  /** The partner of the endpoint (null for the ERP), or undefined when it does not exist there. */
+  endpoint(
+    environment: string,
+    endpointId: string,
+  ): Promise<{ partnerId: string | null } | undefined>;
+}
+
+/** No configuration: every endpoint is unknown. */
+export const NO_ENDPOINTS: EndpointDirectory = { endpoint: async () => undefined };
