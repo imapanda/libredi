@@ -1,0 +1,68 @@
+{
+  "event_actions": [
+    {
+      "name": "libredi-intake",
+      "description": "Post an uploaded file to the Libredi connectors hook, which records it as a message",
+      "type": 1,
+      "options": {
+        "http_config": {
+          "endpoint": "http://connectors:8080/hooks/sftpgo/upload",
+          "username": "sftpgo",
+          "password": { "status": "Plain", "payload": "REPLACE_WITH_LIBREDI_SFTPGO_HOOK_PASSWORD" },
+          "method": "POST",
+          "timeout": 60,
+          "parts": [
+            { "name": "user", "body": "{{.Name}}" },
+            { "name": "path", "body": "{{.VirtualPath}}" },
+            { "name": "file", "filepath": "{{.VirtualPath}}" }
+          ]
+        }
+      }
+    },
+    {
+      "name": "libredi-mkdir-processed",
+      "description": "Make sure the folder of processed files exists",
+      "type": 9,
+      "options": {
+        "fs_config": { "type": 3, "mkdirs": ["{{.VirtualDirPath}}/.processed"] }
+      }
+    },
+    {
+      "name": "libredi-move-processed",
+      "description": "Move a file recorded by Libredi out of the in folder, under a unique name",
+      "type": 9,
+      "options": {
+        "fs_config": {
+          "type": 1,
+          "renames": [
+            {
+              "key": "{{.VirtualPath}}",
+              "value": "{{.VirtualDirPath}}/.processed/{{.Timestamp}}-{{.ObjectName}}"
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "event_rules": [
+    {
+      "name": "libredi-upload-to-intake",
+      "description": "Every file uploaded into an in folder becomes a Libredi message, then moves to in/.processed",
+      "status": 1,
+      "trigger": 1,
+      "conditions": {
+        "fs_events": ["upload"],
+        "options": { "fs_paths": [{ "pattern": "/in/*" }] }
+      },
+      "actions": [
+        { "name": "libredi-intake", "order": 1, "relation_options": { "stop_on_failure": true } },
+        {
+          "name": "libredi-mkdir-processed",
+          "order": 2,
+          "relation_options": { "stop_on_failure": true }
+        },
+        { "name": "libredi-move-processed", "order": 3 }
+      ]
+    }
+  ]
+}

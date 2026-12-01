@@ -83,7 +83,7 @@ describe("sign-in", () => {
 });
 
 describe("role-aware navigation", () => {
-  it("shows a viewer the dashboard only", async () => {
+  it("shows a viewer the dashboard and the mappings", async () => {
     const api = fakeApi();
     renderApp(api);
     await signIn(api.add("reader", "viewer"));
@@ -92,7 +92,7 @@ describe("role-aware navigation", () => {
       within(nav)
         .getAllByRole("link")
         .map((link) => link.textContent),
-    ).toEqual(["Dashboard", "Messages", "Partners", "Endpoints", "Flows"]);
+    ).toEqual(["Dashboard", "Messages", "Partners", "Endpoints", "Flows", "Mappings"]);
   });
 
   it("shows an administrator the API tokens too", async () => {
@@ -104,7 +104,15 @@ describe("role-aware navigation", () => {
       within(nav)
         .getAllByRole("link")
         .map((link) => link.textContent),
-    ).toEqual(["Dashboard", "Messages", "Partners", "Endpoints", "Flows", "API tokens"]);
+    ).toEqual([
+      "Dashboard",
+      "Messages",
+      "Partners",
+      "Endpoints",
+      "Flows",
+      "Mappings",
+      "API tokens",
+    ]);
   });
 
   it("tells a non-administrator who opens /tokens directly that it is not for them", async () => {
@@ -470,5 +478,61 @@ describe("configuration screens", () => {
       await screen.findByText("Flows reach production by promotion from test only."),
     ).toBeTruthy();
     expect(screen.queryByRole("button", { name: "New flow" })).toBeNull();
+  });
+});
+
+describe("message detail", () => {
+  it("opens from the list, shows the file segment by segment and links a duplicate to its original", async () => {
+    const api = fakeApi();
+    const original = api.addMessage({ fileName: "first.edi" }, "UNB+UNOC:3+A+B'UNZ+0+1'");
+    api.addMessage(
+      { fileName: "again.edi", state: "duplicate", duplicateOf: original },
+      "UNB+UNOC:3+A+B'UNZ+0+1'",
+    );
+    renderApp(api, "/messages");
+    const user = await signIn(api.add("reader", "viewer"));
+    await user.click(await screen.findByRole("link", { name: "again.edi" }));
+
+    const heading = await screen.findByRole("heading", { name: "again.edi", level: 1 });
+    expect(document.activeElement).toBe(heading);
+    expect(document.title).toBe("Message – Libredi");
+    expect(
+      screen.getByText("Recorded as a duplicate: not processed.", { exact: false }),
+    ).toBeTruthy();
+    const table = await screen.findByRole("table", { name: "File as received" });
+    expect(
+      within(table)
+        .getAllByRole("row")
+        .map((row) => row.textContent),
+    ).toEqual(["SegmentByteText", "10UNB+UNOC:3+A+B'", "215UNZ+0+1'"]);
+
+    await user.click(screen.getByRole("link", { name: original }));
+    expect(await screen.findByRole("heading", { name: "first.edi", level: 1 })).toBeTruthy();
+  });
+
+  it("downloads the file under its name", async () => {
+    const api = fakeApi();
+    const id = api.addMessage({ fileName: "orders.edi" }, "UNB'");
+    const created: Blob[] = [];
+    URL.createObjectURL = vi.fn((blob: Blob) => {
+      created.push(blob);
+      return "blob:file";
+    });
+    URL.revokeObjectURL = vi.fn();
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    renderApp(api, `/messages/${id}`);
+    const user = await signIn(api.add("reader", "viewer"));
+    await user.click(await screen.findByRole("button", { name: "Download the file" }));
+    expect(click).toHaveBeenCalled();
+    expect(await created[0]?.text()).toBe("UNB'");
+  });
+
+  it("says so when the message does not exist", async () => {
+    const api = fakeApi();
+    renderApp(api, "/messages/01900000-0000-7000-8000-000000000999");
+    await signIn(api.add("reader", "viewer"));
+    expect((await screen.findByRole("alert")).textContent).toMatch(
+      /^The message could not be loaded\./,
+    );
   });
 });

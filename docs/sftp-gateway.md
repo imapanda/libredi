@@ -115,6 +115,19 @@ Like every Libredi service, the gateway scales to N replicas
 - Users, folders and event rules live in PostgreSQL, so a change made on one replica is
   seen by all.
 
+## Network exposure
+
+To publish its port, Docker needs the gateway on a network that is not internal: in
+Compose it sits on `edge`, next to the proxy, and so it can open connections to the
+Internet. That breaks the rule that only `connectors` reaches out. SFTPGo has no reason to,
+except for features Libredi leaves off (HTTP actions to outside hosts, cloud storage
+backends, plugins). In production, close that path:
+
+- an egress firewall on the host or the network that drops new outbound connections from
+  the gateway's containers, except to PostgreSQL, the storage and the connectors hook; or
+- a TCP proxy (or the load balancer) on its own network in front of the gateway, with the
+  gateway itself on internal networks only.
+
 ## From an upload to a Libredi message
 
 The acceptance rule is "an upload produces one message, even with retries". The archive
@@ -122,18 +135,31 @@ comes first ([architecture](architecture.md), "Archive first"):
 
 1. A partner uploads `in/orders.edi`. SFTPGo writes it atomically (`upload_mode`) and fires
    an `upload` event.
-2. An event rule on `upload`, restricted to `in/` folders, runs an **HTTP action**: a
-   multipart `POST` to the api's internal intake endpoint on the private network, with the
-   file as one part and its metadata (`{{.Name}}`, `{{.VirtualPath}}`, `{{.FileSize}}`,
-   `{{.Timestamp}}`) as another. The request is authenticated with a service token.
-3. The api stores the bytes in the archive, by SHA-256, and records the message and its
-   first job in one transaction. It answers 2xx only after that commit.
-4. On a 2xx, the next action of the rule moves the file to `in/.processed/` (or deletes
-   it, per endpoint). On a failure the file stays in `in/`, and a scheduled event rule
-   sends the files still waiting there again.
-5. The intake is idempotent on (endpoint, path, SHA-256): a re-sent file whose first
-   attempt was in fact committed returns the existing message instead of creating a
-   second one.
+2. The event rule `libredi-upload-to-intake` (`infra/sftpgo/upload-rule.json`), restricted
+   to `/in/*`, runs an **HTTP action**: a multipart `POST` to the connectors service,
+   `http://connectors:8080/hooks/sftpgo/upload`, on the private network, with the user
+   name, the virtual path and the file. It authenticates with HTTP basic credentials that
+   SFTPGo stores encrypted.
+3. The hook (`services/connectors/internal/sftpgateway`) checks the credentials in
+   constant time, reads the file (50 MiB at most), writes it to the shared archive, and
+   calls the api's intake by reference, `POST /messages/archived`, with an operator token,
+   the SHA-256, the size and an idempotency key derived from the user, the path and the
+   content. Only the reference travels to the api (ADR 10, section 4). SFTPGo can only
+   send files as multipart, which is why the hook sits in between.
+4. The api checks that the archive holds the object with that size, records the message,
+   and answers 2xx only after that commit. The hook then answers 200, and the next actions
+   of the rule create `in/.processed/` and move the file there, under a name prefixed with
+   the event time.
+5. On any other answer (`stop_on_failure`), the file stays in `in/`. Sending it again gives
+   the same idempotency key, so the api returns the message it already recorded instead of
+   creating a second one: an upload produces one message, even with retries. Re-sending the
+   files left in `in/` on a schedule is a follow-up.
+
+Until the api intake is merged, the hook talks to it through the `Intake` interface; the
+HTTP implementation follows the intake's contract. To load the rule into SFTPGo, replace
+the placeholder password with the hook's, then create the three actions and the rule
+through SFTPGo's REST API (`POST /api/v2/eventactions`, then `POST /api/v2/eventrules`)
+with an SFTPGo admin token, from the private network.
 
 Files for a partner or the ERP travel the other way: the `connectors` service writes them
 into the user's `out/` folder through the shared storage, under a temporary name renamed

@@ -159,8 +159,15 @@ export class IntakeService {
         `There is no endpoint ${request.endpointId} in ${request.environment}: its direction is unknown.`,
       );
     }
+    // The ERP's endpoint: outbound, for the partner the caller names, if any.
     if (endpoint.partnerId === null) return { direction: "outbound" };
-    return { direction: "inbound", partnerId: request.partnerId ?? endpoint.partnerId };
+    // A partner's endpoint: the file is that partner's, whatever the caller says.
+    if (request.partnerId !== undefined && request.partnerId !== endpoint.partnerId) {
+      throw new ArchiveMismatch(
+        `Endpoint ${request.endpointId} belongs to partner ${endpoint.partnerId}, not ${request.partnerId}.`,
+      );
+    }
+    return { direction: "inbound", partnerId: endpoint.partnerId };
   }
 
   /** The message an idempotency key already recorded, if any; 409 when its bytes differ. */
