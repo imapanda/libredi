@@ -43,9 +43,28 @@ kept. `libredi test <mapping>` runs the fixtures of a mapping with the pool
 | Size of the output | 10,000,000 characters of JSON (`maxOutputSize`), for the whole document | the runner, which counts each field as it is computed, a part shared in memory as many times as it appears, before anything is serialized | `TOO_LONG` |
 | Heap of a worker | 128 MiB (`memoryMb`) | `resourceLimits.maxOldGenerationSizeMb` of the worker | `OUT_OF_MEMORY` |
 
-An expression that does not parse is `INVALID_EXPRESSION`, one that fails (`$error`, a number that
+An input that is not JSON is `INVALID_INPUT`: a circular object, a `Date`, a `Map`, a `BigInt`, a
+function, a number that is not finite, a tree that shares its branches into more than 10 million
+values. The browser preview reads a document from text and can never see any of these; a worker
+that was given one by structured clone would. The check is made before the document is sent to a
+worker, and again by the evaluator, in a few microseconds for a document of a few kilobytes. An
+expression that does not parse is `INVALID_EXPRESSION`, one that fails (`$error`, a number that
 is not one, or a function given as a value, such as `$string` without parentheses)
 `EXPRESSION_FAILED`, and a worker that stops for another reason `WORKER_FAILED`.
+
+## For the code that calls the runner
+
+- **Validate the mapping first.** `compileMapping` and the pool assume a mapping that has the shape
+  of [`mapping.schema.json`](../../contracts/mapping/mapping.schema.json): `{ fields: null }` fails
+  with JSON's own "Cannot convert undefined or null to object", not with a code of this package.
+  `libredi test` validates against the schema, and so does the request schema of the translator.
+- **An output may have properties named `__proto__`, `constructor` or `prototype`.** Fields are
+  built with `Object.fromEntries`, which defines them as properties like any other, so the output
+  is safe to serialize or to spread (`{ ...output }`). Do not copy it into another object with
+  `target[key] = value` or `Object.assign`, which run the setter of `__proto__` on `target`.
+- **The queue of the pool is not bounded.** Each hostile document holds a worker for the time limit
+  plus the grace period (about 1.15 s), so a service bounds what it hands the pool: the translator
+  does, with `TRANSLATOR_MAX_IN_FLIGHT`.
 
 The time limit of the pure layer is checked between two steps: a single step that never ends, such
 as a regular expression that backtracks (`$match(s, /(a+)+$/)`), is stopped only by the pool. Use

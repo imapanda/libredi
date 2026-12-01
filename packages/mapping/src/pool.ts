@@ -2,6 +2,7 @@ import { availableParallelism } from "node:os";
 import { Worker } from "node:worker_threads";
 import { MappingError, type MappingErrorCode } from "./errors.ts";
 import { DEFAULT_LIMITS, type Limits, type Mapping } from "./evaluate.ts";
+import { assertJson } from "./json-input.ts";
 import type { Job, Reply } from "./worker.ts";
 
 export interface PoolOptions {
@@ -147,6 +148,12 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
   return {
     run(mapping, input) {
       if (closed) return Promise.reject(failure("WORKER_FAILED", "The pool is closed."));
+      // Before it is sent: a worker must see what the browser preview sees, whatever way it is sent.
+      try {
+        assertJson(input);
+      } catch (error) {
+        return Promise.reject(error);
+      }
       let known = sources.get(mapping);
       if (known === undefined) {
         known = { key: nextKey++, source: JSON.stringify(mapping) };

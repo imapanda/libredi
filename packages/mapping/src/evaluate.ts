@@ -1,5 +1,6 @@
 import jsonata from "jsonata";
 import { MappingError, toMappingError } from "./errors.ts";
+import { assertJson } from "./json-input.ts";
 
 /** A field of a mapping (contracts/mapping): a leaf with an expression, or a group of fields. */
 export interface FieldNode {
@@ -279,6 +280,7 @@ export function compileMapping(mapping: Mapping, limits: Limits = DEFAULT_LIMITS
 
   return {
     async run(input) {
+      assertJson(input);
       const deadline = Date.now() + limits.timeoutMs;
       const budget: Budget = { left: limits.maxOutputSize };
 

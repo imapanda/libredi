@@ -91,10 +91,16 @@ describe("createMappingPool", () => {
     expect(await pool.run(mapping, {})).toEqual({ a: 1 });
   });
 
-  it("fails an input that cannot be copied, and the documents after it run", async () => {
-    await expect(pool.run(one("1"), { f: () => 1 })).rejects.toMatchObject({
-      code: "WORKER_FAILED",
-    });
+  it("refuses an input that is not JSON before it is sent, and the documents after it run", async () => {
+    const circular: Record<string, unknown> = {};
+    circular["self"] = circular;
+    for (const input of [{ f: () => 1 }, circular, { big: 10n }, { d: new Date(0) }, new Map()]) {
+      await expect(pool.run(one("1"), input)).rejects.toMatchObject({
+        name: "MappingError",
+        code: "INVALID_INPUT",
+        field: null,
+      });
+    }
     expect(await pool.run(one("1"), {})).toEqual({ a: 1 });
   });
 

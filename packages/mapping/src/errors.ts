@@ -1,5 +1,7 @@
 /** Why a mapping could not be run on a document. */
 export type MappingErrorCode =
+  /** The input is not JSON: a circular object, a `Date`, a `Map`, a `BigInt`, a function, a number that is not finite. */
+  | "INVALID_INPUT"
   /** An expression is not valid JSONata. */
   | "INVALID_EXPRESSION"
   /** An expression uses a function a mapping may not call, such as `$eval()` or `$now()`. */
