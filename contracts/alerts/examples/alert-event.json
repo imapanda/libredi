@@ -1,0 +1,18 @@
+{
+  "type": "libredi.alert",
+  "version": 1,
+  "id": "5c2f4c1f0b8a4e2d9a7d3f1e6b0c8a9d2e4f6a8b0c1d3e5f7a9b0c2d4e6f8a0b",
+  "kind": "failed",
+  "environment": "production",
+  "messageId": "0193a5f0-7c2e-7a41-9d52-4a3f0d9d7a11",
+  "state": "failed",
+  "since": "2026-01-15T09:31:12Z",
+  "partner": "Example Retail",
+  "reference": "ORD000042",
+  "error": {
+    "code": "MAPPING_FAILED",
+    "message": "The order has no delivery date: segment DTM+2 is missing."
+  },
+  "link": "https://libredi.example.com/messages/0193a5f0-7c2e-7a41-9d52-4a3f0d9d7a11",
+  "summary": "Production: message ORD000042 with Example Retail failed (MAPPING_FAILED)."
+}

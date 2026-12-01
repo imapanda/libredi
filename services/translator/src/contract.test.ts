@@ -3,9 +3,8 @@ import { fileURLToPath } from "node:url";
 import Ajv2020 from "ajv/dist/2020.js";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { parse } from "yaml";
-import { type Archive, ArchiveUnavailableError } from "./archive.ts";
 import { parseRunMappingRequest } from "./request.ts";
-import { json, memoryArchive, post, type Replica, startReplica } from "./testing.ts";
+import { archiveWith, json, memoryArchive, post, type Replica, startReplica } from "./testing.ts";
 
 // The service tests its own answers against the contract it implements.
 interface Operation {
@@ -81,10 +80,15 @@ describe("the translator honours contracts/openapi/translator.yaml", () => {
     const { sha256 } = await archive.put(encode({ n: 1 }));
     const text = await archive.put(new TextEncoder().encode("not json"));
     const valid = { mapping: one("n"), input: { sha256 } };
-    const failing: Archive = {
-      get: () => Promise.reject(new ArchiveUnavailableError("down")),
-      put: archive.put,
-    };
+    const failing = archiveWith(
+      {
+        // biome-ignore lint/correctness/useYield: it fails before it gives a byte
+        read: async function* () {
+          throw Object.assign(new Error("down"), { code: "EIO" });
+        },
+      },
+      archive,
+    );
     const unavailable = await startReplica(failing);
     try {
       const calls: Record<string, () => Promise<Response>> = {
