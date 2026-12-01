@@ -208,6 +208,7 @@ jobs:
               - *ts-shared
               - 'contracts/mapping/**'
               - 'contracts/openapi/translator.yaml'
+              - 'packages/archive/**'
               - 'packages/mapping/**'
               - 'services/translator/**'
             mcp:

@@ -616,6 +616,9 @@ importers:
 
   services/translator:
     dependencies:
+      '@libredi/archive':
+        specifier: workspace:*
+        version: link:../../packages/archive
       '@libredi/mapping':
         specifier: workspace:*
         version: link:../../packages/mapping
