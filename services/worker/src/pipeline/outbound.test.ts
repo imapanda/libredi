@@ -197,6 +197,18 @@ describe("the outbound pipeline of the worker", () => {
     ]);
   });
 
+  it("reads the ERP file of a one-file format whatever the name it was received under", async () => {
+    const flow = await referenceFlow("csv-to-ordrsp", "ORDRSP");
+    await run(
+      flow,
+      new MemoryReferences({ first: 900 }),
+      new Date("2030-10-16T09:00Z"),
+      new Uint8Array(await read("examples/flows/csv-to-ordrsp/fixtures/ors-1000.csv")),
+      "erp-export-2030-10-16.csv",
+    );
+    expect((await deliveries()).map((job) => job.payload["fileName"])).toEqual(["IC000900.edi"]);
+  });
+
   it("fails an ERP file that cannot be read, at received", async () => {
     const flow = await referenceFlow("csv-to-ordrsp", "ORDRSP");
     const { id } = await run(
