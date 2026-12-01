@@ -22,6 +22,8 @@ export function fakeApi() {
   const stamp = { createdAt: "2026-11-01T10:00:00.000Z", updatedAt: "2026-11-01T10:00:00.000Z" };
   let ready = true;
   let offline = false;
+  // Every route but the token's own answers this error: a page whose data cannot be loaded.
+  let failing: number | undefined;
   let counter = 0;
 
   const add = (name: string, role: Role): string => {
@@ -63,6 +65,7 @@ export function fakeApi() {
     const me = tokens.get(header.replace(/^Bearer /, ""));
     if (me === undefined || me.revokedAt !== null) return problem(401, "Unauthorized");
     if (path === "/auth/me") return json(200, me);
+    if (failing !== undefined) return problem(failing, "Failing on purpose");
     if (path === "/messages" && method === "GET") {
       const query = url.searchParams;
       const limit = Number(query.get("limit") ?? "50");
@@ -215,6 +218,10 @@ export function fakeApi() {
     addMessage,
     setOffline: (value: boolean) => {
       offline = value;
+    },
+    /** Makes every route but `/auth/me` answer `status`, or answer again with `undefined`. */
+    setFailing: (status: number | undefined) => {
+      failing = status;
     },
     setReady: (value: boolean) => {
       ready = value;
