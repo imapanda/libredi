@@ -1,0 +1,73 @@
+# What the reverse proxy does with a request, for every way of reaching it: plain HTTP on 127.0.0.1
+# (Caddyfile) and HTTPS in front of the stack (Caddyfile.tls). A change here is a change of both.
+(libredi) {
+	encode zstd gzip
+
+	header {
+		-Server
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+	}
+
+	# Only answer to the expected host names. A web page cannot reach a proxy on 127.0.0.1
+	# through DNS rebinding: the browser sends the attacker's host name.
+	@allowed host {$LIBREDI_HOSTS:localhost 127.0.0.1}
+	handle @allowed {
+		# Liveness of the proxy itself.
+		handle /healthz {
+			respond "ok" 200
+		}
+
+		# Each routed service sees paths relative to its prefix: /api/healthz reaches /healthz.
+		handle_path /api/* {
+			reverse_proxy {
+				dynamic a {
+					name api
+					port 8080
+					refresh 5s
+				}
+				lb_policy round_robin
+				lb_try_duration 3s
+				lb_try_interval 250ms
+				fail_duration 10s
+				max_fails 3
+			}
+		}
+
+		handle_path /mcp/* {
+			reverse_proxy {
+				dynamic a {
+					name mcp
+					port 8080
+					refresh 5s
+				}
+				lb_policy round_robin
+				lb_try_duration 3s
+				lb_try_interval 250ms
+				fail_duration 10s
+				max_fails 3
+			}
+		}
+
+		# worker, translator and connectors are internal: they are not routed.
+		# Everything else is the console, whose own server answers unknown paths with its page.
+		handle {
+			reverse_proxy {
+				dynamic a {
+					name web
+					port 8080
+					refresh 5s
+				}
+				lb_policy round_robin
+				lb_try_duration 3s
+				lb_try_interval 250ms
+				fail_duration 10s
+				max_fails 3
+			}
+		}
+	}
+
+	handle {
+		respond "Unknown host" 421
+	}
+}

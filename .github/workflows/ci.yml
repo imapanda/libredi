@@ -167,6 +167,7 @@ jobs:
     outputs:
       workspace: ${{ steps.plan.outputs.workspace }}
       compose: ${{ steps.plan.outputs.compose }}
+      chaos: ${{ steps.plan.outputs.chaos }}
       ts-services: ${{ steps.plan.outputs.ts-services }}
       connectors: ${{ steps.plan.outputs.connectors }}
       archive-s3: ${{ steps.plan.outputs.archive-s3 }}
@@ -229,14 +230,6 @@ jobs:
               - 'services/connectors/**'
               - 'infra/postgres/**'
               - 'tools/codegen/**'
-            # The archive against a real S3-compatible server.
-            archive-s3:
-              - '.github/workflows/ci.yml'
-              - '.nvmrc'
-              - 'pnpm-lock.yaml'
-              - 'pnpm-workspace.yaml'
-              - 'packages/archive/**'
-              - 'scripts/test-archive-s3.sh'
             workspace:
               - *ts-shared
               - '.devcontainer/**'
@@ -252,6 +245,22 @@ jobs:
               - 'tools/codegen/go.mod'
               - 'infra/caddy/Dockerfile'
               - 'infra/caddy/go.mod'
+            # The chaos test of the queue: the queue, its database image and the script.
+            chaos:
+              - '.github/workflows/ci.yml'
+              - '.nvmrc'
+              - 'pnpm-lock.yaml'
+              - 'packages/queue/**'
+              - 'infra/postgres/**'
+              - 'scripts/chaos-queue.sh'
+            # The archive against a real S3-compatible server.
+            archive-s3:
+              - '.github/workflows/ci.yml'
+              - '.nvmrc'
+              - 'pnpm-lock.yaml'
+              - 'pnpm-workspace.yaml'
+              - 'packages/archive/**'
+              - 'scripts/test-archive-s3.sh'
             # What the engine's fuzzing reads or runs on: the engine, its samples and registries.
             fuzz:
               - '.github/workflows/ci.yml'
@@ -281,11 +290,12 @@ jobs:
         run: |
           # A manual run has no base to compare with: check everything.
           if [ "$EVENT" = workflow_dispatch ]; then
-            CHANGES='["workspace","compose","api","worker","translator","mcp","web","connectors","fuzz","performance","archive-s3"]'
+            CHANGES='["workspace","compose","api","worker","translator","mcp","web","connectors","chaos","fuzz","performance","archive-s3"]'
           fi
           {
             echo "workspace=$(jq 'any(.[]; . == "workspace")' <<< "$CHANGES")"
             echo "compose=$(jq 'any(.[]; . == "compose")' <<< "$CHANGES")"
+            echo "chaos=$(jq 'any(.[]; . == "chaos")' <<< "$CHANGES")"
             echo "connectors=$(jq 'any(.[]; . == "connectors")' <<< "$CHANGES")"
             echo "archive-s3=$(jq 'any(.[]; . == "archive-s3")' <<< "$CHANGES")"
             echo "fuzz=$(jq 'any(.[]; . == "fuzz")' <<< "$CHANGES")"
@@ -499,6 +509,29 @@ jobs:
         working-directory: .
         run: scripts/scan-image.sh connectors
 
+  # Worker replicas on a real PostgreSQL, killed, stopped, restarted, added and removed at random
+  # while jobs arrive: no job may be lost, applied twice or dead-lettered (#101).
+  chaos:
+    name: Queue chaos (kill replicas under load)
+    needs: changes
+    if: needs.changes.outputs.chaos == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --filter "@libredi/queue..."
+      - name: 3000 jobs, replicas killed and restarted at random
+        run: scripts/chaos-queue.sh --jobs=3000 --seconds=120
+
   archive-s3:
     name: Archive (S3 driver on a real server)
     needs: changes
@@ -559,6 +592,7 @@ jobs:
       - performance
       - typescript-service
       - connectors
+      - chaos
       - archive-s3
       - compose
     runs-on: ubuntu-latest
