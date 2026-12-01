@@ -19,3 +19,5 @@ ADD --checksum=sha256:e861fcbd8c602df70a00eb9d230b1a2f591860a2230b9a6084172e3eff
     --chmod=0644 \
     https://raw.githubusercontent.com/pgmq/pgmq/v1.13.1/pgmq-extension/sql/pgmq.sql \
     /docker-entrypoint-initdb.d/10-pgmq.sql
+# Database and role of the sftp-gateway (SFTPGo), created only when SFTPGO_DB_PASSWORD is set.
+COPY --chmod=0755 20-sftpgo.sh /docker-entrypoint-initdb.d/20-sftpgo.sh
