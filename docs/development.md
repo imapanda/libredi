@@ -129,8 +129,9 @@ name), or answers 422 with the report when a fixture fails or a field has low co
 in the worker threads of `@libredi/mapping/pool` (one worker, 1 s per fixture, 128 MiB), so a
 mapping that loops or fills its heap fails its fixture and the api keeps answering. All of it is
 in memory until the M3 schema lands.
-The other services are stubs that answer `GET /healthz` only. Business logic comes with the
-milestones of the [roadmap](roadmap.md).
+The `mcp` service is the remote MCP server: read-only tools over the api, behind an API token
+([Remote MCP server](mcp-remote.md)). The other services are stubs that answer `GET /healthz`
+only. Business logic comes with the milestones of the [roadmap](roadmap.md).
 
 ## Commands
 

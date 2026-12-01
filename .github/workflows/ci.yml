@@ -213,6 +213,9 @@ jobs:
               - 'services/translator/**'
             mcp:
               - *ts-shared
+              - 'contracts/openapi/**'
+              - 'packages/api-client/**'
+              - 'packages/contracts/**'
               - 'services/mcp/**'
             web:
               - *ts-shared

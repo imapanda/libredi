@@ -112,6 +112,9 @@ services:
     build:
       context: .
       dockerfile: services/mcp/Dockerfile
+    environment:
+      # The api, reached directly on the edge network; the token of each MCP client is passed on.
+      LIBREDI_API_URL: http://api:8080
     depends_on:
       api:
         condition: service_healthy
