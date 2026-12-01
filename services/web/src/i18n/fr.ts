@@ -284,7 +284,7 @@ export const fr: Messages = {
   "audit.action.flow.promote": "Promotion de flux",
   "audit.action.alert-settings.save": "Enregistrement des réglages d’alerte",
   "audit.action.alert-settings.test": "Envoi d’une alerte de test",
-  "audit.action.mcp.tool": "Appel d’outil MCP",
+  "audit.action.mcp.call": "Appel par le serveur MCP",
   "error.title": "Une erreur est survenue",
   "error.notFound": "Cette page n’existe pas.",
   "error.back": "Retour au tableau de bord",

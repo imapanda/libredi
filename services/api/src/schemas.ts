@@ -293,7 +293,7 @@ export const AuditAction = z.enum([
   "flow.promote",
   "alert-settings.save",
   "alert-settings.test",
-  "mcp.tool",
+  "mcp.call",
 ]);
 export const AuditVia = z.enum(["api", "console", "mcp"]);
 export const AuditEntry = z.strictObject({
@@ -313,11 +313,6 @@ export const AuditEntry = z.strictObject({
 export const AuditList = z.strictObject({
   items: z.array(AuditEntry),
   nextCursor: z.string().nullable(),
-});
-export const McpToolCall = z.strictObject({
-  tool: z.string().regex(/^[a-z][a-z0-9_]{0,63}$/),
-  arguments: JsonObject,
-  outcome: z.enum(["success", "error"]),
 });
 
 export const ValidationIssue = z.strictObject({
@@ -389,5 +384,4 @@ export const COMPONENTS = {
   AuditVia,
   AuditEntry,
   AuditList,
-  McpToolCall,
 } as const;

@@ -10,6 +10,7 @@ import { z } from "zod";
 import { registerAlertRoutes } from "./alerts/routes.ts";
 import { AlertSettingsService } from "./alerts/service.ts";
 import { type AuditLog, MemoryAuditLog } from "./audit/log.ts";
+import { registerMcpAudit } from "./audit/mcp.ts";
 import { registerAuditRoutes } from "./audit/routes.ts";
 import { registerAuth } from "./auth/plugin.ts";
 import { InMemoryTokenRepository } from "./auth/repository.ts";
@@ -198,6 +199,7 @@ function v1Routes(
     );
     try {
       registerAuth(scope, tokens);
+      registerMcpAudit(scope, audit);
       registerAuthRoutes(scope, tokens, audit);
       extra?.(scope);
     } catch (error) {

@@ -624,10 +624,14 @@ describe("audit log", () => {
         via: "mcp",
         tokenName: "assistant",
         role: "viewer",
-        action: "mcp.tool",
-        targetType: "tool",
-        targetId: "list_messages",
-        details: { arguments: { environment: "production", limit: 20 } },
+        action: "mcp.call",
+        targetType: "route",
+        targetId: "GET /messages",
+        details: {
+          tool: "list_messages",
+          status: 200,
+          query: { environment: "production", limit: "20" },
+        },
       }),
     );
     renderApp(api, "/audit");
@@ -635,9 +639,9 @@ describe("audit log", () => {
     expect(await screen.findByRole("heading", { name: "Audit log" })).toBeTruthy();
     const rows = await screen.findAllByRole("row");
     // The header row, then the newest entry first.
-    expect(within(rows[1] as HTMLElement).getByText("MCP tool called")).toBeTruthy();
+    expect(within(rows[1] as HTMLElement).getByText("Call through the MCP server")).toBeTruthy();
     expect(within(rows[1] as HTMLElement).getByText("MCP server")).toBeTruthy();
-    expect(within(rows[1] as HTMLElement).getByText("arguments.limit: 20")).toBeTruthy();
+    expect(within(rows[1] as HTMLElement).getByText("query.limit: 20")).toBeTruthy();
     expect(within(rows[2] as HTMLElement).getByText("Refused")).toBeTruthy();
     expect(within(rows[2] as HTMLElement).getByText("versions: m1@2, m2@1")).toBeTruthy();
     expect(within(rows[3] as HTMLElement).getByText("name: Partner 1")).toBeTruthy();

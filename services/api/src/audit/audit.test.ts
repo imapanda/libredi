@@ -3,6 +3,7 @@ import { buildApp } from "../app.ts";
 import { InMemoryTokenRepository } from "../auth/repository.ts";
 import { TokenService } from "../auth/service.ts";
 import { MemoryAuditLog } from "./log.ts";
+import { MCP_CALLS_PER_MINUTE } from "./mcp.ts";
 
 const SECRET = "w".repeat(32);
 
@@ -149,36 +150,92 @@ describe("the audit log", () => {
     expect((await call("GET", "/audit?action=token.delete")).statusCode).toBe(400);
   });
 
-  it("records the MCP server's tool calls under the caller's token, without long text", async () => {
+  it("cannot be written to: there is no write route, for any role", async () => {
     const { call, viewer, entries } = await setup();
-    const recorded = await call(
-      "POST",
-      "/audit/mcp-tool-calls",
-      {
-        tool: "list_messages",
-        outcome: "success",
-        arguments: {
-          environment: "production",
-          limit: 20,
-          q: "x".repeat(201),
-          nested: { a: 1 },
-        },
-      },
-      viewer,
-    );
-    expect(recorded.statusCode).toBe(204);
-    const [entry] = (await entries()).items;
-    expect(entry).toMatchObject({
+    const body = { tool: "list_messages", arguments: {}, outcome: "success" };
+    expect((await call("POST", "/audit/mcp-tool-calls", body, viewer)).statusCode).toBe(404);
+    expect((await call("POST", "/audit", body, viewer)).statusCode).toBe(404);
+    expect((await call("POST", "/audit", body)).statusCode).toBe(404);
+    expect((await entries()).items).toEqual([]);
+  });
+
+  it("records each call the MCP server makes, under the caller's token, with short parameters", async () => {
+    const { call, viewer, entries } = await setup();
+    const mcp = { "libredi-client": "mcp", "libredi-mcp-tool": "list_messages" };
+    await call("GET", "/messages?environment=test&limit=5", undefined, viewer, mcp);
+    await call("GET", "/messages?environment=test", undefined, viewer);
+    await call("GET", "/audit", undefined, viewer, { "libredi-client": "mcp" });
+
+    const page = await entries("?via=mcp");
+    expect(page.items).toHaveLength(2);
+    expect(page.items[0]).toMatchObject({
+      action: "mcp.call",
+      tokenName: "assistant",
+      targetType: "route",
+      targetId: "GET /audit",
+      outcome: "refused",
+      details: { tool: null, status: 403 },
+    });
+    expect(page.items[1]).toMatchObject({
       tokenName: "assistant",
       role: "viewer",
       via: "mcp",
-      action: "mcp.tool",
-      environment: "production",
-      targetType: "tool",
-      targetId: "list_messages",
+      action: "mcp.call",
+      environment: "test",
+      targetId: "GET /messages",
       outcome: "success",
-      details: { arguments: { environment: "production", limit: 20 } },
+      details: {
+        tool: "list_messages",
+        status: 200,
+        query: { environment: "test", limit: "5" },
+        params: {},
+      },
     });
+  });
+
+  it("allows a token a limited number of calls through MCP, apart from its other calls", async () => {
+    const { call, viewer, entries } = await setup();
+    const mcp = { "libredi-client": "mcp" };
+    for (let n = 0; n < MCP_CALLS_PER_MINUTE; n++) {
+      expect(
+        (await call("GET", "/partners", undefined, viewer, mcp)).statusCode,
+        `call ${n + 1}`,
+      ).toBe(200);
+    }
+    expect((await call("GET", "/partners", undefined, viewer, mcp)).statusCode).toBe(429);
+    expect((await call("GET", "/partners", undefined, viewer)).statusCode).toBe(200);
+    // Another token has its own budget.
+    expect((await call("GET", "/partners", undefined, undefined, mcp)).statusCode).toBe(200);
+    // The refused call is not an entry: the log holds the allowed calls only.
+    let count = 0;
+    let cursor: string | null = null;
+    do {
+      const page = await entries(`?via=mcp&limit=100${cursor === null ? "" : `&cursor=${cursor}`}`);
+      count += page.items.length;
+      cursor = page.nextCursor;
+    } while (cursor !== null);
+    expect(count).toBe(MCP_CALLS_PER_MINUTE + 1);
+  });
+
+  it("keeps MCP calls apart from changes, so that a flood of reads never pushes a change out", async () => {
+    const log = new MemoryAuditLog({ capacity: 2, mcpCapacity: 2 });
+    const entry = (action: "partner.create" | "mcp.call", id: string) =>
+      log.record({
+        tokenId: "t",
+        tokenName: "t",
+        role: "viewer",
+        via: "mcp",
+        action,
+        environment: null,
+        targetType: "x",
+        targetId: id,
+        outcome: "success",
+        details: {},
+      });
+    await entry("partner.create", "change");
+    for (const id of ["1", "2", "3"]) await entry("mcp.call", id);
+    const page = await log.list({ limit: 10 });
+    expect(page.items.map((item) => item.targetId)).toEqual(["3", "2", "change"]);
   });
 
   it("keeps the most recent entries only, past its capacity", async () => {

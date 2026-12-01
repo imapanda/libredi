@@ -32,10 +32,12 @@ export type AuditAction =
   | "flow.promote"
   | "alert-settings.save"
   | "alert-settings.test"
-  | "mcp.tool";
+  | "mcp.call";
 /**
- * How the action came: the console (which says so in a `Libredi-Client: console` header),
- * the MCP server, or the api called directly. Informative: the token is what proves who.
+ * How the action came: the console or the MCP server (which say so in a `Libredi-Client`
+ * header, `console` or `mcp`), or the api called directly. Informative: the token is what
+ * proves who. The api records every call marked `mcp`, under its token, and allows a token
+ * 300 of them a minute (429 beyond).
  *
  */
 export type AuditVia = "api" | "console" | "mcp";
@@ -286,7 +288,6 @@ export interface Components {
     AuditVia: AuditVia;
     AuditEntry: AuditEntry;
     AuditList: AuditList;
-    McpToolCall: McpToolCall;
     AlertChannelView: AlertChannelView;
     AlertChannelInput: AlertChannelInput;
     AlertSettingsView: AlertSettingsView;
@@ -755,13 +756,6 @@ export interface AuditEntry {
 export interface AuditList {
   items: AuditEntry[];
   nextCursor: string | null;
-}
-export interface McpToolCall {
-  tool: string;
-  arguments: {
-    [k: string]: unknown;
-  };
-  outcome: "success" | "error";
 }
 export interface AlertSettingsView {
   environment: "test" | "production";

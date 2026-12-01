@@ -14,8 +14,6 @@ type Schemas = Components["schemas"];
 export interface LibrediApi {
   /** List the audit log. */
   listAuditEntries(input?: { query?: { action?: Schemas["AuditAction"]; tokenId?: string; environment?: string; via?: Schemas["AuditVia"]; limit?: string; cursor?: string } }, options?: CallOptions): Promise<Schemas["AuditList"]>;
-  /** Record a tool call of the MCP server. */
-  recordMcpToolCall(input: { body: Schemas["McpToolCall"] }, options?: CallOptions): Promise<void>;
   /** The token of the caller. */
   getCurrentToken(options?: CallOptions): Promise<Schemas["ApiToken"]>;
   /** List the environments. */
@@ -83,7 +81,6 @@ export interface LibrediApi {
 export function bindOperations(transport: Transport): LibrediApi {
   return {
     listAuditEntries: (input, options) => transport.call({ method: "GET", path: "/audit", statuses: [200] }, input, options),
-    recordMcpToolCall: (input, options) => transport.call({ method: "POST", path: "/audit/mcp-tool-calls", statuses: [204] }, input, options),
     getCurrentToken: (options) => transport.call({ method: "GET", path: "/auth/me", statuses: [200] }, undefined, options),
     listEnvironments: (options) => transport.call({ method: "GET", path: "/environments", statuses: [200] }, undefined, options),
     getAlertSettings: (input, options) => transport.call({ method: "GET", path: "/environments/{environment}/alert-settings", statuses: [200] }, input, options),

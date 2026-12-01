@@ -1211,7 +1211,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "audit"
         ],
         "summary": "List the audit log",
-        "description": "Who changed what, when, newest first, a page at a time: tokens created and revoked,\nconfiguration changed, flows promoted (or refused), alert settings saved and tested, and\nthe tools the MCP server ran. Entries never hold a secret or the content of a file.\n",
+        "description": "Who changed what, when, newest first, a page at a time: tokens created and revoked,\nconfiguration changed, flows promoted (or refused), alert settings saved and tested, and\nevery call the MCP server made for an assistant (`mcp.call`: the route, its short\nparameters, the tool, the status). Entries never hold a secret or the content of a file.\nNothing writes to the log but the api itself.\n",
         "x-libredi-role": "admin",
         "parameters": [
           {
@@ -1276,35 +1276,6 @@ export const openapi: { readonly [key: string]: unknown } = {
                 }
               }
             }
-          },
-          "default": {
-            "$ref": "#/components/responses/Problem"
-          }
-        }
-      }
-    },
-    "/audit/mcp-tool-calls": {
-      "post": {
-        "operationId": "recordMcpToolCall",
-        "tags": [
-          "audit"
-        ],
-        "summary": "Record a tool call of the MCP server",
-        "description": "The MCP server calls it after every tool, with the token of the assistant that called the\ntool: the entry is that token's. Arguments are kept when they are short values (a\nstring of at most 200 characters, a number, a boolean); anything else is dropped.\n",
-        "x-libredi-role": "viewer",
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/McpToolCall"
-              }
-            }
-          }
-        },
-        "responses": {
-          "204": {
-            "description": "Recorded."
           },
           "default": {
             "$ref": "#/components/responses/Problem"
@@ -2627,7 +2598,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "flow.promote",
           "alert-settings.save",
           "alert-settings.test",
-          "mcp.tool"
+          "mcp.call"
         ]
       },
       "AuditVia": {
@@ -2637,7 +2608,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "console",
           "mcp"
         ],
-        "description": "How the action came: the console (which says so in a `Libredi-Client: console` header),\nthe MCP server, or the api called directly. Informative: the token is what proves who.\n"
+        "description": "How the action came: the console or the MCP server (which say so in a `Libredi-Client`\nheader, `console` or `mcp`), or the api called directly. Informative: the token is what\nproves who. The api records every call marked `mcp`, under its token, and allows a token\n300 of them a minute (429 beyond).\n"
       },
       "AuditEntry": {
         "type": "object",
@@ -2729,31 +2700,6 @@ export const openapi: { readonly [key: string]: unknown } = {
             "type": [
               "string",
               "null"
-            ]
-          }
-        }
-      },
-      "McpToolCall": {
-        "type": "object",
-        "required": [
-          "tool",
-          "arguments",
-          "outcome"
-        ],
-        "additionalProperties": false,
-        "properties": {
-          "tool": {
-            "type": "string",
-            "pattern": "^[a-z][a-z0-9_]{0,63}$"
-          },
-          "arguments": {
-            "type": "object"
-          },
-          "outcome": {
-            "type": "string",
-            "enum": [
-              "success",
-              "error"
             ]
           }
         }
