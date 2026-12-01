@@ -113,8 +113,9 @@ describe("leases and shutdown", () => {
     const beats: unknown[][] = [];
     const heartbeat: SqlClient = {
       query: async (text, values) => {
-        beats.push([text, ...(values ?? [])]);
-        return { rows: [] };
+        beats.push([text.split(" ")[0], ...(values ?? [])]);
+        // As the database answers while this worker holds the job.
+        return { rows: [{ msg_id: 1 }] } as never;
       },
     };
     const outcomes = await processJobs(
@@ -127,9 +128,10 @@ describe("leases and shutdown", () => {
       { visibilitySeconds: 3, heartbeat },
     );
     expect(outcomes).toEqual([{ msgId: 1, result: "done" }]);
+    // An UPDATE of the queue's table, fenced by the attempt read (msg_id 1, read_ct 1), for 3 s.
     expect(beats).toEqual([
-      ["SELECT pgmq.set_vt($1, $2::bigint, $3::integer)", QUEUE, 1, 3],
-      ["SELECT pgmq.set_vt($1, $2::bigint, $3::integer)", QUEUE, 1, 3],
+      ["UPDATE", 1, 1, 3],
+      ["UPDATE", 1, 1, 3],
     ]);
     await sleep(1100);
     expect(beats).toHaveLength(2);

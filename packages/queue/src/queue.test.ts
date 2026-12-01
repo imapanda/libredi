@@ -177,13 +177,15 @@ describe("queues on pgmq", () => {
     const letters = await db.query<{ message: DeadLetter }>(
       `SELECT message FROM pgmq.q_${deadLetterQueue(QUEUE)}`,
     );
-    expect(letters.rows[0]?.message).toMatchObject({
-      queue: QUEUE,
-      msgId: 1,
+    // The letter of the Go connectors (#300): id, the job as it was, why, and how often it was read.
+    expect(letters.rows[0]?.message).toEqual({
+      id: 1,
+      message: job(3),
+      reason: "Error: the translator did not answer",
       attempts: 3,
-      error: { name: "Error", message: "the translator did not answer" },
-      job: job(3),
     });
+    // The job itself is archived with its letter, in the same transaction.
+    expect((await db.query(`SELECT msg_id FROM pgmq.a_${QUEUE}`)).rows).toEqual([{ msg_id: 1 }]);
   });
 
   it("dead-letters a permanent failure at once, and a job that is not valid without handling it", async () => {
@@ -218,7 +220,7 @@ describe("queues on pgmq", () => {
     expect(await count(deadLetterQueue(QUEUE))).toBe(3);
 
     const moved = await redrive(db, QUEUE, {
-      select: (letter) => (letter.job as Job).messageId.endsWith("2"),
+      select: (letter) => (letter.message as Job).messageId.endsWith("2"),
     });
     expect(moved).toBe(1);
     expect(await count(deadLetterQueue(QUEUE))).toBe(2);
