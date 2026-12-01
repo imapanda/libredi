@@ -1,14 +1,14 @@
 import type { SqlClient } from "./client.ts";
 
 /*
-  * Duplicate detection at intake (#97, packages/duplicates) on the unique partial indexes of the
-  * schema: `messages_same_content` (environment, direction, partner, content) and
-  * `interchanges_same_reference` (environment, direction, parties, control reference), each over the
-  * originals only. Claiming the keys of a message is inserting it: the claim and the insertion are
-  * one statement each in the intake's transaction, and two copies received at the same moment
-  * cannot both be originals, since the second insertion waits for the first and then violates the
-  * index; it is then recorded as the duplicate it is.
-  */
+ * Duplicate detection at intake (#97, packages/duplicates) on the unique partial indexes of the
+ * schema: `messages_same_content` (environment, direction, partner, content) and
+ * `interchanges_same_reference` (environment, direction, parties, control reference), each over the
+ * originals only. Claiming the keys of a message is inserting it: the claim and the insertion are
+ * one statement each in the intake's transaction, and two copies received at the same moment
+ * cannot both be originals, since the second insertion waits for the first and then violates the
+ * index; it is then recorded as the duplicate it is.
+ */
 
 /** A key of packages/duplicates: its kind and its value, a JSON array. */
 export interface DuplicateKeyRecord {
@@ -25,10 +25,10 @@ export class PgDuplicateStore {
   }
 
   /**
-    * The keys already owned by another message, with their owner, in the order given. Nothing is
-    * written here: the insertion of the message, in the same transaction, is the claim (see
-    * recordIntake).
-    */
+   * The keys already owned by another message, with their owner, in the order given. Nothing is
+   * written here: the insertion of the message, in the same transaction, is the claim (see
+   * recordIntake).
+   */
   async claim(messageId: string, keys: readonly DuplicateKeyRecord[]) {
     const taken: { key: DuplicateKeyRecord; owner: string }[] = [];
     for (const key of keys) {
@@ -105,11 +105,11 @@ export type IntakeVerdict =
 const UNIQUE_VIOLATION = "23505";
 
 /**
-  * Records a received file as a message, an original or the duplicate of one, with its
-  * interchanges, in the caller's transaction (which must be open). The check and the insertion run
-  * under a savepoint: if a copy inserted at the same moment wins the unique index, the savepoint
-  * is rolled back and the check runs again, and finds it.
-  */
+ * Records a received file as a message, an original or the duplicate of one, with its
+ * interchanges, in the caller's transaction (which must be open). The check and the insertion run
+ * under a savepoint: if a copy inserted at the same moment wins the unique index, the savepoint
+ * is rolled back and the check runs again, and finds it.
+ */
 export async function recordIntake(
   client: SqlClient,
   intake: IntakeRecord,

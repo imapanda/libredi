@@ -35,10 +35,10 @@ const token = (row: Row): TokenRecord => ({
 });
 
 /**
-  * The TokenRepository of the api (#264) on api.tokens (migration 0009). It runs on any connection
-  * of the api's role; `list` and `findById` read, `insert` refuses an id twice, `revoke` keeps the
-  * date of the first revocation.
-  */
+ * The TokenRepository of the api (#264) on api.tokens (migration 0009). It runs on any connection
+ * of the api's role; `list` and `findById` read, `insert` refuses an id twice, `revoke` keeps the
+ * date of the first revocation.
+ */
 export class PgTokenRepository {
   readonly #client: SqlClient;
 

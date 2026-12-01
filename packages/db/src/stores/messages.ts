@@ -1,11 +1,11 @@
 import { bigintId, type SqlClient } from "./client.ts";
 
 /*
-  * The message store of the worker (services/worker, src/pipeline/ports.ts: MessageStore) on the
-  * schema, through the functions of migration 0009: the worker reads and writes no table of api
-  * itself. Every call goes through the client it is given, the connection of the job's transaction,
-  * so that what a step records commits with the next job it sends and the removal of its own job.
-  */
+ * The message store of the worker (services/worker, src/pipeline/ports.ts: MessageStore) on the
+ * schema, through the functions of migration 0009: the worker reads and writes no table of api
+ * itself. Every call goes through the client it is given, the connection of the job's transaction,
+ * so that what a step records commits with the next job it sends and the removal of its own job.
+ */
 
 export type MessageState =
   | "received"
