@@ -113,7 +113,7 @@ func run(args []string, getenv func(string) string, stdout io.Writer) int {
 	}()
 
 	logger.Info("listening", "service", name, "port", port)
-	err = server.Serve(ctx, listener, server.New(name), 10*time.Second)
+	err = server.Serve(ctx, listener, svc.Handler(server.New(name)), 10*time.Second)
 	<-ran // jobs given back or finished, pollers stopped
 	if err != nil {
 		logger.Error("server stopped with an error", "error", err)

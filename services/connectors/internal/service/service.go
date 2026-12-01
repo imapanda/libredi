@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sync"
@@ -27,6 +28,7 @@ import (
 	"github.com/imapanda/libredi/services/connectors/internal/obs"
 	"github.com/imapanda/libredi/services/connectors/internal/remote"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
+	"github.com/imapanda/libredi/services/connectors/internal/sftpgateway"
 	"github.com/imapanda/libredi/services/connectors/internal/webhook"
 )
 
@@ -49,6 +51,7 @@ type Service struct {
 	closers  []func()
 	now      func() time.Time
 	metrics  *serviceMetrics
+	hook     http.Handler // SFTPGo's upload action, when configured
 }
 
 // sender sends one archived file to one destination.
@@ -136,6 +139,20 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 		var err error
 		if in, err = newIntake(cfg.Intake, getenv); err != nil {
 			return nil, err
+		}
+	}
+
+	if g := cfg.SFTPGateway; g != nil && in != nil {
+		password, err := g.Password.Resolve(getenv)
+		if err != nil {
+			return nil, fmt.Errorf("sftpGateway: %w", err)
+		}
+		s.hook = &sftpgateway.Hook{
+			Intake: &sftpgateway.APIIntake{BaseURL: cfg.Intake.URL, Token: in.token,
+				Environment: cfg.Intake.Environment, Partners: g.Partners},
+			Archive:  s.archive,
+			Username: g.Username,
+			Password: password,
 		}
 	}
 
@@ -426,4 +443,19 @@ func (s *Service) Close() {
 		c()
 	}
 	s.closers = nil
+}
+
+// HookPath is where SFTPGo's upload action posts (infra/sftpgo/upload-rule.json).
+const HookPath = "/hooks/sftpgo/upload"
+
+// Handler serves SFTPGo's upload hook at HookPath when it is configured, and base for
+// everything else.
+func (s *Service) Handler(base http.Handler) http.Handler {
+	if s == nil || s.hook == nil {
+		return base
+	}
+	mux := http.NewServeMux()
+	mux.Handle(HookPath, s.hook)
+	mux.Handle("/", base)
+	return mux
 }

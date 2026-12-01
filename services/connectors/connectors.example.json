@@ -1,13 +1,28 @@
 {
-  "replicaId": "",
-  "database": { "env": "LIBREDI_DATABASE_URL" },
+  "database": {
+    "env": "LIBREDI_DATABASE_URL"
+  },
   "archiveDir": "/var/lib/libredi/archive",
   "intake": {
     "url": "http://api:8080",
-    "token": { "env": "LIBREDI_CONNECTORS_API_TOKEN" },
+    "token": {
+      "env": "LIBREDI_CONNECTORS_API_TOKEN"
+    },
     "environment": "test"
   },
-  "deliver": { "queue": "connectors_deliver", "concurrency": 4 },
+  "sftpGateway": {
+    "username": "sftpgo",
+    "password": {
+      "env": "LIBREDI_SFTPGO_HOOK_PASSWORD"
+    },
+    "partners": {
+      "acme": "00000000-0000-7000-8000-000000000001"
+    }
+  },
+  "deliver": {
+    "queue": "connectors_deliver",
+    "concurrency": 4
+  },
   "endpoints": [
     {
       "name": "acme-sftp",
@@ -16,22 +31,37 @@
       "sftp": {
         "host": "sftp.acme.example",
         "user": "libredi",
-        "privateKey": { "file": "/run/secrets/acme_sftp_key" },
+        "privateKey": {
+          "file": "/run/secrets/acme_sftp_key"
+        },
         "hostKeyFingerprint": "SHA256:REPLACE_WITH_THE_PARTNER_HOST_KEY_FINGERPRINT"
       },
-      "poll": { "interval": "1m", "dir": "/out", "pattern": "*.edi" },
-      "push": { "dir": "/in" }
+      "poll": {
+        "interval": "1m",
+        "dir": "/out",
+        "pattern": "*.edi"
+      },
+      "push": {
+        "dir": "/in"
+      }
     },
     {
       "name": "erp-out",
       "kind": "folder",
-      "folder": { "dir": "/srv/erp/out", "pattern": "*.csv" },
-      "poll": { "interval": "30s" }
+      "folder": {
+        "dir": "/srv/erp/out",
+        "pattern": "*.csv"
+      },
+      "poll": {
+        "interval": "30s"
+      }
     },
     {
       "name": "erp-in",
       "kind": "folder",
-      "folder": { "dir": "/srv/erp/in" }
+      "folder": {
+        "dir": "/srv/erp/in"
+      }
     },
     {
       "name": "acme-mail",
@@ -39,17 +69,23 @@
       "imap": {
         "host": "imap.mail.example",
         "user": "edi@mail.example",
-        "password": { "env": "LIBREDI_ACME_IMAP_PASSWORD" },
+        "password": {
+          "env": "LIBREDI_ACME_IMAP_PASSWORD"
+        },
         "allowedSenders": ["@acme.example"]
       },
-      "poll": { "interval": "2m" }
+      "poll": {
+        "interval": "2m"
+      }
     },
     {
       "name": "erp-webhook",
       "kind": "webhook",
       "webhook": {
         "url": "https://erp.example/hooks/libredi",
-        "secret": { "env": "LIBREDI_ERP_WEBHOOK_SECRET" }
+        "secret": {
+          "env": "LIBREDI_ERP_WEBHOOK_SECRET"
+        }
       }
     }
   ]
