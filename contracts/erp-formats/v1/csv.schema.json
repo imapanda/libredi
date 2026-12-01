@@ -34,6 +34,11 @@
       "default": "minimal"
     },
     "decimalMark": { "$ref": "common.schema.json#/$defs/decimalMark" },
+    "formulaGuard": {
+      "description": "What a value of a text column becomes when it starts, after any apostrophes, with =, +, -, @, a tab or a carriage return, which a spreadsheet would read as a formula (CSV injection). quote: an apostrophe is written in front of it, and a reader removes it. reject: the document is refused, with the position of the cell. none: the value is written as it is, for an ERP that never opens the file in a spreadsheet. Columns of numbers and constant values are never changed.",
+      "enum": ["quote", "reject", "none"],
+      "default": "quote"
+    },
     "files": {
       "description": "The files of one document, at least one. Several files are matched by the document fields they share.",
       "type": "array",
