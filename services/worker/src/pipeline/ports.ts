@@ -1,0 +1,95 @@
+import type { RegistryView } from "@libredi/edifact";
+import type { CsvFormat, FixedWidthFormat, JsonFormat, XmlFormat } from "@libredi/erp-formats";
+import type { State, Transition } from "@libredi/lifecycle";
+import type { Mapping } from "@libredi/mapping";
+import type { SqlClient } from "@libredi/queue";
+
+/*
+ * What the pipeline of the worker needs from the rest of Libredi, as ports. Until the data model
+ * (#237), the archive (#229) and the translator (#254) are merged, `memory.ts` implements them in
+ * memory; their real implementations will write through `client`, the connection of the job's
+ * transaction, so that what a step records, the next job it sends and the removal of its own job
+ * commit together.
+ */
+
+/** A message as the worker sees it. */
+export interface StoredMessage {
+  readonly id: string;
+  readonly environment: "test" | "production";
+  readonly flowId: string;
+  readonly state: State;
+  /** The file as received, in the archive. */
+  readonly fileSha256: string;
+  /** The ERP files written for it, once rendered. */
+  readonly outputs?: readonly OutputFile[];
+}
+
+export interface OutputFile {
+  readonly name: string;
+  readonly sha256: string;
+}
+
+export interface MessageStore {
+  get(client: SqlClient, id: string): Promise<StoredMessage | undefined>;
+  /**
+   * Records a transition of the message, if the message is still in `transition.from`: false when
+   * it is not (another attempt moved it already), and then nothing is recorded.
+   */
+  record(client: SqlClient, id: string, transition: Transition): Promise<boolean>;
+  /** Records the ERP files of a mapped message, once: false when it has them already. */
+  setOutputs(client: SqlClient, id: string, outputs: readonly OutputFile[]): Promise<boolean>;
+}
+
+/** The content-addressed archive: bytes in, their SHA-256 out (#229). */
+export interface Archive {
+  put(bytes: Uint8Array): Promise<string>;
+  get(sha256: string): Promise<Uint8Array>;
+}
+
+/** A failure of the translator that a retry cannot fix: the mapping fails on this document (422). */
+export class MappingFailed extends Error {
+  override readonly name = "MappingFailed";
+  readonly code: string;
+  readonly field: string | null;
+
+  constructor(code: string, field: string | null, message: string) {
+    super(message);
+    this.code = code;
+    this.field = field;
+  }
+}
+
+/**
+ * The translator service (#254): runs a mapping on a JSON document of the archive and answers the
+ * reference of the output. Throws MappingFailed when the mapping fails on the document; any other
+ * error (503, a network failure) is retried.
+ */
+export interface Translator {
+  runMapping(mapping: Mapping, inputSha256: string): Promise<string>;
+}
+
+export type ErpFormat = CsvFormat | FixedWidthFormat | JsonFormat | XmlFormat;
+
+/** What the worker needs of an inbound flow (contracts/flow, #255). */
+export interface InboundFlow {
+  readonly id: string;
+  /** The message the flow reads: UNH 0065, 0052, 0054, 0051. */
+  readonly message: {
+    readonly type: string;
+    readonly version: string;
+    readonly release: string;
+    readonly agency: string;
+  };
+  readonly registries: readonly RegistryView[];
+  /** Applied one after the other, each with its version for the record of the transition. */
+  readonly mappings: readonly (Mapping & { readonly name: string; readonly version: number })[];
+  readonly format: ErpFormat;
+  /** The file name for JSON and XML formats, which name none. */
+  readonly outputName: string;
+  /** The outbound endpoint of the connectors that receives the ERP files. */
+  readonly endpoint: string;
+}
+
+export interface Flows {
+  get(id: string): Promise<InboundFlow | undefined>;
+}

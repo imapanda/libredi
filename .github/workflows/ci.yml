@@ -195,6 +195,13 @@ jobs:
             worker:
               - *ts-shared
               - 'services/worker/**'
+              # The packages of its pipeline, and the reference flow its end-to-end test runs.
+              - 'packages/edifact/**'
+              - 'packages/erp-formats/**'
+              - 'packages/lifecycle/**'
+              - 'packages/mapping/**'
+              - 'packages/queue/**'
+              - 'examples/flows/**'
             translator:
               - *ts-shared
               - 'services/translator/**'
