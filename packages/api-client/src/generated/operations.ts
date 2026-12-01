@@ -22,6 +22,8 @@ export interface LibrediApi {
   receiveMessage(input: { query: { environment: string; partnerId?: string; fileName?: string }; headers?: { "Idempotency-Key"?: string }; body: Blob | Uint8Array<ArrayBuffer> | string }, options?: CallOptions): Promise<Schemas["Message"]>;
   /** Read a message. */
   getMessage(input: { params: { id: string } }, options?: CallOptions): Promise<Schemas["Message"]>;
+  /** Read the file of a message. */
+  getMessageContent(input: { params: { id: string } }, options?: CallOptions): Promise<Uint8Array<ArrayBuffer>>;
   /** This OpenAPI document. */
   getOpenApi(options?: CallOptions): Promise<{ readonly [key: string]: unknown }>;
   /** Readiness to serve requests. */
@@ -41,6 +43,7 @@ export function bindOperations(transport: Transport): LibrediApi {
     listMessages: (input, options) => transport.call({ method: "GET", path: "/messages", statuses: [200] }, input, options),
     receiveMessage: (input, options) => transport.call({ method: "POST", path: "/messages", statuses: [200, 201], body: "binary" }, input, options),
     getMessage: (input, options) => transport.call({ method: "GET", path: "/messages/{id}", statuses: [200] }, input, options),
+    getMessageContent: (input, options) => transport.call({ method: "GET", path: "/messages/{id}/content", statuses: [200], result: "binary" }, input, options),
     getOpenApi: (options) => transport.call({ method: "GET", path: "/openapi.json", statuses: [200] }, undefined, options),
     getReadiness: (options) => transport.call({ method: "GET", path: "/readyz", statuses: [200, 503] }, undefined, options),
     listTokens: (options) => transport.call({ method: "GET", path: "/tokens", statuses: [200] }, undefined, options),

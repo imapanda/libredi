@@ -32,6 +32,8 @@ export interface Route {
   readonly statuses: readonly number[];
   /** "binary": the body is bytes, sent as application/octet-stream. JSON otherwise. */
   readonly body?: "binary";
+  /** "binary": the result is the bytes of the response. Parsed JSON otherwise. */
+  readonly result?: "binary";
 }
 
 export interface CallInput {
@@ -119,7 +121,7 @@ export function createTransport(options: ClientOptions): Transport {
       const binary = route.body === "binary";
       const hasBody = input?.body !== undefined;
       let response: Response;
-      let text: string;
+      let bytes: Uint8Array<ArrayBuffer>;
       try {
         // Inside the try: an invalid header value or token is reported as an ApiError too.
         const headers = new Headers({ accept: "application/json, application/problem+json" });
@@ -151,7 +153,7 @@ export function createTransport(options: ClientOptions): Transport {
               }
             : {}),
         });
-        text = await response.text();
+        bytes = new Uint8Array(await response.arrayBuffer());
       } catch (error) {
         throw new ApiError(
           `${where} failed: ${String(error)}`,
@@ -162,7 +164,10 @@ export function createTransport(options: ClientOptions): Transport {
         );
       }
       const requestId = response.headers.get("x-request-id") ?? call.requestId ?? undefined;
-      const body = parseJson(text);
+      if (route.result === "binary" && route.statuses.includes(response.status)) {
+        return bytes as Result;
+      }
+      const body = parseJson(new TextDecoder().decode(bytes));
 
       if (route.statuses.includes(response.status)) {
         if (NO_CONTENT.has(response.status)) return undefined as Result;

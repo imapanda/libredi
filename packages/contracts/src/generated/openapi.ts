@@ -481,6 +481,43 @@ export const openapi: { readonly [key: string]: unknown } = {
           }
         }
       }
+    },
+    "/messages/{id}/content": {
+      "get": {
+        "operationId": "getMessageContent",
+        "tags": [
+          "messages"
+        ],
+        "summary": "Read the file of a message",
+        "description": "The bytes as received, from the archive. They are checked against their SHA-256 on the way out.",
+        "x-libredi-role": "viewer",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The file.",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
     }
   },
   "components": {

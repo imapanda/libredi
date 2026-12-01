@@ -115,6 +115,7 @@ describe("IntakeService", () => {
       put: async () => {
         throw new Error("disk full");
       },
+      get: async () => new Uint8Array(),
     };
     const intake = new IntakeService({ archive: failing, messages });
     await expect(
@@ -228,6 +229,31 @@ describe("POST /messages and GET /messages/{id}", () => {
     });
     expect(forbidden.statusCode).toBe(403);
     expect((await app.inject({ url: `/messages/${uuidv7()}` })).statusCode).toBe(401);
+  });
+
+  it("serves the bytes of a message as they were received", async () => {
+    const { app, post, viewer } = await setup();
+    const message = (
+      await post(FILE, {}, "environment=test&fileName=Orders%20%C3%A9t%C3%A9.edi")
+    ).json();
+    const response = await app.inject({
+      url: `/messages/${message.id}/content`,
+      headers: { authorization: `Bearer ${viewer}` },
+    });
+    expect(response.statusCode).toBe(200);
+    expect(response.headers["content-type"]).toBe("application/octet-stream");
+    expect(response.headers["content-disposition"]).toBe(
+      "attachment; filename*=UTF-8''Orders%20%C3%A9t%C3%A9.edi",
+    );
+    expect(new Uint8Array(response.rawPayload)).toEqual(FILE);
+  });
+
+  it("refuses to serve bytes that no longer match their SHA-256", async () => {
+    const archive = new MemoryIntakeArchive();
+    const intake = new IntakeService({ archive });
+    const { message } = await intake.receive({ environment: "test", bytes: FILE });
+    archive.objects.set(message.fileSha256, OTHER);
+    await expect(intake.content(message.id)).rejects.toThrow(/damaged/);
   });
 
   it("answers 404 for an unknown message", async () => {
