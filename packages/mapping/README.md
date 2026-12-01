@@ -99,6 +99,9 @@ Use it wherever mappings may be hostile, as in the translator; threads stay the 
   object afterwards changes nothing.
 - **The time of a document is counted from the moment its worker has loaded its code**, so that
   starting a worker does not eat into the limit of the first document.
+- **Time zones do not count.** `$toMillis` reads a timestamp without an offset
+  (`2030-10-15T08:30:00`) as UTC; JSONata's own reads it in the time zone of the machine, so the
+  translator and the browser preview would disagree. The other date functions already work in UTC.
 - **A field named `__proto__`** is a field like another (the output is built with
   `Object.fromEntries`). An output can therefore have own properties named `__proto__`,
   `constructor` or `prototype`: code that copies one into another object must define properties

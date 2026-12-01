@@ -319,6 +319,45 @@ describe("compileMapping", () => {
     );
   });
 
+  describe("depends on the input alone", () => {
+    it("reads a timestamp without an offset as UTC, whatever the time zone of the machine", async () => {
+      const mapping = {
+        fields: {
+          a: { expression: '$toMillis("2020-01-01T00:00:00")' },
+          b: { expression: '$toMillis("2020-06-01T12:00:00.000")' },
+          c: { expression: '$toMillis("2020-01-01")' },
+          d: { expression: '$toMillis("2020-01-01T02:00:00+02:00")' },
+          e: { expression: '$toMillis("2020-01-01 10:30", "[Y0001]-[M01]-[D01] [H01]:[m01]")' },
+          f: { expression: "$fromMillis($toMillis(timestamp))" },
+        },
+      };
+      const zone = process.env["TZ"];
+      const outputs: unknown[] = [];
+      try {
+        for (const tz of ["UTC", "Asia/Tokyo", "America/New_York"]) {
+          process.env["TZ"] = tz;
+          outputs.push(await compileMapping(mapping).run({ timestamp: "2030-10-15T08:30:00" }));
+        }
+      } finally {
+        if (zone === undefined) delete process.env["TZ"];
+        else process.env["TZ"] = zone;
+      }
+      expect(outputs[0]).toEqual({
+        a: 1577836800000,
+        b: 1591012800000,
+        c: 1577836800000,
+        d: 1577836800000,
+        e: 1577874600000,
+        f: "2030-10-15T08:30:00.000Z",
+      });
+      expect(outputs[1]).toEqual(outputs[0]);
+      expect(outputs[2]).toEqual(outputs[0]);
+      await expect(
+        compileMapping({ fields: { a: { expression: '$toMillis("15/10/2030")' } } }).run({}),
+      ).rejects.toMatchObject({ code: "EXPRESSION_FAILED", field: "a" });
+    });
+  });
+
   describe("limits", () => {
     const recursion = (depth: number): Mapping => ({
       fields: {
