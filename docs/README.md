@@ -5,6 +5,7 @@
 | [Vision](vision.md) | Problem, principles, non-goals, first target user |
 | [Architecture](architecture.md) | Concepts, message lifecycle, reliability model, services and scaling |
 | [Roadmap](roadmap.md) | Milestones in order, with their epics |
+| [Tutorial: a first flow](tutorial-first-flow.md) | From a clean machine to an EDIFACT order converted to the CSV of an ERP with `libredi convert`, then reading and testing the mapping |
 | [Pilot exit criteria](pilot-exit-criteria.md) | Draft: when the shadow pilot with the current EDI provider ends, how `libredi compare` checks it, and what is done with a difference |
 | [Architecture decisions](adr/) | ADRs 1–10 |
 | [Research: standards](research/standards.md) | EDIFACT, licensing constraints, message priorities, French e-invoicing |
