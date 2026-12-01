@@ -162,6 +162,13 @@ sequenceDiagram
     C->>C: write CSV to the ERP folder
 ```
 
+### Performance
+
+The service-level objectives (orders per second per core, end-to-end latency, memory per idle
+replica, cost per 1,000 messages), how each is measured and which thresholds the CI enforces are in
+[Performance](performance.md); the check of the language of the `translator` against the rewrite
+triggers of ADR 4 is [ADR 11](adr/0011-translator-language-checkpoint.md).
+
 ### Scaling rules every service follows
 
 1. **No local state.** Nothing that matters lives in a container's memory or filesystem:

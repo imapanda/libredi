@@ -1,0 +1,429 @@
+import { type CsvFormat, readCsvRecords } from "./csv.ts";
+import { FormatError, type Position } from "./errors.ts";
+import { type FixedColumn, type FixedWidthFormat, readFixedWidthRecords } from "./fixed-width.ts";
+import type { Column, RecordFile, RecordType } from "./layout.ts";
+import type { ReadRecord } from "./records.ts";
+
+/*
+ * Compares two files of one ERP format, such as the one Libredi wrote and the one another tool
+ * wrote for the same message, record by record and column by column. What the format says does
+ * not change a value is normalized first, so that only real differences are left: the byte order
+ * mark and the line endings (by reading), the padding of fixed-width columns, the decimal mark and
+ * the zeros that do not count in numbers, and, when asked, the order of the records whose order
+ * does not matter.
+ */
+
+/** The two sides of a comparison. */
+export type Side = "ours" | "theirs";
+
+export interface CompareOptions {
+  /**
+   * By record type, the columns that sort the records of that type, where several follow each
+   * other, before the comparison: for records whose order carries no meaning, such as the lines
+   * of a document that the ERP numbers itself. Records of other types keep their order.
+   */
+  readonly sortKeys?: Readonly<Record<string, readonly string[]>>;
+  /**
+   * Columns left out of the comparison, as `COLUMN` (in every record type) or `record.COLUMN`:
+   * a time of creation, a number that each tool gives on its own.
+   */
+  readonly ignore?: readonly string[];
+}
+
+/** A column with different values in two records that stand for each other. */
+export interface FieldDifference {
+  readonly kind: "field";
+  readonly record: string;
+  readonly column: string;
+  /** The place of the column in its record, from 1. */
+  readonly columnNumber: number;
+  readonly ours: { readonly line: number; readonly value: string };
+  readonly theirs: { readonly line: number; readonly value: string };
+}
+
+/** A record that only one of the two files has. */
+export interface RecordDifference {
+  readonly kind: "onlyOurs" | "onlyTheirs";
+  readonly record: string;
+  readonly line: number;
+  /** The values of its columns, as written (out of their padding for fixed width). */
+  readonly values: readonly string[];
+}
+
+export type Difference = FieldDifference | RecordDifference;
+
+/** What a comparison of two files found. */
+export type FileComparison =
+  | {
+      readonly result: "identical" | "different";
+      readonly records: { readonly ours: number; readonly theirs: number };
+      readonly differences: readonly Difference[];
+      /** False when the files differ too much to be aligned, and were compared line by line. */
+      readonly aligned: boolean;
+    }
+  | {
+      /** One of the files does not follow the format: nothing else is compared. */
+      readonly result: "unreadable";
+      readonly side: Side;
+      readonly message: string;
+      readonly position: Position;
+    };
+
+/** The options of a comparison do not fit the format: a column or a record type it does not have. */
+export class CompareOptionError extends Error {}
+
+type AnyFormat = CsvFormat | FixedWidthFormat;
+
+interface Line {
+  readonly read: ReadRecord<Column>;
+  /** The values as compared: normalized, and empty for an ignored column. */
+  readonly values: readonly string[];
+  readonly signature: string;
+}
+
+/** Above this many edits, two files are compared line by line instead of aligned. */
+const MAX_EDITS = 2000;
+
+/**
+ * Compares the file `name` of `format` as two tools wrote it. Throws a CompareOptionError when
+ * the options name what the format does not have, and FormatError only for a file the format does
+ * not have; a file that does not follow the format is a result.
+ */
+export function compareFiles(
+  format: AnyFormat,
+  name: string,
+  ours: Uint8Array,
+  theirs: Uint8Array,
+  options: CompareOptions = {},
+): FileComparison {
+  const file = (format.files as RecordFile[]).find((candidate) => candidate.name === name);
+  if (!file) throw new FormatError("is not a file of this format", { file: name });
+  const ignored = ignoredColumns(file, options.ignore ?? []);
+  const sortKeys = sortColumns(file, options.sortKeys ?? {});
+
+  const sides: Partial<Record<Side, Line[]>> = {};
+  for (const [side, bytes] of [
+    ["ours", ours],
+    ["theirs", theirs],
+  ] as const) {
+    try {
+      const lines = readLines(format, file, bytes, ignored);
+      sides[side] = sortRuns(lines, sortKeys);
+    } catch (error) {
+      if (!(error instanceof FormatError)) throw error;
+      return { result: "unreadable", side, message: error.message, position: error.position };
+    }
+  }
+  const a = sides.ours as Line[];
+  const b = sides.theirs as Line[];
+  const script = align(
+    a.map((line) => line.signature),
+    b.map((line) => line.signature),
+  );
+  const differences: Difference[] = [];
+  const pending: { ours: Line[]; theirs: Line[] } = { ours: [], theirs: [] };
+  const flush = () => {
+    differences.push(...pairUp(pending.ours, pending.theirs, ignored));
+    pending.ours = [];
+    pending.theirs = [];
+  };
+  for (const step of script ?? lineByLine(a.length, b.length)) {
+    if (step.kind === "same") {
+      flush();
+    } else if (step.kind === "ours") {
+      pending.ours.push(a[step.index] as Line);
+    } else if (step.kind === "theirs") {
+      pending.theirs.push(b[step.index] as Line);
+    } else {
+      flush();
+      pending.ours.push(a[step.ours] as Line);
+      pending.theirs.push(b[step.theirs] as Line);
+      flush();
+    }
+  }
+  flush();
+  return {
+    result: differences.length === 0 ? "identical" : "different",
+    records: { ours: a.length, theirs: b.length },
+    differences,
+    aligned: script !== undefined,
+  };
+}
+
+/**
+ * The value of a column, normalized as the format allows: a number without the zeros that do not
+ * count, with a point as decimal mark whichever mark it was written with. A value that is not a
+ * number stays as written, so that it shows as different from a number.
+ */
+export function normalizeValue(column: Column, text: string): string {
+  if (column.value !== undefined || column.type === "string") return text;
+  // Trimmed first, and zeros stripped by hand: no pattern here can backtrack on a long value.
+  const match = /^([+-]?)([0-9]*)(?:[.,]([0-9]*))?$/.exec(text.trim());
+  if (!match || ((match[2] ?? "") === "" && (match[3] ?? "") === "")) return text;
+  const digits = match[2] ?? "";
+  let first = 0;
+  while (first < digits.length && digits[first] === "0") first++;
+  const whole = digits.slice(first) || "0";
+  const decimals = match[3] ?? "";
+  let last = decimals.length;
+  while (last > 0 && decimals[last - 1] === "0") last--;
+  const fraction = decimals.slice(0, last);
+  const sign = match[1] === "-" && (whole !== "0" || fraction !== "") ? "-" : "";
+  return `${sign}${whole}${fraction === "" ? "" : `.${fraction}`}`;
+}
+
+function ignoredColumns(file: RecordFile, ignore: readonly string[]): Set<string> {
+  const ignored = new Set<string>();
+  for (const entry of ignore) {
+    const dot = entry.indexOf(".");
+    const recordName = dot < 0 ? undefined : entry.slice(0, dot);
+    const columnName = dot < 0 ? entry : entry.slice(dot + 1);
+    const records =
+      recordName === undefined
+        ? file.records
+        : file.records.filter((record) => record.name === recordName);
+    if (recordName !== undefined && records.length === 0) {
+      throw new CompareOptionError(`${file.name} has no record type ${recordName}`);
+    }
+    let found = false;
+    for (const record of records) {
+      if (record.columns.some((column) => column.name === columnName)) {
+        ignored.add(`${record.name}.${columnName}`);
+        found = true;
+      }
+    }
+    if (!found) throw new CompareOptionError(`${file.name} has no column ${entry} to ignore`);
+  }
+  return ignored;
+}
+
+function sortColumns(
+  file: RecordFile,
+  sortKeys: Readonly<Record<string, readonly string[]>>,
+): Map<string, number[]> {
+  const result = new Map<string, number[]>();
+  for (const [recordName, columns] of Object.entries(sortKeys)) {
+    const record = file.records.find((candidate) => candidate.name === recordName);
+    if (!record) throw new CompareOptionError(`${file.name} has no record type ${recordName}`);
+    if (columns.length === 0) {
+      throw new CompareOptionError(`the sort key of ${recordName} names no column`);
+    }
+    result.set(
+      recordName,
+      columns.map((name) => {
+        const index = record.columns.findIndex((column) => column.name === name);
+        if (index < 0) {
+          throw new CompareOptionError(`record type ${recordName} has no column ${name}`);
+        }
+        return index;
+      }),
+    );
+  }
+  return result;
+}
+
+function readLines(
+  format: AnyFormat,
+  file: RecordFile,
+  bytes: Uint8Array,
+  ignored: Set<string>,
+): Line[] {
+  const records: Iterable<ReadRecord<Column>> =
+    format.format === "csv"
+      ? readCsvRecords(format, file as CsvFormat["files"][number], bytes)
+      : readFixedWidthRecords(format, file as RecordFile<FixedColumn>, bytes);
+  const lines: Line[] = [];
+  for (const read of records) {
+    const record = read.record;
+    const values = record.columns.map((column, index) =>
+      ignored.has(`${record.name}.${column.name}`)
+        ? ""
+        : normalizeValue(column, read.cells[index] ?? ""),
+    );
+    lines.push({ read, values, signature: JSON.stringify([record.name, ...values]) });
+  }
+  return lines;
+}
+
+/** Sorts each run of records of a type that has a sort key, keeping equal keys in their order. */
+function sortRuns(lines: Line[], sortKeys: Map<string, number[]>): Line[] {
+  if (sortKeys.size === 0) return lines;
+  const result: Line[] = [];
+  let index = 0;
+  while (index < lines.length) {
+    const recordName = (lines[index] as Line).read.record.name;
+    let end = index + 1;
+    while (end < lines.length && (lines[end] as Line).read.record.name === recordName) end++;
+    const run = lines.slice(index, end);
+    const key = sortKeys.get(recordName);
+    if (key) {
+      const keyOf = (line: Line) => JSON.stringify(key.map((column) => line.values[column]));
+      run.sort((x, y) => {
+        const kx = keyOf(x);
+        const ky = keyOf(y);
+        return kx < ky ? -1 : kx > ky ? 1 : 0;
+      });
+    }
+    result.push(...run);
+    index = end;
+  }
+  return result;
+}
+
+type Step =
+  | { kind: "same"; ours: number; theirs: number }
+  | { kind: "ours"; index: number }
+  | { kind: "theirs"; index: number }
+  | { kind: "pair"; ours: number; theirs: number };
+
+/**
+ * The shortest edit script from `a` to `b` (Myers, 1986), as the records both have and those
+ * only one has; undefined when it needs more than MAX_EDITS edits.
+ */
+function align(a: readonly string[], b: readonly string[]): Step[] | undefined {
+  let prefix = 0;
+  while (prefix < a.length && prefix < b.length && a[prefix] === b[prefix]) prefix++;
+  let suffix = 0;
+  while (
+    suffix < a.length - prefix &&
+    suffix < b.length - prefix &&
+    a[a.length - 1 - suffix] === b[b.length - 1 - suffix]
+  ) {
+    suffix++;
+  }
+  const n = a.length - prefix - suffix;
+  const m = b.length - prefix - suffix;
+  const same = (i: number, j: number) => a[prefix + i] === b[prefix + j];
+
+  const middle: Step[] = [];
+  if (n > 0 || m > 0) {
+    const max = n + m;
+    const offset = max + 1;
+    const v = new Int32Array(2 * max + 3);
+    const trace: Int32Array[] = [];
+    let found = -1;
+    for (let d = 0; d <= Math.min(max, MAX_EDITS); d++) {
+      // Only the diagonals this round reads, so that the trace grows as d² and not as d × (n + m).
+      trace.push(v.slice(offset - d, offset + d + 1));
+      for (let k = -d; k <= d; k += 2) {
+        let x =
+          k === -d || (k !== d && (v[offset + k - 1] as number) < (v[offset + k + 1] as number))
+            ? (v[offset + k + 1] as number)
+            : (v[offset + k - 1] as number) + 1;
+        let y = x - k;
+        while (x < n && y < m && same(x, y)) {
+          x++;
+          y++;
+        }
+        v[offset + k] = x;
+        if (x >= n && y >= m) {
+          found = d;
+          break;
+        }
+      }
+      if (found >= 0) break;
+    }
+    if (found < 0) return undefined;
+    // Back from the end, through the snapshot taken before each round.
+    let x = n;
+    let y = m;
+    for (let d = found; d > 0; d--) {
+      const before = trace[d] as Int32Array;
+      const at = (diagonal: number) => before[diagonal + d] as number;
+      const k = x - y;
+      const down = k === -d || (k !== d && at(k - 1) < at(k + 1));
+      const previousK = down ? k + 1 : k - 1;
+      const previousX = at(previousK);
+      const previousY = previousX - previousK;
+      while (x > previousX && y > previousY) {
+        x--;
+        y--;
+        middle.push({ kind: "same", ours: prefix + x, theirs: prefix + y });
+      }
+      if (down) {
+        y--;
+        middle.push({ kind: "theirs", index: prefix + y });
+      } else {
+        x--;
+        middle.push({ kind: "ours", index: prefix + x });
+      }
+    }
+    while (x > 0 && y > 0) {
+      x--;
+      y--;
+      middle.push({ kind: "same", ours: prefix + x, theirs: prefix + y });
+    }
+    middle.reverse();
+  }
+  const steps: Step[] = [];
+  for (let i = 0; i < prefix; i++) steps.push({ kind: "same", ours: i, theirs: i });
+  steps.push(...middle);
+  for (let i = suffix; i > 0; i--) {
+    steps.push({ kind: "same", ours: a.length - i, theirs: b.length - i });
+  }
+  return steps;
+}
+
+/** Without an alignment: the records at the same place stand for each other. */
+function lineByLine(n: number, m: number): Step[] {
+  const steps: Step[] = [];
+  for (let i = 0; i < Math.max(n, m); i++) {
+    if (i < n && i < m) steps.push({ kind: "pair", ours: i, theirs: i });
+    else if (i < n) steps.push({ kind: "ours", index: i });
+    else steps.push({ kind: "theirs", index: i });
+  }
+  return steps;
+}
+
+/**
+ * Between two records both files have, pairs the records of the same type in their order, so
+ * that a changed value shows as one field and not as a record removed and another added.
+ */
+function pairUp(ours: Line[], theirs: Line[], ignored: Set<string>): Difference[] {
+  const differences: Difference[] = [];
+  let i = 0;
+  let j = 0;
+  const only = (kind: RecordDifference["kind"], line: Line): RecordDifference => ({
+    kind,
+    record: line.read.record.name,
+    line: line.read.where.line ?? 0,
+    values: line.read.cells,
+  });
+  while (i < ours.length || j < theirs.length) {
+    const a = ours[i];
+    const b = theirs[j];
+    if (a && b && a.read.record.name === b.read.record.name) {
+      differences.push(...fields(a, b, ignored));
+      i++;
+      j++;
+    } else if (
+      a &&
+      (!b || theirs.slice(j).every((line) => line.read.record.name !== a.read.record.name))
+    ) {
+      differences.push(only("onlyOurs", a));
+      i++;
+    } else if (b) {
+      differences.push(only("onlyTheirs", b));
+      j++;
+    }
+  }
+  return differences;
+}
+
+function fields(a: Line, b: Line, ignored: Set<string>): FieldDifference[] {
+  const record: RecordType = a.read.record;
+  const differences: FieldDifference[] = [];
+  record.columns.forEach((column, index) => {
+    if (ignored.has(`${record.name}.${column.name}`)) return;
+    if (a.values[index] === b.values[index]) return;
+    differences.push({
+      kind: "field",
+      record: record.name,
+      column: column.name,
+      columnNumber: index + 1,
+      ours: { line: a.read.where.line ?? 0, value: a.read.cells[index] ?? "" },
+      theirs: { line: b.read.where.line ?? 0, value: b.read.cells[index] ?? "" },
+    });
+  });
+  return differences;
+}
