@@ -120,6 +120,19 @@ describe.each(Object.keys(LANGUAGES) as Language[])("accessibility, %s", (langua
     expect(await audit()).toEqual([]);
   });
 
+  it("the detail of a message, with its file segment by segment", async () => {
+    const api = seed();
+    const id = api.addMessage({ fileName: "detail.edi" }, "UNB+UNOC:3+A+B'UNZ+0+1'");
+    const history = createMemoryHistory({ initialEntries: [`/messages/${id}`] });
+    render(<App baseUrl="/api" fetch={api.fetch} history={history} language={language} />);
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText(t["login.token"]), api.add("someone", "viewer"));
+    await user.click(screen.getByRole("button", { name: t["login.submit"] }));
+    await screen.findByRole("heading", { level: 1, name: "detail.edi" });
+    await screen.findByRole("table", { name: t["message.raw"] });
+    expect(await audit()).toEqual([]);
+  });
+
   it("a created token, shown once", async () => {
     const { user } = await signIn(language, "admin", "/tokens");
     await screen.findByRole("table");
