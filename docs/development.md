@@ -10,7 +10,7 @@ How to build, test and run Libredi on your machine. For how a change reaches `ma
 | Docker | Engine 28 or later, with Compose v2 | Runs the whole stack and builds the images. Older engines can expose a port published on `127.0.0.1` to other hosts of the same network. |
 | Node.js | 26.13.1 | Pinned in [`.nvmrc`](../.nvmrc); `engine-strict` refuses other majors. |
 | pnpm | 12.15.0 | Pinned in `package.json` (`packageManager`). Node.js no longer ships Corepack: `npm install --global pnpm@12.15.0`. |
-| Go | 1.27.3 | For `services/connectors` and `tools/codegen`; pinned in their `go.mod`. |
+| Go | 1.27.4 | For `services/connectors` and `tools/codegen`; pinned in their `go.mod`. |
 
 No local install is needed in a Codespace or the VS Code dev container
 ([`.devcontainer`](../.devcontainer/devcontainer.json)): it provides all of the above and runs
@@ -49,7 +49,8 @@ access; only `connectors` can reach partners. `scripts/smoke-compose.sh` checks 
 | `services/api`, `worker`, `translator`, `mcp` | TypeScript services. Each has its `Dockerfile`, a `src/main.ts` entry point and tests. |
 | `services/connectors` | Go service, with its own `go.mod` and `Dockerfile`. |
 | `packages/service-kit` | Shared runtime of the TypeScript services: `/healthz`, port handling, graceful shutdown. |
-| `packages/contracts` | Tests that check that the files in `contracts/` are valid, and the TypeScript types generated from them (`@libredi/contracts/canonical/v1`, `/api`, `/jobs`). Each service tests its own responses against the contracts. |
+| `packages/contracts` | Tests that check that the files in `contracts/` are valid, and the TypeScript types generated from them (`@libredi/contracts/canonical/v1`, `/api`, `/jobs`), plus the OpenAPI document as data (`/openapi`). Each service tests its own responses against the contracts. |
+| `packages/api-client` | The TypeScript client of the REST API, generated from the OpenAPI contract: one typed method per operation, bearer token, request id, `traceparent`, timeouts, and an `ApiError` that carries the problem document. For the web console and the MCP server. |
 | `packages/edifact` | The UN/EDIFACT engine. Today: the tokenizer (bytes in, flat tokens out), the character sets UNOA, UNOB, UNOC and UNOW, the splitter that finds the messages of a file in constant memory, the tree of messages with positions and a memory budget, and the serializer (a parsed tree byte for byte, or built data with the service characters and character set it is given), with syntax version 4 (the repetition separator), the CONTRL acknowledgement (written from a validation, read and matched with what was sent), messages read as and built from the JSON documents of mappings (envelopes, counts and references from the settings of a flow), and the validator (the file, its envelopes and, against a registry, the structure and data of its messages, with plain-language errors, see [Validation errors](validation-errors.md)); tested against `samples/edifact`, with a benchmark. See its [README](../packages/edifact/README.md). |
 | `packages/cli` | The `libredi` program: `libredi inspect <file>` shows an EDIFACT file and what is wrong with it, as text or JSON, with documented exit codes; `libredi test <mapping>` runs the fixtures of a mapping in the sandbox; `libredi convert` converts a file through a flow; `libredi registry build` runs the registry generator. See its [README](../packages/cli/README.md). |
 | `packages/erp-formats` | The files ERPs import and export: CSV and fixed width written and read, JSON and XML written, from a format configuration (see [`contracts/erp-formats`](../contracts/erp-formats/README.md)), with positioned errors. See its [README](../packages/erp-formats/README.md). |
@@ -64,8 +65,12 @@ access; only `connectors` can reach partners. `scripts/smoke-compose.sh` checks 
 | `tools/codegen` | Go module that pins the generators of the Go code (`oapi-codegen`, `go-jsonschema`). |
 | `scripts/` | `init-env.sh`, `check-pins.sh`, `check-derived-data.sh`, `generate-go.sh`, `smoke-image.sh`, `scan-image.sh`, `smoke-compose.sh`. |
 
-Services are stubs for now: each answers `GET /healthz` and nothing else. Business logic comes
-with the milestones of the [roadmap](roadmap.md).
+The `api` service runs Fastify with Zod schemas: it answers `GET /healthz` (liveness),
+`GET /readyz` (readiness, 503 while the database is unreachable) and `GET /openapi.json` (its
+contract), with request ids, W3C trace context, request limits and problem details (RFC 9457) for
+every error; a test fails when its routes or schemas and `contracts/openapi/api.yaml` disagree.
+The other services are stubs that answer `GET /healthz` only. Business logic comes with the
+milestones of the [roadmap](roadmap.md).
 
 ## Commands
 
@@ -102,7 +107,7 @@ go vet ./... && go test -race ./...
 Without a local Go installation, from the repository root:
 
 ```bash
-docker run --rm -v "$PWD/services/connectors":/src -w /src golang:1.27.3 go test -race ./...
+docker run --rm -v "$PWD/services/connectors":/src -w /src golang:1.27.4 go test -race ./...
 ```
 
 ## TypeScript conventions
