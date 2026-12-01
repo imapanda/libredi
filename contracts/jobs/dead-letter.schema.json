@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://libredi.org/contracts/jobs/dead-letter.schema.json",
+  "title": "DeadLetter",
+  "description": "What the dead-letter queue `<queue>_dlq` of a pgmq queue keeps of a job given up on, as @libredi/queue (TypeScript) and the connectors (Go) write it. `redrive` sends `message` back to its queue as a new job.",
+  "type": "object",
+  "required": ["id", "message", "reason", "attempts"],
+  "properties": {
+    "id": {
+      "description": "The job's id in its queue: pgmq's msg_id, a bigint, as a string so that no language loses digits.",
+      "type": "string",
+      "pattern": "^[1-9][0-9]{0,18}$"
+    },
+    "message": {
+      "description": "The job as it was in its queue, even when it was not a valid job: what redrive sends back."
+    },
+    "reason": {
+      "description": "Why the job was given up, in plain words: the last error, `poison: ...` for a job read too often, or why it was not valid.",
+      "type": "string",
+      "minLength": 1
+    },
+    "attempts": {
+      "description": "How many times the job was read (pgmq's read_ct) when it was given up.",
+      "type": "integer",
+      "minimum": 0
+    }
+  },
+  "additionalProperties": false
+}
