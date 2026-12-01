@@ -36,6 +36,10 @@ export const openapi: { readonly [key: string]: unknown } = {
     {
       "name": "auth",
       "description": "API tokens and the identity of the caller."
+    },
+    {
+      "name": "messages",
+      "description": "Files received from partners or the ERP, and their processing."
     }
   ],
   "security": [
@@ -246,6 +250,320 @@ export const openapi: { readonly [key: string]: unknown } = {
           }
         }
       }
+    },
+    "/messages": {
+      "get": {
+        "operationId": "listMessages",
+        "tags": [
+          "messages"
+        ],
+        "summary": "List messages",
+        "description": "The messages of one environment, newest first, filtered. A page holds `limit` messages;\npass `nextCursor` as `cursor` for the next one.\n",
+        "x-libredi-role": "viewer",
+        "parameters": [
+          {
+            "name": "environment",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,31}$"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "received",
+                "duplicate",
+                "parsed",
+                "validated",
+                "mapped",
+                "delivered",
+                "acknowledged",
+                "failed"
+              ]
+            }
+          },
+          {
+            "name": "partnerId",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "receivedFrom",
+            "in": "query",
+            "description": "Received at or after this time.",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "receivedTo",
+            "in": "query",
+            "description": "Received before this time.",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Text found in the file name or the message id.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Messages per page, 1 to 100, 50 by default.",
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[1-9][0-9]?|100)$"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "The `nextCursor` of the previous page.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of messages.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageList"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      },
+      "post": {
+        "operationId": "receiveMessage",
+        "tags": [
+          "messages"
+        ],
+        "summary": "Receive a file",
+        "description": "Archives the bytes, then records the message, then answers: once the answer is sent, the\nfile is safe (archive first). The body is the file as received, of any content type.\n\n- A retry with the same `Idempotency-Key` (same environment) returns the message recorded\n  the first time, with 200, and records nothing. The same key with other bytes is 409.\n- A file already received as an original (same environment, partner and bytes) is\n  recorded too, in state `duplicate` with `duplicateOf` set, and is not processed.\n",
+        "x-libredi-role": "operator",
+        "parameters": [
+          {
+            "name": "environment",
+            "in": "query",
+            "required": true,
+            "description": "Key of the environment, for example `test` or `production`.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,31}$"
+            }
+          },
+          {
+            "name": "partnerId",
+            "in": "query",
+            "description": "The partner, when the caller knows it; otherwise found later from the interchange.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "fileName",
+            "in": "query",
+            "description": "Name of the file, as the partner or the ERP gave it.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Chosen by the caller, the same for every retry of one intake.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._:-]{1,255}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "A retry of an intake already recorded, with its message.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "The message is recorded, as received or as a duplicate.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/messages/archived": {
+      "post": {
+        "operationId": "receiveArchivedMessage",
+        "tags": [
+          "messages"
+        ],
+        "summary": "Record a file already in the archive",
+        "description": "For services that write the file to the shared archive themselves (connectors, the SFTP\ngateway), so that the bytes do not travel twice (ADR 10). The api checks that the archive\nholds the object with this size (422 otherwise), then records the message exactly as\n`POST /messages` does: duplicates, idempotency, state `received`.\n",
+        "x-libredi-role": "operator",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ArchivedFile"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "A retry of an intake already recorded, with its message.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "The message is recorded, as received or as a duplicate.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/messages/{id}": {
+      "get": {
+        "operationId": "getMessage",
+        "tags": [
+          "messages"
+        ],
+        "summary": "Read a message",
+        "x-libredi-role": "viewer",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The message.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/messages/{id}/content": {
+      "get": {
+        "operationId": "getMessageContent",
+        "tags": [
+          "messages"
+        ],
+        "summary": "Read the file of a message",
+        "description": "The bytes as received, from the archive. They are checked against their SHA-256 on the way out.",
+        "x-libredi-role": "viewer",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The file.",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -438,6 +756,169 @@ export const openapi: { readonly [key: string]: unknown } = {
           "secret": {
             "type": "string",
             "description": "The full token, to send as a bearer token. Shown once."
+          }
+        }
+      },
+      "Message": {
+        "type": "object",
+        "required": [
+          "id",
+          "environment",
+          "direction",
+          "partnerId",
+          "endpointId",
+          "fileSha256",
+          "fileName",
+          "size",
+          "state",
+          "duplicateOf",
+          "receivedAt"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "description": "UUID version 7 (lower case), ordered by reception time."
+          },
+          "environment": {
+            "type": "string"
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "inbound",
+              "outbound"
+            ]
+          },
+          "partnerId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "endpointId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The endpoint the file came through, when a connector received it."
+          },
+          "fileSha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "Address of the bytes in the archive."
+          },
+          "fileName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "state": {
+            "type": "string",
+            "description": "Where the message is in its processing (docs/architecture.md). The intake records `received` or `duplicate`.",
+            "enum": [
+              "received",
+              "duplicate",
+              "parsed",
+              "validated",
+              "mapped",
+              "delivered",
+              "acknowledged",
+              "failed"
+            ]
+          },
+          "duplicateOf": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The original message, when this one is a duplicate."
+          },
+          "receivedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "ArchivedFile": {
+        "type": "object",
+        "description": "A file a connector received and wrote to the archive.",
+        "required": [
+          "environment",
+          "archiveSha256",
+          "size",
+          "receivedAt",
+          "idempotencyKey"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "environment": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{0,31}$"
+          },
+          "archiveSha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "Address of the bytes in the archive."
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "receivedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the connector received the file."
+          },
+          "idempotencyKey": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9._:-]{1,255}$",
+            "description": "The same for every retry of one intake, such as the endpoint, the remote name and its time."
+          },
+          "endpointId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "partnerId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "remoteName": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "The name of the file where the connector found it."
+          }
+        }
+      },
+      "MessageList": {
+        "type": "object",
+        "required": [
+          "items",
+          "nextCursor"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Message"
+            }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where the next page starts, or null on the last page."
           }
         }
       },

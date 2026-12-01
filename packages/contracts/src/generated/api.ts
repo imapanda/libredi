@@ -20,6 +20,9 @@ export interface Components {
     ApiTokenList: ApiTokenList;
     NewApiToken: NewApiToken;
     CreatedApiToken: CreatedApiToken;
+    Message: Message;
+    ArchivedFile: ArchivedFile;
+    MessageList: MessageList;
     Problem: Problem;
   };
 }
@@ -77,6 +80,74 @@ export interface CreatedApiToken {
    * The full token, to send as a bearer token. Shown once.
    */
   secret: string;
+}
+export interface Message {
+  /**
+   * UUID version 7 (lower case), ordered by reception time.
+   */
+  id: string;
+  environment: string;
+  direction: "inbound" | "outbound";
+  partnerId: string | null;
+  /**
+   * The endpoint the file came through, when a connector received it.
+   */
+  endpointId: string | null;
+  /**
+   * Address of the bytes in the archive.
+   */
+  fileSha256: string;
+  fileName: string | null;
+  size: number;
+  /**
+   * Where the message is in its processing (docs/architecture.md). The intake records `received` or `duplicate`.
+   */
+  state:
+    | "received"
+    | "duplicate"
+    | "parsed"
+    | "validated"
+    | "mapped"
+    | "delivered"
+    | "acknowledged"
+    | "failed";
+  /**
+   * The original message, when this one is a duplicate.
+   */
+  duplicateOf: string | null;
+  receivedAt: string;
+}
+/**
+ * A file a connector received and wrote to the archive.
+ */
+export interface ArchivedFile {
+  environment: string;
+  /**
+   * Address of the bytes in the archive.
+   */
+  archiveSha256: string;
+  size: number;
+  /**
+   * When the connector received the file.
+   */
+  receivedAt: string;
+  /**
+   * The same for every retry of one intake, such as the endpoint, the remote name and its time.
+   */
+  idempotencyKey: string;
+  endpointId?: string;
+  partnerId?: string;
+  /**
+   * The name of the file where the connector found it.
+   */
+  remoteName?: string;
+}
+export interface MessageList {
+  items: Message[];
+  /**
+   * Where the next page starts, or null on the last page.
+   */
+  nextCursor: string | null;
 }
 /**
  * Problem details for HTTP APIs (RFC 9457).
