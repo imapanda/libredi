@@ -1,0 +1,376 @@
+package jobs
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math/rand/v2"
+	"sync"
+	"time"
+
+	"github.com/imapanda/libredi/services/connectors/internal/retry"
+)
+
+// JobContext tells a handler about its run.
+type JobContext struct {
+	Attempt     int  // which claim of the job this is; more than 1 after a crash or a failure
+	LastAttempt bool // a failure now dead-letters the job
+}
+
+// Handler runs one job. Its context is cancelled when the consumer takes the job back:
+// stopping and out of grace, lease lost to another replica, or timeout. Return an error
+// marked with retry.Permanent for a job that will never work: it is dead-lettered at once.
+type Handler func(ctx context.Context, job ClaimedJob, jc JobContext) error
+
+// Options configure a Consumer. Zero values take the defaults of @libredi/jobs.
+type Options struct {
+	Queue       Queue
+	Queues      []string // in order of priority
+	Handler     Handler
+	Concurrency int           // jobs at the same time; 4
+	Lease       time.Duration // 30 s
+	Heartbeat   time.Duration // lease renewal period; Lease/3; negative turns it off
+	Timeout     time.Duration // longest run of a job; 5 min; negative turns it off
+	Poll        time.Duration // wait when no job was ready; 500 ms
+	MaxAttempts int           // 5
+	// Backoff gives the delay before a failed job is tried again, from the number of the
+	// attempt that failed. Default: exponential with full jitter, up to 1 s, 2 s, ... 60 s.
+	Backoff func(attempt int) time.Duration
+	Logger  *slog.Logger
+}
+
+// ExponentialBackoff is the default Backoff.
+func ExponentialBackoff(attempt int) time.Duration {
+	ceiling := min(60*time.Second, time.Second<<min(attempt-1, 6))
+	return rand.N(ceiling + 1)
+}
+
+// StopReport says how a Stop went.
+type StopReport struct {
+	Finished int // jobs done, or given back by their own failure, within the grace period
+	Released int // jobs still running when it ran out, given back ready at once
+}
+
+// Consumer takes jobs from queues and runs them.
+type Consumer struct {
+	o       Options
+	mu      sync.Mutex
+	running map[*run]struct{}
+	slot    chan struct{} // a job finished, or stop: the loop looks again
+	stop    chan struct{}
+	loop    chan struct{} // closed when the loop has exited
+	started bool
+}
+
+type run struct {
+	job       ClaimedJob
+	cancel    context.CancelCauseFunc
+	done      chan struct{}
+	abandoned bool // given back or lost: nothing more is done to the job
+}
+
+var (
+	errLost     = errors.New("the lease on the job was lost")
+	errStopping = errors.New("the consumer is stopping")
+	errTimeout  = errors.New("the job ran past its timeout")
+)
+
+// NewConsumer validates the options and fills in the defaults.
+func NewConsumer(o Options) (*Consumer, error) {
+	if o.Queue == nil || o.Handler == nil || len(o.Queues) == 0 {
+		return nil, errors.New("jobs: Queue, Queues and Handler are required")
+	}
+	for _, q := range o.Queues {
+		if err := CheckQueue(q); err != nil {
+			return nil, err
+		}
+	}
+	if o.Concurrency == 0 {
+		o.Concurrency = 4
+	}
+	if o.Lease == 0 {
+		o.Lease = 30 * time.Second
+	}
+	if o.Heartbeat == 0 {
+		o.Heartbeat = o.Lease / 3
+	}
+	if o.Timeout == 0 {
+		o.Timeout = 5 * time.Minute
+	}
+	if o.Poll == 0 {
+		o.Poll = 500 * time.Millisecond
+	}
+	if o.MaxAttempts == 0 {
+		o.MaxAttempts = 5
+	}
+	if o.Backoff == nil {
+		o.Backoff = ExponentialBackoff
+	}
+	if o.Logger == nil {
+		o.Logger = slog.Default()
+	}
+	switch {
+	case o.Concurrency < 1, o.Lease < 0, o.MaxAttempts < 1:
+		return nil, errors.New("jobs: Concurrency, Lease and MaxAttempts must be positive")
+	case o.Heartbeat > 0 && o.Heartbeat >= o.Lease:
+		return nil, fmt.Errorf("jobs: Heartbeat %v must be shorter than the lease of %v", o.Heartbeat, o.Lease)
+	}
+	return &Consumer{o: o, running: map[*run]struct{}{}, slot: make(chan struct{}, 1),
+		stop: make(chan struct{}), loop: make(chan struct{})}, nil
+}
+
+// Start starts taking jobs and returns at once. It runs until Stop.
+func (c *Consumer) Start() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.started {
+		return
+	}
+	c.started = true
+	go c.takeJobs()
+}
+
+// Running returns the number of jobs that run now.
+func (c *Consumer) Running() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.running)
+}
+
+func (c *Consumer) stopping() bool {
+	select {
+	case <-c.stop:
+		return true
+	default:
+		return false
+	}
+}
+
+func (c *Consumer) wake() {
+	select {
+	case c.slot <- struct{}{}:
+	default:
+	}
+}
+
+func (c *Consumer) takeJobs() {
+	defer close(c.loop)
+	ctx := context.Background()
+	for !c.stopping() {
+		claimed := 0
+		for _, q := range c.o.Queues {
+			free := c.o.Concurrency - c.Running()
+			if free <= 0 || c.stopping() {
+				break
+			}
+			jobs, err := c.o.Queue.Claim(ctx, q, free, c.o.Lease)
+			if err != nil {
+				c.o.Logger.Error("could not claim jobs", "queue", q, "error", err)
+				continue
+			}
+			for _, job := range jobs {
+				claimed++
+				if c.stopping() {
+					// Handed over while stopping: straight back, unrun.
+					_, _ = c.o.Queue.Release(ctx, job.Claim, 0)
+					continue
+				}
+				c.launch(job)
+			}
+		}
+		if claimed > 0 && c.Running() < c.o.Concurrency {
+			continue
+		}
+		timer := time.NewTimer(c.o.Poll)
+		select {
+		case <-c.stop:
+		case <-c.slot:
+		case <-timer.C:
+		}
+		timer.Stop()
+	}
+}
+
+func (c *Consumer) launch(job ClaimedJob) {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	r := &run{job: job, cancel: cancel, done: make(chan struct{})}
+	c.mu.Lock()
+	c.running[r] = struct{}{}
+	c.mu.Unlock()
+	go func() {
+		defer func() {
+			cancel(nil)
+			c.mu.Lock()
+			delete(c.running, r)
+			c.mu.Unlock()
+			close(r.done)
+			c.wake()
+		}()
+		c.work(ctx, r)
+	}()
+}
+
+func (c *Consumer) work(ctx context.Context, r *run) {
+	job, o := r.job, c.o
+	bg := context.WithoutCancel(ctx) // queue statements outlive the job's own context
+	if job.Attempt > o.MaxAttempts {
+		reason := fmt.Sprintf("claimed %d times and never finished: it keeps stopping its worker", job.Attempt)
+		if ok, _ := o.Queue.DeadLetter(bg, job.Claim, reason); ok {
+			o.Logger.Error("job given up on", "queue", job.Queue, "id", job.ID, "attempt", job.Attempt, "reason", reason)
+		}
+		return
+	}
+	if o.Heartbeat > 0 {
+		hbDone := make(chan struct{})
+		defer close(hbDone)
+		go c.heartbeat(bg, r, hbDone)
+	}
+	result := make(chan error, 1)
+	go func() {
+		result <- o.Handler(ctx, job, JobContext{Attempt: job.Attempt, LastAttempt: job.Attempt >= o.MaxAttempts})
+	}()
+	var timeout <-chan time.Time
+	if o.Timeout > 0 {
+		timer := time.NewTimer(o.Timeout)
+		defer timer.Stop()
+		timeout = timer.C
+	}
+	var err error
+	select {
+	case err = <-result:
+	case <-timeout:
+		// A handler that hangs would renew its lease forever: abort it and count a failure.
+		// The handler may still be running; once the job is claimed again it is fenced out.
+		r.cancel(errTimeout)
+		err = errTimeout
+	}
+	c.mu.Lock()
+	abandoned := r.abandoned
+	c.mu.Unlock()
+	if abandoned {
+		return
+	}
+	if err == nil {
+		if ok, qerr := o.Queue.Complete(bg, job.Claim); qerr != nil {
+			o.Logger.Error("could not complete the job: its lease will run out", "queue", job.Queue, "id", job.ID, "error", qerr)
+		} else if !ok {
+			o.Logger.Warn("job finished after its lease was lost", "queue", job.Queue, "id", job.ID, "attempt", job.Attempt)
+		}
+		return
+	}
+	c.fail(bg, job, err)
+}
+
+func (c *Consumer) heartbeat(ctx context.Context, r *run, done <-chan struct{}) {
+	ticker := time.NewTicker(c.o.Heartbeat)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		case <-ticker.C:
+			kept, err := c.o.Queue.Extend(ctx, r.job.Claim, c.o.Lease)
+			if err != nil {
+				c.o.Logger.Warn("could not renew the lease", "queue", r.job.Queue, "id", r.job.ID, "error", err)
+				continue
+			}
+			if !kept {
+				c.mu.Lock()
+				first := !r.abandoned
+				r.abandoned = true
+				c.mu.Unlock()
+				if first {
+					c.o.Logger.Warn("lease lost: another replica has the job", "queue", r.job.Queue, "id", r.job.ID, "attempt", r.job.Attempt)
+					r.cancel(errLost)
+				}
+				return
+			}
+		}
+	}
+}
+
+// fail gives a failed job back with a backoff, or dead-letters it.
+func (c *Consumer) fail(ctx context.Context, job ClaimedJob, err error) {
+	o := c.o
+	if retry.IsPermanent(err) || job.Attempt >= o.MaxAttempts {
+		reason := err.Error()
+		if !retry.IsPermanent(err) {
+			reason = fmt.Sprintf("%d attempts, the last failed: %v", job.Attempt, err)
+		}
+		ok, qerr := o.Queue.DeadLetter(ctx, job.Claim, reason)
+		switch {
+		case qerr != nil:
+			o.Logger.Error("could not give the failed job back", "queue", job.Queue, "id", job.ID, "error", qerr)
+		case ok:
+			o.Logger.Error("job given up on", "queue", job.Queue, "id", job.ID, "attempt", job.Attempt, "reason", reason)
+		}
+		return
+	}
+	delay := o.Backoff(job.Attempt)
+	ok, qerr := o.Queue.Release(ctx, job.Claim, delay)
+	switch {
+	case qerr != nil:
+		o.Logger.Error("could not give the failed job back", "queue", job.Queue, "id", job.ID, "error", qerr)
+	case ok:
+		o.Logger.Warn("job will be tried again", "queue", job.Queue, "id", job.ID, "attempt", job.Attempt, "delay", delay, "error", err)
+	}
+}
+
+// Stop stops taking jobs, lets the running ones finish for grace (8 s when zero), then
+// cancels the others and gives them back, ready at once, so that another replica takes
+// them now rather than when their lease runs out.
+func (c *Consumer) Stop(grace time.Duration) StopReport {
+	if grace == 0 {
+		grace = 8 * time.Second
+	}
+	c.mu.Lock()
+	started := c.started
+	select {
+	case <-c.stop:
+	default:
+		close(c.stop)
+	}
+	c.mu.Unlock()
+	if started {
+		<-c.loop
+	}
+	c.mu.Lock()
+	runs := make([]*run, 0, len(c.running))
+	for r := range c.running {
+		runs = append(runs, r)
+	}
+	c.mu.Unlock()
+
+	deadline := time.NewTimer(grace)
+	defer deadline.Stop()
+	for _, r := range runs {
+		select {
+		case <-r.done:
+			continue
+		case <-deadline.C:
+		}
+		break
+	}
+	var report StopReport
+	for _, r := range runs {
+		select {
+		case <-r.done:
+			report.Finished++
+			continue
+		default:
+		}
+		c.mu.Lock()
+		already := r.abandoned
+		r.abandoned = true
+		c.mu.Unlock()
+		if already {
+			continue // its lease was lost: another replica has it
+		}
+		r.cancel(errStopping)
+		if ok, _ := c.o.Queue.Release(context.Background(), r.job.Claim, 0); ok {
+			report.Released++
+		}
+	}
+	return report
+}

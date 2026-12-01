@@ -1,0 +1,78 @@
+// Package jobs takes jobs from pgmq queues for the connectors service, with the semantics
+// of the TypeScript @libredi/jobs package (docs/jobs.md): a claimed job is hidden for a
+// lease and shows again if nobody finishes it; the attempt (pgmq's read_ct) fences every
+// later statement, so a holder that lost its lease changes nothing; failures are retried
+// with backoff, then dead-lettered; a stopping consumer gives its jobs back.
+//
+// Delivery is at least once: a handler must be safe to run twice.
+package jobs
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"time"
+)
+
+// Claim names one claim of a job. Attempt is the number of times the job was claimed,
+// this one included; it fences the claim.
+type Claim struct {
+	Queue   string
+	ID      string
+	Attempt int
+}
+
+// ClaimedJob is a job held under a lease.
+type ClaimedJob struct {
+	Claim
+	Message     json.RawMessage // the job envelope (contracts/jobs/job-envelope.schema.json)
+	EnqueuedAt  time.Time
+	LeaseEndsAt time.Time
+}
+
+// Stats describes a queue.
+type Stats struct {
+	Depth            int64 // jobs ready to be claimed now
+	InFlight         int64 // jobs claimed whose lease has not run out
+	OldestAgeSeconds int64 // age of the oldest ready job; 0 when none is
+	DeadLettered     int64 // jobs given up on
+}
+
+// Queue is the port the consumer takes jobs through. Extend, Complete, Release and
+// DeadLetter report false when the claim is no longer the current one.
+type Queue interface {
+	Send(ctx context.Context, queue string, message json.RawMessage, delay time.Duration) (string, error)
+	Claim(ctx context.Context, queue string, limit int, lease time.Duration) ([]ClaimedJob, error)
+	Extend(ctx context.Context, c Claim, lease time.Duration) (bool, error)
+	Complete(ctx context.Context, c Claim) (bool, error)
+	Release(ctx context.Context, c Claim, delay time.Duration) (bool, error)
+	DeadLetter(ctx context.Context, c Claim, reason string) (bool, error)
+	Stats(ctx context.Context, queue string) (Stats, error)
+}
+
+// DeadLetterSuffix names the dead-letter queue of a queue: "<queue>_dlq".
+const DeadLetterSuffix = "_dlq"
+
+// DeadLetter is the message sent to "<queue>_dlq" when a job is given up on.
+type DeadLetter struct {
+	ID       string          `json:"id"`
+	Message  json.RawMessage `json:"message"`
+	Reason   string          `json:"reason"`
+	Attempts int             `json:"attempts"`
+}
+
+var queueName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,42}$`)
+
+// ErrInvalidQueue rejects a queue name that could not safely name pgmq's tables.
+var ErrInvalidQueue = errors.New("jobs: invalid queue name")
+
+// CheckQueue accepts lower-case names of letters, digits and underscores, short enough
+// for "<name>_dlq" to fit pgmq's 47-character limit.
+func CheckQueue(name string) error {
+	if !queueName.MatchString(name) {
+		return fmt.Errorf("%w: %q", ErrInvalidQueue, name)
+	}
+	return nil
+}
