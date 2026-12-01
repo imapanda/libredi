@@ -1,0 +1,353 @@
+// Package dropfolder reads and writes the local folders an ERP exchanges files through.
+//
+// Writes are atomic: the file is written under a hidden temporary name, synced to disk,
+// then published under its final name, so the ERP never reads a half-written file.
+// Reads only pick up files that are complete: either unchanged across two scans, or
+// announced by a marker file. Every path goes through os.Root, so a name can never reach
+// outside the folder, even through a symbolic link.
+package dropfolder
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/imapanda/libredi/services/connectors/internal/archive"
+	"github.com/imapanda/libredi/services/connectors/internal/lease"
+	"github.com/imapanda/libredi/services/connectors/internal/retry"
+)
+
+// Pickup modes.
+const (
+	PickupStable = "stable" // size and modification time unchanged across two scans (default)
+	PickupMarker = "marker" // a marker file "<name><MarkerSuffix>" announces a complete file
+)
+
+// ErrExists means the folder already holds a file under the target name.
+var ErrExists = errors.New("dropfolder: a file already exists under that name")
+
+// Config describes one drop folder.
+type Config struct {
+	Dir          string `json:"dir"`                    // absolute path of the folder
+	Pattern      string `json:"pattern,omitempty"`      // path.Match pattern on names; empty means every file
+	Pickup       string `json:"pickup,omitempty"`       // stable (default) or marker
+	MarkerSuffix string `json:"markerSuffix,omitempty"` // ".ok" when empty, for the marker mode
+	DoneDir      string `json:"doneDir,omitempty"`      // subfolder for delivered files, "done" when empty
+	ErrorDir     string `json:"errorDir,omitempty"`     // subfolder for unreadable files, "error" when empty
+}
+
+// Validate checks the configuration and fills in the defaults.
+func (c *Config) Validate() error {
+	var errs []error
+	if !filepath.IsAbs(c.Dir) {
+		errs = append(errs, fmt.Errorf("dir must be an absolute path, got %q", c.Dir))
+	}
+	if _, err := path.Match(c.Pattern, ""); err != nil {
+		errs = append(errs, fmt.Errorf("pattern %q: %w", c.Pattern, err))
+	}
+	switch c.Pickup {
+	case "":
+		c.Pickup = PickupStable
+	case PickupStable, PickupMarker:
+	default:
+		errs = append(errs, fmt.Errorf("pickup must be stable or marker, got %q", c.Pickup))
+	}
+	if c.MarkerSuffix == "" {
+		c.MarkerSuffix = ".ok"
+	}
+	if c.DoneDir == "" {
+		c.DoneDir = "done"
+	}
+	if c.ErrorDir == "" {
+		c.ErrorDir = "error"
+	}
+	for _, name := range []string{c.MarkerSuffix, c.DoneDir, c.ErrorDir} {
+		if CheckName(strings.TrimPrefix(name, ".")) != nil {
+			errs = append(errs, fmt.Errorf("%q must be a plain name", name))
+		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		return fmt.Errorf("drop folder %s: %w", c.Dir, err)
+	}
+	return nil
+}
+
+// CheckName accepts a plain file name: no directory part, not hidden, no control character.
+func CheckName(name string) error {
+	if name == "" || strings.HasPrefix(name, ".") || strings.ContainsAny(name, `/\`) || !filepath.IsLocal(name) {
+		return fmt.Errorf("invalid file name %q", name)
+	}
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f {
+			return fmt.Errorf("invalid file name %q", name)
+		}
+	}
+	return nil
+}
+
+// Write copies r into the folder as name, atomically, and never replaces an existing
+// file (ErrExists). In the marker mode it then creates the marker file.
+func Write(ctx context.Context, c Config, name string, r io.Reader) error {
+	if err := c.Validate(); err != nil {
+		return err
+	}
+	if err := CheckName(name); err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(c.Dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	if err := publish(ctx, root, name, r); err != nil {
+		return err
+	}
+	if c.Pickup == PickupMarker {
+		return publish(ctx, root, name+c.MarkerSuffix, strings.NewReader(""))
+	}
+	return nil
+}
+
+func publish(ctx context.Context, root *os.Root, name string, r io.Reader) error {
+	random := make([]byte, 8)
+	_, _ = rand.Read(random)
+	temp := "." + name + "." + hex.EncodeToString(random) + ".tmp"
+	f, err := root.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o640)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Remove(temp) }() // no-op once published
+	_, err = io.Copy(f, contextReader{ctx, r})
+	if err == nil {
+		err = f.Sync()
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return fmt.Errorf("write %s: %w", name, err)
+	}
+	// A hard link publishes atomically and fails if the name is taken. Where links are not
+	// supported (some network shares), fall back to a rename after a check.
+	if err := root.Link(temp, name); errors.Is(err, fs.ErrExist) {
+		return fmt.Errorf("%w: %s", ErrExists, name)
+	} else if err != nil {
+		if _, statErr := root.Lstat(name); statErr == nil {
+			return fmt.Errorf("%w: %s", ErrExists, name)
+		}
+		if err := root.Rename(temp, name); err != nil {
+			return fmt.Errorf("publish %s: %w", name, err)
+		}
+	}
+	syncDir(root)
+	return nil
+}
+
+// syncDir makes the new directory entry durable; it is best effort, as some file systems
+// cannot sync a directory.
+func syncDir(root *os.Root) {
+	if d, err := root.Open("."); err == nil {
+		_ = d.Sync()
+		_ = d.Close()
+	}
+}
+
+// Received is one file read from the folder into the archive.
+type Received struct {
+	Dir  string
+	Name string
+	Ref  archive.Ref
+	Size int64
+}
+
+// Watcher scans a drop folder and hands complete files over.
+type Watcher struct {
+	Config  Config
+	Archive archive.Archive
+	// Deliver hands a file over. It must be idempotent on Ref: a crash between Deliver
+	// and the move to the done folder delivers the file again.
+	Deliver func(ctx context.Context, r Received) error
+	// Leases, when set, lets replicas that share the folder scan it one at a time.
+	Leases lease.Leaser
+	Owner  string
+
+	mu   sync.Mutex
+	seen map[string]observation
+}
+
+type observation struct {
+	size    int64
+	modTime time.Time
+}
+
+// Scan picks up complete files once. Delivered files move to the done folder; files the
+// archive refuses for good (too large) move to the error folder; a transient archive
+// failure or a failed delivery leaves the file for the next scan. Concurrent calls on one
+// Watcher run one after the other. It returns lease.ErrHeld when another replica holds the folder's lease.
+func (w *Watcher) Scan(ctx context.Context) ([]Received, error) {
+	if err := w.Config.Validate(); err != nil {
+		return nil, err
+	}
+	if w.Leases == nil {
+		return w.scan(ctx, nil)
+	}
+	var got []Received
+	err := lease.Hold(ctx, w.Leases, "folder:"+w.Config.Dir, w.Owner, time.Minute, func(ctx context.Context, h *lease.Held) error {
+		var err error
+		got, err = w.scan(ctx, h)
+		return err
+	})
+	return got, err
+}
+
+func (w *Watcher) scan(ctx context.Context, h *lease.Held) ([]Received, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	c := w.Config
+	root, err := os.OpenRoot(c.Dir)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	dir, err := root.Open(".")
+	if err != nil {
+		return nil, err
+	}
+	entries, err := dir.ReadDir(-1)
+	_ = dir.Close()
+	if err != nil {
+		return nil, err
+	}
+	names := map[string]bool{}
+	for _, e := range entries {
+		names[e.Name()] = true
+	}
+	slices.SortFunc(entries, func(a, b fs.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
+
+	seen := map[string]observation{}
+	var got []Received
+	var errs []error
+	for _, e := range entries {
+		name := e.Name()
+		if !e.Type().IsRegular() || CheckName(name) != nil {
+			continue // folders, links, hidden temporary files
+		}
+		if c.Pickup == PickupMarker && strings.HasSuffix(name, c.MarkerSuffix) {
+			continue
+		}
+		if ok, _ := path.Match(c.Pattern, name); c.Pattern != "" && !ok {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue // removed meanwhile
+		}
+		if c.Pickup == PickupMarker {
+			if !names[name+c.MarkerSuffix] {
+				continue
+			}
+		} else {
+			now := observation{info.Size(), info.ModTime()}
+			seen[name] = now
+			if before, ok := w.seen[name]; !ok || before != now {
+				continue // new or still changing: look again next scan
+			}
+		}
+		if ctx.Err() != nil {
+			errs = append(errs, ctx.Err())
+			break
+		}
+		r, err := w.take(ctx, root, h, name, observation{info.Size(), info.ModTime()})
+		if r.Ref != "" {
+			got = append(got, r)
+			delete(seen, name)
+		}
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+	w.seen = seen
+	return got, errors.Join(errs...)
+}
+
+func (w *Watcher) take(ctx context.Context, root *os.Root, h *lease.Held, name string, listed observation) (Received, error) {
+	c := w.Config
+	f, err := root.Open(name)
+	if err != nil {
+		return Received{}, err
+	}
+	ref, size, err := w.Archive.Put(ctx, f)
+	_ = f.Close()
+	if err != nil {
+		// Only a refusal that will not change sends the file to the error folder; a
+		// transient failure (disk full, backend unreachable) leaves it for the next scan.
+		if errors.Is(err, archive.ErrTooLarge) || retry.IsPermanent(err) {
+			err = errors.Join(err, moveAside(root, name, c.ErrorDir))
+		}
+		return Received{}, fmt.Errorf("archive %s: %w", name, err)
+	}
+	// The ERP may have rewritten the file while it was read: leave it for the next scan.
+	if size != listed.size || !unchanged(root, name, listed) {
+		return Received{}, nil
+	}
+	r := Received{Dir: c.Dir, Name: name, Ref: ref, Size: size}
+	if err := w.Deliver(ctx, r); err != nil {
+		return Received{}, fmt.Errorf("deliver %s: %w", name, err)
+	}
+	if h != nil {
+		if err := h.Confirm(ctx); err != nil {
+			return r, fmt.Errorf("%s left in place: %w", name, err)
+		}
+	}
+	if err := moveAside(root, name, c.DoneDir); err != nil {
+		return r, err
+	}
+	if c.Pickup == PickupMarker {
+		_ = root.Remove(name + c.MarkerSuffix)
+	}
+	return r, nil
+}
+
+func unchanged(root *os.Root, name string, listed observation) bool {
+	info, err := root.Lstat(name)
+	return err == nil && info.Size() == listed.size && info.ModTime().Equal(listed.modTime)
+}
+
+// moveAside moves name into the subfolder sub, adding a timestamp when the name is taken.
+func moveAside(root *os.Root, name, sub string) error {
+	if err := root.Mkdir(sub, 0o750); err != nil && !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	target := path.Join(sub, name)
+	if _, err := root.Lstat(target); err == nil {
+		target += "." + strconv.FormatInt(time.Now().UnixNano(), 10)
+	}
+	if err := root.Rename(name, target); err != nil {
+		return fmt.Errorf("move %s to %s: %w", name, sub, err)
+	}
+	return nil
+}
+
+type contextReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c contextReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.r.Read(p)
+}
