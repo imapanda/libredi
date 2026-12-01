@@ -1,0 +1,133 @@
+import { createHash } from "node:crypto";
+
+/** A SHA-256 digest as 64 lowercase hexadecimal characters: the address of an object. */
+export type Sha256 = string;
+
+const ADDRESS = /^[0-9a-f]{64}$/;
+
+export type ArchiveErrorCode =
+  /** The text given as an address is not 64 lowercase hexadecimal characters. */
+  | "INVALID_ADDRESS"
+  /** No object has this address. */
+  | "NOT_FOUND"
+  /** The stored bytes no longer hash to their address: the object is damaged. */
+  | "CORRUPTED"
+  /** The bytes given to `put` do not hash to the address the caller expected. */
+  | "HASH_MISMATCH";
+
+/** The one error of an archive, with a code to switch on and a message for people. */
+export class ArchiveError extends Error {
+  override readonly name = "ArchiveError";
+  readonly code: ArchiveErrorCode;
+  /** The address concerned, when there is one. */
+  readonly address: string | null;
+
+  constructor(code: ArchiveErrorCode, message: string, address: string | null = null) {
+    super(message);
+    this.code = code;
+    this.address = address;
+  }
+}
+
+/** What `put` did. */
+export interface PutResult {
+  sha256: Sha256;
+  size: number;
+  /** False when an object with these bytes was already there (deduplication). */
+  created: boolean;
+}
+
+export interface PutOptions {
+  /**
+   * The address the caller computed: when the bytes hash to something else, nothing is stored and
+   * `put` throws HASH_MISMATCH. For an intake that already knows the hash of what it received.
+   */
+  expectedSha256?: Sha256;
+}
+
+/** The bytes to store: all at once, or as a stream of chunks (a Node.js `Readable` is one). */
+export type Content = Uint8Array | AsyncIterable<Uint8Array>;
+
+/**
+ * A content-addressed archive: an object is stored once under the SHA-256 of its bytes and never
+ * changes. Every backend (filesystem, S3) passes the same conformance suite
+ * (`@libredi/archive/testing`).
+ */
+export interface Archive {
+  /**
+   * Stores bytes and returns their address. Atomic: a reader sees the whole object or nothing,
+   * and a failed or interrupted write leaves nothing behind. Storing bytes already there does
+   * not write them again.
+   */
+  put(content: Content, options?: PutOptions): Promise<PutResult>;
+  /** The bytes of an object, checked against their address: CORRUPTED when they do not match. */
+  get(sha256: Sha256): Promise<Uint8Array>;
+  /**
+   * The bytes of an object as a stream, for a large one. The address is checked at the end: the
+   * stream throws CORRUPTED instead of finishing when the bytes do not match, so a consumer must
+   * not act on what it read before the stream ends.
+   */
+  read(sha256: Sha256): AsyncIterable<Uint8Array>;
+  /** The size of an object, or undefined when there is none. Does not read the bytes. */
+  stat(sha256: Sha256): Promise<{ size: number } | undefined>;
+  has(sha256: Sha256): Promise<boolean>;
+}
+
+/** Throws INVALID_ADDRESS unless `sha256` is 64 lowercase hexadecimal characters. */
+export function checkAddress(sha256: string): Sha256 {
+  if (typeof sha256 !== "string" || !ADDRESS.test(sha256)) {
+    const shown = typeof sha256 === "string" ? JSON.stringify(sha256.slice(0, 80)) : typeof sha256;
+    throw new ArchiveError(
+      "INVALID_ADDRESS",
+      `${shown} is not an archive address: expected 64 lowercase hexadecimal characters (a SHA-256)`,
+    );
+  }
+  return sha256;
+}
+
+/** The SHA-256 address of bytes. */
+export function sha256Of(bytes: Uint8Array): Sha256 {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
+/** The chunks of a content, one array or a stream. */
+export async function* chunksOf(content: Content): AsyncIterable<Uint8Array> {
+  if (content instanceof Uint8Array) {
+    yield content;
+    return;
+  }
+  for await (const chunk of content) {
+    if (!(chunk instanceof Uint8Array)) {
+      throw new TypeError("an archive stores bytes: each chunk must be a Uint8Array");
+    }
+    yield chunk;
+  }
+}
+
+export const notFound = (sha256: Sha256): ArchiveError =>
+  new ArchiveError("NOT_FOUND", `No object ${sha256} in the archive`, sha256);
+
+export const corrupted = (sha256: Sha256, actual: Sha256): ArchiveError =>
+  new ArchiveError(
+    "CORRUPTED",
+    `Object ${sha256} is damaged: its bytes hash to ${actual}. Restore it from a backup or from its source.`,
+    sha256,
+  );
+
+export const mismatch = (expected: Sha256, actual: Sha256): ArchiveError =>
+  new ArchiveError(
+    "HASH_MISMATCH",
+    `The bytes hash to ${actual}, not to the expected ${expected}: nothing was stored`,
+    expected,
+  );
+
+/** Joins chunks into one array. */
+export function concat(chunks: readonly Uint8Array[], size: number): Uint8Array {
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return bytes;
+}
