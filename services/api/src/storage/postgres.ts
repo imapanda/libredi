@@ -86,25 +86,31 @@ export class PgMessageRepository implements MessageRepository {
         "INSERT INTO api.archive_objects (sha256, size) VALUES (decode($1, 'hex'), $2) ON CONFLICT DO NOTHING",
         [value.fileSha256, value.size],
       );
-      // The flow of the message, until the worker decides it from UNH: the flow that reads from
-      // the endpoint, or the only flow of the partner in that direction.
+      // INTEGRATION PATCH (#325, to be decided in the api's intake, #317): the flow of the
+      // message, and its direction and partner, from the endpoint it came from (by id or by name,
+      // as the connectors name endpoints): an ERP folder feeds an outbound flow. Without an
+      // endpoint flow, the only flow of the partner in the direction the intake gave.
       await client.query(
-        `INSERT INTO api.messages (id, environment_id, direction, partner_id, endpoint_id, flow_id,
+        `WITH env AS (SELECT id FROM api.environments WHERE key = $2),
+           ep AS (SELECT en.id FROM api.endpoints en JOIN env ON en.environment_id = env.id
+                  WHERE en.id::text = $5 OR en.name = $5 LIMIT 1),
+           fl AS (SELECT f.id, f.direction, f.partner_id FROM api.flows f JOIN env ON f.environment_id = env.id
+                  WHERE f.enabled AND f.source_endpoint_id = (SELECT id FROM ep) LIMIT 1),
+           fallback AS (SELECT min(f.id) AS id FROM api.flows f JOIN env ON f.environment_id = env.id
+                  WHERE f.enabled AND f.direction = $3 AND f.partner_id = $4::bigint HAVING count(*) = 1)
+         INSERT INTO api.messages (id, environment_id, direction, partner_id, endpoint_id, flow_id,
            file_sha256, file_name, state, duplicate_of, idempotency_key, received_at)
-         SELECT $1, e.id, $3, $4::bigint, $5::bigint,
-           coalesce(
-             (SELECT f.id FROM api.flows f WHERE f.environment_id = e.id AND f.enabled
-                AND f.direction = $3 AND f.source_endpoint_id = $5::bigint LIMIT 1),
-             (SELECT min(f.id) FROM api.flows f WHERE f.environment_id = e.id AND f.enabled
-                AND f.direction = $3 AND f.partner_id = $4::bigint HAVING count(*) = 1)),
+         SELECT $1, env.id, coalesce((SELECT direction FROM fl), $3),
+           coalesce($4::bigint, (SELECT partner_id FROM fl)), (SELECT id FROM ep),
+           coalesce((SELECT id FROM fl), (SELECT id FROM fallback)),
            decode($6, 'hex'), $7, $8, $9, $10, $11
-         FROM api.environments e WHERE e.key = $2`,
+         FROM env`,
         [
           value.id,
           value.environment,
           value.direction,
           rowId(value.partnerId),
-          rowId(value.endpointId),
+          value.endpointId,
           value.fileSha256,
           value.fileName,
           value.state,

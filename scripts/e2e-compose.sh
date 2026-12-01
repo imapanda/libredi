@@ -1,6 +1,8 @@
 #!/bin/sh
-# End to end on the Compose stack (#114): a fictitious ORDERS dropped in a partner's folder becomes
-# the CSV of the reference flow orders-to-csv in the ERP's folder. The connectors poll the partner
+# End to end on the Compose stack. #114: a fictitious ORDERS dropped in a partner's folder becomes
+# the CSV of the reference flow orders-to-csv in the ERP's folder. #115: a despatch CSV dropped in
+# the ERP's folder becomes a DESADV (csv-to-desadv) in the partner's folder, and the CONTRL the
+# partner sends back moves it to acknowledged. The connectors poll the partner
 # folder and hand the file to the api's intake (by reference to the shared archive); the api
 # records it and sends its first job; the worker validates, maps through the translator and
 # renders; the connectors deliver the CSV and report it; the worker moves the message to delivered.
@@ -44,12 +46,14 @@ E2E_PASSWORD=$(random)
 export LIBREDI_ADMIN_TOKEN
 LIBREDI_ADMIN_TOKEN="libredi_$(head -c 8 /dev/urandom | od -An -tx1 | tr -d ' \n')_$(head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n' | cut -c1-43)"
 export E2E_DIR="$work"
-export E2E_FLOW_FOLDERS="1=orders-to-csv"
+export E2E_FLOW_FOLDERS="1=orders-to-csv,2=csv-to-desadv"
 
 # What the worker reads: the reference flow with its endpoint, and the registries of the corpus.
-mkdir -p "$work/flows" "$work/registries" "$work/partner/out" "$work/erp/in" "$work/archive"
+mkdir -p "$work/flows" "$work/registries" "$work/partner/out" "$work/partner/in" "$work/erp/in" "$work/erp/out" "$work/archive"
 cp -r examples/flows/orders-to-csv "$work/flows/orders-to-csv"
 printf 'endpoint: erp-orders\n' >"$work/flows/orders-to-csv/deliver.yaml"
+cp -r examples/flows/csv-to-desadv "$work/flows/csv-to-desadv"
+printf 'endpoint: partner-in\n' >"$work/flows/csv-to-desadv/deliver.yaml"
 node --input-type=module -e "
   import { writeFileSync } from 'node:fs';
   import { corpusRegistries } from '$repo/packages/edifact/src/testing/corpus-registry.ts';
@@ -75,8 +79,15 @@ CREATE ROLE libredi_worker_login LOGIN PASSWORD '$E2E_PASSWORD' IN ROLE libredi_
 CREATE ROLE libredi_connectors_login LOGIN PASSWORD '$E2E_PASSWORD' IN ROLE libredi_connectors;
 INSERT INTO api.environments (key, name) VALUES ('test', 'Test');
 INSERT INTO api.partners (name) VALUES ('Sample Retail');
-INSERT INTO api.flows (environment_id, partner_id, name, direction, message_type, message_version)
-  VALUES (1, 1, 'Distributor orders to the ERP', 'inbound', 'ORDERS', 'D.96A');
+INSERT INTO api.endpoints (environment_id, partner_id, name, kind) VALUES
+  (1, 1, 'partner-drop', 'local-folder'),
+  (1, NULL, 'erp-despatch', 'local-folder');
+INSERT INTO api.flows (environment_id, partner_id, name, direction, message_type, message_version, source_endpoint_id)
+  VALUES (1, 1, 'Distributor orders to the ERP', 'inbound', 'ORDERS', 'D.96A', 1),
+         (1, 1, 'ERP despatches to the distributor', 'outbound', 'DESADV', 'D.96A', 2);
+-- The interchanges of the partner are numbered IC000901, IC000902...: the reference flow's.
+INSERT INTO api.reference_counters (environment_id, partner_id, kind, next_value, prefix, width)
+  VALUES (1, 1, 'interchange', 901, 'IC', 6);
 SQL
 
 compose up --detach --wait api worker translator connectors
@@ -97,7 +108,7 @@ query() {
   compose exec -T postgres psql --quiet --tuples-only --no-align --username=libredi --dbname=libredi -c "$1"
 }
 tries=0
-until [ "$(query "SELECT state FROM api.messages ORDER BY id DESC LIMIT 1")" = "delivered" ]; do
+until [ "$(query "SELECT state FROM api.messages WHERE direction = 'inbound' ORDER BY id DESC LIMIT 1")" = "delivered" ]; do
   tries=$((tries + 1))
   [ "$tries" -lt 30 ] || { echo "The message did not reach delivered" >&2; query "SELECT state, error FROM api.messages"; exit 1; }
   sleep 1
@@ -105,3 +116,45 @@ done
 echo "Transitions of the message:"
 query "SELECT from_state || ' -> ' || to_state || '  (' || login_role || ')' FROM api.transitions ORDER BY id"
 echo "OK: #114, an ORDERS from the partner's folder is a CSV in the ERP's folder, and the message is delivered."
+
+echo
+echo "Dropping a fictitious despatch CSV in the ERP's folder..."
+cp examples/flows/csv-to-desadv/fixtures/des-0001.csv "$work/erp/out/despatch.csv"
+tries=0
+until [ -f "$work/partner/in/IC000901.edi" ]; do
+  tries=$((tries + 1))
+  [ "$tries" -lt 90 ] || { echo "No DESADV in the partner's folder after 90 s" >&2; ls -R "$work/partner" "$work/erp" >&2; query "SELECT direction, state, error FROM api.messages"; exit 1; }
+  sleep 1
+done
+# The same interchange as the reference flow's, but for the time it was prepared (UNB 0017/0019).
+undated() { sed -E 's/^(UNB\+[^+]*\+[^+]*\+[^+]*\+)[^+]*/\1<prepared>/' "$1"; }
+undated "$work/partner/in/IC000901.edi" >"$work/desadv.got"
+undated examples/flows/csv-to-desadv/fixtures/des-0001.edi >"$work/desadv.expected"
+cmp "$work/desadv.got" "$work/desadv.expected"
+echo "The partner's folder has IC000901.edi, the reference flow's DESADV but for the time it was prepared."
+tries=0
+until [ "$(query "SELECT state FROM api.messages WHERE direction = 'outbound'")" = "delivered" ]; do
+  tries=$((tries + 1))
+  [ "$tries" -lt 30 ] || { echo "The DESADV did not reach delivered" >&2; query "SELECT direction, state, error FROM api.messages"; exit 1; }
+  sleep 1
+done
+
+echo "The partner sends its CONTRL back, accepting the interchange..."
+node --input-type=module -e "
+  import { readFileSync, writeFileSync } from 'node:fs';
+  import { acknowledge } from '$repo/packages/edifact/src/index.ts';
+  import { corpusRegistries } from '$repo/packages/edifact/src/testing/corpus-registry.ts';
+  const answer = acknowledge(readFileSync('$work/partner/in/IC000901.edi'), {
+    reference: 'CT000001', always: true, validate: { registries: corpusRegistries },
+  });
+  writeFileSync('$work/partner/out/contrl-IC000901.edi', answer.interchanges[0].contrl);
+"
+tries=0
+until [ "$(query "SELECT state FROM api.messages WHERE direction = 'outbound'")" = "acknowledged" ]; do
+  tries=$((tries + 1))
+  [ "$tries" -lt 60 ] || { echo "The DESADV was not acknowledged" >&2; query "SELECT direction, state, error FROM api.messages"; exit 1; }
+  sleep 1
+done
+echo "Messages:"
+query "SELECT direction || '  ' || state || coalesce('  ' || (error ->> 'code'), '') FROM api.messages ORDER BY received_at"
+echo "OK: #115, a despatch CSV from the ERP is a DESADV in the partner's folder, and the partner's CONTRL acknowledged it."

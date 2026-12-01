@@ -20,6 +20,17 @@
       "name": "erp-orders",
       "kind": "folder",
       "folder": { "dir": "/srv/erp/in" }
+    },
+    {
+      "name": "erp-despatch",
+      "kind": "folder",
+      "folder": { "dir": "/srv/erp/out", "pattern": "*.csv" },
+      "poll": { "interval": "2s" }
+    },
+    {
+      "name": "partner-in",
+      "kind": "folder",
+      "folder": { "dir": "/srv/partner/in" }
     }
   ]
 }
