@@ -51,8 +51,8 @@ const group = (
   nodes: NodeView[] = [],
 ): NodeView => ({ kind: "group", id, status: "C", maxOccurs, trigger: { tag: trigger }, nodes });
 
-// Every length is invented and uniform, an 1..35 and n 1..15, with three exceptions: 4440, as the
-// free text of the samples has up to 45 characters; 1082, whose n..6 the sample invalid-data-type
+// Every length is invented and uniform, an 1..35 and n 1..15, with three exceptions: 4440, an
+// invented 1..50, as the free text of the samples has up to 45 characters; 1082, whose n..6 the sample invalid-data-type
 // expects in its error; and 3035, whose an..3 a test of overrides.test.ts needs to find a code too
 // long. Positions that the samples leave empty before one they fill take the invented element
 // 0000, which no UN/EDIFACT element has.
@@ -83,7 +83,7 @@ const dataElements: Record<string, DataElementView> = {
   "3453": element("language", "an", 1, AN),
   "4233": element("marking instruction", "an", 1, AN),
   "4347": element("product identification function", "an", 1, AN),
-  "4440": element("free text", "an", 1, 70),
+  "4440": element("free text", "an", 1, 50),
   "4451": element("text subject", "an", 1, AN),
   "5118": element("price", "n", 1, N),
   "5125": element("price qualifier", "an", 1, AN),
