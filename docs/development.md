@@ -87,7 +87,8 @@ was lost), run `scripts/new-admin-token.sh` and restart the api.
 The secret is in that response only: the service stores a SHA-256 hash of it. Tokens live in
 memory until the PostgreSQL repository lands with the M3 schema, so tokens created through the API
 are lost when the api restarts, and the bootstrap token of `.env` is registered again, for a new
-24 hours: only the PostgreSQL repository will remember that it was used up.
+24 hours: only the PostgreSQL repository will remember that it was used up. Each replica also has
+its own tokens: run one api replica until then.
 The other services are stubs that answer `GET /healthz` only. Business logic comes with the
 milestones of the [roadmap](roadmap.md).
 
