@@ -87,6 +87,9 @@ flowchart LR
   no service publishes a host port, that the proxy routes work, that the translator cannot
   reach PostgreSQL and that a message goes through a pgmq queue. It also scans the two images
   of the stack that are not services: PostgreSQL, and the reverse proxy.
+- **Observability (promtool)**: `scripts/check-observability.sh` checks the alert rules and the
+  scrape configuration of `infra/observability` with promtool, downloaded at a pinned version and
+  checksum, when they change. See [Health dashboards](health-dashboards.md#checks).
 - **CI result** waits for all of them and fails if any failed or was cancelled. A job that
   was skipped because nothing it checks changed counts as a success.
 

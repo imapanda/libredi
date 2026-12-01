@@ -12,6 +12,7 @@
 | [Research: languages](research/languages.md) | Language per service, benchmarks, rewrite triggers |
 | [Research: GitHub](research/github-setup.md) | GitHub features used by the project |
 | [Install](install.md) | What Libredi can do today and how to install it on one machine: the command line, the registry, the Compose stack |
+| [Health dashboards](health-dashboards.md) | The Grafana dashboards, Prometheus alerts and scrape configuration of the repository, and the metrics they read |
 | [Upgrades and migrations](upgrades.md) | Policy: versions, supported upgrade paths, how to run an upgrade, and the rules changes follow (database migrations, contracts, configuration) |
 | [Backup and restore](backup.md) | Back up and restore the database of the stack and the archive, with the checks the scripts make |
 | [Development](development.md) | Build, test and run the repository: tooling, monorepo layout, images, Compose |
