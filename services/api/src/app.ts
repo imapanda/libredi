@@ -19,6 +19,8 @@ import { registerProblemHandlers, sendProblem } from "./problem.ts";
 import { type ReadinessCheck, runChecks } from "./readiness.ts";
 import { Health, Readiness } from "./schemas.ts";
 import { registerTracing, requestIdOf } from "./tracing.ts";
+import { MemoryUsageMeter, type UsageMeter } from "./usage/meter.ts";
+import { registerUsageRoutes } from "./usage/routes.ts";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "./zod.ts";
 
 export const SERVICE = "api";
@@ -53,6 +55,8 @@ export interface AppOptions {
   readonly tokens?: TokenService;
   /** Message intake; in memory (archive, duplicates, records) by default. */
   readonly intake?: IntakeService;
+  /** Usage counters (#177); in memory by default, fed by the default intake. */
+  readonly usage?: UsageMeter;
   /** Partners, endpoints, mappings and flows; in memory by default. */
   readonly configuration?: ConfigurationService;
   /** More routes for the v1Routes plugin (tests use it for routes of their own). */
@@ -110,11 +114,13 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
   const tokens = options.tokens ?? new TokenService(new InMemoryTokenRepository());
   const configuration = options.configuration ?? new ConfigurationService();
   // The direction of a file comes from the endpoint it came through, in the configuration.
-  const intake = options.intake ?? new IntakeService({ endpoints: configuration });
+  const usage = options.usage ?? new MemoryUsageMeter();
+  const intake = options.intake ?? new IntakeService({ endpoints: configuration, usage });
   app.addHook("onClose", () => configuration.close());
   void app.register(
     v1Routes(shutdown, tokens, (scope) => {
       registerMessageRoutes(scope, intake);
+      registerUsageRoutes(scope, usage);
       registerConfigurationRoutes(scope, configuration);
       options.v1Routes?.(scope);
     }),
