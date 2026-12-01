@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -82,9 +83,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	from, to, id := unquote(r.Header.Get("AS2-From")), unquote(r.Header.Get("AS2-To")), r.Header.Get("Message-ID")
 	partner, known := s.Partners[from]
-	if !known || to != s.Self.ID || id == "" {
+	if !known || to != s.Self.ID || !messageIDPattern.MatchString(id) {
 		// Not for us, or from a stranger: no MDN, which would only help a prober.
-		http.Error(w, "unknown AS2-From or AS2-To, or no Message-ID", http.StatusForbidden)
+		http.Error(w, "unknown AS2-From or AS2-To, or no valid Message-ID", http.StatusForbidden)
 		return
 	}
 	limit := s.MaxBody
@@ -260,12 +261,18 @@ func (s *Server) open(contentType string, body []byte, partner Partner) (Receive
 		Body: data, MIC: mic(signed)}, nil
 }
 
+// messageIDPattern accepts the Message-IDs an MDN may quote back: angle brackets around
+// printable ASCII without spaces (RFC 5322 msg-id, kept simple). Anything else is refused,
+// so nothing a sender writes reaches the MDN unchecked.
+var messageIDPattern = regexp.MustCompile(`^<[!-;=?-~]{1,248}>$`)
+
 // answer writes the synchronous MDN, signed when the sender asked for a signed receipt.
 func (s *Server) answer(w http.ResponseWriter, r *http.Request, partner Partner, m MDN) {
 	body, header := s.mdnMessage(r, partner, m)
 	for k, v := range header {
 		w.Header()[k] = v
 	}
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(body)
 }

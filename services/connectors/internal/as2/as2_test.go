@@ -152,6 +152,13 @@ func TestRejections(t *testing.T) {
 	if m, _ := post(t, srv.URL, []byte(order), plain); !strings.Contains(m.Disposition, "insufficient-message-security") {
 		t.Fatalf("not encrypted: %+v", m)
 	}
+	for _, bad := range []string{"no-brackets", "<has space@x>", "<" + strings.Repeat("a", 300) + ">"} {
+		h := header.Clone()
+		h.Set("Message-ID", bad)
+		if _, status := post(t, srv.URL, body, h); status != http.StatusForbidden {
+			t.Fatalf("Message-ID %q: %d", bad, status)
+		}
+	}
 	header.Set("AS2-From", "NOBODY")
 	if _, status := post(t, srv.URL, body, header); status != http.StatusForbidden {
 		t.Fatalf("unknown partner: %d", status)
