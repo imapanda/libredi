@@ -89,6 +89,19 @@ export async function generateApiTypes(
   });
 }
 
+/**
+ * TypeScript source that holds the OpenAPI contract as data, so that the api service serves it and
+ * the client generator reads it without parsing YAML at run time.
+ */
+export function generateOpenApiDocument(
+  openapi: unknown = loadYaml("openapi/api.yaml"),
+): Promise<string> {
+  return Promise.resolve(`${banner("The OpenAPI contract of the REST API, as data.", "contracts/openapi/api.yaml")}
+
+export const openapi: { readonly [key: string]: unknown } = ${JSON.stringify(openapi, null, 2)};
+`);
+}
+
 /** TypeScript source for the envelope of the jobs in the queue. */
 export async function generateJobTypes(
   envelope: unknown = loadJson("jobs/job-envelope.schema.json"),
@@ -105,6 +118,7 @@ export const GENERATED = [
   { file: "canonical-v1.ts", generate: generateCanonicalTypes },
   { file: "api.ts", generate: generateApiTypes },
   { file: "jobs.ts", generate: generateJobTypes },
+  { file: "openapi.ts", generate: generateOpenApiDocument },
 ].map((entry) => ({ ...entry, path: `${generatedDir}${entry.file}` }));
 
 if (import.meta.main) {
