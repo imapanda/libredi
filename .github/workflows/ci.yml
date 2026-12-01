@@ -146,6 +146,13 @@ jobs:
         with:
           fail-on-severity: moderate
           comment-summary-in-pr: never
+          # go-jose v3 is compiled into the reverse proxy (infra/caddy) by Caddy's internal CA
+          # (smallstep). These three advisories have no fixed version of v3, only of v4, which
+          # smallstep does not use yet (go.step.sm/crypto 0.92 asks for a newer smallstep/certificates
+          # than the 0.30.2 that Caddy 2.11.9 requires). They are about JWK, JWS and JWE data from
+          # outside; the proxy parses none (no acme_server, no admin endpoint, a Caddyfile that we
+          # write). Remove them when Caddy takes a smallstep on go-jose v4; see docs/development.md.
+          allow-ghsas: GHSA-mgcc-cww5-fp2q, GHSA-4w3g-jfj2-cw2q, GHSA-vvm8-gf78-28g4
 
   # Decides which of the jobs below have something to check. The filtering happens in
   # the jobs, not on the workflow's `paths`: a workflow that does not run would never
@@ -160,8 +167,10 @@ jobs:
     outputs:
       workspace: ${{ steps.plan.outputs.workspace }}
       compose: ${{ steps.plan.outputs.compose }}
+      chaos: ${{ steps.plan.outputs.chaos }}
       ts-services: ${{ steps.plan.outputs.ts-services }}
       connectors: ${{ steps.plan.outputs.connectors }}
+      archive-s3: ${{ steps.plan.outputs.archive-s3 }}
       fuzz: ${{ steps.plan.outputs.fuzz }}
       performance: ${{ steps.plan.outputs.performance }}
     steps:
@@ -199,6 +208,7 @@ jobs:
               - *ts-shared
               - 'contracts/mapping/**'
               - 'contracts/openapi/translator.yaml'
+              - 'packages/archive/**'
               - 'packages/mapping/**'
               - 'services/translator/**'
             mcp:
@@ -237,6 +247,24 @@ jobs:
               - 'scripts/check-pins.sh'
               - 'services/**'
               - 'tools/codegen/go.mod'
+              - 'infra/caddy/Dockerfile'
+              - 'infra/caddy/go.mod'
+            # The chaos test of the queue: the queue, its database image and the script.
+            chaos:
+              - '.github/workflows/ci.yml'
+              - '.nvmrc'
+              - 'pnpm-lock.yaml'
+              - 'packages/queue/**'
+              - 'infra/postgres/**'
+              - 'scripts/chaos-queue.sh'
+            # The archive against a real S3-compatible server.
+            archive-s3:
+              - '.github/workflows/ci.yml'
+              - '.nvmrc'
+              - 'pnpm-lock.yaml'
+              - 'pnpm-workspace.yaml'
+              - 'packages/archive/**'
+              - 'scripts/test-archive-s3.sh'
             # What the engine's fuzzing reads or runs on: the engine, its samples and registries.
             fuzz:
               - '.github/workflows/ci.yml'
@@ -266,12 +294,14 @@ jobs:
         run: |
           # A manual run has no base to compare with: check everything.
           if [ "$EVENT" = workflow_dispatch ]; then
-            CHANGES='["workspace","compose","api","worker","translator","mcp","web","connectors","fuzz","performance"]'
+            CHANGES='["workspace","compose","api","worker","translator","mcp","web","connectors","chaos","fuzz","performance","archive-s3"]'
           fi
           {
             echo "workspace=$(jq 'any(.[]; . == "workspace")' <<< "$CHANGES")"
             echo "compose=$(jq 'any(.[]; . == "compose")' <<< "$CHANGES")"
+            echo "chaos=$(jq 'any(.[]; . == "chaos")' <<< "$CHANGES")"
             echo "connectors=$(jq 'any(.[]; . == "connectors")' <<< "$CHANGES")"
+            echo "archive-s3=$(jq 'any(.[]; . == "archive-s3")' <<< "$CHANGES")"
             echo "fuzz=$(jq 'any(.[]; . == "fuzz")' <<< "$CHANGES")"
             echo "performance=$(jq 'any(.[]; . == "performance")' <<< "$CHANGES")"
             echo "ts-services=$(jq -c '[.[] | select(IN("api", "worker", "translator", "mcp", "web"))]' <<< "$CHANGES")"
@@ -483,6 +513,50 @@ jobs:
         working-directory: .
         run: scripts/scan-image.sh connectors
 
+  # Worker replicas on a real PostgreSQL, killed, stopped, restarted, added and removed at random
+  # while jobs arrive: no job may be lost, applied twice or dead-lettered (#101).
+  chaos:
+    name: Queue chaos (kill replicas under load)
+    needs: changes
+    if: needs.changes.outputs.chaos == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --filter "@libredi/queue..."
+      - name: 3000 jobs, replicas killed and restarted at random
+        run: scripts/chaos-queue.sh --jobs=3000 --seconds=120
+
+  archive-s3:
+    name: Archive (S3 driver on a real server)
+    needs: changes
+    if: needs.changes.outputs.archive-s3 == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --filter "@libredi/archive..."
+      - name: The conformance suite through the AWS SDK against versitygw
+        run: scripts/test-archive-s3.sh
+
   compose:
     name: Compose (3 workers)
     needs: changes
@@ -497,9 +571,12 @@ jobs:
           persist-credentials: false
       - name: Start the stack with 3 workers and check it
         run: scripts/smoke-compose.sh
-      # The only image of the stack that is not a service: PostgreSQL with pgmq.
+      # The images of the stack that are not services: PostgreSQL with pgmq, and the reverse proxy.
       - name: Scan the PostgreSQL image for known vulnerabilities
         run: scripts/scan-image.sh postgres
+      # The reverse proxy, the container that faces the network: Caddy built from its sources.
+      - name: Scan the reverse proxy image for known vulnerabilities
+        run: scripts/scan-image.sh proxy
 
   ci-result:
     name: CI result
@@ -519,6 +596,8 @@ jobs:
       - performance
       - typescript-service
       - connectors
+      - chaos
+      - archive-s3
       - compose
     runs-on: ubuntu-latest
     timeout-minutes: 5

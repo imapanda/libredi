@@ -189,6 +189,12 @@ describe.skipIf(!hasJq)("scripts/scan-image.sh", () => {
       "image inspect libredi/postgres:scan",
       `build --tag libredi/postgres:scan ${root}/infra/postgres`,
     ]);
+    const proxy = scan(["proxy"], { STUB_FINDINGS: findings([]), STUB_NO_IMAGE: "1" });
+    expect(proxy.docker).toEqual([
+      "image inspect libredi/proxy:scan",
+      `build --tag libredi/proxy:scan ${root}/infra/caddy`,
+    ]);
+    expect(proxy.summary).toContain("### Image libredi/proxy");
   });
 
   it("refuses a service it does not know, and a missing one, before it does anything", () => {
