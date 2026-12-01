@@ -22,12 +22,13 @@ measure_report="$work/measurements.md"
 : >"$measure_report"
 say() { printf '%s\n' "$*" | tee -a "$measure_report"; }
 
-# Memory of the stack's containers, one "service  MiB" line each, replicas summed apart.
+# Memory and CPU of the stack's containers, one "service MiB CPU%" line each, replicas apart.
 memory() {
-  docker stats --no-stream --format '{{.Name}} {{.MemUsage}}' $(compose ps --quiet) |
+  docker stats --no-stream --format '{{.Name}} {{.MemUsage}} {{.CPUPerc}}' $(compose ps --quiet) |
     awk '{ split($2, v, /[A-Za-z]+/); unit = $2; sub(/^[0-9.]+/, "", unit);
             mib = v[1] * (unit == "GiB" ? 1024 : (unit == "KiB" ? 1 / 1024 : 1));
-            name = $1; sub(/^'"$project"'-/, "", name); printf "%s %.1f\n", name, mib }' | sort
+            cpu = $NF; sub(/%$/, "", cpu);
+            name = $1; sub(/^'"$project"'-/, "", name); printf "%s %.1f %.0f\n", name, mib, cpu }' | sort
 }
 
 counters() {
@@ -44,7 +45,7 @@ for workers in ${E2E_WORKERS:-1 3}; do
   compose up --detach --wait --scale "worker=$workers" worker >/dev/null 2>&1
   sleep 5
   say ""
-  say "Memory at rest (MiB):"
+  say "At rest, per container: memory (MiB) and CPU (% of one core):"
   memory | sed 's/^/    /' | tee -a "$measure_report"
 
   # Distinct orders: the interchange reference (UNB, UNZ) and the order number (BGM) of each.
@@ -85,6 +86,7 @@ for workers in ${E2E_WORKERS:-1 3}; do
   tries=0
   while [ "$done_count" -lt "$E2E_MEASURE" ]; do
     memory >>"$peak"
+    query "SELECT 'queue ' || (SELECT count(*) FROM pgmq.q_messages) || ' ' || (SELECT count(*) FROM pgmq.q_connectors_deliver)" >>"$work/queues-$batch"
     done_count=$(query "SELECT count(*) FROM api.messages WHERE received_at >= '$start' AND state IN ('delivered', 'failed', 'duplicate')")
     tries=$((tries + 1))
     [ "$tries" -lt 600 ] || { say "Stopped waiting after about 20 minutes: $done_count of $E2E_MEASURE done."; break; }
@@ -118,6 +120,11 @@ for workers in ${E2E_WORKERS:-1 3}; do
           WHERE n_tup_ins + n_tup_upd + n_tup_del > 0 ORDER BY n_tup_ins + n_tup_upd + n_tup_del DESC LIMIT 12" |
     sed 's/^/    cumulative rows (table|ins|upd|del): /' | tee -a "$measure_report"
   say ""
-  say "Highest memory under load (MiB):"
-  sort -k1,1 -k2,2nr "$peak" | awk '!seen[$1]++' | sed 's/^/    /' | tee -a "$measure_report"
+  say "Under load, per container: highest memory (MiB), mean and highest CPU (% of one core):"
+  awk '{ n[$1]++; cpu[$1] += $3; if ($2 > mem[$1]) mem[$1] = $2; if ($3 > top[$1]) top[$1] = $3 }
+        END { for (k in n) printf "%s %.1f %.0f %.0f\n", k, mem[k], cpu[k] / n[k], top[k] }' "$peak" |
+    sort | sed 's/^/    /' | tee -a "$measure_report"
+  say "    jobs waiting, highest seen: messages $(awk '{ if ($2 > m) m = $2 } END { print m + 0 }' "$work/queues-$batch"), connectors_deliver $(awk '{ if ($3 > m) m = $3 } END { print m + 0 }' "$work/queues-$batch")"
+  query "SELECT 'arrivals (first to last received): ' || round(extract(epoch FROM max(received_at) - min(received_at))::numeric, 1) || ' s' FROM api.messages WHERE received_at >= '$start' AND direction = 'inbound'" |
+    sed 's/^/    /' | tee -a "$measure_report"
 done

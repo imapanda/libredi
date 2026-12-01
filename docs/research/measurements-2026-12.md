@@ -1,41 +1,87 @@
 # Research: first measurements of the whole chain
 
 > Draft, measured on **2026-12-01** for [ADR 10](../adr/0010-service-boundaries-and-communication.md),
-> section 7. One run per configuration, of 200 orders each, on a shared development host: these
-> numbers give orders of magnitude, not a benchmark.
+> section 7, on the Compose stack of #325. One run per configuration, on a shared development
+> host: these numbers give orders of magnitude, not a benchmark.
 
 ## Summary
 
-| | 1 worker | 3 workers | ADR 10 objective |
-| --- | --- | --- | --- |
-| Throughput, received to delivered | **24 orders/s** | **45 orders/s** | none set |
-| Latency p50, received to delivered | 4.8 s | 1.8 s | |
-| Latency p95, received to delivered | 5.5 s | 2.4 s | 95 % within 5 s **at nominal load** |
-| PostgreSQL rows written per order | 29.6 | 29.3 | to be measured |
-| PostgreSQL transactions per order | 13.6 | 13.6 | |
-| WAL per order | 13.9 KiB | 12.7 KiB | |
-| Orders without a final state | 0 of 200 | 0 of 200 | |
+A burst of 300 distinct orders, received to delivered, with 1, 3 and 5 workers:
 
-The p95 above 5 s with one worker includes the time each order of a burst of 200 waits behind
-the others; the latency of one order on an idle stack was not measured separately. A burst of
-200 is not a nominal load: a run at a steady rate is still to do.
+| | 1 worker | 3 workers | 5 workers |
+| --- | --- | --- | --- |
+| Throughput | 25 orders/s | 50 orders/s | 56 orders/s |
+| Latency p50 | 7.7 s | 2.7 s | 0.8 s |
+| Latency p95 | 8.5 s | 3.8 s | 1.1 s |
+| Jobs waiting for a worker, at most | 259 | 166 | 5 |
+| PostgreSQL per order | 29 rows, 13 transactions, 13 KiB of WAL | same | same |
+
+An earlier run of 200 orders gave 24 and 45 orders/s with 1 and 3 workers.
+
+**What limits throughput.** It is not PostgreSQL, and not the translator:
+
+- **Up to 3 workers, the workers are the limit.** The 300 files arrive in 3.4 s (88 per second),
+  then wait in the `messages` queue: up to 259 jobs with one worker. Yet a worker uses 13 to
+  25 % of one core on average (45 % at its peak): it spends its time waiting, not computing. Each
+  job is a sequence of round trips: PostgreSQL, the archive, and the translator over HTTP, one
+  job at a time per worker. More replicas (or more jobs at a time per worker) raise throughput
+  almost linearly: 25, then 50 orders/s.
+- **With 5 workers, the arrival of files is the limit.** The queue stays almost empty (5 jobs at
+  most), and throughput, 56 orders/s, follows the arrivals: 300 files over 4.6 s (65 per
+  second). That is the connectors' folder poller, which reads, archives and hands files to the
+  api's intake one after the other, plus one poll every 2 s.
+- **PostgreSQL** uses 11 to 16 % of one core on average (45 % at its peak), with about 13
+  transactions per order: far from its limit at these rates.
+- **The translator** uses 40 to 69 % of one core on average and 1.2 to 2 cores at its peak, out
+  of 16 mapping threads: not saturated. One replica is enough at these rates.
+
+**Against the objectives of ADR 10, section 7:**
+
+| Objective | Measured | Verdict |
+| --- | --- | --- |
+| 95 % of messages delivered within 5 s of receipt, at nominal load | p95 of 1.1 s when the workers keep up (5 workers); 3.8 s with 3 workers and 8.5 s with 1 worker for a burst of 300, because orders wait in the queue | **Met** when the workers keep up with the arrivals. A burst larger than the workers absorb waits in the queue: one worker sustains about 25 orders/s |
+| Idle memory: 150 MiB per TypeScript replica | api 87–101, worker 39–46, translator 47 at start | **Met** at start. The translator then stays at 155–290 MiB at rest after load: the compiled copies of the defect below, which #330 fixes. To measure again with #330 |
+| Idle memory: 50 MiB per Go replica | connectors 9–13, SFTPGo 23–25 | **Met** |
+| Translator: 500 orders/s per core | not measured alone | **Not measured** here: the chain delivered at most 56 orders/s, for 0.4 to 0.7 core of translator on average |
+| Cost per 1,000 messages | about 25 to 31 CPU-seconds for the whole stack (sum of the mean CPU of the containers, times the duration, per order) | **Rough**: sampled by `docker stats` every 2 s. At a typical cloud price per vCPU-hour, under one euro cent per 1,000 orders in compute; storage and the database's disk are not counted |
 
 Two defects showed up, both described below: one order in about 180 per mapping thread failed with
 `OUT_OF_MEMORY` (a bug of the mapping pool, fixed in #330), and an ERP format that names every
 file the same makes the next order fail while the ERP has not taken the previous file.
 
+## Chaos (#101)
+
+`E2E_CHAOS=500 E2E_CHAOS_RUNS=2 scripts/e2e-compose.sh`: two runs of 500 orders with 5 workers,
+3 translators and 2 connectors, killing (SIGKILL) a random replica of the worker, the translator
+or the connectors every second or so while the orders go through, and restarting it a second
+later. 72 replicas killed in all (16, then 56).
+
+| | Run 1 | Run 2 |
+| --- | --- | --- |
+| Delivered, and in the ERP's folder | 451 | 422 |
+| Refused because the previous `orders.csv` was still there (`CONFLICT`, see below) | 49 | 77 |
+| `OUT_OF_MEMORY` (the defect #330 fixes) | 0 | 1 |
+| Lost (delivered but not in the folder, or no final state) | **0** | **0** |
+| Applied twice (in the folder more than once, a state entered twice) | **0** | **0** |
+| Jobs left in the queues | 0 | 0 |
+
+`e2e/chaos.sh` checks each order by its number: one message per file dropped, a final state for
+each, each delivered order in the ERP's folder exactly once, none in the folder whose message
+failed, no state entered twice, and empty queues.
+
 ## How it was measured
 
 - **Stack**: `compose.yaml` with `e2e/compose.e2e.yaml`, built from the integration branch
-  (#325): PostgreSQL 18 with pgmq, `api`, `worker` (1 then 3 replicas), `translator` (one
+  (#325): PostgreSQL 18 with pgmq, `api`, `worker` (1, 3 then 5 replicas), `translator` (one
   replica, a pool of 16 mapping threads), `connectors`, `sftp-gateway` (SFTPGo). Every service on
   its own PostgreSQL login.
-- **Load**: 200 distinct fictitious orders: the ORDERS of the reference flow `orders-to-csv`,
-  with its interchange reference and order number changed in each. They are renamed into the
-  partner folder all at once, so they arrive as a burst. The connectors poll that folder every
-  2 s and hand each file to the api's intake. Each order then goes through the whole chain:
-  the api, the worker (parse, validate, map through the translator over HTTP, render the CSV),
-  and the connectors writing `orders.csv` in the ERP folder and reporting the result.
+- **Load**: distinct fictitious orders: the ORDERS of the reference flow `orders-to-csv`, with
+  its interchange reference and order number changed in each. They are renamed into the partner
+  folder all at once, so they arrive as a burst. The connectors poll that folder every 2 s and
+  hand each file to the api's intake. Each order then goes through the whole chain: the api,
+  the worker (parse, validate, map through the translator over HTTP, render the CSV), and the
+  connectors writing `orders.csv` in the ERP folder and reporting the result. A loop stands for
+  the ERP and takes each CSV as soon as it is there.
 - **Throughput**: delivered orders divided by the time from the first `received_at` to the last
   `delivered` transition.
 - **Latency**: for each order, its `delivered` transition minus its `received_at`. This covers
@@ -43,25 +89,27 @@ file the same makes the next order fail while the ERP has not taken the previous
   folder before the next poll is not included.
 - **Writes**: the difference of `pg_stat_user_tables` (inserted, updated and deleted rows), of
   `pg_stat_database.xact_commit`, and of the WAL position, before the batch and after it,
-  divided by 200. `pg_stat_statements` is not loaded in the image of `infra/postgres`.
-- **Memory**: `docker stats` of each container, at rest (five seconds after start) and every
-  2 s under load (the highest value).
+  divided by the number of orders. `pg_stat_statements` is not loaded in the image of
+  `infra/postgres`.
+- **Memory and CPU**: `docker stats` of each container, at rest (five seconds after start) and
+  every 2 s under load (highest memory, mean and highest CPU). The depth of the `messages` and
+  `connectors_deliver` queues is read at the same moments.
 - **Host**: AMD EPYC 9R45, 16 vCPU, 61 GiB, Docker 29.1, shared with other work (load average
-  about 1.5 at the start).
+  about 1.5 at the start). The loop standing for the ERP keeps one core busy.
 
 To run it again:
 
 ```sh
-E2E_MEASURE=200 scripts/e2e-compose.sh                    # 1 then 3 workers
-E2E_MEASURE=500 E2E_WORKERS="1 2 4" scripts/e2e-compose.sh
+E2E_MEASURE=300 E2E_WORKERS="1 3 5" scripts/e2e-compose.sh
+E2E_CHAOS=500 E2E_CHAOS_RUNS=2 scripts/e2e-compose.sh
 ```
 
-`e2e/measure.sh` holds the procedure.
+`e2e/measure.sh` and `e2e/chaos.sh` hold the procedures.
 
 ## Writes per order
 
-About 29 rows written per order, by table, from the cumulative counters of the first run (200
-orders plus the 3 messages of the functional checks):
+About 29 rows written per order, by table, from the cumulative counters of a run of 200 orders
+(plus the 3 messages of the functional checks):
 
 | Table | Rows per order | Why |
 | --- | --- | --- |
@@ -88,31 +136,31 @@ What this suggests for the schema (ADR 10 asks for this before milestone 3):
 
 ## Memory
 
-At rest (MiB):
+At rest (MiB), the lowest and highest of the runs:
 
 | Service | Measured | ADR 10 budget per idle replica |
 | --- | --- | --- |
-| api (TypeScript) | 87 | 150 |
-| worker (TypeScript), each replica | 39 to 49 | 150 |
-| translator (TypeScript) | 47 | 150 |
-| connectors (Go) | 9 to 11 | 50 |
-| sftp-gateway (SFTPGo, Go) | 23 | 50 |
-| PostgreSQL | 67 | none |
+| api (TypeScript) | 87 to 101 | 150 |
+| worker (TypeScript), each replica | 39 to 46 | 150 |
+| translator (TypeScript) | 47 at start, then 155 to 290 after load | 150 |
+| connectors (Go) | 9 to 13 | 50 |
+| sftp-gateway (SFTPGo, Go) | 23 to 25 | 50 |
+| PostgreSQL | 66 to 110 | none |
 
 Under load, highest value (MiB):
 
-| Service | 1 worker | 3 workers |
-| --- | --- | --- |
-| api | 99 | 132 |
-| worker, each replica | 49 | 46 to 54 |
-| translator | 171 | 256 |
-| connectors | 11 | 14 |
-| sftp-gateway | 25 | 24 |
-| PostgreSQL | 71 | 97 |
+| Service | 1 worker | 3 workers | 5 workers |
+| --- | --- | --- | --- |
+| api | 107 | 105 | 102 |
+| worker, each replica | 51 | 47 to 54 | 46 to 47 |
+| translator | 173 | 295 | 290 |
+| connectors | 12 | 13 | 15 |
+| sftp-gateway | 25 | 25 | 25 |
+| PostgreSQL | 72 | 98 | 123 |
 
-Every service stays within its budget at rest. Under load, the translator keeps growing between
-the two runs: from 47 MiB at the start, to 90 MiB at rest before the second run, and 256 MiB at its
-peak. Part of this growth is the defect below.
+Every service stays within its budget, except the translator once it has worked: it keeps the
+compiled copies of the defect below. With #330, a mapping thread's heap stays between 33 and
+64 MiB; the translator's memory after load is to be measured again with it.
 
 ## Defects found
 
@@ -142,8 +190,9 @@ file: a conflict is for a person to look at (`CONFLICT`, then `failed`). So whil
 taken one `orders.csv`, every other order for that folder fails.
 
 In the first attempt at these measurements, nothing took the files: **all 400 orders failed**.
-In the runs above, a loop stood in for the ERP and took each file as soon as it appeared, and 10
-or 11 orders per run still arrived before the previous file was gone.
+In the runs above, a loop stood in for the ERP and took each file as soon as it appeared, and 3
+to 6 % of the orders still arrived before the previous file was gone; 10 to 15 % with 2
+connectors replicas in the chaos runs.
 
 To decide (for the founder or the connectors session):
 
@@ -156,6 +205,9 @@ To decide (for the founder or the connectors session):
 
 - A steady rate (orders per second over several minutes) instead of a burst, to state the
   nominal load and check the 5 s objective against it.
+- More jobs at a time per worker, and a poller that hands several files to the intake at once:
+  the two limits found here.
+- The translator's memory at rest after load, with #330.
 - The translator alone, per core (ADR 10's 500 orders per second per core), and several
   translator replicas.
 - Received over SFTP under load: the load here goes through a polled folder; #114 alone goes
@@ -163,4 +215,5 @@ To decide (for the founder or the connectors session):
 - HOT updates (`n_tup_hot_upd`), autovacuum, and `pg_stat_statements` (to be loaded in
   `infra/postgres`).
 - Outbound flows (#115) under load.
-- The cost per 1,000 messages for the hosted offer.
+- The cost per 1,000 messages for the hosted offer, beyond the rough CPU estimate above: storage,
+  disk and network.

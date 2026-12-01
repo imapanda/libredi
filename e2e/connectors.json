@@ -1,5 +1,4 @@
 {
-  "replicaId": "e2e",
   "database": {
     "env": "LIBREDI_DATABASE_URL"
   },

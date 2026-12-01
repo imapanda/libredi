@@ -11,6 +11,7 @@
 #   scripts/e2e-compose.sh            # runs, checks, and removes the stack and its volumes
 #   E2E_KEEP=1 scripts/e2e-compose.sh # leaves the stack running to look at it
 #   E2E_MEASURE=200 scripts/e2e-compose.sh # then measures the chain (e2e/measure.sh)
+#   E2E_CHAOS=300 scripts/e2e-compose.sh   # then kills replicas under load (e2e/chaos.sh, #101)
 #
 # Needs docker compose, node and pnpm (for the migrations and the registries), curl, sftp and
 # ssh-keygen. Fictitious data only.
@@ -214,4 +215,8 @@ if [ "${E2E_MEASURE:-}" != "" ]; then
   echo
   echo "Measuring with $E2E_MEASURE orders per run (e2e/measure.sh)..."
   . ./e2e/measure.sh
+fi
+
+if [ "${E2E_CHAOS:-}" != "" ]; then
+  . ./e2e/chaos.sh
 fi
