@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
+import type { Suggestion } from "./completion.ts";
 import type { Confidence, FieldChange, FieldRow } from "./document.ts";
 import { ExpressionEditor } from "./ExpressionEditor.tsx";
 import { highlight } from "./highlight.ts";
@@ -126,8 +127,11 @@ export function FieldPanel({
   row,
   onChange,
   onClose,
+  complete,
 }: {
   row: FieldRow;
+  /** The names of the input to offer in the expression, when there is an input to read them from. */
+  complete?: (text: string, caret: number, explicit: boolean) => Suggestion | undefined;
   onChange: (change: FieldChange) => void;
   onClose: () => void;
 }) {
@@ -151,12 +155,14 @@ export function FieldPanel({
           label={mt("mappings.editor.expression")}
           value={row.expression ?? ""}
           onChange={(expression) => onChange({ expression })}
+          {...(complete === undefined ? {} : { complete })}
         />
       ) : row.kind === "repeat" ? (
         <ExpressionEditor
           label={mt("mappings.editor.forEach")}
           value={row.forEach ?? ""}
           onChange={(forEach) => onChange({ forEach })}
+          {...(complete === undefined ? {} : { complete })}
         />
       ) : null}
       <p>
