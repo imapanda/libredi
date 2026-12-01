@@ -25,6 +25,7 @@ import {
 import { move, type State } from "@libredi/lifecycle";
 import { type Delivery, type Job, PermanentError, type SqlClient, sendJob } from "@libredi/queue";
 import { refusal } from "./acknowledgements.ts";
+import { isAlertDelivery } from "./alerts.ts";
 import { DELIVER_QUEUE, deliverJobs, MESSAGES_QUEUE, pipelineJobs } from "./jobs.ts";
 import {
   type Archive,
@@ -602,14 +603,32 @@ export function createPipeline(dependencies: PipelineDependencies) {
  * - a result for a file that is not an output of the message (the CONTRL sent back), or for a
  *   message already past `mapped`, changes no state; a result given twice is applied once.
  */
+/** What became of the delivery of an alert (#315): to log it, or to try the alert again. */
+export type AlertResult = (
+  deliveryId: string,
+  outcome: "delivered" | "failed",
+  error: { code: string; message: string } | undefined,
+) => Promise<void> | void;
+
 export function createEventHandler(
-  dependencies: Pick<PipelineDependencies, "store" | "component">,
+  dependencies: Pick<PipelineDependencies, "store" | "component"> & {
+    /** Told of the results of alert deliveries, which change no message. */
+    readonly alertResult?: AlertResult;
+  },
 ) {
   const { store } = dependencies;
   const component = dependencies.component ?? "worker";
   return async (job: Job, client: SqlClient, _delivery: Delivery): Promise<void> => {
     if (job.type !== "transport.result")
       throw new PermanentError(`the worker has no handler for ${job.type}`);
+    if (isAlertDelivery(job.messageId)) {
+      const result = job.payload as {
+        outcome: "delivered" | "failed";
+        error?: { code: string; message: string };
+      };
+      await dependencies.alertResult?.(job.messageId, result.outcome, result.error);
+      return;
+    }
     const message = await store.get(client, job.messageId);
     if (message === undefined) throw new PermanentError(`message ${job.messageId} is not known`);
     const result = job.payload as {
