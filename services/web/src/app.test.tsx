@@ -92,7 +92,7 @@ describe("role-aware navigation", () => {
       within(nav)
         .getAllByRole("link")
         .map((link) => link.textContent),
-    ).toEqual(["Dashboard"]);
+    ).toEqual(["Dashboard", "Messages"]);
   });
 
   it("shows an administrator the API tokens too", async () => {
@@ -104,7 +104,7 @@ describe("role-aware navigation", () => {
       within(nav)
         .getAllByRole("link")
         .map((link) => link.textContent),
-    ).toEqual(["Dashboard", "API tokens"]);
+    ).toEqual(["Dashboard", "Messages", "API tokens"]);
   });
 
   it("tells a non-administrator who opens /tokens directly that it is not for them", async () => {
@@ -304,5 +304,49 @@ describe("page titles and focus", () => {
     await user.click(screen.getByRole("button", { name: "Copy the token" }));
     expect(writeText).toHaveBeenCalledWith(expect.stringMatching(/^libredi_/));
     expect(await screen.findByText("The token is copied to the clipboard.")).toBeTruthy();
+  });
+});
+
+describe("messages page", () => {
+  it("lists the messages of the test environment, newest first, and loads more", async () => {
+    const api = fakeApi();
+    for (let n = 0; n < 60; n++) api.addMessage();
+    renderApp(api, "/messages");
+    const user = await signIn(api.add("reader", "viewer"));
+    expect(await screen.findByText("50 messages shown.")).toBeTruthy();
+    const rows = within(screen.getByRole("table")).getAllByRole("row");
+    expect(rows[1]?.textContent).toContain("file-60.edi");
+    await user.click(screen.getByRole("button", { name: "Show more" }));
+    expect(await screen.findByText("60 messages shown.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
+  });
+
+  it("filters on state and environment", async () => {
+    const api = fakeApi();
+    api.addMessage({ fileName: "ok.edi" });
+    api.addMessage({ fileName: "again.edi", state: "duplicate" });
+    api.addMessage({ fileName: "prod.edi", environment: "production" });
+    renderApp(api, "/messages");
+    const user = await signIn(api.add("reader", "viewer"));
+    await screen.findByText("2 messages shown.");
+
+    await user.selectOptions(screen.getByLabelText("State"), "duplicate");
+    await user.click(screen.getByRole("button", { name: "Show" }));
+    expect(await screen.findByText("1 messages shown.")).toBeTruthy();
+    expect(screen.getByRole("rowheader", { name: "again.edi" })).toBeTruthy();
+    expect(within(screen.getByRole("table")).getByText("Duplicate")).toBeTruthy();
+
+    await user.selectOptions(screen.getByLabelText("State"), "");
+    await user.selectOptions(screen.getByLabelText("Environment"), "production");
+    await user.click(screen.getByRole("button", { name: "Show" }));
+    expect(await screen.findByRole("rowheader", { name: "prod.edi" })).toBeTruthy();
+    expect(api.calls.some((call) => call.includes("environment=production"))).toBe(true);
+  });
+
+  it("says so when no message matches", async () => {
+    const api = fakeApi();
+    renderApp(api, "/messages");
+    await signIn(api.add("reader", "viewer"));
+    expect(await screen.findByText("No message matches these filters.")).toBeTruthy();
   });
 });
