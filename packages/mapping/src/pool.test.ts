@@ -1,8 +1,9 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { afterAll, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import type { Mapping } from "./evaluate.ts";
-import { createMappingPool } from "./pool.ts";
+import { canonicalJson, createMappingPool } from "./pool.ts";
 import { example, exampleNames } from "./testing.ts";
 
 const one = (expression: string): Mapping => ({ fields: { a: { expression } } });
@@ -132,8 +133,19 @@ describe("the key of a mapping", () => {
       parentPort.postMessage("ready");
     `)}`,
   );
+  const ordersMapping = JSON.stringify(
+    parse(
+      readFileSync(
+        new URL("../../../examples/flows/orders-to-csv/orders.mapping.yaml", import.meta.url),
+        "utf8",
+      ),
+    ),
+  );
+  // The heap of a worker goes up and down between collections (about 30 to 65 MiB here); the bound
+  // is under the 128 MiB of resourceLimits, which copies kept per request reached by the 179th.
+  const MiB = 1024 * 1024;
 
-  it("is the same for equal mappings parsed again for each document, as the translator does", async () => {
+  it("is the SHA-256 of the canonical JSON, the same for a mapping parsed again or with its keys in another order", async () => {
     const pool = createMappingPool({ size: 1, workerUrl: keyWorker });
     try {
       const text = JSON.stringify(one("n * 2"));
@@ -141,7 +153,16 @@ describe("the key of a mapping", () => {
       for (let n = 0; n < 50; n++) {
         keys.add((await pool.run(JSON.parse(text) as Mapping, {}))["key"]);
       }
-      expect(keys.size).toBe(1);
+      const fields = { a: { expression: "n * 2" } };
+      keys.add((await pool.run({ formatVersion: 1, fields } as Mapping, {}))["key"]);
+      keys.add((await pool.run({ fields, formatVersion: 1 } as Mapping, {}))["key"]);
+      expect(keys.size).toBe(2); // one("n * 2"), and the same with formatVersion in any order
+      const [key] = keys;
+      expect(key).toBe(
+        createHash("sha256")
+          .update(canonicalJson(one("n * 2")))
+          .digest("hex"),
+      );
       const other = await pool.run(one("n * 3"), {});
       expect(keys.has(other["key"])).toBe(false);
     } finally {
@@ -149,21 +170,44 @@ describe("the key of a mapping", () => {
     }
   });
 
-  it("keeps a worker within its memory over many requests of the same mapping", {
+  it("sorts the keys of every object, at every depth, and keeps arrays in order", () => {
+    expect(canonicalJson({ b: 1, a: { d: [2, { y: 1, x: 2 }], c: null } })).toBe(
+      '{"a":{"c":null,"d":[2,{"x":2,"y":1}]},"b":1}',
+    );
+  });
+
+  it("keeps a worker within its memory over 400 requests of the same mapping, each parsed again", {
     timeout: 60_000,
   }, async () => {
     // Before the key named the content, the 179th copy of this mapping ran out of 128 MiB.
     const pool = createMappingPool({ size: 1 });
     try {
-      const text = JSON.stringify(
-        parse(
-          readFileSync(
-            new URL("../../../examples/flows/orders-to-csv/orders.mapping.yaml", import.meta.url),
-            "utf8",
-          ),
-        ),
-      );
-      for (let n = 0; n < 400; n++) await pool.run(JSON.parse(text) as Mapping, {});
+      const heaps: number[] = [];
+      for (let n = 1; n <= 400; n++) {
+        await pool.run(JSON.parse(ordersMapping) as Mapping, {});
+        if (n % 50 === 0) heaps.push(...(await pool.heapUsed()));
+      }
+      expect(heaps).toHaveLength(8); // one worker throughout: none was stopped
+      expect(Math.max(...heaps)).toBeLessThan(96 * MiB);
+    } finally {
+      await pool.close();
+    }
+  });
+
+  it("forgets the compilation of the least recently used mappings beyond a few dozen", {
+    timeout: 60_000,
+  }, async () => {
+    const pool = createMappingPool({ size: 1 });
+    try {
+      const base = JSON.parse(ordersMapping) as Mapping & { name: string };
+      const heaps: number[] = [];
+      for (let n = 1; n <= 300; n++) {
+        // A distinct mapping each time: the name is part of the content.
+        await pool.run({ ...base, name: `orders ${n}` } as Mapping, {});
+        if (n % 50 === 0) heaps.push(...(await pool.heapUsed()));
+      }
+      expect(heaps).toHaveLength(6);
+      expect(Math.max(...heaps)).toBeLessThan(96 * MiB);
     } finally {
       await pool.close();
     }
