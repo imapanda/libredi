@@ -36,6 +36,7 @@ export async function runInPlace(mapping: Mapping, input: unknown): Promise<Prev
 
 /** A message to the worker, and its answer. */
 export interface PreviewRequest {
+  readonly type: "run";
   readonly id: number;
   readonly mapping: Mapping;
   readonly input: unknown;
@@ -43,6 +44,31 @@ export interface PreviewRequest {
 export interface PreviewAnswer {
   readonly id: number;
   readonly result: PreviewResult;
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/**
+ * The request of a message the worker received, or undefined for anything it must ignore.
+ *
+ * The origin: a dedicated worker only receives messages from the page that created it, and the
+ * browser gives them an empty `origin`; a message from any other origin than the page's own is
+ * not one of ours. The shape: a run, a whole id, a mapping with its fields, and an input. Nothing
+ * else is evaluated, so a stray message cannot make the worker run anything.
+ */
+export function previewRequestOf(
+  event: { readonly origin: string; readonly data: unknown },
+  ownOrigin: string,
+): PreviewRequest | undefined {
+  if (event.origin !== "" && event.origin !== ownOrigin) return undefined;
+  const data = event.data;
+  if (!isRecord(data) || data["type"] !== "run" || !Number.isSafeInteger(data["id"])) {
+    return undefined;
+  }
+  const mapping = data["mapping"];
+  if (!isRecord(mapping) || !isRecord(mapping["fields"]) || !("input" in data)) return undefined;
+  return data as unknown as PreviewRequest;
 }
 
 /** Past this, the worker is stopped: a single step that never ends is out of reach of the limits. */
@@ -85,7 +111,7 @@ function workerRunner(): PreviewRunner {
           clearTimeout(timer);
           resolve(result);
         });
-        current.postMessage({ id, mapping, input } satisfies PreviewRequest);
+        current.postMessage({ type: "run", id, mapping, input } satisfies PreviewRequest);
       });
     },
     close() {
