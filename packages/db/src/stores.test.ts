@@ -1,0 +1,341 @@
+import { createHash } from "node:crypto";
+import pg from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { migrate } from "./migrate.ts";
+import { PgDuplicateStore, recordIntake } from "./stores/duplicates.ts";
+import { PgMessageStore, PgReferences, type TransitionRecord } from "./stores/messages.ts";
+import { PgTokenRepository, type TokenRecord } from "./stores/tokens.ts";
+import { freshDatabase, TEST_DATABASE_URL, type TestDatabase } from "./testing.ts";
+
+/*
+ * The stores of the services on the schema, each as the role of its service: the worker's message
+ * store and numbering (through the functions of 0009 only), the api's tokens and intake.
+ */
+
+const hex = (text: string) => createHash("sha256").update(text).digest("hex");
+
+describe.skipIf(TEST_DATABASE_URL === "")("the stores of the services", () => {
+  let database: TestDatabase;
+  let pool: pg.Pool;
+  let environment: number;
+  let partner: number;
+  let flow: number;
+  let made = 0;
+
+  const one = async (sql: string, values: unknown[] = []) =>
+    (await pool.query(sql, values)).rows[0] as { id: unknown; error: unknown };
+
+  /** Runs `work` in a transaction, as `role`, and commits it. */
+  async function as<T>(role: string, work: (client: pg.PoolClient) => Promise<T>): Promise<T> {
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query(`SET LOCAL ROLE ${role}`);
+      const result = await work(client);
+      await client.query("COMMIT");
+      return result;
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  /** A message of the flow, received, as the intake of the api records it. */
+  async function message(direction: "inbound" | "outbound" = "inbound"): Promise<string> {
+    const content = hex(`message ${made++}`);
+    await pool.query(
+      "INSERT INTO api.archive_objects (sha256, size) VALUES (decode($1, 'hex'), 1)",
+      [content],
+    );
+    return String(
+      (
+        await one(
+          "INSERT INTO api.messages (environment_id, direction, partner_id, flow_id, file_sha256, file_name) VALUES ($1, $2, $3, $4, decode($5, 'hex'), 'file.edi') RETURNING id",
+          [environment, direction, partner, flow, content],
+        )
+      ).id,
+    );
+  }
+
+  const move = (
+    from: TransitionRecord["from"],
+    to: TransitionRecord["to"],
+    extra: Partial<TransitionRecord> = {},
+  ): TransitionRecord => ({
+    from,
+    to,
+    at: new Date(),
+    component: "worker",
+    ...extra,
+  });
+
+  beforeAll(async () => {
+    database = await freshDatabase();
+    await migrate({ connection: database.url });
+    pool = new pg.Pool({ connectionString: database.url, max: 6 });
+    environment = Number(
+      (await one("INSERT INTO api.environments (key, name) VALUES ('test', 'Test') RETURNING id"))
+        .id,
+    );
+    partner = Number(
+      (await one("INSERT INTO api.partners (name) VALUES ('Sample Retail') RETURNING id")).id,
+    );
+    flow = Number(
+      (
+        await one(
+          "INSERT INTO api.flows (environment_id, partner_id, name, direction, message_type, message_version) VALUES ($1, $2, 'orders', 'inbound', 'ORDERS', 'D.96A') RETURNING id",
+          [environment, partner],
+        )
+      ).id,
+    );
+  });
+  afterAll(async () => {
+    await pool?.end();
+    await database?.drop();
+  });
+
+  describe("the worker's message store", () => {
+    const store = new PgMessageStore();
+
+    it("reads a message as the worker sees it, without access to the tables", async () => {
+      const id = await message();
+      const seen = await as("libredi_worker", (client) => store.get(client, id));
+      expect(seen).toMatchObject({
+        id,
+        environment: "test",
+        flowId: String(flow),
+        state: "received",
+        fileName: "file.edi",
+        partner: String(partner),
+      });
+      expect(seen?.fileSha256).toMatch(/^[0-9a-f]{64}$/);
+      expect(
+        await as("libredi_worker", (client) =>
+          store.get(client, "0190c2a4-7b2e-7c3d-8e4f-000000000000"),
+        ),
+      ).toBeUndefined();
+      await expect(
+        as("libredi_worker", (client) => client.query("SELECT * FROM api.messages")),
+      ).rejects.toThrow(/permission denied/);
+    });
+
+    it("records a move only from the state it expects, inside the job's transaction, and keeps going after a refusal", async () => {
+      const id = await message();
+      const moved = await as("libredi_worker", async (client) => [
+        await store.record(client, id, move("received", "parsed")),
+        // Another attempt moved it already: false, and the transaction is not aborted.
+        await store.record(client, id, move("received", "parsed")),
+        await store.record(client, id, move("parsed", "validated")),
+        await store.record(
+          client,
+          id,
+          move("validated", "failed", { error: { code: "X", message: "No." } }),
+        ),
+      ]);
+      expect(moved).toEqual([true, false, true, true]);
+      const rows = (
+        await pool.query(
+          "SELECT from_state, to_state, component, login_role FROM api.transitions WHERE message_id = $1 ORDER BY id",
+          [id],
+        )
+      ).rows;
+      expect(rows.map((r) => `${r.from_state}>${r.to_state}`)).toEqual([
+        "received>parsed",
+        "parsed>validated",
+        "validated>failed",
+      ]);
+      expect(
+        (await one("SELECT state, error FROM api.messages WHERE id = $1", [id])).error,
+      ).toEqual({ code: "X", message: "No." });
+    });
+
+    it("records the output of a run once, marks its files delivered, and says when all are", async () => {
+      const id = await message();
+      const [a, b] = [hex("rendered a"), hex("rendered b")];
+      const outputs = [
+        { name: "orders.csv", sha256: a, size: 10 },
+        { name: "lines.csv", sha256: b, size: 20 },
+      ];
+      expect(await as("libredi_worker", (client) => store.setOutputs(client, id, outputs))).toBe(
+        true,
+      );
+      expect(await as("libredi_worker", (client) => store.setOutputs(client, id, outputs))).toBe(
+        false,
+      );
+      expect((await as("libredi_worker", (client) => store.get(client, id)))?.outputs).toEqual([
+        { name: "lines.csv", sha256: b, delivered: false },
+        { name: "orders.csv", sha256: a, delivered: false },
+      ]);
+      const marks = await as("libredi_worker", async (client) => [
+        await store.markDelivered(client, id, hex("a CONTRL sent back")),
+        await store.markDelivered(client, id, a),
+        await store.markDelivered(client, id, a),
+        await store.markDelivered(client, id, b),
+      ]);
+      expect(marks).toEqual(["unknown", "some", "already", "all"]);
+    });
+
+    it("lists the delivered outbound messages with the interchange they sent", async () => {
+      const id = await message("outbound");
+      await as("libredi_worker", async (client) => {
+        for (const [from, to] of [
+          ["received", "parsed"],
+          ["parsed", "validated"],
+          ["validated", "mapped"],
+          ["mapped", "delivered"],
+        ] as const) {
+          await store.record(client, id, move(from, to));
+        }
+        await store.setSent(client, id, {
+          reference: "IC000900",
+          sender: "9520000000035",
+          senderQualifier: "14",
+          recipient: "9520000000011",
+          recipientQualifier: "14",
+        });
+      });
+      const waiting = await as("libredi_worker", (client) =>
+        store.awaitingAcknowledgement(client, "test"),
+      );
+      expect(waiting.map((m) => [m.id, m.state, m.sent])).toEqual([
+        [
+          id,
+          "delivered",
+          {
+            reference: "IC000900",
+            sender: "9520000000035",
+            senderQualifier: "14",
+            recipient: "9520000000011",
+            recipientQualifier: "14",
+          },
+        ],
+      ]);
+      await as("libredi_worker", (client) =>
+        store.record(client, id, move("delivered", "acknowledged")),
+      );
+      expect(
+        await as("libredi_worker", (client) => store.awaitingAcknowledgement(client, "test")),
+      ).toEqual([]);
+    });
+  });
+
+  describe("the worker's numbering", () => {
+    it("gives the references of the partner of a flow one after the other, and takes back those of a rolled-back step", async () => {
+      const references = new PgReferences();
+      const first = await as("libredi_worker", (client) =>
+        references.allocate(client, { id: String(flow) }),
+      );
+      await expect(
+        as("libredi_worker", async (client) => {
+          await references.allocate(client, { id: String(flow) });
+          throw new Error("the step failed");
+        }),
+      ).rejects.toThrow("the step failed");
+      const second = await as("libredi_worker", (client) =>
+        references.allocate(client, { id: String(flow) }),
+      );
+      expect([first, second]).toEqual(["1", "2"]);
+    });
+  });
+
+  describe("the api's tokens", () => {
+    const token = (id: string, createdAt: string): TokenRecord => ({
+      id,
+      name: `token ${id}`,
+      role: "viewer",
+      secretHash: "0".repeat(64),
+      createdAt: new Date(createdAt),
+      expiresAt: null,
+      revokedAt: null,
+      bootstrap: false,
+    });
+
+    it("behaves as the in-memory repository of the api (repository.test.ts of #264)", async () => {
+      await as("libredi_api", async (client) => {
+        const repository = new PgTokenRepository(client);
+        await repository.insert(token("a", "2026-01-01T00:00:00Z"));
+        expect(await repository.findById("a")).toEqual(token("a", "2026-01-01T00:00:00Z"));
+        expect(await repository.findById("b")).toBeUndefined();
+        await repository.insert(token("old", "2025-01-01T00:00:00Z"));
+        await repository.insert(token("new", "2026-03-01T00:00:00Z"));
+        expect((await repository.list()).map((t) => t.id)).toEqual(["new", "a", "old"]);
+        const first = new Date("2026-04-01T00:00:00Z");
+        expect((await repository.revoke("a", first))?.revokedAt).toEqual(first);
+        expect((await repository.revoke("a", new Date("2026-05-01T00:00:00Z")))?.revokedAt).toEqual(
+          first,
+        );
+        expect(await repository.revoke("missing", first)).toBeUndefined();
+      });
+      await expect(
+        as("libredi_api", (client) =>
+          new PgTokenRepository(client).insert(token("a", "2026-02-01T00:00:00Z")),
+        ),
+      ).rejects.toThrow(/duplicate key/);
+      // Only the revocation can change a token.
+      await expect(
+        as("libredi_api", (client) => client.query("UPDATE api.tokens SET role = 'admin'")),
+      ).rejects.toThrow(/permission denied/);
+      await expect(
+        as("libredi_worker", (client) => client.query("SELECT * FROM api.tokens")),
+      ).rejects.toThrow(/permission denied/);
+    });
+  });
+
+  describe("duplicates at intake (#97, #249)", () => {
+    const intake = (content: string, reference: string) => ({
+      environment: "test" as const,
+      direction: "inbound" as const,
+      partnerId: String(partner),
+      contentSha256: hex(content),
+      size: 100,
+      fileName: "orders.edi",
+      interchanges: [
+        {
+          sender: { id: "9520000000011", qualifier: "14" },
+          recipient: { id: "9520000000035", qualifier: "14" },
+          controlReference: reference,
+        },
+      ],
+    });
+
+    it("records an original, then the same bytes, or the same interchange in other bytes, as its duplicates", async () => {
+      const original = await as("libredi_api", (client) =>
+        recordIntake(client, intake("PO-1", "IC000001")),
+      );
+      expect(original.duplicate).toBe(false);
+      const again = await as("libredi_api", (client) =>
+        recordIntake(client, intake("PO-1", "IC000002")),
+      );
+      expect(again).toEqual({ id: again.id, duplicate: true, duplicateOf: original.id });
+      const resent = await as("libredi_api", (client) =>
+        recordIntake(client, intake("PO-1 with a new date", "IC000001")),
+      );
+      expect(resent).toMatchObject({ duplicate: true, duplicateOf: original.id });
+      // The claim reads the owners, for packages/duplicates.
+      const keys = [
+        {
+          kind: "content" as const,
+          value: JSON.stringify(["test", "inbound", String(partner), hex("PO-1")]),
+        },
+      ];
+      expect(
+        await as("libredi_api", (client) => new PgDuplicateStore(client).claim("", keys)),
+      ).toEqual([{ key: keys[0], owner: original.id }]);
+    });
+
+    it("makes one original of two copies received at the same moment, on two connections", async () => {
+      for (let round = 0; round < 5; round++) {
+        const copy = intake(`same moment ${round}`, `IC1000${round}`);
+        const verdicts = await Promise.all([
+          as("libredi_api", (client) => recordIntake(client, copy)),
+          as("libredi_api", (client) => recordIntake(client, copy)),
+        ]);
+        expect(verdicts.filter((v) => !v.duplicate)).toHaveLength(1);
+        const original = verdicts.find((v) => !v.duplicate)?.id;
+        expect(verdicts.find((v) => v.duplicate)).toMatchObject({ duplicateOf: original });
+      }
+    });
+  });
+});

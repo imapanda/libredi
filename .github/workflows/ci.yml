@@ -161,6 +161,7 @@ jobs:
       workspace: ${{ steps.plan.outputs.workspace }}
       compose: ${{ steps.plan.outputs.compose }}
       chaos: ${{ steps.plan.outputs.chaos }}
+      database: ${{ steps.plan.outputs.database }}
       ts-services: ${{ steps.plan.outputs.ts-services }}
       connectors: ${{ steps.plan.outputs.connectors }}
       fuzz: ${{ steps.plan.outputs.fuzz }}
@@ -254,6 +255,11 @@ jobs:
               - '.nvmrc'
               - 'packages/edifact/**'
               - 'scripts/bench-gate.sh'
+            database:
+              - *ts-shared
+              - 'infra/postgres/**'
+              - 'packages/db/**'
+              - 'scripts/test-database.sh'
             compose:
               - *ts-shared
               - '.env.example'
@@ -268,12 +274,13 @@ jobs:
         run: |
           # A manual run has no base to compare with: check everything.
           if [ "$EVENT" = workflow_dispatch ]; then
-            CHANGES='["workspace","compose","api","worker","translator","mcp","connectors","chaos","fuzz","performance"]'
+            CHANGES='["workspace","compose","database","api","worker","translator","mcp","connectors","chaos","fuzz","performance"]'
           fi
           {
             echo "workspace=$(jq 'any(.[]; . == "workspace")' <<< "$CHANGES")"
             echo "compose=$(jq 'any(.[]; . == "compose")' <<< "$CHANGES")"
             echo "chaos=$(jq 'any(.[]; . == "chaos")' <<< "$CHANGES")"
+            echo "database=$(jq 'any(.[]; . == "database")' <<< "$CHANGES")"
             echo "connectors=$(jq 'any(.[]; . == "connectors")' <<< "$CHANGES")"
             echo "fuzz=$(jq 'any(.[]; . == "fuzz")' <<< "$CHANGES")"
             echo "performance=$(jq 'any(.[]; . == "performance")' <<< "$CHANGES")"
@@ -490,6 +497,27 @@ jobs:
       - name: 3000 jobs, replicas killed and restarted at random
         run: scripts/chaos-queue.sh --jobs=3000 --seconds=120
 
+  database:
+    name: Database (migrations on PostgreSQL)
+    needs: changes
+    if: needs.changes.outputs.database == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --filter "@libredi/db..."
+      - name: Migrations, constraints and numbering on the image of infra/postgres
+        run: scripts/test-database.sh
+
   compose:
     name: Compose (3 workers)
     needs: changes
@@ -527,6 +555,7 @@ jobs:
       - typescript-service
       - connectors
       - chaos
+      - database
       - compose
     runs-on: ubuntu-latest
     timeout-minutes: 5

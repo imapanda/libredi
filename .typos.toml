@@ -15,3 +15,4 @@ extend-exclude = [
 # EDI vocabulary
 advices = "advices" # "despatch advices" (DESADV)
 contrl = "contrl" # CONTRL syntax and service report message
+brin = "brin" # BRIN, a PostgreSQL index type (block range index)
