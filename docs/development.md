@@ -139,7 +139,6 @@ milestones of the [roadmap](roadmap.md).
 | `pnpm --filter @libredi/cli libredi registry build` | Build the EDIFACT definition registry from the UN/ECE directories ([docs](registry-generator.md)). |
 | `scripts/smoke-image.sh api` | Build one image, run it locked down, check health, user and shutdown. |
 | `scripts/scan-image.sh api` | Scan that image for vulnerabilities with Grype (needs `docker`, `jq`, `curl`). |
-| `scripts/smoke-compose.sh` | The acceptance test: whole stack, three workers, routes, network isolation, pgmq. |
 | `scripts/smoke-compose.sh` | The acceptance test: whole stack, three workers, routes, network isolation, pgmq, a backup restored. |
 | `scripts/backup.sh`, `scripts/restore.sh` | Back up and restore the database of the stack and a filesystem archive ([Backup and restore](backup.md)). |
 
