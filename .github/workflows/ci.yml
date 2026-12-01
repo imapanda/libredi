@@ -251,6 +251,10 @@ jobs:
               - 'packages/queue/**'
               - 'infra/postgres/**'
               - 'scripts/chaos-queue.sh'
+            database:
+              - *ts-shared
+              - 'packages/db/**'
+              - 'scripts/test-database.sh'
             # What the engine's fuzzing reads or runs on: the engine, its samples and registries.
             fuzz:
               - '.github/workflows/ci.yml'
