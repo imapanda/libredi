@@ -34,7 +34,7 @@ kept. `libredi test <mapping>` runs the fixtures of a mapping with the pool
 
 | Limit | Default | Enforced by | Code |
 | --- | --- | --- | --- |
-| `$eval`, `$now`, `$millis`, `$random`, `$shuffle` | refused | the compiler, which looks in the syntax tree for those the expression reads without binding them itself, even in a branch never taken; they are also replaced by functions that throw when reached | `UNAVAILABLE_FUNCTION` |
+| `$eval`, `$now`, `$millis`, `$random`, `$shuffle` | refused | the compiler, which looks in the syntax tree for those the expression reads where it has not bound them itself (following its scopes: a block after a `:=`, a function for its parameters, a path for `@$` and `#$`), even in a branch never taken; they are also replaced by functions that throw when reached | `UNAVAILABLE_FUNCTION` |
 | Time for one document | 1,000 ms (`timeoutMs`) | JSONata, between two steps of an evaluation, and the runner between two fields; the pool terminates a worker that has not answered 100 ms (`graceMs`) after the limit | `TIMEOUT` |
 | Recursion depth | 500 nested evaluations (`maxDepth`), about 100 levels of a recursive function | JSONata | `TOO_DEEP` |
 | Sequence length | 1,000,000 items (`maxSequence`), ranges `[1..n]` included | JSONata | `TOO_LONG` |
