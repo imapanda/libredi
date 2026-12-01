@@ -20,7 +20,11 @@ export function fakeApi() {
     alerts: new Map<string, Schemas["AlertSettingsView"]>(),
     /** Bodies of the PUTs of alert settings, as sent (secrets included). */
     alertUpdates: [] as Schemas["AlertSettingsUpdate"][],
+    /** Newest last, as the api appends them. */
+    audit: [] as Schemas["AuditEntry"][],
   };
+  /** The Libredi-Client header of each call. */
+  const clients: (string | null)[] = [];
   const alertsOf = (environment: string): Schemas["AlertSettingsView"] =>
     config.alerts.get(environment) ?? {
       environment: environment as "test" | "production",
@@ -62,6 +66,7 @@ export function fakeApi() {
     const url = new URL(String(input), "http://console.test");
     const method = init?.method ?? "GET";
     calls.push(`${method} ${url.pathname}${url.search}`);
+    clients.push(new Headers(init?.headers).get("libredi-client"));
     if (offline) throw new TypeError("Failed to fetch");
     const path = url.pathname.replace(/^\/api/, "");
     if (path === "/readyz") {
@@ -102,6 +107,20 @@ export function fakeApi() {
       if (path.endsWith("/alert-settings")) return json(200, alertsOf(environment ?? ""));
     }
     if (me.role !== "admin") return problem(403, "Forbidden");
+    if (path === "/audit" && method === "GET") {
+      const query = url.searchParams;
+      const limit = Number(query.get("limit") ?? "50");
+      const cursor = query.get("cursor");
+      const newest = [...config.audit].reverse();
+      const start = cursor === null ? 0 : newest.findIndex((e) => e.id === cursor) + 1;
+      const matching = newest
+        .slice(start)
+        .filter((e) => !query.has("action") || e.action === query.get("action"))
+        .filter((e) => !query.has("environment") || e.environment === query.get("environment"));
+      const page = matching.slice(0, limit);
+      const next = matching.length > limit ? (page.at(-1)?.id ?? null) : null;
+      return json(200, { items: page, nextCursor: next });
+    }
     if (path.endsWith("/alert-settings") && method === "PUT") {
       const update = body() as unknown as Schemas["AlertSettingsUpdate"];
       config.alertUpdates.push(update);
@@ -258,6 +277,7 @@ export function fakeApi() {
   return {
     fetch,
     calls,
+    clients,
     config,
     add,
     addMessage,
