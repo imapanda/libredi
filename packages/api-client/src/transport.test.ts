@@ -97,6 +97,38 @@ describe("the API client", () => {
     await expect(client.getHealth()).rejects.toMatchObject({ name: "ApiError", status: 0 });
   });
 
+  it("sends header parameters and binary bodies as they are", async () => {
+    const message = { id: "m" };
+    const { fetch, calls } = fakeFetch(() => json(message, 201));
+    const client = createApiClient({ baseUrl: "/api", fetch });
+    const bytes = new TextEncoder().encode("UNA:+.? 'UNB+UNOC:3'");
+    await client.receiveMessage({
+      query: { environment: "test" },
+      headers: { "Idempotency-Key": "k-1" },
+      body: bytes,
+    });
+    const headers = new Headers(calls[0]?.init.headers);
+    expect(calls[0]?.url).toBe("/api/messages?environment=test");
+    expect(headers.get("idempotency-key")).toBe("k-1");
+    expect(headers.get("content-type")).toBe("application/octet-stream");
+    expect(calls[0]?.init.body).toBe(bytes);
+  });
+
+  it("returns the bytes of a binary result, and still reads problems as JSON", async () => {
+    const bytes = new Uint8Array([0, 1, 2, 255]);
+    const { fetch } = fakeFetch((url) =>
+      url.endsWith("/1/content")
+        ? new Response(bytes, { status: 200 })
+        : json({ type: "about:blank", title: "Not Found", status: 404 }, 404),
+    );
+    const client = createApiClient({ baseUrl: "/api", fetch });
+    await expect(client.getMessageContent({ params: { id: "1" } })).resolves.toEqual(bytes);
+    await expect(client.getMessageContent({ params: { id: "2" } })).rejects.toMatchObject({
+      status: 404,
+      problem: { title: "Not Found" },
+    });
+  });
+
   it("builds URLs with encoded path parameters and without undefined query values", () => {
     const route = { method: "GET", path: "/partners/{id}", statuses: [200] };
     expect(

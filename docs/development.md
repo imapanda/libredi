@@ -90,6 +90,14 @@ memory until the PostgreSQL repository lands with the M3 schema, so tokens creat
 are lost when the api restarts, and the bootstrap token of `.env` is registered again, for a new
 24 hours: only the PostgreSQL repository will remember that it was used up. Each replica also has
 its own tokens: run one api replica until then.
+`POST /api/messages?environment=test` (operator role) receives a file: the body is the file as
+is, whatever its content type, up to 50 MiB. The api archives the bytes, records the message,
+then answers 201; a retry with the same `Idempotency-Key` answers 200 with the same message, and
+a file received again is recorded as a `duplicate` of the original. A connector that has written
+the file to the archive itself posts a reference instead (`POST /api/messages/archived`, JSON with
+`archiveSha256`, `size`, `receivedAt`, `idempotencyKey`): the api checks the archive holds it, then
+records it the same way. Archive, duplicate keys and
+records are in memory until `@libredi/archive`, `@libredi/duplicates` and the M3 schema plug in.
 The other services are stubs that answer `GET /healthz` only. Business logic comes with the
 milestones of the [roadmap](roadmap.md).
 
