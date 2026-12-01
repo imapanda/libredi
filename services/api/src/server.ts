@@ -1,8 +1,12 @@
+import { existsSync } from "node:fs";
 import type { Server } from "node:http";
+import { fileURLToPath } from "node:url";
 import type { FastifyServerOptions } from "fastify";
 import { buildApp, ShutdownSignal } from "./app.ts";
 import { InMemoryTokenRepository } from "./auth/repository.ts";
 import { TokenService } from "./auth/service.ts";
+import { PooledFixtureRunner } from "./configuration/mappings.ts";
+import { ConfigurationService } from "./configuration/service.ts";
 import { IntakeService } from "./messages/intake.ts";
 import { databaseCheck } from "./readiness.ts";
 import { type PostgresStorage, postgresStorage } from "./storage/postgres.ts";
@@ -55,12 +59,20 @@ export async function createApiServer(
     }
   }
   const shutdown = new ShutdownSignal();
+  // The bundle of the image places the worker of the mapping pool next to main.js; from source,
+  // the pool finds its own.
+  const bundledWorker = new URL("./mapping-worker.js", import.meta.url);
+  const fixtures = new PooledFixtureRunner(
+    existsSync(fileURLToPath(bundledWorker)) ? { workerUrl: bundledWorker } : {},
+  );
+  const configuration = new ConfigurationService({ fixtures });
   const app = buildApp({
     logger,
     shutdown,
     tokens,
     readiness: { database: databaseCheck(env) },
     ...(intake === undefined ? {} : { intake }),
+    configuration,
   });
   await app.ready();
   if (!(await tokens.hasActiveAdmin())) {

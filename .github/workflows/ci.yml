@@ -192,6 +192,7 @@ jobs:
               - 'contracts/openapi/**'
               - 'packages/api-client/**'
               - 'packages/contracts/**'
+              - 'packages/mapping/**'
               - 'services/api/**'
             worker:
               - *ts-shared
