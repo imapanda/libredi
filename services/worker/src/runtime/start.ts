@@ -64,7 +64,7 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
     log({ level: "info", msg: "consuming", queue: name });
     return start(client as unknown as SqlClient, heartbeat as unknown as SqlClient);
   };
-  const onOutcome = (queue: string) => (outcome: { msgId: number; result: string }) =>
+  const onOutcome = (queue: string) => (outcome: { msgId: string; result: string }) =>
     log({ level: outcome.result === "done" ? "debug" : "info", msg: "job", queue, ...outcome });
   const pipeline = createPipeline({ store, archive, translator, flows, references });
   // Woken by pgmq's notifications as soon as a job is sent; polling when they are off or lost.
