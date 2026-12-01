@@ -21,8 +21,8 @@ the others; the latency of one order on an idle stack was not measured separatel
 200 is not a nominal load: a run at a steady rate is still to do.
 
 Two defects showed up, both described below: one order in about 180 per mapping thread failed with
-`OUT_OF_MEMORY` (a translator bug, now understood), and an ERP format that names every file the
-same makes the next order fail while the ERP has not taken the previous file.
+`OUT_OF_MEMORY` (a bug of the mapping pool, fixed in #330), and an ERP format that names every
+file the same makes the next order fail while the ERP has not taken the previous file.
 
 ## How it was measured
 
@@ -132,8 +132,8 @@ fails with `OUT_OF_MEMORY`.
 with a new copy of the object: `OUT_OF_MEMORY` at calls 179 and 356. With the same object 400
 times: none.
 
-**Fix**: key the cache by the content of the mapping (its JSON), with a bound. This goes in a
-pull request of its own, with this reproduction as its test.
+**Fix**: #330 keys the cache by the content of the mapping (its JSON), with a bound, and turns
+this reproduction into its test.
 
 ### An ERP format that names every file the same
 
