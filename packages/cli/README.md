@@ -1,11 +1,12 @@
 # @libredi/cli
 
-The `libredi` command line program. Today it has four commands:
+The `libredi` command line program. Today it has five commands:
 
 | Command | What it does |
 | --- | --- |
 | `libredi inspect <file>` | Shows the interchanges, messages and segments of an EDIFACT file and what is wrong with it, as text or as JSON ([#52](https://github.com/imapanda/libredi/issues/52)) |
 | `libredi convert <input>...` | Converts an EDIFACT file into the files of the ERP, or the files of the ERP into an EDIFACT interchange, through a flow ([#71](https://github.com/imapanda/libredi/issues/71)) |
+| `libredi compare <ours> <theirs>` | Compares the ERP files that two tools wrote for the same messages, such as Libredi and the provider it replaces, field by field, as text or as JSON ([#161](https://github.com/imapanda/libredi/issues/161)) |
 | `libredi test <mapping>` | Runs the fixtures of a mapping in the sandbox and shows how the output differs from what they expect ([#62](https://github.com/imapanda/libredi/issues/62)) |
 | `libredi registry build` | Builds the EDIFACT definition registry from the UN/ECE directories ([Registry generator](../../docs/registry-generator.md)) |
 
@@ -254,11 +255,77 @@ libredi convert despatch.csv --flow examples/flows/csv-to-desadv/flow.yaml \
 | 0 | Converted |
 | 1 | The input is not valid (its issues are listed), is another message, a mapping fails (which one, the error and the field), or what is built is not valid (its issues are listed): nothing is written |
 | 2 | The command line is wrong: no input, no `--flow` or `--registry`, an outbound flow without `--reference`, the wrong number of files, several output files and no `--output` |
-| 3 | A file, the flow, a mapping, the format or a registry cannot be read or is not valid |
+| 3 | A file, the flow, a mapping, the format or a registry cannot be read or is not valid, or the mappings and the format of the flow do not fit (checked when the flow is loaded: see [`contracts/flow`](../../contracts/flow/README.md#the-chain)) |
 | 4 | Something else went wrong: the output cannot be written, or a bug |
 
 The interchange reference is given each time: allocating it without gaps, per partner and
 environment, is the numbering of M3.
+
+## `libredi compare`
+
+```text
+libredi compare <ours> <theirs> (--flow <flow> | --format <format>) [--file <name>]
+                [--sort <record>=<column>,...]... [--ignore <column>]... [--pair-by <how>]
+                [--json] [--limit <n>]
+```
+
+Compares the files of a CSV or fixed-width ERP format that two tools wrote for the same messages:
+during a pilot, what Libredi writes and what the EDI provider it replaces writes. The format comes
+from the flow, or from `--format`. Both files are read with it, record by record, and each value is
+normalized before it is compared, so that only what changes a value is a difference:
+
+- the byte order mark and the line endings (CRLF or LF) are not part of a value;
+- a fixed-width value is taken out of its padding, and implied decimals are read;
+- a decimal or integer column is compared as a number: `12,50`, `12.5` and `0012.500` are equal;
+  a text column is compared as written;
+- `--sort line=GTIN` sorts, on both sides, the records of type `line` that follow each other, by
+  the columns given, for records whose order carries no meaning; records of other types stay
+  where they are;
+- `--ignore CREATED` (every record type) or `--ignore header.CREATED` (one) leaves a column out:
+  a time of creation, a number each tool gives on its own.
+
+The records are then aligned (a shortest edit script, so that a missing line does not make every
+line after it different), and two records of the same type at the same place are compared column
+by column. Each difference has the record type and the line in each file, and for a field the
+column, its number and the two values as written; a record that only one file has is listed with
+its values. Above 2,000 edits, the files are compared line by line, and the report says so.
+
+Two folders are compared file by file: by name, or with `--pair-by header.ORDER_NO` by the value
+of that column in the first record of that type of each file, for a provider that names its files
+its own way. The report ends with how many pairs are identical, different, in one folder only, or
+not readable (a file that does not follow the format, has no reference or the reference of another).
+With a format of several files, each file is the file of the format whose name ends its name, or
+the one `--file` names.
+
+```bash
+libredi compare out/po-0100.orders.csv provider/po-0100.csv --flow examples/flows/orders-to-csv/flow.yaml
+libredi compare out/ provider/ --flow examples/flows/orders-to-csv/flow.yaml \
+  --pair-by header.ORDER_NO --sort line=LINE --json > report.json
+```
+
+```text
+PO-1 (po-1.orders.csv / 0001.orders.csv): identical (4 records)
+PO-2 (po-2.orders.csv / 0002.orders.csv): 1 difference (4 records)
+  line 2, line, column 6 QUANTITY: ours "12", theirs "13"
+PO-3 (po-3.orders.csv): only in ours
+Identical: 1, different: 1, only in ours: 1, only in theirs: 0, not readable: 0.
+```
+
+The JSON has `result` (`identical` or `different`), `summary` (the counts) and `files`: for each,
+its `result` (`identical`, `different`, `onlyOurs`, `onlyTheirs` or `unreadable`), the paths, the
+reference when pairing by one, `records` (how many on each side) and `differences`, each with a
+`kind` (`field`, `onlyOurs` or `onlyTheirs`), as `compareFiles` of `@libredi/erp-formats` gives
+them. The text shows 50 differences per file (`--limit`); the JSON has all of them.
+
+| Status | Meaning |
+| --- | --- |
+| 0 | The files, or every pair of files, are the same once normalized |
+| 1 | They differ: a value, a record or a file one side only has, or a file that does not follow the format |
+| 2 | The command line is wrong, or `--sort`, `--ignore`, `--pair-by` or `--file` name what the format does not have |
+| 3 | A file, a folder, the flow or the format cannot be read or is not valid, or the format is JSON or XML |
+| 4 | Something else went wrong |
+
+Running it every day on the files of the day is a matter of operations, not of this command.
 
 ## Tests
 

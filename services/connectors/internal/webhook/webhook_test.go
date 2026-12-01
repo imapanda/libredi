@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
+	"github.com/imapanda/libredi/services/connectors/internal/egress"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 	"github.com/imapanda/libredi/services/connectors/internal/secret"
 )
@@ -78,6 +79,38 @@ func TestSendDoesNotRetryClientErrorsOrFollowRedirects(t *testing.T) {
 		if !errors.As(err, &se) || se.Status != status || res.Attempts != 1 || calls.Load() != 1 {
 			t.Fatalf("status %d: got %+v, %v after %d calls", status, res, err, calls.Load())
 		}
+	}
+}
+
+// Without a client of its own, the sender dials through the egress policy: a URL on the
+// internal network is refused before any request, at once, and a redirect is not followed.
+func TestSendGoesThroughTheEgressPolicy(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Location", "http://169.254.169.254/latest/meta-data/")
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer srv.Close()
+	t.Cleanup(egress.Reset)
+	s, err := NewSender(Config{URL: srv.URL, AllowHTTP: true, Secret: secret.Ref{Env: "HOOK_SECRET"}}, env, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Retry = fastRetry
+
+	egress.SetDefault(egress.Policy{})
+	res, err := s.Send(t.Context(), "k", "text/plain", []byte("x"))
+	if egress.Code(err) != "DESTINATION_FORBIDDEN" || res.Attempts != 1 || calls.Load() != 0 {
+		t.Fatalf("got %+v, %v after %d calls", res, err, calls.Load())
+	}
+
+	allowLocal, _ := egress.ParseAllow([]string{"127.0.0.0/8"})
+	egress.SetDefault(allowLocal)
+	res, err = s.Send(t.Context(), "k", "text/plain", []byte("x"))
+	var se StatusError
+	if !errors.As(err, &se) || se.Status != http.StatusFound || calls.Load() != 1 {
+		t.Fatalf("got %+v, %v after %d calls", res, err, calls.Load())
 	}
 }
 
