@@ -51,33 +51,22 @@ function apiFailure(error: unknown): ToolResult {
 }
 
 /**
- * Runs a tool, turns what the API refuses into words, and records the call in the API's audit log
- * under the caller's token (#138): the tool, its arguments (the API keeps short values only) and
- * whether it succeeded. A failure to record does not fail the tool.
+ * Runs a tool over an API client of its own, which tells the API the call comes from the MCP server
+ * and which tool made it: the API records it in its audit log under the caller's token (#138).
+ * What the API refuses comes back in words.
  */
 const guardedFor =
-  (api: LibrediApi) =>
+  (apiFor: (tool: string) => LibrediApi) =>
   (tool: string) =>
-  <Input extends object>(handler: (input: Input) => Promise<ToolResult>) =>
-  async (input: Input): Promise<ToolResult> => {
-    let outcome: ToolResult;
-    try {
-      outcome = await handler(input);
-    } catch (error) {
-      outcome = apiFailure(error);
-    }
-    try {
-      await api.recordMcpToolCall({
-        body: {
-          tool,
-          arguments: { ...input } as Record<string, unknown>,
-          outcome: outcome.isError === true ? "error" : "success",
-        },
-      });
-    } catch {
-      // The audit log is the API's: when it cannot be reached, the tool has already failed too.
-    }
-    return outcome;
+  <Input>(handler: (input: Input, api: LibrediApi) => Promise<ToolResult>) => {
+    const api = apiFor(tool);
+    return async (input: Input): Promise<ToolResult> => {
+      try {
+        return await handler(input, api);
+      } catch (error) {
+        return apiFailure(error);
+      }
+    };
   };
 
 const environment = z
@@ -100,11 +89,15 @@ export const STATISTICS_WINDOW = 1000;
 
 /**
  * The read tools of the remote MCP server, over the API of one caller: every call carries that
- * caller's token, so the API's roles decide what they may read.
+ * caller's token, so the API's roles decide what they may read. `apiFor` gives the client of one
+ * tool, which marks its calls with the tool's name.
  */
-export function createReadTools(api: LibrediApi, version = "0.0.0"): McpServer {
+export function createReadTools(
+  apiFor: (tool: string) => LibrediApi,
+  version = "0.0.0",
+): McpServer {
   const server = new McpServer({ name: "libredi", version }, { instructions: INSTRUCTIONS });
-  const guarded = guardedFor(api);
+  const guarded = guardedFor(apiFor);
 
   server.registerTool(
     "list_messages",
@@ -122,7 +115,7 @@ export function createReadTools(api: LibrediApi, version = "0.0.0"): McpServer {
       }),
       annotations: { readOnlyHint: true },
     },
-    guarded("list_messages")(async (input) => {
+    guarded("list_messages")(async (input, api) => {
       const page = await api.listMessages({
         query: {
           environment: input.environment,
@@ -147,7 +140,7 @@ export function createReadTools(api: LibrediApi, version = "0.0.0"): McpServer {
       inputSchema: z.object({ id: z.string().min(1).max(64).describe("The message id (a UUID).") }),
       annotations: { readOnlyHint: true },
     },
-    guarded("get_message")(async (input) =>
+    guarded("get_message")(async (input, api) =>
       result(untrusted(json(await api.getMessage({ params: { id: input.id } })))),
     ),
   );
@@ -161,7 +154,7 @@ export function createReadTools(api: LibrediApi, version = "0.0.0"): McpServer {
       inputSchema: z.object({}),
       annotations: { readOnlyHint: true },
     },
-    guarded("list_partners")(async () => {
+    guarded("list_partners")(async (_input, api) => {
       const { items } = await api.listPartners();
       return result(`${items.length} partners.\n${untrusted(json(items))}`);
     }),
@@ -176,7 +169,7 @@ export function createReadTools(api: LibrediApi, version = "0.0.0"): McpServer {
       inputSchema: z.object({ environment }),
       annotations: { readOnlyHint: true },
     },
-    guarded("list_flows")(async (input) => {
+    guarded("list_flows")(async (input, api) => {
       const { items } = await api.listFlows({ params: { environment: input.environment } });
       return result(`${items.length} flows in ${input.environment}.\n${untrusted(json(items))}`);
     }),
@@ -190,7 +183,7 @@ export function createReadTools(api: LibrediApi, version = "0.0.0"): McpServer {
       inputSchema: z.object({ environment }),
       annotations: { readOnlyHint: true },
     },
-    guarded("message_statistics")(async (input) => {
+    guarded("message_statistics")(async (input, api) => {
       const byState: Record<string, number> = {};
       const byDirection: Record<string, number> = {};
       const byPartner: Record<string, number> = {};

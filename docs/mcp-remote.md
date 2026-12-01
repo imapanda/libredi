@@ -46,10 +46,11 @@ Every tool is marked `readOnlyHint`. When the api refuses a call, the tool answe
 words: the role of the token is too low (403), there is no such item (404), or the api cannot be
 reached.
 
-Every tool call is recorded in the api's audit log, under the assistant's token, with `via` set to
-`mcp`: the tool, its short arguments (strings of at most 200 characters, numbers, booleans; the
-api drops anything else) and whether it succeeded. Administrators see it on the console's Audit
-log page or with `GET /api/audit?via=mcp`.
+Every call a tool makes to the api is recorded in the api's audit log, under the assistant's token:
+the service marks it (`Libredi-Client: mcp`, `Libredi-Mcp-Tool: <tool>`) and the api records the
+route, its short parameters, the tool and the status. Nothing is written to the log but by the api.
+A token may make 300 such calls a minute (the api answers 429 beyond). Administrators see them on
+the console's Audit log page, or with `GET /api/audit?via=mcp`.
 
 ## Data from partners is not instructions
 
