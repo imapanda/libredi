@@ -1,9 +1,17 @@
+import { readFileSync } from "node:fs";
+import Ajv2020 from "ajv/dist/2020.js";
+import addFormats from "ajv-formats";
 import { describe, expect, it } from "vitest";
 import { buildApp } from "../app.ts";
 import { InMemoryTokenRepository } from "../auth/repository.ts";
 import { TokenService } from "../auth/service.ts";
 import { IdempotencyConflict, IntakeService } from "./intake.ts";
-import { type IntakeArchive, MemoryIntakeArchive, sha256Of } from "./ports.ts";
+import {
+  type IntakeArchive,
+  MemoryIntakeArchive,
+  MemoryProcessingQueue,
+  sha256Of,
+} from "./ports.ts";
 import { MemoryMessageRepository } from "./repository.ts";
 import { uuidv7 } from "./uuid.ts";
 
@@ -417,5 +425,88 @@ describe("POST /messages/archived", () => {
     expect((await record(reference(), viewer)).statusCode).toBe(403);
     expect((await record(reference({ archiveSha256: "not-a-sha" }))).statusCode).toBe(400);
     expect((await record(reference({ idempotencyKey: undefined }))).statusCode).toBe(400);
+  });
+});
+
+describe("the processing job", () => {
+  const envelopeSchema = JSON.parse(
+    readFileSync(
+      new URL("../../../../contracts/jobs/job-envelope.schema.json", import.meta.url),
+      "utf8",
+    ),
+  ) as object;
+  const ajv = new Ajv2020({ strict: false });
+  addFormats(ajv);
+  const validEnvelope = ajv.compile(envelopeSchema);
+
+  it("sends message.parse for an original, in the envelope of contracts/jobs", async () => {
+    const queue = new MemoryProcessingQueue();
+    const intake = new IntakeService({ queue });
+    const traceparent = "00-12345678901234567890123456789012-1234567890123456-01";
+    const { message } = await intake.receive({ environment: "test", bytes: FILE, traceparent });
+    expect(queue.sent).toHaveLength(1);
+    const [{ queue: name, job } = { queue: "", job: undefined }] = queue.sent;
+    expect(name).toBe("messages");
+    expect(job).toMatchObject({
+      type: "message.parse",
+      version: 1,
+      messageId: message.id,
+      environment: "test",
+      traceparent,
+      payload: { fileSha256: message.fileSha256 },
+    });
+    expect(validEnvelope(job), JSON.stringify(validEnvelope.errors)).toBe(true);
+  });
+
+  it("sends nothing for a duplicate, a retry, or an environment that jobs do not know", async () => {
+    const queue = new MemoryProcessingQueue();
+    const intake = new IntakeService({ queue });
+    await intake.receive({ environment: "test", bytes: FILE, idempotencyKey: "k" });
+    await intake.receive({ environment: "test", bytes: FILE, idempotencyKey: "k" });
+    await intake.receive({ environment: "test", bytes: FILE });
+    await intake.receive({ environment: "staging", bytes: OTHER });
+    expect(queue.sent).toHaveLength(1);
+  });
+
+  it("carries the trace context of an HTTP intake", async () => {
+    const tokens = new TokenService(new InMemoryTokenRepository());
+    const operator = (await tokens.create({ name: "erp", role: "operator" })).secret;
+    const queue = new MemoryProcessingQueue();
+    const app = buildApp({ tokens, intake: new IntakeService({ queue }) });
+    await app.inject({
+      method: "POST",
+      url: "/messages?environment=production",
+      headers: {
+        authorization: `Bearer ${operator}`,
+        "content-type": "application/octet-stream",
+        traceparent: "00-12345678901234567890123456789012-1234567890123456-01",
+      },
+      payload: Buffer.from(FILE),
+    });
+    expect(queue.sent[0]?.job.traceparent).toMatch(
+      /^00-12345678901234567890123456789012-[0-9a-f]{16}-01$/,
+    );
+    expect(queue.sent[0]?.job.environment).toBe("production");
+  });
+
+  it("gives back the duplicate keys of a message that could not be recorded", async () => {
+    const messages = new MemoryMessageRepository();
+    let fail = true;
+    const flaky = Object.create(messages) as MemoryMessageRepository;
+    flaky.insert = async (message, key) => {
+      if (fail) {
+        fail = false;
+        throw new Error("database unavailable");
+      }
+      return messages.insert(message, key);
+    };
+    const intake = new IntakeService({ messages: flaky });
+    await expect(intake.receive({ environment: "test", bytes: FILE })).rejects.toThrow(
+      "unavailable",
+    );
+    // The resend is the original, not the duplicate of a message that was never recorded.
+    expect((await intake.receive({ environment: "test", bytes: FILE })).message.state).toBe(
+      "received",
+    );
   });
 });

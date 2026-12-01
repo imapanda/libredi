@@ -6,6 +6,7 @@ import {
 } from "@tanstack/react-router";
 import { Layout } from "./Layout.tsx";
 import { DashboardPage } from "./routes/DashboardPage.tsx";
+import { MessagesPage } from "./routes/MessagesPage.tsx";
 import { NotFoundPage } from "./routes/NotFoundPage.tsx";
 import { TokensPage } from "./routes/TokensPage.tsx";
 
@@ -15,13 +16,18 @@ const dashboardRoute = createRoute({
   path: "/",
   component: DashboardPage,
 });
+const messagesRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/messages",
+  component: MessagesPage,
+});
 const tokensRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/tokens",
   component: TokensPage,
 });
 
-const routeTree = rootRoute.addChildren([dashboardRoute, tokensRoute]);
+const routeTree = rootRoute.addChildren([dashboardRoute, messagesRoute, tokensRoute]);
 
 /** Code-based routes: no file-based route generation step to keep in sync. */
 export function createAppRouter(history?: RouterHistory) {

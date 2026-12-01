@@ -64,6 +64,18 @@ docker compose up --build --wait          # builds the images, starts, waits unt
 curl http://127.0.0.1:8080/api/healthz    # {"status":"ok","service":"api"}
 ```
 
+On a fresh Linux server (amd64 or arm64), `scripts/install.sh` does the same in one command, after
+checking Docker, Compose and Git, as a user allowed to use Docker (it never runs `sudo`):
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/imapanda/libredi/main/scripts/install.sh
+sh install.sh --check                      # only check the prerequisites
+sh install.sh --dir ~/libredi --port 8080  # the latest release, or main while there is none
+```
+
+Read the script before running it. It refuses a folder that exists, and `--version` installs a
+given tag or branch.
+
 `scripts/init-env.sh` copies `.env.example` to `.env` with a random PostgreSQL password, and never
 overwrites an existing `.env`. Keep that file out of Git and backed up with the database: the
 password is needed to reach the data.
