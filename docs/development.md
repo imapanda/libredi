@@ -62,7 +62,7 @@ access; only `connectors` can reach partners. `scripts/smoke-compose.sh` checks 
 | `packages/registry` | The registry generator ([docs](registry-generator.md)): downloads the UN/ECE directories, parses them into the EDIFACT definition registry of `contracts/registry/`, and checks the result. Tests use fictitious files only. |
 | `samples/edifact` | Fictitious EDIFACT interchanges with expected results, for the tokenizer, parser and validator. See its [README](../samples/edifact/README.md). |
 | `contracts/` | OpenAPI (`openapi/`), job JSON Schemas (`jobs/`), canonical documents (`canonical/`), the mapping format (`mapping/`), the ERP file formats (`erp-formats/`), the EDIFACT registry schema (`registry/`) and the partner overrides schema (`overrides/`), written before the code. See its [README](../contracts/README.md). |
-| `infra/postgres`, `infra/caddy` | Image of PostgreSQL with pgmq; configuration of the reverse proxy. |
+| `infra/postgres`, `infra/caddy` | Image of PostgreSQL with pgmq; image (Caddy built from its sources) and configuration of the reverse proxy. |
 | `compose.yaml`, `.env.example` | The stack on one machine. |
 | `tools/codegen` | Go module that pins the generators of the Go code (`oapi-codegen`, `go-jsonschema`). |
 | `scripts/` | `init-env.sh`, `new-admin-token.sh`, `check-pins.sh`, `check-derived-data.sh`, `generate-go.sh`, `smoke-image.sh`, `scan-image.sh`, `smoke-compose.sh`, `backup.sh`, `restore.sh`, `install.sh`. |
@@ -239,13 +239,28 @@ release and verified against a SHA-256 checksum. To upgrade, change the tag and 
 in [`infra/postgres/Dockerfile`](../infra/postgres/Dockerfile) and follow pgmq's
 `UPDATING.md`: the unversioned SQL install only supports a fresh database.
 
+## The reverse proxy image
+
+The `proxy` is Caddy built from its sources, not the image of Docker Hub: that one holds the binary
+of a release, whose compiled-in libraries (`golang.org/x/net`, ...) and Alpine packages are often
+fixed later, and the proxy is the one container that faces the network.
+[`infra/caddy/Dockerfile`](../infra/caddy/Dockerfile) builds the `main.go` and `go.mod` next to it
+(Caddy with the modules of its standard distribution, at the versions of `go.mod`), then copies the
+binary onto an Alpine that runs `apk upgrade`; `caddy version` runs during the build, and the
+binary keeps the one capability it needs, `cap_net_bind_service`, as a permitted capability, so it
+starts with `cap_drop: [ALL]`, `cap_add: [NET_BIND_SERVICE]` and `no-new-privileges`. To update
+Caddy, change its version in `go.mod` and run `go mod tidy` in `infra/caddy`; to take the fix of a
+library before Caddy does, `go get <module>@<version>` there. Dependabot proposes both, and the base
+images of the Dockerfile. `scripts/scan-image.sh proxy` fails on a high or critical vulnerability
+that has a fix, in the Compose job of the CI and every week.
+
 ## Versions to bump together
 
 | Pin | Where |
 | --- | --- |
 | Node.js | `.nvmrc`, `engines.node` in `package.json`, the two `FROM` lines of each TypeScript `Dockerfile`, `--target=node26` in each service's `build` script, the major of `@types/node` in `pnpm-workspace.yaml`, `.devcontainer/devcontainer.json`, this page |
 | pnpm | `packageManager` and `engines.pnpm` in `package.json`, the `npm install` line of each TypeScript `Dockerfile`, `.devcontainer/devcontainer.json`, this page |
-| Go | `go.mod` of `services/connectors` and of `tools/codegen`, the build `FROM` line of `services/connectors/Dockerfile`, `.devcontainer/devcontainer.json`, this page |
+| Go | `go.mod` of `services/connectors`, `tools/codegen` and `infra/caddy`, the build `FROM` line of `services/connectors/Dockerfile` and of `infra/caddy/Dockerfile`, `.devcontainer/devcontainer.json`, this page |
 | Biome | the `catalog:` of `pnpm-workspace.yaml` and the `$schema` URL of `biome.json` |
 
 Dependabot proposes the Docker and npm updates and leaves the other places alone, so
