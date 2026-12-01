@@ -208,6 +208,39 @@ describe("compileMapping", () => {
     expect(Object.keys(output)).toEqual(["__proto__"]);
   });
 
+  describe("refuses a mapping of the wrong shape with a message", () => {
+    it("instead of a TypeError", () => {
+      const cases: [unknown, string, string | null][] = [
+        [null, "A mapping is an object.", null],
+        [{}, "fields is an object of at least one field.", null],
+        [{ fields: null }, "fields is an object of at least one field.", null],
+        [{ fields: { a: 5 } }, "A field is an object.", "a"],
+        [{ fields: { a: { expression: 5 } } }, "An expression is text.", "a"],
+        [{ fields: { a: {} } }, "A field has either an expression or fields.", "a"],
+        [
+          { fields: { a: { forEach: "x", expression: "1" } } },
+          "forEach is text, in a field that has fields.",
+          "a",
+        ],
+        [
+          { fields: { a: { fields: { b: { fields: {} } } } } },
+          "fields is an object of at least one field.",
+          "a.b",
+        ],
+        [
+          { lookups: { units: { PCE: 1 } }, fields: { a: { expression: "1" } } },
+          "lookups holds tables of string keys to string values.",
+          null,
+        ],
+      ];
+      for (const [mapping, message, field] of cases) {
+        expect(() => compileMapping(mapping as never), JSON.stringify(mapping)).toThrow(
+          expect.objectContaining({ code: "INVALID_MAPPING", message, field }),
+        );
+      }
+    });
+  });
+
   describe("refuses the unavailable functions", () => {
     it.each(UNAVAILABLE_FUNCTIONS)("$%s, when the mapping is compiled", (name) => {
       const compile = () =>
@@ -226,12 +259,35 @@ describe("compileMapping", () => {
       }
     });
 
-    it("$now bound in one place and called in another, when it is reached", async () => {
-      const mapping = { fields: { a: { expression: "(function($now){ $now }(1); $now())" } } };
-      await expect(compileMapping(mapping).run({})).rejects.toMatchObject({
-        code: "UNAVAILABLE_FUNCTION",
-        field: "a",
-      });
+    it("$now bound in one place and called in another, when it is written", () => {
+      for (const expression of [
+        "(function($now){ $now }(1); $now())",
+        "($now := 1; 0) & $now()",
+        "false ? $now() : ($now := 1)",
+        "($x := $now(); $now := 1; $x)",
+        "(rows@$now.v; $now())",
+      ]) {
+        expect(() => compileMapping({ fields: { a: { expression } } }), expression).toThrow(
+          expect.objectContaining({ code: "UNAVAILABLE_FUNCTION", field: "a" }),
+        );
+      }
+    });
+
+    it("follows the scopes of names it may bind: blocks, parameters, paths, recursion", async () => {
+      const allowed: [string, unknown][] = [
+        ["($shuffle := 1; $shuffle + 1)", 2],
+        ["function($now){ $now + 1 }(1)", 2],
+        ["($f := function($n){ $n = 0 ? 0 : $f($n - 1) + 1 }; $f(3))", 3],
+        ["rows@$random.($random.v)", [1, 2]],
+      ];
+      for (const [expression, value] of allowed) {
+        expect(
+          await compileMapping({ fields: { a: { expression } } }).run({
+            rows: [{ v: 1 }, { v: 2 }],
+          }),
+          expression,
+        ).toEqual({ a: value });
+      }
     });
 
     it("$eval given another name, and in a forEach", () => {
