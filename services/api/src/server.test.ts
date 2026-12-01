@@ -72,6 +72,7 @@ describe("the api service over HTTP, through the generated client", () => {
     const retry = await admin.receiveMessage(intake);
     expect(retry.id).toBe(first.id);
     await expect(admin.getMessage({ params: { id: first.id } })).resolves.toEqual(first);
+    await expect(admin.getMessageContent({ params: { id: first.id } })).resolves.toEqual(body);
   });
 
   it("refuses an invalid PGPORT or LIBREDI_ADMIN_TOKEN at start-up", async () => {

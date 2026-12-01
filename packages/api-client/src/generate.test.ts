@@ -77,6 +77,24 @@ describe("generated operations", () => {
     expect(source).toContain('statuses: [201], body: "binary" }');
   });
 
+  it("give the bytes of a binary response", () => {
+    const source = generateOperations({
+      paths: {
+        "/files/{id}": {
+          get: {
+            operationId: "download",
+            parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+            responses: {
+              "200": { content: { "application/octet-stream": { schema: { type: "string" } } } },
+            },
+          },
+        },
+      },
+    });
+    expect(source).toContain("Promise<Uint8Array<ArrayBuffer>>");
+    expect(source).toContain('statuses: [200], result: "binary" }');
+  });
+
   it.each([
     [
       "an operation without operationId",

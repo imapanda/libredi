@@ -118,6 +118,29 @@ export function registerMessageRoutes(app: FastifyInstance, intake: IntakeServic
   );
 
   app.withTypeProvider<ZodTypeProvider>().get(
+    "/messages/:id/content",
+    {
+      config: { access: "viewer" },
+      schema: {
+        params: z.strictObject({ id: z.string() }),
+        response: { 200: z.instanceof(Uint8Array) },
+      },
+    },
+    async (request, reply) => {
+      const found = await intake.content(request.params.id);
+      if (found === undefined) {
+        return sendProblem(request, reply, 404, { detail: "There is no message with this id." });
+      }
+      const name = found.message.fileName ?? `${found.message.id}.bin`;
+      return reply
+        .type("application/octet-stream")
+        .header("content-disposition", `attachment; filename*=UTF-8''${encodeURIComponent(name)}`)
+        .header("cache-control", "private, no-store")
+        .send(Buffer.from(found.bytes));
+    },
+  );
+
+  app.withTypeProvider<ZodTypeProvider>().get(
     "/messages/:id",
     {
       config: { access: "viewer" },

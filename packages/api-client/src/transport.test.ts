@@ -114,6 +114,21 @@ describe("the API client", () => {
     expect(calls[0]?.init.body).toBe(bytes);
   });
 
+  it("returns the bytes of a binary result, and still reads problems as JSON", async () => {
+    const bytes = new Uint8Array([0, 1, 2, 255]);
+    const { fetch } = fakeFetch((url) =>
+      url.endsWith("/1/content")
+        ? new Response(bytes, { status: 200 })
+        : json({ type: "about:blank", title: "Not Found", status: 404 }, 404),
+    );
+    const client = createApiClient({ baseUrl: "/api", fetch });
+    await expect(client.getMessageContent({ params: { id: "1" } })).resolves.toEqual(bytes);
+    await expect(client.getMessageContent({ params: { id: "2" } })).rejects.toMatchObject({
+      status: 404,
+      problem: { title: "Not Found" },
+    });
+  });
+
   it("builds URLs with encoded path parameters and without undefined query values", () => {
     const route = { method: "GET", path: "/partners/{id}", statuses: [200] };
     expect(

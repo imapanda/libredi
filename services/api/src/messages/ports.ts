@@ -19,6 +19,8 @@ export interface IntakeArchive {
     content: Uint8Array,
     options?: { expectedSha256?: Sha256 },
   ): Promise<{ sha256: Sha256; size: number; created: boolean }>;
+  /** The bytes stored under this SHA-256; throws when they are missing or damaged. */
+  get(sha256: Sha256): Promise<Uint8Array>;
 }
 
 export class MemoryIntakeArchive implements IntakeArchive {
@@ -32,6 +34,14 @@ export class MemoryIntakeArchive implements IntakeArchive {
     const created = !this.objects.has(sha256);
     if (created) this.objects.set(sha256, new Uint8Array(content));
     return { sha256, size: content.byteLength, created };
+  }
+
+  async get(sha256: Sha256): Promise<Uint8Array> {
+    const bytes = this.objects.get(sha256);
+    if (bytes === undefined) throw new Error(`no object ${sha256} in the archive`);
+    // As @libredi/archive does: bytes that no longer match their address are refused.
+    if (sha256Of(bytes) !== sha256) throw new Error(`object ${sha256} is damaged`);
+    return new Uint8Array(bytes);
   }
 }
 
