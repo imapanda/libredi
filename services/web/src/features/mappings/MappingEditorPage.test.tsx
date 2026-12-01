@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { createMemoryHistory } from "@tanstack/react-router";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import axe from "axe-core";
 import { describe, expect, it, vi } from "vitest";
 import { App } from "../../App.tsx";
 import { I18nProvider } from "../../i18n/i18n.tsx";
@@ -227,6 +228,12 @@ describe("the completion of input paths", () => {
         .map((option) => option.textContent),
     ).toEqual(["unit", "value"]);
     expect(screen.getByText("Names offered: 2.")).toBeTruthy();
+    // The open list as an accessibility audit sees it (WCAG A and AA; contrast needs a layout).
+    const audit = await axe.run(document.documentElement, {
+      runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"] },
+      rules: { "color-contrast": { enabled: false } },
+    });
+    expect(audit.violations.map((violation) => violation.id)).toEqual([]);
     const first = within(list).getByRole("option", { name: "unit" });
     expect(first.getAttribute("aria-selected")).toBe("true");
     expect(expression.getAttribute("aria-activedescendant")).toBe(first.id);
