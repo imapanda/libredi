@@ -26,7 +26,7 @@ const outcomes = await processJobs(client, types, "parse", async (job, tx, { att
 });
 
 // Once the cause is fixed: dead letters back to their queue.
-await redrive(client, "parse", { select: (letter) => letter.error.name === "Error" });
+await redrive(client, "parse", { select: (letter) => letter.reason.startsWith("Error:") });
 ```
 
 ## Behaviour
@@ -36,9 +36,15 @@ await redrive(client, "parse", { select: (letter) => letter.error.name === "Erro
 | A job sent that does not follow the envelope or the schema of its type and version | `sendJob` throws an `InvalidJobError` with the problems; nothing reaches the queue |
 | The handler succeeds | The job is deleted (or archived, `done: "archive"`) in the handler's transaction |
 | The handler throws | Its writes are rolled back; the job comes back after a delay of 5 s, then 10, 20, 40... up to 1 hour, ±20 % at random so that failed jobs do not all come back together (`retry`) |
-| The handler throws a `PermanentError`, or the attempts run out (5 by default) | The job goes to the dead-letter queue `<queue>_dead`, with the queue, the attempts, the time and the error |
+| The handler throws a `PermanentError`, or the attempts run out (5 by default) | The job goes to the dead-letter queue `<queue>_dlq` as the letter `{id, message, reason, attempts}`, the same queue and letter as the Go connectors (#300); the letter is sent and the job deleted in one transaction (the letter keeps it). The letter follows `contracts/jobs/dead-letter.schema.json`; its `id`, like every job id here (`msgId`, `sendJob`), is pgmq's `bigint` as a string, so that no digit is lost past 2^53 |
+| A **poison** job: read more than `maxAttempts` times without finishing (its worker died each time, so no failure was recorded) | Dead-lettered without being run again |
+| A handler past `timeoutMs` (5 minutes) | It is told to stop (`delivery.signal`) and `processJobs` throws a `JobTimeoutError` without another query on that connection, which the handler may still be using: the service exits, its transaction rolls back with its connection, and the job comes back when its lease ends. Checked on PostgreSQL with a handler stuck in `pg_sleep` (`src/postgres.test.ts`, run by `scripts/chaos-queue.sh`) |
 | A job read that is not valid (sent by hand, an old version nobody reads) | Dead-lettered without being handled: it will never become valid |
-| The worker dies or takes longer than `visibilitySeconds` (30 s) | pgmq makes the job visible again: delivery is at least once, so handlers are idempotent |
+| The worker dies or takes longer than `visibilitySeconds` (30 s), its **lease** | Its transaction is rolled back with its connection, and pgmq makes the job visible again when the lease ends: another worker takes it, as attempt 2. Delivery is at least once, so handlers are idempotent |
+| A handler that may take longer than the lease | Pass `heartbeat`, a second connection: the lease is pushed back by `visibilitySeconds` every third of it while the handler runs, and stopped when it ends. A heartbeat that fails (a network blip) is tried again at the next tick; after 3 failures in a row (`HEARTBEAT_TRIES`, a whole lease), the handler is told to stop and the job comes back when its lease ends. A push that changes nothing means another worker has read the job: the lease is lost, and the handler is told to stop (`delivery.signal`, a `LeaseLostError`) |
+| A worker whose lease ended and whose job another worker read (**fencing**) | Every change it makes to the job (removal, archive, retry delay, release, heartbeat, dead letter) names the attempt it read (`read_ct`) and changes nothing for a later attempt. Its removal then removes nothing, its transaction rolls back (outcome `lost`): the effect of a job is committed once. The statements go to the queue's tables directly, which `api.grant_queue` gives to consumers (#237), since pgmq's functions take the id only |
+| The worker is stopped (`signal` aborted, from SIGTERM) | It reads no more jobs, finishes the job in hand, and hands the other jobs it had read back at once (`released`), rather than when their leases end. A released job keeps the read it was given in its attempts |
+| `consume` | Loops on `processJobs` until the signal is aborted, waiting `idleMs` (1 s) when the queue is empty, and returns at once when stopped during that wait. A failure of the database is thrown: the service exits and is restarted |
 | `redrive` | Moves dead letters (all, or those `select` chooses) back to their queue as new jobs, one transaction each, so a letter is either back or still dead |
 
 - **One transaction per job.** The handler gets the client inside the transaction that removes its
@@ -64,4 +70,29 @@ process, checked, and kept in memory (nothing is written to disk). The tests cov
 the schemas of jobs, a send rolled back with its transaction, a handler's writes committed with the
 removal of its job or rolled back with its failure, the delays of the retries, the dead-letter
 queue after the last attempt, a permanent failure, a job that is not valid, a redrive of the dead
-letters chosen, and a property of the backoff.
+letters chosen, fencing (a worker whose job another one read keeps nothing, and cannot release
+it), a poison job, a handler past its time limit, a heartbeat that finds its lease lost, a property
+of the backoff, and leases: the job of a worker killed after reading it is taken by another once
+its lease ends, a stopped worker finishes its job and hands the others back, `consume` returns at
+once when stopped, and the heartbeat pushes the lease and stops with the handler.
+
+## Chaos test
+
+`scripts/chaos-queue.sh` (and the CI job `Queue chaos`, when the queue, its database image or the
+script change) runs replicas of a worker (`chaos/consumer.ts`, each a process with its own
+connections and a heartbeat) on a real PostgreSQL with pgmq, while `chaos/chaos.ts` sends 3,000
+jobs and, every 150 to 400 ms, kills a replica (SIGKILL), stops one (SIGTERM), starts one, or
+removes one, between 2 and 6 replicas. Each job's effect is a row written in the transaction that
+removes the job, and the table has no unique key, so a job applied twice shows instead of being
+refused. When every job has had its effect, the test fails if one is lost, applied twice, left in
+the queue or dead-lettered, or if no replica was killed.
+
+Half the replicas have no heartbeat and make 3 % of their jobs last longer than the lease: another
+replica then reads those jobs, and the late commit of the slow one must be refused.
+
+A typical run: 3,000 jobs in 25 to 30 s, 70 to 90 replicas started, 30 to 50 killed, 30 to 40
+stopped, 120 to 190 jobs handled again, 5 to 20 late commits refused by the fence (counted on the
+replicas stopped cleanly only); nothing lost or applied twice. It is shown to catch what it is for:
+writing the effect on another connection than the job's transaction gives a job applied twice in a
+run of 2,000, and deleting with `pgmq.delete` without checking that this worker removed the job
+(as before fencing) gives 15 jobs applied twice in a run of 3,000.

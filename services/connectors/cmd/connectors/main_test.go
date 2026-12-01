@@ -100,3 +100,17 @@ func TestRunRejectsAnInvalidConfiguration(t *testing.T) {
 		t.Fatalf("exit code = %d, log %s", code, out.String())
 	}
 }
+
+func TestRunRejectsBadObservabilitySettings(t *testing.T) {
+	for key, value := range map[string]string{"LOG_LEVEL": "loud", "METRICS_PORT": "metrics"} {
+		env := func(k string) string {
+			if k == key {
+				return value
+			}
+			return ""
+		}
+		if code := run(nil, env, io.Discard); code != 2 {
+			t.Errorf("%s=%s: exit code %d, want 2", key, value, code)
+		}
+	}
+}
