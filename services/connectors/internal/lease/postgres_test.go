@@ -46,6 +46,13 @@ func TestPostgresLeaseIsExclusiveAcrossReplicas(t *testing.T) {
 	if ok, err := b.Acquire(ctx, key, "b/1", time.Minute); err != nil || ok {
 		t.Fatalf("b acquired a held lease: %v, %v", ok, err)
 	}
+	// The lease's session notices a dead peer in about a minute, not two hours.
+	for setting, want := range map[string]string{"tcp_keepalives_idle": "30", "tcp_keepalives_interval": "10", "tcp_keepalives_count": "3"} {
+		var got string
+		if err := a.lease("a/1").conn.QueryRow(ctx, "select setting from pg_settings where name = $1", setting).Scan(&got); err != nil || got != want {
+			t.Errorf("%s = %q, %v; want %s", setting, got, err, want)
+		}
+	}
 	if ok, err := a.Renew(ctx, key, "a/1", time.Minute); err != nil || !ok {
 		t.Fatalf("a renew: %v, %v", ok, err)
 	}
