@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -34,6 +35,7 @@ type Event struct {
 	Environment string     `json:"environment,omitempty"`
 	EndpointID  string     `json:"endpointId"`
 	Since       time.Time  `json:"since"`
+	Link        string     `json:"link"` // the endpoint in the console
 	NotAfter    *time.Time `json:"notAfter,omitempty"`
 	DaysLeft    *int       `json:"daysLeft,omitempty"`
 	// HostKeyFingerprint is the SSH key presented, for host-key-changed.
@@ -72,8 +74,9 @@ var DefaultThresholds = []int{30, 7, 1}
 type Checker struct {
 	Targets     []Target
 	Alerts      Alerts
-	Environment string
-	Thresholds  []int // DefaultThresholds when nil
+	Environment string // test or production
+	ConsoleURL  string // the console, for the link of each alert
+	Thresholds  []int  // DefaultThresholds when nil
 	Timeout     time.Duration
 	Leases      lease.Leaser
 	Owner       string
@@ -187,6 +190,10 @@ func (c *Checker) emit(ctx context.Context, e Event, parts ...string) error {
 		return nil
 	}
 	e.Type, e.Version, e.Environment, e.Since = "libredi.alert", 1, c.Environment, c.now().UTC()
+	e.Link = strings.TrimSuffix(c.ConsoleURL, "/") + "/endpoints/" + url.PathEscape(e.EndpointID)
+	if c.Environment != "" {
+		e.Summary = strings.ToUpper(c.Environment[:1]) + c.Environment[1:] + ": " + strings.ToLower(e.Summary[:1]) + e.Summary[1:]
+	}
 	if err := c.Alerts.Emit(ctx, e); err != nil {
 		return err
 	}

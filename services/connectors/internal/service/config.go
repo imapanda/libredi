@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"regexp"
 	"time"
@@ -143,8 +144,16 @@ func (c *Config) Validate() error {
 	if c.ArchiveDir == "" {
 		errs = append(errs, errors.New("archiveDir is required"))
 	}
-	if cc := c.CertificateCheck; cc != nil && !cc.Off && cc.Interval != 0 && cc.Interval < Duration(time.Minute) {
-		errs = append(errs, errors.New("certificateCheck.interval must be at least 1m"))
+	if cc := c.CertificateCheck; cc != nil && !cc.Off {
+		if cc.Interval != 0 && cc.Interval < Duration(time.Minute) {
+			errs = append(errs, errors.New("certificateCheck.interval must be at least 1m"))
+		}
+		if cc.Environment != "" && cc.Environment != "test" && cc.Environment != "production" {
+			errs = append(errs, errors.New("certificateCheck.environment must be test or production"))
+		}
+		if u, err := url.Parse(cc.ConsoleURL); cc.ConsoleURL != "" && (err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "") {
+			errs = append(errs, errors.New("certificateCheck.consoleUrl must be an http or https URL"))
+		}
 	}
 	if c.Deliver != nil && c.Database.IsZero() {
 		errs = append(errs, errors.New("deliver needs database"))

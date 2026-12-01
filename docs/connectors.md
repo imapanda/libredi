@@ -21,7 +21,7 @@ the file: each is `{"env": "NAME"}` or `{"file": "/run/secrets/name"}`.
 | `database` | PostgreSQL with pgmq: leases shared by the replicas, and the `transport.deliver` queue. Without it, leases hold in one process only: run a single replica |
 | `archiveDir` | The shared archive volume, with the layout of `@libredi/archive` |
 | `intake` | `url`, `token` (an operator API token) and `environment` of the api, whose `POST /messages/archived` records received files. Required when an endpoint polls |
-| `certificateCheck` | `interval` (12 h by default) or `off`: the checks of certificates and host keys, below |
+| `certificateCheck` | `interval` (12 h by default) or `off`, and the `environment` (`test` or `production`) and `consoleUrl` every alert names: the checks of certificates and host keys, below |
 | `deliver` | Takes `transport.deliver` jobs from `queue` (`connectors_deliver` by default) with `concurrency` workers. Needs `database`. The queues (`connectors_deliver`, its `_dlq`, and `worker_events` for the results) are created by the database migrations; the service checks they exist at start-up and stops with their names if not |
 | `endpoints` | The endpoints, below |
 
@@ -95,7 +95,8 @@ in and reads:
 An endpoint that cannot be reached is logged, not alerted: its polls and deliveries
 already fail. The alerts use the envelope of `contracts/alerts` (`type: libredi.alert`,
 `version`, a stable `id`, `kind`, `environment`, `since`, `summary`) with an endpoint as
-subject (`endpointId`, `notAfter`, `daysLeft`, `hostKeyFingerprint`) and the kinds
+subject (`endpointId`, `notAfter`, `daysLeft`, `hostKeyFingerprint`, a `link` to the
+endpoint in the console) and the kinds
 `certificate-expiring`, `certificate-expired`, `certificate-untrusted` and
 `host-key-changed`; they are written as error log lines until
 the alerts of the platform take endpoint incidents. `libredi_connector_certificate_days_left`

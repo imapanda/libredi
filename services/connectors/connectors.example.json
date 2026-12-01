@@ -16,7 +16,9 @@
     "concurrency": 4
   },
   "certificateCheck": {
-    "interval": "12h"
+    "interval": "12h",
+    "environment": "test",
+    "consoleUrl": "https://libredi.example.com"
   },
   "endpoints": [
     {

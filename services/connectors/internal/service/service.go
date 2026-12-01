@@ -163,12 +163,15 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 			if cc != nil && cc.Interval != 0 {
 				interval = time.Duration(cc.Interval)
 			}
-			env := ""
-			if cfg.Intake != nil {
-				env = cfg.Intake.Environment
+			env, console := "production", "http://localhost:8080"
+			if cc != nil && cc.Environment != "" {
+				env = cc.Environment
+			}
+			if cc != nil && cc.ConsoleURL != "" {
+				console = cc.ConsoleURL
 			}
 			checker := &certcheck.Checker{Targets: targets, Alerts: certcheck.LogAlerts{Log: log}, Environment: env,
-				Leases: leaser, Owner: owner, Log: log}
+				ConsoleURL: console, Leases: leaser, Owner: owner, Log: log}
 			if s.metrics != nil {
 				checker.Expiry = s.metrics.certDays
 			}

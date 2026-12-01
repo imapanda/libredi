@@ -18,6 +18,10 @@ import (
 type CertCheckConfig struct {
 	Interval Duration `json:"interval,omitempty"`
 	Off      bool     `json:"off,omitempty"`
+	// Environment (test or production, production by default) and ConsoleURL are what
+	// every alert says: contracts/alerts requires both.
+	Environment string `json:"environment,omitempty"`
+	ConsoleURL  string `json:"consoleUrl,omitempty"`
 }
 
 func pool(caFile string) (*x509.CertPool, error) {

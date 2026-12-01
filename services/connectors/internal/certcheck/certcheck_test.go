@@ -9,11 +9,13 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
 	"math/big"
 	"net"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -23,6 +25,7 @@ import (
 	"github.com/emersion/go-imap/v2/imapserver/imapmemserver"
 	"github.com/emersion/go-smtp"
 	ftpserver "github.com/fclairamb/ftpserverlib"
+	"github.com/santhosh-tekuri/jsonschema/v6"
 	"github.com/spf13/afero"
 	"golang.org/x/crypto/ssh"
 
@@ -104,7 +107,7 @@ func (r *recorder) kinds() []string {
 }
 
 func checker(targets []Target, rec *recorder, now func() time.Time) *Checker {
-	return &Checker{Targets: targets, Alerts: rec, Environment: "test", Leases: &lease.Memory{}, Owner: "r1",
+	return &Checker{Targets: targets, Alerts: rec, Environment: "test", ConsoleURL: "https://libredi.example.com", Leases: &lease.Memory{}, Owner: "r1",
 		Log: quiet, Now: now, Timeout: 5 * time.Second}
 }
 
@@ -148,7 +151,7 @@ func TestExpiredAndUntrustedCertificates(t *testing.T) {
 	if k := rec.kinds(); len(k) != 2 || k[0] != KindCertificateExpired || k[1] != KindCertificateUntrusted {
 		t.Fatalf("kinds %v", k)
 	}
-	if rec.events[1].Summary != "The certificate of endpoint unknown-ca is not trusted (unknown authority)." {
+	if rec.events[1].Summary != "Test: the certificate of endpoint unknown-ca is not trusted (unknown authority)." {
 		t.Fatalf("summary %q", rec.events[1].Summary)
 	}
 }
@@ -254,4 +257,68 @@ func TestUnreachableEndpointsDoNotAlert(t *testing.T) {
 	if err := checker([]Target{{Endpoint: "down", Protocol: ProtoTLS, Addr: addr}}, rec, time.Now).CheckOnce(t.Context()); err != nil || len(rec.events) != 0 {
 		t.Fatalf("%v, %+v", err, rec.events)
 	}
+}
+
+// Every kind of event validates against contracts/alerts/alert-event.schema.json.
+func TestEventsMatchTheAlertSchema(t *testing.T) {
+	c := jsonschema.NewCompiler()
+	c.AssertFormat()
+	path, err := filepath.Abs(filepath.Join("..", "..", "..", "..", "contracts", "alerts", "alert-event.schema.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema, err := c.Compile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expiring, _ := pki(t, time.Now().Add(-time.Hour), time.Now().Add(3*24*time.Hour))
+	expired, pool := pki(t, time.Now().Add(-48*time.Hour), time.Now().Add(-time.Hour))
+	other, _ := pki(t, time.Now().Add(-time.Hour), time.Now().Add(90*24*time.Hour))
+	_, key, _ := ed25519.GenerateKey(rand.Reader)
+	signer, _ := ssh.NewSignerFromKey(key)
+	sshCfg := &ssh.ServerConfig{NoClientAuth: true}
+	sshCfg.AddHostKey(signer)
+	ln := listen(t)
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() { _, _, _, _ = ssh.NewServerConn(conn, sshCfg); _ = conn.Close() }()
+		}
+	}()
+	rec := &recorder{}
+	ch := checker([]Target{
+		{Endpoint: "soon", Protocol: ProtoTLS, Addr: tlsServer(t, expiring), RootCAs: caOf(t, expiring)},
+		{Endpoint: "old", Protocol: ProtoTLS, Addr: tlsServer(t, expired), RootCAs: pool},
+		{Endpoint: "stranger", Protocol: ProtoTLS, Addr: tlsServer(t, other), RootCAs: pool},
+		{Endpoint: "rotated", Protocol: ProtoSSH, Addr: ln.Addr().String(), HostKeyFingerprint: "SHA256:previouskeypreviouskeypreviouskeypreviouske"},
+	}, rec, time.Now)
+	if err := ch.CheckOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.events) != 4 {
+		t.Fatalf("events %+v", rec.events)
+	}
+	for _, e := range rec.events {
+		raw, _ := json.Marshal(e)
+		var v any
+		_ = json.Unmarshal(raw, &v)
+		if err := schema.Validate(v); err != nil {
+			t.Errorf("%s does not match the schema: %v", raw, err)
+		}
+	}
+}
+
+// caOf returns the pool of the CA that signed cfg's certificate (its second certificate).
+func caOf(t *testing.T, cfg *tls.Config) *x509.CertPool {
+	t.Helper()
+	ca, err := x509.ParseCertificate(cfg.Certificates[0].Certificate[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := x509.NewCertPool()
+	p.AddCert(ca)
+	return p
 }
