@@ -23,6 +23,7 @@ the file: each is `{"env": "NAME"}` or `{"file": "/run/secrets/name"}`.
 | `intake` | `url`, `token` (an operator API token) and `environment` of the api, whose `POST /messages/archived` records received files. Required when an endpoint polls |
 | `sftpGateway` | The hook SFTPGo's upload action calls, served at `/hooks/sftpgo/upload`: `username` and `password` (a secret reference) of the action's HTTP basic credentials, and `partners`, the partner id of each SFTPGo user. Needs `intake` ([SFTP gateway](sftp-gateway.md)) |
 | `deliver` | Takes `transport.deliver` jobs from `queue` (`connectors_deliver` by default) with `concurrency` workers. Needs `database`. The queues (`connectors_deliver`, its `_dlq`, and `worker_events` for the results) are created by the database migrations; the service checks they exist at start-up and stops with their names if not |
+| `egress` | `allow`: the internal destinations endpoints may reach, as CIDRs, addresses or host names ([outbound destinations](#outbound-destinations)) |
 | `endpoints` | The endpoints, below |
 
 ## Endpoints
@@ -64,6 +65,37 @@ dead-lettered at once. Retries do not duplicate: the SFTP and FTP pushes and the
 folder find the same bytes already there; webhooks carry the message id as
 `Idempotency-Key`; mails carry a Message-ID derived from it.
 
+## Outbound destinations
+
+A configured address (an SFTP or FTP host, a mail server, a webhook URL) must not become a
+way into the internal network: every connection the endpoints open goes through one
+destination guard, `services/connectors/internal/egress`. The api intake and the database
+are internal by design and do not go through it.
+
+The guard refuses by default the loopback (`127.0.0.0/8`, `::1`), private (RFC 1918
+`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, carrier-grade NAT `100.64.0.0/10`, ULA
+`fc00::/7`), link-local (`169.254.0.0/16`, `fe80::/10`) and cloud metadata
+(`169.254.169.254`, `fd00:ec2::254`) addresses, and the unspecified, documentation,
+benchmarking, multicast and reserved ones. IPv4-mapped and NAT64 (`64:ff9b::/96`)
+addresses are checked as the IPv4 address they reach.
+
+The check runs in `net.Dialer.Control`, on the address the connection is about to be made
+to, after name resolution: a name that resolves to a public address when it is configured
+and to an internal one at delivery time (DNS rebinding) is refused just the same. Webhooks
+never follow redirects. A refused connection is not retried: the delivery fails at once
+with the code `DESTINATION_FORBIDDEN` and a generic text that does not tell which address
+the name resolved to.
+
+To reach an ERP or a partner over a private network, list it under `egress.allow`:
+
+```json
+"egress": { "allow": ["10.20.0.0/16", "192.168.1.10", "erp.internal"] }
+```
+
+A CIDR or an address opens that network whatever name leads to it; a host name is trusted
+whatever it resolves to, so name only hosts whose DNS you control. An invalid entry stops
+the start-up like any other configuration error.
+
 ## Results
 
 When a delivery job ends, delivered or given up on, the service sends a
@@ -74,9 +106,9 @@ that lost the job's lease sends none. The envelope names the message; the payloa
 the `deliveryId` (the id of the `transport.deliver` job in its queue), the file delivered
 (`archiveSha256`), the outcome (`delivered` or `failed`), the time and the attempt. A
 failure has a code (`UNKNOWN_ENDPOINT`, `INVALID_JOB`, `FILE_UNAVAILABLE`, `CONFLICT`,
-`REJECTED`, `UNREACHABLE`, `WORKER_STOPPED`) and a generic text: no data from the file or
-the partner's answer, which stays in the debug logs. A job given back for a retry has no
-result yet.
+`DESTINATION_FORBIDDEN`, `REJECTED`, `UNREACHABLE`, `WORKER_STOPPED`) and a generic text:
+no data from the file or the partner's answer, which stays in the debug logs. A job given
+back for a retry has no result yet.
 
 ## Observability
 
