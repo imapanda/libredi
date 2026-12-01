@@ -1,7 +1,7 @@
 #!/bin/sh
 # Starts the whole stack with three workers and checks the acceptance criteria:
 # everything healthy, no service port on the host, routes through the proxy, network
-# isolation, pgmq working.
+# isolation, pgmq working, a backup restored.
 # Runs in its own Compose project, so it never touches a developer's data.
 #
 #   scripts/smoke-compose.sh            (WORKERS=5 LIBREDI_PORT=18081 to change the defaults)
@@ -83,8 +83,21 @@ check_route /healthz ok
 check_route /api/healthz '{"status":"ok","service":"api"}'
 check_route /mcp/healthz '{"status":"ok","service":"mcp"}'
 
-code=$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 5 "$base/worker/healthz")
-[ "$code" = 404 ] || fail "internal service worker is reachable through the proxy (HTTP $code)"
+# The console answers every other path with its index page (client-side routing).
+for path in / /tokens; do
+  page=$(curl --fail --silent --show-error --max-time 5 "$base$path") || fail "GET $path failed"
+  case "$page" in
+    *'<div id="root">'*) ;;
+    *) fail "GET $path did not return the console" ;;
+  esac
+done
+
+# The console answers every other path with its page, so the check is on the body: the
+# worker's own health answer must never come through.
+body=$(curl --silent --max-time 5 "$base/worker/healthz")
+case "$body" in
+  *'"service":"worker"'*) fail "internal service worker is reachable through the proxy" ;;
+esac
 
 code=$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 5 \
   --header 'Host: attacker.example' "$base/api/healthz")
@@ -115,4 +128,26 @@ SQL
 )
 echo "$queued" | grep -qx world || fail "pgmq did not return the message it was sent: $queued"
 
-echo "OK: $workers workers healthy, no service port on the host, routes, isolation and pgmq working"
+# Backup and restore: a table and an archive object survive their loss.
+psql_smoke() {
+  docker compose exec -T postgres psql --username=libredi --dbname=libredi \
+    --set=ON_ERROR_STOP=1 --tuples-only --no-align --quiet "$@"
+}
+saved=$(mktemp -d)
+psql_smoke --command="create table smoke_backup (note text); insert into smoke_backup values ('kept');"
+sum=$(printf 'UNB+UNOA:3' | sha256sum | cut -d' ' -f1)
+object="$saved/archive/objects/$(echo "$sum" | cut -c1-2)/$(echo "$sum" | cut -c3-4)/$sum"
+mkdir -p "$(dirname "$object")"
+printf 'UNB+UNOA:3' >"$object"
+scripts/backup.sh --out "$saved/backup" --archive "$saved/archive" >/dev/null ||
+  fail "scripts/backup.sh failed"
+psql_smoke --command="drop table smoke_backup;"
+rm "$object"
+scripts/restore.sh "$saved/backup" --archive "$saved/archive" --yes >/dev/null ||
+  fail "scripts/restore.sh failed"
+[ "$(psql_smoke --command='select note from smoke_backup;')" = kept ] ||
+  fail "the restored database lacks the row it was backed up with"
+[ "$(cat "$object")" = 'UNB+UNOA:3' ] || fail "the restored archive lacks its object"
+chmod -R u+w "$saved" && rm -r "$saved"
+
+echo "OK: $workers workers healthy, no service port on the host, routes, isolation, pgmq, backup and restore working"

@@ -19,6 +19,7 @@ interface Service {
   read_only?: boolean;
   cap_drop?: string[];
   security_opt?: string[];
+  depends_on?: Record<string, { condition: string }>;
 }
 
 const root = (path: string) => fileURLToPath(new URL(`../../../${path}`, import.meta.url));
@@ -74,6 +75,14 @@ describe("the tls profile of compose.yaml", () => {
   it("mounts the routes that the plain proxy mounts, so that both route the same way", () => {
     expect(tls.volumes).toContain("./infra/caddy/routes.caddy:/etc/caddy/routes.caddy:ro");
     expect(plain.volumes).toContain("./infra/caddy/routes.caddy:/etc/caddy/routes.caddy:ro");
+  });
+
+  it("waits for the services it routes to, as the plain proxy does", () => {
+    expect(Object.keys(plain.depends_on ?? {}).sort()).toEqual(["api", "mcp", "web"]);
+    expect(tls.depends_on).toEqual(plain.depends_on);
+    for (const upstream of ["api", "mcp", "web"]) {
+      expect(text("infra/caddy/routes.caddy")).toMatch(new RegExp(`name ${upstream}\\n`));
+    }
   });
 });
 

@@ -137,11 +137,9 @@ COMPOSE_PROFILES=tls docker compose up --wait
 
 ### Backup
 
-The state is the PostgreSQL database. Until the backup tooling of milestone 7, a dump does it:
-
-```bash
-docker compose exec -T postgres pg_dump --username=libredi --format=custom libredi > libredi.dump
-```
+The state is the PostgreSQL database, and the archive once there is one.
+`scripts/backup.sh` and `scripts/restore.sh` back them up and restore them, checking every file:
+see [Backup and restore](backup.md).
 
 ### Remove
 

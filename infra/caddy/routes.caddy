@@ -50,9 +50,20 @@
 		}
 
 		# worker, translator and connectors are internal: they are not routed.
+		# Everything else is the console, whose own server answers unknown paths with its page.
 		handle {
-			root * /srv/placeholder
-			file_server
+			reverse_proxy {
+				dynamic a {
+					name web
+					port 8080
+					refresh 5s
+				}
+				lb_policy round_robin
+				lb_try_duration 3s
+				lb_try_interval 250ms
+				fail_duration 10s
+				max_fails 3
+			}
 		}
 	}
 
