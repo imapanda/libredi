@@ -236,9 +236,9 @@ export class PgEndpointDirectory implements EndpointDirectory {
     const [row] = (
       await this.#pool.query<{ partner_id: string | null }>(
         `SELECT en.partner_id::text AS partner_id
-         FROM api.endpoints en JOIN api.environments e ON e.id = en.environment_id
-         WHERE e.key = $1 AND (en.name = $2 OR en.id::text = $2) AND en.enabled
-         ORDER BY en.name = $2 DESC LIMIT 1`,
+          FROM api.endpoints en JOIN api.environments e ON e.id = en.environment_id
+          WHERE e.key = $1 AND (en.name = $2 OR en.id::text = $2) AND en.enabled
+          ORDER BY en.name = $2 DESC LIMIT 1`,
         [environment, endpointId],
       )
     ).rows;
