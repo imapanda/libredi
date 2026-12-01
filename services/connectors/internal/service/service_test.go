@@ -51,23 +51,36 @@ func TestLoadReportsMistakes(t *testing.T) {
 	}
 }
 
-// fakeIntake records what the api would receive.
+// fakeIntake follows POST /messages/archived: it checks the archive holds the object with
+// that size, as the api does, and records the request.
 type fakeIntake struct {
-	mu    sync.Mutex
-	files map[string]string // idempotency key -> body
-	names []string
+	mu       sync.Mutex
+	archive  archive.Archive
+	received []archivedFile
 }
 
 func (f *fakeIntake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	body, _ := io.ReadAll(r.Body)
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if r.Header.Get("Authorization") != "Bearer intake-token" || r.URL.Query().Get("environment") != "test" {
-		w.WriteHeader(http.StatusUnauthorized)
+	var a archivedFile
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if r.URL.Path != "/messages/archived" || r.Header.Get("Authorization") != "Bearer intake-token" || dec.Decode(&a) != nil {
+		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
-	f.files[r.Header.Get("Idempotency-Key")] = string(body)
-	f.names = append(f.names, r.URL.Query().Get("fileName"))
+	obj, err := f.archive.Get(r.Context(), archive.Ref(a.ArchiveSha256))
+	if err != nil {
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		return
+	}
+	n, _ := io.Copy(io.Discard, obj)
+	_ = obj.Close()
+	if n != a.Size {
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.received = append(f.received, a)
 	w.WriteHeader(http.StatusCreated)
 	_, _ = io.WriteString(w, `{"id":"0b0a5f5e-5d0c-4f43-9d52-4a3f0d9d7a11"}`)
 }
@@ -101,7 +114,7 @@ func TestServiceReceivesAndDelivers(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	api := &fakeIntake{files: map[string]string{}}
+	api := &fakeIntake{archive: &archive.Filesystem{Root: filepath.Join(root, "archive")}}
 	apiSrv := httptest.NewServer(api)
 	defer apiSrv.Close()
 
@@ -151,11 +164,11 @@ func TestServiceReceivesAndDelivers(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(src, "invoice.csv"), []byte("a;b\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the intake", func() bool { api.mu.Lock(); defer api.mu.Unlock(); return len(api.files) == 1 })
-	for key, body := range api.files {
-		if !strings.HasPrefix(key, "connectors:erp-out:") || body != "a;b\n" || api.names[0] != "invoice.csv" {
-			t.Fatalf("intake got %q = %q (%v)", key, body, api.names)
-		}
+	eventually(t, "the intake", func() bool { api.mu.Lock(); defer api.mu.Unlock(); return len(api.received) == 1 })
+	got := api.received[0]
+	if !strings.HasPrefix(got.IdempotencyKey, "connectors:erp-out:") || got.Size != 4 || got.Environment != "test" ||
+		got.EndpointID != "erp-out" || got.RemoteName != filepath.Join(src, "invoice.csv") || got.ReceivedAt == "" {
+		t.Fatalf("intake got %+v", got)
 	}
 
 	// Out: transport.deliver jobs to a drop folder (twice: the retry is idempotent) and a webhook.

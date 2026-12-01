@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
@@ -15,37 +14,44 @@ import (
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
 
-// intake hands received files to the api's message intake (POST /messages), which
-// records a message for them. The idempotency key is the endpoint and the content, so a
-// file received again (a poll that crashed before removing it) gives the same message.
+// intake records received files as messages through the api's intake by reference,
+// POST /messages/archived: the file is already in the shared archive, so only its
+// reference travels (ADR 10, section 4). The api checks that the object exists with this
+// size. The idempotency key is the endpoint and the content, so a file received again (a
+// poll that crashed before removing it) gives the same message.
 type intake struct {
 	url, token, environment string
-	archive                 archive.Archive
 	client                  *http.Client
+	now                     func() time.Time
 }
 
-func (in *intake) receive(ctx context.Context, endpoint, partner, fileName string, ref archive.Ref) error {
-	r, err := in.archive.Get(ctx, ref)
-	if err != nil {
-		return err
-	}
-	body, err := io.ReadAll(r)
-	_ = r.Close()
-	if err != nil {
-		return err
-	}
-	q := url.Values{"environment": {in.environment}, "fileName": {fileName}}
-	if partner != "" {
-		q.Set("partnerId", partner)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		strings.TrimSuffix(in.url, "/")+"/messages?"+q.Encode(), bytes.NewReader(body))
+// archivedFile is the ArchivedFile schema of contracts/openapi/api.yaml.
+type archivedFile struct {
+	Environment    string `json:"environment"`
+	ArchiveSha256  string `json:"archiveSha256"`
+	Size           int64  `json:"size"`
+	ReceivedAt     string `json:"receivedAt"`
+	IdempotencyKey string `json:"idempotencyKey"`
+	EndpointID     string `json:"endpointId,omitempty"`
+	PartnerID      string `json:"partnerId,omitempty"`
+	RemoteName     string `json:"remoteName,omitempty"`
+}
+
+func (in *intake) receive(ctx context.Context, endpoint, partner, remoteName string, ref archive.Ref, size int64) error {
+	body, err := json.Marshal(archivedFile{
+		Environment: in.environment, ArchiveSha256: string(ref), Size: size,
+		ReceivedAt: in.now().UTC().Format(time.RFC3339Nano), IdempotencyKey: "connectors:" + endpoint + ":" + string(ref),
+		EndpointID: endpoint, PartnerID: partner, RemoteName: remoteName,
+	})
 	if err != nil {
 		return retry.Permanent(err)
 	}
-	req.Header.Set("Content-Type", "application/octet-stream")
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimSuffix(in.url, "/")+"/messages/archived", bytes.NewReader(body))
+	if err != nil {
+		return retry.Permanent(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+in.token)
-	req.Header.Set("Idempotency-Key", "connectors:"+endpoint+":"+string(ref))
 	resp, err := in.client.Do(req)
 	if err != nil {
 		return err
@@ -63,16 +69,16 @@ func (in *intake) receive(ctx context.Context, endpoint, partner, fileName strin
 	}
 	err = fmt.Errorf("intake answered %d", resp.StatusCode)
 	if resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != http.StatusRequestTimeout && resp.StatusCode != http.StatusTooManyRequests {
-		return retry.Permanent(err)
+		return retry.Permanent(err) // 422: the object is missing or of another size
 	}
 	return err
 }
 
-func newIntake(c *IntakeConfig, getenv func(string) string, a archive.Archive) (*intake, error) {
+func newIntake(c *IntakeConfig, getenv func(string) string) (*intake, error) {
 	token, err := c.Token.Resolve(getenv)
 	if err != nil {
 		return nil, err
 	}
-	return &intake{url: c.URL, token: string(token), environment: c.Environment, archive: a,
-		client: &http.Client{Timeout: 60 * time.Second}}, nil
+	return &intake{url: c.URL, token: string(token), environment: c.Environment,
+		client: &http.Client{Timeout: 60 * time.Second}, now: time.Now}, nil
 }

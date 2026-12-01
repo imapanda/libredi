@@ -11,7 +11,6 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"path"
 	"path/filepath"
 	"sync"
 	"time"
@@ -106,7 +105,7 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 	var in *intake
 	if cfg.Intake != nil {
 		var err error
-		if in, err = newIntake(cfg.Intake, getenv, s.archive); err != nil {
+		if in, err = newIntake(cfg.Intake, getenv); err != nil {
 			return nil, err
 		}
 	}
@@ -146,8 +145,8 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 }
 
 func (s *Service) addEndpoint(e Endpoint, getenv func(string) string, in *intake, leaser lease.Leaser, owner string) error {
-	received := func(ctx context.Context, fileName string, ref archive.Ref) error {
-		return in.receive(ctx, e.Name, e.Partner, fileName, ref)
+	received := func(ctx context.Context, remoteName string, ref archive.Ref, size int64) error {
+		return in.receive(ctx, e.Name, e.Partner, remoteName, ref, size)
 	}
 	onError := func(err error) { s.log.Error("poll failed", "endpoint", e.Name, "error", err) }
 	switch e.Kind {
@@ -166,7 +165,7 @@ func (s *Service) addEndpoint(e Endpoint, getenv func(string) string, in *intake
 			poller := &remote.Poller{Endpoint: e.Name, Dial: dial, Dir: p.Dir, Pattern: p.Pattern, MoveTo: p.MoveTo,
 				Archive: s.archive, Leases: leaser, Owner: owner,
 				Deliver: func(ctx context.Context, r remote.Received) error {
-					return received(ctx, path.Base(r.RemotePath), r.Ref)
+					return received(ctx, r.RemotePath, r.Ref, r.Size)
 				}}
 			s.pollers = append(s.pollers, func(ctx context.Context) {
 				if err := poller.Run(ctx, time.Duration(p.Interval), onError); err != nil {
@@ -186,7 +185,9 @@ func (s *Service) addEndpoint(e Endpoint, getenv func(string) string, in *intake
 		folder := *e.Folder
 		if p := e.Poll; p != nil {
 			w := &dropfolder.Watcher{Config: folder, Archive: s.archive, Leases: leaser, Owner: owner,
-				Deliver: func(ctx context.Context, r dropfolder.Received) error { return received(ctx, r.Name, r.Ref) }}
+				Deliver: func(ctx context.Context, r dropfolder.Received) error {
+					return received(ctx, filepath.Join(r.Dir, r.Name), r.Ref, r.Size)
+				}}
 			s.pollers = append(s.pollers, func(ctx context.Context) { s.every(ctx, time.Duration(p.Interval), e.Name, w.Scan) })
 		} else {
 			s.senders[e.Name] = func(ctx context.Context, d Delivery) error { return s.writeFolder(ctx, folder, d) }
@@ -197,7 +198,7 @@ func (s *Service) addEndpoint(e Endpoint, getenv func(string) string, in *intake
 			return err
 		}
 		p.Archive, p.Leases, p.Owner = s.archive, leaser, owner
-		p.Deliver = func(ctx context.Context, r email.Received) error { return received(ctx, r.Filename, r.Ref) }
+		p.Deliver = func(ctx context.Context, r email.Received) error { return received(ctx, r.Filename, r.Ref, r.Size) }
 		p.Rejected = func(from, id string) { s.log.Warn("mail refused", "endpoint", e.Name, "from", from, "messageId", id) }
 		interval := time.Duration(e.Poll.Interval)
 		s.pollers = append(s.pollers, func(ctx context.Context) {

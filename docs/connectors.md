@@ -20,7 +20,7 @@ the file: each is `{"env": "NAME"}` or `{"file": "/run/secrets/name"}`.
 | `replicaId` | Name of this replica in leases; the host name when empty |
 | `database` | PostgreSQL with pgmq: leases shared by the replicas, and the `transport.deliver` queue. Without it, leases hold in one process only: run a single replica |
 | `archiveDir` | The shared archive volume, with the layout of `@libredi/archive` |
-| `intake` | `url`, `token` (an operator API token) and `environment` of the api's `POST /messages`, where received files go. Required when an endpoint polls |
+| `intake` | `url`, `token` (an operator API token) and `environment` of the api, whose `POST /messages/archived` records received files. Required when an endpoint polls |
 | `deliver` | Takes `transport.deliver` jobs from `queue` (`connectors_deliver` by default) with `concurrency` workers. Needs `database` |
 | `endpoints` | The endpoints, below |
 
@@ -42,10 +42,13 @@ Durations are strings such as `"30s"` or `"2m"`.
 ## Files in
 
 Every source runs under a lease named after it, so among N replicas one polls it at a
-time. A received file is stored in the archive, then posted to the intake with the
-idempotency key `connectors:<endpoint>:<sha256>`: a file received twice (a poll that
-crashed before removing it) gives one message. Only then is the remote file removed or
-moved, the drop-folder file moved to `done/`, or the mail flagged.
+time. A received file is stored in the shared archive, then recorded by the api's intake
+by reference, `POST /messages/archived`: only the SHA-256, the size, the endpoint, the
+remote name and the time travel, never the bytes again (ADR 10, section 4), and the api
+checks that the archive holds the object with that size. The idempotency key is
+`connectors:<endpoint>:<sha256>`: a file received twice (a poll that crashed before
+removing it) gives one message. Only then is the remote file removed or moved, the
+drop-folder file moved to `done/`, or the mail flagged.
 
 ## Files out
 
