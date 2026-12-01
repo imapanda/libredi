@@ -1,0 +1,514 @@
+import {
+  checkMappingDocument,
+  documentSha256,
+  type FixtureResult,
+  type FixtureRunner,
+  InProcessFixtureRunner,
+  lowConfidenceFields,
+} from "./mappings.ts";
+import {
+  DEFAULT_ENVIRONMENTS,
+  type Endpoint,
+  type EndpointKind,
+  type Environment,
+  type Flow,
+  type FlowMapping,
+  flowKey,
+  type Mapping,
+  type MappingVersion,
+  type Partner,
+  type PartnerIdentifier,
+} from "./model.ts";
+import { type ConfigurationRepository, InMemoryConfigurationRepository } from "./repository.ts";
+
+/** A configuration request the service refuses, with the HTTP status that says why. */
+export class ConfigurationError extends Error {
+  override readonly name = "ConfigurationError";
+  readonly statusCode: number;
+  constructor(statusCode: 400 | 404 | 409, message: string) {
+    super(message);
+    this.statusCode = statusCode;
+  }
+}
+
+export interface MappingCheck {
+  readonly mappingId: string;
+  readonly name: string;
+  readonly version: number;
+  readonly fixtures: readonly FixtureResult[];
+  readonly lowConfidence: readonly string[];
+}
+
+export interface PromotionReport {
+  readonly passed: boolean;
+  readonly mappings: readonly MappingCheck[];
+  readonly problems: readonly string[];
+}
+
+/** A promotion that fails its gate: nothing was changed. */
+export class PromotionRefused extends Error {
+  override readonly name = "PromotionRefused";
+  readonly report: PromotionReport;
+  constructor(report: PromotionReport) {
+    super("The flow cannot be promoted: see the report.");
+    this.report = report;
+  }
+}
+
+const notFound = (what: string) => new ConfigurationError(404, `There is no ${what} with this id.`);
+
+export interface NewFlowInput {
+  readonly partnerId: string;
+  readonly name: string;
+  readonly direction: Flow["direction"];
+  readonly syntax?: Flow["syntax"] | undefined;
+  readonly messageType: string;
+  readonly messageVersion: string;
+  readonly associationCode?: string | undefined;
+  readonly sourceEndpointId?: string | null | undefined;
+  readonly destinationEndpointId?: string | null | undefined;
+  readonly validation?: Flow["validation"] | undefined;
+  readonly acknowledgement?: Flow["acknowledgement"] | undefined;
+  readonly settings?: Readonly<Record<string, unknown>> | undefined;
+  readonly enabled?: boolean | undefined;
+  readonly mappings: readonly FlowMapping[];
+}
+
+type UpdatableFlowField =
+  | "name"
+  | "sourceEndpointId"
+  | "destinationEndpointId"
+  | "validation"
+  | "acknowledgement"
+  | "settings"
+  | "enabled"
+  | "mappings";
+export type FlowUpdateInput = { readonly [K in UpdatableFlowField]?: NewFlowInput[K] | undefined };
+
+/** `base` with the values of `patch` that are not undefined: an update keeps what it does not name. */
+function merge<T extends object>(
+  base: T,
+  patch: { readonly [K in keyof T]?: T[K] | undefined },
+): T {
+  const changes = Object.fromEntries(
+    Object.entries(patch).filter(([, value]) => value !== undefined),
+  );
+  return { ...base, ...changes } as T;
+}
+
+/**
+ * Partners, endpoints, mappings and flows. Configuration is made in a test environment and
+ * reaches production by promotion only, through the fixtures of its mappings
+ * (docs/architecture.md): flows cannot be created or changed in production directly.
+ */
+export class ConfigurationService {
+  readonly #repository: ConfigurationRepository;
+  readonly #fixtures: FixtureRunner;
+  readonly #environments: readonly Environment[];
+  readonly #now: () => Date;
+
+  constructor(
+    options: {
+      repository?: ConfigurationRepository;
+      fixtures?: FixtureRunner;
+      environments?: readonly Environment[];
+      now?: () => Date;
+    } = {},
+  ) {
+    this.#repository = options.repository ?? new InMemoryConfigurationRepository();
+    this.#fixtures = options.fixtures ?? new InProcessFixtureRunner();
+    this.#environments = options.environments ?? DEFAULT_ENVIRONMENTS;
+    this.#now = options.now ?? (() => new Date());
+  }
+
+  environments(): readonly Environment[] {
+    return this.#environments;
+  }
+
+  environment(key: string): Environment {
+    const found = this.#environments.find((environment) => environment.key === key);
+    if (found === undefined) throw new ConfigurationError(404, `There is no environment "${key}".`);
+    return found;
+  }
+
+  // Partners
+
+  listPartners(): Promise<Partner[]> {
+    return this.#repository.listPartners();
+  }
+
+  async createPartner(input: {
+    name: string;
+    identifiers?: readonly PartnerIdentifier[] | undefined;
+  }) {
+    return this.#repository.transaction(async () => {
+      const identifiers = input.identifiers ?? [];
+      await this.#checkIdentifiers(identifiers, undefined);
+      const now = this.#now();
+      const partner: Partner = {
+        id: await this.#repository.nextId(),
+        name: input.name,
+        active: true,
+        identifiers,
+        createdAt: now,
+        updatedAt: now,
+      };
+      await this.#repository.savePartner(partner);
+      return partner;
+    });
+  }
+
+  async updatePartner(
+    id: string,
+    input: {
+      name?: string | undefined;
+      active?: boolean | undefined;
+      identifiers?: readonly PartnerIdentifier[] | undefined;
+    },
+  ) {
+    return this.#repository.transaction(async () => {
+      const partner = await this.#repository.getPartner(id);
+      if (partner === undefined) throw notFound("partner");
+      if (input.identifiers !== undefined) await this.#checkIdentifiers(input.identifiers, id);
+      const updated = merge(partner, { ...input, updatedAt: this.#now() });
+      await this.#repository.savePartner(updated);
+      return updated;
+    });
+  }
+
+  /** One identifier names one partner, so that an interchange finds its partner unambiguously. */
+  async #checkIdentifiers(
+    identifiers: readonly PartnerIdentifier[],
+    partnerId: string | undefined,
+  ) {
+    const key = (identifier: PartnerIdentifier) =>
+      JSON.stringify([identifier.scheme, identifier.qualifier, identifier.value]);
+    const wanted = identifiers.map(key);
+    if (new Set(wanted).size !== wanted.length) {
+      throw new ConfigurationError(400, "The same identifier is given twice.");
+    }
+    for (const other of await this.#repository.listPartners()) {
+      if (other.id === partnerId) continue;
+      const taken = other.identifiers.find((identifier) => wanted.includes(key(identifier)));
+      if (taken !== undefined) {
+        throw new ConfigurationError(
+          409,
+          `The identifier ${taken.scheme} ${taken.qualifier} ${taken.value} already names partner ${other.id} (${other.name}).`,
+        );
+      }
+    }
+  }
+
+  // Endpoints
+
+  listEndpoints(environment: string): Promise<Endpoint[]> {
+    return this.#repository.listEndpoints(this.environment(environment).key);
+  }
+
+  async createEndpoint(
+    environment: string,
+    input: {
+      partnerId?: string | null | undefined;
+      name: string;
+      kind: EndpointKind;
+      settings?: Readonly<Record<string, unknown>> | undefined;
+      enabled?: boolean | undefined;
+    },
+  ) {
+    const key = this.environment(environment).key;
+    return this.#repository.transaction(async () => {
+      const partnerId = input.partnerId ?? null;
+      if (partnerId !== null && (await this.#repository.getPartner(partnerId)) === undefined) {
+        throw new ConfigurationError(400, `There is no partner ${partnerId}.`);
+      }
+      await this.#checkEndpointName(key, input.name, undefined);
+      const now = this.#now();
+      const endpoint: Endpoint = {
+        id: await this.#repository.nextId(),
+        environment: key,
+        partnerId,
+        name: input.name,
+        kind: input.kind,
+        settings: input.settings ?? {},
+        enabled: input.enabled ?? true,
+        createdAt: now,
+        updatedAt: now,
+      };
+      await this.#repository.saveEndpoint(endpoint);
+      return endpoint;
+    });
+  }
+
+  async updateEndpoint(
+    environment: string,
+    id: string,
+    input: {
+      name?: string | undefined;
+      settings?: Readonly<Record<string, unknown>> | undefined;
+      enabled?: boolean | undefined;
+    },
+  ) {
+    const key = this.environment(environment).key;
+    return this.#repository.transaction(async () => {
+      const endpoint = await this.#repository.getEndpoint(key, id);
+      if (endpoint === undefined) throw notFound("endpoint");
+      if (input.name !== undefined) await this.#checkEndpointName(key, input.name, id);
+      const updated = merge(endpoint, { ...input, updatedAt: this.#now() });
+      await this.#repository.saveEndpoint(updated);
+      return updated;
+    });
+  }
+
+  async #checkEndpointName(environment: string, name: string, id: string | undefined) {
+    const same = (await this.#repository.listEndpoints(environment)).find(
+      (endpoint) => endpoint.name === name && endpoint.id !== id,
+    );
+    if (same !== undefined) {
+      throw new ConfigurationError(
+        409,
+        `An endpoint of ${environment} is already named "${name}".`,
+      );
+    }
+  }
+
+  // Mappings
+
+  listMappings(): Promise<Mapping[]> {
+    return this.#repository.listMappings();
+  }
+
+  async latestVersion(mappingId: string): Promise<number | null> {
+    return (await this.#repository.listVersions(mappingId))[0]?.version ?? null;
+  }
+
+  async createMapping(input: { name: string }) {
+    return this.#repository.transaction(async () => {
+      if ((await this.#repository.listMappings()).some((mapping) => mapping.name === input.name)) {
+        throw new ConfigurationError(409, `A mapping is already named "${input.name}".`);
+      }
+      const mapping: Mapping = {
+        id: await this.#repository.nextId(),
+        name: input.name,
+        createdAt: this.#now(),
+      };
+      await this.#repository.saveMapping(mapping);
+      return mapping;
+    });
+  }
+
+  async listVersions(mappingId: string): Promise<MappingVersion[]> {
+    if ((await this.#repository.getMapping(mappingId)) === undefined) throw notFound("mapping");
+    return this.#repository.listVersions(mappingId);
+  }
+
+  async getVersion(mappingId: string, version: number): Promise<MappingVersion> {
+    const found = await this.#repository.getVersion(mappingId, version);
+    if (found === undefined)
+      throw new ConfigurationError(404, `Mapping ${mappingId} has no version ${version}.`);
+    return found;
+  }
+
+  /** Adds a version, numbered after the last one. A version never changes once created. */
+  async createVersion(mappingId: string, document: Readonly<Record<string, unknown>>) {
+    checkMappingDocument(document);
+    return this.#repository.transaction(async () => {
+      if ((await this.#repository.getMapping(mappingId)) === undefined) throw notFound("mapping");
+      const version: MappingVersion = {
+        mappingId,
+        version: ((await this.latestVersion(mappingId)) ?? 0) + 1,
+        status: "draft",
+        sha256: documentSha256(document),
+        document,
+        createdAt: this.#now(),
+        promotedAt: null,
+      };
+      await this.#repository.saveVersion(version);
+      return version;
+    });
+  }
+
+  // Flows
+
+  listFlows(environment: string): Promise<Flow[]> {
+    return this.#repository.listFlows(this.environment(environment).key);
+  }
+
+  async createFlow(environment: string, input: NewFlowInput) {
+    const key = this.#editable(environment);
+    return this.#repository.transaction(async () => {
+      const now = this.#now();
+      const flow: Flow = {
+        id: await this.#repository.nextId(),
+        environment: key,
+        partnerId: input.partnerId,
+        name: input.name,
+        direction: input.direction,
+        syntax: input.syntax ?? "edifact",
+        messageType: input.messageType,
+        messageVersion: input.messageVersion,
+        associationCode: input.associationCode ?? "",
+        sourceEndpointId: input.sourceEndpointId ?? null,
+        destinationEndpointId: input.destinationEndpointId ?? null,
+        validation: input.validation ?? "strict",
+        acknowledgement: input.acknowledgement ?? "none",
+        settings: input.settings ?? {},
+        enabled: input.enabled ?? true,
+        mappings: input.mappings,
+        createdAt: now,
+        updatedAt: now,
+      };
+      await this.#checkFlow(flow);
+      await this.#repository.saveFlow(flow);
+      return flow;
+    });
+  }
+
+  async updateFlow(environment: string, id: string, input: FlowUpdateInput) {
+    const key = this.#editable(environment);
+    return this.#repository.transaction(async () => {
+      const flow = await this.#repository.getFlow(key, id);
+      if (flow === undefined) throw notFound("flow");
+      const updated = merge(flow, { ...input, updatedAt: this.#now() });
+      await this.#checkFlow(updated);
+      await this.#repository.saveFlow(updated);
+      return updated;
+    });
+  }
+
+  /** The key of an environment where flows may be edited: not production. */
+  #editable(environment: string): string {
+    const found = this.environment(environment);
+    if (found.isProduction) {
+      throw new ConfigurationError(
+        409,
+        "Flows are not edited in production: change the flow in a test environment, then promote it.",
+      );
+    }
+    return found.key;
+  }
+
+  /** What a flow refers to exists, in its environment, and no other flow handles its message. */
+  async #checkFlow(flow: Flow) {
+    if ((await this.#repository.getPartner(flow.partnerId)) === undefined) {
+      throw new ConfigurationError(400, `There is no partner ${flow.partnerId}.`);
+    }
+    for (const endpointId of [flow.sourceEndpointId, flow.destinationEndpointId]) {
+      if (
+        endpointId !== null &&
+        (await this.#repository.getEndpoint(flow.environment, endpointId)) === undefined
+      ) {
+        throw new ConfigurationError(
+          400,
+          `There is no endpoint ${endpointId} in ${flow.environment}.`,
+        );
+      }
+    }
+    for (const step of flow.mappings) {
+      if ((await this.#repository.getVersion(step.mappingId, step.version)) === undefined) {
+        throw new ConfigurationError(
+          400,
+          `Mapping ${step.mappingId} has no version ${step.version}.`,
+        );
+      }
+    }
+    const same = (await this.#repository.listFlows(flow.environment)).find(
+      (other) => other.id !== flow.id && flowKey(other) === flowKey(flow),
+    );
+    if (same !== undefined) {
+      throw new ConfigurationError(
+        409,
+        `Flow ${same.id} (${same.name}) already handles this message in ${flow.environment}.`,
+      );
+    }
+  }
+
+  /**
+   * Promotes a test flow to production: runs the fixtures of every mapping version of its chain,
+   * and refuses (PromotionRefused, nothing changed) when one fails, a field has low confidence or
+   * production lacks an endpoint the flow uses. Otherwise freezes the versions and writes the
+   * production flow, replacing the one that handles the same message.
+   */
+  async promoteFlow(
+    environment: string,
+    id: string,
+  ): Promise<{ flow: Flow; report: PromotionReport }> {
+    const source = this.#editable(environment);
+    const target = this.#environments.find((candidate) => candidate.isProduction);
+    if (target === undefined)
+      throw new ConfigurationError(409, "This instance has no production environment.");
+    return this.#repository.transaction(async () => {
+      const flow = await this.#repository.getFlow(source, id);
+      if (flow === undefined) throw notFound("flow");
+
+      const problems: string[] = [];
+      const checks: MappingCheck[] = [];
+      const versions: MappingVersion[] = [];
+      for (const step of flow.mappings) {
+        const version = await this.#repository.getVersion(step.mappingId, step.version);
+        const mapping = await this.#repository.getMapping(step.mappingId);
+        if (version === undefined || mapping === undefined) {
+          problems.push(`Mapping ${step.mappingId} has no version ${step.version}.`);
+          continue;
+        }
+        versions.push(version);
+        const fields = (version.document["fields"] ?? {}) as Parameters<
+          typeof lowConfidenceFields
+        >[0];
+        checks.push({
+          mappingId: mapping.id,
+          name: mapping.name,
+          version: version.version,
+          fixtures: await this.#fixtures.run(version.document),
+          lowConfidence: lowConfidenceFields(fields),
+        });
+      }
+      if (flow.mappings.length === 0) problems.push("The flow has no mapping.");
+
+      const production = await this.#repository.listEndpoints(target.key);
+      const endpointIn = async (endpointId: string | null): Promise<string | null> => {
+        if (endpointId === null) return null;
+        const endpoint = await this.#repository.getEndpoint(source, endpointId);
+        const match = production.find((candidate) => candidate.name === endpoint?.name);
+        if (match === undefined) {
+          problems.push(
+            `Production has no endpoint named "${endpoint?.name ?? endpointId}": create it there first.`,
+          );
+          return null;
+        }
+        return match.id;
+      };
+      const sourceEndpointId = await endpointIn(flow.sourceEndpointId);
+      const destinationEndpointId = await endpointIn(flow.destinationEndpointId);
+
+      const passed =
+        problems.length === 0 &&
+        checks.every(
+          (check) =>
+            check.lowConfidence.length === 0 && check.fixtures.every((fixture) => fixture.passed),
+        );
+      const report: PromotionReport = { passed, mappings: checks, problems };
+      if (!passed) throw new PromotionRefused(report);
+
+      const now = this.#now();
+      for (const version of versions) {
+        if (version.status === "draft") {
+          await this.#repository.saveVersion({ ...version, status: "promoted", promotedAt: now });
+        }
+      }
+      const existing = (await this.#repository.listFlows(target.key)).find(
+        (other) => flowKey(other) === flowKey(flow),
+      );
+      const promoted: Flow = {
+        ...flow,
+        id: existing?.id ?? (await this.#repository.nextId()),
+        environment: target.key,
+        sourceEndpointId,
+        destinationEndpointId,
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+      };
+      await this.#repository.saveFlow(promoted);
+      return { flow: promoted, report };
+    });
+  }
+}

@@ -10,6 +10,14 @@
  * What a token may do. viewer reads, operator also acts on messages, admin also manages configuration and tokens.
  */
 export type Role = "viewer" | "operator" | "admin";
+export type EndpointKind =
+  | "sftp-folder"
+  | "sftp-remote"
+  | "ftp-remote"
+  | "as2"
+  | "http-webhook"
+  | "mailbox"
+  | "local-folder";
 
 export interface Components {
   schemas: {
@@ -20,6 +28,33 @@ export interface Components {
     ApiTokenList: ApiTokenList;
     NewApiToken: NewApiToken;
     CreatedApiToken: CreatedApiToken;
+    Environment: Environment;
+    EnvironmentList: EnvironmentList;
+    PartnerIdentifier: PartnerIdentifier;
+    Partner: Partner;
+    PartnerList: PartnerList;
+    NewPartner: NewPartner;
+    PartnerUpdate: PartnerUpdate;
+    EndpointKind: EndpointKind;
+    Endpoint: Endpoint;
+    EndpointList: EndpointList;
+    NewEndpoint: NewEndpoint;
+    EndpointUpdate: EndpointUpdate;
+    Mapping: Mapping;
+    MappingList: MappingList;
+    NewMapping: NewMapping;
+    MappingVersion: MappingVersion;
+    MappingVersionList: MappingVersionList;
+    NewMappingVersion: NewMappingVersion;
+    FlowMapping: FlowMapping;
+    Flow: Flow;
+    FlowList: FlowList;
+    NewFlow: NewFlow;
+    FlowUpdate: FlowUpdate;
+    FixtureResult: FixtureResult;
+    MappingCheck: MappingCheck;
+    PromotionReport: PromotionReport;
+    PromotionResult: PromotionResult;
     Message: Message;
     MessageList: MessageList;
     Problem: Problem;
@@ -80,6 +115,310 @@ export interface CreatedApiToken {
    */
   secret: string;
 }
+export interface Environment {
+  key: string;
+  name: string;
+  isProduction: boolean;
+}
+export interface EnvironmentList {
+  items: Environment[];
+}
+/**
+ * How a partner is named in messages, such as a GLN or an EDIFACT identifier with its qualifier.
+ */
+export interface PartnerIdentifier {
+  scheme: "gln" | "siret" | "duns" | "edifact" | "x12" | "other";
+  /**
+   * The EDIFACT qualifier (14 for a GLN, ZZ...), empty when the scheme has none.
+   */
+  qualifier: string;
+  value: string;
+}
+export interface Partner {
+  id: string;
+  name: string;
+  active: boolean;
+  identifiers: PartnerIdentifier[];
+  createdAt: string;
+  updatedAt: string;
+}
+export interface PartnerList {
+  items: Partner[];
+}
+export interface NewPartner {
+  name: string;
+  /**
+   * @maxItems 50
+   */
+  identifiers?: PartnerIdentifier[];
+}
+export interface PartnerUpdate {
+  name?: string;
+  active?: boolean;
+  /**
+   * @maxItems 50
+   */
+  identifiers?: PartnerIdentifier[];
+}
+export interface Endpoint {
+  id: string;
+  environment: string;
+  /**
+   * Null for an endpoint of the ERP.
+   */
+  partnerId: string | null;
+  name: string;
+  kind: EndpointKind;
+  settings: {
+    [k: string]: unknown;
+  };
+  enabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+export interface EndpointList {
+  items: Endpoint[];
+}
+export interface NewEndpoint {
+  partnerId?: string | null;
+  name: string;
+  kind: EndpointKind;
+  settings?: {
+    [k: string]: unknown;
+  };
+  enabled?: boolean;
+}
+export interface EndpointUpdate {
+  name?: string;
+  settings?: {
+    [k: string]: unknown;
+  };
+  enabled?: boolean;
+}
+export interface Mapping {
+  id: string;
+  name: string;
+  latestVersion: number | null;
+  createdAt: string;
+}
+export interface MappingList {
+  items: Mapping[];
+}
+export interface NewMapping {
+  name: string;
+}
+export interface MappingVersion {
+  mappingId: string;
+  version: number;
+  /**
+   * draft can be used in test; promoted is frozen and usable in production; retired is kept for replays.
+   */
+  status: "draft" | "promoted" | "retired";
+  /**
+   * SHA-256 of the canonical JSON text of the document.
+   */
+  sha256: string;
+  /**
+   * The mapping (contracts/mapping).
+   */
+  document: {
+    [k: string]: unknown;
+  };
+  createdAt: string;
+  promotedAt: string | null;
+}
+export interface MappingVersionList {
+  items: MappingVersion[];
+}
+export interface NewMappingVersion {
+  document: {
+    [k: string]: unknown;
+  };
+}
+/**
+ * A mapping version of a flow's chain, in the order they run.
+ */
+export interface FlowMapping {
+  mappingId: string;
+  version: number;
+}
+export interface Flow {
+  id: string;
+  environment: string;
+  partnerId: string;
+  name: string;
+  direction: "inbound" | "outbound";
+  syntax: "edifact" | "x12";
+  messageType: string;
+  messageVersion: string;
+  associationCode: string;
+  sourceEndpointId: string | null;
+  destinationEndpointId: string | null;
+  validation: "strict" | "lenient";
+  acknowledgement: "none" | "contrl";
+  settings: {
+    [k: string]: unknown;
+  };
+  enabled: boolean;
+  mappings: FlowMapping[];
+  createdAt: string;
+  updatedAt: string;
+}
+export interface FlowList {
+  items: Flow[];
+}
+export interface NewFlow {
+  partnerId: string;
+  name: string;
+  direction: "inbound" | "outbound";
+  syntax?: "edifact" | "x12";
+  messageType: string;
+  messageVersion: string;
+  associationCode?: string;
+  sourceEndpointId?: string | null;
+  destinationEndpointId?: string | null;
+  validation?: "strict" | "lenient";
+  acknowledgement?: "none" | "contrl";
+  settings?: {
+    [k: string]: unknown;
+  };
+  enabled?: boolean;
+  /**
+   * @maxItems 10
+   */
+  mappings:
+    | []
+    | [FlowMapping]
+    | [FlowMapping, FlowMapping]
+    | [FlowMapping, FlowMapping, FlowMapping]
+    | [FlowMapping, FlowMapping, FlowMapping, FlowMapping]
+    | [FlowMapping, FlowMapping, FlowMapping, FlowMapping, FlowMapping]
+    | [FlowMapping, FlowMapping, FlowMapping, FlowMapping, FlowMapping, FlowMapping]
+    | [FlowMapping, FlowMapping, FlowMapping, FlowMapping, FlowMapping, FlowMapping, FlowMapping]
+    | [
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping
+      ]
+    | [
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping
+      ]
+    | [
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping
+      ];
+}
+export interface FlowUpdate {
+  name?: string;
+  sourceEndpointId?: string | null;
+  destinationEndpointId?: string | null;
+  validation?: "strict" | "lenient";
+  acknowledgement?: "none" | "contrl";
+  settings?: {
+    [k: string]: unknown;
+  };
+  enabled?: boolean;
+  /**
+   * @maxItems 10
+   */
+  mappings?:
+    | []
+    | [FlowMapping]
+    | [FlowMapping, FlowMapping]
+    | [FlowMapping, FlowMapping, FlowMapping]
+    | [FlowMapping, FlowMapping, FlowMapping, FlowMapping]
+    | [FlowMapping, FlowMapping, FlowMapping, FlowMapping, FlowMapping]
+    | [FlowMapping, FlowMapping, FlowMapping, FlowMapping, FlowMapping, FlowMapping]
+    | [FlowMapping, FlowMapping, FlowMapping, FlowMapping, FlowMapping, FlowMapping, FlowMapping]
+    | [
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping
+      ]
+    | [
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping
+      ]
+    | [
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping
+      ];
+}
+export interface FixtureResult {
+  name: string;
+  passed: boolean;
+  /**
+   * How the output differs from what the fixture expects, one line each.
+   */
+  differences: string[];
+  /**
+   * The error of the mapping on this fixture, if it failed.
+   */
+  error: string | null;
+}
+export interface MappingCheck {
+  mappingId: string;
+  name: string;
+  version: number;
+  fixtures: FixtureResult[];
+  /**
+   * Fields of low confidence, which block promotion until reviewed.
+   */
+  lowConfidence: string[];
+}
+export interface PromotionReport {
+  passed: boolean;
+  mappings: MappingCheck[];
+  /**
+   * What else stops the promotion, such as an endpoint missing in production.
+   */
+  problems: string[];
+}
+export interface PromotionResult {
+  flow: Flow;
+  report: PromotionReport;
+}
 export interface Message {
   /**
    * UUID version 7 (lower case), ordered by reception time.
@@ -135,6 +474,7 @@ export interface Problem {
    * Identifier of the request, as in the X-Request-Id header.
    */
   requestId?: string;
+  promotion?: PromotionReport1;
   /**
    * Each part of the request that does not match the schema (status 400).
    */
@@ -147,4 +487,15 @@ export interface Problem {
     message: string;
   }[];
   [k: string]: unknown;
+}
+/**
+ * Why a promotion was refused (status 422).
+ */
+export interface PromotionReport1 {
+  passed: boolean;
+  mappings: MappingCheck[];
+  /**
+   * What else stops the promotion, such as an endpoint missing in production.
+   */
+  problems: string[];
 }

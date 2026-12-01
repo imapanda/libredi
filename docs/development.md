@@ -93,6 +93,13 @@ is, whatever its content type, up to 50 MiB. The api archives the bytes, records
 then answers 201; a retry with the same `Idempotency-Key` answers 200 with the same message, and
 a file received again is recorded as a `duplicate` of the original. Archive, duplicate keys and
 records are in memory until `@libredi/archive`, `@libredi/duplicates` and the M3 schema plug in.
+Configuration (`/partners`, `/environments/{environment}/endpoints`, `/mappings` and their
+versions, `/environments/{environment}/flows`) is read by any token and changed by an admin. A
+mapping version is checked against `contracts/mapping` and compiled when it is added, and never
+changes. Flows are edited in `test` only: `POST /environments/test/flows/{id}/promotion` runs the
+fixtures of every mapping of the flow and copies it to `production` (its endpoints found there by
+name), or answers 422 with the report when a fixture fails or a field has low confidence. All of
+it is in memory until the M3 schema lands.
 The other services are stubs that answer `GET /healthz` only. Business logic comes with the
 milestones of the [roadmap](roadmap.md).
 
