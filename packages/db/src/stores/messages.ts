@@ -1,0 +1,237 @@
+import { bigintId, type SqlClient } from "./client.ts";
+
+/*
+  * The message store of the worker (services/worker, src/pipeline/ports.ts: MessageStore) on the
+  * schema, through the functions of migration 0009: the worker reads and writes no table of api
+  * itself. Every call goes through the client it is given, the connection of the job's transaction,
+  * so that what a step records commits with the next job it sends and the removal of its own job.
+  */
+
+export type MessageState =
+  | "received"
+  | "parsed"
+  | "validated"
+  | "mapped"
+  | "delivered"
+  | "acknowledged"
+  | "duplicate"
+  | "failed";
+
+/** A move, as @libredi/lifecycle writes it. */
+export interface TransitionRecord {
+  readonly from: MessageState;
+  readonly to: MessageState;
+  readonly at: Date;
+  readonly component: string;
+  readonly configuration?: {
+    readonly flowId: string;
+    readonly mappingVersionIds: readonly string[];
+  };
+  readonly error?: { readonly code: string; readonly message: string };
+}
+
+export interface OutputFileRecord {
+  readonly name: string;
+  readonly sha256: string;
+  /** Needed when the archive has no row for the file yet. */
+  readonly size?: number;
+  readonly delivered?: boolean;
+}
+
+export interface SentInterchangeRecord {
+  readonly reference: string;
+  readonly sender: string;
+  readonly recipient: string;
+  readonly senderQualifier?: string;
+  readonly recipientQualifier?: string;
+  readonly messages?: readonly string[];
+}
+
+export interface WorkerMessage {
+  readonly id: string;
+  readonly environment: "test" | "production";
+  readonly flowId: string;
+  readonly state: MessageState;
+  readonly fileSha256: string;
+  readonly fileName?: string;
+  readonly outputs?: readonly OutputFileRecord[];
+  readonly since?: Date;
+  readonly sent?: SentInterchangeRecord;
+  readonly partner?: string;
+}
+
+/** The mapping versions of a move: ids of api.mapping_versions, or kept as detail when they are not. */
+function configuration(transition: TransitionRecord) {
+  const ids = transition.configuration?.mappingVersionIds ?? [];
+  const numeric = ids.every((id) => /^[1-9][0-9]{0,18}$/.test(id));
+  return {
+    flowId:
+      transition.configuration === undefined
+        ? null
+        : bigintId(transition.configuration.flowId, "flow"),
+    mappingVersionIds: transition.configuration === undefined || !numeric ? null : ids,
+    detail:
+      transition.configuration !== undefined && !numeric
+        ? { mappingVersions: ids, at: transition.at.toISOString() }
+        : { at: transition.at.toISOString() },
+  };
+}
+
+export class PgMessageStore {
+  async get(client: SqlClient, id: string): Promise<WorkerMessage | undefined> {
+    const [row] = (
+      await client.query<{
+        id: string;
+        environment: string;
+        flow_id: string | null;
+        partner_id: string | null;
+        state: MessageState;
+        file_sha256: string;
+        file_name: string | null;
+        since: Date;
+      }>("SELECT * FROM api.worker_message($1)", [id])
+    ).rows;
+    if (row === undefined) return undefined;
+    const outputs = (
+      await client.query<{ sha256: string; file_name: string; delivered: boolean }>(
+        "SELECT * FROM api.worker_output_files($1)",
+        [id],
+      )
+    ).rows;
+    return {
+      id: row.id,
+      environment: row.environment === "production" ? "production" : "test",
+      flowId: row.flow_id === null ? "" : String(row.flow_id),
+      state: row.state,
+      fileSha256: row.file_sha256,
+      since: new Date(row.since),
+      ...(row.file_name === null ? {} : { fileName: row.file_name }),
+      ...(row.partner_id === null ? {} : { partner: String(row.partner_id) }),
+      ...(outputs.length === 0
+        ? {}
+        : {
+            outputs: outputs.map((file) => ({
+              name: file.file_name,
+              sha256: file.sha256,
+              delivered: file.delivered,
+            })),
+          }),
+    };
+  }
+
+  /** The move, if the message is still in `transition.from`: false (and nothing) otherwise. */
+  async record(client: SqlClient, id: string, transition: TransitionRecord): Promise<boolean> {
+    const { flowId, mappingVersionIds, detail } = configuration(transition);
+    const [row] = (
+      await client.query<{ moved: boolean }>(
+        "SELECT api.try_transition($1, $2, $3, $4, $5::jsonb, $6::bigint, $7::bigint[], $8::jsonb) AS moved",
+        [
+          id,
+          transition.from,
+          transition.to,
+          transition.component,
+          JSON.stringify(detail),
+          flowId,
+          mappingVersionIds,
+          transition.error === undefined ? null : JSON.stringify(transition.error),
+        ],
+      )
+    ).rows;
+    return row?.moved === true;
+  }
+
+  /** The output of the current run, once. */
+  async setOutputs(
+    client: SqlClient,
+    id: string,
+    outputs: readonly OutputFileRecord[],
+  ): Promise<boolean> {
+    const files = outputs.map((file) => ({
+      sha256: file.sha256,
+      fileName: file.name,
+      ...(file.size === undefined ? {} : { size: file.size }),
+    }));
+    const [row] = (
+      await client.query<{ recorded: boolean }>(
+        "SELECT api.worker_record_output($1, NULL, $2::jsonb) AS recorded",
+        [id, JSON.stringify(files)],
+      )
+    ).rows;
+    return row?.recorded === true;
+  }
+
+  async markDelivered(client: SqlClient, id: string, sha256: string, at = new Date()) {
+    const [row] = (
+      await client.query<{ marked: "unknown" | "already" | "some" | "all" }>(
+        "SELECT api.worker_mark_delivered($1, $2, $3) AS marked",
+        [id, sha256, at],
+      )
+    ).rows;
+    return row?.marked ?? "unknown";
+  }
+
+  async setSent(client: SqlClient, id: string, sent: SentInterchangeRecord): Promise<void> {
+    await client.query("SELECT api.worker_record_sent($1, $2, $3, $4, $5, $6)", [
+      id,
+      sent.sender,
+      sent.senderQualifier ?? "",
+      sent.recipient,
+      sent.recipientQualifier ?? "",
+      sent.reference,
+    ]);
+  }
+
+  async awaitingAcknowledgement(
+    client: SqlClient,
+    environment: "test" | "production",
+  ): Promise<WorkerMessage[]> {
+    const rows = (
+      await client.query<{
+        id: string;
+        partner_id: string | null;
+        flow_id: string | null;
+        since: Date;
+        sender_id: string;
+        sender_qualifier: string;
+        recipient_id: string;
+        recipient_qualifier: string;
+        control_reference: string;
+      }>("SELECT * FROM api.worker_awaiting_acknowledgement($1)", [environment])
+    ).rows;
+    const messages: WorkerMessage[] = [];
+    for (const row of rows) {
+      const message = await this.get(client, row.id);
+      if (message === undefined) continue;
+      messages.push({
+        ...message,
+        sent: {
+          reference: row.control_reference,
+          sender: row.sender_id,
+          recipient: row.recipient_id,
+          ...(row.sender_qualifier === "" ? {} : { senderQualifier: row.sender_qualifier }),
+          ...(row.recipient_qualifier === ""
+            ? {}
+            : { recipientQualifier: row.recipient_qualifier }),
+        },
+      });
+    }
+    return messages;
+  }
+}
+
+/** The numbering of the worker (References): api.allocate_reference, for the partner of the flow. */
+export class PgReferences {
+  async allocate(
+    client: SqlClient,
+    flow: { readonly id: string },
+    _environment?: string,
+  ): Promise<string> {
+    const [row] = (
+      await client.query<{ reference: string }>(
+        "SELECT api.allocate_flow_reference($1::bigint) AS reference",
+        [bigintId(flow.id, "flow")],
+      )
+    ).rows;
+    return row?.reference as string;
+  }
+}

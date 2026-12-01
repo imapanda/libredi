@@ -1,0 +1,86 @@
+import type { SqlClient } from "./client.ts";
+
+/** A token as services/api stores it (src/auth/repository.ts, StoredToken). */
+export interface TokenRecord {
+  readonly id: string;
+  readonly name: string;
+  readonly role: "viewer" | "operator" | "admin";
+  readonly secretHash: string;
+  readonly createdAt: Date;
+  readonly expiresAt: Date | null;
+  readonly revokedAt: Date | null;
+  readonly bootstrap: boolean;
+}
+
+interface Row extends Record<string, unknown> {
+  id: string;
+  name: string;
+  role: TokenRecord["role"];
+  secret_hash: string;
+  created_at: Date;
+  expires_at: Date | null;
+  revoked_at: Date | null;
+  bootstrap: boolean;
+}
+
+const token = (row: Row): TokenRecord => ({
+  id: row.id,
+  name: row.name,
+  role: row.role,
+  secretHash: row.secret_hash,
+  createdAt: new Date(row.created_at),
+  expiresAt: row.expires_at === null ? null : new Date(row.expires_at),
+  revokedAt: row.revoked_at === null ? null : new Date(row.revoked_at),
+  bootstrap: row.bootstrap,
+});
+
+/**
+  * The TokenRepository of the api (#264) on api.tokens (migration 0009). It runs on any connection
+  * of the api's role; `list` and `findById` read, `insert` refuses an id twice, `revoke` keeps the
+  * date of the first revocation.
+  */
+export class PgTokenRepository {
+  readonly #client: SqlClient;
+
+  constructor(client: SqlClient) {
+    this.#client = client;
+  }
+
+  async insert(value: TokenRecord): Promise<void> {
+    await this.#client.query(
+      "INSERT INTO api.tokens (id, name, role, secret_hash, created_at, expires_at, revoked_at, bootstrap) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+      [
+        value.id,
+        value.name,
+        value.role,
+        value.secretHash,
+        value.createdAt,
+        value.expiresAt,
+        value.revokedAt,
+        value.bootstrap,
+      ],
+    );
+  }
+
+  async findById(id: string): Promise<TokenRecord | undefined> {
+    const [row] = (await this.#client.query<Row>("SELECT * FROM api.tokens WHERE id = $1", [id]))
+      .rows;
+    return row === undefined ? undefined : token(row);
+  }
+
+  async list(): Promise<TokenRecord[]> {
+    return (
+      await this.#client.query<Row>("SELECT * FROM api.tokens ORDER BY created_at DESC, id")
+    ).rows.map(token);
+  }
+
+  async revoke(id: string, at: Date): Promise<TokenRecord | undefined> {
+    const [row] = (
+      await this.#client.query<Row>(
+        "UPDATE api.tokens SET revoked_at = coalesce(revoked_at, $2) WHERE id = $1 RETURNING *",
+        [id, at],
+      )
+    ).rows;
+    return row === undefined ? undefined : token(row);
+  }
+}
