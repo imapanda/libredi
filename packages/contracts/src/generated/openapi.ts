@@ -837,6 +837,51 @@ export const openapi: { readonly [key: string]: unknown } = {
         }
       }
     },
+    "/environments/{environment}/flows/{id}/promotion/check": {
+      "post": {
+        "operationId": "checkFlowPromotion",
+        "tags": [
+          "configuration"
+        ],
+        "summary": "Check a promotion without promoting",
+        "description": "Runs the gate of the promotion (the fixtures of every mapping version of the flow, the\nfields of low confidence, the endpoints production needs) and answers its report, passed\nor not. Nothing changes.\n",
+        "x-libredi-role": "admin",
+        "parameters": [
+          {
+            "name": "environment",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,31}$"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The report of the gate.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PromotionReport"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
     "/environments/{environment}/flows/{id}/promotion": {
       "post": {
         "operationId": "promoteFlow",
@@ -2334,7 +2379,8 @@ export const openapi: { readonly [key: string]: unknown } = {
           "partnerId": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 64
+            "maxLength": 64,
+            "description": "Through an endpoint of a partner, the partner is that endpoint's: another one is 422.\nThrough an endpoint of the ERP, the partner the outbound file is for, when the caller\nknows it (otherwise the worker finds it from the file and its flow).\n"
           },
           "remoteName": {
             "type": "string",

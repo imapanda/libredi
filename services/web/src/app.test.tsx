@@ -83,7 +83,7 @@ describe("sign-in", () => {
 });
 
 describe("role-aware navigation", () => {
-  it("shows a viewer the dashboard only", async () => {
+  it("shows a viewer the dashboard and the mappings", async () => {
     const api = fakeApi();
     renderApp(api);
     await signIn(api.add("reader", "viewer"));
@@ -92,7 +92,7 @@ describe("role-aware navigation", () => {
       within(nav)
         .getAllByRole("link")
         .map((link) => link.textContent),
-    ).toEqual(["Dashboard", "Messages", "Partners", "Endpoints", "Flows"]);
+    ).toEqual(["Dashboard", "Messages", "Partners", "Endpoints", "Flows", "Mappings"]);
   });
 
   it("shows an administrator the API tokens too", async () => {
@@ -104,7 +104,15 @@ describe("role-aware navigation", () => {
       within(nav)
         .getAllByRole("link")
         .map((link) => link.textContent),
-    ).toEqual(["Dashboard", "Messages", "Partners", "Endpoints", "Flows", "API tokens"]);
+    ).toEqual([
+      "Dashboard",
+      "Messages",
+      "Partners",
+      "Endpoints",
+      "Flows",
+      "Mappings",
+      "API tokens",
+    ]);
   });
 
   it("tells a non-administrator who opens /tokens directly that it is not for them", async () => {
@@ -449,9 +457,16 @@ describe("configuration screens", () => {
     expect(api.config.flows[0]?.mappings).toEqual([{ mappingId: "7", version: 2 }]);
 
     await user.click(
-      screen.getByRole("button", { name: "Promote the flow “broken orders” to production" }),
+      screen.getByRole("link", { name: "Review the flow “broken orders” and promote it" }),
     );
-    const refusal = await screen.findByText("Promotion refused, nothing was changed:");
+    expect(
+      await screen.findByText("This flow is not in production yet: the promotion creates it."),
+    ).toBeTruthy();
+    // The checks run at once, and show why the promotion would be refused; the button waits.
+    const refusal = await screen.findByText("The promotion would be refused:");
+    expect(
+      (screen.getByRole("button", { name: "Promote to production" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
     const block = refusal.closest("[role=alert]") as HTMLElement;
     expect(
       within(block).getByText("Mapping “orders in”: the fixture “one line” fails."),
@@ -470,5 +485,174 @@ describe("configuration screens", () => {
       await screen.findByText("Flows reach production by promotion from test only."),
     ).toBeTruthy();
     expect(screen.queryByRole("button", { name: "New flow" })).toBeNull();
+  });
+});
+
+describe("message detail", () => {
+  it("opens from the list, shows the file segment by segment and links a duplicate to its original", async () => {
+    const api = fakeApi();
+    const original = api.addMessage({ fileName: "first.edi" }, "UNB+UNOC:3+A+B'UNZ+0+1'");
+    api.addMessage(
+      { fileName: "again.edi", state: "duplicate", duplicateOf: original },
+      "UNB+UNOC:3+A+B'UNZ+0+1'",
+    );
+    renderApp(api, "/messages");
+    const user = await signIn(api.add("reader", "viewer"));
+    await user.click(await screen.findByRole("link", { name: "again.edi" }));
+
+    const heading = await screen.findByRole("heading", { name: "again.edi", level: 1 });
+    expect(document.activeElement).toBe(heading);
+    expect(document.title).toBe("Message – Libredi");
+    expect(
+      screen.getByText("Recorded as a duplicate: not processed.", { exact: false }),
+    ).toBeTruthy();
+    const table = await screen.findByRole("table", { name: "File as received" });
+    expect(
+      within(table)
+        .getAllByRole("row")
+        .map((row) => row.textContent),
+    ).toEqual(["SegmentByteText", "10UNB+UNOC:3+A+B'", "215UNZ+0+1'"]);
+
+    await user.click(screen.getByRole("link", { name: original }));
+    expect(await screen.findByRole("heading", { name: "first.edi", level: 1 })).toBeTruthy();
+  });
+
+  it("downloads the file under its name", async () => {
+    const api = fakeApi();
+    const id = api.addMessage({ fileName: "orders.edi" }, "UNB'");
+    const created: Blob[] = [];
+    URL.createObjectURL = vi.fn((blob: Blob) => {
+      created.push(blob);
+      return "blob:file";
+    });
+    URL.revokeObjectURL = vi.fn();
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    renderApp(api, `/messages/${id}`);
+    const user = await signIn(api.add("reader", "viewer"));
+    await user.click(await screen.findByRole("button", { name: "Download the file" }));
+    expect(click).toHaveBeenCalled();
+    expect(await created[0]?.text()).toBe("UNB'");
+  });
+
+  it("says so when the message does not exist", async () => {
+    const api = fakeApi();
+    renderApp(api, "/messages/01900000-0000-7000-8000-000000000999");
+    await signIn(api.add("reader", "viewer"));
+    expect((await screen.findByRole("alert")).textContent).toMatch(
+      /^The message could not be loaded\./,
+    );
+  });
+});
+
+describe("promotion screen", () => {
+  it("shows what the promotion changes in production, then promotes", async () => {
+    const api = fakeApi();
+    const stamp = { createdAt: "2026-11-01T10:00:00.000Z", updatedAt: "2026-11-01T10:00:00.000Z" };
+    api.config.mappings.push({
+      id: "7",
+      name: "orders in",
+      latestVersion: 3,
+      createdAt: stamp.createdAt,
+    });
+    const base = {
+      partnerId: "1",
+      name: "Orders",
+      direction: "inbound" as const,
+      syntax: "edifact" as const,
+      messageType: "ORDERS",
+      messageVersion: "D96A",
+      associationCode: "",
+      sourceEndpointId: null,
+      destinationEndpointId: null,
+      acknowledgement: "none" as const,
+      settings: {},
+      enabled: true,
+      ...stamp,
+    };
+    api.config.flows.push(
+      {
+        ...base,
+        id: "10",
+        environment: "test",
+        validation: "lenient",
+        mappings: [{ mappingId: "7", version: 3 }],
+      },
+      {
+        ...base,
+        id: "20",
+        environment: "production",
+        validation: "strict",
+        mappings: [{ mappingId: "7", version: 2 }],
+      },
+    );
+    api.config.versions.set("7@2", {
+      fields: {
+        number: { expression: "documentNumber", confidence: "high" },
+        date: { expression: "issueDate" },
+      },
+    });
+    api.config.versions.set("7@3", {
+      fields: {
+        number: { expression: "documentNumber", confidence: "medium" },
+        buyer: { expression: "buyer" },
+      },
+    });
+    renderApp(api, "/flows/10/promotion");
+    const user = await signIn(api.add("root", "admin"));
+    expect(await screen.findByRole("heading", { name: "Promote “Orders”", level: 1 })).toBeTruthy();
+    const fields = await screen.findByRole("table", { name: "Mapping “orders in”" });
+    expect(
+      within(fields)
+        .getAllByRole("row")
+        .map((r) => r.textContent),
+    ).toEqual([
+      "Output fieldChangeProduction nowAfter the promotionConfidence",
+      "numberChangeddocumentNumberdocumentNumberhigh → medium",
+      "buyerAddedbuyernot stated",
+      "dateRemovedissueDatenot stated",
+    ]);
+    expect(await screen.findByText(/Every fixture passes/)).toBeTruthy();
+    expect(screen.getByText("2 differences with production.")).toBeTruthy();
+    const table = screen.getByRole("table", { name: "Differences between test and production" });
+    const row = (field: string) =>
+      within(table).getByRole("rowheader", { name: field }).closest("tr");
+    expect(row("Mappings")?.textContent).toBe("Mappingsorders in v2orders in v3Changes");
+    expect(row("Validation")?.textContent).toBe("Validationstrictlenient" + "Changes");
+    expect(row("Name")?.textContent).toContain("Same");
+
+    vi.spyOn(globalThis, "confirm").mockReturnValue(true);
+    await user.click(screen.getByRole("button", { name: "Promote to production" }));
+    expect(await screen.findByText("Promoted: production now uses this flow.")).toBeTruthy();
+    expect(api.calls).toContain("POST /api/environments/test/flows/10/promotion");
+  });
+
+  it("lets a viewer see the differences, without the promote button", async () => {
+    const api = fakeApi();
+    const stamp = { createdAt: "2026-11-01T10:00:00.000Z", updatedAt: "2026-11-01T10:00:00.000Z" };
+    api.config.flows.push({
+      id: "10",
+      environment: "test",
+      partnerId: "1",
+      name: "Orders",
+      direction: "inbound",
+      syntax: "edifact",
+      messageType: "ORDERS",
+      messageVersion: "D96A",
+      associationCode: "",
+      sourceEndpointId: null,
+      destinationEndpointId: null,
+      validation: "strict",
+      acknowledgement: "none",
+      settings: {},
+      enabled: true,
+      mappings: [],
+      ...stamp,
+    });
+    renderApp(api, "/flows/10/promotion");
+    await signIn(api.add("reader", "viewer"));
+    expect(
+      await screen.findByRole("table", { name: "Differences between test and production" }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Promote to production" })).toBeNull();
   });
 });

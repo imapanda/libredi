@@ -440,6 +440,20 @@ describe("POST /messages/archived", () => {
     expect(noEndpoint).toMatchObject({ direction: "inbound", endpointId: null });
   });
 
+  it("refuses a partner other than the one of the endpoint, and keeps the one named for the ERP", async () => {
+    const { archive, record } = await setup();
+    await archive.put(FILE);
+    const wrong = await record(reference({ idempotencyKey: "w", partnerId: "p2" }));
+    expect(wrong.statusCode).toBe(422);
+    expect(wrong.json().detail).toBe("Endpoint 7 belongs to partner p1, not p2.");
+    const same = await record(reference({ idempotencyKey: "s", partnerId: "p1" }));
+    expect(same.json()).toMatchObject({ direction: "inbound", partnerId: "p1" });
+    const forPartner = await record(
+      reference({ idempotencyKey: "e", endpointId: "8", partnerId: "p2" }),
+    );
+    expect(forPartner.json()).toMatchObject({ direction: "outbound", partnerId: "p2" });
+  });
+
   it("refuses an endpoint the environment does not have, with 422", async () => {
     const { archive, record } = await setup();
     await archive.put(FILE);

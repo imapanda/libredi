@@ -12,16 +12,42 @@ export function fakeApi() {
   const tokens = new Map<string, ApiToken>();
   const calls: string[] = [];
   const messages: Message[] = [];
+  const contents = new Map<string, Uint8Array<ArrayBuffer>>();
   const config = {
     partners: [] as Schemas["Partner"][],
     endpoints: [] as Schemas["Endpoint"][],
     mappings: [] as Schemas["Mapping"][],
     flows: [] as Schemas["Flow"][],
+    /** Documents of mapping versions, by "mappingId@version". */
+    versions: new Map<string, Record<string, unknown>>(),
   };
   let nextId = 100;
+  /** The report of a flow whose name contains "broken": a failing fixture and a low field. */
+  const refusedReport = {
+    passed: false,
+    problems: [],
+    mappings: [
+      {
+        mappingId: "1",
+        name: "orders in",
+        version: 1,
+        lowConfidence: ["number"],
+        fixtures: [
+          {
+            name: "one line",
+            passed: false,
+            differences: ['number: expected "1", got "2"'],
+            error: null,
+          },
+        ],
+      },
+    ],
+  };
   const stamp = { createdAt: "2026-11-01T10:00:00.000Z", updatedAt: "2026-11-01T10:00:00.000Z" };
   let ready = true;
   let offline = false;
+  // Every route but the token's own answers this error: a page whose data cannot be loaded.
+  let failing: number | undefined;
   let counter = 0;
 
   const add = (name: string, role: Role): string => {
@@ -63,6 +89,17 @@ export function fakeApi() {
     const me = tokens.get(header.replace(/^Bearer /, ""));
     if (me === undefined || me.revokedAt !== null) return problem(401, "Unauthorized");
     if (path === "/auth/me") return json(200, me);
+    if (failing !== undefined) return problem(failing, "Failing on purpose");
+    const messageRoute = /^\/messages\/([\w-]+)(\/content)?$/.exec(path);
+    if (messageRoute !== null && method === "GET") {
+      const found = messages.find((m) => m.id === messageRoute[1]);
+      if (found === undefined) return problem(404, "Not Found");
+      if (messageRoute[2] === undefined) return json(200, found);
+      return new Response(contents.get(found.id) ?? new Uint8Array(), {
+        status: 200,
+        headers: { "content-type": "application/octet-stream" },
+      });
+    }
     if (path === "/messages" && method === "GET") {
       const query = url.searchParams;
       const limit = Number(query.get("limit") ?? "50");
@@ -88,7 +125,30 @@ export function fakeApi() {
         return json(200, { items: config.flows.filter((f) => f.environment === environment) });
       }
     }
+    const versionRoute = /^\/mappings\/(\w+)\/versions\/(\d+)$/.exec(path);
+    if (versionRoute !== null && method === "GET") {
+      const document = config.versions.get(`${versionRoute[1]}@${versionRoute[2]}`);
+      if (document === undefined) return problem(404, "Not Found");
+      return json(200, {
+        mappingId: versionRoute[1],
+        version: Number(versionRoute[2]),
+        status: "draft",
+        sha256: "0".repeat(64),
+        document,
+        createdAt: stamp.createdAt,
+        promotedAt: null,
+      });
+    }
     if (me.role !== "admin") return problem(403, "Forbidden");
+    if (path.endsWith("/promotion/check") && method === "POST") {
+      const flow = config.flows.find((f) => path.includes(`/flows/${f.id}/`));
+      return json(
+        200,
+        flow?.name.includes("broken")
+          ? refusedReport
+          : { passed: true, mappings: [], problems: [] },
+      );
+    }
     if (path === "/partners" && method === "POST") {
       const partner = {
         id: String(nextId++),
@@ -139,26 +199,7 @@ export function fakeApi() {
           type: "about:blank",
           title: "Unprocessable Content",
           status: 422,
-          promotion: {
-            passed: false,
-            problems: [],
-            mappings: [
-              {
-                mappingId: "1",
-                name: "orders in",
-                version: 1,
-                lowConfidence: ["number"],
-                fixtures: [
-                  {
-                    name: "one line",
-                    passed: false,
-                    differences: ['number: expected "1", got "2"'],
-                    error: null,
-                  },
-                ],
-              },
-            ],
-          },
+          promotion: refusedReport,
         });
       }
       const promoted = {
@@ -189,8 +230,10 @@ export function fakeApi() {
   }) as typeof globalThis.fetch;
 
   /** Adds a message; ids sort in the order messages are added. */
-  const addMessage = (fields: Partial<Message> = {}) => {
+  const addMessage = (fields: Partial<Message> = {}, content?: string) => {
     const n = String(messages.length + 1).padStart(12, "0");
+    if (content !== undefined)
+      contents.set(`01900000-0000-7000-8000-${n}`, new TextEncoder().encode(content));
     messages.push({
       id: `01900000-0000-7000-8000-${n}`,
       environment: "test",
@@ -205,6 +248,7 @@ export function fakeApi() {
       receivedAt: "2026-11-01T10:00:00.000Z",
       ...fields,
     });
+    return `01900000-0000-7000-8000-${n}`;
   };
 
   return {
@@ -215,6 +259,10 @@ export function fakeApi() {
     addMessage,
     setOffline: (value: boolean) => {
       offline = value;
+    },
+    /** Makes every route but `/auth/me` answer `status`, or answer again with `undefined`. */
+    setFailing: (status: number | undefined) => {
+      failing = status;
     },
     setReady: (value: boolean) => {
       ready = value;
