@@ -73,7 +73,14 @@ describe.each(["process", "thread"] as const)("createMappingPool, in a %s", (iso
 
   // Fills 16 MiB, which a slow runner can take a few seconds over.
   it("stops a document that needs more memory than the limit", { timeout: 15_000 }, async () => {
-    const big = createMappingPool({ size: 1, memoryMb: 16, isolation });
+    // The time limit is long, so that what ends the document is the heap and not the clock: a worker
+    // that is close to its limit spends its time collecting garbage, slowly on a busy machine.
+    const big = createMappingPool({
+      size: 1,
+      memoryMb: 16,
+      isolation,
+      limits: { timeoutMs: 30_000 },
+    });
     try {
       await expect(
         big.run(one("$count($keys($merge([1..999999].{$string($): 1})))"), {}),
@@ -184,7 +191,13 @@ describe("a pool of processes", () => {
   it("outlives 20 documents in a row that exhaust the memory of their worker (issue #233)", {
     timeout: 60_000,
   }, async () => {
-    const pool = createMappingPool({ size: 1, memoryMb: 16, isolation: "process" });
+    // A long time limit: what ends each document is the heap, not the clock (see above).
+    const pool = createMappingPool({
+      size: 1,
+      memoryMb: 16,
+      isolation: "process",
+      limits: { timeoutMs: 30_000 },
+    });
     try {
       const outcomes: string[] = [];
       for (let i = 0; i < 20; i += 1) {
