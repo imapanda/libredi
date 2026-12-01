@@ -2,11 +2,11 @@
   "name": "@libredi/web",
   "version": "0.0.0",
   "private": true,
-  "description": "Libredi web console: a static single-page app over the api",
+  "description": "Libredi web console: a single-page app over the api, and the small server of its files",
   "license": "AGPL-3.0-only",
   "type": "module",
   "scripts": {
-    "build": "vite build",
+    "build": "vite build && esbuild server/main.ts --bundle --platform=node --format=esm --target=node26 --sourcemap --outfile=dist-server/main.js",
     "dev": "vite",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
@@ -14,6 +14,7 @@
   "dependencies": {
     "@libredi/api-client": "workspace:*",
     "@libredi/contracts": "workspace:*",
+    "@libredi/service-kit": "workspace:*",
     "@tanstack/react-query": "catalog:",
     "@tanstack/react-router": "catalog:",
     "react": "catalog:",
@@ -27,6 +28,7 @@
     "@types/react": "catalog:",
     "@types/react-dom": "catalog:",
     "@vitejs/plugin-react": "catalog:",
+    "esbuild": "catalog:",
     "jsdom": "catalog:",
     "typescript": "catalog:",
     "vite": "catalog:",
