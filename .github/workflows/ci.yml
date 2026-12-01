@@ -163,6 +163,7 @@ jobs:
       ts-services: ${{ steps.plan.outputs.ts-services }}
       connectors: ${{ steps.plan.outputs.connectors }}
       fuzz: ${{ steps.plan.outputs.fuzz }}
+      einvoice: ${{ steps.plan.outputs.einvoice }}
       performance: ${{ steps.plan.outputs.performance }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -232,6 +233,13 @@ jobs:
               - 'samples/edifact/**'
               - 'contracts/registry/**'
               - 'contracts/overrides/**'
+            # The invoices of packages/einvoice against the official EN 16931 rules.
+            einvoice:
+              - '.github/workflows/ci.yml'
+              - '.nvmrc'
+              - 'packages/einvoice/**'
+              - 'contracts/canonical/**'
+              - 'scripts/en16931-validate.sh'
             # The engine has no dependency: only its code, the harness and the Node.js version count.
             performance:
               - '.github/workflows/ci.yml'
@@ -252,13 +260,14 @@ jobs:
         run: |
           # A manual run has no base to compare with: check everything.
           if [ "$EVENT" = workflow_dispatch ]; then
-            CHANGES='["workspace","compose","api","worker","translator","mcp","connectors","fuzz","performance"]'
+            CHANGES='["workspace","compose","api","worker","translator","mcp","connectors","fuzz","einvoice","performance"]'
           fi
           {
             echo "workspace=$(jq 'any(.[]; . == "workspace")' <<< "$CHANGES")"
             echo "compose=$(jq 'any(.[]; . == "compose")' <<< "$CHANGES")"
             echo "connectors=$(jq 'any(.[]; . == "connectors")' <<< "$CHANGES")"
             echo "fuzz=$(jq 'any(.[]; . == "fuzz")' <<< "$CHANGES")"
+            echo "einvoice=$(jq 'any(.[]; . == "einvoice")' <<< "$CHANGES")"
             echo "performance=$(jq 'any(.[]; . == "performance")' <<< "$CHANGES")"
             echo "ts-services=$(jq -c '[.[] | select(IN("api", "worker", "translator", "mcp"))]' <<< "$CHANGES")"
           } >> "$GITHUB_OUTPUT"
@@ -325,6 +334,29 @@ jobs:
       - run: pnpm install --frozen-lockfile --filter "@libredi/edifact..."
       - name: Fuzz the engine (the seed and the runs are in the report of a failure)
         run: pnpm --filter @libredi/edifact exec vitest run src/fuzz.test.ts
+
+  # The UBL and CII invoices of packages/einvoice, checked against the Schematron of the official
+  # EN 16931 validation artefacts (#171). The table goes to the summary of the run.
+  einvoice:
+    name: EN 16931 invoices (official validation artefacts)
+    needs: changes
+    if: needs.changes.outputs.einvoice == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --filter "@libredi/einvoice..."
+      - name: Write the invoices and check them against EN 16931
+        run: scripts/en16931-validate.sh
 
   # The performance gate: the engine of the pull request against the engine of its base, measured
   # alternately on this one machine, so that the noise of a shared runner mostly cancels. It fails
@@ -483,6 +515,7 @@ jobs:
       - changes
       - workspace
       - fuzz
+      - einvoice
       - performance
       - typescript-service
       - connectors
