@@ -145,7 +145,7 @@ func TestExpiredAndUntrustedCertificates(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if k := rec.kinds(); len(k) != 2 || k[0] != KindCertificateExpired || k[1] != KindCertificateInvalid {
+	if k := rec.kinds(); len(k) != 2 || k[0] != KindCertificateExpired || k[1] != KindCertificateUntrusted {
 		t.Fatalf("kinds %v", k)
 	}
 	if rec.events[1].Summary != "The certificate of endpoint unknown-ca is not trusted (unknown authority)." {
@@ -241,7 +241,7 @@ func TestChangedSSHHostKeyAlertsOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if len(rec.events) != 1 || rec.events[0].Kind != KindHostKeyChanged || rec.events[0].Endpoint != "rotated" || rec.events[0].HostKey != got {
+	if len(rec.events) != 1 || rec.events[0].Kind != KindHostKeyChanged || rec.events[0].EndpointID != "rotated" || rec.events[0].HostKeyFingerprint != got {
 		t.Fatalf("events %+v", rec.events)
 	}
 }

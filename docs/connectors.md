@@ -94,9 +94,10 @@ in and reads:
 
 An endpoint that cannot be reached is logged, not alerted: its polls and deliveries
 already fail. The alerts use the envelope of `contracts/alerts` (`type: libredi.alert`,
-`version`, a stable `id`, `kind`, `environment`, `since`, `summary`) with `endpoint`
-instead of a message and the kinds `certificate-expiring`, `certificate-expired`,
-`certificate-invalid` and `host-key-changed`; they are written as error log lines until
+`version`, a stable `id`, `kind`, `environment`, `since`, `summary`) with an endpoint as
+subject (`endpointId`, `notAfter`, `daysLeft`, `hostKeyFingerprint`) and the kinds
+`certificate-expiring`, `certificate-expired`, `certificate-untrusted` and
+`host-key-changed`; they are written as error log lines until
 the alerts of the platform take endpoint incidents. `libredi_connector_certificate_days_left`
 gives the days left per endpoint.
 

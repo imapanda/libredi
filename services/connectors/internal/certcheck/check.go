@@ -18,10 +18,10 @@ import (
 // Alert kinds. They extend the kinds of contracts/alerts/alert-event.schema.json, which
 // are about messages, with endpoint incidents.
 const (
-	KindCertificateExpiring = "certificate-expiring"
-	KindCertificateExpired  = "certificate-expired"
-	KindCertificateInvalid  = "certificate-invalid"
-	KindHostKeyChanged      = "host-key-changed"
+	KindCertificateExpiring  = "certificate-expiring"
+	KindCertificateExpired   = "certificate-expired"
+	KindCertificateUntrusted = "certificate-untrusted"
+	KindHostKeyChanged       = "host-key-changed"
 )
 
 // Event is an endpoint alert, in the envelope of contracts/alerts (type, version, a stable
@@ -32,12 +32,13 @@ type Event struct {
 	ID          string     `json:"id"` // the same for every attempt to send one incident
 	Kind        string     `json:"kind"`
 	Environment string     `json:"environment,omitempty"`
-	Endpoint    string     `json:"endpoint"`
+	EndpointID  string     `json:"endpointId"`
 	Since       time.Time  `json:"since"`
 	NotAfter    *time.Time `json:"notAfter,omitempty"`
 	DaysLeft    *int       `json:"daysLeft,omitempty"`
-	HostKey     string     `json:"hostKey,omitempty"` // the fingerprint presented, for host-key-changed
-	Summary     string     `json:"summary"`
+	// HostKeyFingerprint is the SSH key presented, for host-key-changed.
+	HostKeyFingerprint string `json:"hostKeyFingerprint,omitempty"`
+	Summary            string `json:"summary"`
 }
 
 // Alerts sends endpoint alerts.
@@ -51,12 +52,12 @@ type LogAlerts struct{ Log *slog.Logger }
 
 // Emit implements Alerts.
 func (l LogAlerts) Emit(_ context.Context, e Event) error {
-	fields := []any{"alertId", e.ID, "kind", e.Kind, "endpoint", e.Endpoint}
+	fields := []any{"alertId", e.ID, "kind", e.Kind, "endpoint", e.EndpointID}
 	if e.DaysLeft != nil {
 		fields = append(fields, "daysLeft", *e.DaysLeft)
 	}
-	if e.HostKey != "" {
-		fields = append(fields, "hostKey", e.HostKey)
+	if e.HostKeyFingerprint != "" {
+		fields = append(fields, "hostKeyFingerprint", e.HostKeyFingerprint)
 	}
 	l.Log.Error(e.Summary, fields...)
 	return nil
@@ -120,19 +121,19 @@ func (c *Checker) check(ctx context.Context, t Target) error {
 	switch {
 	case t.Protocol == ProtoSSH:
 		if f.HostKeyChanged {
-			return c.emit(ctx, Event{Kind: KindHostKeyChanged, Endpoint: t.Endpoint, HostKey: f.HostKey,
+			return c.emit(ctx, Event{Kind: KindHostKeyChanged, EndpointID: t.Endpoint, HostKeyFingerprint: f.HostKey,
 				Summary: fmt.Sprintf("The SFTP server of endpoint %s presents a host key that is not the pinned one (%s): check with the partner before trusting it.", t.Endpoint, f.HostKey)},
 				t.Endpoint, KindHostKeyChanged, f.HostKey)
 		}
 		return nil
 	case f.Expired:
-		return c.emit(ctx, Event{Kind: KindCertificateExpired, Endpoint: t.Endpoint, NotAfter: &f.NotAfter,
+		return c.emit(ctx, Event{Kind: KindCertificateExpired, EndpointID: t.Endpoint, NotAfter: &f.NotAfter,
 			Summary: fmt.Sprintf("The certificate of endpoint %s expired on %s.", t.Endpoint, f.NotAfter.UTC().Format(time.DateOnly))},
 			t.Endpoint, KindCertificateExpired, f.Serial)
 	case f.Invalid != nil:
-		return c.emit(ctx, Event{Kind: KindCertificateInvalid, Endpoint: t.Endpoint,
+		return c.emit(ctx, Event{Kind: KindCertificateUntrusted, EndpointID: t.Endpoint,
 			Summary: fmt.Sprintf("The certificate of endpoint %s is not trusted (%s).", t.Endpoint, reason(f.Invalid))},
-			t.Endpoint, KindCertificateInvalid, f.Serial, reason(f.Invalid))
+			t.Endpoint, KindCertificateUntrusted, f.Serial, reason(f.Invalid))
 	}
 	days := int(f.NotAfter.Sub(now).Hours() / 24)
 	if c.Expiry != nil {
@@ -153,7 +154,7 @@ func (c *Checker) check(ctx context.Context, t Target) error {
 	if crossed == -1 {
 		return nil
 	}
-	return c.emit(ctx, Event{Kind: KindCertificateExpiring, Endpoint: t.Endpoint, NotAfter: &f.NotAfter, DaysLeft: &days,
+	return c.emit(ctx, Event{Kind: KindCertificateExpiring, EndpointID: t.Endpoint, NotAfter: &f.NotAfter, DaysLeft: &days,
 		Summary: fmt.Sprintf("The certificate of endpoint %s expires in %d days, on %s.", t.Endpoint, days, f.NotAfter.UTC().Format(time.DateOnly))},
 		t.Endpoint, KindCertificateExpiring, f.Serial, fmt.Sprint(crossed))
 }
