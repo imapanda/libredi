@@ -61,4 +61,3 @@ All amounts are written with two decimals; prices and quantities as given.
   EUPL-1.2): their Schematron compiled to XSLT, run with Saxon-HE 12.9 in a pinned JDK image,
   without network. The artefacts and the jars are downloaded, checked against their SHA-256 and
   cached; none is committed. All 18 invoices pass, with no warning.
-
