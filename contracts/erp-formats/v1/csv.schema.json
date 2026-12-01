@@ -35,9 +35,14 @@
     },
     "decimalMark": { "$ref": "common.schema.json#/$defs/decimalMark" },
     "formulaGuard": {
-      "description": "What a value of a text column becomes when it starts, after any apostrophes, with =, +, -, @, a tab or a carriage return, which a spreadsheet would read as a formula (CSV injection). quote: an apostrophe is written in front of it, and a reader removes it. reject: the document is refused, with the position of the cell. none: the value is written as it is, for an ERP that never opens the file in a spreadsheet. Columns of numbers and constant values are never changed.",
+      "description": "What a value of a text column becomes when it starts, after any apostrophes, with =, +, -, @, a tab or a carriage return, which a spreadsheet would read as a formula (CSV injection). quote: an apostrophe is written in front of it. reject: the document is refused, with the position of the cell. none: the value is written as it is, for an ERP that never opens the file in a spreadsheet. Columns of numbers and constant values are never changed.",
       "enum": ["quote", "reject", "none"],
       "default": "quote"
+    },
+    "unquoteFormulaGuard": {
+      "description": "Reading only: remove the apostrophe that formulaGuard quote put in front of a value of a text column, and only when apostrophes and then =, +, -, @, a tab or a carriage return follow it. Off by default: a file written by the ERP keeps its values as they are, such as 's-Hertogenbosch. Turn it on for files that Libredi wrote and reads back.",
+      "type": "boolean",
+      "default": false
     },
     "files": {
       "description": "The files of one document, at least one. Several files are matched by the document fields they share.",

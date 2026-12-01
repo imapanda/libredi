@@ -4,13 +4,14 @@ import { type FormulaGuard, loadCsvFormat, readCsv, renderCsv } from "./csv.ts";
 import { FormatError } from "./errors.ts";
 
 /** One record of three columns: text from the document, a decimal, and a constant. */
-const format = (formulaGuard?: FormulaGuard) =>
+const format = (formulaGuard?: FormulaGuard, unquoteFormulaGuard?: boolean) =>
   loadCsvFormat({
     formatVersion: 1,
     format: "csv",
     lineEnding: "lf",
     separator: ";",
     ...(formulaGuard === undefined ? {} : { formulaGuard }),
+    ...(unquoteFormulaGuard === undefined ? {} : { unquoteFormulaGuard }),
     files: [
       {
         name: "f.csv",
@@ -40,8 +41,8 @@ const textCell = (line: string) => {
 };
 
 const TRIGGERS = ["=", "+", "-", "@", "\t", "\r"];
-const read = (guard: FormulaGuard | undefined, csv: string) =>
-  readCsv(format(guard), { "f.csv": new TextEncoder().encode(csv) });
+const read = (csv: string, unquote?: boolean) =>
+  readCsv(format(undefined, unquote), { "f.csv": new TextEncoder().encode(csv) });
 
 describe("the formula guard of a CSV format", () => {
   it("puts an apostrophe in front of a text that a spreadsheet would run, by default", () => {
@@ -60,9 +61,24 @@ describe("the formula guard of a CSV format", () => {
     expect(write("reject", "x", "-1.25")).toBe("-;x;-1.25\n");
   });
 
-  it("reads back exactly what was written, an apostrophe that was there included", () => {
-    for (const text of ["=1+1", "'=1+1", "''@x", "'plain", "-", "plain"]) {
-      expect(read("quote", write("quote", text))).toEqual([{ text, amount: "1.25" }]);
+  it("reads a value as it is by default: the files Libredi reads are written by the ERP", () => {
+    expect(read("-;'s-Hertogenbosch;1.25\n")).toEqual([
+      { text: "'s-Hertogenbosch", amount: "1.25" },
+    ]);
+    expect(read("-;'=1+1;1.25\n")).toEqual([{ text: "'=1+1", amount: "1.25" }]);
+  });
+
+  it("removes the apostrophe only in front of a formula, with unquoteFormulaGuard", () => {
+    expect(read("-;'=1+1;1.25\n", true)).toEqual([{ text: "=1+1", amount: "1.25" }]);
+    expect(read("-;'s-Hertogenbosch;1.25\n", true)).toEqual([
+      { text: "'s-Hertogenbosch", amount: "1.25" },
+    ]);
+    expect(read("-;'Amandine';1.25\n", true)).toEqual([{ text: "'Amandine'", amount: "1.25" }]);
+  });
+
+  it("reads back exactly what was written with unquoteFormulaGuard, an apostrophe included", () => {
+    for (const text of ["=1+1", "'=1+1", "''@x", "'plain", "-", "plain", "'s-Hertogenbosch"]) {
+      expect(read(write("quote", text), true)).toEqual([{ text, amount: "1.25" }]);
     }
     expect(write("quote", "'=1+1")).toBe("-;''=1+1;1.25\n");
     expect(write("quote", "'plain")).toBe("-;'plain;1.25\n");
@@ -85,10 +101,10 @@ describe("the formula guard of a CSV format", () => {
 
   it("writes and reads the value as it is, with none", () => {
     expect(write("none", "=1+1")).toBe("-;=1+1;1.25\n");
-    expect(read("none", "-;'=1+1;1.25\n")).toEqual([{ text: "'=1+1", amount: "1.25" }]);
+    expect(read("-;=1+1;1.25\n")).toEqual([{ text: "=1+1", amount: "1.25" }]);
   });
 
-  it("never writes a text cell that starts a formula, but with none; and quote reads back exactly", () => {
+  it("never writes a text cell that starts a formula, but with none; and quote reads back exactly with unquoteFormulaGuard", () => {
     const text = fc.string({
       unit: fc.constantFrom("=", "+", "-", "@", "\t", "\r", "'", "a", " ", "1", ";", '"'),
     });
@@ -113,7 +129,7 @@ describe("the formula guard of a CSV format", () => {
           }
           // An empty value is read as no value, as for any column.
           const expected = value === "" ? { amount: "1.25" } : { text: value, amount: "1.25" };
-          if (guard === "quote") expect(read("quote", csv)).toEqual([expected]);
+          if (guard === "quote") expect(read(csv, true)).toEqual([expected]);
         },
       ),
       { numRuns: 500 },

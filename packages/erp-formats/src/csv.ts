@@ -44,9 +44,13 @@ export function guardFormula(guard: FormulaGuard, text: string, where: Position)
   );
 }
 
-/** The text value a guarded cell holds: one apostrophe less, where `quote` added one. */
-export function unguardFormula(guard: FormulaGuard, text: string): string {
-  return guard === "quote" && text.startsWith("'") && FORMULA.test(text) ? text.slice(1) : text;
+/**
+ * The text value a guarded cell held before `quote`: one apostrophe less, and only in front of
+ * apostrophes and then a character that starts a formula (`'=1+1`, `''@x`). Anything else is kept:
+ * `'s-Hertogenbosch` stays as it is.
+ */
+export function unguardFormula(text: string): string {
+  return text.startsWith("'") && FORMULA.test(text) ? text.slice(1) : text;
 }
 
 /** Whether the guard applies to a column: text from the document, not a constant or a number. */
@@ -70,6 +74,11 @@ export interface CsvFormat {
   quoting: "minimal" | "all" | "none";
   decimalMark: DecimalMark;
   formulaGuard: FormulaGuard;
+  /**
+   * Whether a reader removes the apostrophe that `quote` put in front of a formula. Off by
+   * default: the files Libredi reads are written by the ERP, whose values are kept as they are.
+   */
+  unquoteFormulaGuard: boolean;
   files: CsvFile[];
 }
 
@@ -106,6 +115,7 @@ export function loadCsvFormat(config: unknown): CsvFormat {
     quoting: raw.quoting ?? "minimal",
     decimalMark,
     formulaGuard: raw.formulaGuard ?? "quote",
+    unquoteFormulaGuard: raw.unquoteFormulaGuard ?? false,
     files: raw.files.map((file) => ({
       name: file.name,
       header: file.header ?? false,
@@ -368,7 +378,9 @@ export function* readCsvRecords(
       record,
       cells: row.cells.map((cell, index) => {
         const column = record.columns[index];
-        return column && isGuarded(column) ? unguardFormula(format.formulaGuard, cell) : cell;
+        return format.unquoteFormulaGuard && column && isGuarded(column)
+          ? unguardFormula(cell)
+          : cell;
       }),
       where: { ...where, record: record.name },
       cellWhere: (index) => ({

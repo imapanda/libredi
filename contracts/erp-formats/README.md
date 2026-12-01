@@ -68,7 +68,8 @@ files:
 | `quote` | `"` | Character around a value that holds the separator, the quote or a line break; a quote inside is doubled (RFC 4180). |
 | `quoting` | `minimal` | `minimal` quotes only what needs it, `all` quotes every value, `none` never quotes: a value that would need quotes is an error, and a reader takes the quote as an ordinary character. |
 | `decimalMark` | `.` | `.` or `,`, for every decimal column; a column may set its own. |
-| `formulaGuard` | `quote` | What a text value that a spreadsheet would run becomes (below): `quote`, `reject` or `none`. |
+| `formulaGuard` | `quote` | Writing: what a text value that a spreadsheet would run becomes (below): `quote`, `reject` or `none`. |
+| `unquoteFormulaGuard` | `false` | Reading: remove the apostrophe that `quote` wrote (below). |
 | `lineEnding` | `crlf` | See above. |
 | `files` | | One entry per file of a document, in order. Each has a `name`, `header` (a first line with the column names) and its `records`. |
 
@@ -78,12 +79,18 @@ spreadsheet, which runs it when a person opens the file (CSV injection, OWASP). 
 says what such a value of a **text column** (`type: string`, not a constant) becomes:
 
 - `quote` (the default): an apostrophe is written in front of it, which a spreadsheet shows as
-  text, and a reader of the format removes it. Apostrophes already in front are counted, so that
-  writing and reading give back the same text: `'=x` is written `''=x`.
+  text. Apostrophes already in front are counted: `'=x` is written `''=x`.
 - `reject`: the document is refused, with the file, the record, the column and the field of the
   value.
 - `none`: the value is written as it is. Choose it only for an ERP that imports the file without
   a spreadsheet and needs the value unchanged.
+
+The guard is for writing. A reader keeps every value as it is by default, because the files
+Libredi reads are written by the ERP: an apostrophe there is part of the value, as in
+`'s-Hertogenbosch`. For a file that Libredi wrote and reads back, `unquoteFormulaGuard: true`
+removes one apostrophe, and only in front of apostrophes and then one of the characters above
+(`'=1+1` is read `=1+1`, `'s-Hertogenbosch` stays as it is), so that writing then reading gives
+back the same text.
 
 Decimal and integer columns are never changed (`-1.25` stays as it is), nor are constants: give a
 column that holds a number the type `decimal` or `integer`, or a negative value in it will be
