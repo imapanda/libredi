@@ -42,6 +42,10 @@ export const openapi: { readonly [key: string]: unknown } = {
       "description": "Files received from partners or the ERP, and their processing."
     },
     {
+      "name": "audit",
+      "description": "Who changed what, and when."
+    },
+    {
       "name": "alerts",
       "description": "What alerts, and where, in each environment."
     },
@@ -1193,6 +1197,114 @@ export const openapi: { readonly [key: string]: unknown } = {
                 }
               }
             }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/audit": {
+      "get": {
+        "operationId": "listAuditEntries",
+        "tags": [
+          "audit"
+        ],
+        "summary": "List the audit log",
+        "description": "Who changed what, when, newest first, a page at a time: tokens created and revoked,\nconfiguration changed, flows promoted (or refused), alert settings saved and tested, and\nthe tools the MCP server ran. Entries never hold a secret or the content of a file.\n",
+        "x-libredi-role": "admin",
+        "parameters": [
+          {
+            "name": "action",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/AuditAction"
+            }
+          },
+          {
+            "name": "tokenId",
+            "in": "query",
+            "description": "Only what this token did.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "environment",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,31}$"
+            }
+          },
+          {
+            "name": "via",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/AuditVia"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Entries per page, 1 to 100, 50 by default.",
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[1-9][0-9]?|100)$"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "The `nextCursor` of the previous page.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of the audit log.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditList"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/audit/mcp-tool-calls": {
+      "post": {
+        "operationId": "recordMcpToolCall",
+        "tags": [
+          "audit"
+        ],
+        "summary": "Record a tool call of the MCP server",
+        "description": "The MCP server calls it after every tool, with the token of the assistant that called the\ntool: the entry is that token's. Arguments are kept when they are short values (a\nstring of at most 200 characters, a number, a boolean); anything else is dropped.\n",
+        "x-libredi-role": "viewer",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/McpToolCall"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Recorded."
           },
           "default": {
             "$ref": "#/components/responses/Problem"
@@ -2496,6 +2608,153 @@ export const openapi: { readonly [key: string]: unknown } = {
               "null"
             ],
             "description": "Where the next page starts, or null on the last page."
+          }
+        }
+      },
+      "AuditAction": {
+        "type": "string",
+        "enum": [
+          "token.create",
+          "token.revoke",
+          "partner.create",
+          "partner.update",
+          "endpoint.create",
+          "endpoint.update",
+          "mapping.create",
+          "mapping-version.create",
+          "flow.create",
+          "flow.update",
+          "flow.promote",
+          "alert-settings.save",
+          "alert-settings.test",
+          "mcp.tool"
+        ]
+      },
+      "AuditVia": {
+        "type": "string",
+        "enum": [
+          "api",
+          "console",
+          "mcp"
+        ],
+        "description": "How the action came: the console (which says so in a `Libredi-Client: console` header),\nthe MCP server, or the api called directly. Informative: the token is what proves who.\n"
+      },
+      "AuditEntry": {
+        "type": "object",
+        "required": [
+          "id",
+          "at",
+          "tokenId",
+          "tokenName",
+          "role",
+          "via",
+          "action",
+          "environment",
+          "targetType",
+          "targetId",
+          "outcome",
+          "details"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "tokenId": {
+            "type": "string"
+          },
+          "tokenName": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "viewer",
+              "operator",
+              "admin"
+            ]
+          },
+          "via": {
+            "$ref": "#/components/schemas/AuditVia"
+          },
+          "action": {
+            "$ref": "#/components/schemas/AuditAction"
+          },
+          "environment": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "targetType": {
+            "type": "string",
+            "description": "What the action was on, such as `token`, `flow` or `tool`."
+          },
+          "targetId": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "success",
+              "refused",
+              "error"
+            ]
+          },
+          "details": {
+            "type": "object",
+            "description": "A few facts about the action, such as the names of the fields changed or the version\npromoted. Never a secret, a setting value or the content of a file.\n"
+          }
+        }
+      },
+      "AuditList": {
+        "type": "object",
+        "required": [
+          "items",
+          "nextCursor"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AuditEntry"
+            }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "McpToolCall": {
+        "type": "object",
+        "required": [
+          "tool",
+          "arguments",
+          "outcome"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "tool": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,63}$"
+          },
+          "arguments": {
+            "type": "object"
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "success",
+              "error"
+            ]
           }
         }
       },
