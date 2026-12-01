@@ -1,0 +1,117 @@
+package service
+
+import (
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/imapanda/libredi/services/connectors/internal/archive"
+	"github.com/imapanda/libredi/services/connectors/internal/dropfolder"
+	"github.com/imapanda/libredi/services/connectors/internal/jobs"
+	"github.com/imapanda/libredi/services/connectors/internal/remote"
+	"github.com/imapanda/libredi/services/connectors/internal/retry"
+	"github.com/imapanda/libredi/services/connectors/internal/webhook"
+)
+
+// The result of every delivery goes to the worker, which moves the message to delivered
+// or failed (ADR 10, section 3).
+const (
+	ResultJobType    = "transport.result"
+	ResultJobVersion = 1
+	ResultQueue      = "worker_events"
+)
+
+var (
+	errUnknownEndpoint = errors.New("no destination endpoint has this name")
+	errInvalidJob      = errors.New("invalid transport.deliver job")
+)
+
+// resultError is the error of a failed delivery as the worker sees it: a code and a
+// generic text. It never carries data from the file or the partner's answer, which stay
+// in the debug logs.
+type resultError struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// resultPayload is contracts/jobs/transport-result.schema.json. The message is named by
+// the envelope; deliveryId is the id of the transport.deliver job in its queue, the same
+// in every result of that delivery.
+type resultPayload struct {
+	DeliveryID    string       `json:"deliveryId"`
+	ArchiveSha256 string       `json:"archiveSha256"`
+	Outcome       string       `json:"outcome"` // delivered or failed
+	At            string       `json:"at"`
+	Attempt       int          `json:"attempt"`
+	Error         *resultError `json:"error,omitempty"`
+}
+
+// classify turns a delivery error into the code and generic text of the result.
+func classify(err error) *resultError {
+	var status webhook.StatusError
+	switch {
+	case errors.Is(err, jobs.ErrPoison):
+		return &resultError{"WORKER_STOPPED", "The delivery stopped its worker on every attempt."}
+	case errors.Is(err, errUnknownEndpoint):
+		return &resultError{"UNKNOWN_ENDPOINT", "No destination endpoint has the name the job gives."}
+	case errors.Is(err, errInvalidJob):
+		return &resultError{"INVALID_JOB", "The delivery job is not a valid transport.deliver v1 job."}
+	case errors.Is(err, archive.ErrNotFound), errors.Is(err, archive.ErrCorrupted):
+		return &resultError{"FILE_UNAVAILABLE", "The file is missing from the archive or damaged."}
+	case errors.Is(err, remote.ErrConflict), errors.Is(err, dropfolder.ErrExists):
+		return &resultError{"CONFLICT", "A different file already exists under that name at the destination."}
+	case errors.As(err, &status):
+		return &resultError{"REJECTED", "The destination refused the file."}
+	case retry.IsPermanent(err):
+		return &resultError{"REJECTED", "The destination refused the delivery."}
+	default:
+		return &resultError{"UNREACHABLE", "The destination could not be reached after several attempts."}
+	}
+}
+
+// result builds the transport.result job that ends a transport.deliver job.
+func (s *Service) result(job jobs.ClaimedJob, err error) []jobs.Outgoing {
+	env, d, _ := decode(job.Message)
+	if env.MessageID == "" || !archive.Ref(d.Ref).Valid() {
+		// Without the message or the file there is nothing the worker could apply.
+		s.log.Warn("no result for a job that names no message or file", "queue", job.Queue, "id", job.ID)
+		return nil
+	}
+	p := resultPayload{DeliveryID: job.ID, ArchiveSha256: d.Ref, Outcome: "delivered",
+		At: s.now().UTC().Format(time.RFC3339Nano), Attempt: job.Attempt}
+	if err != nil {
+		p.Outcome, p.Error = "failed", classify(err)
+		s.log.Debug("delivery failed", "deliveryId", job.ID, "code", p.Error.Code, "error", err)
+	}
+	var payload map[string]any
+	raw, _ := json.Marshal(p)
+	_ = json.Unmarshal(raw, &payload)
+	msg, marshalErr := json.Marshal(map[string]any{
+		"type": ResultJobType, "version": ResultJobVersion, "messageId": env.MessageID,
+		"correlationId": env.CorrelationID, "environment": env.Environment, "traceparent": env.Traceparent,
+		"enqueuedAt": p.At, "payload": payload,
+	})
+	if marshalErr != nil {
+		return nil
+	}
+	return []jobs.Outgoing{{Queue: ResultQueue, Message: omitNulls(msg)}}
+}
+
+// omitNulls drops the null top-level properties (absent correlationId or traceparent),
+// which the envelope schema does not allow.
+func omitNulls(msg []byte) []byte {
+	var m map[string]any
+	if json.Unmarshal(msg, &m) != nil {
+		return msg
+	}
+	for k, v := range m {
+		if v == nil {
+			delete(m, k)
+		}
+	}
+	out, err := json.Marshal(m)
+	if err != nil {
+		return msg
+	}
+	return out
+}
