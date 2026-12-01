@@ -83,7 +83,7 @@ describe("sign-in", () => {
 });
 
 describe("role-aware navigation", () => {
-  it("shows a viewer the dashboard only", async () => {
+  it("shows a viewer the dashboard and the mappings", async () => {
     const api = fakeApi();
     renderApp(api);
     await signIn(api.add("reader", "viewer"));
@@ -92,7 +92,7 @@ describe("role-aware navigation", () => {
       within(nav)
         .getAllByRole("link")
         .map((link) => link.textContent),
-    ).toEqual(["Dashboard", "Messages", "Partners", "Endpoints", "Flows"]);
+    ).toEqual(["Dashboard", "Messages", "Partners", "Endpoints", "Flows", "Mappings"]);
   });
 
   it("shows an administrator the API tokens too", async () => {
@@ -104,7 +104,15 @@ describe("role-aware navigation", () => {
       within(nav)
         .getAllByRole("link")
         .map((link) => link.textContent),
-    ).toEqual(["Dashboard", "Messages", "Partners", "Endpoints", "Flows", "API tokens"]);
+    ).toEqual([
+      "Dashboard",
+      "Messages",
+      "Partners",
+      "Endpoints",
+      "Flows",
+      "Mappings",
+      "API tokens",
+    ]);
   });
 
   it("tells a non-administrator who opens /tokens directly that it is not for them", async () => {
