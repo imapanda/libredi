@@ -95,7 +95,7 @@ func (p *Postgres) Renew(ctx context.Context, key, owner string, _ time.Duration
 	err := l.conn.QueryRow(ctx, `select exists (
 		select 1 from pg_locks
 		where locktype = 'advisory' and pid = pg_backend_pid() and granted
-		  and classid = $1::bigint::oid and objid = $2::bigint::oid and objsubid = 1)`,
+			and classid = $1::bigint::oid and objid = $2::bigint::oid and objsubid = 1)`,
 		int64(uint64(l.lock)>>32), int64(uint32(l.lock))).Scan(&held)
 	if err != nil && ctx.Err() != nil {
 		return false, err // our deadline, not the connection: let Hold decide
