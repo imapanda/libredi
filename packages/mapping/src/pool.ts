@@ -84,6 +84,9 @@ interface Runner {
   compiledMappings(): Promise<number>;
 }
 
+/** What V8 writes when a process runs out of heap. */
+const HEAP_EXHAUSTED = /heap limit|heap out of memory/i;
+
 const isStatsReply = (message: unknown): message is StatsReply =>
   typeof message === "object" && message !== null && "stats" in message;
 
@@ -191,10 +194,16 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
       serialization: "advanced",
       stdio: ["ignore", "ignore", "pipe", "ipc"],
     });
-    // The end of what the process wrote on its standard error says why it stopped.
-    let stderr = "";
+    // Whether the process ran out of heap, read from its standard error as it comes. V8 writes
+    // the message before a native trace that can be long (it holds the path of node), so a window
+    // over the end of the output can miss it; the last bytes of each chunk are carried over, so
+    // that a message cut between two chunks is still found.
+    let heapExhausted = false;
+    let carry = "";
     child.stderr?.on("data", (chunk: Buffer) => {
-      stderr = (stderr + chunk.toString("utf8")).slice(-4096);
+      const text = carry + chunk.toString("utf8");
+      if (HEAP_EXHAUSTED.test(text)) heapExhausted = true;
+      carry = text.slice(-64);
     });
     // The heap is asked over the same channel as the jobs; its answers are told apart by their shape.
     const heapAsked: ((bytes: number) => void)[] = [];
@@ -219,9 +228,10 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
       events.failure(failure("WORKER_FAILED", `The worker process failed: ${error.message}`));
     });
     const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
-    child.on("exit", (code, signal) => {
+    // Classified on close, once its standard error has been read to the end: exit can come first.
+    child.on("close", (code, signal) => {
       events.failure(
-        /heap limit|heap out of memory/i.test(stderr)
+        heapExhausted
           ? outOfMemory()
           : failure(
               "WORKER_FAILED",

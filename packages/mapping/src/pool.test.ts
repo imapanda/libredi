@@ -1,5 +1,8 @@
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import type { Mapping } from "./evaluate.ts";
@@ -279,3 +282,39 @@ describe.each(["thread", "process"] as const)(
     });
   },
 );
+
+describe("a worker process that runs out of heap", () => {
+  // V8 writes its message, then a native trace that can be longer than any window kept of the
+  // end of the output (it holds the path of node). The message must still be found.
+  it("is reported as OUT_OF_MEMORY however long the trace after the message", {
+    timeout: 15_000,
+  }, async () => {
+    const folder = mkdtempSync(join(tmpdir(), "libredi-oom-"));
+    const script = join(folder, "oom-worker.mjs");
+    writeFileSync(
+      script,
+      `process.on("message", () => {
+        const trace = "    at native frame /a/very/long/path/to/node/" + "x".repeat(200) + "\\n";
+        process.stderr.write(
+          "FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory\\n" +
+            trace.repeat(100),
+          () => process.exit(134),
+        );
+      });
+      process.send("ready");`,
+    );
+    const pool = createMappingPool({
+      size: 1,
+      isolation: "process",
+      processUrl: pathToFileURL(script),
+    });
+    try {
+      for (let n = 0; n < 3; n++) {
+        await expect(pool.run(one("1"), {})).rejects.toMatchObject({ code: "OUT_OF_MEMORY" });
+      }
+    } finally {
+      await pool.close();
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+});
