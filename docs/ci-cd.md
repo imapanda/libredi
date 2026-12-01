@@ -23,15 +23,16 @@ flowchart LR
 
 ## Workflows
 
-| Workflow                                              | Runs on                       | Purpose                                  |
-| ----------------------------------------------------- | ----------------------------- | ---------------------------------------- |
-| [`ci.yml`](../.github/workflows/ci.yml)               | pull requests, `main`         | Linting, services, images, Compose       |
-| [`pr-title.yml`](../.github/workflows/pr-title.yml)   | pull requests                 | Conventional Commit title                |
-| [`dco.yml`](../.github/workflows/dco.yml)             | pull requests                 | DCO sign-off of every commit             |
-| [`codeql.yml`](../.github/workflows/codeql.yml)       | pull requests, `main`, weekly | CodeQL: workflows, TypeScript and Go     |
-| [`scorecard.yml`](../.github/workflows/scorecard.yml) | `main`, weekly                | OpenSSF Scorecard and README badge       |
-| [`release.yml`](../.github/workflows/release.yml)     | `main`                        | Release pull request, tags and releases  |
-| [`links.yml`](../.github/workflows/links.yml)         | weekly                        | External links in the documentation      |
+| Workflow                                                | Runs on                       | Purpose                                       |
+| ------------------------------------------------------- | ----------------------------- | --------------------------------------------- |
+| [`ci.yml`](../.github/workflows/ci.yml)                 | pull requests, `main`         | Linting, services, images, Compose            |
+| [`pr-title.yml`](../.github/workflows/pr-title.yml)     | pull requests                 | Conventional Commit title                     |
+| [`dco.yml`](../.github/workflows/dco.yml)               | pull requests                 | DCO sign-off of every commit                  |
+| [`codeql.yml`](../.github/workflows/codeql.yml)         | pull requests, `main`, weekly | CodeQL: workflows, TypeScript and Go          |
+| [`scorecard.yml`](../.github/workflows/scorecard.yml)   | `main`, weekly                | OpenSSF Scorecard and README badge            |
+| [`release.yml`](../.github/workflows/release.yml)       | `main`                        | Release pull request, tags and releases       |
+| [`links.yml`](../.github/workflows/links.yml)           | weekly                        | External links in the documentation           |
+| [`image-scan.yml`](../.github/workflows/image-scan.yml) | weekly                        | Vulnerabilities in the images of the services |
 
 `ci.yml` runs these jobs in parallel:
 
@@ -56,6 +57,15 @@ flowchart LR
   pull request ([paths-filter](https://github.com/dorny/paths-filter)). The filtering is done
   in the jobs, not in the workflow's `paths`: a workflow that does not run never reports
   `CI result`, and the required check would block the merge. A manual run checks everything.
+- **Fuzzing** (EDIFACT engine): property-based fuzzing of the tokenizer, parser, serializer,
+  validator and CONTRL, 20,000 seeded runs of each property, when the engine changes. A manual run
+  takes a `fuzz-seed` and `fuzz-runs`. See [Performance](performance.md#fuzzing).
+- **Performance** (engine against main): on a pull request that changes the engine, measures the
+  engine of the base and of the pull request alternately on one runner (six times each) and fails when
+  a throughput falls by more than 20 % in the median and the best run (a fall of 30 % is caught every
+  time, one of 20 % about every other time) or a memory grows by more than 25 %, or when the pull
+  request no longer has a metric the base has; the table goes to the summary of the run. See
+  [Performance](performance.md#the-gate).
 - **Workspace**: [Biome](https://biomejs.dev/) over the whole repository, `scripts/check-pins.sh`
   (the Node.js, pnpm, Go and Biome versions agree across the files that pin them), then
   typecheck and tests of the shared packages, including the checks of the files in
@@ -64,14 +74,17 @@ flowchart LR
 - **Service (api, worker, translator, mcp)**: one job per TypeScript service, run when the
   service or a shared package changed. Typecheck, tests, build, then
   `scripts/smoke-image.sh`: build the image, run it read-only without capabilities, wait for
-  its health check, check that it is not root and that `SIGTERM` stops it with exit code 0.
+  its health check, check that it is not root and that `SIGTERM` stops it with exit code 0, then
+  `scripts/scan-image.sh` on that same image (see "Image scan" below).
 - **Service (connectors)**: the same for the Go service: the generated Go code must be what
   `scripts/generate-go.sh` produces from `contracts/` (the job also runs when `contracts/openapi` or
-  `contracts/jobs` changes), then `gofmt`, `go vet`, `go test -race`, then the image smoke test.
+  `contracts/jobs` changes), then `gofmt`, `go vet`, `go test -race`, then the image smoke test and
+  the image scan.
 - **Compose (3 workers)**: `scripts/smoke-compose.sh` starts PostgreSQL with pgmq, the five
   services and the proxy with `--scale worker=3`, and checks that everything is healthy, that
   no service publishes a host port, that the proxy routes work, that the translator cannot
-  reach PostgreSQL and that a message goes through a pgmq queue.
+  reach PostgreSQL and that a message goes through a pgmq queue. It also scans the PostgreSQL
+  image, the only one of the stack that is not a service.
 - **CI result** waits for all of them and fails if any failed or was cancelled. A job that
   was skipped because nothing it checks changed counts as a success.
 
@@ -89,14 +102,50 @@ cannot weaken the check it is checked by; a change to the checker takes effect o
 separate workflow so that `ci.yml` keeps a single required check; the ruleset requires `DCO` on its
 own, pinned to GitHub Actions like the other required checks.
 
+### Image scan
+
+[`scripts/scan-image.sh`](../scripts/scan-image.sh) looks for known vulnerabilities in the image
+of a service with [Grype](https://github.com/anchore/grype) (`api`, `worker`, `translator`, `mcp`,
+`connectors`, or `postgres` for the PostgreSQL image of `infra/postgres`). It is the same script in
+CI and on a developer's machine, and it only builds and reads: **nothing is pushed or published**.
+
+- **What fails the build**: a vulnerability of severity *High* or *Critical* for which a fixed
+  version of the package exists. One that nobody can fix yet (no fix, "won't fix", or an
+  unknown state) and anything of a lower severity are counted in the table and do not fail:
+  there is nothing to act on, or not urgently.
+- **Where to read it**: a table of findings by severity goes to the log and to the summary of the
+  job; when the build fails, it lists the packages, the vulnerabilities and the version that
+  fixes them.
+- **Which image**: in `ci.yml`, the image that `scripts/smoke-image.sh` has just built and run
+  (`libredi/<service>:smoke`), so nothing is built twice. The scan is a step of the job of the
+  service, hence part of `CI result`, and runs under the same path filters as the job.
+- **Weekly**: [`image-scan.yml`](../.github/workflows/image-scan.yml) builds the six images from
+  `main` every Monday and scans them, because the database of vulnerabilities moves without any
+  change of ours: the same image can pass on Friday and fail on Monday. Run it by hand from the
+  Actions tab (*Run workflow*) to check a fix. A failure of this run is the signal to update a
+  base image or a package.
+- **Grype is pinned**: the script downloads one version of the release (`GRYPE_VERSION`) and
+  checks its SHA-256 against the value written in the script, one for each platform, before it
+  runs it; a download that does not match is deleted and the build fails. The script does not use
+  a third-party action, so there is nothing more to pin by SHA. To update Grype, change the
+  version and the four checksums (the `checksums.txt` of the release lists them) in the same pull
+  request.
+- **What the images do about it**: the runtime stages run `apk upgrade --no-cache`, so that they
+  carry the fixed packages of Alpine that were published after the base image, and the Node.js
+  images remove npm, which the services never run and which carries its own dependencies.
+- **Ignoring a finding**: if a vulnerability cannot be fixed at once, add it to
+  [`.grype.yaml`](../.grype.yaml) with the reason and the date on which to look at it again.
+  The summary says how many findings the file ignores, so a long list is visible. A change of
+  `.grype.yaml` or of the script runs the scan of every image.
+
 ### Adding a job
 
 Add the job to `ci.yml` and list it in the `needs` of `ci-result`. Branch protection only
 requires `CI result`, so the ruleset does not change. For a new service, see "One image per
 service" in the [development guide](development.md). Still to come:
 
-- a container job that builds multi-architecture images, scans them, and on release pushes
-  them to GitHub Container Registry with an SBOM and a signed build provenance attestation;
+- a container job that builds multi-architecture images and, on release, pushes them to GitHub
+  Container Registry with an SBOM and a signed build provenance attestation;
 - per-service benchmarks.
 
 ## Conventions enforced by the workflows

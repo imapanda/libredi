@@ -7,7 +7,17 @@ export interface ServiceOptions {
   /** Name reported by /healthz and in logs, for example "api". */
   readonly service: string;
   /** Builds the HTTP server. Defaults to a server that only answers /healthz. */
-  readonly createServer?: () => Server;
+  readonly createServer?: () => Server | Promise<Server>;
+  /**
+   * Called once, synchronously, as shutdown begins and before the server stops accepting
+   * connections: the service starts refusing new requests (503) while those in flight finish.
+   */
+  readonly onShutdown?: () => void;
+  /**
+   * Releases what the service holds (application hooks, pools) once the server has stopped and
+   * the requests in flight have finished.
+   */
+  readonly onClose?: () => Promise<void>;
   /** Port to listen on; 0 picks a free one. Defaults to the PORT variable, then 8080. */
   readonly port?: number;
   /** Interface to listen on. Defaults to every interface (needed inside a container). */
@@ -33,7 +43,8 @@ function listeningPort(server: Server): number {
 }
 
 export async function startService(options: ServiceOptions): Promise<RunningService> {
-  const server = options.createServer?.() ?? createHealthServer({ service: options.service });
+  const server =
+    (await options.createServer?.()) ?? createHealthServer({ service: options.service });
   const port = options.port ?? readPort();
   const host = options.host ?? "0.0.0.0";
 
@@ -50,10 +61,11 @@ export async function startService(options: ServiceOptions): Promise<RunningServ
     port: listeningPort(server),
     close() {
       closing ??= new Promise<void>((resolve, reject) => {
+        options.onShutdown?.();
         server.close((error) => (error ? reject(error) : resolve()));
         server.closeIdleConnections();
         setTimeout(() => server.closeAllConnections(), FORCE_CLOSE_AFTER_MS).unref();
-      });
+      }).then(() => options.onClose?.());
       return closing;
     },
   };
@@ -95,12 +107,12 @@ export async function runService(
   }
 
   const running = await startService(options);
-  log({ level: "info", msg: "listening", service: options.service, port: running.port });
 
   let shuttingDown = false;
   const shutdown = (signal: NodeJS.Signals): void => {
-    // `on`, not `once`: a repeated signal is ignored instead of killing the drain.
+    // A repeated signal is ignored, and said so, instead of killing the drain.
     if (shuttingDown) {
+      log({ level: "info", msg: "already shutting down", service: options.service, signal });
       return;
     }
     shuttingDown = true;
@@ -122,6 +134,10 @@ export async function runService(
       },
     );
   };
+  // The handlers come first: "listening" is what an orchestrator, or a test, waits for before it
+  // sends SIGTERM, and a process that has said it is listening but has no handler yet is killed by
+  // the signal instead of draining (issue #200).
   process.on("SIGTERM", shutdown);
   process.on("SIGINT", shutdown);
+  log({ level: "info", msg: "listening", service: options.service, port: running.port });
 }
