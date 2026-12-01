@@ -157,10 +157,17 @@ export function compareFiles(
  */
 export function normalizeValue(column: Column, text: string): string {
   if (column.value !== undefined || column.type === "string") return text;
-  const match = /^\s*([+-]?)([0-9]*)(?:[.,]([0-9]*))?\s*$/.exec(text);
+  // Trimmed first, and zeros stripped by hand: no pattern here can backtrack on a long value.
+  const match = /^([+-]?)([0-9]*)(?:[.,]([0-9]*))?$/.exec(text.trim());
   if (!match || ((match[2] ?? "") === "" && (match[3] ?? "") === "")) return text;
-  const whole = (match[2] ?? "").replace(/^0+/, "") || "0";
-  const fraction = (match[3] ?? "").replace(/0+$/, "");
+  const digits = match[2] ?? "";
+  let first = 0;
+  while (first < digits.length && digits[first] === "0") first++;
+  const whole = digits.slice(first) || "0";
+  const decimals = match[3] ?? "";
+  let last = decimals.length;
+  while (last > 0 && decimals[last - 1] === "0") last--;
+  const fraction = decimals.slice(0, last);
   const sign = match[1] === "-" && (whole !== "0" || fraction !== "") ? "-" : "";
   return `${sign}${whole}${fraction === "" ? "" : `.${fraction}`}`;
 }

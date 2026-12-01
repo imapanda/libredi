@@ -1,4 +1,4 @@
-import { readdir, readFile, stat } from "node:fs/promises";
+import { open, readdir, readFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
@@ -194,6 +194,19 @@ function referenceOf(
   return undefined;
 }
 
+/** A folder, or the bytes of a file: read through one handle, so that both come from the same file. */
+type Input = "folder" | Uint8Array;
+
+async function readInput(path: string): Promise<Input> {
+  const handle = await open(path, "r");
+  try {
+    if ((await handle.stat()).isDirectory()) return "folder";
+    return await handle.readFile();
+  } finally {
+    await handle.close();
+  }
+}
+
 async function filesOf(folder: string): Promise<string[]> {
   const names = (await readdir(folder, { withFileTypes: true }))
     .filter((entry) => entry.isFile() && !entry.name.startsWith("."))
@@ -273,16 +286,17 @@ export async function compare(argv: readonly string[], context: CliContext): Pro
 
   const ours = resolve(cwd, args.ours);
   const theirs = resolve(cwd, args.theirs);
-  let folders: boolean;
+  let inputs: [Input, Input];
   try {
-    const [a, b] = await Promise.all([stat(ours), stat(theirs)]);
-    if (a.isDirectory() !== b.isDirectory()) {
-      return usage("compare needs two files or two folders, not one of each");
-    }
-    folders = a.isDirectory();
+    inputs = await Promise.all([readInput(ours), readInput(theirs)]);
   } catch (error) {
     return fail(EXIT.unreadable, `cannot read ${reason(error)}`);
   }
+  const [ourInput, theirInput] = inputs;
+  if ((ourInput === "folder") !== (theirInput === "folder")) {
+    return usage("compare needs two files or two folders, not one of each");
+  }
+  const folders = ourInput === "folder";
 
   const entries: Entry[] = [];
   try {
@@ -296,12 +310,11 @@ export async function compare(argv: readonly string[], context: CliContext): Pro
           `the format has several files (${(recordFormat.files as RecordFile[]).map((f) => f.name).join(", ")}): say which with --file`,
         );
       }
-      const [a, b] = await Promise.all([readFile(ours), readFile(theirs)]);
       entries.push({
         file,
         ours: args.ours,
         theirs: args.theirs,
-        comparison: compareOne(file, a, b),
+        comparison: compareOne(file, ourInput as Uint8Array, theirInput as Uint8Array),
       });
     } else {
       entries.push(...(await compareFolders(recordFormat, args, ours, theirs, compareOne)));
