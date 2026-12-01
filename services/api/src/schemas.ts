@@ -1,0 +1,73 @@
+import { z } from "zod";
+
+/**
+ * Zod schemas of the components of contracts/openapi/api.yaml. contract.test.ts converts them to
+ * JSON Schema and compares them with the contract, so the two cannot drift apart.
+ */
+
+export const Health = z.strictObject({
+  status: z.literal("ok"),
+  service: z.string(),
+});
+
+export const CheckResult = z.enum(["ok", "failed"]);
+
+export const Readiness = z.strictObject({
+  status: z.enum(["ready", "not_ready"]),
+  service: z.string(),
+  checks: z.record(z.string(), CheckResult),
+});
+
+export const Role = z.enum(["viewer", "operator", "admin"]);
+
+const DateTime = z.iso.datetime();
+
+export const ApiToken = z.strictObject({
+  id: z.string(),
+  name: z.string(),
+  role: Role,
+  createdAt: DateTime,
+  expiresAt: DateTime.nullable(),
+  revokedAt: DateTime.nullable(),
+});
+
+export const ApiTokenList = z.strictObject({ items: z.array(ApiToken) });
+
+export const NewApiToken = z.strictObject({
+  name: z.string().min(1).max(100),
+  role: Role,
+  expiresInDays: z.int().min(1).max(3650).optional(),
+});
+
+export const CreatedApiToken = z.strictObject({ token: ApiToken, secret: z.string() });
+
+export const ValidationIssue = z.strictObject({
+  location: z.enum(["body", "querystring", "params", "headers"]),
+  path: z.string().optional(),
+  message: z.string(),
+});
+
+export const Problem = z.looseObject({
+  type: z.string(),
+  title: z.string(),
+  status: z.int().min(400).max(599),
+  detail: z.string().optional(),
+  instance: z.string().optional(),
+  requestId: z.string().optional(),
+  errors: z.array(ValidationIssue).optional(),
+});
+
+export type Problem = z.infer<typeof Problem>;
+export type ValidationIssue = z.infer<typeof ValidationIssue>;
+
+/** Components checked against the contract, by their name in `components.schemas`. */
+export const COMPONENTS = {
+  Health,
+  Readiness,
+  Problem,
+  Role,
+  ApiToken,
+  ApiTokenList,
+  NewApiToken,
+  CreatedApiToken,
+} as const;
