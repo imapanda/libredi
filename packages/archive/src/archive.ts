@@ -73,6 +73,15 @@ export interface Archive {
   has(sha256: Sha256): Promise<boolean>;
 }
 
+/**
+ * An archive whose objects can be removed: only for retention (`applyRetention`), which decides
+ * when no record needs an object any more. Nothing else removes or changes an object.
+ */
+export interface RemovableArchive extends Archive {
+  /** Removes an object; false when there was none. */
+  remove(sha256: Sha256): Promise<boolean>;
+}
+
 /** Throws INVALID_ADDRESS unless `sha256` is 64 lowercase hexadecimal characters. */
 export function checkAddress(sha256: string): Sha256 {
   if (typeof sha256 !== "string" || !ADDRESS.test(sha256)) {

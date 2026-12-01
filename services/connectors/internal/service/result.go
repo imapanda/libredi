@@ -7,6 +7,7 @@ import (
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/dropfolder"
+	"github.com/imapanda/libredi/services/connectors/internal/egress"
 	"github.com/imapanda/libredi/services/connectors/internal/jobs"
 	"github.com/imapanda/libredi/services/connectors/internal/obs"
 	"github.com/imapanda/libredi/services/connectors/internal/remote"
@@ -59,6 +60,8 @@ func classify(err error) *resultError {
 		return &resultError{"INVALID_JOB", "The delivery job is not a valid transport.deliver v1 job."}
 	case errors.Is(err, archive.ErrNotFound), errors.Is(err, archive.ErrCorrupted):
 		return &resultError{"FILE_UNAVAILABLE", "The file is missing from the archive or damaged."}
+	case errors.Is(err, egress.ErrForbidden):
+		return &resultError{"DESTINATION_FORBIDDEN", "The destination is not allowed for outbound connections."}
 	case errors.Is(err, remote.ErrConflict), errors.Is(err, dropfolder.ErrExists):
 		return &resultError{"CONFLICT", "A different file already exists under that name at the destination."}
 	case errors.As(err, &status):

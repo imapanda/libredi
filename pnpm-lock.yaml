@@ -293,6 +293,9 @@ importers:
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.6
+      ajv:
+        specifier: 'catalog:'
+        version: 8.20.0
       fast-check:
         specifier: 'catalog:'
         version: 4.11.0
@@ -499,6 +502,21 @@ importers:
       ajv-formats:
         specifier: 'catalog:'
         version: 3.0.1(ajv@8.20.0)
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 26.6.6
+      fast-check:
+        specifier: 'catalog:'
+        version: 4.11.0
+      typescript:
+        specifier: 'catalog:'
+        version: 7.0.2
+      vitest:
+        specifier: 'catalog:'
+        version: 4.1.12(@types/node@26.6.6)(jsdom@31.0.1)(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(yaml@2.9.1))
+
+  packages/secrets:
     devDependencies:
       '@types/node':
         specifier: 'catalog:'

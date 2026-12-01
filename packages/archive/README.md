@@ -89,6 +89,31 @@ It is tested with `FakeS3`, an in-process bucket that answers as AWS does for th
 412, `BadDigest`), against the same conformance suite as the other backends. It has not run
 against a real account yet: no network, no credentials in the tests.
 
+## Retention
+
+Files are kept until a [retention policy](../../contracts/retention/README.md) lets them go.
+The database knows which message refers to which file; the job gives those records to
+`planRetention`, reads the report, then applies the plan.
+
+```ts
+import { applyRetention, formatRetentionPlan, loadRetentionPolicy, planRetention } from "@libredi/archive";
+
+const policy = loadRetentionPolicy(JSON.parse(text)); // defaults filled in, RetentionPolicyError otherwise
+const plan = planRetention(policy, records, new Date()); // records: { sha256, environment, documentType, archivedAt, legalHold }
+console.info(formatRetentionPlan(plan));
+await applyRetention(plan, archive); // dry run: removes nothing
+await applyRetention(plan, archive, { dryRun: false });
+```
+
+- `planRetention` touches nothing. A file is in `removals` when every record that refers to it is
+  past its retention and none is on legal hold; records of an environment with no policy keep
+  their files, with a warning, and so does a policy shorter than the defaults.
+- `applyRetention` is a dry run unless `dryRun: false` is given. It goes on when one file cannot be
+  removed and lists it in `failed`; a file already gone counts as `missing`, so a plan can be
+  applied twice.
+- Removing is the only change an archive allows after a write: the backends implement
+  `RemovableArchive.remove`, and nothing but retention calls it.
+
 ## Other backends
 
 `Archive` is the interface every backend implements; `MemoryArchive` keeps objects in memory for
