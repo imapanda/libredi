@@ -68,6 +68,12 @@ export interface PipelineDependencies {
   readonly now?: () => Date;
   /** The component recorded on each transition. Default "worker". */
   readonly component?: string;
+  /**
+   * Whether a step goes on with the next one in the same job and transaction (true, the default),
+   * or sends it as a job of its own (false). Both record one transition per change of state; going
+   * on saves, per message, two jobs sent, read and deleted, and four transactions.
+   */
+  readonly chainSteps?: boolean;
 }
 
 /** A date and time as the envelope settings take it: `2030-10-16T09:00`, in UTC. */
@@ -114,8 +120,20 @@ export function createPipeline(dependencies: PipelineDependencies) {
   const { store, archive, translator, flows } = dependencies;
   const component = dependencies.component ?? "worker";
 
-  const next = (client: SqlClient, from: Job, type: string, payload: Record<string, unknown>) =>
-    sendJob(client, pipelineJobs, MESSAGES_QUEUE, {
+  const chainSteps = dependencies.chainSteps ?? true;
+
+  /**
+   * The next step of a message: run here, in the transaction of the job that leads to it, or sent
+   * as a job of its own. Run here, a crash or an error retries the whole job: nothing of it was
+   * committed, and each step starts from the state it finds, so the transitions are the same.
+   */
+  const next = async (
+    client: SqlClient,
+    from: Job,
+    type: string,
+    payload: Record<string, unknown>,
+  ): Promise<void> => {
+    const job: Job = {
       type,
       version: 1,
       messageId: from.messageId,
@@ -124,7 +142,12 @@ export function createPipeline(dependencies: PipelineDependencies) {
       ...(from.traceparent === undefined ? {} : { traceparent: from.traceparent }),
       enqueuedAt: new Date().toISOString(),
       payload,
-    });
+    };
+    pipelineJobs.check(job);
+    const step = chainSteps ? steps[type] : undefined;
+    if (step !== undefined) await step(job, client);
+    else await sendJob(client, pipelineJobs, MESSAGES_QUEUE, job);
+  };
 
   async function load(
     client: SqlClient,

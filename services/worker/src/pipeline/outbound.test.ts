@@ -108,6 +108,7 @@ async function run(
     flows: new MemoryFlows([flow]),
     references,
     now: () => at,
+    chainSteps: false, // one job per step, as these tests count them
   });
   const outcomes: Outcome[] = [];
   for (let round = 0; round < 10; round++) {
