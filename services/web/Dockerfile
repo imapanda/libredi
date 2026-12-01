@@ -31,6 +31,10 @@ LABEL org.opencontainers.image.title="libredi-web" \
 ENV PORT=8080
 COPY services/web/caddy/Caddyfile /etc/caddy/Caddyfile
 COPY --from=build /repo/services/web/dist /srv/console
+# The image gives caddy the file capability to bind ports below 1024. The console listens on 8080,
+# and a file capability cannot be granted once every capability is dropped with no-new-privileges
+# (exec fails with "Operation not permitted"): a plain copy of the binary carries none.
+RUN cp /usr/bin/caddy /usr/bin/caddy.copy && mv /usr/bin/caddy.copy /usr/bin/caddy
 # Any unprivileged user: Caddy only reads its configuration and the files, and persists nothing.
 USER 65532:65532
 EXPOSE 8080
