@@ -26,9 +26,11 @@ afterAll(() => rmSync(root, { recursive: true, force: true }));
 const bytes = (text: string) => new TextEncoder().encode(text);
 // SHA-256 of "abc", from FIPS 180-2: the name is the hash, nothing else.
 const ABC = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+// SHA-256 of the empty file. Its path is written out below, as the other services compute it.
+const EMPTY = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 // The layout shared with `@libredi/archive` and the Go connectors, which the three must keep:
 // `objects/<digits 1-2>/<digits 3-4>/<sha256>`, and `tmp/` for the writes in progress.
-const OBJECT_OF_ABC = join("objects", "ba", "78", ABC);
+const OBJECT_OF_EMPTY = join("objects", "e3", "b0", EMPTY);
 const objectPath = (archiveRoot: string, sha256: string) =>
   join(archiveRoot, "objects", sha256.slice(0, 2), sha256.slice(2, 4), sha256);
 
@@ -41,14 +43,15 @@ describe("createFileArchive", () => {
     expect(await archive.get(ABC, 100)).toEqual(bytes("abc"));
   });
 
-  it("keeps a file where the other services look for it, read-only, with no temporary left", () => {
+  it("keeps a file where the other services look for it, read-only, with no temporary left", async () => {
     // The path of a known object, written out and not computed: if it moves, the other services
     // no longer find what this one wrote.
-    expect(readFileSync(join(root, "a", OBJECT_OF_ABC), "utf8")).toBe("abc");
-    expect(objectPath(join(root, "a"), ABC)).toBe(join(root, "a", OBJECT_OF_ABC));
-    expect(statSync(join(root, "a", OBJECT_OF_ABC)).mode & 0o777).toBe(0o440);
+    expect(await archive.put(new Uint8Array())).toEqual({ sha256: EMPTY, size: 0 });
+    expect(readFileSync(join(root, "a", OBJECT_OF_EMPTY))).toEqual(Buffer.alloc(0));
+    expect(statSync(join(root, "a", OBJECT_OF_EMPTY)).mode & 0o777).toBe(0o440);
     expect(readdirSync(join(root, "a", "tmp"))).toEqual([]);
-    expect(readdirSync(join(root, "a"))).toEqual(["objects", "tmp"]);
+    expect(readdirSync(join(root, "a")).sort()).toEqual(["objects", "tmp"]);
+    expect(await archive.get(EMPTY, 100)).toEqual(new Uint8Array());
   });
 
   it("reads a file that the shared archive wrote", async () => {
@@ -63,7 +66,7 @@ describe("createFileArchive", () => {
   });
 
   it("takes the same bytes again without a change, and leaves nothing behind", async () => {
-    const path = join(root, "a", OBJECT_OF_ABC);
+    const path = objectPath(join(root, "a"), ABC);
     const before = statSync(path);
     expect(await archive.put(bytes("abc"))).toEqual({ sha256: ABC, size: 3 });
     const after = statSync(path);
@@ -90,7 +93,7 @@ describe("createFileArchive", () => {
 
   it("reports an archive that fails as unavailable, whether it reads or writes", async () => {
     // A file where the archive expects its directory.
-    const broken = createFileArchive(join(root, "a", OBJECT_OF_ABC));
+    const broken = createFileArchive(objectPath(join(root, "a"), ABC));
     await expect(broken.get(ABC, 100)).rejects.toBeInstanceOf(ArchiveUnavailableError);
     await expect(broken.put(bytes("x"))).rejects.toBeInstanceOf(ArchiveUnavailableError);
   });
