@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"mime/multipart"
@@ -19,9 +20,11 @@ import (
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/dropfolder"
+	"github.com/imapanda/libredi/services/connectors/internal/egress"
 	"github.com/imapanda/libredi/services/connectors/internal/generated/api"
 	genjobs "github.com/imapanda/libredi/services/connectors/internal/generated/jobs"
 	"github.com/imapanda/libredi/services/connectors/internal/jobs"
+	"github.com/imapanda/libredi/services/connectors/internal/retry"
 	"github.com/imapanda/libredi/services/connectors/internal/secret"
 	"github.com/imapanda/libredi/services/connectors/internal/webhook"
 )
@@ -96,7 +99,8 @@ func (f *fakeIntake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func envelope(t *testing.T, messageID string, payload map[string]any) json.RawMessage {
 	t.Helper()
 	b, err := json.Marshal(map[string]any{"type": DeliverJobType, "version": 1, "messageId": messageID,
-		"environment": "test", "enqueuedAt": time.Now().UTC().Format(time.RFC3339), "payload": payload})
+		"environment": "test", "enqueuedAt": time.Now().UTC().Format(time.RFC3339), "payload": payload,
+		"traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa1c3d02e7-01"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,6 +241,10 @@ func TestServiceReceivesAndDelivers(t *testing.T) {
 		if err := validate.Validate(payload); err != nil {
 			t.Fatalf("result %s does not match the schema: %v", raw, err)
 		}
+		if env.Traceparent == nil || !strings.HasPrefix(*env.Traceparent, "00-4bf92f3577b34da6a3ce929d0e0e4736-") ||
+			strings.Contains(*env.Traceparent, "00f067aa1c3d02e7") {
+			t.Fatalf("the result does not continue the delivery's trace as a span of its own: %v", env.Traceparent)
+		}
 		name := ids[env.Payload["deliveryId"].(string)]
 		outcomes[name] = env.Payload["outcome"].(string)
 		if env.Payload["archiveSha256"] != string(ref) {
@@ -343,5 +351,21 @@ func TestServiceServesTheSFTPGoHook(t *testing.T) {
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusTeapot {
 		t.Fatalf("other paths: %d", resp.StatusCode)
+	}
+}
+
+func TestEgressAllowListIsCheckedAndForbiddenDestinationsHaveTheirCode(t *testing.T) {
+	cfg := Config{ArchiveDir: t.TempDir(), Egress: &EgressConfig{Allow: []string{"10.20.0.0/16", "erp.internal", "10.0.0.0/99"}}}
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "10.0.0.0/99") {
+		t.Fatalf("Validate() = %v, want the invalid CIDR named", err)
+	}
+	cfg.Egress.Allow = cfg.Egress.Allow[:2]
+	p, err := cfg.EgressPolicy()
+	if err != nil || len(p.Allow) != 1 || len(p.AllowHosts) != 1 {
+		t.Fatalf("policy %+v, %v", p, err)
+	}
+	wrapped := fmt.Errorf("sftp push: %w", retry.Permanent(egress.ErrForbidden))
+	if r := classify(wrapped); r.Code != "DESTINATION_FORBIDDEN" || strings.Contains(r.Message, "sftp") {
+		t.Fatalf("classify = %+v", r)
 	}
 }
