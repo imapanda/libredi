@@ -8,6 +8,7 @@ import (
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/dropfolder"
 	"github.com/imapanda/libredi/services/connectors/internal/egress"
+	"github.com/imapanda/libredi/services/connectors/internal/email"
 	"github.com/imapanda/libredi/services/connectors/internal/jobs"
 	"github.com/imapanda/libredi/services/connectors/internal/obs"
 	"github.com/imapanda/libredi/services/connectors/internal/remote"
@@ -62,6 +63,8 @@ func classify(err error) *resultError {
 		return &resultError{"FILE_UNAVAILABLE", "The file is missing from the archive or damaged."}
 	case errors.Is(err, egress.ErrForbidden):
 		return &resultError{"DESTINATION_FORBIDDEN", "The destination is not allowed for outbound connections."}
+	case errors.Is(err, email.ErrNotText):
+		return &resultError{"NOT_TEXT", "The endpoint sends the file as the text of a mail, and the file is not UTF-8 text of at most 256 KiB."}
 	case errors.Is(err, remote.ErrConflict), errors.Is(err, dropfolder.ErrExists):
 		return &resultError{"CONFLICT", "A different file already exists under that name at the destination."}
 	case errors.As(err, &status):
