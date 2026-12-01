@@ -101,7 +101,13 @@ describe("TokenService", () => {
       if (!bootstrap.ok) throw new Error("the bootstrap token must work at first");
       await service.create({ name: "viewer", role: "viewer" }, bootstrap.token);
       expect((await service.verify(value)).ok).toBe(true);
-      await service.create({ name: "admin", role: "admin" }, bootstrap.token);
+      // An admin of test alone would leave production without an administrator: it stays.
+      await service.create({ name: "test admin", role: "admin" }, bootstrap.token);
+      expect((await service.verify(value)).ok).toBe(true);
+      await service.create(
+        { name: "admin", role: "admin", environments: ["test", "production"] },
+        bootstrap.token,
+      );
       expect(await service.verify(value)).toMatchObject({ ok: false, reason: "revoked" });
       expect(await service.registerBootstrap(value)).toBe("known");
       expect((await service.verify(value)).ok).toBe(false);
@@ -133,5 +139,53 @@ describe("roles", () => {
     ["admin", "admin", true],
   ] as const)("%s may do what needs %s: %s", (granted, required, allowed) => {
     expect(roleAllows(granted, required)).toBe(allowed);
+  });
+
+  describe("environments (#274)", () => {
+    it("are test only unless asked, and the bootstrap token has both", async () => {
+      const { service } = serviceAt("2026-01-01T00:00:00Z");
+      const plain = await service.create({ name: "ops", role: "operator" });
+      expect(plain.token.environments).toEqual(["test"]);
+      const both = await service.create({
+        name: "prod",
+        role: "operator",
+        environments: ["production", "test", "production"],
+      });
+      expect(both.token.environments).toEqual(["test", "production"]);
+      const value = `libredi_0123456789abcdef_${"b".repeat(43)}`;
+      await service.registerBootstrap(value);
+      const bootstrap = await service.verify(value);
+      expect(bootstrap).toMatchObject({
+        ok: true,
+        token: { environments: ["test", "production"] },
+      });
+    });
+
+    it("cannot be given by a token that does not have them", async () => {
+      const { service } = serviceAt("2026-01-01T00:00:00Z");
+      const testAdmin = await service.create({ name: "test admin", role: "admin" });
+      await expect(
+        service.create(
+          { name: "prod", role: "viewer", environments: ["production"] },
+          testAdmin.token,
+        ),
+      ).rejects.toMatchObject({ statusCode: 403, message: /production/ });
+      const viewer = await service.create({ name: "v", role: "viewer" }, testAdmin.token);
+      expect(viewer.token.environments).toEqual(["test"]);
+    });
+
+    it("keep an admin on each environment: the last admin of production cannot be revoked", async () => {
+      const { service } = serviceAt("2026-01-01T00:00:00Z");
+      const everywhere = await service.create({
+        name: "root",
+        role: "admin",
+        environments: ["test", "production"],
+      });
+      await service.create({ name: "test admin", role: "admin" });
+      await expect(service.revoke(everywhere.token.id)).rejects.toMatchObject({
+        statusCode: 409,
+        message: /last active admin token of production/,
+      });
+    });
   });
 });

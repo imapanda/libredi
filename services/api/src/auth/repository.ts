@@ -1,9 +1,14 @@
-import type { Role } from "./roles.ts";
+import type { Role, TokenEnvironment } from "./roles.ts";
 
 export interface StoredToken {
   readonly id: string;
   readonly name: string;
   readonly role: Role;
+  /**
+   * The environments the token may act on: a route of another environment answers 403. Test only
+   * unless asked; the bootstrap token has both.
+   */
+  readonly environments: readonly TokenEnvironment[];
   /** SHA-256 of the secret, in hex. The secret itself is never stored. */
   readonly secretHash: string;
   readonly createdAt: Date;

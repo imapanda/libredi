@@ -12,7 +12,7 @@ export const openapi: { readonly [key: string]: unknown } = {
     "title": "Libredi API",
     "version": "0.0.0",
     "summary": "REST API of the Libredi EDI gateway.",
-    "description": "Routes are added here first, then implemented in services/api (contract first): a test of the\napi service fails when its routes and this document disagree.\n\nEvery response carries an `X-Request-Id` header (it is not declared on each response, so that\ngenerated clients stay free of a header-binding runtime). A client may send its own (1 to 128 letters,\ndigits, `.`, `_`, `:` or `-`), otherwise the service generates one. A W3C `traceparent` header\nis honoured and propagated to the calls the service makes. Errors are problem details\n(RFC 9457) with the `application/problem+json` media type.\n\nAuthentication: every operation needs an API token, sent as `Authorization: Bearer <token>`,\nunless it declares `security: []`. `x-libredi-role` names the least role allowed to call it;\nroles are ordered viewer < operator < admin. A missing, unknown, expired or revoked token gets\n401; a token whose role is too low gets 403.\n",
+    "description": "Routes are added here first, then implemented in services/api (contract first): a test of the\napi service fails when its routes and this document disagree.\n\nEvery response carries an `X-Request-Id` header (it is not declared on each response, so that\ngenerated clients stay free of a header-binding runtime). A client may send its own (1 to 128 letters,\ndigits, `.`, `_`, `:` or `-`), otherwise the service generates one. A W3C `traceparent` header\nis honoured and propagated to the calls the service makes. Errors are problem details\n(RFC 9457) with the `application/problem+json` media type.\n\nAuthentication: every operation needs an API token, sent as `Authorization: Bearer <token>`,\nunless it declares `security: []`. `x-libredi-role` names the least role allowed to call it;\nroles are ordered viewer < operator < admin. A missing, unknown, expired or revoked token gets\n401; a token whose role is too low gets 403. A token also has environments (`test`,\n`production` or both): an operation on an environment, named in its path, its query or its\nbody, gets 403 from a token without it, and `x-libredi-environments` names environments an\noperation needs besides (production, for a promotion). `x-libredi-environment-filter` marks an\noperation whose `environment` only filters what it reads (the audit log).\n",
     "license": {
       "name": "AGPL-3.0-only",
       "identifier": "AGPL-3.0-only"
@@ -911,6 +911,9 @@ export const openapi: { readonly [key: string]: unknown } = {
         "summary": "Promote a flow to production",
         "description": "Runs the fixtures of every mapping version of the flow. If one fails, or a field has low\nconfidence, nothing changes and the answer is 422 with the report in `promotion`.\nOtherwise the versions are frozen (promoted) and the flow is copied to production, its\nendpoints found by name there: the production flow with the same partner, direction and\nmessage is replaced, or created.\n",
         "x-libredi-role": "admin",
+        "x-libredi-environments": [
+          "production"
+        ],
         "parameters": [
           {
             "name": "environment",
@@ -1270,6 +1273,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "summary": "List the audit log",
         "description": "Who changed what, when, newest first, a page at a time: tokens created and revoked,\nconfiguration changed, flows promoted (or refused), alert settings saved and tested, and\nevery call the MCP server made for an assistant (`mcp.call`: the route, its short\nparameters, the tool, the status). Entries never hold a secret or the content of a file.\nNothing writes to the log but the api itself.\n",
         "x-libredi-role": "admin",
+        "x-libredi-environment-filter": true,
         "parameters": [
           {
             "name": "action",
@@ -1567,6 +1571,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "id",
           "name",
           "role",
+          "environments",
           "createdAt",
           "expiresAt",
           "revokedAt"
@@ -1583,6 +1588,19 @@ export const openapi: { readonly [key: string]: unknown } = {
           },
           "role": {
             "$ref": "#/components/schemas/Role"
+          },
+          "environments": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 2,
+            "items": {
+              "type": "string",
+              "enum": [
+                "test",
+                "production"
+              ]
+            },
+            "description": "The environments the token acts on. A route of another environment (in its path, its\nquery or its body) answers 403, and a message of another environment is not found.\n"
           },
           "createdAt": {
             "type": "string",
@@ -1642,6 +1660,19 @@ export const openapi: { readonly [key: string]: unknown } = {
             "maximum": 3650,
             "default": 90,
             "description": "Lifetime of the token, 90 days unless a longer or shorter one is asked for."
+          },
+          "environments": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 2,
+            "items": {
+              "type": "string",
+              "enum": [
+                "test",
+                "production"
+              ]
+            },
+            "description": "The environments the token acts on: `test` only when left out, the least access. A\ntoken cannot give an environment it does not have itself (403).\n"
           }
         }
       },

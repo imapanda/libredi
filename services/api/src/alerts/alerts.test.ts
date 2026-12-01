@@ -12,8 +12,12 @@ const SECRET = "s".repeat(32);
 
 async function setup() {
   const tokens = new TokenService(new InMemoryTokenRepository());
-  const admin = (await tokens.create({ name: "admin", role: "admin" })).secret;
-  const viewer = (await tokens.create({ name: "viewer", role: "viewer" })).secret;
+  const admin = (
+    await tokens.create({ name: "admin", role: "admin", environments: ["test", "production"] })
+  ).secret;
+  const viewer = (
+    await tokens.create({ name: "viewer", role: "viewer", environments: ["test", "production"] })
+  ).secret;
   const outbox = new MemoryAlertOutbox();
   const alerts = new AlertSettingsService(new MemoryAlertSettingsRepository(), outbox);
   const app = buildApp({ tokens, alerts });

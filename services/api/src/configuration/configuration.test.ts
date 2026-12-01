@@ -190,8 +190,12 @@ describe("ConfigurationService", () => {
 describe("configuration over HTTP", () => {
   async function setup() {
     const tokens = new TokenService(new InMemoryTokenRepository());
-    const admin = (await tokens.create({ name: "admin", role: "admin" })).secret;
-    const viewer = (await tokens.create({ name: "viewer", role: "viewer" })).secret;
+    const admin = (
+      await tokens.create({ name: "admin", role: "admin", environments: ["test", "production"] })
+    ).secret;
+    const viewer = (
+      await tokens.create({ name: "viewer", role: "viewer", environments: ["test", "production"] })
+    ).secret;
     const configuration = new ConfigurationService();
     const audit = new MemoryAuditLog();
     const app = buildApp({ tokens, configuration, audit });

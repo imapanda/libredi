@@ -14,6 +14,24 @@ import (
 	"time"
 )
 
+// Defines values for ApiTokenEnvironments.
+const (
+	ApiTokenEnvironmentsProduction ApiTokenEnvironments = "production"
+	ApiTokenEnvironmentsTest       ApiTokenEnvironments = "test"
+)
+
+// Valid indicates whether the value is a known member of the ApiTokenEnvironments enum.
+func (e ApiTokenEnvironments) Valid() bool {
+	switch e {
+	case ApiTokenEnvironmentsProduction:
+		return true
+	case ApiTokenEnvironmentsTest:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AuditAction.
 const (
 	AuditActionAlertSettingsSave    AuditAction = "alert-settings.save"
@@ -398,6 +416,24 @@ func (e MessageState) Valid() bool {
 	}
 }
 
+// Defines values for NewApiTokenEnvironments.
+const (
+	NewApiTokenEnvironmentsProduction NewApiTokenEnvironments = "production"
+	NewApiTokenEnvironmentsTest       NewApiTokenEnvironments = "test"
+)
+
+// Valid indicates whether the value is a known member of the NewApiTokenEnvironments enum.
+func (e NewApiTokenEnvironments) Valid() bool {
+	switch e {
+	case NewApiTokenEnvironmentsProduction:
+		return true
+	case NewApiTokenEnvironmentsTest:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for NewFlowAcknowledgement.
 const (
 	NewFlowAcknowledgementContrl NewFlowAcknowledgement = "contrl"
@@ -585,6 +621,10 @@ func (e Role) Valid() bool {
 type ApiToken struct {
 	CreatedAt time.Time `json:"createdAt"`
 
+	// Environments The environments the token acts on. A route of another environment (in its path, its
+	// query or its body) answers 403, and a message of another environment is not found.
+	Environments []ApiTokenEnvironments `json:"environments"`
+
 	// ExpiresAt When the token stops working. Tokens created through the API always have one.
 	ExpiresAt *time.Time `json:"expiresAt"`
 
@@ -598,6 +638,9 @@ type ApiToken struct {
 	// Role What a token may do. viewer reads, operator also acts on messages, admin also manages configuration and tokens.
 	Role Role `json:"role"`
 }
+
+// ApiTokenEnvironments defines model for ApiToken.Environments.
+type ApiTokenEnvironments string
 
 // ApiTokenList defines model for ApiTokenList.
 type ApiTokenList struct {
@@ -941,6 +984,10 @@ type MessageList struct {
 
 // NewApiToken defines model for NewApiToken.
 type NewApiToken struct {
+	// Environments The environments the token acts on: `test` only when left out, the least access. A
+	// token cannot give an environment it does not have itself (403).
+	Environments *[]NewApiTokenEnvironments `json:"environments,omitempty"`
+
 	// ExpiresInDays Lifetime of the token, 90 days unless a longer or shorter one is asked for.
 	ExpiresInDays *int   `json:"expiresInDays,omitempty"`
 	Name          string `json:"name"`
@@ -948,6 +995,9 @@ type NewApiToken struct {
 	// Role What a token may do. viewer reads, operator also acts on messages, admin also manages configuration and tokens.
 	Role Role `json:"role"`
 }
+
+// NewApiTokenEnvironments defines model for NewApiToken.Environments.
+type NewApiTokenEnvironments string
 
 // NewEndpoint defines model for NewEndpoint.
 type NewEndpoint struct {

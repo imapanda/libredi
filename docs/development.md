@@ -96,7 +96,12 @@ curl -H "Authorization: Bearer $LIBREDI_ADMIN_TOKEN" -H 'content-type: applicati
 ```
 
 Tokens expire after 90 days unless `expiresInDays` asks otherwise (up to 3650), and the last
-active admin token cannot be revoked. To bootstrap again (the token expired, or every admin token
+active admin token cannot be revoked. A token also has environments, `test` only unless
+`environments` asks for `production` or both: a route of another environment (in its path, query
+or body) answers 403, a message of another environment is not found, and a promotion needs an
+admin token with production. A token cannot give an environment it does not have, the bootstrap
+token has both, and it is revoked only once an admin token with both exists. The last admin token
+of an environment cannot be revoked. To bootstrap again (the token expired, or every admin token
 was lost), run `scripts/new-admin-token.sh` and restart the api.
 The secret is in that response only: the service stores a SHA-256 hash of it. Tokens live in
 memory until the PostgreSQL repository lands with the M3 schema, so tokens created through the API

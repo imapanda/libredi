@@ -22,10 +22,16 @@ export const Role = z.enum(["viewer", "operator", "admin"]);
 
 const DateTime = z.iso.datetime();
 
+const TokenEnvironments = z
+  .array(z.enum(["test", "production"]))
+  .min(1)
+  .max(2);
+
 export const ApiToken = z.strictObject({
   id: z.string(),
   name: z.string(),
   role: Role,
+  environments: TokenEnvironments,
   createdAt: DateTime,
   expiresAt: DateTime.nullable(),
   revokedAt: DateTime.nullable(),
@@ -37,6 +43,7 @@ export const NewApiToken = z.strictObject({
   name: z.string().min(1).max(100),
   role: Role,
   expiresInDays: z.int().min(1).max(3650).optional(),
+  environments: TokenEnvironments.optional(),
 });
 
 export const CreatedApiToken = z.strictObject({ token: ApiToken, secret: z.string() });

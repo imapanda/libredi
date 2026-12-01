@@ -137,8 +137,12 @@ describe("IntakeService", () => {
 describe("POST /messages and GET /messages/{id}", () => {
   async function setup() {
     const tokens = new TokenService(new InMemoryTokenRepository());
-    const operator = (await tokens.create({ name: "erp", role: "operator" })).secret;
-    const viewer = (await tokens.create({ name: "reader", role: "viewer" })).secret;
+    const operator = (
+      await tokens.create({ name: "erp", role: "operator", environments: ["test", "production"] })
+    ).secret;
+    const viewer = (
+      await tokens.create({ name: "reader", role: "viewer", environments: ["test", "production"] })
+    ).secret;
     const app = buildApp({ tokens });
     const post = (
       bytes: Uint8Array | string,
@@ -278,7 +282,9 @@ describe("POST /messages and GET /messages/{id}", () => {
 describe("GET /messages", () => {
   async function setup() {
     const tokens = new TokenService(new InMemoryTokenRepository());
-    const viewer = (await tokens.create({ name: "reader", role: "viewer" })).secret;
+    const viewer = (
+      await tokens.create({ name: "reader", role: "viewer", environments: ["test", "production"] })
+    ).secret;
     let clock = Date.parse("2026-11-01T00:00:00Z");
     // One minute between messages, so that dates and ids are ordered.
     const now = () => {
@@ -358,8 +364,17 @@ describe("GET /messages", () => {
 describe("POST /messages/archived", () => {
   async function setup() {
     const tokens = new TokenService(new InMemoryTokenRepository());
-    const operator = (await tokens.create({ name: "connectors", role: "operator" })).secret;
-    const viewer = (await tokens.create({ name: "reader", role: "viewer" })).secret;
+    const operator = (
+      await tokens.create({
+        name: "connectors",
+        role: "operator",
+        environments: ["test", "production"],
+      })
+    ).secret;
+    const viewer = (
+      await tokens.create({ name: "reader", role: "viewer", environments: ["test", "production"] })
+    ).secret;
+    const testOnly = (await tokens.create({ name: "test connectors", role: "operator" })).secret;
     const archive = new MemoryIntakeArchive();
     // Endpoint 7 is a partner's (p1), endpoint 8 the ERP's.
     const endpoints = {
@@ -375,7 +390,7 @@ describe("POST /messages/archived", () => {
         headers: { authorization: `Bearer ${token}` },
         payload,
       });
-    return { app, archive, intake, record, viewer };
+    return { app, archive, intake, record, viewer, testOnly };
   }
   const reference = (overrides: object = {}) => ({
     environment: "test",
@@ -412,6 +427,22 @@ describe("POST /messages/archived", () => {
     expect(retry.json().id).toBe(first.id);
     const again = await record(reference({ idempotencyKey: "sftp-retailer:orders-43.edi" }));
     expect(again.json()).toMatchObject({ state: "duplicate", duplicateOf: first.id });
+  });
+
+  it("refuses a file of an environment the token does not have, and hides its messages (#274)", async () => {
+    const { app, archive, record, testOnly } = await setup();
+    await archive.put(FILE);
+    const created = (await record(reference({ environment: "production" }))).json();
+    const refused = await record(
+      reference({ environment: "production", idempotencyKey: "other" }),
+      testOnly,
+    );
+    expect(refused.statusCode).toBe(403);
+    expect(refused.json().detail).toMatch(/production/);
+    for (const url of [`/messages/${created.id}`, `/messages/${created.id}/content`]) {
+      const hidden = await app.inject({ url, headers: { authorization: `Bearer ${testOnly}` } });
+      expect(hidden.statusCode, url).toBe(404);
+    }
   });
 
   it("refuses a reference the archive does not hold, or with another size, with 422", async () => {
@@ -512,7 +543,9 @@ describe("the processing job", () => {
 
   it("carries the trace context of an HTTP intake", async () => {
     const tokens = new TokenService(new InMemoryTokenRepository());
-    const operator = (await tokens.create({ name: "erp", role: "operator" })).secret;
+    const operator = (
+      await tokens.create({ name: "erp", role: "operator", environments: ["test", "production"] })
+    ).secret;
     const queue = new MemoryProcessingQueue();
     const app = buildApp({ tokens, intake: new IntakeService({ queue }) });
     await app.inject({

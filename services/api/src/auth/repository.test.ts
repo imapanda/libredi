@@ -7,6 +7,7 @@ export function describeTokenRepository(name: string, create: () => Promise<Toke
     id,
     name: `token ${id}`,
     role: "viewer",
+    environments: ["test"],
     secretHash: "0".repeat(64),
     createdAt: new Date(createdAt),
     expiresAt: null,

@@ -9,8 +9,12 @@ const SECRET = "w".repeat(32);
 
 async function setup() {
   const tokens = new TokenService(new InMemoryTokenRepository());
-  const admin = (await tokens.create({ name: "root", role: "admin" })).secret;
-  const viewer = (await tokens.create({ name: "assistant", role: "viewer" })).secret;
+  const admin = (
+    await tokens.create({ name: "root", role: "admin", environments: ["test", "production"] })
+  ).secret;
+  const viewer = (
+    await tokens.create({ name: "assistant", role: "viewer", environments: ["test", "production"] })
+  ).secret;
   const audit = new MemoryAuditLog();
   const app = buildApp({ tokens, audit });
   const call = (
@@ -33,7 +37,11 @@ async function setup() {
 describe("the audit log", () => {
   it("records who created and revoked a token, never its secret", async () => {
     const { call, entries } = await setup();
-    const created = await call("POST", "/tokens", { name: "erp job", role: "operator" });
+    const created = await call("POST", "/tokens", {
+      name: "erp job",
+      role: "operator",
+      environments: ["test", "production"],
+    });
     const { token, secret } = created.json();
     await call("DELETE", `/tokens/${token.id}`);
 

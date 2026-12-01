@@ -13,6 +13,7 @@ export function tokenView(token: StoredToken): z.input<typeof ApiToken> {
     id: token.id,
     name: token.name,
     role: token.role,
+    environments: [...token.environments],
     createdAt: token.createdAt.toISOString(),
     expiresAt: token.expiresAt?.toISOString() ?? null,
     revokedAt: token.revokedAt?.toISOString() ?? null,
@@ -61,6 +62,7 @@ export function registerAuthRoutes(
         details: {
           name: created.token.name,
           role: created.token.role,
+          environments: [...created.token.environments],
           expiresAt: created.token.expiresAt?.toISOString() ?? null,
         },
       });

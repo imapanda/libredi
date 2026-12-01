@@ -32,7 +32,8 @@ export function registerAuditRoutes(app: FastifyInstance, log: AuditLog): void {
   api.get(
     "/audit",
     {
-      config: { access: "admin" },
+      // Its environment filters the log; reading it is the admin's, whatever the environment.
+      config: { access: "admin", anyEnvironment: true },
       schema: { querystring: ListQuery, response: { 200: AuditList } },
     },
     async (request) => {
