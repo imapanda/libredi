@@ -34,6 +34,13 @@ export interface PoolOptions {
   readonly workerUrl?: URL;
   /** The script of a worker process (isolation `process`), likewise. Default: `worker-process.ts`. */
   readonly processUrl?: URL;
+  /**
+   * How long a worker may have nothing to do before it is stopped, in milliseconds. A process holds
+   * tens of MiB for nothing while a service is idle, and the next document starts a new one, which
+   * takes a few tens of milliseconds. 0 keeps the workers for ever. Default 30 000 for
+   * `process`, 0 for `thread` (a thread is light).
+   */
+  readonly idleMs?: number;
 }
 
 /** Runs mappings in worker threads that can be stopped: Node.js only. */
@@ -97,6 +104,10 @@ interface Slot {
   readonly worker: Runner;
   current: Pending | undefined;
   timer: ReturnType<typeof setTimeout> | undefined;
+  /** Stops the worker when it has been idle for `idleMs`. */
+  idleTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Questions that the pool has put to the worker (its heap, its compiled mappings), not answered. */
+  asking: number;
   /** The worker has loaded its code: until then, the time it takes to start does not count. */
   ready: boolean;
 }
@@ -110,6 +121,7 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
   const memoryMb = options.memoryMb ?? 128;
   const graceMs = options.graceMs ?? 100;
   const isolation = options.isolation ?? "thread";
+  const idleMs = options.idleMs ?? (isolation === "process" ? 30_000 : 0);
   const workerUrl = options.workerUrl ?? new URL("./worker.ts", import.meta.url);
   const processUrl = options.processUrl ?? new URL("./worker-process.ts", import.meta.url);
   if (!Number.isSafeInteger(size) || size < 1) {
@@ -135,9 +147,28 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
     return pending;
   };
 
+  /** Stops a worker that has had nothing to do for a while: a process is memory held for nothing. */
+  const retireWhenIdle = (slot: Slot, after = idleMs): void => {
+    if (idleMs === 0) return;
+    clearTimeout(slot.idleTimer);
+    slot.idleTimer = setTimeout(() => {
+      if (slot.current !== undefined) return;
+      // Not while the pool is waiting for an answer of the worker: a worker that is stopped does
+      // not answer, and `heapUsed()` would wait for ever.
+      if (slot.asking > 0) {
+        retireWhenIdle(slot, 100);
+        return;
+      }
+      if (slots.delete(slot)) void slot.worker.terminate();
+    }, after);
+    // An idle worker must not keep the process of the service alive either.
+    slot.idleTimer.unref();
+  };
+
   /** Removes a worker that cannot go on, fails its document, and starts the next one. */
   const discard = (slot: Slot, error: MappingError): void => {
     if (!slots.delete(slot)) return;
+    clearTimeout(slot.idleTimer);
     settle(slot)?.reject(error);
     void slot.worker.terminate();
     dispatch();
@@ -191,10 +222,15 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
       serialization: "advanced",
       stdio: ["ignore", "ignore", "pipe", "ipc"],
     });
-    // The end of what the process wrote on its standard error says why it stopped.
-    let stderr = "";
+    // What the process wrote on its standard error says why it stopped. V8 says "heap out of memory"
+    // first and then prints a native stack trace, whose length depends on the path of `node`: the text
+    // is looked at as it comes, and not in the last bytes that were kept, which the trace can push out.
+    let heapExhausted = false;
+    let carry = "";
     child.stderr?.on("data", (chunk: Buffer) => {
-      stderr = (stderr + chunk.toString("utf8")).slice(-4096);
+      const text = carry + chunk.toString("utf8");
+      if (/heap limit|heap out of memory/i.test(text)) heapExhausted = true;
+      carry = text.slice(-64);
     });
     // The heap is asked over the same channel as the jobs; its answers are told apart by their shape.
     const heapAsked: ((bytes: number) => void)[] = [];
@@ -219,9 +255,11 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
       events.failure(failure("WORKER_FAILED", `The worker process failed: ${error.message}`));
     });
     const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
-    child.on("exit", (code, signal) => {
+    // `close`, not `exit`: `exit` can come before the last of the standard error has been read, and
+    // the text of V8 ("heap out of memory") is what tells an exhausted heap from another end.
+    child.on("close", (code, signal) => {
       events.failure(
-        /heap limit|heap out of memory/i.test(stderr)
+        heapExhausted
           ? outOfMemory()
           : failure(
               "WORKER_FAILED",
@@ -266,7 +304,14 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
       },
     };
     const worker = isolation === "process" ? childProcess(events) : thread(events);
-    const slot: Slot = { worker, current: undefined, timer: undefined, ready: false };
+    const slot: Slot = {
+      worker,
+      current: undefined,
+      timer: undefined,
+      idleTimer: undefined,
+      asking: 0,
+      ready: false,
+    };
     self = slot;
     slots.add(slot);
     return slot;
@@ -283,6 +328,7 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
     if (reply.ok) pending?.resolve(reply.output);
     else pending?.reject(new MappingError(reply.error));
     slot.worker.unref();
+    retireWhenIdle(slot);
     dispatch();
   };
 
@@ -293,6 +339,7 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
   };
 
   const send = (slot: Slot, pending: Pending): void => {
+    clearTimeout(slot.idleTimer);
     slot.current = pending;
     slot.worker.ref();
     if (slot.ready) arm(slot);
@@ -302,6 +349,7 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
       // The input cannot be copied to a worker (a function, a symbol): the worker is fine.
       settle(slot)?.reject(failure("WORKER_FAILED", `The input cannot be sent: ${String(thrown)}`));
       slot.worker.unref();
+      retireWhenIdle(slot);
     }
   };
 
@@ -337,9 +385,11 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
         [...slots].map(async (slot) => {
           // An idle worker is unref'd: keep the process up until it answers.
           slot.worker.ref();
+          slot.asking += 1;
           try {
             return await slot.worker.heapUsed();
           } finally {
+            slot.asking -= 1;
             if (slot.current === undefined) slot.worker.unref();
           }
         }),
@@ -351,9 +401,11 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
         [...slots].map(async (slot) => {
           // An idle worker is unref'd: keep the process up until it answers.
           slot.worker.ref();
+          slot.asking += 1;
           try {
             return await slot.worker.compiledMappings();
           } finally {
+            slot.asking -= 1;
             if (slot.current === undefined) slot.worker.unref();
           }
         }),
@@ -367,6 +419,7 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
       }
       const stopping = [...slots].map((slot) => {
         slots.delete(slot);
+        clearTimeout(slot.idleTimer);
         settle(slot)?.reject(failure("WORKER_FAILED", "The pool is closed."));
         return slot.worker.terminate();
       });

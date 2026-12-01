@@ -66,12 +66,17 @@ function of comparison aborted the process in two runs out of six
 `isolation: "process"` closes the gap: each worker is a child process with its own heap limit
 (`--max-old-space-size`), so running out of memory ends that process, reported as
 `OUT_OF_MEMORY`, and never the one that runs the pool. The process gets no environment variable but
-its limits, and talks to the pool over IPC; nothing else changes. It costs memory: measured with
-four idle workers, about 75 MiB of resident memory per process against about 25 MiB per thread.
-Use it wherever mappings may be hostile, as in the translator; threads stay the default for
-`libredi test` and the tests. A service bundled with esbuild gives the location of its bundled
-`worker-process.ts` as `processUrl`, as it gives that of `worker.ts` as `workerUrl`;
-`heapUsed()` asks each process for its heap over the same channel.
+its limits, and talks to the pool over IPC; nothing else changes. It costs memory: about 100 MiB of
+resident memory per process against about 55 MiB per thread once a worker has mapped a few hundred
+orders of 80 lines (about 77 and 21 MiB after the documents of the benchmark), and 0 to 13 % of the
+throughput (see [the translator](../../docs/translator.md#workers-in-processes)). Use it wherever
+mappings may be hostile, as in the translator; threads stay the default for `libredi test` and the
+tests. A worker starts when a document needs one, and the pool stops one that has had nothing to do
+for `idleMs` (30 s for processes, never for threads, 0 keeps them): an idle service holds none, and
+the first document after a pause pays the start of a process, a few tens of milliseconds. A
+service bundled with esbuild gives the location of its bundled `worker-process.ts` as
+`processUrl`, as it gives that of `worker.ts` as `workerUrl`; `heapUsed()` asks each process for
+its heap over the same channel.
 
 ## Choices
 
@@ -97,8 +102,10 @@ and for 200 random inputs to each example; and that both fail on the same inputs
 ## Throughput
 
 `pnpm --filter @libredi/mapping bench` maps the inputs of the two examples, with their lists of
-lines made longer, on the main thread and through the pool. Measured with Node.js 26.12.1 on an
-AMD EPYC 9R45 cloud machine (16 cores, load average under 1), in documents per second:
+lines made longer, on the main thread and through the pool, whose workers are processes unless
+you add `-- --isolation=thread`. The figures below are those of worker threads, measured with
+Node.js 26.12.1 on an AMD EPYC 9R45 cloud machine (16 cores, load average under 1), in documents
+per second:
 
 | Mapping | Lines | Input | Main thread | Pool of 1 worker | Pool of 4 workers |
 | --- | --- | --- | --- | --- | --- |
