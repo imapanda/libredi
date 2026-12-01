@@ -2,11 +2,18 @@ import {
   createRootRoute,
   createRoute,
   createRouter,
+  lazyRouteComponent,
   type RouterHistory,
 } from "@tanstack/react-router";
 import { Layout } from "./Layout.tsx";
 import { DashboardPage } from "./routes/DashboardPage.tsx";
+import { EndpointsPage } from "./routes/EndpointsPage.tsx";
+import { FlowsPage } from "./routes/FlowsPage.tsx";
+import { MessagePage } from "./routes/MessagePage.tsx";
+import { MessagesPage } from "./routes/MessagesPage.tsx";
 import { NotFoundPage } from "./routes/NotFoundPage.tsx";
+import { PartnersPage } from "./routes/PartnersPage.tsx";
+import { PromotionPage } from "./routes/PromotionPage.tsx";
 import { TokensPage } from "./routes/TokensPage.tsx";
 
 const rootRoute = createRootRoute({ component: Layout, notFoundComponent: NotFoundPage });
@@ -15,13 +22,63 @@ const dashboardRoute = createRoute({
   path: "/",
   component: DashboardPage,
 });
+const messagesRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/messages",
+  component: MessagesPage,
+});
+const messageRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/messages/$id",
+  component: MessagePage,
+});
+const partnersRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/partners",
+  component: PartnersPage,
+});
+const endpointsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/endpoints",
+  component: EndpointsPage,
+});
+const flowsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/flows",
+  component: FlowsPage,
+});
+const promotionRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/flows/$id/promotion",
+  component: PromotionPage,
+});
 const tokensRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/tokens",
   component: TokensPage,
 });
 
-const routeTree = rootRoute.addChildren([dashboardRoute, tokensRoute]);
+const mappingsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/mappings",
+  // Loaded when first opened: it brings JSONata, YAML and the check of the mapping contract.
+  component: lazyRouteComponent(
+    () => import("./features/mappings/MappingEditorPage.tsx"),
+    "MappingEditorPage",
+  ),
+});
+
+const routeTree = rootRoute.addChildren([
+  dashboardRoute,
+  messagesRoute,
+  messageRoute,
+  partnersRoute,
+  endpointsRoute,
+  flowsRoute,
+  promotionRoute,
+  mappingsRoute,
+  tokensRoute,
+]);
 
 /** Code-based routes: no file-based route generation step to keep in sync. */
 export function createAppRouter(history?: RouterHistory) {

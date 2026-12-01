@@ -46,6 +46,18 @@ The proxy listens on plain HTTP on `127.0.0.1`. The Compose profile `tls` (`COMP
 a second proxy with HTTPS and a certificate from Let's Encrypt; it is off by default and publishes
 nothing outside the machine until `LIBREDI_TLS_BIND` says so ([install guide](install.md#https-with-the-tls-profile)).
 
+Every container has a limit on memory (swap included), on CPU and on processes, so that one service
+cannot take the whole machine: 512 MiB and one CPU for `api`, `worker`, `mcp`, `web` and
+`sftp-gateway` (the budget at rest of the first three is 150 MiB,
+[ADR 10](adr/0010-service-boundaries-and-communication.md)), 768 MiB and two CPUs for the
+`translator` (a worker process of the mapping pool takes about 77 MiB, and the pool has one per
+CPU), 256 MiB for `connectors` (50 MiB at rest), 1 GiB and two CPUs for PostgreSQL, 128 MiB for
+the proxy. A service over its memory limit is stopped and restarted. A host that needs other figures
+puts them in a `compose.override.yaml` (`services: { api: { mem_limit: 1g, memswap_limit: 1g } }`:
+set the two together). `packages/contracts/src/compose.test.ts` checks that every service has all
+the limits and none is under three times its budget; `scripts/smoke-compose.sh` checks that the
+containers have them.
+
 ## Repository layout
 
 | Path | Content |
@@ -66,10 +78,10 @@ nothing outside the machine until `LIBREDI_TLS_BIND` says so ([install guide](in
 | `packages/registry` | The registry generator ([docs](registry-generator.md)): downloads the UN/ECE directories, parses them into the EDIFACT definition registry of `contracts/registry/`, and checks the result. Tests use fictitious files only. |
 | `samples/edifact` | Fictitious EDIFACT interchanges with expected results, for the tokenizer, parser and validator. See its [README](../samples/edifact/README.md). |
 | `contracts/` | OpenAPI (`openapi/`), job JSON Schemas (`jobs/`), canonical documents (`canonical/`), the mapping format (`mapping/`), the ERP file formats (`erp-formats/`), the EDIFACT registry schema (`registry/`) and the partner overrides schema (`overrides/`), written before the code. See its [README](../contracts/README.md). |
-| `infra/postgres`, `infra/caddy` | Image of PostgreSQL with pgmq; configuration of the reverse proxy. |
+| `infra/postgres`, `infra/caddy` | Image of PostgreSQL with pgmq; image (Caddy built from its sources) and configuration of the reverse proxy. |
 | `compose.yaml`, `.env.example` | The stack on one machine. |
 | `tools/codegen` | Go module that pins the generators of the Go code (`oapi-codegen`, `go-jsonschema`). |
-| `scripts/` | `init-env.sh`, `new-admin-token.sh`, `check-pins.sh`, `check-derived-data.sh`, `generate-go.sh`, `smoke-image.sh`, `scan-image.sh`, `smoke-compose.sh`, `backup.sh`, `restore.sh`. |
+| `scripts/` | `init-env.sh`, `new-admin-token.sh`, `check-pins.sh`, `check-derived-data.sh`, `generate-go.sh`, `smoke-image.sh`, `scan-image.sh`, `smoke-compose.sh`, `backup.sh`, `restore.sh`, `install.sh`. |
 
 The `api` service runs Fastify with Zod schemas: it answers `GET /healthz` (liveness),
 `GET /readyz` (readiness, 503 while the database is unreachable) and `GET /openapi.json` (its
@@ -101,8 +113,19 @@ then answers 201; a retry with the same `Idempotency-Key` answers 200 with the s
 a file received again is recorded as a `duplicate` of the original. A connector that has written
 the file to the archive itself posts a reference instead (`POST /api/messages/archived`, JSON with
 `archiveSha256`, `size`, `receivedAt`, `idempotencyKey`): the api checks the archive holds it, then
-records it the same way. Archive, duplicate keys and
+records it the same way. Its `endpointId` gives the direction: a file from an endpoint of a partner
+is inbound, from an endpoint of the ERP (no partner) outbound, such as a shipping CSV that becomes a
+DESADV; without an endpoint, inbound. Archive, duplicate keys and
 records are in memory until `@libredi/archive`, `@libredi/duplicates` and the M3 schema plug in.
+Configuration (`/partners`, `/environments/{environment}/endpoints`, `/mappings` and their
+versions, `/environments/{environment}/flows`) is read by any token and changed by an admin. A
+mapping version is checked against `contracts/mapping` and compiled when it is added, and never
+changes. Flows are edited in `test` only: `POST /environments/test/flows/{id}/promotion` runs the
+fixtures of every mapping of the flow and copies it to `production` (its endpoints found there by
+name), or answers 422 with the report when a fixture fails or a field has low confidence. Fixtures run
+in the worker threads of `@libredi/mapping/pool` (one worker, 1 s per fixture, 128 MiB), so a
+mapping that loops or fills its heap fails its fixture and the api keeps answering. All of it is
+in memory until the M3 schema lands.
 The other services are stubs that answer `GET /healthz` only. Business logic comes with the
 milestones of the [roadmap](roadmap.md).
 
@@ -132,7 +155,6 @@ milestones of the [roadmap](roadmap.md).
 | `pnpm --filter @libredi/cli libredi registry build` | Build the EDIFACT definition registry from the UN/ECE directories ([docs](registry-generator.md)). |
 | `scripts/smoke-image.sh api` | Build one image, run it locked down, check health, user and shutdown. |
 | `scripts/scan-image.sh api` | Scan that image for vulnerabilities with Grype (needs `docker`, `jq`, `curl`). |
-| `scripts/smoke-compose.sh` | The acceptance test: whole stack, three workers, routes, network isolation, pgmq. |
 | `scripts/smoke-compose.sh` | The acceptance test: whole stack, three workers, routes, network isolation, pgmq, a backup restored. |
 | `scripts/backup.sh`, `scripts/restore.sh` | Back up and restore the database of the stack and a filesystem archive ([Backup and restore](backup.md)). |
 
@@ -232,13 +254,39 @@ release and verified against a SHA-256 checksum. To upgrade, change the tag and 
 in [`infra/postgres/Dockerfile`](../infra/postgres/Dockerfile) and follow pgmq's
 `UPDATING.md`: the unversioned SQL install only supports a fresh database.
 
+## The reverse proxy image
+
+The `proxy` is Caddy built from its sources, not the image of Docker Hub: that one holds the binary
+of a release, whose compiled-in libraries (`golang.org/x/net`, ...) and Alpine packages are often
+fixed later, and the proxy is the one container that faces the network.
+[`infra/caddy/Dockerfile`](../infra/caddy/Dockerfile) builds the `main.go` and `go.mod` next to it
+(Caddy with the modules of its standard distribution, at the versions of `go.mod`), then copies the
+binary onto an Alpine that runs `apk upgrade`; `caddy version` runs during the build, and the
+binary keeps the one capability it needs, `cap_net_bind_service`, as a permitted capability, so it
+starts with `cap_drop: [ALL]`, `cap_add: [NET_BIND_SERVICE]` and `no-new-privileges`. To update
+Caddy, change its version in `go.mod` and run `go mod tidy` in `infra/caddy`; to take the fix of a
+library before Caddy does, `go get <module>@<version>` there. Dependabot proposes both, and the base
+images of the Dockerfile. `scripts/scan-image.sh proxy` fails on a high or critical vulnerability
+that has a fix, in the Compose job of the CI and every week.
+
+One exception is written down: `github.com/go-jose/go-jose/v3` is compiled in through Caddy's
+internal certificate authority (`smallstep/certificates`), and three advisories name it
+(GHSA-mgcc-cww5-fp2q, GHSA-4w3g-jfj2-cw2q, GHSA-vvm8-gf78-28g4: a denial of service or a panic on
+a crafted JWK, JWS or JWE) with no fixed version of v3: the fix is in v4, which smallstep does not
+use yet (`go.step.sm/crypto` 0.92 moves to it, but needs a `smallstep/certificates` newer than the
+0.30.2 that Caddy 2.11.9 requires, and the proxy no longer builds with it). The proxy never parses
+JOSE data from outside: it has no `acme_server`, its admin endpoint is off and its Caddyfile is
+ours; the internal authority of the `tls` profile only signs. So `allow-ghsas` of the dependency
+review in `ci.yml` lists these three advisories, and nothing else. Look at it again at each Caddy
+update, and remove the line when Caddy's go-jose is v4 only.
+
 ## Versions to bump together
 
 | Pin | Where |
 | --- | --- |
 | Node.js | `.nvmrc`, `engines.node` in `package.json`, the two `FROM` lines of each TypeScript `Dockerfile`, `--target=node26` in each service's `build` script, the major of `@types/node` in `pnpm-workspace.yaml`, `.devcontainer/devcontainer.json`, this page |
 | pnpm | `packageManager` and `engines.pnpm` in `package.json`, the `npm install` line of each TypeScript `Dockerfile`, `.devcontainer/devcontainer.json`, this page |
-| Go | `go.mod` of `services/connectors` and of `tools/codegen`, the build `FROM` line of `services/connectors/Dockerfile`, `.devcontainer/devcontainer.json`, this page |
+| Go | `go.mod` of `services/connectors`, `tools/codegen` and `infra/caddy`, the build `FROM` line of `services/connectors/Dockerfile` and of `infra/caddy/Dockerfile`, `.devcontainer/devcontainer.json`, this page |
 | Biome | the `catalog:` of `pnpm-workspace.yaml` and the `$schema` URL of `biome.json` |
 
 Dependabot proposes the Docker and npm updates and leaves the other places alone, so

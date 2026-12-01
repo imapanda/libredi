@@ -12,6 +12,7 @@ import { parse } from "yaml";
 
 interface Service {
   image?: string;
+  build?: string;
   profiles?: string[];
   ports?: string[];
   environment?: Record<string, string>;
@@ -62,9 +63,13 @@ describe("the tls profile of compose.yaml", () => {
     expect(Object.keys(compose.volumes)).toContain("caddy-data");
   });
 
-  it("is the same image as the plain proxy, with the same hardening", () => {
-    expect(tls.image).toBe(plain.image);
-    expect(tls.image).toMatch(/^caddy:[\d.]+-alpine@sha256:[0-9a-f]{64}$/);
+  it("is built as the plain proxy is, from Caddy's sources, with the same hardening", () => {
+    // Not an image of Docker Hub: the proxy faces the network, so it is the image that the CI scans
+    // for fixable vulnerabilities (scripts/scan-image.sh proxy).
+    expect(tls.image).toBeUndefined();
+    expect(plain.image).toBeUndefined();
+    expect(tls.build).toBe("./infra/caddy");
+    expect(plain.build).toBe("./infra/caddy");
     for (const service of [tls, plain]) {
       expect(service.read_only).toBe(true);
       expect(service.cap_drop).toEqual(["ALL"]);
