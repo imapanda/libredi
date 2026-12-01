@@ -5,10 +5,9 @@ server is [SFTPGo](https://github.com/drakkan/sftpgo), run as an unmodified cont
 ([ADR 3](adr/0003-reuse-before-build.md)): Libredi writes no SFTP server code. This page
 records the design of the `sftp-gateway` service and the licence terms that come with it.
 
-Status: design. The Compose service, its database and the upload hook land with the
-connectors and intake work of milestone M3/M4 (issues #104 and #105), once the api intake
-and the per-service PostgreSQL roles exist. The configuration names below were checked
-against SFTPGo v2.7.6.
+Status: the Compose service and its database exist, behind the `sftp` profile (below).
+The upload hook (#105) lands with the api intake. The configuration names below were
+checked against SFTPGo v2.7.6.
 
 Outbound transfers to a partner's own SFTP server are not the gateway's job: the
 `connectors` service pushes and polls those (`services/connectors/internal/remote`).
@@ -47,6 +46,34 @@ Libredi honours these terms as follows:
 takes any setting from an environment variable named `SFTPGO_<SECTION>__<KEY>`, for
 example `SFTPGO_DATA_PROVIDER__DRIVER`. Libredi configures it through environment
 variables only, so the image stays unmodified.
+
+## Running it with Compose
+
+The `sftp-gateway` service of `compose.yaml` is off by default. To turn it on:
+
+1. Set `SFTPGO_DB_PASSWORD` in `.env` **before PostgreSQL first starts**: the PostgreSQL
+   image then creates the `sftpgo` role and database (`infra/postgres/20-sftpgo.sh`).
+2. Start the stack with the profile: `COMPOSE_PROFILES=sftp docker compose up --wait`.
+3. SFTP listens on `127.0.0.1:${LIBREDI_SFTP_PORT}` (2022 by default). SFTPGo generates
+   its host keys on first start, in the `sftpgo-keys` volume, and keeps files in the
+   `sftpgo-data` volume.
+
+For a PostgreSQL data directory created before the password was set, create the role and
+database once by hand, with the password of `.env`:
+
+```sh
+docker compose exec -T postgres psql --username=libredi --dbname=libredi \
+  --set=password="$SFTPGO_DB_PASSWORD" <<'SQL'
+create role sftpgo login password :'password';
+create database sftpgo owner sftpgo;
+revoke all on database sftpgo from public;
+SQL
+```
+
+No default admin is created: SFTPGo's own default would use well-known credentials. Users
+are added through SFTPGo's REST API from the private network, and later from the console.
+`scripts/smoke-compose.sh` starts the profile, and checks the health of SFTPGo, its SSH
+handshake on 127.0.0.1 and its tables in the `sftpgo` database.
 
 ## Users, folders and storage
 
