@@ -12,6 +12,7 @@ them. A service in any language reads these files; none of them is generated fro
 | [`erp-formats/`](erp-formats/README.md) | The CSV, fixed-width, JSON and XML formats of ERP files, as configurations with their JSON Schemas (versioned) and examples | Writing the files ERPs import and reading the ones they export |
 | [`registry/registry.schema.json`](registry/registry.schema.json) | The EDIFACT definition registry: segments, composites, data elements, code lists, message structures (JSON Schema 2020-12) | The registry generator writes it; the parser and the validator read it. See its [README](registry/README.md) |
 | [`overrides/overrides.schema.json`](overrides/overrides.schema.json) | The rules a partner or a flow changes in a registry: element rules, mandatory positions, code-list changes, structure cardinalities, severities (JSON Schema 2020-12). See its [README](overrides/README.md) | The validator applies it on top of a registry; a service stores it per partner |
+| [`secrets/`](secrets/README.md) | How a secret is sealed before it is stored (envelope encryption with AES-256-GCM, master keys from the environment), with test vectors | Every service that stores or opens endpoint credentials and keys, in TypeScript or in Go |
 
 ## Rules
 

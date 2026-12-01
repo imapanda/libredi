@@ -9,6 +9,7 @@ extend-exclude = [
   "*.edifact",
   "*.x12",
   "examples/flows/*/fixtures/*",
+  "contracts/secrets/vectors.json", # base64url ciphertext
 ]
 
 [default.extend-words]
