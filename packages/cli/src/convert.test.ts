@@ -1,0 +1,319 @@
+import { spawnSync } from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { cli, corpusRegistryFolder, samplePath } from "./testing.ts";
+
+const root = fileURLToPath(new URL("../../../", import.meta.url));
+const flows = `${root}examples/flows/`;
+const ORDERS = `${flows}orders-to-csv/`;
+const ORDRSP = `${flows}csv-to-ordrsp/`;
+
+describe("libredi convert", () => {
+  let registry: { folder: string; remove: () => Promise<void> };
+  let work: string;
+  /** Writes a file in the working folder and gives its path. */
+  const write = async (name: string, text: string): Promise<string> => {
+    const path = join(work, name);
+    await writeFile(path, text);
+    return path;
+  };
+  const convert = (...args: string[]) => cli(["convert", ...args, "--registry", registry.folder]);
+
+  beforeAll(async () => {
+    registry = await corpusRegistryFolder();
+    work = await mkdtemp(join(tmpdir(), "libredi-convert-"));
+  });
+  afterAll(async () => {
+    await registry.remove();
+    await rm(work, { recursive: true, force: true });
+  });
+
+  it("converts an EDIFACT file into the ERP file, to standard output", async () => {
+    const ran = await convert(`${ORDERS}fixtures/po-0100.edi`, "--flow", `${ORDERS}flow.yaml`);
+    expect([ran.status, ran.err, ran.out]).toEqual([0, "", ""]);
+    expect(Buffer.from(ran.bytes)).toEqual(await readFile(`${ORDERS}fixtures/po-0100.orders.csv`));
+  });
+
+  it("converts the ERP file into an EDIFACT interchange, to a file", async () => {
+    const output = join(work, "ors-1000.edi");
+    const ran = await convert(
+      `${ORDRSP}fixtures/ors-1000.csv`,
+      "--flow",
+      `${ORDRSP}flow.yaml`,
+      "--reference",
+      "IC000900",
+      "--prepared-at",
+      "2030-10-16T09:00",
+      "--output",
+      output,
+    );
+    expect([ran.status, ran.err]).toEqual([0, ""]);
+    expect(await readFile(output)).toEqual(await readFile(`${ORDRSP}fixtures/ors-1000.edi`));
+  });
+
+  it("prepares the interchange now when no time is given", async () => {
+    const ran = await convert(
+      `${ORDRSP}fixtures/ors-1000.csv`,
+      "--flow",
+      `${ORDRSP}flow.yaml`,
+      "--reference",
+      "R1",
+    );
+    expect(ran.status).toBe(0);
+    const unb = Buffer.from(ran.bytes).toString("latin1").split("\n")[1] ?? "";
+    expect(unb).toMatch(
+      /^UNB\+UNOA:3\+9520000000035:14\+9520000000011:14\+[0-9]{6}:[0-9]{4}\+R1'$/,
+    );
+  });
+
+  it("writes the files of a format with several into a folder, by their names", async () => {
+    const flow = await write(
+      "two-files.flow.yaml",
+      [
+        "formatVersion: 1",
+        "name: Orders to two files",
+        `mappings: [${ORDERS}orders.mapping.yaml]`,
+        `format: ${root}contracts/erp-formats/v1/examples/order-two-files.csv.yaml`,
+      ].join("\n"),
+    );
+    const folder = join(work, "out");
+    await mkdir(folder);
+    const ran = await convert(`${ORDERS}fixtures/po-0100.edi`, "--flow", flow, "--output", folder);
+    expect([ran.status, ran.err]).toEqual([0, ""]);
+    expect(await readFile(join(folder, "order-headers.csv"), "utf8")).toContain(
+      "PO-0100,2030-10-15,",
+    );
+    expect(await readFile(join(folder, "order-lines.csv"), "utf8")).toContain(
+      "PO-0100,3,9520000010034,SAMPLE COFFEE 250G,6,PCE,12.00",
+    );
+    const missing = await convert(`${ORDERS}fixtures/po-0100.edi`, "--flow", flow);
+    expect(missing.status).toBe(2);
+    expect(missing.err).toContain("this flow writes 2 files: give a folder with --output");
+  });
+
+  it("refuses a format whose file names are not plain names, before writing anything (3)", async () => {
+    const format = (
+      await readFile(`${root}contracts/erp-formats/v1/examples/order-two-files.csv.yaml`, "utf8")
+    ).replace("- name: order-lines.csv", "- name: ../order-lines.csv");
+    await write("escaping.csv.yaml", format);
+    const flow = await write(
+      "escaping.flow.yaml",
+      `formatVersion: 1\nname: Escaping\nmappings: [${ORDERS}orders.mapping.yaml]\nformat: escaping.csv.yaml\n`,
+    );
+    const folder = join(work, "escaping");
+    await mkdir(folder);
+    const ran = await convert(`${ORDERS}fixtures/po-0100.edi`, "--flow", flow, "--output", folder);
+    expect(ran.status).toBe(3);
+    expect(ran.err).toBe(
+      "libredi: the format names a file ../order-lines.csv, which is not a plain file name\n",
+    );
+    await expect(readFile(join(folder, "order-headers.csv"))).rejects.toThrow("ENOENT");
+  });
+
+  it("adds up a line spread over two pallets, and refuses pallets given to some rows only", async () => {
+    const DESADV = `${flows}csv-to-desadv/`;
+    const header = (await readFile(`${DESADV}fixtures/des-0001.csv`, "utf8")).split("\n")[0];
+    const row = (sscc: string, quantity: string) =>
+      `DES-0009,2030-10-20,,PO-0009,9520000000035,9520000000011,,${sscc},1,9520000010010,${quantity},PCE,`;
+    const run = async (rows: string[]) => {
+      const csv = await write("despatch.csv", `${[header, ...rows].join("\n")}\n`);
+      return convert(
+        csv,
+        "--flow",
+        `${DESADV}flow.yaml`,
+        "--reference",
+        "R",
+        "--prepared-at",
+        "2030-10-20T08:30",
+      );
+    };
+    const split = await run([row("395200000000000012", "40"), row("395200000000000029", "8")]);
+    expect([split.status, split.err]).toEqual([0, ""]);
+    const text = Buffer.from(split.bytes).toString("latin1");
+    expect(text).toContain(
+      "CPS+1'PAC+1++PX'PCI+33E'GIN+BJ+395200000000000012'LIN+1++9520000010010:EN'QTY+12:40:PCE'".replaceAll(
+        "'",
+        "'\n",
+      ),
+    );
+    expect(text).toContain("CPS+2'");
+    expect(text).toContain("CNT+2:1'");
+    const mixed = await run([row("395200000000000012", "40"), row("", "8")]);
+    expect(mixed.status).toBe(1);
+    expect(mixed.err).toContain("some rows have an SSCC and others none");
+  });
+
+  it("refuses an EDIFACT file with errors, or with another message (1)", async () => {
+    const invalid = await convert(
+      samplePath("invalid", "missing-mandatory-element"),
+      "--flow",
+      `${ORDERS}flow.yaml`,
+    );
+    expect([invalid.status, invalid.bytes.length]).toEqual([1, 0]);
+    expect(invalid.err).toMatch(
+      /^libredi: The EDIFACT file is not valid \(1 error\):\nerror MISSING_MANDATORY_ELEMENT at line 9/,
+    );
+    const other = await convert(
+      samplePath("valid", "desadv-d96a-s3-unoa-sscc"),
+      "--flow",
+      `${ORDERS}flow.yaml`,
+    );
+    expect(other.status).toBe(1);
+    expect(other.err).toBe(
+      "libredi: Message 1 is DESADV D.96A (UN); this flow reads ORDERS D.96A (UN).\n",
+    );
+  });
+
+  it("says which mapping failed, and on what (1)", async () => {
+    const mapping = (await readFile(`${ORDRSP}ordrsp.mapping.yaml`, "utf8")).replace(
+      "expression: documentNumber",
+      'expression: $error("no number")',
+    );
+    await write("failing.mapping.yaml", mapping);
+    const flow = (await readFile(`${ORDRSP}flow.yaml`, "utf8"))
+      .replace("- order-confirmation.mapping.yaml", `- ${ORDRSP}order-confirmation.mapping.yaml`)
+      .replace("- ordrsp.mapping.yaml", "- failing.mapping.yaml")
+      .replace(
+        "format: order-confirmation.csv.yaml",
+        `format: ${ORDRSP}order-confirmation.csv.yaml`,
+      );
+    const path = await write("failing.flow.yaml", flow);
+    const ran = await convert(`${ORDRSP}fixtures/ors-1000.csv`, "--flow", path, "--reference", "R");
+    expect(ran.status).toBe(1);
+    expect(ran.err).toBe(
+      `libredi: The mapping "Canonical order response to the distributor's ORDRSP (EDIFACT D.96A)" failed: EXPRESSION_FAILED in BGM.e2.c1: no number (D3137)\n`,
+    );
+  });
+
+  it("writes nothing when what it builds is not valid (1)", async () => {
+    const mapping = (await readFile(`${ORDRSP}ordrsp.mapping.yaml`, "utf8")).replace(
+      /\n {2}UNS:\n {4}fields:\n {6}e1: \{ expression: '"S"' \}/,
+      "",
+    );
+    await write(
+      "no-uns.mapping.yaml",
+      mapping.replace(/fixtures:[\s\S]*$/, "fixtures:\n  - { name: x, input: {}, expected: {} }\n"),
+    );
+    const flow = (await readFile(`${ORDRSP}flow.yaml`, "utf8"))
+      .replace("- order-confirmation.mapping.yaml", `- ${ORDRSP}order-confirmation.mapping.yaml`)
+      .replace("- ordrsp.mapping.yaml", "- no-uns.mapping.yaml")
+      .replace(
+        "format: order-confirmation.csv.yaml",
+        `format: ${ORDRSP}order-confirmation.csv.yaml`,
+      );
+    const path = await write("no-uns.flow.yaml", flow);
+    const output = join(work, "never.edi");
+    const ran = await convert(
+      `${ORDRSP}fixtures/ors-1000.csv`,
+      "--flow",
+      path,
+      "--reference",
+      "R",
+      "--output",
+      output,
+    );
+    expect(ran.status).toBe(1);
+    expect(ran.err).toContain(
+      "libredi: The EDIFACT file built is not valid (1 error):\nerror MISSING_MANDATORY_SEGMENT",
+    );
+    await expect(readFile(output)).rejects.toThrow("ENOENT");
+  });
+
+  it.each([
+    [
+      "names a mapping that does not exist",
+      "mappings: [none.mapping.yaml]\nformat: x.yaml",
+      "cannot read mapping none.mapping.yaml",
+    ],
+    [
+      "has two EDIFACT mappings",
+      `mappings: [${ORDERS}orders.mapping.yaml, ${ORDERS}orders.mapping.yaml]\nformat: ${ORDERS}orders.csv.yaml`,
+      "mappings must have exactly one mapping of an EDIFACT message, not 2",
+    ],
+    [
+      "puts the EDIFACT mapping last in an inbound flow",
+      `mappings: [${ORDRSP}order-confirmation.mapping.yaml, ${ORDERS}orders.mapping.yaml]\nformat: ${ORDERS}orders.csv.yaml`,
+      "orders.mapping.yaml must come first: an inbound flow starts with the EDIFACT message",
+    ],
+    [
+      "gives an envelope to an inbound flow",
+      `mappings: [${ORDERS}orders.mapping.yaml]\nformat: ${ORDERS}orders.csv.yaml\nenvelope: {}`,
+      "envelope is for an outbound flow",
+    ],
+    [
+      "has a setting it does not know",
+      "mappings: [a]\nformat: b\npartner: c",
+      "partner is not a setting of a flow",
+    ],
+    [
+      "has fixtures that are not a list",
+      `mappings: [${ORDERS}orders.mapping.yaml]\nformat: ${ORDERS}orders.csv.yaml\nfixtures: 3`,
+      "fixtures must be a list",
+    ],
+  ])("refuses a flow that %s (3)", async (_label, body, message) => {
+    const path = await write("bad.flow.yaml", `formatVersion: 1\nname: Bad\n${body}\n`);
+    const ran = await convert(`${ORDERS}fixtures/po-0100.edi`, "--flow", path);
+    expect([ran.status, ran.bytes.length]).toEqual([3, 0]);
+    expect(ran.err).toContain(message);
+    expect(ran.err).toMatch(/^libredi: bad\.flow\.yaml: /);
+  });
+
+  it("says when the input cannot be read (3)", async () => {
+    const ran = await convert(join(work, "none.edi"), "--flow", `${ORDERS}flow.yaml`);
+    expect(ran.status).toBe(3);
+    expect(ran.err).toMatch(/^libredi: cannot read the input: ENOENT/);
+  });
+
+  it.each([
+    [["--flow", `${ORDERS}flow.yaml`], "convert needs the file to convert"],
+    [["a.edi"], "convert needs the flow file (--flow)"],
+    [
+      [`${ORDERS}fixtures/po-0100.edi`, "b.edi", "--flow", `${ORDERS}flow.yaml`],
+      "an inbound flow converts one EDIFACT file, not 2",
+    ],
+    [
+      [`${ORDERS}fixtures/po-0100.edi`, "--flow", `${ORDERS}flow.yaml`, "--reference", "R"],
+      "--reference and --prepared-at are for an outbound flow",
+    ],
+    [
+      [`${ORDRSP}fixtures/ors-1000.csv`, "--flow", `${ORDRSP}flow.yaml`],
+      "an outbound flow needs the interchange reference (--reference)",
+    ],
+    [["a.edi", "--flow", "f.yaml", "--frobnicate"], "Unknown option '--frobnicate'"],
+  ])("is a usage error (2) for %j", async (args, message) => {
+    const ran = await convert(...args);
+    expect([ran.status, ran.out]).toEqual([2, ""]);
+    expect(ran.err).toContain(message);
+    expect(ran.err).toContain("Usage: libredi convert <input>...");
+  });
+
+  it("needs a registry, and prints its help", async () => {
+    const none = await cli(["convert", "a.edi", "--flow", "f.yaml"]);
+    expect([none.status, none.err.split("\n")[0]]).toEqual([
+      2,
+      "libredi: convert needs the registry of the message (--registry)",
+    ]);
+    const help = await cli(["convert", "--help"]);
+    expect(help.status).toBe(0);
+    expect(help.out).toContain("--prepared-at <time>");
+  });
+
+  // Starts a Node.js process and a worker thread, which a shared CI runner can take a while over.
+  it("runs as a process, writing bytes to standard output", { timeout: 15_000 }, () => {
+    const main = fileURLToPath(new URL("./main.ts", import.meta.url));
+    const ran = spawnSync(process.execPath, [
+      main,
+      "convert",
+      `${ORDERS}fixtures/po-0100.edi`,
+      "--flow",
+      `${ORDERS}flow.yaml`,
+      "--registry",
+      registry.folder,
+    ]);
+    expect([ran.status, ran.stderr.toString()]).toEqual([0, ""]);
+    expect(ran.stdout.subarray(0, 3)).toEqual(Buffer.from([0xef, 0xbb, 0xbf]));
+  });
+});

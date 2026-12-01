@@ -242,6 +242,9 @@ importers:
       '@libredi/edifact':
         specifier: workspace:*
         version: link:../edifact
+      '@libredi/erp-formats':
+        specifier: workspace:*
+        version: link:../erp-formats
       '@libredi/mapping':
         specifier: workspace:*
         version: link:../mapping
