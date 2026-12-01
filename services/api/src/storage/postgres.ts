@@ -7,6 +7,7 @@ import type {
   DuplicateCheck,
   DuplicateIntake,
   DuplicateVerdict,
+  EndpointDirectory,
   IntakeArchive,
   ProcessingQueue,
 } from "../messages/ports.ts";
@@ -216,6 +217,35 @@ export class PgDuplicateCheck implements DuplicateCheck {
   }
 }
 
+/**
+ * The endpoints of api.endpoints, for the intake to take a file's direction and partner from the
+ * endpoint it came through (#326): named as the connectors name them, or by id. A disabled endpoint
+ * is unknown: a file from it is refused (422) rather than guessed.
+ */
+export class PgEndpointDirectory implements EndpointDirectory {
+  readonly #pool: pg.Pool;
+
+  constructor(pool: pg.Pool) {
+    this.#pool = pool;
+  }
+
+  async endpoint(
+    environment: string,
+    endpointId: string,
+  ): Promise<{ partnerId: string | null } | undefined> {
+    const [row] = (
+      await this.#pool.query<{ partner_id: string | null }>(
+        `SELECT en.partner_id::text AS partner_id
+         FROM api.endpoints en JOIN api.environments e ON e.id = en.environment_id
+         WHERE e.key = $1 AND (en.name = $2 OR en.id::text = $2) AND en.enabled
+         ORDER BY en.name = $2 DESC LIMIT 1`,
+        [environment, endpointId],
+      )
+    ).rows;
+    return row === undefined ? undefined : { partnerId: row.partner_id };
+  }
+}
+
 /** Jobs to the worker: pgmq.send on the queue (api.grant_queue gives the api `messages`). */
 export class PgProcessingQueue implements ProcessingQueue {
   readonly #pool: pg.Pool;
@@ -260,6 +290,7 @@ export interface PostgresStorage {
   readonly duplicates: DuplicateCheck;
   readonly queue: ProcessingQueue;
   readonly archive: IntakeArchive;
+  readonly endpoints: EndpointDirectory;
   close(): Promise<void>;
 }
 
@@ -274,6 +305,7 @@ export async function postgresStorage(
     messages: new PgMessageRepository(pool),
     duplicates: new PgDuplicateCheck(pool),
     queue: new PgProcessingQueue(pool),
+    endpoints: new PgEndpointDirectory(pool),
     archive: await FilesystemArchive.open(archiveDir),
     close: () => pool.end(),
   };

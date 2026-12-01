@@ -6,7 +6,13 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { describeTokenRepository } from "../auth/repository.test.ts";
 import { IdempotencyKeyTaken, type StoredMessage } from "../messages/repository.ts";
 import { uuidv7 } from "../messages/uuid.ts";
-import { PgDuplicateCheck, PgMessageRepository, PgProcessingQueue, PgTokens } from "./postgres.ts";
+import {
+  PgDuplicateCheck,
+  PgEndpointDirectory,
+  PgMessageRepository,
+  PgProcessingQueue,
+  PgTokens,
+} from "./postgres.ts";
 
 /*
  * The api's adapters on the schema of packages/db, connected as libredi_api (the role of the api
@@ -193,6 +199,26 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
         duplicate: false,
       });
       await duplicates.release(intake.messageId);
+    });
+  });
+
+  describe("PgEndpointDirectory", () => {
+    it("gives the partner of an endpoint by name or id, null for the ERP's, and nothing for an unknown or disabled one", async () => {
+      const endpoints = new PgEndpointDirectory(api);
+      expect(await endpoints.endpoint("test", "partner-drop")).toEqual({ partnerId: partner });
+      expect(await endpoints.endpoint("test", "erp-despatch")).toEqual({ partnerId: null });
+      const id = String(
+        (await owner.query("SELECT id FROM api.endpoints WHERE name = 'partner-drop'")).rows[0].id,
+      );
+      expect(await endpoints.endpoint("test", id)).toEqual({ partnerId: partner });
+      expect(await endpoints.endpoint("test", "nowhere")).toBeUndefined();
+      expect(await endpoints.endpoint("other", "partner-drop")).toBeUndefined();
+      await owner.query("UPDATE api.endpoints SET enabled = false WHERE name = 'erp-despatch'");
+      try {
+        expect(await endpoints.endpoint("test", "erp-despatch")).toBeUndefined();
+      } finally {
+        await owner.query("UPDATE api.endpoints SET enabled = true WHERE name = 'erp-despatch'");
+      }
     });
   });
 
