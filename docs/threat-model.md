@@ -137,6 +137,7 @@ In review (open pull requests):
 | #342 | **AS2 prototype** (for the interop decision, not wired): signed and encrypted messages, signed MDN with the MIC checked, duplicates by `Message-ID` per partner, `Message-ID` syntax checked; an asynchronous MDN goes only to the URL configured for the partner, never to the one the message names |
 | #247 | **Mapping workers in processes**: memory exhaustion ends a child process, never the translator (#233) |
 | #229, #241 | **Content-addressed archive** (every read checks the SHA-256) and **retention** per environment, with a dry run |
+| #352 | **Formulas in CSV cells**: a text value that a spreadsheet would run gets an apostrophe in front by default (`formulaGuard: quote`), or refuses the document (`reject`); numbers and constants untouched |
 | #340 (issue) | **The proxy image**: the pinned Caddy image has 19 critical and 58 high vulnerabilities with a fix; it is the only container with a port on the host, and is not scanned yet |
 
 ## Threats by service
@@ -192,7 +193,7 @@ and the gap when there is one.
 | | Threat | Mitigation | Gap |
 | --- | --- | --- | --- |
 | T | A partner file makes the translation wrong without an error | Validation before and after conversion, positioned errors, round-trip tests, strict ERP readers fuzzed with damaged files (#259) | Decimal marks in inbound documents (#235) |
-| T | A CSV written for the ERP runs as a formula when a person opens it in a spreadsheet (a value starting with `=`, `+`, `-` or `@`) | None | Neutralise such cells, or say why the ERP needs them as they are. The XML writer escapes every value, and there is no XML reader, so no external entities |
+| T | A CSV written for the ERP runs as a formula when a person opens it in a spreadsheet (a text value starting with `=`, `+`, `-`, `@`, a tab or a carriage return) | `formulaGuard` of each CSV format (#352, in review): an apostrophe in front by default, or the document refused, or `none` for an ERP without a spreadsheet; numbers untouched. The XML writer escapes every value, and there is no XML reader, so no external entities | |
 | I | A mapping reads what it should not | Runs in the sandbox without network, file system or database; the service has no database access | |
 | I | Any holder of a file's hash can read it through the translator (#93) | The translator is on the internal network only | Scope archive references to an environment |
 | D | A mapping or a file exhausts CPU or memory | Sandbox limits, output size bounded as JSON (#236), memory budgets of the parser | Heap exhaustion can abort the process: workers in processes (#247) |
@@ -253,7 +254,7 @@ the hosted offer.
 | P2 | **Decide what an error may quote of a document**, and whether logs and their backups are customer data (#277 already keeps the text out of the logs but at debug level) | Decision |
 | P2 | **Quarantine poison files** (#275) and run the chaos test with a paused replica among its cases (#101, #293) | In review (#293) |
 | P2 | **Workers in processes** for the mappings (#247) | In review |
-| P2 | **Neutralise formulas in CSV cells** written for the ERP, or document why not | Not started |
+| P2 | **Neutralise formulas in CSV cells** written for the ERP (`formulaGuard`, default `quote`) | In review (#352) |
 | P3 | **Container limits and readiness**: limits are in place (#306); a readiness that stops routing to a replica that is full is not | Half done |
 | P3 | Encrypt backups and the archive; row-level security per tenant (#175); SBOM and signed images | Not started |
 
