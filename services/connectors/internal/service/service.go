@@ -275,15 +275,13 @@ func (s *Service) addEndpoint(e Endpoint, getenv func(string) string, in *intake
 		if err != nil {
 			return err
 		}
-		to, subject := e.SMTP.To, e.SMTP.Subject
+		smtpEndpoint := *e.SMTP
 		s.senders[e.Name] = func(ctx context.Context, d Delivery) error {
-			subj := subject
-			if subj == "" {
-				subj = d.FileName
+			m, err := s.mail(ctx, smtpEndpoint, d)
+			if err != nil {
+				return err
 			}
-			_, err := snd.Send(ctx, email.Mail{To: to, Subject: subj, Text: "File attached: " + d.FileName,
-				Attachments: []email.Attachment{{Filename: d.FileName, ContentType: d.ContentType, Ref: archive.Ref(d.Ref)}},
-				MessageID:   d.MessageID + "@connectors.libredi"})
+			_, err = snd.Send(ctx, m)
 			return err
 		}
 	case KindWebhook:
@@ -334,6 +332,37 @@ func (s *Service) read(ctx context.Context, ref string) ([]byte, error) {
 	}
 	defer func() { _ = r.Close() }()
 	return io.ReadAll(r)
+}
+
+// mail is the mail that delivers d through an smtp endpoint. The subject is the
+// endpoint's, or else comes from the file name. With the inline-text body, the file is
+// the body of the mail (an alert, whose text the worker archived under the subject's
+// name); a file that is not text is refused, without a retry.
+func (s *Service) mail(ctx context.Context, e SMTPEndpoint, d Delivery) (email.Mail, error) {
+	m := email.Mail{To: e.To, Subject: e.Subject, MessageID: d.MessageID + "@connectors.libredi"}
+	if e.Body != BodyInlineText {
+		if m.Subject == "" {
+			m.Subject = d.FileName
+		}
+		m.Text = "File attached: " + d.FileName
+		m.Attachments = []email.Attachment{{Filename: d.FileName, ContentType: d.ContentType, Ref: archive.Ref(d.Ref)}}
+		return m, nil
+	}
+	if m.Subject == "" {
+		m.Subject = email.SubjectFromFileName(d.FileName)
+	}
+	r, err := s.archive.Get(ctx, archive.Ref(d.Ref))
+	if err != nil {
+		if errors.Is(err, archive.ErrNotFound) {
+			return m, retry.Permanent(err)
+		}
+		return m, err
+	}
+	defer func() { _ = r.Close() }()
+	if m.Text, err = email.InlineText(r); errors.Is(err, email.ErrNotText) {
+		return m, retry.Permanent(err)
+	}
+	return m, err
 }
 
 // writeFolder writes into an ERP drop folder. A retry that finds the same bytes already
