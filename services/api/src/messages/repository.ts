@@ -13,6 +13,7 @@ export interface StoredMessage {
   readonly environment: string;
   readonly direction: "inbound" | "outbound";
   readonly partnerId: string | null;
+  readonly endpointId: string | null;
   readonly fileSha256: string;
   readonly fileName: string | null;
   readonly size: number;
