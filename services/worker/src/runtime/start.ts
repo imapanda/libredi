@@ -9,6 +9,7 @@ import { folderArchive } from "./archive.ts";
 import type { WorkerConfig } from "./config.ts";
 import { folderFlows, loadRegistries } from "./flows.ts";
 import { HttpTranslator } from "./translator.ts";
+import { Wakeup } from "./wakeup.ts";
 
 export type Log = (entry: Record<string, unknown>) => void;
 
@@ -66,6 +67,17 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
   const onOutcome = (queue: string) => (outcome: { msgId: number; result: string }) =>
     log({ level: outcome.result === "done" ? "debug" : "info", msg: "job", queue, ...outcome });
   const pipeline = createPipeline({ store, archive, translator, flows, references });
+  // Woken by pgmq's notifications as soon as a job is sent; polling when they are off or lost.
+  const wakeups = config.notify
+    ? new Map(
+        [MESSAGES_QUEUE, EVENTS_QUEUE].map((queue) => [queue, new Wakeup(connect, queue, log)]),
+      )
+    : new Map<string, Wakeup>();
+  await Promise.all([...wakeups.values()].map((wakeup) => wakeup.start()));
+  const waitFor = (queue: string) => {
+    const wakeup = wakeups.get(queue);
+    return wakeup === undefined ? {} : { wait: wakeup.wait };
+  };
   const events = createEventHandler({ store });
   const running = Promise.all([
     run(MESSAGES_QUEUE, (client, heartbeat) =>
@@ -74,6 +86,7 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
         batch: config.batch,
         visibilitySeconds: 60,
         heartbeat,
+        ...waitFor(MESSAGES_QUEUE),
         onOutcome: onOutcome(MESSAGES_QUEUE),
       }),
     ),
@@ -82,6 +95,7 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
         signal: stop.signal,
         batch: config.batch,
         heartbeat,
+        ...waitFor(EVENTS_QUEUE),
         onOutcome: onOutcome(EVENTS_QUEUE),
       }),
     ),
@@ -92,9 +106,13 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
     process.exit(1);
   });
   return {
-    stop: () => stop.abort(),
+    stop: () => {
+      stop.abort();
+      for (const wakeup of wakeups.values()) void wakeup.close();
+    },
     closed: async () => {
       await running.catch(() => undefined);
+      await Promise.all([...wakeups.values()].map((wakeup) => wakeup.close()));
       await Promise.all(clients.map((client) => client.end().catch(() => undefined)));
     },
   };
