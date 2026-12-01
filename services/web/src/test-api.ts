@@ -17,7 +17,19 @@ export function fakeApi() {
     endpoints: [] as Schemas["Endpoint"][],
     mappings: [] as Schemas["Mapping"][],
     flows: [] as Schemas["Flow"][],
+    alerts: new Map<string, Schemas["AlertSettingsView"]>(),
+    /** Bodies of the PUTs of alert settings, as sent (secrets included). */
+    alertUpdates: [] as Schemas["AlertSettingsUpdate"][],
   };
+  const alertsOf = (environment: string): Schemas["AlertSettingsView"] =>
+    config.alerts.get(environment) ?? {
+      environment: environment as "test" | "production",
+      failed: true,
+      stuckAfterMinutes: 60,
+      acknowledgementWithinMinutes: null,
+      consoleUrl: "http://localhost:8080",
+      channels: [],
+    };
   let nextId = 100;
   const stamp = { createdAt: "2026-11-01T10:00:00.000Z", updatedAt: "2026-11-01T10:00:00.000Z" };
   let ready = true;
@@ -87,8 +99,44 @@ export function fakeApi() {
       if (path.endsWith("/flows")) {
         return json(200, { items: config.flows.filter((f) => f.environment === environment) });
       }
+      if (path.endsWith("/alert-settings")) return json(200, alertsOf(environment ?? ""));
     }
     if (me.role !== "admin") return problem(403, "Forbidden");
+    if (path.endsWith("/alert-settings") && method === "PUT") {
+      const update = body() as unknown as Schemas["AlertSettingsUpdate"];
+      config.alertUpdates.push(update);
+      const before = alertsOf(environment ?? "");
+      const saved: Schemas["AlertSettingsView"] = {
+        ...update,
+        environment: before.environment,
+        channels: update.channels.map((channel) =>
+          channel.type === "email"
+            ? channel
+            : {
+                type: "webhook",
+                url: channel.url,
+                secretSet:
+                  channel.secret !== undefined ||
+                  before.channels.some((old) => old.type === "webhook" && old.url === channel.url),
+              },
+        ),
+      };
+      if (saved.channels.some((channel) => channel.type === "webhook" && !channel.secretSet)) {
+        return json(400, {
+          type: "about:blank",
+          title: "Bad Request",
+          status: 400,
+          detail: "The settings cannot be saved: channels[0]: a new webhook needs a secret.",
+        });
+      }
+      config.alerts.set(before.environment, saved);
+      return json(200, saved);
+    }
+    if (path.endsWith("/alert-settings/test") && method === "POST") {
+      const channels = alertsOf(environment ?? "").channels.length;
+      if (channels === 0) return problem(409, "Conflict");
+      return json(202, { id: "test-1", channels });
+    }
     if (path === "/partners" && method === "POST") {
       const partner = {
         id: String(nextId++),

@@ -5,6 +5,7 @@ import {
   type RouterHistory,
 } from "@tanstack/react-router";
 import { Layout } from "./Layout.tsx";
+import { AlertsPage } from "./routes/AlertsPage.tsx";
 import { DashboardPage } from "./routes/DashboardPage.tsx";
 import { EndpointsPage } from "./routes/EndpointsPage.tsx";
 import { FlowsPage } from "./routes/FlowsPage.tsx";
@@ -39,6 +40,11 @@ const flowsRoute = createRoute({
   path: "/flows",
   component: FlowsPage,
 });
+const alertsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/alerts",
+  component: AlertsPage,
+});
 const tokensRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/tokens",
@@ -51,6 +57,7 @@ const routeTree = rootRoute.addChildren([
   partnersRoute,
   endpointsRoute,
   flowsRoute,
+  alertsRoute,
   tokensRoute,
 ]);
 
