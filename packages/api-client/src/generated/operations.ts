@@ -12,18 +12,30 @@ import type { CallOptions, Transport } from "../transport.ts";
 type Schemas = Components["schemas"];
 
 export interface LibrediApi {
+  /** The token of the caller. */
+  getCurrentToken(options?: CallOptions): Promise<Schemas["ApiToken"]>;
   /** Liveness of the process. */
   getHealth(options?: CallOptions): Promise<Schemas["Health"]>;
   /** This OpenAPI document. */
   getOpenApi(options?: CallOptions): Promise<{ readonly [key: string]: unknown }>;
   /** Readiness to serve requests. */
   getReadiness(options?: CallOptions): Promise<Schemas["Readiness"]>;
+  /** List the API tokens. */
+  listTokens(options?: CallOptions): Promise<Schemas["ApiTokenList"]>;
+  /** Create an API token. */
+  createToken(input: { body: Schemas["NewApiToken"] }, options?: CallOptions): Promise<Schemas["CreatedApiToken"]>;
+  /** Revoke an API token. */
+  revokeToken(input: { params: { id: string } }, options?: CallOptions): Promise<void>;
 }
 
 export function bindOperations(transport: Transport): LibrediApi {
   return {
+    getCurrentToken: (options) => transport.call({ method: "GET", path: "/auth/me", statuses: [200] }, undefined, options),
     getHealth: (options) => transport.call({ method: "GET", path: "/healthz", statuses: [200] }, undefined, options),
     getOpenApi: (options) => transport.call({ method: "GET", path: "/openapi.json", statuses: [200] }, undefined, options),
     getReadiness: (options) => transport.call({ method: "GET", path: "/readyz", statuses: [200, 503] }, undefined, options),
+    listTokens: (options) => transport.call({ method: "GET", path: "/tokens", statuses: [200] }, undefined, options),
+    createToken: (input, options) => transport.call({ method: "POST", path: "/tokens", statuses: [201] }, input, options),
+    revokeToken: (input, options) => transport.call({ method: "DELETE", path: "/tokens/{id}", statuses: [204] }, input, options),
   };
 }
