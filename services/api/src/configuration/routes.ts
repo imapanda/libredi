@@ -276,7 +276,8 @@ export function registerConfigurationRoutes(
   api.post(
     "/environments/:environment/flows/:id/promotion/check",
     {
-      config: write,
+      // It reads production's endpoints and flows: production is needed to check, as to promote.
+      config: { ...write, environments: ["production"] },
       schema: { params: EnvironmentIdParams, response: { 200: PromotionReport } },
     },
     async (request) =>

@@ -52,6 +52,11 @@ export interface AuditQuery {
   readonly tokenId?: string | undefined;
   readonly environment?: string | undefined;
   readonly via?: AuditVia | undefined;
+  /**
+   * The environments the reader may see: entries of another environment are left out (#274).
+   * Entries without an environment (tokens, partners, mappings) are shown.
+   */
+  readonly visibleEnvironments?: readonly string[] | undefined;
   readonly limit: number;
   /** The id of the last entry of the previous page. */
   readonly cursor?: string | undefined;
@@ -135,6 +140,13 @@ export class MemoryAuditLog implements AuditLog {
       if (query.tokenId !== undefined && entry.tokenId !== query.tokenId) continue;
       if (query.environment !== undefined && entry.environment !== query.environment) continue;
       if (query.via !== undefined && entry.via !== query.via) continue;
+      if (
+        query.visibleEnvironments !== undefined &&
+        entry.environment !== null &&
+        !query.visibleEnvironments.includes(entry.environment)
+      ) {
+        continue;
+      }
       if (items.length === query.limit) {
         return { items, nextCursor: (items.at(-1) as AuditEntry).id };
       }

@@ -24,8 +24,9 @@ import { IntakeService } from "./messages/intake.ts";
 import { registerMessageRoutes } from "./messages/routes.ts";
 import { registerProblemHandlers, sendProblem } from "./problem.ts";
 import { type ReadinessCheck, runChecks } from "./readiness.ts";
-import { EMPTY_LIBRARY, type SampleLibrary } from "./samples/library.ts";
+import { EMPTY_LIBRARY } from "./samples/library.ts";
 import { registerSampleRoutes } from "./samples/routes.ts";
+import { SampleValidator } from "./samples/validator.ts";
 import { Health, Readiness } from "./schemas.ts";
 import { registerTracing, requestIdOf } from "./tracing.ts";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "./zod.ts";
@@ -57,8 +58,11 @@ export interface AppOptions {
   readonly logger?: FastifyServerOptions["logger"];
   /** The connectors' connection test of endpoints; not configured (503) by default. */
   readonly endpointTester?: EndpointTester;
-  /** Registries and partner overrides that samples are validated against; none by default. */
-  readonly samples?: SampleLibrary;
+  /**
+   * Validates samples in a worker thread, against the registries and partner overrides of its
+   * library; none by default.
+   */
+  readonly samples?: SampleValidator;
   /** Who changed what; in memory by default. */
   readonly audit?: AuditLog;
   /** Alert settings; in memory by default. */
@@ -131,13 +135,15 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
   // The direction of a file comes from the endpoint it came through, in the configuration.
   const intake = options.intake ?? new IntakeService({ endpoints: configuration });
   app.addHook("onClose", () => configuration.close());
+  const samples = options.samples ?? new SampleValidator(EMPTY_LIBRARY);
+  app.addHook("onClose", () => samples.close());
   void app.register(
     v1Routes(shutdown, tokens, audit, (scope) => {
       registerMessageRoutes(scope, intake);
       registerConfigurationRoutes(scope, configuration, audit);
       registerAlertRoutes(scope, alerts, audit);
       registerAuditRoutes(scope, audit);
-      registerSampleRoutes(scope, configuration, options.samples ?? EMPTY_LIBRARY, audit);
+      registerSampleRoutes(scope, configuration, samples, audit);
       registerEndpointTestRoutes(
         scope,
         configuration,

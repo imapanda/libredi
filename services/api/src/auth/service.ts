@@ -1,5 +1,6 @@
 import type { StoredToken, TokenRepository } from "./repository.ts";
 import {
+  coversEnvironments,
   DEFAULT_TOKEN_ENVIRONMENTS,
   type Role,
   TOKEN_ENVIRONMENTS,
@@ -164,10 +165,15 @@ export class TokenService {
    * Revokes a token, unless it is the last active admin token (LastAdminToken). The PostgreSQL
    * repository must make the check and the revocation one transaction.
    */
-  async revoke(id: string): Promise<StoredToken | undefined> {
+  async revoke(id: string, by?: StoredToken): Promise<StoredToken | undefined> {
     const now = this.#now();
     const tokens = await this.#repository.list();
     const target = tokens.find((token) => token.id === id);
+    // A token of an environment the caller does not have is not there for it (#274): an admin of
+    // test cannot revoke production's tokens.
+    if (target !== undefined && by !== undefined && !coversEnvironments(by, target)) {
+      return undefined;
+    }
     if (target !== undefined && target.role === "admin" && isActive(target, now.getTime())) {
       const others = tokens.filter(
         (token) => token.id !== id && token.role === "admin" && isActive(token, now.getTime()),

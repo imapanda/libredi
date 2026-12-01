@@ -8,7 +8,9 @@ import { MemoryAuditLog } from "../audit/log.ts";
 import { InMemoryTokenRepository } from "../auth/repository.ts";
 import { TokenService } from "../auth/service.ts";
 import { ConfigurationService } from "../configuration/service.ts";
-import { loadSampleLibrary, type SampleLibrary } from "./library.ts";
+import { EMPTY_LIBRARY, loadSampleLibrary, type SampleLibrary } from "./library.ts";
+import { SAMPLES_PER_MINUTE } from "./routes.ts";
+import { SampleValidator, type SampleValidatorOptions } from "./validator.ts";
 
 const examples = (path: string) =>
   fileURLToPath(new URL(`../../../../contracts/${path}`, import.meta.url));
@@ -71,7 +73,7 @@ const mappingDocument = (expression = "documentNumber") => ({
   fixtures: [{ name: "one", input: { documentNumber: "PO-1" }, expected: { number: "PO-1" } }],
 });
 
-async function setup(library?: SampleLibrary) {
+async function setup(library?: SampleLibrary, options: SampleValidatorOptions = {}) {
   const tokens = new TokenService(new InMemoryTokenRepository());
   const both = ["test", "production"] as const;
   const operator = (await tokens.create({ name: "ops", role: "operator", environments: both }))
@@ -84,7 +86,9 @@ async function setup(library?: SampleLibrary) {
     tokens,
     configuration,
     audit,
-    ...(library === undefined ? {} : { samples: library }),
+    ...(library === undefined && Object.keys(options).length === 0
+      ? {}
+      : { samples: new SampleValidator(library ?? EMPTY_LIBRARY, options) }),
   });
   const post = (url: string, payload: object, token = operator) =>
     app.inject({ method: "POST", url, headers: { authorization: `Bearer ${token}` }, payload });
@@ -168,10 +172,35 @@ describe("validating a sample in test", () => {
     const unknown = await post(url, { content: sample(SOUND), overrides: ["nobody"] });
     expect(unknown.statusCode).toBe(422);
     expect(unknown.json().detail).toMatch(/nobody/);
+    // The names the deployment has are not listed to whoever asks.
+    expect(unknown.json().detail).not.toMatch(/Known/);
     expect((await post(url, { content: "not base64!" })).statusCode).toBe(422);
     const large = Buffer.alloc(1024 * 1024 + 3, 65).toString("base64");
     expect((await post(url, { content: large })).statusCode).toBe(422);
     expect((await post(url, { content: sample(SOUND) }, viewer)).statusCode).toBe(403);
+  });
+
+  it("validates in a worker: a sample over the time limit is refused, and the api keeps answering", async () => {
+    const { app, post } = await setup(undefined, { timeoutMs: 1 });
+    apps.push(app);
+    // Many segments, so that the validator works for more than a millisecond.
+    const heavy = sample(Array.from({ length: 20_000 }, () => "XLN+1+TEXT+X1"));
+    const refused = await post("/environments/test/samples/validate", { content: heavy });
+    expect(refused.statusCode).toBe(422);
+    expect(refused.json().detail).toMatch(/took more than/);
+    expect((await app.inject("/healthz")).statusCode).toBe(200);
+  });
+
+  it("allows a token a few validations a minute", async () => {
+    const { app, post } = await setup();
+    apps.push(app);
+    for (let n = 0; n < SAMPLES_PER_MINUTE; n++) {
+      const ok = await post("/environments/test/samples/validate", { content: sample(SOUND) });
+      expect(ok.statusCode, `sample ${n + 1}`).toBe(200);
+    }
+    const limited = await post("/environments/test/samples/validate", { content: sample(SOUND) });
+    expect(limited.statusCode).toBe(429);
+    expect(limited.headers["retry-after"]).toBeDefined();
   });
 
   it("stops the start-up on a document that is not a registry", async () => {
