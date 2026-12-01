@@ -88,6 +88,19 @@ Like every Libredi service, the gateway scales to N replicas
 - Users, folders and event rules live in PostgreSQL, so a change made on one replica is
   seen by all.
 
+## Network exposure
+
+To publish its port, Docker needs the gateway on a network that is not internal: in
+Compose it sits on `edge`, next to the proxy, and so it can open connections to the
+Internet. That breaks the rule that only `connectors` reaches out. SFTPGo has no reason to,
+except for features Libredi leaves off (HTTP actions to outside hosts, cloud storage
+backends, plugins). In production, close that path:
+
+- an egress firewall on the host or the network that drops new outbound connections from
+  the gateway's containers, except to PostgreSQL, the storage and the connectors hook; or
+- a TCP proxy (or the load balancer) on its own network in front of the gateway, with the
+  gateway itself on internal networks only.
+
 ## From an upload to a Libredi message
 
 The acceptance rule is "an upload produces one message, even with retries". The archive
