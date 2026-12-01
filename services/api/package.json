@@ -12,6 +12,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@fastify/rate-limit": "catalog:",
     "@libredi/contracts": "workspace:*",
     "@libredi/service-kit": "workspace:*",
     "fastify": "catalog:",
@@ -21,6 +22,7 @@
     "@libredi/api-client": "workspace:*",
     "@types/node": "catalog:",
     "ajv": "catalog:",
+    "ajv-formats": "catalog:",
     "esbuild": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"

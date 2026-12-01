@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 )
 
 // Defines values for HealthStatus.
@@ -22,6 +23,60 @@ const (
 func (e HealthStatus) Valid() bool {
 	switch e {
 	case HealthStatusOk:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for MessageDirection.
+const (
+	MessageDirectionInbound  MessageDirection = "inbound"
+	MessageDirectionOutbound MessageDirection = "outbound"
+)
+
+// Valid indicates whether the value is a known member of the MessageDirection enum.
+func (e MessageDirection) Valid() bool {
+	switch e {
+	case MessageDirectionInbound:
+		return true
+	case MessageDirectionOutbound:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for MessageState.
+const (
+	MessageStateAcknowledged MessageState = "acknowledged"
+	MessageStateDelivered    MessageState = "delivered"
+	MessageStateDuplicate    MessageState = "duplicate"
+	MessageStateFailed       MessageState = "failed"
+	MessageStateMapped       MessageState = "mapped"
+	MessageStateParsed       MessageState = "parsed"
+	MessageStateReceived     MessageState = "received"
+	MessageStateValidated    MessageState = "validated"
+)
+
+// Valid indicates whether the value is a known member of the MessageState enum.
+func (e MessageState) Valid() bool {
+	switch e {
+	case MessageStateAcknowledged:
+		return true
+	case MessageStateDelivered:
+		return true
+	case MessageStateDuplicate:
+		return true
+	case MessageStateFailed:
+		return true
+	case MessageStateMapped:
+		return true
+	case MessageStateParsed:
+		return true
+	case MessageStateReceived:
+		return true
+	case MessageStateValidated:
 		return true
 	default:
 		return false
@@ -88,6 +143,76 @@ func (e ReadinessStatus) Valid() bool {
 	}
 }
 
+// Defines values for Role.
+const (
+	RoleAdmin    Role = "admin"
+	RoleOperator Role = "operator"
+	RoleViewer   Role = "viewer"
+)
+
+// Valid indicates whether the value is a known member of the Role enum.
+func (e Role) Valid() bool {
+	switch e {
+	case RoleAdmin:
+		return true
+	case RoleOperator:
+		return true
+	case RoleViewer:
+		return true
+	default:
+		return false
+	}
+}
+
+// ApiToken defines model for ApiToken.
+type ApiToken struct {
+	CreatedAt time.Time `json:"createdAt"`
+
+	// ExpiresAt When the token stops working. Tokens created through the API always have one.
+	ExpiresAt *time.Time `json:"expiresAt"`
+
+	// Id Public identifier, the part of the token after `libredi_`.
+	Id string `json:"id"`
+
+	// Name What the token is for.
+	Name      string     `json:"name"`
+	RevokedAt *time.Time `json:"revokedAt"`
+
+	// Role What a token may do. viewer reads, operator also acts on messages, admin also manages configuration and tokens.
+	Role Role `json:"role"`
+}
+
+// ApiTokenList defines model for ApiTokenList.
+type ApiTokenList struct {
+	Items []ApiToken `json:"items"`
+}
+
+// ArchivedFile A file a connector received and wrote to the archive.
+type ArchivedFile struct {
+	// ArchiveSha256 Address of the bytes in the archive.
+	ArchiveSha256 string  `json:"archiveSha256"`
+	EndpointId    *string `json:"endpointId,omitempty"`
+	Environment   string  `json:"environment"`
+
+	// IdempotencyKey The same for every retry of one intake, such as the endpoint, the remote name and its time.
+	IdempotencyKey string  `json:"idempotencyKey"`
+	PartnerId      *string `json:"partnerId,omitempty"`
+
+	// ReceivedAt When the connector received the file.
+	ReceivedAt time.Time `json:"receivedAt"`
+
+	// RemoteName The name of the file where the connector found it.
+	RemoteName *string `json:"remoteName,omitempty"`
+	Size       int     `json:"size"`
+}
+
+// CreatedApiToken defines model for CreatedApiToken.
+type CreatedApiToken struct {
+	// Secret The full token, to send as a bearer token. Shown once.
+	Secret string   `json:"secret"`
+	Token  ApiToken `json:"token"`
+}
+
 // Health defines model for Health.
 type Health struct {
 	// Service Name of the service that answered.
@@ -99,6 +224,55 @@ type Health struct {
 
 // HealthStatus defines model for Health.Status.
 type HealthStatus string
+
+// Message defines model for Message.
+type Message struct {
+	Direction MessageDirection `json:"direction"`
+
+	// DuplicateOf The original message, when this one is a duplicate.
+	DuplicateOf *string `json:"duplicateOf"`
+
+	// EndpointId The endpoint the file came through, when a connector received it.
+	EndpointId  *string `json:"endpointId"`
+	Environment string  `json:"environment"`
+	FileName    *string `json:"fileName"`
+
+	// FileSha256 Address of the bytes in the archive.
+	FileSha256 string `json:"fileSha256"`
+
+	// Id UUID version 7 (lower case), ordered by reception time.
+	Id         string    `json:"id"`
+	PartnerId  *string   `json:"partnerId"`
+	ReceivedAt time.Time `json:"receivedAt"`
+	Size       int       `json:"size"`
+
+	// State Where the message is in its processing (docs/architecture.md). The intake records `received` or `duplicate`.
+	State MessageState `json:"state"`
+}
+
+// MessageDirection defines model for Message.Direction.
+type MessageDirection string
+
+// MessageState Where the message is in its processing (docs/architecture.md). The intake records `received` or `duplicate`.
+type MessageState string
+
+// MessageList defines model for MessageList.
+type MessageList struct {
+	Items []Message `json:"items"`
+
+	// NextCursor Where the next page starts, or null on the last page.
+	NextCursor *string `json:"nextCursor"`
+}
+
+// NewApiToken defines model for NewApiToken.
+type NewApiToken struct {
+	// ExpiresInDays Lifetime of the token, 90 days unless a longer or shorter one is asked for.
+	ExpiresInDays *int   `json:"expiresInDays,omitempty"`
+	Name          string `json:"name"`
+
+	// Role What a token may do. viewer reads, operator also acts on messages, admin also manages configuration and tokens.
+	Role Role `json:"role"`
+}
 
 // Problem Problem details for HTTP APIs (RFC 9457).
 type Problem struct {
@@ -145,6 +319,9 @@ type ReadinessChecks string
 
 // ReadinessStatus defines model for Readiness.Status.
 type ReadinessStatus string
+
+// Role What a token may do. viewer reads, operator also acts on messages, admin also manages configuration and tokens.
+type Role string
 
 // RequestEditorFn is the function signature for the RequestEditor callback function
 type RequestEditorFn func(ctx context.Context, req *http.Request) error
