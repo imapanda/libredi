@@ -18,6 +18,7 @@ import (
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/dropfolder"
+	"github.com/imapanda/libredi/services/connectors/internal/generated/api"
 	genjobs "github.com/imapanda/libredi/services/connectors/internal/generated/jobs"
 	"github.com/imapanda/libredi/services/connectors/internal/jobs"
 	"github.com/imapanda/libredi/services/connectors/internal/secret"
@@ -59,11 +60,11 @@ func TestLoadReportsMistakes(t *testing.T) {
 type fakeIntake struct {
 	mu       sync.Mutex
 	archive  archive.Archive
-	received []archivedFile
+	received []api.ArchivedFile
 }
 
 func (f *fakeIntake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	var a archivedFile
+	var a api.ArchivedFile
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	if r.URL.Path != "/messages/archived" || r.Header.Get("Authorization") != "Bearer intake-token" || dec.Decode(&a) != nil {
@@ -77,7 +78,7 @@ func (f *fakeIntake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	n, _ := io.Copy(io.Discard, obj)
 	_ = obj.Close()
-	if n != a.Size {
+	if n != int64(a.Size) {
 		w.WriteHeader(http.StatusUnprocessableEntity)
 		return
 	}
@@ -170,7 +171,7 @@ func TestServiceReceivesAndDelivers(t *testing.T) {
 	eventually(t, "the intake", func() bool { api.mu.Lock(); defer api.mu.Unlock(); return len(api.received) == 1 })
 	got := api.received[0]
 	if !strings.HasPrefix(got.IdempotencyKey, "connectors:erp-out:") || got.Size != 4 || got.Environment != "test" ||
-		got.EndpointID != "erp-out" || got.RemoteName != filepath.Join(src, "invoice.csv") || got.ReceivedAt == "" {
+		*got.EndpointId != "erp-out" || *got.RemoteName != filepath.Join(src, "invoice.csv") || got.ReceivedAt.IsZero() {
 		t.Fatalf("intake got %+v", got)
 	}
 

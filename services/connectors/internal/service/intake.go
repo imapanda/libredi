@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
+	"github.com/imapanda/libredi/services/connectors/internal/generated/api"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
 
@@ -25,24 +26,16 @@ type intake struct {
 	now                     func() time.Time
 }
 
-// archivedFile is the ArchivedFile schema of contracts/openapi/api.yaml.
-type archivedFile struct {
-	Environment    string `json:"environment"`
-	ArchiveSha256  string `json:"archiveSha256"`
-	Size           int64  `json:"size"`
-	ReceivedAt     string `json:"receivedAt"`
-	IdempotencyKey string `json:"idempotencyKey"`
-	EndpointID     string `json:"endpointId,omitempty"`
-	PartnerID      string `json:"partnerId,omitempty"`
-	RemoteName     string `json:"remoteName,omitempty"`
-}
-
 func (in *intake) receive(ctx context.Context, endpoint, partner, remoteName string, ref archive.Ref, size int64) error {
-	body, err := json.Marshal(archivedFile{
-		Environment: in.environment, ArchiveSha256: string(ref), Size: size,
-		ReceivedAt: in.now().UTC().Format(time.RFC3339Nano), IdempotencyKey: "connectors:" + endpoint + ":" + string(ref),
-		EndpointID: endpoint, PartnerID: partner, RemoteName: remoteName,
-	})
+	file := api.ArchivedFile{
+		Environment: in.environment, ArchiveSha256: string(ref), Size: int(size),
+		ReceivedAt: in.now().UTC(), IdempotencyKey: "connectors:" + endpoint + ":" + string(ref),
+		EndpointId: &endpoint, RemoteName: &remoteName,
+	}
+	if partner != "" {
+		file.PartnerId = &partner
+	}
+	body, err := json.Marshal(file)
 	if err != nil {
 		return retry.Permanent(err)
 	}
