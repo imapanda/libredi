@@ -69,8 +69,21 @@ check_route /healthz ok
 check_route /api/healthz '{"status":"ok","service":"api"}'
 check_route /mcp/healthz '{"status":"ok","service":"mcp"}'
 
-code=$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 5 "$base/worker/healthz")
-[ "$code" = 404 ] || fail "internal service worker is reachable through the proxy (HTTP $code)"
+# The console answers every other path with its index page (client-side routing).
+for path in / /tokens; do
+  page=$(curl --fail --silent --show-error --max-time 5 "$base$path") || fail "GET $path failed"
+  case "$page" in
+    *'<div id="root">'*) ;;
+    *) fail "GET $path did not return the console" ;;
+  esac
+done
+
+# The console answers every other path with its page, so the check is on the body: the
+# worker's own health answer must never come through.
+body=$(curl --silent --max-time 5 "$base/worker/healthz")
+case "$body" in
+  *'"service":"worker"'*) fail "internal service worker is reachable through the proxy" ;;
+esac
 
 code=$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 5 \
   --header 'Host: attacker.example' "$base/api/healthz")
