@@ -14,6 +14,147 @@ import (
 	"time"
 )
 
+// Defines values for EndpointKind.
+const (
+	EndpointKindAs2         EndpointKind = "as2"
+	EndpointKindFtpRemote   EndpointKind = "ftp-remote"
+	EndpointKindHttpWebhook EndpointKind = "http-webhook"
+	EndpointKindLocalFolder EndpointKind = "local-folder"
+	EndpointKindMailbox     EndpointKind = "mailbox"
+	EndpointKindSftpFolder  EndpointKind = "sftp-folder"
+	EndpointKindSftpRemote  EndpointKind = "sftp-remote"
+)
+
+// Valid indicates whether the value is a known member of the EndpointKind enum.
+func (e EndpointKind) Valid() bool {
+	switch e {
+	case EndpointKindAs2:
+		return true
+	case EndpointKindFtpRemote:
+		return true
+	case EndpointKindHttpWebhook:
+		return true
+	case EndpointKindLocalFolder:
+		return true
+	case EndpointKindMailbox:
+		return true
+	case EndpointKindSftpFolder:
+		return true
+	case EndpointKindSftpRemote:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for FlowAcknowledgement.
+const (
+	FlowAcknowledgementContrl FlowAcknowledgement = "contrl"
+	FlowAcknowledgementNone   FlowAcknowledgement = "none"
+)
+
+// Valid indicates whether the value is a known member of the FlowAcknowledgement enum.
+func (e FlowAcknowledgement) Valid() bool {
+	switch e {
+	case FlowAcknowledgementContrl:
+		return true
+	case FlowAcknowledgementNone:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for FlowDirection.
+const (
+	FlowDirectionInbound  FlowDirection = "inbound"
+	FlowDirectionOutbound FlowDirection = "outbound"
+)
+
+// Valid indicates whether the value is a known member of the FlowDirection enum.
+func (e FlowDirection) Valid() bool {
+	switch e {
+	case FlowDirectionInbound:
+		return true
+	case FlowDirectionOutbound:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for FlowSyntax.
+const (
+	FlowSyntaxEdifact FlowSyntax = "edifact"
+	FlowSyntaxX12     FlowSyntax = "x12"
+)
+
+// Valid indicates whether the value is a known member of the FlowSyntax enum.
+func (e FlowSyntax) Valid() bool {
+	switch e {
+	case FlowSyntaxEdifact:
+		return true
+	case FlowSyntaxX12:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for FlowValidation.
+const (
+	FlowValidationLenient FlowValidation = "lenient"
+	FlowValidationStrict  FlowValidation = "strict"
+)
+
+// Valid indicates whether the value is a known member of the FlowValidation enum.
+func (e FlowValidation) Valid() bool {
+	switch e {
+	case FlowValidationLenient:
+		return true
+	case FlowValidationStrict:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for FlowUpdateAcknowledgement.
+const (
+	FlowUpdateAcknowledgementContrl FlowUpdateAcknowledgement = "contrl"
+	FlowUpdateAcknowledgementNone   FlowUpdateAcknowledgement = "none"
+)
+
+// Valid indicates whether the value is a known member of the FlowUpdateAcknowledgement enum.
+func (e FlowUpdateAcknowledgement) Valid() bool {
+	switch e {
+	case FlowUpdateAcknowledgementContrl:
+		return true
+	case FlowUpdateAcknowledgementNone:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for FlowUpdateValidation.
+const (
+	FlowUpdateValidationLenient FlowUpdateValidation = "lenient"
+	FlowUpdateValidationStrict  FlowUpdateValidation = "strict"
+)
+
+// Valid indicates whether the value is a known member of the FlowUpdateValidation enum.
+func (e FlowUpdateValidation) Valid() bool {
+	switch e {
+	case FlowUpdateValidationLenient:
+		return true
+	case FlowUpdateValidationStrict:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for HealthStatus.
 const (
 	HealthStatusOk HealthStatus = "ok"
@@ -23,6 +164,183 @@ const (
 func (e HealthStatus) Valid() bool {
 	switch e {
 	case HealthStatusOk:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for MappingVersionStatus.
+const (
+	MappingVersionStatusDraft    MappingVersionStatus = "draft"
+	MappingVersionStatusPromoted MappingVersionStatus = "promoted"
+	MappingVersionStatusRetired  MappingVersionStatus = "retired"
+)
+
+// Valid indicates whether the value is a known member of the MappingVersionStatus enum.
+func (e MappingVersionStatus) Valid() bool {
+	switch e {
+	case MappingVersionStatusDraft:
+		return true
+	case MappingVersionStatusPromoted:
+		return true
+	case MappingVersionStatusRetired:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for MessageDirection.
+const (
+	MessageDirectionInbound  MessageDirection = "inbound"
+	MessageDirectionOutbound MessageDirection = "outbound"
+)
+
+// Valid indicates whether the value is a known member of the MessageDirection enum.
+func (e MessageDirection) Valid() bool {
+	switch e {
+	case MessageDirectionInbound:
+		return true
+	case MessageDirectionOutbound:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for MessageState.
+const (
+	MessageStateAcknowledged MessageState = "acknowledged"
+	MessageStateDelivered    MessageState = "delivered"
+	MessageStateDuplicate    MessageState = "duplicate"
+	MessageStateFailed       MessageState = "failed"
+	MessageStateMapped       MessageState = "mapped"
+	MessageStateParsed       MessageState = "parsed"
+	MessageStateReceived     MessageState = "received"
+	MessageStateValidated    MessageState = "validated"
+)
+
+// Valid indicates whether the value is a known member of the MessageState enum.
+func (e MessageState) Valid() bool {
+	switch e {
+	case MessageStateAcknowledged:
+		return true
+	case MessageStateDelivered:
+		return true
+	case MessageStateDuplicate:
+		return true
+	case MessageStateFailed:
+		return true
+	case MessageStateMapped:
+		return true
+	case MessageStateParsed:
+		return true
+	case MessageStateReceived:
+		return true
+	case MessageStateValidated:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for NewFlowAcknowledgement.
+const (
+	NewFlowAcknowledgementContrl NewFlowAcknowledgement = "contrl"
+	NewFlowAcknowledgementNone   NewFlowAcknowledgement = "none"
+)
+
+// Valid indicates whether the value is a known member of the NewFlowAcknowledgement enum.
+func (e NewFlowAcknowledgement) Valid() bool {
+	switch e {
+	case NewFlowAcknowledgementContrl:
+		return true
+	case NewFlowAcknowledgementNone:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for NewFlowDirection.
+const (
+	NewFlowDirectionInbound  NewFlowDirection = "inbound"
+	NewFlowDirectionOutbound NewFlowDirection = "outbound"
+)
+
+// Valid indicates whether the value is a known member of the NewFlowDirection enum.
+func (e NewFlowDirection) Valid() bool {
+	switch e {
+	case NewFlowDirectionInbound:
+		return true
+	case NewFlowDirectionOutbound:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for NewFlowSyntax.
+const (
+	NewFlowSyntaxEdifact NewFlowSyntax = "edifact"
+	NewFlowSyntaxX12     NewFlowSyntax = "x12"
+)
+
+// Valid indicates whether the value is a known member of the NewFlowSyntax enum.
+func (e NewFlowSyntax) Valid() bool {
+	switch e {
+	case NewFlowSyntaxEdifact:
+		return true
+	case NewFlowSyntaxX12:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for NewFlowValidation.
+const (
+	NewFlowValidationLenient NewFlowValidation = "lenient"
+	NewFlowValidationStrict  NewFlowValidation = "strict"
+)
+
+// Valid indicates whether the value is a known member of the NewFlowValidation enum.
+func (e NewFlowValidation) Valid() bool {
+	switch e {
+	case NewFlowValidationLenient:
+		return true
+	case NewFlowValidationStrict:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PartnerIdentifierScheme.
+const (
+	PartnerIdentifierSchemeDuns    PartnerIdentifierScheme = "duns"
+	PartnerIdentifierSchemeEdifact PartnerIdentifierScheme = "edifact"
+	PartnerIdentifierSchemeGln     PartnerIdentifierScheme = "gln"
+	PartnerIdentifierSchemeOther   PartnerIdentifierScheme = "other"
+	PartnerIdentifierSchemeSiret   PartnerIdentifierScheme = "siret"
+	PartnerIdentifierSchemeX12     PartnerIdentifierScheme = "x12"
+)
+
+// Valid indicates whether the value is a known member of the PartnerIdentifierScheme enum.
+func (e PartnerIdentifierScheme) Valid() bool {
+	switch e {
+	case PartnerIdentifierSchemeDuns:
+		return true
+	case PartnerIdentifierSchemeEdifact:
+		return true
+	case PartnerIdentifierSchemeGln:
+		return true
+	case PartnerIdentifierSchemeOther:
+		return true
+	case PartnerIdentifierSchemeSiret:
+		return true
+	case PartnerIdentifierSchemeX12:
 		return true
 	default:
 		return false
@@ -133,12 +451,151 @@ type ApiTokenList struct {
 	Items []ApiToken `json:"items"`
 }
 
+// ArchivedFile A file a connector received and wrote to the archive.
+type ArchivedFile struct {
+	// ArchiveSha256 Address of the bytes in the archive.
+	ArchiveSha256 string `json:"archiveSha256"`
+
+	// EndpointId The endpoint the file came through. It gives the direction: an endpoint of a partner
+	// receives inbound messages, one of the ERP (no partner) outbound ones; without it, the
+	// message is inbound. An endpoint the environment does not have is 422.
+	EndpointId  *string `json:"endpointId,omitempty"`
+	Environment string  `json:"environment"`
+
+	// IdempotencyKey The same for every retry of one intake, such as the endpoint, the remote name and its time.
+	IdempotencyKey string  `json:"idempotencyKey"`
+	PartnerId      *string `json:"partnerId,omitempty"`
+
+	// ReceivedAt When the connector received the file.
+	ReceivedAt time.Time `json:"receivedAt"`
+
+	// RemoteName The name of the file where the connector found it.
+	RemoteName *string `json:"remoteName,omitempty"`
+	Size       int     `json:"size"`
+}
+
 // CreatedApiToken defines model for CreatedApiToken.
 type CreatedApiToken struct {
 	// Secret The full token, to send as a bearer token. Shown once.
 	Secret string   `json:"secret"`
 	Token  ApiToken `json:"token"`
 }
+
+// Endpoint defines model for Endpoint.
+type Endpoint struct {
+	CreatedAt   time.Time    `json:"createdAt"`
+	Enabled     bool         `json:"enabled"`
+	Environment string       `json:"environment"`
+	Id          string       `json:"id"`
+	Kind        EndpointKind `json:"kind"`
+	Name        string       `json:"name"`
+
+	// PartnerId Null for an endpoint of the ERP.
+	PartnerId *string                `json:"partnerId"`
+	Settings  map[string]interface{} `json:"settings"`
+	UpdatedAt time.Time              `json:"updatedAt"`
+}
+
+// EndpointKind defines model for EndpointKind.
+type EndpointKind string
+
+// EndpointList defines model for EndpointList.
+type EndpointList struct {
+	Items []Endpoint `json:"items"`
+}
+
+// EndpointUpdate defines model for EndpointUpdate.
+type EndpointUpdate struct {
+	Enabled  *bool                   `json:"enabled,omitempty"`
+	Name     *string                 `json:"name,omitempty"`
+	Settings *map[string]interface{} `json:"settings,omitempty"`
+}
+
+// Environment defines model for Environment.
+type Environment struct {
+	IsProduction bool   `json:"isProduction"`
+	Key          string `json:"key"`
+	Name         string `json:"name"`
+}
+
+// EnvironmentList defines model for EnvironmentList.
+type EnvironmentList struct {
+	Items []Environment `json:"items"`
+}
+
+// FixtureResult defines model for FixtureResult.
+type FixtureResult struct {
+	// Differences How the output differs from what the fixture expects, one line each.
+	Differences []string `json:"differences"`
+
+	// Error The error of the mapping on this fixture, if it failed.
+	Error  *string `json:"error"`
+	Name   string  `json:"name"`
+	Passed bool    `json:"passed"`
+}
+
+// Flow defines model for Flow.
+type Flow struct {
+	Acknowledgement       FlowAcknowledgement    `json:"acknowledgement"`
+	AssociationCode       string                 `json:"associationCode"`
+	CreatedAt             time.Time              `json:"createdAt"`
+	DestinationEndpointId *string                `json:"destinationEndpointId"`
+	Direction             FlowDirection          `json:"direction"`
+	Enabled               bool                   `json:"enabled"`
+	Environment           string                 `json:"environment"`
+	Id                    string                 `json:"id"`
+	Mappings              []FlowMapping          `json:"mappings"`
+	MessageType           string                 `json:"messageType"`
+	MessageVersion        string                 `json:"messageVersion"`
+	Name                  string                 `json:"name"`
+	PartnerId             string                 `json:"partnerId"`
+	Settings              map[string]interface{} `json:"settings"`
+	SourceEndpointId      *string                `json:"sourceEndpointId"`
+	Syntax                FlowSyntax             `json:"syntax"`
+	UpdatedAt             time.Time              `json:"updatedAt"`
+	Validation            FlowValidation         `json:"validation"`
+}
+
+// FlowAcknowledgement defines model for Flow.Acknowledgement.
+type FlowAcknowledgement string
+
+// FlowDirection defines model for Flow.Direction.
+type FlowDirection string
+
+// FlowSyntax defines model for Flow.Syntax.
+type FlowSyntax string
+
+// FlowValidation defines model for Flow.Validation.
+type FlowValidation string
+
+// FlowList defines model for FlowList.
+type FlowList struct {
+	Items []Flow `json:"items"`
+}
+
+// FlowMapping A mapping version of a flow's chain, in the order they run.
+type FlowMapping struct {
+	MappingId string `json:"mappingId"`
+	Version   int    `json:"version"`
+}
+
+// FlowUpdate defines model for FlowUpdate.
+type FlowUpdate struct {
+	Acknowledgement       *FlowUpdateAcknowledgement `json:"acknowledgement,omitempty"`
+	DestinationEndpointId *string                    `json:"destinationEndpointId,omitempty"`
+	Enabled               *bool                      `json:"enabled,omitempty"`
+	Mappings              *[]FlowMapping             `json:"mappings,omitempty"`
+	Name                  *string                    `json:"name,omitempty"`
+	Settings              *map[string]interface{}    `json:"settings,omitempty"`
+	SourceEndpointId      *string                    `json:"sourceEndpointId,omitempty"`
+	Validation            *FlowUpdateValidation      `json:"validation,omitempty"`
+}
+
+// FlowUpdateAcknowledgement defines model for FlowUpdate.Acknowledgement.
+type FlowUpdateAcknowledgement string
+
+// FlowUpdateValidation defines model for FlowUpdate.Validation.
+type FlowUpdateValidation string
 
 // Health defines model for Health.
 type Health struct {
@@ -152,6 +609,94 @@ type Health struct {
 // HealthStatus defines model for Health.Status.
 type HealthStatus string
 
+// Mapping defines model for Mapping.
+type Mapping struct {
+	CreatedAt     time.Time `json:"createdAt"`
+	Id            string    `json:"id"`
+	LatestVersion *int      `json:"latestVersion"`
+	Name          string    `json:"name"`
+}
+
+// MappingCheck defines model for MappingCheck.
+type MappingCheck struct {
+	Fixtures []FixtureResult `json:"fixtures"`
+
+	// LowConfidence Fields of low confidence, which block promotion until reviewed.
+	LowConfidence []string `json:"lowConfidence"`
+	MappingId     string   `json:"mappingId"`
+	Name          string   `json:"name"`
+	Version       int      `json:"version"`
+}
+
+// MappingList defines model for MappingList.
+type MappingList struct {
+	Items []Mapping `json:"items"`
+}
+
+// MappingVersion defines model for MappingVersion.
+type MappingVersion struct {
+	CreatedAt time.Time `json:"createdAt"`
+
+	// Document The mapping (contracts/mapping).
+	Document   map[string]interface{} `json:"document"`
+	MappingId  string                 `json:"mappingId"`
+	PromotedAt *time.Time             `json:"promotedAt"`
+
+	// Sha256 SHA-256 of the canonical JSON text of the document.
+	Sha256 string `json:"sha256"`
+
+	// Status draft can be used in test; promoted is frozen and usable in production; retired is kept for replays.
+	Status  MappingVersionStatus `json:"status"`
+	Version int                  `json:"version"`
+}
+
+// MappingVersionStatus draft can be used in test; promoted is frozen and usable in production; retired is kept for replays.
+type MappingVersionStatus string
+
+// MappingVersionList defines model for MappingVersionList.
+type MappingVersionList struct {
+	Items []MappingVersion `json:"items"`
+}
+
+// Message defines model for Message.
+type Message struct {
+	Direction MessageDirection `json:"direction"`
+
+	// DuplicateOf The original message, when this one is a duplicate.
+	DuplicateOf *string `json:"duplicateOf"`
+
+	// EndpointId The endpoint the file came through, when a connector received it.
+	EndpointId  *string `json:"endpointId"`
+	Environment string  `json:"environment"`
+	FileName    *string `json:"fileName"`
+
+	// FileSha256 Address of the bytes in the archive.
+	FileSha256 string `json:"fileSha256"`
+
+	// Id UUID version 7 (lower case), ordered by reception time.
+	Id         string    `json:"id"`
+	PartnerId  *string   `json:"partnerId"`
+	ReceivedAt time.Time `json:"receivedAt"`
+	Size       int       `json:"size"`
+
+	// State Where the message is in its processing (docs/architecture.md). The intake records `received` or `duplicate`.
+	State MessageState `json:"state"`
+}
+
+// MessageDirection defines model for Message.Direction.
+type MessageDirection string
+
+// MessageState Where the message is in its processing (docs/architecture.md). The intake records `received` or `duplicate`.
+type MessageState string
+
+// MessageList defines model for MessageList.
+type MessageList struct {
+	Items []Message `json:"items"`
+
+	// NextCursor Where the next page starts, or null on the last page.
+	NextCursor *string `json:"nextCursor"`
+}
+
 // NewApiToken defines model for NewApiToken.
 type NewApiToken struct {
 	// ExpiresInDays Lifetime of the token, 90 days unless a longer or shorter one is asked for.
@@ -160,6 +705,94 @@ type NewApiToken struct {
 
 	// Role What a token may do. viewer reads, operator also acts on messages, admin also manages configuration and tokens.
 	Role Role `json:"role"`
+}
+
+// NewEndpoint defines model for NewEndpoint.
+type NewEndpoint struct {
+	Enabled   *bool                   `json:"enabled,omitempty"`
+	Kind      EndpointKind            `json:"kind"`
+	Name      string                  `json:"name"`
+	PartnerId *string                 `json:"partnerId,omitempty"`
+	Settings  *map[string]interface{} `json:"settings,omitempty"`
+}
+
+// NewFlow defines model for NewFlow.
+type NewFlow struct {
+	Acknowledgement       *NewFlowAcknowledgement `json:"acknowledgement,omitempty"`
+	AssociationCode       *string                 `json:"associationCode,omitempty"`
+	DestinationEndpointId *string                 `json:"destinationEndpointId,omitempty"`
+	Direction             NewFlowDirection        `json:"direction"`
+	Enabled               *bool                   `json:"enabled,omitempty"`
+	Mappings              []FlowMapping           `json:"mappings"`
+	MessageType           string                  `json:"messageType"`
+	MessageVersion        string                  `json:"messageVersion"`
+	Name                  string                  `json:"name"`
+	PartnerId             string                  `json:"partnerId"`
+	Settings              *map[string]interface{} `json:"settings,omitempty"`
+	SourceEndpointId      *string                 `json:"sourceEndpointId,omitempty"`
+	Syntax                *NewFlowSyntax          `json:"syntax,omitempty"`
+	Validation            *NewFlowValidation      `json:"validation,omitempty"`
+}
+
+// NewFlowAcknowledgement defines model for NewFlow.Acknowledgement.
+type NewFlowAcknowledgement string
+
+// NewFlowDirection defines model for NewFlow.Direction.
+type NewFlowDirection string
+
+// NewFlowSyntax defines model for NewFlow.Syntax.
+type NewFlowSyntax string
+
+// NewFlowValidation defines model for NewFlow.Validation.
+type NewFlowValidation string
+
+// NewMapping defines model for NewMapping.
+type NewMapping struct {
+	Name string `json:"name"`
+}
+
+// NewMappingVersion defines model for NewMappingVersion.
+type NewMappingVersion struct {
+	Document map[string]interface{} `json:"document"`
+}
+
+// NewPartner defines model for NewPartner.
+type NewPartner struct {
+	Identifiers *[]PartnerIdentifier `json:"identifiers,omitempty"`
+	Name        string               `json:"name"`
+}
+
+// Partner defines model for Partner.
+type Partner struct {
+	Active      bool                `json:"active"`
+	CreatedAt   time.Time           `json:"createdAt"`
+	Id          string              `json:"id"`
+	Identifiers []PartnerIdentifier `json:"identifiers"`
+	Name        string              `json:"name"`
+	UpdatedAt   time.Time           `json:"updatedAt"`
+}
+
+// PartnerIdentifier How a partner is named in messages, such as a GLN or an EDIFACT identifier with its qualifier.
+type PartnerIdentifier struct {
+	// Qualifier The EDIFACT qualifier (14 for a GLN, ZZ...), empty when the scheme has none.
+	Qualifier string                  `json:"qualifier"`
+	Scheme    PartnerIdentifierScheme `json:"scheme"`
+	Value     string                  `json:"value"`
+}
+
+// PartnerIdentifierScheme defines model for PartnerIdentifier.Scheme.
+type PartnerIdentifierScheme string
+
+// PartnerList defines model for PartnerList.
+type PartnerList struct {
+	Items []Partner `json:"items"`
+}
+
+// PartnerUpdate defines model for PartnerUpdate.
+type PartnerUpdate struct {
+	Active      *bool                `json:"active,omitempty"`
+	Identifiers *[]PartnerIdentifier `json:"identifiers,omitempty"`
+	Name        *string              `json:"name,omitempty"`
 }
 
 // Problem Problem details for HTTP APIs (RFC 9457).
@@ -176,6 +809,9 @@ type Problem struct {
 	} `json:"errors,omitempty"`
 	Instance *string `json:"instance,omitempty"`
 
+	// Promotion Why a promotion was refused (status 422).
+	Promotion *PromotionReport `json:"promotion,omitempty"`
+
 	// RequestId Identifier of the request, as in the X-Request-Id header.
 	RequestId *string `json:"requestId,omitempty"`
 	Status    int     `json:"status"`
@@ -187,6 +823,21 @@ type Problem struct {
 
 // ProblemErrorsLocation defines model for Problem.Errors.Location.
 type ProblemErrorsLocation string
+
+// PromotionReport defines model for PromotionReport.
+type PromotionReport struct {
+	Mappings []MappingCheck `json:"mappings"`
+	Passed   bool           `json:"passed"`
+
+	// Problems What else stops the promotion, such as an endpoint missing in production.
+	Problems []string `json:"problems"`
+}
+
+// PromotionResult defines model for PromotionResult.
+type PromotionResult struct {
+	Flow   Flow            `json:"flow"`
+	Report PromotionReport `json:"report"`
+}
 
 // Readiness defines model for Readiness.
 type Readiness struct {
