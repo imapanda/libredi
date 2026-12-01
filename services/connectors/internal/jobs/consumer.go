@@ -2,13 +2,16 @@ package jobs
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
+	"regexp"
 	"sync"
 	"time"
 
+	"github.com/imapanda/libredi/services/connectors/internal/obs"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
 
@@ -42,6 +45,13 @@ type Options struct {
 	// in the same transaction as its end. err is nil for a job done. A job given back
 	// for a retry, or whose lease was lost, has no result yet.
 	Result func(job ClaimedJob, err error) []Outgoing
+	// Metrics, when set, receives libredi_jobs_total, libredi_job_duration_seconds and
+	// libredi_job_wait_seconds, as @libredi/service-kit counts them.
+	Metrics *obs.Registry
+}
+
+type jobMetrics struct {
+	total, duration, wait *obs.Metric
 }
 
 // ExponentialBackoff is the default Backoff.
@@ -59,6 +69,7 @@ type StopReport struct {
 // Consumer takes jobs from queues and runs them.
 type Consumer struct {
 	o       Options
+	m       *jobMetrics
 	mu      sync.Mutex
 	running map[*run]struct{}
 	slot    chan struct{} // a job finished, or stop: the loop looks again
@@ -120,8 +131,16 @@ func NewConsumer(o Options) (*Consumer, error) {
 	case o.Heartbeat > 0 && o.Heartbeat >= o.Lease:
 		return nil, fmt.Errorf("jobs: Heartbeat %v must be shorter than the lease of %v", o.Heartbeat, o.Lease)
 	}
-	return &Consumer{o: o, running: map[*run]struct{}{}, slot: make(chan struct{}, 1),
-		stop: make(chan struct{}), loop: make(chan struct{})}, nil
+	c := &Consumer{o: o, running: map[*run]struct{}{}, slot: make(chan struct{}, 1),
+		stop: make(chan struct{}), loop: make(chan struct{})}
+	if o.Metrics != nil {
+		c.m = &jobMetrics{
+			total:    o.Metrics.Counter("libredi_jobs_total", "Jobs processed, by outcome: succeeded, retried or dead_lettered", "queue", "type", "outcome"),
+			duration: o.Metrics.Histogram("libredi_job_duration_seconds", "Time to process a job", "queue", "type"),
+			wait:     o.Metrics.Histogram("libredi_job_wait_seconds", "Time a job waited in its queue before it was taken", "queue", "type"),
+		}
+	}
+	return c, nil
 }
 
 // Start starts taking jobs and returns at once. It runs until Stop.
@@ -170,7 +189,7 @@ func (c *Consumer) takeJobs() {
 			}
 			jobs, err := c.o.Queue.Claim(ctx, q, free, c.o.Lease)
 			if err != nil {
-				c.o.Logger.Error("could not claim jobs", "queue", q, "error", err)
+				obs.LogError(ctx, c.o.Logger, "could not claim jobs", err, "queue", q)
 				continue
 			}
 			for _, job := range jobs {
@@ -215,21 +234,64 @@ func (c *Consumer) launch(job ClaimedJob) {
 	}()
 }
 
+// jobType is the pattern of job-envelope.schema.json.
+var jobType = regexp.MustCompile(`^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+$`)
+
+// envelopeFields are the fields of a job envelope that say how to follow the job; nothing
+// else of the job is read here.
+type envelopeFields struct {
+	Type          string `json:"type"`
+	Traceparent   string `json:"traceparent"`
+	MessageID     string `json:"messageId"`
+	CorrelationID string `json:"correlationId"`
+}
+
+// follow returns the job's type and a context holding its trace and its logger: every
+// line logged for the job carries traceId, spanId, messageId and correlationId.
+func (c *Consumer) follow(ctx context.Context, job ClaimedJob) (string, context.Context, *slog.Logger) {
+	var e envelopeFields
+	_ = json.Unmarshal(job.Message, &e)
+	trace, ok := obs.ParseTraceparent(e.Traceparent)
+	if ok {
+		trace = trace.Child()
+	} else {
+		trace = obs.NewTrace()
+	}
+	kind := e.Type
+	if len(kind) > 64 || !jobType.MatchString(kind) {
+		kind = "unknown" // a label is never made of what a job carries
+	}
+	log := c.o.Logger.With(obs.WorkFields(trace, e.MessageID, e.CorrelationID)...).With("queue", job.Queue, "jobId", job.ID, "type", kind)
+	return kind, obs.WithLogger(obs.WithTrace(ctx, trace), log), log
+}
+
+func (c *Consumer) count(job ClaimedJob, kind, outcome string) {
+	if c.m != nil {
+		c.m.total.Inc(job.Queue, kind, outcome)
+	}
+}
+
 func (c *Consumer) work(ctx context.Context, r *run) {
 	job, o := r.job, c.o
+	kind, ctx, log := c.follow(ctx, job)
 	bg := context.WithoutCancel(ctx) // queue statements outlive the job's own context
+	if c.m != nil && !job.EnqueuedAt.IsZero() {
+		c.m.wait.Observe(time.Since(job.EnqueuedAt).Seconds(), job.Queue, kind)
+	}
 	if job.Attempt > o.MaxAttempts {
 		reason := fmt.Sprintf("claimed %d times and never finished: it keeps stopping its worker", job.Attempt)
 		if ok, _ := o.Queue.DeadLetter(bg, job.Claim, reason, c.result(job, ErrPoison)...); ok {
-			o.Logger.Error("job given up on", "queue", job.Queue, "id", job.ID, "attempt", job.Attempt, "reason", reason)
+			c.count(job, kind, "dead_lettered")
+			log.Error("job given up on: it keeps stopping its worker", "attempt", job.Attempt)
 		}
 		return
 	}
 	if o.Heartbeat > 0 {
 		hbDone := make(chan struct{})
 		defer close(hbDone)
-		go c.heartbeat(bg, r, hbDone)
+		go c.heartbeat(bg, r, hbDone, log)
 	}
+	started := time.Now()
 	result := make(chan error, 1)
 	go func() {
 		result <- o.Handler(ctx, job, JobContext{Attempt: job.Attempt, LastAttempt: job.Attempt >= o.MaxAttempts})
@@ -249,6 +311,9 @@ func (c *Consumer) work(ctx context.Context, r *run) {
 		r.cancel(errTimeout)
 		err = errTimeout
 	}
+	if c.m != nil {
+		c.m.duration.Observe(time.Since(started).Seconds(), job.Queue, kind)
+	}
 	c.mu.Lock()
 	abandoned := r.abandoned
 	c.mu.Unlock()
@@ -257,16 +322,19 @@ func (c *Consumer) work(ctx context.Context, r *run) {
 	}
 	if err == nil {
 		if ok, qerr := o.Queue.Complete(bg, job.Claim, c.result(job, nil)...); qerr != nil {
-			o.Logger.Error("could not complete the job: its lease will run out", "queue", job.Queue, "id", job.ID, "error", qerr)
+			obs.LogError(bg, log, "could not complete the job: its lease will run out", qerr)
 		} else if !ok {
-			o.Logger.Warn("job finished after its lease was lost", "queue", job.Queue, "id", job.ID, "attempt", job.Attempt)
+			log.Warn("job finished after its lease was lost", "attempt", job.Attempt)
+		} else {
+			c.count(job, kind, "succeeded")
+			log.Info("job done", "attempt", job.Attempt, "durationMs", time.Since(started).Milliseconds())
 		}
 		return
 	}
-	c.fail(bg, job, err)
+	c.fail(bg, job, kind, log, err)
 }
 
-func (c *Consumer) heartbeat(ctx context.Context, r *run, done <-chan struct{}) {
+func (c *Consumer) heartbeat(ctx context.Context, r *run, done <-chan struct{}, log *slog.Logger) {
 	ticker := time.NewTicker(c.o.Heartbeat)
 	defer ticker.Stop()
 	for {
@@ -276,7 +344,7 @@ func (c *Consumer) heartbeat(ctx context.Context, r *run, done <-chan struct{}) 
 		case <-ticker.C:
 			kept, err := c.o.Queue.Extend(ctx, r.job.Claim, c.o.Lease)
 			if err != nil {
-				c.o.Logger.Warn("could not renew the lease", "queue", r.job.Queue, "id", r.job.ID, "error", err)
+				obs.LogWarn(ctx, log, "could not renew the lease", err)
 				continue
 			}
 			if !kept {
@@ -285,7 +353,7 @@ func (c *Consumer) heartbeat(ctx context.Context, r *run, done <-chan struct{}) 
 				r.abandoned = true
 				c.mu.Unlock()
 				if first {
-					c.o.Logger.Warn("lease lost: another replica has the job", "queue", r.job.Queue, "id", r.job.ID, "attempt", r.job.Attempt)
+					log.Warn("lease lost: another replica has the job", "attempt", r.job.Attempt)
 					r.cancel(errLost)
 				}
 				return
@@ -306,7 +374,9 @@ func (c *Consumer) result(job ClaimedJob, err error) []Outgoing {
 var ErrPoison = errors.New("jobs: the job keeps stopping its worker")
 
 // fail gives a failed job back with a backoff, or dead-letters it.
-func (c *Consumer) fail(ctx context.Context, job ClaimedJob, err error) {
+// fail gives a failed job back with a backoff, or dead-letters it. The reason stored with
+// a dead letter keeps the error's text; logs only say its kind (docs/observability.md).
+func (c *Consumer) fail(ctx context.Context, job ClaimedJob, kind string, log *slog.Logger, err error) {
 	o := c.o
 	if retry.IsPermanent(err) || job.Attempt >= o.MaxAttempts {
 		reason := err.Error()
@@ -316,9 +386,10 @@ func (c *Consumer) fail(ctx context.Context, job ClaimedJob, err error) {
 		ok, qerr := o.Queue.DeadLetter(ctx, job.Claim, reason, c.result(job, err)...)
 		switch {
 		case qerr != nil:
-			o.Logger.Error("could not give the failed job back", "queue", job.Queue, "id", job.ID, "error", qerr)
+			obs.LogError(ctx, log, "could not give the failed job back", qerr)
 		case ok:
-			o.Logger.Error("job given up on", "queue", job.Queue, "id", job.ID, "attempt", job.Attempt, "reason", reason)
+			c.count(job, kind, "dead_lettered")
+			obs.LogError(ctx, log, "job given up on", err, "attempt", job.Attempt, "permanent", retry.IsPermanent(err))
 		}
 		return
 	}
@@ -326,9 +397,10 @@ func (c *Consumer) fail(ctx context.Context, job ClaimedJob, err error) {
 	ok, qerr := o.Queue.Release(ctx, job.Claim, delay)
 	switch {
 	case qerr != nil:
-		o.Logger.Error("could not give the failed job back", "queue", job.Queue, "id", job.ID, "error", qerr)
+		obs.LogError(ctx, log, "could not give the failed job back", qerr)
 	case ok:
-		o.Logger.Warn("job will be tried again", "queue", job.Queue, "id", job.ID, "attempt", job.Attempt, "delay", delay, "error", err)
+		c.count(job, kind, "retried")
+		obs.LogWarn(ctx, log, "job will be tried again", err, "attempt", job.Attempt, "delayMs", delay.Milliseconds())
 	}
 }
 
