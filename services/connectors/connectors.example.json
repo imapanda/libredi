@@ -1,5 +1,4 @@
 {
-  "replicaId": "",
   "database": {
     "env": "LIBREDI_DATABASE_URL"
   },
@@ -10,6 +9,15 @@
       "env": "LIBREDI_CONNECTORS_API_TOKEN"
     },
     "environment": "test"
+  },
+  "sftpGateway": {
+    "username": "sftpgo",
+    "password": {
+      "env": "LIBREDI_SFTPGO_HOOK_PASSWORD"
+    },
+    "partners": {
+      "acme": "00000000-0000-7000-8000-000000000001"
+    }
   },
   "deliver": {
     "queue": "connectors_deliver",

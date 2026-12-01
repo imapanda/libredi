@@ -102,8 +102,6 @@ func run(args []string, getenv func(string) string, stdout io.Writer) int {
 	}
 	mux := http.NewServeMux()
 	mux.Handle("/v1/endpoints/test", &conntest.Handler{Tester: &conntest.Tester{Getenv: getenv}, Secret: secret, Log: logger})
-	mux.Handle("/", server.New(name))
-	routes := http.Handler(mux)
 
 	var svc *service.Service
 	if path := getenv("CONNECTORS_CONFIG"); path != "" {
@@ -128,7 +126,9 @@ func run(args []string, getenv func(string) string, stdout io.Writer) int {
 	}()
 
 	logger.Info("listening", "service", name, "port", port)
-	err = server.Serve(ctx, listener, routes, 10*time.Second)
+	// Everything else: /healthz, and SFTPGo's upload hook when the configuration names it.
+	mux.Handle("/", svc.Handler(server.New(name)))
+	err = server.Serve(ctx, listener, mux, 10*time.Second)
 	<-ran // jobs given back or finished, pollers stopped
 	if err != nil {
 		logger.Error("server stopped with an error", "error", err)
