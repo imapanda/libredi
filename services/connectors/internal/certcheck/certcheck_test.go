@@ -1,0 +1,257 @@
+package certcheck
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"errors"
+	"io"
+	"log/slog"
+	"math/big"
+	"net"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/emersion/go-imap/v2"
+	"github.com/emersion/go-imap/v2/imapserver"
+	"github.com/emersion/go-imap/v2/imapserver/imapmemserver"
+	"github.com/emersion/go-smtp"
+	ftpserver "github.com/fclairamb/ftpserverlib"
+	"github.com/spf13/afero"
+	"golang.org/x/crypto/ssh"
+
+	"github.com/imapanda/libredi/services/connectors/internal/lease"
+)
+
+var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
+
+// pki is a CA and a server certificate for 127.0.0.1 valid from notBefore to notAfter.
+func pki(t *testing.T, notBefore, notAfter time.Time) (*tls.Config, *x509.CertPool) {
+	t.Helper()
+	caKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	caTpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "test CA"}, IsCA: true,
+		BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign, NotBefore: time.Now().Add(-48 * time.Hour), NotAfter: time.Now().Add(365 * 24 * time.Hour)}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTpl, caTpl, &caKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, _ := x509.ParseCertificate(caDER)
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	tpl := &x509.Certificate{SerialNumber: big.NewInt(time.Now().UnixNano()), Subject: pkix.Name{CommonName: "127.0.0.1"},
+		IPAddresses: []net.IP{net.ParseIP("127.0.0.1")}, NotBefore: notBefore, NotAfter: notAfter,
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	der, err := x509.CreateCertificate(rand.Reader, tpl, ca, &key.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := x509.NewCertPool()
+	pool.AddCert(ca)
+	return &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der, caDER}, PrivateKey: key}}, MinVersion: tls.VersionTLS12}, pool
+}
+
+func listen(t *testing.T) net.Listener {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	return ln
+}
+
+// tlsServer completes TLS handshakes and closes.
+func tlsServer(t *testing.T, cfg *tls.Config) string {
+	ln := tls.NewListener(listen(t), cfg)
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.(*tls.Conn).Handshake()
+			_ = c.Close()
+		}
+	}()
+	return ln.Addr().String()
+}
+
+type recorder struct {
+	mu     sync.Mutex
+	events []Event
+}
+
+func (r *recorder) Emit(_ context.Context, e Event) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.events = append(r.events, e)
+	return nil
+}
+
+func (r *recorder) kinds() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var k []string
+	for _, e := range r.events {
+		k = append(k, e.Kind)
+	}
+	return k
+}
+
+func checker(targets []Target, rec *recorder, now func() time.Time) *Checker {
+	return &Checker{Targets: targets, Alerts: rec, Environment: "test", Leases: &lease.Memory{}, Owner: "r1",
+		Log: quiet, Now: now, Timeout: 5 * time.Second}
+}
+
+func TestExpiringCertificateAlertsOncePerThreshold(t *testing.T) {
+	cfg, pool := pki(t, time.Now().Add(-time.Hour), time.Now().Add(5*24*time.Hour+time.Hour))
+	addr := tlsServer(t, cfg)
+	now := time.Now()
+	rec := &recorder{}
+	c := checker([]Target{{Endpoint: "erp-webhook", Protocol: ProtoTLS, Addr: addr, RootCAs: pool}}, rec, func() time.Time { return now })
+	for range 2 {
+		if err := c.CheckOnce(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(rec.events) != 1 || rec.events[0].Kind != KindCertificateExpiring || *rec.events[0].DaysLeft != 5 ||
+		rec.events[0].Type != "libredi.alert" || len(rec.events[0].ID) != 64 {
+		t.Fatalf("events %+v", rec.events)
+	}
+	now = now.Add(5 * 24 * time.Hour) // the clock of the checker moves to the last day
+	if err := c.CheckOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.events) != 2 || *rec.events[1].DaysLeft != 0 || rec.events[1].ID == rec.events[0].ID {
+		t.Fatalf("events %+v", rec.events)
+	}
+}
+
+func TestExpiredAndUntrustedCertificates(t *testing.T) {
+	expired, pool := pki(t, time.Now().Add(-48*time.Hour), time.Now().Add(-time.Hour))
+	good, _ := pki(t, time.Now().Add(-time.Hour), time.Now().Add(90*24*time.Hour))
+	rec := &recorder{}
+	c := checker([]Target{
+		{Endpoint: "old", Protocol: ProtoTLS, Addr: tlsServer(t, expired), RootCAs: pool},
+		{Endpoint: "unknown-ca", Protocol: ProtoTLS, Addr: tlsServer(t, good), RootCAs: pool}, // signed by another CA
+	}, rec, time.Now)
+	for range 2 {
+		if err := c.CheckOnce(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if k := rec.kinds(); len(k) != 2 || k[0] != KindCertificateExpired || k[1] != KindCertificateInvalid {
+		t.Fatalf("kinds %v", k)
+	}
+	if rec.events[1].Summary != "The certificate of endpoint unknown-ca is not trusted (unknown authority)." {
+		t.Fatalf("summary %q", rec.events[1].Summary)
+	}
+}
+
+type smtpBackend struct{}
+
+func (smtpBackend) NewSession(*smtp.Conn) (smtp.Session, error) { return smtpSession{}, nil }
+
+type smtpSession struct{}
+
+func (smtpSession) Mail(string, *smtp.MailOptions) error { return errors.New("not here") }
+func (smtpSession) Rcpt(string, *smtp.RcptOptions) error { return errors.New("not here") }
+func (smtpSession) Data(io.Reader) error                 { return errors.New("not here") }
+func (smtpSession) Reset()                               {}
+func (smtpSession) Logout() error                        { return nil }
+
+type ftpDriver struct{ tls *tls.Config }
+
+func (d ftpDriver) GetSettings() (*ftpserver.Settings, error) {
+	return &ftpserver.Settings{ListenAddr: "127.0.0.1:0", TLSRequired: ftpserver.MandatoryEncryption}, nil
+}
+func (ftpDriver) ClientConnected(ftpserver.ClientContext) (string, error) { return "test", nil }
+func (ftpDriver) ClientDisconnected(ftpserver.ClientContext)              {}
+func (d ftpDriver) GetTLSConfig() (*tls.Config, error)                    { return d.tls, nil }
+func (ftpDriver) AuthUser(ftpserver.ClientContext, string, string) (ftpserver.ClientDriver, error) {
+	return afero.NewMemMapFs(), nil
+}
+
+// Each protocol that upgrades a plain connection is probed after its upgrade.
+func TestStartTLSProtocols(t *testing.T) {
+	cfg, pool := pki(t, time.Now().Add(-time.Hour), time.Now().Add(20*24*time.Hour))
+
+	smtpSrv := smtp.NewServer(smtpBackend{})
+	smtpSrv.Domain, smtpSrv.TLSConfig = "localhost", cfg
+	smtpLn := listen(t)
+	go func() { _ = smtpSrv.Serve(smtpLn) }()
+
+	mem := imapmemserver.New()
+	imapSrv := imapserver.New(&imapserver.Options{
+		NewSession: func(*imapserver.Conn) (imapserver.Session, *imapserver.GreetingData, error) {
+			return mem.NewSession(), nil, nil
+		},
+		Caps: imap.CapSet{imap.CapIMAP4rev1: {}, imap.CapStartTLS: {}}, TLSConfig: cfg,
+	})
+	imapLn := listen(t)
+	go func() { _ = imapSrv.Serve(imapLn) }()
+
+	ftpSrv := ftpserver.NewFtpServer(ftpDriver{tls: cfg})
+	if err := ftpSrv.Listen(); err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = ftpSrv.Serve() }()
+	t.Cleanup(func() { _ = ftpSrv.Stop() })
+
+	for _, tg := range []Target{
+		{Endpoint: "mail-out", Protocol: ProtoSMTPStartTLS, Addr: smtpLn.Addr().String(), RootCAs: pool},
+		{Endpoint: "mail-in", Protocol: ProtoIMAPStartTLS, Addr: imapLn.Addr().String(), RootCAs: pool},
+		{Endpoint: "ftps", Protocol: ProtoFTPExplicit, Addr: ftpSrv.Addr(), RootCAs: pool},
+	} {
+		f, err := Probe(t.Context(), tg, 5*time.Second)
+		if err != nil || f.Invalid != nil || f.Expired || time.Until(f.NotAfter) < 19*24*time.Hour {
+			t.Errorf("%s: %+v, %v", tg.Endpoint, f, err)
+		}
+	}
+}
+
+func TestChangedSSHHostKeyAlertsOnce(t *testing.T) {
+	_, key, _ := ed25519.GenerateKey(rand.Reader)
+	signer, _ := ssh.NewSignerFromKey(key)
+	cfg := &ssh.ServerConfig{NoClientAuth: true}
+	cfg.AddHostKey(signer)
+	ln := listen(t)
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() { _, _, _, _ = ssh.NewServerConn(c, cfg); _ = c.Close() }()
+		}
+	}()
+	got := ssh.FingerprintSHA256(signer.PublicKey())
+	rec := &recorder{}
+	c := checker([]Target{
+		{Endpoint: "same", Protocol: ProtoSSH, Addr: ln.Addr().String(), HostKeyFingerprint: got},
+		{Endpoint: "rotated", Protocol: ProtoSSH, Addr: ln.Addr().String(), HostKeyFingerprint: "SHA256:previouskeypreviouskeypreviouskeypreviouske"},
+	}, rec, time.Now)
+	for range 2 {
+		if err := c.CheckOnce(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(rec.events) != 1 || rec.events[0].Kind != KindHostKeyChanged || rec.events[0].Endpoint != "rotated" || rec.events[0].HostKey != got {
+		t.Fatalf("events %+v", rec.events)
+	}
+}
+
+func TestUnreachableEndpointsDoNotAlert(t *testing.T) {
+	ln := listen(t)
+	addr := ln.Addr().String()
+	_ = ln.Close()
+	rec := &recorder{}
+	if err := checker([]Target{{Endpoint: "down", Protocol: ProtoTLS, Addr: addr}}, rec, time.Now).CheckOnce(t.Context()); err != nil || len(rec.events) != 0 {
+		t.Fatalf("%v, %+v", err, rec.events)
+	}
+}

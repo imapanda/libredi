@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
+	"github.com/imapanda/libredi/services/connectors/internal/certcheck"
 	"github.com/imapanda/libredi/services/connectors/internal/dropfolder"
 	"github.com/imapanda/libredi/services/connectors/internal/email"
 	genjobs "github.com/imapanda/libredi/services/connectors/internal/generated/jobs"
@@ -70,7 +71,7 @@ type Options struct {
 }
 
 type serviceMetrics struct {
-	received, delivered, pollErrors, depth, oldest *obs.Metric
+	received, delivered, pollErrors, depth, oldest, certDays *obs.Metric
 }
 
 func newServiceMetrics(r *obs.Registry) *serviceMetrics {
@@ -84,6 +85,7 @@ func newServiceMetrics(r *obs.Registry) *serviceMetrics {
 		pollErrors: r.Counter("libredi_connector_poll_errors_total", "Polls or scans of an endpoint that failed", "endpoint"),
 		depth:      r.Gauge("libredi_queue_depth", "Messages waiting in a queue", "queue"),
 		oldest:     r.Gauge("libredi_queue_oldest_message_age_seconds", "Age of the oldest message waiting in a queue", "queue"),
+		certDays:   r.Gauge("libredi_connector_certificate_days_left", "Days before the TLS certificate of an endpoint expires", "endpoint"),
 	}
 }
 
@@ -148,6 +150,30 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 	if err := errors.Join(errs...); err != nil {
 		s.Close()
 		return nil, err
+	}
+
+	if cc := cfg.CertificateCheck; cc == nil || !cc.Off {
+		targets, err := certTargets(cfg.Endpoints)
+		if err != nil {
+			s.Close()
+			return nil, err
+		}
+		if len(targets) > 0 {
+			interval := 12 * time.Hour
+			if cc != nil && cc.Interval != 0 {
+				interval = time.Duration(cc.Interval)
+			}
+			env := ""
+			if cfg.Intake != nil {
+				env = cfg.Intake.Environment
+			}
+			checker := &certcheck.Checker{Targets: targets, Alerts: certcheck.LogAlerts{Log: log}, Environment: env,
+				Leases: leaser, Owner: owner, Log: log}
+			if s.metrics != nil {
+				checker.Expiry = s.metrics.certDays
+			}
+			s.pollers = append(s.pollers, func(ctx context.Context) { checker.Run(ctx, interval) })
+		}
 	}
 
 	if cfg.Deliver != nil {
