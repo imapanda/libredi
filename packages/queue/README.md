@@ -71,3 +71,19 @@ letters chosen, a property of the backoff, and leases: the job of a worker kille
 is taken by another once its lease ends, a stopped worker finishes its job and hands the others
 back, `consume` returns at once when stopped, and the heartbeat pushes the lease and stops with
 the handler.
+
+## Chaos test
+
+`scripts/chaos-queue.sh` (and the CI job `Queue chaos`, when the queue, its database image or the
+script change) runs replicas of a worker (`chaos/consumer.ts`, each a process with its own
+connections and a heartbeat) on a real PostgreSQL with pgmq, while `chaos/chaos.ts` sends 3,000
+jobs and, every 150 to 400 ms, kills a replica (SIGKILL), stops one (SIGTERM), starts one, or
+removes one, between 2 and 6 replicas. Each job's effect is a row written in the transaction that
+removes the job, and the table has no unique key, so a job applied twice shows instead of being
+refused. When every job has had its effect, the test fails if one is lost, applied twice, left in
+the queue or dead-lettered, or if no replica was killed.
+
+A typical run: 3,000 jobs in 20 to 30 s, 60 to 90 replicas started, 30 to 50 killed, 25 to 35
+stopped, 100 to 160 jobs handled again after their replica died; nothing lost or applied twice.
+Writing the effect on another connection than the job's transaction makes it fail (one job applied
+twice in a run of 2,000), which is what it is there to catch.

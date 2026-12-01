@@ -32,6 +32,8 @@ type harness struct {
 	pass  func()
 	queue string
 	dead  func(t *testing.T) []DeadLetter
+	// archived counts the jobs in pgmq's archive table; nil for the memory queue.
+	archived func(t *testing.T) int
 }
 
 func memoryHarness(t *testing.T) harness {
@@ -64,6 +66,14 @@ func postgresHarness(t *testing.T) harness {
 		t.Fatal(err)
 	}
 	return harness{q: p, pass: func() { time.Sleep(1100 * time.Millisecond) }, queue: name,
+		archived: func(t *testing.T) int {
+			_, a, _ := tables(name)
+			var n int
+			if err := pool.QueryRow(t.Context(), "select count(*) from "+a).Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			return n
+		},
 		dead: func(t *testing.T) []DeadLetter {
 			jobs, err := p.Claim(t.Context(), name+DeadLetterSuffix, 10, time.Minute)
 			if err != nil {
@@ -86,6 +96,7 @@ func TestQueueContract(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Run("claim and complete", func(t *testing.T) { contractComplete(t, h(t)) })
 			t.Run("fencing after the lease runs out", func(t *testing.T) { contractFencing(t, h(t)) })
+			t.Run("a lease run out that nobody took", func(t *testing.T) { contractLateHolder(t, h(t)) })
 			t.Run("release and dead-letter", func(t *testing.T) { contractRelease(t, h(t)) })
 			t.Run("messages sent with the end of a job", func(t *testing.T) { contractOutgoing(t, h(t)) })
 		})
@@ -122,6 +133,29 @@ func contractComplete(t *testing.T, h harness) {
 	}
 	if ok, _ := h.q.Complete(ctx, j.Claim); ok {
 		t.Fatal("completed twice")
+	}
+	if h.archived != nil && h.archived(t) != 0 {
+		t.Fatal("a completed job was archived: it is deleted, as in @libredi/queue")
+	}
+}
+
+// read_ct alone fences: a holder whose lease ran out still holds the job while nobody
+// claimed it again, and may extend, release or finish it, as in @libredi/queue.
+func contractLateHolder(t *testing.T, h harness) {
+	ctx := t.Context()
+	if _, err := h.q.Send(ctx, h.queue, json.RawMessage(`{}`), 0); err != nil {
+		t.Fatal(err)
+	}
+	j := claimOne(t, h)
+	h.pass()
+	if ok, err := h.q.Extend(ctx, j.Claim, time.Minute); !ok || err != nil {
+		t.Fatalf("extend after the lease ran out: %v, %v", ok, err)
+	}
+	if ok, err := h.q.Complete(ctx, j.Claim); !ok || err != nil {
+		t.Fatalf("complete after the lease ran out: %v, %v", ok, err)
+	}
+	if more, _ := h.q.Claim(ctx, h.queue, 5, time.Second); len(more) != 0 {
+		t.Fatalf("the completed job came back: %v", more)
 	}
 }
 
@@ -176,6 +210,9 @@ func contractRelease(t *testing.T, h harness) {
 	dead := h.dead(t)
 	if len(dead) != 1 || dead[0].Reason != "invalid message" || dead[0].Attempts != 2 || !strings.Contains(string(dead[0].Message), `"n"`) {
 		t.Fatalf("dead letters %+v", dead)
+	}
+	if h.archived != nil && h.archived(t) != 0 {
+		t.Fatal("a dead-lettered job was archived: its letter holds it, as in @libredi/queue")
 	}
 }
 
