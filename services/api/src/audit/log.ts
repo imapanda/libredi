@@ -9,6 +9,7 @@ export const AUDIT_ACTIONS = [
   "partner.update",
   "endpoint.create",
   "endpoint.update",
+  "endpoint.test",
   "mapping.create",
   "mapping-version.create",
   "flow.create",

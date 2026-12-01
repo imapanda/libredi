@@ -18,6 +18,8 @@ import { registerAuthRoutes } from "./auth/routes.ts";
 import { TokenService } from "./auth/service.ts";
 import { registerConfigurationRoutes } from "./configuration/routes.ts";
 import { ConfigurationService } from "./configuration/service.ts";
+import { type EndpointTester, UnconfiguredEndpointTester } from "./connectors/endpoint-test.ts";
+import { registerEndpointTestRoutes } from "./connectors/routes.ts";
 import { IntakeService } from "./messages/intake.ts";
 import { registerMessageRoutes } from "./messages/routes.ts";
 import { registerProblemHandlers, sendProblem } from "./problem.ts";
@@ -51,6 +53,8 @@ export interface AppOptions {
   readonly readiness?: Readonly<Record<string, ReadinessCheck>>;
   /** Pino logger options; false in tests. */
   readonly logger?: FastifyServerOptions["logger"];
+  /** The connectors' connection test of endpoints; not configured (503) by default. */
+  readonly endpointTester?: EndpointTester;
   /** Who changed what; in memory by default. */
   readonly audit?: AuditLog;
   /** Alert settings; in memory by default. */
@@ -129,6 +133,12 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
       registerConfigurationRoutes(scope, configuration, audit);
       registerAlertRoutes(scope, alerts, audit);
       registerAuditRoutes(scope, audit);
+      registerEndpointTestRoutes(
+        scope,
+        configuration,
+        options.endpointTester ?? new UnconfiguredEndpointTester(),
+        audit,
+      );
       options.v1Routes?.(scope);
     }),
   );

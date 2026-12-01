@@ -1,0 +1,138 @@
+import { readFileSync } from "node:fs";
+import type { z } from "zod";
+import { EndpointTestResult } from "../schemas.ts";
+
+export type EndpointTestAnswer = z.output<typeof EndpointTestResult>;
+
+/** Kinds the connectors can test; the SFTP gateway's folders and AS2 are not reached from them. */
+export const TESTABLE_KINDS = [
+  "sftp-remote",
+  "ftp-remote",
+  "local-folder",
+  "http-webhook",
+  "mailbox",
+] as const;
+export type TestableKind = (typeof TESTABLE_KINDS)[number];
+
+/** The connectors could not run the test: not configured, unreachable, late or confused (503). */
+export class EndpointTestUnavailable extends Error {
+  override readonly name = "EndpointTestUnavailable";
+  readonly statusCode = 503;
+}
+
+/** The connectors refused the endpoint as it is configured (422): its settings do not fit. */
+export class EndpointTestRefused extends Error {
+  override readonly name = "EndpointTestRefused";
+  readonly statusCode = 422;
+}
+
+export interface EndpointTester {
+  test(input: {
+    readonly kind: TestableKind;
+    readonly settings: Readonly<Record<string, unknown>>;
+    readonly write: boolean;
+  }): Promise<EndpointTestAnswer>;
+}
+
+/** No connectors configured: every test answers 503, saying what to set. */
+export class UnconfiguredEndpointTester implements EndpointTester {
+  async test(): Promise<EndpointTestAnswer> {
+    throw new EndpointTestUnavailable(
+      "Connection tests are not configured: set CONNECTORS_API_SECRET or CONNECTORS_API_SECRET_FILE for the api and the connectors.",
+    );
+  }
+}
+
+/** The connectors take at most 10 seconds; the api waits a little longer. */
+export const TEST_TIMEOUT_MS = 12_000;
+
+/**
+ * The connectors' `testEndpoint` (contracts/openapi/connectors.yaml), with the deployment's shared
+ * service secret. The answer is checked against the contract before it is passed on; the secret is
+ * never logged or returned, and the connectors' own errors are not quoted.
+ */
+export class HttpEndpointTester implements EndpointTester {
+  readonly #url: string;
+  readonly #secret: string;
+  readonly #fetch: typeof fetch;
+  readonly #timeoutMs: number;
+
+  constructor(options: {
+    url: string;
+    secret: string;
+    fetch?: typeof fetch;
+    timeoutMs?: number;
+  }) {
+    this.#url = new URL("/v1/endpoints/test", options.url).toString();
+    this.#secret = options.secret;
+    this.#fetch = options.fetch ?? globalThis.fetch;
+    this.#timeoutMs = options.timeoutMs ?? TEST_TIMEOUT_MS;
+  }
+
+  async test(input: Parameters<EndpointTester["test"]>[0]): Promise<EndpointTestAnswer> {
+    let response: Response;
+    try {
+      response = await this.#fetch(this.#url, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${this.#secret}`,
+          "content-type": "application/json",
+          accept: "application/json",
+        },
+        body: JSON.stringify({ kind: input.kind, settings: input.settings, write: input.write }),
+        signal: AbortSignal.timeout(this.#timeoutMs),
+        redirect: "error",
+      });
+    } catch (error) {
+      const late = error instanceof DOMException && error.name === "TimeoutError";
+      throw new EndpointTestUnavailable(
+        late
+          ? `The connectors did not answer within ${this.#timeoutMs / 1000} seconds.`
+          : "The connectors cannot be reached.",
+      );
+    }
+    if (response.status === 400) {
+      await response.body?.cancel();
+      throw new EndpointTestRefused(
+        "The connectors cannot test this endpoint as it is configured: check its settings.",
+      );
+    }
+    if (response.status === 401) {
+      await response.body?.cancel();
+      throw new EndpointTestUnavailable(
+        "The connectors refused the api's service secret: CONNECTORS_API_SECRET must be the same in both.",
+      );
+    }
+    if (response.status !== 200) {
+      await response.body?.cancel();
+      throw new EndpointTestUnavailable(`The connectors answered ${response.status}.`);
+    }
+    const parsed = EndpointTestResult.safeParse(await response.json().catch(() => undefined));
+    if (!parsed.success) {
+      throw new EndpointTestUnavailable("The connectors answered something unexpected.");
+    }
+    return parsed.data;
+  }
+}
+
+/**
+ * The tester of the deployment: the shared secret from CONNECTORS_API_SECRET or the file named by
+ * CONNECTORS_API_SECRET_FILE (as the connectors read it), the connectors at LIBREDI_CONNECTORS_URL.
+ * Without a secret, tests answer 503.
+ */
+export function endpointTesterFromEnv(env: NodeJS.ProcessEnv): EndpointTester {
+  let secret = env["CONNECTORS_API_SECRET"] ?? "";
+  const file = env["CONNECTORS_API_SECRET_FILE"] ?? "";
+  if (secret === "" && file !== "") {
+    try {
+      secret = readFileSync(file, "utf8").trim();
+    } catch {
+      throw new Error("CONNECTORS_API_SECRET_FILE cannot be read.");
+    }
+  }
+  if (secret === "") return new UnconfiguredEndpointTester();
+  return new HttpEndpointTester({
+    url: env["LIBREDI_CONNECTORS_URL"] || "http://connectors:8080",
+    secret,
+  });
+}

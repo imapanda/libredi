@@ -25,6 +25,7 @@ export type AuditAction =
   | "partner.update"
   | "endpoint.create"
   | "endpoint.update"
+  | "endpoint.test"
   | "mapping.create"
   | "mapping-version.create"
   | "flow.create"
@@ -284,6 +285,8 @@ export interface Components {
     Message: Message;
     ArchivedFile: ArchivedFile;
     MessageList: MessageList;
+    EndpointTestResult: EndpointTestResult;
+    EndpointTestStep: EndpointTestStep;
     AuditAction: AuditAction;
     AuditVia: AuditVia;
     AuditEntry: AuditEntry;
@@ -734,6 +737,49 @@ export interface MessageList {
    * Where the next page starts, or null on the last page.
    */
   nextCursor: string | null;
+}
+/**
+ * The answer of the connectors' `testEndpoint` (contracts/openapi/connectors.yaml), as is.
+ */
+export interface EndpointTestResult {
+  /**
+   * Every step passed.
+   */
+  ok: boolean;
+  durationMs: number;
+  /**
+   * The steps run, in order; the test stops at the first that fails.
+   */
+  steps: EndpointTestStep[];
+}
+export interface EndpointTestStep {
+  step: "dns" | "tcp" | "tls" | "ssh-host-key" | "authentication" | "list" | "write";
+  ok: boolean;
+  durationMs: number;
+  /**
+   * Why the step failed, for a failed step.
+   */
+  code?: string;
+  /**
+   * The failure in plain language, generic: never what a server answered.
+   */
+  message?: string;
+  /**
+   * For the tls step, when the server's certificate expires.
+   */
+  certificateNotAfter?: string;
+  /**
+   * For the tls step, whole days before the certificate expires.
+   */
+  daysLeft?: number;
+  /**
+   * For the ssh-host-key step, the SHA-256 fingerprint the server presented.
+   */
+  hostKeyFingerprint?: string;
+  /**
+   * For the list step, how many files the folder holds (never their names).
+   */
+  fileCount?: number;
 }
 export interface AuditEntry {
   id: string;

@@ -30,6 +30,8 @@ export interface LibrediApi {
   createEndpoint(input: { params: { environment: string }; body: Schemas["NewEndpoint"] }, options?: CallOptions): Promise<Schemas["Endpoint"]>;
   /** Change an endpoint. */
   updateEndpoint(input: { params: { environment: string; id: string }; body: Schemas["EndpointUpdate"] }, options?: CallOptions): Promise<Schemas["Endpoint"]>;
+  /** Test the connection to an endpoint. */
+  testEndpoint(input: { params: { environment: string; id: string }; query?: { write?: "true" | "false" } }, options?: CallOptions): Promise<Schemas["EndpointTestResult"]>;
   /** List the flows of an environment. */
   listFlows(input: { params: { environment: string } }, options?: CallOptions): Promise<Schemas["FlowList"]>;
   /** Create a flow. */
@@ -89,6 +91,7 @@ export function bindOperations(transport: Transport): LibrediApi {
     listEndpoints: (input, options) => transport.call({ method: "GET", path: "/environments/{environment}/endpoints", statuses: [200] }, input, options),
     createEndpoint: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/endpoints", statuses: [201] }, input, options),
     updateEndpoint: (input, options) => transport.call({ method: "PATCH", path: "/environments/{environment}/endpoints/{id}", statuses: [200] }, input, options),
+    testEndpoint: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/endpoints/{id}/test", statuses: [200] }, input, options),
     listFlows: (input, options) => transport.call({ method: "GET", path: "/environments/{environment}/flows", statuses: [200] }, input, options),
     createFlow: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/flows", statuses: [201] }, input, options),
     updateFlow: (input, options) => transport.call({ method: "PATCH", path: "/environments/{environment}/flows/{id}", statuses: [200] }, input, options),

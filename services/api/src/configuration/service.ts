@@ -255,6 +255,13 @@ export class ConfigurationService {
     });
   }
 
+  /** One endpoint of an environment; 404 when there is none. */
+  async getEndpoint(environment: string, id: string): Promise<Endpoint> {
+    const endpoint = await this.#repository.getEndpoint(this.environment(environment).key, id);
+    if (endpoint === undefined) throw notFound("endpoint");
+    return endpoint;
+  }
+
   async updateEndpoint(
     environment: string,
     id: string,
