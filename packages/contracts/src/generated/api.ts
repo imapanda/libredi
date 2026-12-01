@@ -474,7 +474,19 @@ export interface ArchivedFile {
    * The same for every retry of one intake, such as the endpoint, the remote name and its time.
    */
   idempotencyKey: string;
+  /**
+   * The endpoint the file came through. It gives the direction: an endpoint of a partner
+   * receives inbound messages, one of the ERP (no partner) outbound ones; without it, the
+   * message is inbound. An endpoint the environment does not have is 422.
+   *
+   */
   endpointId?: string;
+  /**
+   * Through an endpoint of a partner, the partner is that endpoint's: another one is 422.
+   * Through an endpoint of the ERP, the partner the outbound file is for, when the caller
+   * knows it (otherwise the worker finds it from the file and its flow).
+   *
+   */
   partnerId?: string;
   /**
    * The name of the file where the connector found it.

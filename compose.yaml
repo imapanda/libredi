@@ -22,6 +22,13 @@ networks:
     internal: true
   egress:
 
+# Limits of every container (ADR 10, section 7: a TypeScript service idles within 150 MiB, a Go one
+# within 50 MiB). A limit is the most a service may use at its busiest, so it is a multiple of the
+# budget at rest: a TypeScript service is given three times it or more, a Go one five times. Memory and swap are
+# the same figure, so that a service over its limit is stopped (and restarted) and does not slow the
+# machine down by swapping. A host that needs other figures changes them in a compose.override.yaml.
+# compose.test.ts of packages/contracts checks that every service has all three and that none falls
+# under its budget.
 x-service: &service
   restart: unless-stopped
   init: true
@@ -31,12 +38,21 @@ x-service: &service
   security_opt: ["no-new-privileges:true"]
   # Longer than the 10 s the services wait for requests in flight, so they exit by themselves.
   stop_grace_period: 20s
+  mem_limit: 512m
+  memswap_limit: 512m
+  cpus: 1
+  pids_limit: 256
 
 services:
   postgres:
     build: ./infra/postgres
     restart: unless-stopped
     security_opt: ["no-new-privileges:true"]
+    # Shared buffers (128 MiB), one process per connection, and the queue: the busiest container.
+    mem_limit: 1g
+    memswap_limit: 1g
+    cpus: 2
+    pids_limit: 512
     networks: [db]
     environment:
       POSTGRES_USER: libredi
@@ -78,6 +94,11 @@ services:
   # The translator is pure (bytes in, result out): it has no database access.
   translator:
     <<: *service
+    # A worker process of the mapping pool takes about 77 MiB, and the pool has one per CPU.
+    mem_limit: 768m
+    memswap_limit: 768m
+    cpus: 2
+    pids_limit: 512
     networks: [work]
     build:
       context: .
@@ -86,6 +107,7 @@ services:
   # The MCP server only talks to the api (through the proxy network).
   mcp:
     <<: *service
+    cpus: 0.5
     networks: [edge]
     build:
       context: .
@@ -104,6 +126,10 @@ services:
 
   connectors:
     <<: *service
+    # Go: 50 MiB at rest, and the buffers of the transfers that are running.
+    mem_limit: 256m
+    memswap_limit: 256m
+    cpus: 1
     networks: [db, egress]
     build: ./services/connectors
     depends_on:
@@ -118,12 +144,7 @@ services:
   sftp-gateway:
     image: drakkan/sftpgo:v2.7.6-alpine@sha256:484f430b2115ec8e015644b1a5e54a5f5b8568f883cb5146e9043885f691d8f7
     profiles: [sftp]
-    restart: unless-stopped
-    init: true
-    read_only: true
-    tmpfs: [/tmp]
-    cap_drop: [ALL]
-    security_opt: ["no-new-privileges:true"]
+    <<: *service
     networks: [edge, db]
     environment:
       SFTPGO_DATA_PROVIDER__DRIVER: postgresql
@@ -151,8 +172,10 @@ services:
       retries: 6
       start_period: 10s
 
+  # Caddy built from its sources, with fixed libraries and Alpine packages (infra/caddy/Dockerfile),
+  # and scanned in CI like the services: it is the container that faces the network.
   proxy:
-    image: caddy:2.11.7-alpine@sha256:e70b164da81ef698b3ad19af799ea6086ce6d9e48ed4079eb9fe26f6fbf14ee5
+    build: ./infra/caddy
     restart: unless-stopped
     networks: [edge]
     environment:
@@ -163,10 +186,15 @@ services:
     cap_drop: [ALL]
     cap_add: [NET_BIND_SERVICE]
     security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    memswap_limit: 128m
+    cpus: 0.5
+    pids_limit: 128
     ports:
       - "127.0.0.1:${LIBREDI_PORT:-8080}:80"
     volumes:
       - ./infra/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./infra/caddy/routes.caddy:/etc/caddy/routes.caddy:ro
     depends_on:
       api:
         condition: service_healthy
@@ -181,7 +209,60 @@ services:
       retries: 3
       start_period: 5s
 
+  # HTTPS in front of the stack, for a machine that partners reach: a certificate from Let's Encrypt
+  # for LIBREDI_DOMAIN, renewed by Caddy, HTTP redirected to HTTPS. It is behind a profile, so the
+  # stack publishes nothing but the proxy on 127.0.0.1 unless it is asked for:
+  #   LIBREDI_DOMAIN=edi.example.org LIBREDI_TLS_BIND=0.0.0.0 docker compose --profile tls up --wait
+  # It publishes the TCP ports 80 and 443 on LIBREDI_TLS_BIND, which is 127.0.0.1 until you set it:
+  # Let's Encrypt must reach port 80 to give a certificate, so a real domain needs 0.0.0.0. There is
+  # no login yet: do not do that before there is one. Without LIBREDI_DOMAIN it answers to
+  # `localhost` with a certificate of its own authority, to try it. See docs/install.md.
+  proxy-tls:
+    profiles: [tls]
+    # The same image as the plain proxy: Caddy built from its sources (infra/caddy/Dockerfile).
+    build: ./infra/caddy
+    restart: unless-stopped
+    networks: [edge]
+    command: ["caddy", "run", "--config", "/etc/caddy/Caddyfile.tls", "--adapter", "caddyfile"]
+    environment:
+      LIBREDI_DOMAIN: ${LIBREDI_DOMAIN:-localhost}
+      # The only host name it answers to, as for the plain proxy (DNS rebinding).
+      LIBREDI_HOSTS: ${LIBREDI_DOMAIN:-localhost}
+    read_only: true
+    tmpfs: [/config]
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    memswap_limit: 128m
+    cpus: 0.5
+    pids_limit: 128
+    ports:
+      - "${LIBREDI_TLS_BIND:-127.0.0.1}:80:80"
+      - "${LIBREDI_TLS_BIND:-127.0.0.1}:443:443"
+    volumes:
+      # The certificates and the account with the authority are kept: asking again at every start
+      # would reach the limits of Let's Encrypt.
+      - caddy-data:/data
+      - ./infra/caddy/Caddyfile.tls:/etc/caddy/Caddyfile.tls:ro
+      - ./infra/caddy/routes.caddy:/etc/caddy/routes.caddy:ro
+      - ${LIBREDI_TLS_EXTRA:-./infra/caddy/tls-extra.default.caddy}:/etc/caddy/tls-extra.caddy:ro
+    depends_on:
+      api:
+        condition: service_healthy
+      mcp:
+        condition: service_healthy
+      web:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--spider", "http://127.0.0.1:8081/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+
 volumes:
   postgres-data:
+  caddy-data:
   sftpgo-keys:
   sftpgo-data:

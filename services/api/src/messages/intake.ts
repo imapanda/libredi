@@ -1,14 +1,21 @@
 import {
   type DuplicateCheck,
+  type DuplicateVerdict,
+  type EndpointDirectory,
   type IntakeArchive,
+  type IntakePorts,
+  type IntakeUnitOfWork,
   MESSAGES_QUEUE,
   MemoryDuplicateCheck,
   MemoryIntakeArchive,
+  MemoryIntakeUnitOfWork,
   MemoryProcessingQueue,
+  NO_ENDPOINTS,
   type ProcessingQueue,
   sha256Of,
 } from "./ports.ts";
 import {
+  ContentTaken,
   IdempotencyKeyTaken,
   MemoryMessageRepository,
   type MessageFilter,
@@ -44,7 +51,7 @@ function isJobEnvironment(environment: string): environment is "test" | "product
   return environment === "test" || environment === "production";
 }
 
-/** A reference to the archive that does not match what it holds. */
+/** A reference that does not match what the archive or the configuration holds. */
 export class ArchiveMismatch extends Error {
   override readonly name = "ArchiveMismatch";
   readonly statusCode = 422;
@@ -72,7 +79,28 @@ export interface IntakeDependencies {
   readonly duplicates?: DuplicateCheck;
   readonly messages?: MessageRepository;
   readonly queue?: ProcessingQueue;
+  /** Where the direction of a file comes from: the endpoint it came through. */
+  readonly endpoints?: EndpointDirectory;
+  /**
+   * Claims, records and enqueues together. By default, the memory unit of work over the ports
+   * above; the PostgreSQL one brings its own ports in one transaction.
+   */
+  readonly unitOfWork?: IntakeUnitOfWork;
   readonly now?: () => Date;
+}
+
+/** What #record writes: the archived bytes and where they came from. */
+interface RecordedFile {
+  readonly environment: string;
+  readonly direction: "inbound" | "outbound";
+  readonly partnerId?: string | undefined;
+  readonly endpointId?: string | undefined;
+  readonly fileName?: string | undefined;
+  readonly idempotencyKey?: string | undefined;
+  readonly traceparent?: string | undefined;
+  readonly sha256: string;
+  readonly size: number;
+  readonly receivedAt: Date;
 }
 
 /**
@@ -85,6 +113,8 @@ export class IntakeService {
   readonly #duplicates: DuplicateCheck;
   readonly #messages: MessageRepository;
   readonly #queue: ProcessingQueue;
+  readonly #endpoints: EndpointDirectory;
+  readonly #unit: IntakeUnitOfWork;
   readonly #now: () => Date;
 
   constructor(dependencies: IntakeDependencies = {}) {
@@ -92,6 +122,14 @@ export class IntakeService {
     this.#duplicates = dependencies.duplicates ?? new MemoryDuplicateCheck();
     this.#messages = dependencies.messages ?? new MemoryMessageRepository();
     this.#queue = dependencies.queue ?? new MemoryProcessingQueue();
+    this.#endpoints = dependencies.endpoints ?? NO_ENDPOINTS;
+    this.#unit =
+      dependencies.unitOfWork ??
+      new MemoryIntakeUnitOfWork({
+        duplicates: this.#duplicates,
+        messages: this.#messages,
+        queue: this.#queue,
+      });
     this.#now = dependencies.now ?? (() => new Date());
   }
 
@@ -102,9 +140,10 @@ export class IntakeService {
     if (earlier !== undefined) return earlier;
     // 1. The bytes, before anything refers to them.
     const stored = await this.#archive.put(request.bytes, { expectedSha256: sha256 });
-    // 2. The record.
+    // 2. The record. Without an endpoint, a file sent to the api is a partner's: inbound.
     return this.#record({
       ...request,
+      direction: "inbound",
       sha256: stored.sha256,
       size: stored.size,
       receivedAt: this.#now(),
@@ -133,7 +172,36 @@ export class IntakeService {
         `The archive object ${request.sha256} has ${stat.size} bytes, not ${request.size}.`,
       );
     }
-    return this.#record({ ...request, receivedAt: request.receivedAt });
+    return this.#record({ ...request, ...(await this.#origin(request)) });
+  }
+
+  /**
+   * The direction of a file and its partner, from the endpoint it came through: an endpoint of a
+   * partner receives inbound messages, one of the ERP (no partner) outbound ones. Without an
+   * endpoint, inbound.
+   */
+  async #origin(request: ArchivedIntakeRequest): Promise<{
+    direction: "inbound" | "outbound";
+    partnerId?: string | undefined;
+    /** The id of the endpoint, also when the caller named it: what the record keeps. */
+    endpointId?: string | undefined;
+  }> {
+    if (request.endpointId === undefined) return { direction: "inbound" };
+    const endpoint = await this.#endpoints.endpoint(request.environment, request.endpointId);
+    if (endpoint === undefined) {
+      throw new ArchiveMismatch(
+        `There is no endpoint ${request.endpointId} in ${request.environment}: its direction is unknown.`,
+      );
+    }
+    // The ERP's endpoint: outbound, for the partner the caller names, if any.
+    if (endpoint.partnerId === null) return { direction: "outbound", endpointId: endpoint.id };
+    // A partner's endpoint: the file is that partner's, whatever the caller says.
+    if (request.partnerId !== undefined && request.partnerId !== endpoint.partnerId) {
+      throw new ArchiveMismatch(
+        `Endpoint ${request.endpointId} belongs to partner ${endpoint.partnerId}, not ${request.partnerId}.`,
+      );
+    }
+    return { direction: "inbound", partnerId: endpoint.partnerId, endpointId: endpoint.id };
   }
 
   /** The message an idempotency key already recorded, if any; 409 when its bytes differ. */
@@ -144,31 +212,55 @@ export class IntakeService {
   }
 
   /** Records the message of archived bytes, as an original or as a duplicate of one. */
-  async #record(file: {
-    environment: string;
-    partnerId?: string | undefined;
-    endpointId?: string | undefined;
-    fileName?: string | undefined;
-    idempotencyKey?: string | undefined;
-    traceparent?: string | undefined;
-    sha256: string;
-    size: number;
-    receivedAt: Date;
-  }): Promise<IntakeResult> {
+  async #record(file: RecordedFile): Promise<IntakeResult> {
     const id = uuidv7(this.#now().getTime());
+    try {
+      return await this.#unit.run((ports) => this.#claimAndRecord(ports, id, file));
+    } catch (error) {
+      // Two requests with the same key at the same moment: the other one recorded first. The unit
+      // of work gave back what this one claimed.
+      if (error instanceof IdempotencyKeyTaken) {
+        const earlier = await this.#messages.findById(error.existingId);
+        if (earlier === undefined) throw error;
+        return this.#replay(earlier, file.sha256);
+      }
+      // The same content at the same moment: the other copy became the original between the check
+      // and the record. This one is its duplicate, recorded as such, never a server error.
+      if (error instanceof ContentTaken) {
+        return this.#unit.run((ports) =>
+          this.#claimAndRecord(ports, uuidv7(this.#now().getTime()), file, error.existingId),
+        );
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Inside one unit of work: claims the duplicate keys, records the message and, for an original,
+   * sends its `message.parse` job. `duplicateOf` records a known duplicate without a new claim.
+   */
+  async #claimAndRecord(
+    ports: IntakePorts,
+    id: string,
+    file: RecordedFile,
+    duplicateOf?: string,
+  ): Promise<IntakeResult> {
     const partnerId = file.partnerId ?? null;
-    const verdict = await this.#duplicates.check({
-      messageId: id,
-      environment: file.environment,
-      direction: "inbound",
-      partnerId,
-      contentSha256: file.sha256,
-      interchanges: [],
-    });
+    const verdict: DuplicateVerdict =
+      duplicateOf !== undefined
+        ? { duplicate: true, duplicateOf }
+        : await ports.duplicates.check({
+            messageId: id,
+            environment: file.environment,
+            direction: file.direction,
+            partnerId,
+            contentSha256: file.sha256,
+            interchanges: [],
+          });
     const message: StoredMessage = {
       id,
       environment: file.environment,
-      direction: "inbound",
+      direction: file.direction,
       partnerId,
       endpointId: file.endpointId ?? null,
       fileSha256: file.sha256,
@@ -178,21 +270,10 @@ export class IntakeService {
       duplicateOf: verdict.duplicate ? verdict.duplicateOf : null,
       receivedAt: file.receivedAt,
     };
-    try {
-      await this.#messages.insert(message, file.idempotencyKey);
-    } catch (error) {
-      // Not recorded: the keys this message claimed go back, or a resend of the same file would be
-      // the duplicate of a message that does not exist.
-      await this.#duplicates.release(id);
-      // Two requests with the same key at the same moment: the other one recorded first.
-      if (!(error instanceof IdempotencyKeyTaken)) throw error;
-      const earlier = await this.#messages.findById(error.existingId);
-      if (earlier === undefined) throw error;
-      return this.#replay(earlier, file.sha256);
-    }
+    await ports.messages.insert(message, file.idempotencyKey);
     // A duplicate is recorded, never processed: only an original starts the pipeline.
     if (message.state === "received" && isJobEnvironment(message.environment)) {
-      await this.#queue.send(MESSAGES_QUEUE, {
+      await ports.queue.send(MESSAGES_QUEUE, {
         type: "message.parse",
         version: 1,
         messageId: message.id,

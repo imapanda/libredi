@@ -1,6 +1,6 @@
-import { ApiError } from "@libredi/api-client";
 import type { Components } from "@libredi/contracts/api";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { type FormEvent, useId, useState } from "react";
 import { type EnvironmentKey, EnvironmentSelect } from "../EnvironmentSelect.tsx";
 import { useI18n } from "../i18n/i18n.tsx";
@@ -8,9 +8,7 @@ import { PageHeading } from "../PageHeading.tsx";
 import { ProblemMessage } from "../ProblemMessage.tsx";
 import { roleAllows, useMe, useSession } from "../session.tsx";
 
-type Flow = Components["schemas"]["Flow"];
 type NewFlow = Components["schemas"]["NewFlow"];
-type Report = Components["schemas"]["PromotionReport"];
 
 export function FlowsPage() {
   const { t } = useI18n();
@@ -90,7 +88,13 @@ export function FlowsPage() {
                 </td>
                 {editable && (
                   <td>
-                    <PromoteButton flow={flow} />
+                    <Link
+                      to="/flows/$id/promotion"
+                      params={{ id: flow.id }}
+                      aria-label={t("flows.reviewLabel", { name: flow.name })}
+                    >
+                      {t("flows.review")}
+                    </Link>
                   </td>
                 )}
               </tr>
@@ -99,84 +103,6 @@ export function FlowsPage() {
         </table>
       )}
     </section>
-  );
-}
-
-function PromoteButton({ flow }: { flow: Flow }) {
-  const { t } = useI18n();
-  const { api } = useSession();
-  const queryClient = useQueryClient();
-  const promote = useMutation({
-    mutationFn: () => api.promoteFlow({ params: { environment: flow.environment, id: flow.id } }),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["flows"] }),
-  });
-  const refused =
-    promote.error instanceof ApiError && promote.error.status === 422
-      ? (promote.error.problem?.["promotion"] as Report | undefined)
-      : undefined;
-  return (
-    <div>
-      <button
-        type="button"
-        aria-label={t("flows.promoteLabel", { name: flow.name })}
-        disabled={promote.isPending}
-        onClick={() => promote.mutate()}
-      >
-        {t("flows.promote")}
-      </button>
-      <div aria-live="polite">
-        {promote.isSuccess && <p role="status">{t("flows.promoted")}</p>}
-        {refused !== undefined && <PromotionRefusal report={refused} />}
-        {promote.isError && refused === undefined && (
-          <ProblemMessage error={promote.error} message="flows.promoteError" />
-        )}
-      </div>
-    </div>
-  );
-}
-
-/** Why a promotion was refused, in the terms of the report. */
-function PromotionRefusal({ report }: { report: Report }) {
-  const { t } = useI18n();
-  return (
-    <div role="alert">
-      <p>{t("flows.refused")}</p>
-      <ul>
-        {report.mappings.flatMap((check) => [
-          ...check.fixtures
-            .filter((fixture) => !fixture.passed)
-            .map((fixture) => (
-              <li key={`${check.mappingId}-${fixture.name}`}>
-                {t("flows.fixtureFailed", { mapping: check.name, fixture: fixture.name })}
-                <ul lang="en">
-                  {[...fixture.differences, ...(fixture.error === null ? [] : [fixture.error])].map(
-                    (line) => (
-                      <li key={line}>
-                        <code>{line}</code>
-                      </li>
-                    ),
-                  )}
-                </ul>
-              </li>
-            )),
-          ...(check.lowConfidence.length === 0
-            ? []
-            : [
-                <li key={`${check.mappingId}-low`}>
-                  {t("flows.lowConfidence", {
-                    mapping: check.name,
-                    fields: check.lowConfidence.join(", "),
-                  })}
-                </li>,
-              ]),
-        ])}
-        {report.problems.map((problem) => (
-          <li key={problem} lang="en">
-            {problem}
-          </li>
-        ))}
-      </ul>
-    </div>
   );
 }
 
