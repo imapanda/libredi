@@ -96,7 +96,8 @@ func (f *fakeIntake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func envelope(t *testing.T, messageID string, payload map[string]any) json.RawMessage {
 	t.Helper()
 	b, err := json.Marshal(map[string]any{"type": DeliverJobType, "version": 1, "messageId": messageID,
-		"environment": "test", "enqueuedAt": time.Now().UTC().Format(time.RFC3339), "payload": payload})
+		"environment": "test", "enqueuedAt": time.Now().UTC().Format(time.RFC3339), "payload": payload,
+		"traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa1c3d02e7-01"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -236,6 +237,10 @@ func TestServiceReceivesAndDelivers(t *testing.T) {
 		_ = json.Unmarshal(raw, &payload)
 		if err := validate.Validate(payload); err != nil {
 			t.Fatalf("result %s does not match the schema: %v", raw, err)
+		}
+		if env.Traceparent == nil || !strings.HasPrefix(*env.Traceparent, "00-4bf92f3577b34da6a3ce929d0e0e4736-") ||
+			strings.Contains(*env.Traceparent, "00f067aa1c3d02e7") {
+			t.Fatalf("the result does not continue the delivery's trace as a span of its own: %v", env.Traceparent)
 		}
 		name := ids[env.Payload["deliveryId"].(string)]
 		outcomes[name] = env.Payload["outcome"].(string)
