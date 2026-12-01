@@ -489,6 +489,9 @@ importers:
       ajv:
         specifier: 'catalog:'
         version: 8.20.0
+      ajv-formats:
+        specifier: 'catalog:'
+        version: 3.0.1(ajv@8.20.0)
       esbuild:
         specifier: 'catalog:'
         version: 0.28.2
