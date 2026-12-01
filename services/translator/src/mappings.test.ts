@@ -1,0 +1,438 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { request as httpRequest } from "node:http";
+import { fileURLToPath } from "node:url";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { parse } from "yaml";
+import {
+  type Archive,
+  ArchiveCorruptedError,
+  ArchiveUnavailableError,
+  sha256Of,
+} from "./archive.ts";
+import { json, memoryArchive, post, type Replica, startReplica } from "./testing.ts";
+
+const examples = fileURLToPath(new URL("../../../contracts/mapping/examples/", import.meta.url));
+
+const one = (expression: string) => ({ fields: { a: { expression } } });
+const encode = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
+
+describe("POST /v1/mappings/run", () => {
+  const archive = memoryArchive();
+  let replica: Replica;
+
+  beforeAll(async () => {
+    replica = await startReplica(archive);
+  });
+  afterAll(() => replica.stop());
+  afterEach(() => vi.restoreAllMocks());
+
+  /** Puts a document in the archive, and asks for a mapping to be run on it. */
+  async function run(mapping: unknown, input: unknown, headers: Record<string, string> = {}) {
+    const { sha256 } = await archive.put(encode(input));
+    return post(replica, json({ mapping, input: { sha256 } }), headers);
+  }
+
+  it("runs the fixtures of the example mappings, which are whole mapping documents", async () => {
+    const names = readdirSync(examples).filter((name) => name.endsWith(".mapping.yaml"));
+    expect(names.length).toBeGreaterThan(0);
+    for (const name of names) {
+      const mapping = parse(readFileSync(`${examples}${name}`, "utf8")) as {
+        fixtures: { name: string; input: unknown; expected: unknown }[];
+      };
+      for (const fixture of mapping.fixtures) {
+        const response = await run(mapping, fixture.input);
+        expect(response.status, `${name}: ${fixture.name}`).toBe(200);
+        const { output } = (await response.json()) as { output: { sha256: string } };
+        const stored = archive.files.get(output.sha256);
+        expect(JSON.parse(new TextDecoder().decode(stored)), `${name}: ${fixture.name}`).toEqual(
+          fixture.expected,
+        );
+      }
+    }
+  });
+
+  it("answers with the reference of the output, which is named by its content", async () => {
+    const response = await run(one("n * 2"), { n: 21 });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toMatch(/^application\/json/);
+    const body = (await response.json()) as { output: { sha256: string; size: number } };
+    const stored = archive.files.get(body.output.sha256);
+    expect(stored).toBeDefined();
+    expect(body).toEqual({ output: { sha256: sha256Of(stored as Uint8Array), size: 8 } });
+    expect(new TextDecoder().decode(stored)).toBe('{"a":42}');
+  });
+
+  it("is idempotent: the same call gives the same reference and stores nothing more", async () => {
+    const first = await (await run(one("n + 1"), { n: 1 })).json();
+    const stored = archive.files.size;
+    const second = await (await run(one("n + 1"), { n: 1 })).json();
+    expect(second).toEqual(first);
+    expect(archive.files.size).toBe(stored);
+  });
+
+  it("gives the same answer on every replica: it keeps nothing between calls", async () => {
+    const other = await startReplica(archive);
+    try {
+      const { sha256 } = await archive.put(encode({ n: 6 }));
+      const body = json({ mapping: one("n * 7"), input: { sha256 } });
+      const answers = [];
+      for (const target of [replica, other, replica, other]) {
+        answers.push(await (await post(target, body)).json());
+      }
+      expect(new Set(answers.map((answer) => JSON.stringify(answer))).size).toBe(1);
+    } finally {
+      await other.stop();
+    }
+  });
+
+  it("answers 422 with the code and the field when the mapping fails, and writes nothing", async () => {
+    const input = await archive.put(encode({}));
+    const before = archive.files.size;
+    const response = await post(
+      replica,
+      json({ mapping: one('$eval("1")'), input: { sha256: input.sha256 } }),
+    );
+    expect(response.status).toBe(422);
+    expect(response.headers.get("content-type")).toMatch(/^application\/problem\+json/);
+    expect(await response.json()).toMatchObject({
+      type: "urn:libredi:problem:mapping-failed",
+      status: 422,
+      code: "UNAVAILABLE_FUNCTION",
+      field: "a",
+    });
+    expect(archive.files.size).toBe(before);
+  });
+
+  it("tells where an invalid expression is wrong", async () => {
+    const response = await run(one("1 +"), {});
+    expect(response.status).toBe(422);
+    expect(await response.json()).toMatchObject({ code: "INVALID_EXPRESSION", field: "a" });
+  });
+
+  it("stops a runaway expression at the time limit, and the replica goes on", async () => {
+    const response = await run(one("($f := function($n){ $f($n) }; $f(1))"), {});
+    expect(response.status).toBe(422);
+    expect(await response.json()).toMatchObject({ code: "TIMEOUT" });
+    expect((await run(one("1"), {})).status).toBe(200);
+  });
+
+  describe("the input", () => {
+    it("is a 404 when the archive has no such file", async () => {
+      const response = await post(
+        replica,
+        json({ mapping: one("1"), input: { sha256: "f".repeat(64) } }),
+      );
+      expect(response.status).toBe(404);
+      expect(await response.json()).toMatchObject({
+        type: "urn:libredi:problem:archive-object-not-found",
+        status: 404,
+      });
+    });
+
+    it("is a 422 when it is not JSON", async () => {
+      const { sha256 } = await archive.put(new TextEncoder().encode("UNH+1+ORDERS'"));
+      const response = await post(replica, json({ mapping: one("1"), input: { sha256 } }));
+      expect(response.status).toBe(422);
+      expect(await response.json()).toMatchObject({
+        type: "urn:libredi:problem:input-not-json",
+      });
+    });
+
+    it("is a 422 when it is not UTF-8", async () => {
+      const { sha256 } = await archive.put(new Uint8Array([0x7b, 0xff, 0x7d]));
+      const response = await post(replica, json({ mapping: one("1"), input: { sha256 } }));
+      expect(response.status).toBe(422);
+    });
+
+    it("is a 422 when it is larger than the replica reads", async () => {
+      const small = await startReplica(archive, { maxInputBytes: 20 });
+      try {
+        const { sha256 } = await archive.put(
+          encode({ text: "a document longer than twenty bytes" }),
+        );
+        const response = await post(small, json({ mapping: one("1"), input: { sha256 } }));
+        expect(response.status).toBe(422);
+        expect(await response.json()).toMatchObject({
+          type: "urn:libredi:problem:input-too-large",
+        });
+      } finally {
+        await small.stop();
+      }
+    });
+  });
+
+  describe("the request", () => {
+    it("is a 400 when it is not JSON", async () => {
+      const response = await post(replica, "{not json");
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({ type: "urn:libredi:problem:invalid-request" });
+    });
+
+    it("is a 400 that says where it does not match the schema", async () => {
+      const response = await post(
+        replica,
+        json({ mapping: { fields: { a: { expression: 5 } } }, input: { sha256: "ABC" } }),
+      );
+      expect(response.status).toBe(400);
+      const { errors } = (await response.json()) as { errors: { path: string }[] };
+      expect(errors.map((error) => error.path).sort()).toEqual([
+        "input.sha256",
+        "mapping.fields.a.expression",
+      ]);
+    });
+
+    it("is a 400 when the mapping or the input is missing", async () => {
+      expect((await post(replica, json({ input: { sha256: "0".repeat(64) } }))).status).toBe(400);
+      expect((await post(replica, json({ mapping: one("1") }))).status).toBe(400);
+      expect((await post(replica, "[]")).status).toBe(400);
+      expect((await post(replica, "null")).status).toBe(400);
+    });
+
+    it("is a 415 when it is not application/json", async () => {
+      const response = await post(replica, "{}", { "content-type": "text/plain" });
+      expect(response.status).toBe(415);
+      expect(await response.json()).toMatchObject({
+        type: "urn:libredi:problem:unsupported-media-type",
+      });
+    });
+
+    it("takes application/json with a charset", async () => {
+      const { sha256 } = await archive.put(encode({}));
+      const response = await post(replica, json({ mapping: one("1"), input: { sha256 } }), {
+        "content-type": "application/json; charset=utf-8",
+      });
+      expect(response.status).toBe(200);
+    });
+
+    it("is a 413 when it is larger than 1 MiB, whether or not it says so in advance", async () => {
+      const big = json({
+        mapping: one("1"),
+        input: { sha256: "0".repeat(64) },
+        padding: "x".repeat(1024 * 1024),
+      });
+      const declared = await post(replica, big);
+      expect(declared.status).toBe(413);
+      expect(await declared.json()).toMatchObject({
+        type: "urn:libredi:problem:payload-too-large",
+      });
+      // Sent in pieces, with no Content-Length: the limit is checked as the body arrives.
+      const chunked = await fetch(`${replica.base}/v1/mappings/run`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode(big));
+            controller.close();
+          },
+        }),
+        duplex: "half",
+      } as RequestInit);
+      expect(chunked.status).toBe(413);
+    });
+
+    it("is a 413 as soon as the headers say the body is too large, without waiting for it", async () => {
+      const status = await new Promise<number>((resolve, reject) => {
+        const request = httpRequest(
+          `${replica.base}/v1/mappings/run`,
+          {
+            method: "POST",
+            headers: { "content-type": "application/json", "content-length": "5000000" },
+          },
+          (response) => {
+            resolve(response.statusCode ?? 0);
+            response.resume();
+            request.destroy();
+          },
+        );
+        request.on("error", reject);
+        // Ten bytes of five million: the rest never comes.
+        request.write("0123456789");
+      });
+      expect(status).toBe(413);
+    }, 3000);
+
+    it("is a 405 for any method but POST", async () => {
+      for (const method of ["GET", "PUT", "DELETE"]) {
+        const response = await fetch(`${replica.base}/v1/mappings/run`, { method });
+        expect(response.status, method).toBe(405);
+        expect(response.headers.get("allow")).toBe("POST");
+      }
+    });
+
+    it("is a 404 on a path that does not exist", async () => {
+      expect((await fetch(`${replica.base}/v1/mappings`)).status).toBe(404);
+    });
+  });
+});
+
+describe("a replica that cannot do the work", () => {
+  const body = (sha256: string) => json({ mapping: one("1"), input: { sha256 } });
+  const quiet = () => vi.spyOn(console, "error").mockImplementation(() => undefined);
+  afterEach(() => vi.restoreAllMocks());
+
+  it("answers 503 and says to retry when it has no archive", async () => {
+    const replica = await startReplica(undefined);
+    try {
+      const response = await post(replica, body("0".repeat(64)));
+      expect(response.status).toBe(503);
+      expect(await response.json()).toMatchObject({
+        type: "urn:libredi:problem:archive-not-configured",
+      });
+    } finally {
+      await replica.stop();
+    }
+  });
+
+  it("answers 503 with Retry-After while its archive does not answer", async () => {
+    const errors = quiet();
+    const failing: Archive = {
+      get: () => Promise.reject(new ArchiveUnavailableError("the volume is gone")),
+      put: () => Promise.reject(new ArchiveUnavailableError("the volume is gone")),
+    };
+    const replica = await startReplica(failing);
+    try {
+      const response = await post(replica, body("0".repeat(64)), {
+        traceparent: "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
+      });
+      expect(response.status).toBe(503);
+      expect(response.headers.get("retry-after")).toBe("1");
+      expect(await response.json()).toMatchObject({
+        type: "urn:libredi:problem:archive-unavailable",
+      });
+      // A failure of the replica is logged with the trace of the call, and does not leak its cause.
+      const logged = JSON.parse(String(errors.mock.calls[0]?.[0])) as Record<string, unknown>;
+      expect(logged).toMatchObject({
+        level: "error",
+        service: "translator",
+        status: 503,
+        problem: "archive-unavailable",
+        traceparent: "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
+      });
+    } finally {
+      await replica.stop();
+    }
+  });
+
+  it("answers 503 when it cannot write the output", async () => {
+    quiet();
+    const working = memoryArchive();
+    const archive: Archive = {
+      get: working.get,
+      put: () => Promise.reject(new ArchiveUnavailableError("disk full")),
+    };
+    const replica = await startReplica(archive);
+    try {
+      const { sha256 } = await working.put(encode({}));
+      const response = await post(replica, body(sha256));
+      expect(response.status).toBe(503);
+    } finally {
+      await replica.stop();
+    }
+  });
+
+  it("answers 500 when a file of the archive is damaged", async () => {
+    quiet();
+    const archive: Archive = {
+      get: (sha256) => Promise.reject(new ArchiveCorruptedError(sha256)),
+      put: memoryArchive().put,
+    };
+    const replica = await startReplica(archive);
+    try {
+      const response = await post(replica, body("0".repeat(64)));
+      expect(response.status).toBe(500);
+      expect(await response.json()).toMatchObject({
+        type: "urn:libredi:problem:archive-corrupted",
+      });
+    } finally {
+      await replica.stop();
+    }
+  });
+
+  it("answers 500 for a failure it did not expect, without telling what it was", async () => {
+    const errors = quiet();
+    const archive: Archive = {
+      get: () => Promise.reject(new TypeError("secret detail")),
+      put: memoryArchive().put,
+    };
+    const replica = await startReplica(archive);
+    try {
+      const response = await post(replica, body("0".repeat(64)), { traceparent: "not a trace" });
+      expect(response.status).toBe(500);
+      const problem = (await response.json()) as Record<string, unknown>;
+      expect(problem).toEqual({
+        type: "urn:libredi:problem:internal-error",
+        title: "Internal Server Error",
+        status: 500,
+      });
+      const logged = JSON.parse(String(errors.mock.calls[0]?.[0])) as Record<string, unknown>;
+      expect(logged["error"]).toContain("secret detail");
+      expect(logged).not.toHaveProperty("traceparent");
+    } finally {
+      await replica.stop();
+    }
+  });
+
+  it("answers 503 when its workers are gone, so that the caller tries another replica", async () => {
+    quiet();
+    const archive = memoryArchive();
+    const replica = await startReplica(archive);
+    try {
+      const { sha256 } = await archive.put(encode({}));
+      await replica.app.pool.close();
+      const response = await post(replica, body(sha256));
+      expect(response.status).toBe(503);
+      expect(response.headers.get("retry-after")).toBe("1");
+      expect(await response.json()).toMatchObject({
+        type: "urn:libredi:problem:worker-failed",
+        status: 503,
+      });
+    } finally {
+      await replica.stop();
+    }
+  });
+
+  it("stops its workers when it stops", async () => {
+    const replica = await startReplica(memoryArchive());
+    await replica.stop();
+    await expect(replica.app.pool.run(one("1"), {})).rejects.toMatchObject({
+      code: "WORKER_FAILED",
+    });
+  });
+
+  it("refuses new calls with 503 beyond what it can hold, and recovers", async () => {
+    const working = memoryArchive();
+    let entered!: () => void;
+    const hasEntered = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    // The first call waits in the archive, so it is certainly in the replica when the second comes.
+    const archive: Archive = {
+      async get(sha256, maxBytes) {
+        entered();
+        await gate;
+        return working.get(sha256, maxBytes);
+      },
+      put: working.put,
+    };
+    const replica = await startReplica(archive, { maxInFlight: 1 });
+    try {
+      const { sha256 } = await working.put(encode({}));
+      const first = post(replica, body(sha256));
+      await hasEntered;
+      const refused = await post(replica, body(sha256));
+      expect(refused.status).toBe(503);
+      expect(refused.headers.get("retry-after")).toBe("1");
+      expect(await refused.json()).toMatchObject({ type: "urn:libredi:problem:overloaded" });
+      release();
+      expect((await first).status).toBe(200);
+      expect((await post(replica, body(sha256))).status).toBe(200);
+    } finally {
+      release();
+      await replica.stop();
+    }
+  });
+});

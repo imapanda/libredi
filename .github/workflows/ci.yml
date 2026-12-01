@@ -190,12 +190,16 @@ jobs:
               - 'contracts/openapi/**'
               - 'packages/api-client/**'
               - 'packages/contracts/**'
+              - 'packages/mapping/**'
               - 'services/api/**'
             worker:
               - *ts-shared
               - 'services/worker/**'
             translator:
               - *ts-shared
+              - 'contracts/mapping/**'
+              - 'contracts/openapi/translator.yaml'
+              - 'packages/mapping/**'
               - 'services/translator/**'
             mcp:
               - *ts-shared
