@@ -159,7 +159,9 @@ describe("compileMapping", () => {
       if (!("error" in (theirs as object))) expect(ours).toEqual(theirs);
     });
 
-    it("on random inputs to the examples", async () => {
+    // 200 inputs through every example, twice each: under 3 s on CI, but more than the default 5 s
+    // in a quarter of the runs of main, while the pool tests fill the heaps of processes next to it.
+    it("on random inputs to the examples", { timeout: 60_000 }, async () => {
       const value = fc.oneof(fc.string({ maxLength: 4 }), fc.integer(), fc.constant(null));
       const row = fc.dictionary(
         fc.constantFrom(
