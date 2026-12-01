@@ -4,7 +4,10 @@ import (
 	"context"
 	"io"
 	"net"
+	"os"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -44,7 +47,7 @@ func TestHealthcheckSubcommand(t *testing.T) {
 		}
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan error, 1)
-		go func() { done <- server.Serve(ctx, listener, server.New(service), time.Second) }()
+		go func() { done <- server.Serve(ctx, listener, server.New(name), time.Second) }()
 		defer func() { cancel(); <-done }()
 
 		port := listener.Addr().(*net.TCPAddr).Port
@@ -69,5 +72,31 @@ func TestRunRejectsAnInvalidPort(t *testing.T) {
 	}
 	if code := run(nil, env, io.Discard); code != 2 {
 		t.Fatalf("exit code = %d, want 2", code)
+	}
+}
+
+func TestRunRejectsAnInvalidConfiguration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "connectors.json")
+	if err := os.WriteFile(path, []byte(`{"endpoints":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	free, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := strconv.Itoa(free.Addr().(*net.TCPAddr).Port)
+	_ = free.Close()
+	env := func(key string) string {
+		switch key {
+		case "PORT":
+			return port
+		case "CONNECTORS_CONFIG":
+			return path
+		}
+		return ""
+	}
+	var out strings.Builder
+	if code := run(nil, env, &out); code != 2 || !strings.Contains(out.String(), "archiveDir is required") {
+		t.Fatalf("exit code = %d, log %s", code, out.String())
 	}
 }

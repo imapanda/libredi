@@ -2,6 +2,7 @@ import {
   createRootRoute,
   createRoute,
   createRouter,
+  lazyRouteComponent,
   type RouterHistory,
 } from "@tanstack/react-router";
 import { Layout } from "./Layout.tsx";
@@ -57,6 +58,16 @@ const tokensRoute = createRoute({
   component: TokensPage,
 });
 
+const mappingsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/mappings",
+  // Loaded when first opened: it brings JSONata, YAML and the check of the mapping contract.
+  component: lazyRouteComponent(
+    () => import("./features/mappings/MappingEditorPage.tsx"),
+    "MappingEditorPage",
+  ),
+});
+
 const routeTree = rootRoute.addChildren([
   dashboardRoute,
   messagesRoute,
@@ -65,6 +76,7 @@ const routeTree = rootRoute.addChildren([
   endpointsRoute,
   flowsRoute,
   promotionRoute,
+  mappingsRoute,
   tokensRoute,
 ]);
 
