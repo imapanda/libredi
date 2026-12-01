@@ -95,6 +95,7 @@ export function fakeApi() {
       environment: "test",
       direction: "inbound",
       partnerId: null,
+      endpointId: null,
       fileSha256: "0".repeat(64),
       fileName: `file-${messages.length + 1}.edi`,
       size: 1234,
