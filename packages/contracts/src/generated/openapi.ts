@@ -2328,7 +2328,8 @@ export const openapi: { readonly [key: string]: unknown } = {
           "endpointId": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 64
+            "maxLength": 64,
+            "description": "The endpoint the file came through. It gives the direction: an endpoint of a partner\nreceives inbound messages, one of the ERP (no partner) outbound ones; without it, the\nmessage is inbound. An endpoint the environment does not have is 422.\n"
           },
           "partnerId": {
             "type": "string",

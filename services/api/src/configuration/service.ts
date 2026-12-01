@@ -121,6 +121,17 @@ export class ConfigurationService {
     this.#now = options.now ?? (() => new Date());
   }
 
+  /** The partner of an endpoint (null for the ERP), for the intake; undefined when unknown. */
+  async endpoint(
+    environment: string,
+    endpointId: string,
+  ): Promise<{ partnerId: string | null } | undefined> {
+    const known = this.#environments.find((candidate) => candidate.key === environment);
+    if (known === undefined) return undefined;
+    const endpoint = await this.#repository.getEndpoint(known.key, endpointId);
+    return endpoint === undefined ? undefined : { partnerId: endpoint.partnerId };
+  }
+
   /** Stops the workers that run fixtures; the app calls it when it closes. */
   async close(): Promise<void> {
     await this.#fixtures.close?.();
