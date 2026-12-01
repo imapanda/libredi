@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { buildApp } from "../app.ts";
 import { InMemoryTokenRepository } from "../auth/repository.ts";
 import { TokenService } from "../auth/service.ts";
@@ -6,7 +6,8 @@ import {
   canonicalJson,
   checkMappingDocument,
   documentSha256,
-  InProcessFixtureRunner,
+  FixturesBusy,
+  PooledFixtureRunner,
 } from "./mappings.ts";
 import { ConfigurationService, PromotionRefused } from "./service.ts";
 
@@ -52,7 +53,8 @@ describe("mapping documents", () => {
   });
 
   it("run their fixtures and say how the output differs", async () => {
-    const runner = new InProcessFixtureRunner();
+    const runner = new PooledFixtureRunner();
+    onTestFinished(() => runner.close());
     expect(await runner.run(mappingDocument())).toEqual([
       { name: "one line", passed: true, differences: [], error: null },
     ]);
@@ -283,4 +285,45 @@ describe("configuration over HTTP", () => {
     });
     expect(response.statusCode).toBe(409);
   });
+});
+
+describe("fixtures that would harm the api", () => {
+  /** A mapping whose fixture makes a regular expression backtrack without end. */
+  function runaway() {
+    const document = mappingDocument();
+    document.fields.number.expression = "$match(documentNumber, /(a+)+$/) ? 'x' : 'y'";
+    document.fixtures[0] = {
+      name: "backtracking",
+      input: { documentNumber: `${"a".repeat(40)}!`, lines: [] },
+      expected: { number: "y", lines: [] },
+    };
+    return document;
+  }
+
+  it("stop a runaway expression in its worker (TIMEOUT) while the api keeps answering", async () => {
+    const fixtures = new PooledFixtureRunner({ timeoutMs: 300 });
+    const service = new ConfigurationService({ fixtures });
+    const app = buildApp({ configuration: service });
+    onTestFinished(() => app.close());
+    const { flow } = await testFlow(service, runaway());
+
+    const promotion = service.promoteFlow("test", flow.id).catch((error: unknown) => error);
+    const started = Date.now();
+    const health = await app.inject("/healthz");
+    expect(health.statusCode).toBe(200);
+    expect(Date.now() - started).toBeLessThan(250);
+
+    const refusal = (await promotion) as PromotionRefused;
+    expect(refusal).toBeInstanceOf(PromotionRefused);
+    expect(refusal.report.mappings[0]?.fixtures[0]?.error).toMatch(/^TIMEOUT/);
+  }, 15_000);
+
+  it("refuse more promotions than the runner takes at once with 503", async () => {
+    const fixtures = new PooledFixtureRunner({ timeoutMs: 300, maxPending: 1 });
+    onTestFinished(() => fixtures.close());
+    const slow = fixtures.run(runaway());
+    await expect(fixtures.run(mappingDocument())).rejects.toBeInstanceOf(FixturesBusy);
+    expect((await slow)[0]?.error).toMatch(/^TIMEOUT/);
+    expect(new FixturesBusy().statusCode).toBe(503);
+  }, 15_000);
 });
