@@ -1,8 +1,11 @@
 import {
   type DuplicateCheck,
   type IntakeArchive,
+  MESSAGES_QUEUE,
   MemoryDuplicateCheck,
   MemoryIntakeArchive,
+  MemoryProcessingQueue,
+  type ProcessingQueue,
   sha256Of,
 } from "./ports.ts";
 import {
@@ -20,6 +23,8 @@ export interface IntakeRequest {
   readonly fileName?: string | undefined;
   readonly idempotencyKey?: string | undefined;
   readonly bytes: Uint8Array;
+  /** W3C trace context of the request, carried by the job of the worker. */
+  readonly traceparent?: string | undefined;
 }
 
 export interface ArchivedIntakeRequest {
@@ -31,6 +36,12 @@ export interface ArchivedIntakeRequest {
   readonly endpointId?: string | undefined;
   readonly partnerId?: string | undefined;
   readonly fileName?: string | undefined;
+  readonly traceparent?: string | undefined;
+}
+
+/** The environments contracts/jobs knows; a job of another one cannot be sent. */
+function isJobEnvironment(environment: string): environment is "test" | "production" {
+  return environment === "test" || environment === "production";
 }
 
 /** A reference to the archive that does not match what it holds. */
@@ -60,6 +71,7 @@ export interface IntakeDependencies {
   readonly archive?: IntakeArchive;
   readonly duplicates?: DuplicateCheck;
   readonly messages?: MessageRepository;
+  readonly queue?: ProcessingQueue;
   readonly now?: () => Date;
 }
 
@@ -72,12 +84,14 @@ export class IntakeService {
   readonly #archive: IntakeArchive;
   readonly #duplicates: DuplicateCheck;
   readonly #messages: MessageRepository;
+  readonly #queue: ProcessingQueue;
   readonly #now: () => Date;
 
   constructor(dependencies: IntakeDependencies = {}) {
     this.#archive = dependencies.archive ?? new MemoryIntakeArchive();
     this.#duplicates = dependencies.duplicates ?? new MemoryDuplicateCheck();
     this.#messages = dependencies.messages ?? new MemoryMessageRepository();
+    this.#queue = dependencies.queue ?? new MemoryProcessingQueue();
     this.#now = dependencies.now ?? (() => new Date());
   }
 
@@ -136,6 +150,7 @@ export class IntakeService {
     endpointId?: string | undefined;
     fileName?: string | undefined;
     idempotencyKey?: string | undefined;
+    traceparent?: string | undefined;
     sha256: string;
     size: number;
     receivedAt: Date;
@@ -166,11 +181,26 @@ export class IntakeService {
     try {
       await this.#messages.insert(message, file.idempotencyKey);
     } catch (error) {
+      // Not recorded: the keys this message claimed go back, or a resend of the same file would be
+      // the duplicate of a message that does not exist.
+      await this.#duplicates.release(id);
       // Two requests with the same key at the same moment: the other one recorded first.
       if (!(error instanceof IdempotencyKeyTaken)) throw error;
       const earlier = await this.#messages.findById(error.existingId);
       if (earlier === undefined) throw error;
       return this.#replay(earlier, file.sha256);
+    }
+    // A duplicate is recorded, never processed: only an original starts the pipeline.
+    if (message.state === "received" && isJobEnvironment(message.environment)) {
+      await this.#queue.send(MESSAGES_QUEUE, {
+        type: "message.parse",
+        version: 1,
+        messageId: message.id,
+        environment: message.environment,
+        enqueuedAt: this.#now().toISOString(),
+        ...(file.traceparent === undefined ? {} : { traceparent: file.traceparent }),
+        payload: { fileSha256: message.fileSha256 },
+      });
     }
     return { message, replayed: false };
   }

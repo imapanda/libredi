@@ -22,6 +22,7 @@
     "@libredi/api-client": "workspace:*",
     "@types/node": "catalog:",
     "ajv": "catalog:",
+    "ajv-formats": "catalog:",
     "esbuild": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"
