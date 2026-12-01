@@ -8,8 +8,10 @@ them. A service in any language reads these files; none of them is generated fro
 | [`openapi/api.yaml`](openapi/api.yaml) | The REST API of the `api` service (OpenAPI 3.1) | Synchronous calls between services, the web console and the MCP server |
 | [`openapi/translator.yaml`](openapi/translator.yaml) | The REST interface of the `translator` service (OpenAPI 3.1): run a mapping on a document of the archive. See [its guide](../docs/translator.md) | Synchronous calls from the `worker` |
 | [`jobs/job-envelope.schema.json`](jobs/job-envelope.schema.json) | The envelope of every job in the PostgreSQL queue (JSON Schema 2020-12) | Asynchronous steps, through pgmq |
+| [`alerts/alert-event.schema.json`](alerts/alert-event.schema.json) | What Libredi sends when a message or an endpoint needs attention: the body of a webhook alert, which the connectors post with their signed webhook (JSON Schema 2020-12). See [`packages/alerts`](../packages/alerts/README.md) | Webhook receivers (chat, ticketing, monitoring) and the alert emails |
 | [`canonical/`](canonical/README.md) | The neutral order, order response, despatch advice and invoice (JSON Schema 2020-12, versioned) | The documents partner mappings produce and ERP exports read |
 | [`mapping/`](mapping/README.md) | The YAML format of a mapping, with its JSON Schema and examples | Declarative conversion between a message and a canonical document |
+| [`flow/`](flow/README.md) | The YAML format of a flow: its chain of mappings, its ERP format and its envelope, with its JSON Schema; the reference flows of `examples/flows` are its examples | `libredi convert`, and the flow records of the api service |
 | [`erp-formats/`](erp-formats/README.md) | The CSV, fixed-width, JSON and XML formats of ERP files, as configurations with their JSON Schemas (versioned) and examples | Writing the files ERPs import and reading the ones they export |
 | [`retention/`](retention/README.md) | How long the archive keeps files, by environment and document type (JSON Schema 2020-12) | The retention job of the archive |
 | [`registry/registry.schema.json`](registry/registry.schema.json) | The EDIFACT definition registry: segments, composites, data elements, code lists, message structures (JSON Schema 2020-12) | The registry generator writes it; the parser and the validator read it. See its [README](registry/README.md) |
@@ -17,6 +19,7 @@ them. A service in any language reads these files; none of them is generated fro
 | [`secrets/`](secrets/README.md) | How a secret is sealed before it is stored (envelope encryption with AES-256-GCM, master keys from the environment), with test vectors | Every service that stores or opens endpoint credentials and keys, in TypeScript or in Go |
 | [`jobs/transport-deliver.schema.json`](jobs/transport-deliver.schema.json) | The payload of `transport.deliver` v1: send one archived file to one endpoint | The connectors service, queue `connectors_deliver` |
 | [`jobs/transport-result.schema.json`](jobs/transport-result.schema.json) | The payload of `transport.result` v1: the outcome of one delivery | The worker, queue `worker_events` |
+| [`jobs/dead-letter.schema.json`](jobs/dead-letter.schema.json) | The letter a dead-letter queue `<queue>_dlq` keeps of a job given up on: its id (a string), the job, the reason, the attempts | `@libredi/queue` and the connectors write it; `redrive` and operators read it |
 
 ## Rules
 
