@@ -38,6 +38,10 @@ type Options struct {
 	// attempt that failed. Default: exponential with full jitter, up to 1 s, 2 s, ... 60 s.
 	Backoff func(attempt int) time.Duration
 	Logger  *slog.Logger
+	// Result, when set, gives the messages to send when a job ends, done or given up on,
+	// in the same transaction as its end. err is nil for a job done. A job given back
+	// for a retry, or whose lease was lost, has no result yet.
+	Result func(job ClaimedJob, err error) []Outgoing
 }
 
 // ExponentialBackoff is the default Backoff.
@@ -216,7 +220,7 @@ func (c *Consumer) work(ctx context.Context, r *run) {
 	bg := context.WithoutCancel(ctx) // queue statements outlive the job's own context
 	if job.Attempt > o.MaxAttempts {
 		reason := fmt.Sprintf("claimed %d times and never finished: it keeps stopping its worker", job.Attempt)
-		if ok, _ := o.Queue.DeadLetter(bg, job.Claim, reason); ok {
+		if ok, _ := o.Queue.DeadLetter(bg, job.Claim, reason, c.result(job, ErrPoison)...); ok {
 			o.Logger.Error("job given up on", "queue", job.Queue, "id", job.ID, "attempt", job.Attempt, "reason", reason)
 		}
 		return
@@ -252,7 +256,7 @@ func (c *Consumer) work(ctx context.Context, r *run) {
 		return
 	}
 	if err == nil {
-		if ok, qerr := o.Queue.Complete(bg, job.Claim); qerr != nil {
+		if ok, qerr := o.Queue.Complete(bg, job.Claim, c.result(job, nil)...); qerr != nil {
 			o.Logger.Error("could not complete the job: its lease will run out", "queue", job.Queue, "id", job.ID, "error", qerr)
 		} else if !ok {
 			o.Logger.Warn("job finished after its lease was lost", "queue", job.Queue, "id", job.ID, "attempt", job.Attempt)
@@ -290,6 +294,17 @@ func (c *Consumer) heartbeat(ctx context.Context, r *run, done <-chan struct{}) 
 	}
 }
 
+func (c *Consumer) result(job ClaimedJob, err error) []Outgoing {
+	if c.o.Result == nil {
+		return nil
+	}
+	return c.o.Result(job, err)
+}
+
+// ErrPoison is the error given to Options.Result for a job claimed more than MaxAttempts
+// times without ever finishing: it keeps stopping its worker.
+var ErrPoison = errors.New("jobs: the job keeps stopping its worker")
+
 // fail gives a failed job back with a backoff, or dead-letters it.
 func (c *Consumer) fail(ctx context.Context, job ClaimedJob, err error) {
 	o := c.o
@@ -298,7 +313,7 @@ func (c *Consumer) fail(ctx context.Context, job ClaimedJob, err error) {
 		if !retry.IsPermanent(err) {
 			reason = fmt.Sprintf("%d attempts, the last failed: %v", job.Attempt, err)
 		}
-		ok, qerr := o.Queue.DeadLetter(ctx, job.Claim, reason)
+		ok, qerr := o.Queue.DeadLetter(ctx, job.Claim, reason, c.result(job, err)...)
 		switch {
 		case qerr != nil:
 			o.Logger.Error("could not give the failed job back", "queue", job.Queue, "id", job.ID, "error", qerr)

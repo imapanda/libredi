@@ -2334,7 +2334,8 @@ export const openapi: { readonly [key: string]: unknown } = {
           "partnerId": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 64
+            "maxLength": 64,
+            "description": "Through an endpoint of a partner, the partner is that endpoint's: another one is 422.\nThrough an endpoint of the ERP, the partner the outbound file is for, when the caller\nknows it (otherwise the worker finds it from the file and its flow).\n"
           },
           "remoteName": {
             "type": "string",
