@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://libredi.org/contracts/alerts/alert-event.schema.json",
+  "title": "AlertEvent",
+  "description": "What Libredi sends when a message needs attention: the body of a webhook alert, and the facts an email alert is written from. One event per incident; an incident is one message entering a state that alerts, at one moment.",
+  "type": "object",
+  "required": [
+    "type",
+    "version",
+    "id",
+    "kind",
+    "environment",
+    "messageId",
+    "state",
+    "since",
+    "link",
+    "summary"
+  ],
+  "properties": {
+    "type": { "const": "libredi.alert" },
+    "version": {
+      "description": "The version of this schema. A receiver that does not know it should still show summary and link.",
+      "const": 1
+    },
+    "id": {
+      "description": "The incident, the same in every attempt to send it: a receiver that gets it twice (a retry after a timeout) shows it once.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "kind": {
+      "description": "failed: the message moved to failed. stuck: it has stayed in a step of processing for longer than the environment allows. missing-acknowledgement: it was delivered and no acknowledgement (CONTRL, MDN) came back in time.",
+      "enum": ["failed", "stuck", "missing-acknowledgement"]
+    },
+    "environment": { "enum": ["test", "production"] },
+    "messageId": { "type": "string", "format": "uuid" },
+    "state": {
+      "description": "The state of the message when the incident was found.",
+      "enum": ["received", "parsed", "validated", "mapped", "delivered", "failed"]
+    },
+    "since": {
+      "description": "When the message entered that state.",
+      "type": "string",
+      "format": "date-time"
+    },
+    "partner": {
+      "description": "The name of the partner, when the message is known to come from or go to one.",
+      "type": "string",
+      "maxLength": 200
+    },
+    "reference": {
+      "description": "The interchange or document reference of the message, when it has one.",
+      "type": "string",
+      "maxLength": 200
+    },
+    "error": {
+      "description": "Why it failed, for kind failed: the code and the message in plain language.",
+      "type": "object",
+      "required": ["code", "message"],
+      "properties": {
+        "code": { "type": "string", "maxLength": 100 },
+        "message": { "type": "string", "maxLength": 2000 }
+      },
+      "additionalProperties": false
+    },
+    "link": {
+      "description": "The message in the console.",
+      "type": "string",
+      "format": "uri",
+      "pattern": "^https?://"
+    },
+    "summary": {
+      "description": "One line in plain language, for a chat message or an email subject.",
+      "type": "string",
+      "maxLength": 300
+    }
+  },
+  "additionalProperties": false
+}
