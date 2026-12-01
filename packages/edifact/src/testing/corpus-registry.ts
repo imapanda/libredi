@@ -74,10 +74,15 @@ const dataElements: Record<string, DataElementView> = {
   "3045": element("name format", "an", 1, 3),
   "3055": element("responsible agency", "an", 1, 3),
   "3124": element("address line", "an", 1, 35),
+  "3139": element("contact function", "an", 1, 3),
+  "3148": element("communication number", "an", 1, 35),
+  "3155": element("communication channel", "an", 1, 3),
   "3164": element("city", "an", 1, 35),
   "3207": element("country", "an", 1, 3),
   "3229": element("region", "an", 1, 9),
   "3251": element("postal code", "an", 1, 9),
+  "3412": element("contact name", "an", 1, 35),
+  "3413": element("contact code", "an", 1, 17),
   "3453": element("language", "an", 1, 3),
   "4233": element("marking instruction", "an", 1, 3),
   "4343": element("response type", "an", 1, 3),
@@ -116,7 +121,9 @@ const dataElements: Record<string, DataElementView> = {
 const composites: RegistryView["composites"] = {
   C002: { name: "Test document name", components: [C("1001"), C("1131"), C("3055"), C("1000")] },
   C058: { name: "Test name and address", components: [C("3124")] },
+  C056: { name: "Test contact", components: [C("3413"), C("3412")] },
   C059: { name: "Test street", components: [M("3042"), C("3042"), C("3042"), C("3042")] },
+  C076: { name: "Test communication contact", components: [M("3148"), M("3155")] },
   C080: {
     name: "Test party name",
     components: [M("3036"), C("3036"), C("3036"), C("3036"), C("3036"), C("3045")],
@@ -152,18 +159,21 @@ const composites: RegistryView["composites"] = {
   C829: { name: "Test sub-line", components: [C("1082")] },
 };
 
-const segments = (repeatedText: number): RegistryView["segments"] => ({
+const segments: RegistryView["segments"] = {
   BGM: {
     name: "Test beginning of message",
     elements: [C("C002"), C("C106"), C("1225"), C("4343")],
   },
   CNT: { name: "Test control total", elements: [M("C270")] },
+  // The communication number may repeat, as in D.01B: the syntax 4 sample repeats it.
+  COM: { name: "Test communication", elements: [M("C076", 3)] },
   CPS: { name: "Test hierarchy", elements: [M("7164"), C("7166")] },
+  CTA: { name: "Test contact", elements: [C("3139"), C("C056")] },
   CUX: { name: "Test currencies", elements: [C("C504"), C("C504")] },
   DTM: { name: "Test date", elements: [M("C507")] },
   FTX: {
     name: "Test free text",
-    elements: [M("4451"), C("4453"), C("C107"), C("C108", repeatedText), C("3453")],
+    elements: [M("4451"), C("4453"), C("C107"), C("C108"), C("3453")],
   },
   GIN: { name: "Test identity", elements: [M("7405"), M("C208"), C("C208")] },
   IMD: { name: "Test item description", elements: [C("7077"), C("7081"), C("C273")] },
@@ -192,7 +202,7 @@ const segments = (repeatedText: number): RegistryView["segments"] => ({
   QTY: { name: "Test quantity", elements: [M("C186")] },
   RFF: { name: "Test reference", elements: [M("C506")] },
   UNS: { name: "Test section control", elements: [M("0081")] },
-});
+};
 
 const codeLists: RegistryView["codeLists"] = {
   "3035": {
@@ -207,6 +217,11 @@ const codeLists: RegistryView["codeLists"] = {
 
 const header = [seg("BGM", "M"), seg("DTM", "C", 35)];
 const parties = [group("SG2", "NAD", 99, [group("SG3", "RFF", 9)])];
+// In an ORDERS, a party may give a contact and its communication numbers (CTA, COM), as in the
+// directories.
+const orderParties = [
+  group("SG2", "NAD", 99, [group("SG3", "RFF", 9), group("SG5", "CTA", 5, [seg("COM", "C", 5)])]),
+];
 const trailer = [seg("UNS", "M"), seg("CNT", "C", 10)];
 
 const messages: RegistryView["messages"] = {
@@ -215,7 +230,7 @@ const messages: RegistryView["messages"] = {
       ...header,
       seg("FTX", "C", 99),
       group("SG1", "RFF", 10, [seg("DTM", "C", 5)]),
-      ...parties,
+      ...orderParties,
       group("SG7", "CUX", 5, [seg("DTM", "C", 5)]),
       group("SG28", "LIN", 9999, [
         seg("PIA", "C", 25),
@@ -239,10 +254,11 @@ const messages: RegistryView["messages"] = {
     nodes: [
       seg("BGM", "M"),
       seg("DTM", "C", 10),
-      seg("FTX", "C", 99),
       group("SG1", "RFF", 9),
       ...parties,
+      // The free text of a DESADV is that of a level of the hierarchy, after its CPS.
       group("SG10", "CPS", 9999, [
+        seg("FTX", "C", 5),
         group("SG11", "PAC", 99, [group("SG13", "PCI", 99, [seg("GIN", "C", 99)])]),
         group("SG15", "LIN", 9999, [seg("QTY", "C", 99), seg("GIN", "C", 99)]),
       ]),
@@ -256,8 +272,7 @@ function registry(release: "96A" | "01B"): RegistryView {
     directory: { agency: "UN", version: "D", release },
     dataElements,
     composites,
-    // D.01B is given a more generous FTX for the sample that repeats its text element.
-    segments: segments(release === "01B" ? 5 : 1),
+    segments,
     codeLists,
     messages,
   };

@@ -105,14 +105,28 @@ describe("readMessage", () => {
   it("gives an element that may repeat as an array, decoded with the character set", () => {
     const [desadv] = messagesOf(readSample("valid", "desadv-d01b-s4-unow-packaging-levels"));
     const document = readMessage(desadv as Message, corpusRegistries);
-    expect(document["FTX"]).toEqual([
-      { e1: "AAI", e4: [{ c1: "Entrepôt de Łódź — quai n°7" }], e5: "FR" },
-    ]);
     const packages = document["SG10"] as MessageDocument[];
+    // The free text of a level of the hierarchy, after its CPS, as D.01B places it.
+    expect(packages[0]?.["FTX"]).toEqual([
+      { e1: "AAI", e4: { c1: "Entrepôt de Łódź — quai n°7" }, e5: "FR" },
+    ]);
     expect(packages[1]).toMatchObject({
       CPS: { e1: "2", e2: "1" },
       SG15: [{ LIN: { e1: "1", e3: { c1: "9520000010010", c2: "EN" } } }],
     });
+    // The communication number of COM may repeat: an array, one object per repetition.
+    const [orders] = messagesOf(readSample("valid", "orders-d01b-s4-unoc-repetition-separator"));
+    const buyer = (readMessage(orders as Message, corpusRegistries)["SG2"] as MessageDocument[])[0];
+    const contact = ((buyer as MessageDocument)["SG5"] as MessageDocument[])[0];
+    expect(contact?.["COM"]).toEqual([
+      {
+        e1: [
+          { c1: "0100000000", c2: "TE" },
+          { c1: "orders@example.invalid", c2: "EM" },
+          { c1: "FAX *1", c2: "FX" },
+        ],
+      },
+    ]);
   });
 
   it("refuses a message no registry describes, and a segment out of place", () => {
@@ -235,14 +249,32 @@ describe("buildInterchange", () => {
 
   it("writes repetitions and escapes the service characters", () => {
     const document = {
-      BGM: { e1: { c1: "351" } },
-      FTX: { e1: "AAI", e4: [{ c1: "ONE+TWO" }, { c1: "THREE?", c2: "4" }] },
+      BGM: { e1: { c1: "220" } },
+      SG2: [
+        {
+          NAD: { e1: "BY" },
+          SG5: [
+            {
+              CTA: { e1: "IC" },
+              COM: [
+                {
+                  e1: [
+                    { c1: "ONE+TWO", c2: "TE" },
+                    { c1: "THREE?", c2: "EM" },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      UNS: { e1: "S" },
     };
-    const written = built([message("DESADV", document, "01B")], {
+    const written = built([message("ORDERS", document, "01B")], {
       ...ENVELOPE,
       syntax: { identifier: "UNOC", version: 4 },
     });
-    expect(written).toContain("FTX+AAI+++ONE?+TWO*THREE??:4'");
+    expect(written).toContain("COM+ONE?+TWO:TE*THREE??:EM'");
   });
 
   it("names the second place of a tag in one group TAG_2", () => {
@@ -323,11 +355,14 @@ describe("buildInterchange", () => {
       UNS: { e1: "S" },
     };
     expect(built([message("ORDRSP", document)])).toContain("BGM+231'LIN+1'UNS+S'");
-    const repeated = { BGM: { e1: { c1: "351" } }, FTX: { e1: "AAI", e4: [{}, { c1: "Y" }] } };
-    const empty = { BGM: { e1: { c1: "351" } }, FTX: { e1: "AAI", e4: [] } };
+    const party = (com: unknown) => ({
+      BGM: { e1: { c1: "220" } },
+      SG2: [{ NAD: { e1: "BY" }, SG5: [{ CTA: { e1: "IC" }, COM: [com] }] }],
+      UNS: { e1: "S" },
+    });
     const syntax4 = { ...ENVELOPE, syntax: { identifier: "UNOC", version: 4 as const } };
-    expect(built([message("DESADV", repeated, "01B")], syntax4)).toContain("FTX+AAI+++Y'");
-    expect(built([message("DESADV", empty, "01B")], syntax4)).toContain("FTX+AAI'");
+    const repeated = party({ e1: [{}, { c1: "Y", c2: "TE" }] });
+    expect(built([message("ORDERS", repeated, "01B")], syntax4)).toContain("CTA+IC'COM+Y:TE'");
   });
 
   it.each([
