@@ -454,9 +454,13 @@ type ApiTokenList struct {
 // ArchivedFile A file a connector received and wrote to the archive.
 type ArchivedFile struct {
 	// ArchiveSha256 Address of the bytes in the archive.
-	ArchiveSha256 string  `json:"archiveSha256"`
-	EndpointId    *string `json:"endpointId,omitempty"`
-	Environment   string  `json:"environment"`
+	ArchiveSha256 string `json:"archiveSha256"`
+
+	// EndpointId The endpoint the file came through. It gives the direction: an endpoint of a partner
+	// receives inbound messages, one of the ERP (no partner) outbound ones; without it, the
+	// message is inbound. An endpoint the environment does not have is 422.
+	EndpointId  *string `json:"endpointId,omitempty"`
+	Environment string  `json:"environment"`
 
 	// IdempotencyKey The same for every retry of one intake, such as the endpoint, the remote name and its time.
 	IdempotencyKey string  `json:"idempotencyKey"`

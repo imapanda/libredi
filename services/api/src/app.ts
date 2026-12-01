@@ -108,8 +108,9 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
   // reach the other, so the public routes need no list of exceptions.
   void app.register(publicRoutes(options.readiness ?? {}, shutdown));
   const tokens = options.tokens ?? new TokenService(new InMemoryTokenRepository());
-  const intake = options.intake ?? new IntakeService();
   const configuration = options.configuration ?? new ConfigurationService();
+  // The direction of a file comes from the endpoint it came through, in the configuration.
+  const intake = options.intake ?? new IntakeService({ endpoints: configuration });
   app.addHook("onClose", () => configuration.close());
   void app.register(
     v1Routes(shutdown, tokens, (scope) => {
