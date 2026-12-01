@@ -1,6 +1,8 @@
 # Security policy
 
-Libredi moves business documents between companies, so we take security reports seriously.
+Libredi moves business documents between companies, so we take security reports seriously. What
+we protect, from whom, and what is not yet in place is written in the
+[threat model](docs/threat-model.md).
 
 ## Supported versions
 
