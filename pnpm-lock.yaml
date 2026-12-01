@@ -215,6 +215,9 @@ catalogs:
     ajv-formats:
       specifier: 3.0.1
       version: 3.0.1
+    axe-core:
+      specifier: 4.14.1
+      version: 4.14.1
     esbuild:
       specifier: 0.28.2
       version: 0.28.2
@@ -635,6 +638,9 @@ importers:
       '@libredi/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
+      '@libredi/mapping':
+        specifier: workspace:*
+        version: link:../../packages/mapping
       '@libredi/service-kit':
         specifier: workspace:*
         version: link:../../packages/service-kit
@@ -644,12 +650,24 @@ importers:
       '@tanstack/react-router':
         specifier: 'catalog:'
         version: 1.170.46(@types/react@19.3.0)(react-dom@19.1.10(react@19.1.10))(react@19.1.10)
+      ajv:
+        specifier: 'catalog:'
+        version: 8.20.0
+      ajv-formats:
+        specifier: 'catalog:'
+        version: 3.0.1(ajv@8.20.0)
+      jsonata:
+        specifier: 'catalog:'
+        version: 2.2.2
       react:
         specifier: 'catalog:'
         version: 19.1.10
       react-dom:
         specifier: 'catalog:'
         version: 19.1.10(react@19.1.10)
+      yaml:
+        specifier: 'catalog:'
+        version: 2.9.1
     devDependencies:
       '@testing-library/dom':
         specifier: 'catalog:'
@@ -672,9 +690,15 @@ importers:
       '@vitejs/plugin-react':
         specifier: 'catalog:'
         version: 6.3.0(vite@8.3.8(@types/node@26.6.5)(esbuild@0.28.2)(yaml@2.9.1))
+      axe-core:
+        specifier: 'catalog:'
+        version: 4.14.1
       esbuild:
         specifier: 'catalog:'
         version: 0.28.2
+      fast-check:
+        specifier: 'catalog:'
+        version: 4.10.2
       jsdom:
         specifier: 'catalog:'
         version: 31.0.1
@@ -1440,6 +1464,10 @@ packages:
 
   avvio@9.3.1:
     resolution: {integrity: sha512-QyTKW61/qlba+cUQBm/sT9X8lri4UdomqSDwCnrnj1IvLVDRRiXRkz4CgBRWB+/cmfC7SK5WQc8T1vSdGvaUcQ==}
+
+  axe-core@4.14.1:
+    resolution: {integrity: sha512-FHfa+lmNjQZfJz1q8wKqIDwC6DExcHt/pkjNQb09a3NPjCKg2rhu5qb2S4r76ASyFNNtuFooJpZe37OgudVGtQ==}
+    engines: {node: '>=4'}
 
   bcp-47-match@2.0.3:
     resolution: {integrity: sha512-JtTezzbAibu8G0R9op9zb3vcWZd9JF6M0xOYGPn0fNCd7wOpRB1mU2mH9T8gaBGbAAyIIVgB2G7xG0GP98zMAQ==}
@@ -2602,6 +2630,8 @@ snapshots:
     dependencies:
       '@fastify/error': 4.3.0
       fastq: 1.20.3
+
+  axe-core@4.14.1: {}
 
   bcp-47-match@2.0.3: {}
 
