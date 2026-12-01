@@ -134,4 +134,16 @@ describe("roles", () => {
   ] as const)("%s may do what needs %s: %s", (granted, required, allowed) => {
     expect(roleAllows(granted, required)).toBe(allowed);
   });
+
+  it("refuses one of two simultaneous revocations of the last two admin tokens", async () => {
+    const service = new TokenService(new InMemoryTokenRepository());
+    const a = await service.create({ name: "a", role: "admin" });
+    const b = await service.create({ name: "b", role: "admin" });
+    const outcomes = await Promise.allSettled([
+      service.revoke(a.token.id),
+      service.revoke(b.token.id),
+    ]);
+    expect(outcomes.map((outcome) => outcome.status).sort()).toEqual(["fulfilled", "rejected"]);
+    expect(await service.hasActiveAdmin()).toBe(true);
+  });
 });
