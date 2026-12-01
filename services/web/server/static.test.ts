@@ -1,0 +1,85 @@
+// @vitest-environment node
+
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createStaticServer, loadFiles, SECURITY_HEADERS } from "./static.ts";
+
+const files = new Map([
+  ["/index.html", { body: Buffer.from('<div id="root"></div>'), type: "text/html; charset=utf-8" }],
+  [
+    "/assets/index-abc.js",
+    { body: Buffer.from("console.log(1)"), type: "text/javascript; charset=utf-8" },
+  ],
+  ["/favicon.ico", { body: Buffer.from([0, 1]), type: "image/x-icon" }],
+]);
+const server = createStaticServer({ service: "web", files });
+let base = "";
+
+beforeAll(async () => {
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+});
+afterAll(async () => {
+  await new Promise<void>((resolve) => {
+    server.close(() => resolve());
+    server.closeAllConnections();
+  });
+});
+
+describe("the static server of the console", () => {
+  it("answers /healthz like every service", async () => {
+    const response = await fetch(`${base}/healthz`);
+    expect(await response.json()).toEqual({ status: "ok", service: "web" });
+  });
+
+  it("serves hashed assets for a year, other files revalidated", async () => {
+    const asset = await fetch(`${base}/assets/index-abc.js`);
+    expect(asset.headers.get("content-type")).toBe("text/javascript; charset=utf-8");
+    expect(asset.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+    expect(await asset.text()).toBe("console.log(1)");
+    expect((await fetch(`${base}/favicon.ico`)).headers.get("cache-control")).toBe("no-cache");
+  });
+
+  it.each(["/", "/tokens", "/messages/123", "/index.html", "/../../etc/passwd", "/%2e%2e/secret"])(
+    "answers %s with the console, never with something outside it",
+    async (path) => {
+      const response = await fetch(`${base}${path}`);
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe('<div id="root"></div>');
+      expect(response.headers.get("cache-control")).toBe("no-cache");
+    },
+  );
+
+  it("answers 404 for a missing asset, which a stale page may ask for", async () => {
+    expect((await fetch(`${base}/assets/gone.js`)).status).toBe(404);
+  });
+
+  it("sends the security headers, and refuses other methods", async () => {
+    const response = await fetch(`${base}/`);
+    for (const [name, value] of Object.entries(SECURITY_HEADERS)) {
+      expect(response.headers.get(name)).toBe(value);
+    }
+    const post = await fetch(`${base}/`, { method: "POST" });
+    expect(post.status).toBe(405);
+    expect(post.headers.get("allow")).toBe("GET, HEAD");
+  });
+
+  it("refuses to start without an index.html", () => {
+    expect(() => createStaticServer({ service: "web", files: new Map() })).toThrow(/index\.html/);
+  });
+});
+
+describe("loadFiles", () => {
+  it("reads every file of the built console by its URL path, with its media type", () => {
+    const root = mkdtempSync(join(tmpdir(), "console-"));
+    mkdirSync(join(root, "assets"));
+    writeFileSync(join(root, "index.html"), "<div></div>");
+    writeFileSync(join(root, "assets", "app.js"), "x");
+    const files = loadFiles(root);
+    expect([...files.keys()].sort()).toEqual(["/assets/app.js", "/index.html"]);
+    expect(files.get("/assets/app.js")?.type).toBe("text/javascript; charset=utf-8");
+  });
+});

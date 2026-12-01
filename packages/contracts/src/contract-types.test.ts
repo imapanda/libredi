@@ -33,7 +33,11 @@ describe("typed examples agree with the contracts", () => {
     ["Health", health],
     ["Problem", problem],
   ])("OpenAPI %s", (name, value) => {
-    const schema = openapi.components.schemas[name] as object;
+    // The components as one schema, so that references between them resolve.
+    const defs = JSON.parse(
+      JSON.stringify(openapi.components.schemas).replaceAll("#/components/schemas/", "#/$defs/"),
+    ) as Record<string, object>;
+    const schema = { $defs: defs, $ref: `#/$defs/${name}` };
     expect(ajv.validate(schema, value), JSON.stringify(ajv.errors)).toBe(true);
   });
 
