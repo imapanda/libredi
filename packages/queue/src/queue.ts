@@ -53,7 +53,8 @@ export const DEFAULT_RETRY: RetryPolicy = {
 };
 
 /** The name of the dead-letter queue of a queue. */
-export const deadLetterQueue = (queue: string): string => `${queue}_dead`;
+/** The name of the dead-letter queue of a queue, the same in TypeScript and in Go (#300). */
+export const deadLetterQueue = (queue: string): string => `${queue}_dlq`;
 
 const QUEUE_NAME = /^[a-z][a-z0-9_]{0,40}$/;
 
@@ -104,45 +105,69 @@ export async function sendJob(
   queue: string,
   job: Job,
   options: SendOptions = {},
-): Promise<number> {
+): Promise<string> {
   checkName(queue);
   types.check(job);
   const { rows } = await client.query<{ id: string | number }>(
-    "SELECT pgmq.send($1, $2::jsonb, $3::integer) AS id",
+    "SELECT pgmq.send($1, $2::jsonb, $3::integer)::text AS id",
     [queue, JSON.stringify(job), Math.max(0, Math.trunc(options.delaySeconds ?? 0))],
   );
-  return Number(rows[0]?.id);
+  return String(rows[0]?.id);
 }
 
 /** What a handler is told besides the job. */
 export interface Delivery {
-  /** The id of the job in its queue. */
-  readonly msgId: number;
+  /** The id of the job in its queue: pgmq's `bigint`, as a string so that no digit is lost. */
+  readonly msgId: string;
   /** 1 for the first attempt, 2 for the first retry... */
   readonly attempt: number;
+  /**
+   * Aborted when the job must stop: its time limit has passed, or its lease was lost to another
+   * worker. Its transaction will not commit; pass the signal to what can take long.
+   */
+  readonly signal: AbortSignal;
+}
+
+/** The worker no longer holds the job: its lease ended and another worker read it. */
+export class LeaseLostError extends Error {
+  override readonly name = "LeaseLostError";
+}
+
+/**
+ * A handler went past the time limit of a job. The connection it was given may still be in use by
+ * the handler, so it must not be used again: `processJobs` throws this without another query, and
+ * the service exits; the job comes back when its lease ends.
+ */
+export class JobTimeoutError extends Error {
+  override readonly name = "JobTimeoutError";
 }
 
 /** What became of a job read from a queue. */
 export type Outcome =
-  | { readonly msgId: number; readonly result: "done" }
+  | { readonly msgId: string; readonly result: "done" }
   | {
-      readonly msgId: number;
+      readonly msgId: string;
       readonly result: "retry";
       readonly delaySeconds: number;
       readonly error: string;
     }
-  | { readonly msgId: number; readonly result: "dead"; readonly error: string }
+  | { readonly msgId: string; readonly result: "dead"; readonly error: string }
   /** Read, then handed back unhandled because the worker is stopping: visible again at once. */
-  | { readonly msgId: number; readonly result: "released" };
+  | { readonly msgId: string; readonly result: "released" }
+  /** Another worker holds it now (the lease had ended): nothing of this attempt was kept. */
+  | { readonly msgId: string; readonly result: "lost" };
 
-/** What the dead-letter queue keeps of a job: where it was, how it failed, and the job as it was. */
+/**
+ * What the dead-letter queue `<queue>_dlq` keeps of a job, as the Go connectors write it (#300):
+ * its id in the queue, the job as it was, why it was given up, and how many times it was read
+ * (`contracts/jobs/dead-letter.schema.json`). The id is pgmq's `msg_id`, a `bigint`, written as a
+ * string: a JavaScript number cannot hold every bigint without loss.
+ */
 export interface DeadLetter {
-  readonly queue: string;
-  readonly msgId: number;
+  readonly id: string;
+  readonly message: unknown;
+  readonly reason: string;
   readonly attempts: number;
-  readonly failedAt: string;
-  readonly error: { readonly name: string; readonly message: string };
-  readonly job: unknown;
 }
 
 export interface ProcessOptions {
@@ -166,6 +191,11 @@ export interface ProcessOptions {
    * the handler's transaction, where the change would not be seen until it ends.
    */
   readonly heartbeat?: SqlClient;
+  /**
+   * Longest time a handler may take, in milliseconds. Past it, the handler is told to stop
+   * (`delivery.signal`) and `processJobs` throws a {@link JobTimeoutError}. Default 5 minutes.
+   */
+  readonly timeoutMs?: number;
 }
 
 const message = (error: unknown): { name: string; message: string } =>
@@ -179,44 +209,144 @@ async function inTransaction(client: SqlClient, work: () => Promise<void>): Prom
     await work();
     await client.query("COMMIT");
   } catch (error) {
+    // Past its time limit, the handler may still be waiting on this connection (a query that does
+    // not end): a ROLLBACK would queue behind it, and the limit would do nothing. The connection is
+    // given up instead; closing it makes the server roll the transaction back, and the job comes
+    // back when its lease ends.
+    if (error instanceof JobTimeoutError) throw error;
     await client.query("ROLLBACK");
     throw error;
   }
 }
 
+type Row = { readonly msg_id: string; readonly read_ct: number; readonly message: unknown };
+
+/*
+ * Fencing: every change to a job read by this worker names the attempt it read (`read_ct`). pgmq's
+ * own functions take the id only, so that a slow worker whose lease has ended, and whose job
+ * another worker has read since, would delete, archive or delay a job it no longer holds. These
+ * statements go to the tables of the queue directly (api.grant_queue gives them to consumers), and
+ * change nothing when the attempt is not the one read.
+ */
+const queueTable = (queue: string) => `pgmq."q_${queue}"`;
+const archiveTable = (queue: string) => `pgmq."a_${queue}"`;
+
+async function fencedDelete(client: SqlClient, queue: string, row: Row): Promise<boolean> {
+  const { rows } = await client.query(
+    `DELETE FROM ${queueTable(queue)} WHERE msg_id = $1::bigint AND read_ct = $2 RETURNING msg_id`,
+    [row.msg_id, row.read_ct],
+  );
+  return rows.length === 1;
+}
+
+async function fencedArchive(client: SqlClient, queue: string, row: Row): Promise<boolean> {
+  const { rows } = await client.query(
+    `WITH moved AS (
+        DELETE FROM ${queueTable(queue)} WHERE msg_id = $1::bigint AND read_ct = $2
+        RETURNING msg_id, vt, read_ct, enqueued_at, last_read_at, message, headers
+      )
+      INSERT INTO ${archiveTable(queue)} (msg_id, vt, read_ct, enqueued_at, last_read_at, message, headers)
+      SELECT msg_id, vt, read_ct, enqueued_at, last_read_at, message, headers FROM moved
+      RETURNING msg_id`,
+    [row.msg_id, row.read_ct],
+  );
+  return rows.length === 1;
+}
+
+/** Makes the job visible again in `seconds` (0: now), if this worker still holds it. */
+async function fencedDelay(
+  client: SqlClient,
+  queue: string,
+  row: Row,
+  seconds: number,
+): Promise<boolean> {
+  const { rows } = await client.query(
+    `UPDATE ${queueTable(queue)} SET vt = clock_timestamp() + make_interval(secs => $3)
+      WHERE msg_id = $1::bigint AND read_ct = $2 RETURNING msg_id`,
+    [row.msg_id, row.read_ct, seconds],
+  );
+  return rows.length === 1;
+}
+
+/** Commits `work` with the removal of the job, or throws a {@link LeaseLostError} and rolls back. */
+async function withRemoval(
+  client: SqlClient,
+  queue: string,
+  row: Row,
+  removal: (client: SqlClient, queue: string, row: Row) => Promise<boolean>,
+  work: () => Promise<void>,
+): Promise<void> {
+  await inTransaction(client, async () => {
+    await work();
+    if (!(await removal(client, queue, row))) {
+      throw new LeaseLostError(`job ${row.msg_id} of ${queue} was read again by another worker`);
+    }
+  });
+}
+
+/**
+ * Moves a job to the dead-letter queue: the letter is sent and the job deleted in one transaction,
+ * if this worker still holds it. The letter keeps the job: archiving it as well would write it
+ * twice.
+ */
 async function deadLetter(
   client: SqlClient,
   queue: string,
-  row: { msg_id: number; read_ct: number; message: unknown },
-  error: unknown,
+  row: Row,
+  reason: string,
 ): Promise<Outcome> {
   const letter: DeadLetter = {
-    queue,
-    msgId: row.msg_id,
+    id: String(row.msg_id),
+    message: row.message,
+    reason,
     attempts: row.read_ct,
-    failedAt: new Date().toISOString(),
-    error: message(error),
-    job: row.message,
   };
-  await inTransaction(client, async () => {
-    await client.query("SELECT pgmq.send($1, $2::jsonb)", [
-      deadLetterQueue(queue),
-      JSON.stringify(letter),
-    ]);
-    await client.query("SELECT pgmq.delete($1, $2::bigint)", [queue, row.msg_id]);
+  try {
+    await withRemoval(client, queue, row, fencedDelete, async () => {
+      await client.query("SELECT pgmq.send($1, $2::jsonb)", [
+        deadLetterQueue(queue),
+        JSON.stringify(letter),
+      ]);
+    });
+  } catch (error) {
+    if (error instanceof LeaseLostError) return { msgId: row.msg_id, result: "lost" };
+    throw error;
+  }
+  return { msgId: row.msg_id, result: "dead", error: reason };
+}
+
+const reasonOf = (error: unknown): string => {
+  const { name, message: text } = message(error);
+  return `${name}: ${text}`;
+};
+
+/** Runs the handler within the time limit; aborts `controller` when it is reached. */
+function limited(
+  work: Promise<void>,
+  timeoutMs: number,
+  controller: AbortController,
+): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      controller.abort(new JobTimeoutError(`the job took longer than ${timeoutMs} ms`));
+      reject(controller.signal.reason);
+    }, timeoutMs);
   });
-  return {
-    msgId: row.msg_id,
-    result: "dead",
-    error: `${letter.error.name}: ${letter.error.message}`,
-  };
+  return Promise.race([work, timeout]).finally(() => clearTimeout(timer));
 }
 
 /**
  * Reads up to `batch` jobs of a queue and handles each in a transaction that also removes it.
  * The handler gets the client, in that transaction: what it writes, and the jobs it sends next,
- * commit with the removal. The client must be one connection, used by nothing else meanwhile.
- * Returns what became of each job; an empty list when the queue had nothing ready.
+ * commit with the removal, or not at all. The removal is fenced by the attempt read, so a worker
+ * whose lease has ended and whose job another worker has read commits nothing (outcome `lost`):
+ * the effect of a job is applied once. The client must be one connection, used by nothing else
+ * meanwhile. Returns what became of each job; an empty list when the queue had nothing ready.
+ *
+ * - A job read more than `maxAttempts` times without finishing (its worker died each time) is a
+ *   poison: it goes to the dead-letter queue without being run again.
+ * - A handler past `timeoutMs` makes this throw a {@link JobTimeoutError} at once (see there).
  */
 export async function processJobs(
   client: SqlClient,
@@ -229,25 +359,34 @@ export async function processJobs(
   if (options.signal?.aborted) return [];
   const policy: RetryPolicy = { ...DEFAULT_RETRY, ...options.retry };
   const visibilitySeconds = options.visibilitySeconds ?? 30;
+  const timeoutMs = options.timeoutMs ?? 5 * 60_000;
   const { rows } = await client.query<{
     msg_id: string | number;
     read_ct: number;
     message: unknown;
-  }>("SELECT msg_id, read_ct, message FROM pgmq.read($1, $2, $3)", [
+  }>("SELECT msg_id::text AS msg_id, read_ct, message FROM pgmq.read($1, $2, $3)", [
     queue,
     visibilitySeconds,
     options.batch ?? 1,
   ]);
   const outcomes: Outcome[] = [];
   for (const raw of rows) {
-    const row = { msg_id: Number(raw.msg_id), read_ct: raw.read_ct, message: raw.message };
+    const row: Row = { msg_id: String(raw.msg_id), read_ct: raw.read_ct, message: raw.message };
     if (options.signal?.aborted) {
       // Stopping: another worker takes it now rather than when the lease ends.
-      await client.query("SELECT pgmq.set_vt($1, $2::bigint, clock_timestamp())", [
-        queue,
-        row.msg_id,
-      ]);
-      outcomes.push({ msgId: row.msg_id, result: "released" });
+      const held = await fencedDelay(client, queue, row, 0);
+      outcomes.push({ msgId: row.msg_id, result: held ? "released" : "lost" });
+      continue;
+    }
+    if (row.read_ct > policy.maxAttempts) {
+      outcomes.push(
+        await deadLetter(
+          client,
+          queue,
+          row,
+          `poison: read ${row.read_ct} times without finishing, more than the ${policy.maxAttempts} attempts allowed`,
+        ),
+      );
       continue;
     }
     let job: Job;
@@ -255,44 +394,51 @@ export async function processJobs(
       job = types.check(row.message);
     } catch (error) {
       // A job that is not valid now will not be valid later.
-      outcomes.push(await deadLetter(client, queue, row, error));
+      outcomes.push(await deadLetter(client, queue, row, reasonOf(error)));
       continue;
     }
-    const stopHeartbeat = keepLease(options.heartbeat, queue, row.msg_id, visibilitySeconds);
+    const controller = new AbortController();
+    const lease = keepLease(options.heartbeat, queue, row, visibilitySeconds, controller);
     try {
-      await inTransaction(client, async () => {
-        await handler(job, client, { msgId: row.msg_id, attempt: row.read_ct });
-        await client.query(
-          options.done === "archive"
-            ? "SELECT pgmq.archive($1, $2::bigint)"
-            : "SELECT pgmq.delete($1, $2::bigint)",
-          [queue, row.msg_id],
-        );
-      });
-      await stopHeartbeat();
+      await withRemoval(
+        client,
+        queue,
+        row,
+        options.done === "archive" ? fencedArchive : fencedDelete,
+        () =>
+          limited(
+            handler(job, client, {
+              msgId: row.msg_id,
+              attempt: row.read_ct,
+              signal: controller.signal,
+            }),
+            timeoutMs,
+            controller,
+          ),
+      );
+      await lease.stop();
       outcomes.push({ msgId: row.msg_id, result: "done" });
     } catch (error) {
-      await stopHeartbeat();
+      await lease.stop();
+      if (error instanceof JobTimeoutError) throw error;
+      if (error instanceof LeaseLostError || lease.lost()) {
+        outcomes.push({ msgId: row.msg_id, result: "lost" });
+        continue;
+      }
       if (
         error instanceof PermanentError ||
         error instanceof InvalidJobError ||
         row.read_ct >= policy.maxAttempts
       ) {
-        outcomes.push(await deadLetter(client, queue, row, error));
+        outcomes.push(await deadLetter(client, queue, row, reasonOf(error)));
         continue;
       }
       const delaySeconds = retryDelaySeconds(row.read_ct, policy, options.random);
-      await client.query(
-        "SELECT pgmq.set_vt($1, $2::bigint, clock_timestamp() + make_interval(secs => $3))",
-        [queue, row.msg_id, delaySeconds],
-      );
-      const { name, message: text } = message(error);
-      outcomes.push({
-        msgId: row.msg_id,
-        result: "retry",
-        delaySeconds,
-        error: `${name}: ${text}`,
-      });
+      if (!(await fencedDelay(client, queue, row, delaySeconds))) {
+        outcomes.push({ msgId: row.msg_id, result: "lost" });
+        continue;
+      }
+      outcomes.push({ msgId: row.msg_id, result: "retry", delaySeconds, error: reasonOf(error) });
     }
   }
   return outcomes;
@@ -300,32 +446,59 @@ export async function processJobs(
 
 /**
  * Pushes the visibility of a job back every third of its lease while its handler runs, on another
- * connection. Returns a function that stops it and waits for a push under way. A push that fails
- * (the connection is lost) is not retried: the lease then ends as if there were no heartbeat.
+ * connection, fenced by the attempt read. When a push changes nothing, another worker has read the
+ * job: the lease is lost, and the handler is told to stop (its removal will fail and roll back).
+ * A push that fails (a network blip) is tried again at the next tick; after HEARTBEAT_TRIES failures
+ * in a row, the lease is as good as gone, and the handler is told to stop.
  */
+/** Heartbeats that may fail in a row before the lease is given up: three, a whole lease. */
+export const HEARTBEAT_TRIES = 3;
+
 function keepLease(
   heartbeat: SqlClient | undefined,
   queue: string,
-  msgId: number,
+  row: Row,
   visibilitySeconds: number,
-): () => Promise<void> {
-  if (heartbeat === undefined) return async () => {};
+  controller: AbortController,
+): { stop: () => Promise<void>; lost: () => boolean } {
+  if (heartbeat === undefined) return { stop: async () => {}, lost: () => false };
   let pushing: Promise<unknown> = Promise.resolve();
-  let failed = false;
+  let failures = 0;
+  let lost = false;
   const timer = setInterval(
     () => {
-      if (failed) return;
-      pushing = heartbeat
-        .query("SELECT pgmq.set_vt($1, $2::bigint, $3::integer)", [queue, msgId, visibilitySeconds])
-        .catch(() => {
-          failed = true;
-        });
+      if (lost) return;
+      pushing = fencedDelay(heartbeat, queue, row, visibilitySeconds).then(
+        (held) => {
+          failures = 0;
+          if (!held) {
+            lost = true;
+            controller.abort(
+              new LeaseLostError(`job ${row.msg_id} of ${queue} was read again by another worker`),
+            );
+          }
+        },
+        () => {
+          failures++;
+          if (failures >= HEARTBEAT_TRIES) {
+            lost = true;
+            controller.abort(
+              new LeaseLostError(
+                `the lease of job ${row.msg_id} of ${queue} could not be kept: ${HEARTBEAT_TRIES} heartbeats failed`,
+              ),
+            );
+          }
+        },
+      );
     },
     Math.max(1, visibilitySeconds / 3) * 1000,
   );
-  return async () => {
-    clearInterval(timer);
-    await pushing;
+  return {
+    stop: async () => {
+      clearInterval(timer);
+      await pushing;
+    },
+    lost: () => lost,
   };
 }
 
@@ -383,15 +556,15 @@ export async function redrive(
   const dead = deadLetterQueue(queue);
   const limit = options.limit ?? 100;
   let moved = 0;
-  const skipped: number[] = [];
+  const skipped: string[] = [];
   while (moved < limit) {
     const { rows } = await client.query<{ msg_id: string | number; message: DeadLetter }>(
-      "SELECT msg_id, message FROM pgmq.read($1, 60, 1)",
+      "SELECT msg_id::text AS msg_id, message FROM pgmq.read($1, 60, 1)",
       [dead],
     );
     const row = rows[0];
     if (row === undefined) break;
-    const id = Number(row.msg_id);
+    const id = String(row.msg_id);
     if (options.select !== undefined && !options.select(row.message)) {
       skipped.push(id);
       continue;
@@ -399,7 +572,7 @@ export async function redrive(
     await inTransaction(client, async () => {
       await client.query("SELECT pgmq.send($1, $2::jsonb)", [
         queue,
-        JSON.stringify(row.message.job),
+        JSON.stringify(row.message.message),
       ]);
       await client.query("SELECT pgmq.delete($1, $2::bigint)", [dead, id]);
     });

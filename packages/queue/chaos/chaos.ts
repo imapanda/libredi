@@ -34,6 +34,9 @@ const db = new pg.Client({ connectionString: url });
 await db.connect();
 const sql = db as unknown as SqlClient;
 await db.query("DROP TABLE IF EXISTS chaos_effects");
+await db.query("DROP TABLE IF EXISTS chaos_lost");
+// What the replicas stopped by SIGTERM report: the jobs whose late commit the fence refused.
+await db.query("CREATE TABLE chaos_lost (pid int NOT NULL, n int NOT NULL)");
 // No unique key on purpose: a job applied twice must show, not fail and be retried.
 await db.query(
   "CREATE TABLE chaos_effects (message_id uuid NOT NULL, attempt int NOT NULL, pid int NOT NULL)",
@@ -143,6 +146,9 @@ const dead = Number(
   (await db.query(`SELECT count(*)::int AS n FROM pgmq.q_${deadLetterQueue(CHAOS_QUEUE)}`)).rows[0]
     ?.n,
 );
+const fenced = Number(
+  (await db.query("SELECT coalesce(sum(n), 0)::int AS n FROM chaos_lost")).rows[0]?.n,
+);
 await db.end();
 
 const seconds = ((Date.now() - started) / 1000).toFixed(1);
@@ -150,7 +156,8 @@ process.stdout.write(
   [
     `Chaos test of the queue: ${JOBS} jobs in ${seconds} s.`,
     `Replicas started ${counts.started}, killed (SIGKILL) ${counts.killed}, stopped (SIGTERM) ${counts.stopped}, exited with an error ${counts.crashed}.`,
-    `Jobs handled again after a replica was killed or stopped: ${redelivered}.`,
+    `Jobs handled again after a replica was killed, stopped or too slow: ${redelivered}.`,
+    `Late commits refused by the fence (replicas stopped cleanly only): ${fenced}.`,
     `Lost: ${lost.length}. Applied twice: ${twice.length}. Left in the queue: ${left}. Dead-lettered: ${dead}.`,
     "",
   ].join("\n"),

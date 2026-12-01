@@ -18,6 +18,11 @@ const heartbeat = new pg.Client({ connectionString: url });
 await client.connect();
 await heartbeat.connect();
 
+// Half the replicas have no heartbeat and are sometimes slower than the lease: another replica
+// then reads their job, and the fence must keep their late commit from applying it a second time.
+const careless = Math.random() < 0.5;
+let lost = 0;
+
 const stop = new AbortController();
 process.once("SIGTERM", () => stop.abort());
 
@@ -28,7 +33,11 @@ await consume(
   CHAOS_QUEUE,
   async (job, tx, delivery) => {
     // Long enough that a kill often lands in the middle of a transaction.
-    await sleep(Math.floor(Math.random() * 40));
+    await sleep(
+      careless && Math.random() < 0.03
+        ? (LEASE_SECONDS + 0.6) * 1000
+        : Math.floor(Math.random() * 40),
+    );
     await tx.query("INSERT INTO chaos_effects (message_id, attempt, pid) VALUES ($1, $2, $3)", [
       job.messageId,
       delivery.attempt,
@@ -40,8 +49,13 @@ await consume(
     visibilitySeconds: LEASE_SECONDS,
     batch: 4,
     idleMs: 100,
-    heartbeat: heartbeat as unknown as SqlClient,
+    ...(careless ? {} : { heartbeat: heartbeat as unknown as SqlClient }),
+    onOutcome: (outcome) => {
+      if (outcome.result === "lost") lost++;
+    },
     retry: { maxAttempts: 1000 },
   },
 );
+if (lost > 0)
+  await client.query("INSERT INTO chaos_lost (pid, n) VALUES ($1, $2)", [process.pid, lost]);
 await Promise.all([client.end(), heartbeat.end()]);
