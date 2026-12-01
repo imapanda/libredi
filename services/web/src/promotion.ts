@@ -98,3 +98,82 @@ export function compareFlows(
     changed: before === undefined || before[field] !== after[field],
   }));
 }
+
+/** A field of a mapping document (contracts/mapping), as far as a review needs it. */
+interface MappingField {
+  readonly expression?: string;
+  readonly forEach?: string;
+  readonly confidence?: "high" | "medium" | "low";
+  readonly fields?: Readonly<Record<string, MappingField>>;
+}
+
+export interface FieldChange {
+  /** Dotted path of the output field, such as `lines.quantity`. */
+  readonly path: string;
+  readonly change: "added" | "removed" | "changed";
+  readonly before?: string | undefined;
+  readonly after?: string | undefined;
+  /** Confidence in production now, and after the promotion. */
+  readonly confidenceBefore?: MappingField["confidence"] | undefined;
+  readonly confidenceAfter?: MappingField["confidence"] | undefined;
+}
+
+function flatten(
+  fields: Readonly<Record<string, MappingField>> | undefined,
+  prefix = "",
+  into = new Map<string, MappingField>(),
+): Map<string, MappingField> {
+  for (const [name, field] of Object.entries(fields ?? {})) {
+    const path = prefix === "" ? name : `${prefix}.${name}`;
+    into.set(path, field);
+    flatten(field.fields, path, into);
+  }
+  return into;
+}
+
+const definition = (field: MappingField) =>
+  field.forEach !== undefined ? `forEach ${field.forEach}` : (field.expression ?? "");
+
+/**
+ * The fields of a mapping that a promotion adds, removes or changes (expression, forEach or
+ * confidence), from the document in production to the one in test. Unchanged fields are left out.
+ */
+export function compareMappingFields(
+  production: Readonly<Record<string, unknown>> | undefined,
+  test: Readonly<Record<string, unknown>>,
+): FieldChange[] {
+  const before = flatten(production?.["fields"] as Record<string, MappingField> | undefined);
+  const after = flatten(test["fields"] as Record<string, MappingField> | undefined);
+  const changes: FieldChange[] = [];
+  for (const [path, field] of after) {
+    const old = before.get(path);
+    if (old === undefined) {
+      changes.push({
+        path,
+        change: "added",
+        after: definition(field),
+        confidenceAfter: field.confidence,
+      });
+    } else if (definition(old) !== definition(field) || old.confidence !== field.confidence) {
+      changes.push({
+        path,
+        change: "changed",
+        before: definition(old),
+        after: definition(field),
+        confidenceBefore: old.confidence,
+        confidenceAfter: field.confidence,
+      });
+    }
+  }
+  for (const [path, field] of before) {
+    if (!after.has(path)) {
+      changes.push({
+        path,
+        change: "removed",
+        before: definition(field),
+        confidenceBefore: field.confidence,
+      });
+    }
+  }
+  return changes;
+}

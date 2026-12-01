@@ -454,9 +454,11 @@ describe("configuration screens", () => {
     expect(
       await screen.findByText("This flow is not in production yet: the promotion creates it."),
     ).toBeTruthy();
-    vi.spyOn(globalThis, "confirm").mockReturnValue(true);
-    await user.click(screen.getByRole("button", { name: "Promote to production" }));
-    const refusal = await screen.findByText("Promotion refused, nothing was changed:");
+    // The checks run at once, and show why the promotion would be refused; the button waits.
+    const refusal = await screen.findByText("The promotion would be refused:");
+    expect(
+      (screen.getByRole("button", { name: "Promote to production" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
     const block = refusal.closest("[role=alert]") as HTMLElement;
     expect(
       within(block).getByText("Mapping “orders in”: the fixture “one line” fails."),
@@ -575,9 +577,33 @@ describe("promotion screen", () => {
         mappings: [{ mappingId: "7", version: 2 }],
       },
     );
+    api.config.versions.set("7@2", {
+      fields: {
+        number: { expression: "documentNumber", confidence: "high" },
+        date: { expression: "issueDate" },
+      },
+    });
+    api.config.versions.set("7@3", {
+      fields: {
+        number: { expression: "documentNumber", confidence: "medium" },
+        buyer: { expression: "buyer" },
+      },
+    });
     renderApp(api, "/flows/10/promotion");
     const user = await signIn(api.add("root", "admin"));
     expect(await screen.findByRole("heading", { name: "Promote “Orders”", level: 1 })).toBeTruthy();
+    const fields = await screen.findByRole("table", { name: "Mapping “orders in”" });
+    expect(
+      within(fields)
+        .getAllByRole("row")
+        .map((r) => r.textContent),
+    ).toEqual([
+      "Output fieldChangeProduction nowAfter the promotionConfidence",
+      "numberChangeddocumentNumberdocumentNumberhigh → medium",
+      "buyerAddedbuyernot stated",
+      "dateRemovedissueDatenot stated",
+    ]);
+    expect(await screen.findByText(/Every fixture passes/)).toBeTruthy();
     expect(screen.getByText("2 differences with production.")).toBeTruthy();
     const table = screen.getByRole("table", { name: "Differences between test and production" });
     const row = (field: string) =>

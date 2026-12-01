@@ -1,11 +1,11 @@
 import { ApiError } from "@libredi/api-client";
 import type { Components } from "@libredi/contracts/api";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
 import { useI18n } from "../i18n/i18n.tsx";
 import { PageHeading } from "../PageHeading.tsx";
 import { ProblemMessage } from "../ProblemMessage.tsx";
-import { compareFlows, type DiffField, sameMessage } from "../promotion.ts";
+import { compareFlows, compareMappingFields, type DiffField, sameMessage } from "../promotion.ts";
 import { roleAllows, useMe, useSession } from "../session.tsx";
 
 type Report = Components["schemas"]["PromotionReport"];
@@ -34,6 +34,37 @@ export function PromotionPage() {
     queryFn: () => api.listEndpoints({ params: { environment: "production" } }),
   });
   const mappings = useQuery({ queryKey: ["mappings"], queryFn: () => api.listMappings() });
+  // The gate of the promotion, run by the api without promoting: admins see it at once.
+  const check = useQuery({
+    queryKey: ["promotion-check", id],
+    queryFn: () => api.checkFlowPromotion({ params: { environment: "test", id } }),
+    enabled: admin,
+    retry: false,
+  });
+  const flowInTest = testFlows.data?.items.find((candidate) => candidate.id === id);
+  const flowInProduction =
+    flowInTest === undefined
+      ? undefined
+      : productionFlows.data?.items.find((candidate) => sameMessage(candidate, flowInTest));
+  // The documents of the mapping versions on both sides, to compare their fields.
+  const steps = (flowInTest?.mappings ?? []).map((step) => ({
+    step,
+    before: flowInProduction?.mappings.find((other) => other.mappingId === step.mappingId),
+  }));
+  const versions = useQueries({
+    queries: steps.flatMap(({ step, before }) =>
+      [step, ...(before === undefined ? [] : [before])].map((s) => ({
+        queryKey: ["mapping-version", s.mappingId, s.version],
+        queryFn: () =>
+          api.getMappingVersion({ params: { id: s.mappingId, version: String(s.version) } }),
+        staleTime: Number.POSITIVE_INFINITY,
+      })),
+    ),
+  });
+  const document = (mappingId: string, version: number) =>
+    versions.find(
+      (result) => result.data?.mappingId === mappingId && result.data.version === version,
+    )?.data?.document;
   const promote = useMutation({
     mutationFn: () => api.promoteFlow({ params: { environment: "test", id } }),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["flows"] }),
@@ -114,11 +145,97 @@ export function PromotionPage() {
           ))}
         </tbody>
       </table>
+      <h2>{t("promotion.fieldsTitle")}</h2>
+      {steps.map(({ step, before }) => {
+        const name =
+          mappings.data?.items.find((m) => m.id === step.mappingId)?.name ?? step.mappingId;
+        const after = document(step.mappingId, step.version);
+        if (after === undefined) {
+          return (
+            <p key={step.mappingId} role="status">
+              {t("promotion.fieldsLoading", { name })}
+            </p>
+          );
+        }
+        const changes = compareMappingFields(
+          before === undefined ? undefined : document(before.mappingId, before.version),
+          after,
+        );
+        return (
+          <section key={step.mappingId} aria-label={t("promotion.fieldsOf", { name })}>
+            <h3>
+              {t("promotion.fieldsOf", { name })}{" "}
+              {before === undefined
+                ? t("promotion.versionNew", { version: String(step.version) })
+                : t("promotion.versionFromTo", {
+                    from: String(before.version),
+                    to: String(step.version),
+                  })}
+            </h3>
+            {changes.length === 0 ? (
+              <p>{t("promotion.fieldsSame")}</p>
+            ) : (
+              <table>
+                <caption className="visually-hidden">{t("promotion.fieldsOf", { name })}</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">{t("promotion.column.outputField")}</th>
+                    <th scope="col">{t("promotion.column.change")}</th>
+                    <th scope="col">{t("promotion.column.production")}</th>
+                    <th scope="col">{t("promotion.column.test")}</th>
+                    <th scope="col">{t("promotion.column.confidence")}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {changes.map((change) => (
+                    <tr
+                      key={change.path}
+                      className={change.confidenceAfter === "low" ? "changed" : undefined}
+                    >
+                      <th scope="row">
+                        <code>{change.path}</code>
+                      </th>
+                      <td>{t(`promotion.change.${change.change}`)}</td>
+                      <td>{change.before === undefined ? "" : <code>{change.before}</code>}</td>
+                      <td>{change.after === undefined ? "" : <code>{change.after}</code>}</td>
+                      <td>
+                        {change.confidenceBefore === change.confidenceAfter
+                          ? t(`promotion.confidence.${change.confidenceAfter ?? "unset"}`)
+                          : `${t(`promotion.confidence.${change.confidenceBefore ?? "unset"}`)} → ${t(
+                              `promotion.confidence.${change.confidenceAfter ?? "unset"}`,
+                            )}`}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </section>
+        );
+      })}
+
+      <h2>{t("promotion.checkTitle")}</h2>
       <p className="hint">{t("promotion.gateHint")}</p>
+      {admin && (
+        <div aria-live="polite">
+          {check.isFetching ? (
+            <p role="status">{t("promotion.checking")}</p>
+          ) : check.isError ? (
+            <ProblemMessage error={check.error} message="promotion.checkError" />
+          ) : check.data?.passed ? (
+            <p role="status">{t("promotion.checkPassed")}</p>
+          ) : check.data !== undefined ? (
+            <PromotionRefusal report={check.data} title="promotion.checkFailed" />
+          ) : null}
+          <button type="button" disabled={check.isFetching} onClick={() => void check.refetch()}>
+            {t("promotion.checkAgain")}
+          </button>
+        </div>
+      )}
       {admin && (
         <button
           type="button"
-          disabled={promote.isPending}
+          disabled={promote.isPending || check.data?.passed !== true}
           onClick={() => {
             if (globalThis.confirm(t("promotion.confirm", { name: flow.name }))) promote.mutate();
           }}
@@ -137,12 +254,18 @@ export function PromotionPage() {
   );
 }
 
-/** Why a promotion was refused, in the terms of the report. */
-function PromotionRefusal({ report }: { report: Report }) {
+/** Why a promotion was, or would be, refused, in the terms of the report. */
+function PromotionRefusal({
+  report,
+  title = "flows.refused",
+}: {
+  report: Report;
+  title?: "flows.refused" | "promotion.checkFailed";
+}) {
   const { t } = useI18n();
   return (
     <div role="alert">
-      <p>{t("flows.refused")}</p>
+      <p>{t(title)}</p>
       <ul>
         {report.mappings.flatMap((check) => [
           ...check.fixtures

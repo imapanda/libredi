@@ -1,6 +1,6 @@
 import type { Components } from "@libredi/contracts/api";
 import { describe, expect, it } from "vitest";
-import { compareFlows, sameMessage } from "./promotion.ts";
+import { compareFlows, compareMappingFields, sameMessage } from "./promotion.ts";
 
 type Flow = Components["schemas"]["Flow"];
 const stamp = { createdAt: "2026-11-01T10:00:00.000Z", updatedAt: "2026-11-01T10:00:00.000Z" };
@@ -82,5 +82,51 @@ describe("sameMessage", () => {
     expect(sameMessage(flow({}), flow({ id: "9", name: "renamed" }))).toBe(true);
     expect(sameMessage(flow({}), flow({ messageVersion: "D01B" }))).toBe(false);
     expect(sameMessage(flow({}), flow({ direction: "outbound" }))).toBe(false);
+  });
+});
+
+describe("compareMappingFields", () => {
+  const doc = (fields: object) => ({ fields });
+  it("lists added, removed and changed fields, nested ones included, with their confidence", () => {
+    const production = doc({
+      number: { expression: "documentNumber", confidence: "high" },
+      date: { expression: "issueDate" },
+      lines: { forEach: "lines", fields: { qty: { expression: "quantity" } } },
+    });
+    const test = doc({
+      number: { expression: "documentNumber", confidence: "low" },
+      lines: {
+        forEach: "lines",
+        fields: { qty: { expression: "quantity.value" }, unit: { expression: "unit" } },
+      },
+      buyer: { expression: "parties.buyer.gln", confidence: "medium" },
+    });
+    expect(compareMappingFields(production, test)).toEqual([
+      {
+        path: "number",
+        change: "changed",
+        before: "documentNumber",
+        after: "documentNumber",
+        confidenceBefore: "high",
+        confidenceAfter: "low",
+      },
+      {
+        path: "lines.qty",
+        change: "changed",
+        before: "quantity",
+        after: "quantity.value",
+        confidenceBefore: undefined,
+        confidenceAfter: undefined,
+      },
+      { path: "lines.unit", change: "added", after: "unit", confidenceAfter: undefined },
+      { path: "buyer", change: "added", after: "parties.buyer.gln", confidenceAfter: "medium" },
+      { path: "date", change: "removed", before: "issueDate", confidenceBefore: undefined },
+    ]);
+  });
+
+  it("sees every field as added when production has no version of the mapping", () => {
+    expect(
+      compareMappingFields(undefined, doc({ a: { expression: "x" } })).map((c) => c.change),
+    ).toEqual(["added"]);
   });
 });
