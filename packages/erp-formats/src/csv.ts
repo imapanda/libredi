@@ -20,6 +20,43 @@ import {
 import { FileAssembler, joinFiles, type ReadRecord, renderRecords } from "./records.ts";
 import type { DecimalMark, JsonObject } from "./values.ts";
 
+/**
+ * What a text value that a spreadsheet would read as a formula becomes: `quote` (the default) puts
+ * an apostrophe in front of it, `reject` refuses the document, `none` writes it as it is, for an ERP
+ * that never opens the files in a spreadsheet.
+ */
+export type FormulaGuard = "quote" | "reject" | "none";
+
+/**
+ * A text value that starts, after any apostrophes, with a character a spreadsheet reads as the
+ * start of a formula (OWASP, "CSV injection"). The apostrophes are counted so that writing and
+ * reading stay exact: `'=x` is written `''=x` and read back as `'=x`.
+ */
+const FORMULA = /^'*[=+\-@\t\r]/;
+
+/** Applies the guard of a format to a text value about to be written. */
+export function guardFormula(guard: FormulaGuard, text: string, where: Position): string {
+  if (guard === "none" || !FORMULA.test(text)) return text;
+  if (guard === "quote") return `'${text}`;
+  throw new FormatError(
+    `starts with ${describeCharacter(text, text.search(/[^']/))}, which a spreadsheet would read as a formula; the format refuses it (formulaGuard: reject)`,
+    where,
+  );
+}
+
+/**
+ * The text value a guarded cell held before `quote`: one apostrophe less, and only in front of
+ * apostrophes and then a character that starts a formula (`'=1+1`, `''@x`). Anything else is kept:
+ * `'s-Hertogenbosch` stays as it is.
+ */
+export function unguardFormula(text: string): string {
+  return text.startsWith("'") && FORMULA.test(text) ? text.slice(1) : text;
+}
+
+/** Whether the guard applies to a column: text from the document, not a constant or a number. */
+export const isGuarded = (column: Column): boolean =>
+  column.type === "string" && column.value === undefined;
+
 /** A CSV file of a format, with its defaults filled in. */
 export interface CsvFile extends RecordFile {
   header: boolean;
@@ -36,6 +73,12 @@ export interface CsvFormat {
   quote: string;
   quoting: "minimal" | "all" | "none";
   decimalMark: DecimalMark;
+  formulaGuard: FormulaGuard;
+  /**
+   * Whether a reader removes the apostrophe that `quote` put in front of a formula. Off by
+   * default: the files Libredi reads are written by the ERP, whose values are kept as they are.
+   */
+  unquoteFormulaGuard: boolean;
   files: CsvFile[];
 }
 
@@ -71,6 +114,8 @@ export function loadCsvFormat(config: unknown): CsvFormat {
     quote: raw.quote ?? '"',
     quoting: raw.quoting ?? "minimal",
     decimalMark,
+    formulaGuard: raw.formulaGuard ?? "quote",
+    unquoteFormulaGuard: raw.unquoteFormulaGuard ?? false,
     files: raw.files.map((file) => ({
       name: file.name,
       header: file.header ?? false,
@@ -143,7 +188,15 @@ export function renderCsv(format: CsvFormat, documents: readonly unknown[]): Ren
       );
     }
     for (const rendered of renderRecords(file, documents)) {
-      add(rendered.cells, (index) => rendered.cellWhere[index] ?? rendered.where);
+      const where = (index: number) => rendered.cellWhere[index] ?? rendered.where;
+      const columns = rendered.record.columns;
+      const cells = rendered.cells.map((cell, index) => {
+        const column = columns[index];
+        return column && isGuarded(column)
+          ? guardFormula(format.formulaGuard, cell, where(index))
+          : cell;
+      });
+      add(cells, where);
     }
     const text = lines.length === 0 ? "" : lines.join(eol) + eol;
     refuseBomLike(text, format.encoding, { file: file.name, line: 1, character: 1 });
@@ -323,7 +376,12 @@ export function* readCsvRecords(
     }
     yield {
       record,
-      cells: row.cells,
+      cells: row.cells.map((cell, index) => {
+        const column = record.columns[index];
+        return format.unquoteFormulaGuard && column && isGuarded(column)
+          ? unguardFormula(cell)
+          : cell;
+      }),
       where: { ...where, record: record.name },
       cellWhere: (index) => ({
         ...cellAt(index),
