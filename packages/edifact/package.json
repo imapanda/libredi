@@ -12,6 +12,8 @@
   },
   "scripts": {
     "bench": "node --expose-gc bench/run.ts",
+    "bench:gate": "node --expose-gc bench/gate.ts",
+    "fuzz": "vitest run src/fuzz.test.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },

@@ -1,0 +1,175 @@
+import type { Components } from "@libredi/contracts/api";
+
+export type Problem = Components["schemas"]["Problem"];
+
+export interface ClientOptions {
+  /** Where the API is mounted, for example "/api" in a browser or "http://proxy/api". */
+  readonly baseUrl: string;
+  /** API token sent as a bearer token; a function is read again before each call. */
+  readonly token?: string | (() => string | undefined);
+  /** Defaults to the global fetch. Tests and server-side callers pass their own. */
+  readonly fetch?: typeof fetch;
+  /** Time limit of each call, 10 s by default. */
+  readonly timeoutMs?: number;
+}
+
+export interface CallOptions {
+  readonly signal?: AbortSignal;
+  /** Sent as X-Request-Id, so that a call can be found in the logs of the api. */
+  readonly requestId?: string;
+  /** W3C trace context of the caller, propagated to the api. */
+  readonly traceparent?: string;
+  readonly timeoutMs?: number;
+  /** More headers for this call, such as an Idempotency-Key. */
+  readonly headers?: { readonly [name: string]: string };
+}
+
+export interface Route {
+  readonly method: string;
+  /** Path template, for example "/partners/{id}". */
+  readonly path: string;
+  /** Statuses whose JSON body is the result; any other status is an error. */
+  readonly statuses: readonly number[];
+}
+
+export interface CallInput {
+  readonly params?: { readonly [name: string]: string | number };
+  readonly query?: { readonly [name: string]: string | number | boolean | undefined };
+  readonly body?: unknown;
+}
+
+export interface Transport {
+  call<Result>(route: Route, input: CallInput | undefined, options?: CallOptions): Promise<Result>;
+}
+
+/** A call that failed: an error status, a network failure or a timeout. */
+export class ApiError extends Error {
+  override readonly name = "ApiError";
+  /** HTTP status, or 0 when no response arrived. */
+  readonly status: number;
+  /** The problem document of the response, when it sent one. */
+  readonly problem: Problem | undefined;
+  readonly requestId: string | undefined;
+
+  constructor(
+    message: string,
+    status: number,
+    problem?: Problem,
+    requestId?: string,
+    cause?: unknown,
+  ) {
+    super(message, { cause });
+    this.status = status;
+    this.problem = problem;
+    this.requestId = requestId;
+  }
+}
+
+const DEFAULT_TIMEOUT_MS = 10_000;
+
+/** Builds the URL of a call: path parameters are encoded, undefined query values are left out. */
+export function buildUrl(baseUrl: string, route: Route, input: CallInput | undefined): string {
+  const path = route.path.replace(/\{([^}]+)\}/g, (_match, name: string) => {
+    const value = input?.params?.[name];
+    if (value === undefined) throw new Error(`missing path parameter "${name}" for ${route.path}`);
+    return encodeURIComponent(String(value));
+  });
+  const query = new URLSearchParams();
+  for (const [name, value] of Object.entries(input?.query ?? {})) {
+    if (value !== undefined) query.append(name, String(value));
+  }
+  const search = query.size > 0 ? `?${query.toString()}` : "";
+  let base = baseUrl;
+  while (base.endsWith("/")) base = base.slice(0, -1);
+  return `${base}${path}${search}`;
+}
+
+function isProblem(value: unknown): value is Problem {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as { status?: unknown }).status === "number" &&
+    typeof (value as { title?: unknown }).title === "string"
+  );
+}
+
+/** Statuses that never carry a body. */
+const NO_CONTENT = new Set([204, 205]);
+
+/** The parsed JSON body, or NOT_JSON when the body is empty or is not JSON. */
+const NOT_JSON = Symbol("not JSON");
+
+function parseJson(text: string): unknown {
+  if (text === "") return NOT_JSON;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return NOT_JSON;
+  }
+}
+
+export function createTransport(options: ClientOptions): Transport {
+  const fetchImpl = options.fetch ?? globalThis.fetch;
+  return {
+    async call<Result>(route: Route, input: CallInput | undefined, call: CallOptions = {}) {
+      const where = `${route.method} ${route.path}`;
+      const hasBody = input?.body !== undefined;
+      let response: Response;
+      let text: string;
+      try {
+        // Inside the try: an invalid header value or token is reported as an ApiError too.
+        const headers = new Headers({ accept: "application/json, application/problem+json" });
+        const token = typeof options.token === "function" ? options.token() : options.token;
+        if (token !== undefined && token !== "") headers.set("authorization", `Bearer ${token}`);
+        if (call.requestId !== undefined) headers.set("x-request-id", call.requestId);
+        if (call.traceparent !== undefined) headers.set("traceparent", call.traceparent);
+        for (const [name, value] of Object.entries(call.headers ?? {})) headers.set(name, value);
+        if (hasBody) headers.set("content-type", "application/json");
+
+        const timeout = AbortSignal.timeout(
+          call.timeoutMs ?? options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+        );
+        const signal =
+          call.signal === undefined ? timeout : AbortSignal.any([call.signal, timeout]);
+        response = await fetchImpl(buildUrl(options.baseUrl, route, input), {
+          method: route.method,
+          headers,
+          signal,
+          ...(hasBody ? { body: JSON.stringify(input.body) } : {}),
+        });
+        text = await response.text();
+      } catch (error) {
+        throw new ApiError(
+          `${where} failed: ${String(error)}`,
+          0,
+          undefined,
+          call.requestId,
+          error,
+        );
+      }
+      const requestId = response.headers.get("x-request-id") ?? call.requestId ?? undefined;
+      const body = parseJson(text);
+
+      if (route.statuses.includes(response.status)) {
+        if (NO_CONTENT.has(response.status)) return undefined as Result;
+        if (body !== NOT_JSON) return body as Result;
+        // A documented status without a JSON body: a proxy page, a truncated answer.
+        throw new ApiError(
+          `${where} answered ${response.status} without the JSON body the contract documents`,
+          response.status,
+          undefined,
+          requestId,
+        );
+      }
+
+      const problem = isProblem(body) ? body : undefined;
+      const detail = problem?.detail ?? problem?.title ?? response.statusText;
+      throw new ApiError(
+        `${where} answered ${response.status}: ${detail}`,
+        response.status,
+        problem,
+        requestId,
+      );
+    },
+  };
+}
