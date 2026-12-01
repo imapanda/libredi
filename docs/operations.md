@@ -91,14 +91,20 @@ docker compose exec postgres psql -U libredi -d libredi -c "SELECT queue_name, q
 | `worker_events` grows | The worker does not read results | As for `messages` |
 | One job is read again and again | A job that outlasts its lease, or a poison job | It reaches the dead-letter queue after its last attempt; #312 (in review) stops a poison job at once |
 
+The same query lists the dead-letter queues (`messages_dlq`, `worker_events_dlq`,
+`connectors_deliver_dlq`): **a `_dlq` whose `queue_length` is not 0 is the one to look at**
+([below](#the-dead-letter-queue)).
+
 A replica can be killed at any time: an abandoned job comes back once its lease expires, and its
 step is idempotent.
 
 ## The dead-letter queue
 
-Each queue has one, where a job goes after its last attempt or when it cannot be read, with the
-reason and the attempts. On `main`, the connectors write `connectors_deliver_dlq`; the worker's
-queues come with #319, named `<queue>_dlq` once #312 is merged (`<queue>_dead` before it).
+Each queue has one, where a job goes after its last attempt or when it cannot be read. A letter is
+`{id, message, reason, attempts}`: the id of the job in its queue, the job itself, why it failed
+and how many times it was tried. Its `id` is a string, in the connectors (Go) as in the worker
+(TypeScript), as #312 decides. On `main`, the connectors write `connectors_deliver_dlq`; the
+worker's queues come with #319, named `<queue>_dlq` once #312 is merged (`<queue>_dead` before it).
 
 **Inspect** the letters (the table of a pgmq queue is `pgmq.q_<queue>`):
 
@@ -111,8 +117,27 @@ docker compose exec postgres psql -U libredi -d libredi -c "SELECT jsonb_pretty(
 changed, a folder that does not exist). Sending the job again before that only fills the queue
 again.
 
-**Send it again** (redrive): `redrive` of `@libredi/queue` moves letters back to their queue as
-new jobs, one transaction each, so a letter is either back or still dead. The operator's command,
+> **Warning: look at the state of the message before sending a delivery again.** When a
+> delivery fails for good, the connectors report it and the worker moves the message to `failed`.
+> A delivery sent again from the dead-letter queue then reaches the ERP, but **the message stays
+> `failed`** (the worker applies a delivery only to a `mapped` message), and a later replay would
+> **deliver the file a second time**. So:
+>
+> - the message is still **`mapped`** (the connector stopped before it could report, for
+>   example): send the letter again, below;
+> - the message is **`failed`**: do not send the letter again. Fix the cause, then **replay the
+>   message** ([below](#a-failed-message-and-replay)); the pipeline sends a new delivery, and the
+>   state stays true. Delete the letter once the replay is delivered.
+
+The state of the message of a letter (the database schema comes with #318):
+
+```bash
+docker compose exec postgres psql -U libredi -d libredi -c "SELECT m.id, m.state FROM pgmq.q_connectors_deliver_dlq d JOIN api.messages m ON m.id::text = d.message->'message'->>'messageId' WHERE d.msg_id = 42;"
+```
+
+**Send it again** (redrive), only for a message still `mapped`: `redrive` of `@libredi/queue`
+moves letters back to their queue as new jobs, with their attempts counted from 1, one transaction
+each, so a letter is either back or still dead. The operator's command,
 `libredi-worker redrive <queue>`, comes with the worker (#319); until then, for a letter of the
 connectors, the same in SQL, in one transaction:
 
@@ -120,8 +145,13 @@ connectors, the same in SQL, in one transaction:
 docker compose exec postgres psql -U libredi -d libredi -v ON_ERROR_STOP=1 -c "BEGIN; SELECT pgmq.send('connectors_deliver', message->'message') FROM pgmq.q_connectors_deliver_dlq WHERE msg_id = 42; SELECT pgmq.delete('connectors_deliver_dlq', 42::bigint); COMMIT;"
 ```
 
-A delivery job carries its idempotency key: sending it again never imports a file twice into an
-ERP that checks the key.
+What a delivery sent twice does depends on the endpoint:
+
+- **A webhook**: the message id is the idempotency key of the call, so an ERP that checks it
+  imports the file once.
+- **A drop folder or an SFTP server**: there is no key. The connector compares by SHA-256: a file
+  already there with the same content counts as delivered, and a different file under the same
+  name is refused (`CONFLICT`) rather than overwritten.
 
 ## A failed message, and replay
 
