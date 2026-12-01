@@ -355,6 +355,51 @@ describe("fixtures that would harm the api", () => {
   }, 15_000);
 });
 
+describe("checkPromotion", () => {
+  it("answers the report of the gate and changes nothing, passed or not", async () => {
+    const service = new ConfigurationService();
+    const passing = await testFlow(service);
+    const report = await service.checkPromotion("test", passing.flow.id);
+    expect(report.passed).toBe(true);
+    expect(report.mappings[0]?.fixtures[0]?.passed).toBe(true);
+    expect((await service.getVersion(passing.mapping.id, 1)).status).toBe("draft");
+    expect(await service.listFlows("production")).toEqual([]);
+
+    const failing = new ConfigurationService();
+    const { flow } = await testFlow(failing, mappingDocument({ confidence: "low" }));
+    const refused = await failing.checkPromotion("test", flow.id);
+    expect(refused).toMatchObject({ passed: false });
+    expect(refused.mappings[0]?.lowConfidence).toEqual(["number"]);
+  });
+
+  it("is refused for a production flow, and over HTTP for a viewer", async () => {
+    const service = new ConfigurationService();
+    const { flow } = await testFlow(service);
+    await expect(service.checkPromotion("production", flow.id)).rejects.toMatchObject({
+      statusCode: 409,
+    });
+    const tokens = new TokenService(new InMemoryTokenRepository());
+    const viewer = (await tokens.create({ name: "v", role: "viewer" })).secret;
+    const admin = (await tokens.create({ name: "a", role: "admin" })).secret;
+    const app = buildApp({ tokens, configuration: service });
+    onTestFinished(() => app.close());
+    const url = `/environments/test/flows/${flow.id}/promotion/check`;
+    const asViewer = await app.inject({
+      method: "POST",
+      url,
+      headers: { authorization: `Bearer ${viewer}` },
+    });
+    expect(asViewer.statusCode).toBe(403);
+    const asAdmin = await app.inject({
+      method: "POST",
+      url,
+      headers: { authorization: `Bearer ${admin}` },
+    });
+    expect(asAdmin.statusCode).toBe(200);
+    expect(asAdmin.json().passed).toBe(true);
+  });
+});
+
 describe("the direction of an archived file, from the configured endpoints", () => {
   it("is outbound for an endpoint of the ERP, inbound for a partner's, and sends the parse job", async () => {
     const configuration = new ConfigurationService();

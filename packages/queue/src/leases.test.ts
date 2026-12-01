@@ -1,0 +1,154 @@
+import { setTimeout as sleep } from "node:timers/promises";
+import type { PGlite } from "@electric-sql/pglite";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { type Job, JobTypes } from "./jobs.ts";
+import {
+  consume,
+  createQueue,
+  type Outcome,
+  processJobs,
+  type SqlClient,
+  sendJob,
+} from "./queue.ts";
+import { databaseWithPgmq } from "./testing.ts";
+
+const types = new JobTypes([
+  { type: "message.parse", version: 1, payloadSchema: { type: "object" } },
+]);
+const QUEUE = "parse";
+
+const job = (n: number): Job => ({
+  type: "message.parse",
+  version: 1,
+  messageId: `0190c2a4-7b2e-7c3d-8e4f-${String(n).padStart(12, "0")}`,
+  environment: "test",
+  enqueuedAt: "2030-10-15T08:30:00Z",
+  payload: {},
+});
+
+describe("leases and shutdown", () => {
+  let db: PGlite;
+
+  beforeEach(async () => {
+    db = await databaseWithPgmq();
+    await createQueue(db, QUEUE);
+    await db.query("CREATE TABLE handled (message_id text, attempt int)");
+  }, 15_000);
+  afterEach(() => db.close());
+
+  const record = async (j: Job, client: SqlClient, delivery: { attempt: number }) => {
+    await client.query("INSERT INTO handled VALUES ($1, $2)", [j.messageId, delivery.attempt]);
+  };
+  const handled = async () =>
+    (await db.query<{ message_id: string; attempt: number }>("SELECT * FROM handled ORDER BY 1"))
+      .rows;
+
+  it("gives the job of a worker that died to another once its lease ends", async () => {
+    await sendJob(db, types, QUEUE, job(1));
+    // A worker reads it with a lease of one second, then is killed: its transaction, if it had
+    // begun one, is rolled back with its connection, and it never deletes the job.
+    await db.query("SELECT * FROM pgmq.read($1, 1, 1)", [QUEUE]);
+    expect(await processJobs(db, types, QUEUE, record)).toEqual([]);
+    await sleep(1100);
+    expect(await processJobs(db, types, QUEUE, record)).toEqual([{ msgId: 1, result: "done" }]);
+    expect(await handled()).toEqual([{ message_id: job(1).messageId, attempt: 2 }]);
+  });
+
+  it("finishes the job in hand when stopped, and hands back the others it read at once", async () => {
+    for (const n of [1, 2, 3]) await sendJob(db, types, QUEUE, job(n));
+    const stop = new AbortController();
+    const outcomes = await processJobs(
+      db,
+      types,
+      QUEUE,
+      async (j, client, delivery) => {
+        stop.abort(); // SIGTERM arrives while the first job is handled
+        await record(j, client, delivery);
+      },
+      { batch: 3, visibilitySeconds: 600, signal: stop.signal },
+    );
+    expect(outcomes).toEqual([
+      { msgId: 1, result: "done" },
+      { msgId: 2, result: "released" },
+      { msgId: 3, result: "released" },
+    ]);
+    // Not in 600 seconds: now, for the next worker.
+    expect(await processJobs(db, types, QUEUE, record, { batch: 3 })).toEqual([
+      { msgId: 2, result: "done" },
+      { msgId: 3, result: "done" },
+    ]);
+    expect((await handled()).map((row) => row.message_id)).toEqual(
+      [1, 2, 3].map((n) => job(n).messageId),
+    );
+  });
+
+  it("reads nothing once stopped", async () => {
+    await sendJob(db, types, QUEUE, job(1));
+    const stop = new AbortController();
+    stop.abort();
+    expect(await processJobs(db, types, QUEUE, record, { signal: stop.signal })).toEqual([]);
+    expect(await processJobs(db, types, QUEUE, record)).toEqual([{ msgId: 1, result: "done" }]);
+  });
+
+  it("consumes until stopped, then returns without waiting for the next poll", async () => {
+    for (const n of [1, 2, 3]) await sendJob(db, types, QUEUE, job(n));
+    const stop = new AbortController();
+    const seen: Outcome[] = [];
+    const running = consume(db, types, QUEUE, record, {
+      signal: stop.signal,
+      idleMs: 60_000,
+      onOutcome: (outcome) => seen.push(outcome),
+    });
+    while (seen.length < 3) await sleep(10);
+    const asked = Date.now();
+    stop.abort();
+    await running;
+    expect(Date.now() - asked).toBeLessThan(1000);
+    expect(seen.map((outcome) => outcome.result)).toEqual(["done", "done", "done"]);
+    expect(await handled()).toHaveLength(3);
+  });
+
+  it("keeps the lease of a long job with a heartbeat on another connection, and stops it after", async () => {
+    await sendJob(db, types, QUEUE, job(1));
+    const beats: unknown[][] = [];
+    const heartbeat: SqlClient = {
+      query: async (text, values) => {
+        beats.push([text, ...(values ?? [])]);
+        return { rows: [] };
+      },
+    };
+    const outcomes = await processJobs(
+      db,
+      types,
+      QUEUE,
+      async () => {
+        await sleep(2300);
+      },
+      { visibilitySeconds: 3, heartbeat },
+    );
+    expect(outcomes).toEqual([{ msgId: 1, result: "done" }]);
+    expect(beats).toEqual([
+      ["SELECT pgmq.set_vt($1, $2::bigint, $3::integer)", QUEUE, 1, 3],
+      ["SELECT pgmq.set_vt($1, $2::bigint, $3::integer)", QUEUE, 1, 3],
+    ]);
+    await sleep(1100);
+    expect(beats).toHaveLength(2);
+  });
+
+  it("goes on when the heartbeat fails: the lease then ends as without one", async () => {
+    await sendJob(db, types, QUEUE, job(1));
+    let calls = 0;
+    const lost: SqlClient = {
+      query: async () => {
+        calls++;
+        throw new Error("connection lost");
+      },
+    };
+    const outcomes = await processJobs(db, types, QUEUE, () => sleep(2300), {
+      visibilitySeconds: 3,
+      heartbeat: lost,
+    });
+    expect(outcomes).toEqual([{ msgId: 1, result: "done" }]);
+    expect(calls).toBe(1);
+  });
+});

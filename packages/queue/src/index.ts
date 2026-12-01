@@ -1,5 +1,7 @@
 export { InvalidJobError, type Job, type JobType, JobTypes } from "./jobs.ts";
 export {
+  type ConsumeOptions,
+  consume,
   createQueue,
   DEFAULT_RETRY,
   type DeadLetter,
