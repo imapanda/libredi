@@ -18,9 +18,11 @@ import { useMappingsText } from "./messages.ts";
  * assistive technologies, with the character where the expression fails marked. The error is
  * also written out under the field, with its line and column.
  *
- * With `complete`, it is also a combobox (the ARIA pattern): the names of the input that can come
- * next are offered under it as a path is typed, or on Ctrl+Space; the arrows choose one, Enter or
- * Tab inserts it, Escape closes the list. The keys keep their usual meaning when it is closed.
+ * With `complete`, it is also a text box with a list of suggestions (`aria-autocomplete`): the
+ * names of the input that can come next are offered under it as a path is typed, or on Ctrl+Space;
+ * the arrows choose one, Enter or Tab inserts it, Escape closes the list. The keys keep their usual
+ * meaning when it is closed. Not a combobox: that role is a single-line field, and a text area may
+ * have no other role than its own; a live region says how many names are offered.
  */
 export function ExpressionEditor({
   label,
@@ -139,9 +141,7 @@ export function ExpressionEditor({
           {...(complete === undefined
             ? {}
             : {
-                role: "combobox",
                 "aria-autocomplete": "list" as const,
-                "aria-expanded": offer !== undefined,
                 "aria-controls": listId,
                 ...(offer === undefined ? {} : { "aria-activedescendant": `${listId}-${active}` }),
               })}

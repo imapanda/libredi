@@ -215,13 +215,13 @@ describe("the completion of input paths", () => {
     const user = renderPage();
     await openExample(user);
     await user.click(screen.getByRole("button", { name: "Edit rows.unit" }));
-    const expression = screen.getByRole("combobox", { name: "JSONata expression" });
-    expect(expression.getAttribute("aria-expanded")).toBe("false");
+    const expression = screen.getByRole("textbox", { name: "JSONata expression" });
+    expect(screen.queryByRole("listbox")).toBeNull();
     await user.clear(expression);
     await user.type(expression, "quantity.");
     // rows is computed for each of the lines: the names are those of a line.
     const list = screen.getByRole("listbox", { name: "Names of the input" });
-    expect(expression.getAttribute("aria-expanded")).toBe("true");
+    expect(expression.getAttribute("aria-controls")).toBe(list.id);
     expect(
       within(list)
         .getAllByRole("option")
@@ -244,7 +244,7 @@ describe("the completion of input paths", () => {
     );
     await user.keyboard("{Enter}");
     expect((expression as HTMLTextAreaElement).value).toBe("quantity.value");
-    expect(expression.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("listbox")).toBeNull();
     expect((expression as HTMLTextAreaElement).selectionStart).toBe("quantity.value".length);
   });
 
@@ -252,7 +252,7 @@ describe("the completion of input paths", () => {
     const user = renderPage();
     await openExample(user);
     await user.click(screen.getByRole("button", { name: "Edit rows.order_number" }));
-    const expression = screen.getByRole("combobox", { name: "JSONata expression" });
+    const expression = screen.getByRole("textbox", { name: "JSONata expression" });
     await user.clear(expression);
     await user.type(expression, "$root.parties.");
     const list = screen.getByRole("listbox");
@@ -262,10 +262,10 @@ describe("the completion of input paths", () => {
         .map((option) => option.textContent),
     ).toEqual(["buyer", "shipTo", "supplier"]);
     await user.keyboard("{Escape}");
-    expect(expression.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("listbox")).toBeNull();
 
     await user.clear(expression);
-    expect(expression.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("listbox")).toBeNull();
     await user.keyboard("{Control>} {/Control}");
     expect(
       within(screen.getByRole("listbox")).getByRole("option", { name: "product" }),
@@ -281,7 +281,7 @@ describe("the completion of input paths", () => {
     const user = renderPage();
     await openExample(user);
     await user.click(screen.getByRole("button", { name: "Edit rows.gtin" }));
-    const expression = screen.getByRole("combobox", { name: "JSONata expression" });
+    const expression = screen.getByRole("textbox", { name: "JSONata expression" });
     await user.clear(expression);
     await user.type(expression, "product.s");
     await user.click(screen.getByRole("option", { name: "supplierItemId" }));
