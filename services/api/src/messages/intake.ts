@@ -1,3 +1,4 @@
+import type { UsageMeter } from "../usage/meter.ts";
 import {
   type DuplicateCheck,
   type EndpointDirectory,
@@ -76,6 +77,8 @@ export interface IntakeDependencies {
   readonly queue?: ProcessingQueue;
   /** Where the direction of a file comes from: the endpoint it came through. */
   readonly endpoints?: EndpointDirectory;
+  /** Counts what is received and archived (#177); none by default. */
+  readonly usage?: UsageMeter;
   readonly now?: () => Date;
 }
 
@@ -90,6 +93,7 @@ export class IntakeService {
   readonly #messages: MessageRepository;
   readonly #queue: ProcessingQueue;
   readonly #endpoints: EndpointDirectory;
+  readonly #usage: UsageMeter | undefined;
   readonly #now: () => Date;
 
   constructor(dependencies: IntakeDependencies = {}) {
@@ -98,6 +102,7 @@ export class IntakeService {
     this.#messages = dependencies.messages ?? new MemoryMessageRepository();
     this.#queue = dependencies.queue ?? new MemoryProcessingQueue();
     this.#endpoints = dependencies.endpoints ?? NO_ENDPOINTS;
+    this.#usage = dependencies.usage;
     this.#now = dependencies.now ?? (() => new Date());
   }
 
@@ -225,6 +230,16 @@ export class IntakeService {
       if (earlier === undefined) throw error;
       return this.#replay(earlier, file.sha256);
     }
+    // Counted once recorded: a replay of the same key does not come here, a duplicate archives no
+    // new bytes. Counters only, nothing about the partner or the file.
+    await this.#usage?.add({
+      environment: message.environment,
+      direction: message.direction,
+      at: message.receivedAt,
+      ...(message.state === "duplicate"
+        ? { duplicates: 1 }
+        : { received: 1, archivedBytes: message.size }),
+    });
     // A duplicate is recorded, never processed: only an original starts the pipeline.
     if (message.state === "received" && isJobEnvironment(message.environment)) {
       await this.#queue.send(MESSAGES_QUEUE, {
