@@ -1,12 +1,18 @@
 import {
+  buildInterchange,
+  DocumentError,
   type Message,
   parseInterchanges,
   readMessage,
+  SerializeError,
+  serializeData,
   type ValidationIssue,
   validate,
 } from "@libredi/edifact";
 import {
   FormatError,
+  readCsv,
+  readFixedWidth,
   renderCsv,
   renderFixedWidth,
   renderJson,
@@ -17,21 +23,26 @@ import { type Delivery, type Job, PermanentError, type SqlClient, sendJob } from
 import { DELIVER_QUEUE, deliverJobs, MESSAGES_QUEUE, pipelineJobs } from "./jobs.ts";
 import {
   type Archive,
+  type Flow,
   type Flows,
-  type InboundFlow,
   MappingFailed,
   type MessageStore,
+  type OutboundFlow,
   type OutputFile,
+  type References,
   type StoredMessage,
   type Translator,
 } from "./ports.ts";
 
 /*
- * The steps of an inbound message, one job each, as `libredi convert` does them in one go:
+ * The steps of a message, one job each, as `libredi convert` does them in one go:
  *
- *   message.parse   received -> parsed -> validated   (the EDIFACT engine, the registries of the flow)
- *   message.map     validated -> mapped                (the translator, document by document)
- *   message.render  mapped                             (the ERP files, then transport.deliver)
+ *   message.parse   received -> parsed -> validated   inbound: the EDIFACT file, checked with the
+ *                                                     registries; outbound: the ERP file, read
+ *   message.map     validated -> mapped                the translator, document by document
+ *   message.render  mapped                             inbound: the ERP files; outbound: the EDIFACT
+ *                                                     interchange, numbered and checked; then
+ *                                                     transport.deliver to the connectors
  *
  * Every step is idempotent: a job delivered again (a retry, or a lease that ended) finds the
  * message past its step and does nothing; the store records a move only from the state it
@@ -45,9 +56,16 @@ export interface PipelineDependencies {
   readonly archive: Archive;
   readonly translator: Translator;
   readonly flows: Flows;
+  /** Numbers the interchanges of outbound flows. */
+  readonly references?: References;
+  /** The time an interchange is prepared at (UNB 0017/0019). Default: now. */
+  readonly now?: () => Date;
   /** The component recorded on each transition. Default "worker". */
   readonly component?: string;
 }
+
+/** A date and time as the envelope settings take it: `2030-10-16T09:00`, in UTC. */
+const preparedAt = (date: Date) => date.toISOString().slice(0, 16);
 
 const encoder = new TextEncoder();
 const json = (value: unknown) => encoder.encode(JSON.stringify(value));
@@ -96,7 +114,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
   async function load(
     client: SqlClient,
     job: Job,
-  ): Promise<{ message: StoredMessage; flow: InboundFlow }> {
+  ): Promise<{ message: StoredMessage; flow: Flow }> {
     const message = await store.get(client, job.messageId);
     if (message === undefined) throw new PermanentError(`message ${job.messageId} is not known`);
     const flow = await flows.get(message.flowId);
@@ -119,9 +137,50 @@ export function createPipeline(dependencies: PipelineDependencies) {
     }
   }
 
+  /** Outbound: the ERP file read into documents, each archived for the mappings. */
+  async function parseErpFile(
+    job: Job,
+    client: SqlClient,
+    message: StoredMessage,
+    flow: OutboundFlow,
+  ): Promise<void> {
+    const bytes = await archive.get(message.fileSha256);
+    const name = message.fileName ?? flow.format.files[0]?.name ?? "file";
+    let documents: unknown[];
+    try {
+      documents =
+        flow.format.format === "csv"
+          ? readCsv(flow.format, { [name]: bytes })
+          : readFixedWidth(flow.format, { [name]: bytes });
+    } catch (error) {
+      if (!(error instanceof FormatError)) throw error;
+      await moved(client, message.id, "received", "failed", {
+        component,
+        error: {
+          code: "ERP_FILE_INVALID",
+          message: `The ERP file cannot be read: ${error.message}`.slice(0, 2000),
+        },
+      });
+      return;
+    }
+    await moved(client, message.id, "received", "parsed", { component });
+    if (documents.length === 0) {
+      await moved(client, message.id, "parsed", "failed", {
+        component,
+        error: { code: "ERP_FILE_EMPTY", message: "The ERP file holds no document." },
+      });
+      return;
+    }
+    const archived: string[] = [];
+    for (const document of documents) archived.push(await archive.put(json(document)));
+    await moved(client, message.id, "parsed", "validated", { component });
+    await next(client, job, "message.map", { documents: archived });
+  }
+
   async function parse(job: Job, client: SqlClient): Promise<void> {
     const { message, flow } = await load(client, job);
     if (message.state !== "received") return; // done already
+    if (flow.direction === "outbound") return parseErpFile(job, client, message, flow);
     const bytes = await archive.get(message.fileSha256);
     const report = validate(bytes, { registries: [...flow.registries] });
     const errors = report.issues.filter((issue) => issue.severity === "error");
@@ -201,9 +260,95 @@ export function createPipeline(dependencies: PipelineDependencies) {
     await next(client, job, "message.render", { outputs });
   }
 
+  /** Sends one archived file to the endpoint of a flow, by the connectors. */
+  const deliver = (
+    client: SqlClient,
+    job: Job,
+    endpoint: string,
+    output: OutputFile,
+    contentType?: string,
+  ) =>
+    sendJob(client, deliverJobs, DELIVER_QUEUE, {
+      type: "transport.deliver",
+      version: 1,
+      messageId: job.messageId,
+      environment: job.environment,
+      ...(job.correlationId === undefined ? {} : { correlationId: job.correlationId }),
+      ...(job.traceparent === undefined ? {} : { traceparent: job.traceparent }),
+      enqueuedAt: new Date().toISOString(),
+      payload: {
+        endpoint,
+        fileName: output.name,
+        archiveSha256: output.sha256,
+        ...(contentType === undefined ? {} : { contentType }),
+      },
+    });
+
+  /**
+   * Outbound: the documents of the partner's mapping as one interchange with the envelope of the
+   * flow and the next control reference, checked with the registries before it leaves.
+   */
+  async function build(
+    job: Job,
+    client: SqlClient,
+    message: StoredMessage,
+    flow: OutboundFlow,
+  ): Promise<void> {
+    if (dependencies.references === undefined)
+      throw new PermanentError("the worker has no numbering of interchanges");
+    const documents = await Promise.all(
+      (job.payload["outputs"] as string[]).map((sha) => parsed(archive, sha)),
+    );
+    const fail = (code: string, text: string) =>
+      moved(client, message.id, "mapped", "failed", {
+        component,
+        error: { code, message: text.slice(0, 2000) },
+      });
+    const at = preparedAt(dependencies.now?.() ?? new Date());
+    const write = (reference: string) =>
+      serializeData(
+        buildInterchange(
+          { ...flow.envelope, reference, preparedAt: at },
+          documents.map((document, i) => ({
+            ...flow.message,
+            reference: String(i + 1),
+            document: document as Record<string, unknown>,
+          })),
+          [...flow.registries],
+        ),
+      );
+    // First with a provisional reference: an interchange that cannot leave spends no number, so
+    // the numbers the partner receives have no gap.
+    try {
+      const report = validate(write("PROVISIONAL"), { registries: [...flow.registries] });
+      if (!report.valid) {
+        const errors = report.issues.filter((issue) => issue.severity === "error");
+        const { code, message: text } = validationError(errors, report.errorCount);
+        return fail(code, `The EDIFACT file built is not valid: ${text}`);
+      }
+    } catch (error) {
+      if (error instanceof DocumentError) {
+        return fail(
+          "DOCUMENT_NOT_EDIFACT",
+          `The mapping gives what cannot be an EDIFACT message: ${error.message}`,
+        );
+      }
+      if (error instanceof SerializeError) {
+        return fail("EDIFACT_NOT_WRITTEN", `The EDIFACT file cannot be written: ${error.message}`);
+      }
+      throw error;
+    }
+    const reference = await dependencies.references.allocate(client, flow, message.environment);
+    const bytes = write(reference);
+    const output: OutputFile = { name: `${reference}.edi`, sha256: await archive.put(bytes) };
+    if (!(await store.setOutputs(client, message.id, [output]))) return;
+    await deliver(client, job, flow.endpoint, output, "application/EDIFACT");
+  }
+
   async function render(job: Job, client: SqlClient): Promise<void> {
     const { message, flow } = await load(client, job);
     if (message.state !== "mapped" || message.outputs !== undefined) return;
+    if (flow.direction === "outbound") return build(job, client, message, flow);
     const documents = (await Promise.all(
       (job.payload["outputs"] as string[]).map((sha) => parsed(archive, sha)),
     )) as Record<string, unknown>[];
@@ -228,18 +373,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
     for (const file of files)
       outputs.push({ name: file.name, sha256: await archive.put(file.bytes) });
     if (!(await store.setOutputs(client, message.id, outputs))) return;
-    for (const output of outputs) {
-      await sendJob(client, deliverJobs, DELIVER_QUEUE, {
-        type: "transport.deliver",
-        version: 1,
-        messageId: job.messageId,
-        environment: job.environment,
-        ...(job.correlationId === undefined ? {} : { correlationId: job.correlationId }),
-        ...(job.traceparent === undefined ? {} : { traceparent: job.traceparent }),
-        enqueuedAt: new Date().toISOString(),
-        payload: { endpoint: flow.endpoint, fileName: output.name, archiveSha256: output.sha256 },
-      });
-    }
+    for (const output of outputs) await deliver(client, job, flow.endpoint, output);
   }
 
   const steps: Record<string, (job: Job, client: SqlClient) => Promise<void>> = {

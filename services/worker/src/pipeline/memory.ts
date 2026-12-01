@@ -3,11 +3,13 @@ import type { Transition } from "@libredi/lifecycle";
 import { compileMapping, type Mapping, MappingError } from "@libredi/mapping";
 import {
   type Archive,
+  type Flow,
   type Flows,
-  type InboundFlow,
   MappingFailed,
   type MessageStore,
+  type OutboundFlow,
   type OutputFile,
+  type References,
   type StoredMessage,
   type Translator,
 } from "./ports.ts";
@@ -60,14 +62,35 @@ export class MemoryMessageStore implements MessageStore {
 }
 
 export class MemoryFlows implements Flows {
-  readonly #flows: Map<string, InboundFlow>;
+  readonly #flows: Map<string, Flow>;
 
-  constructor(flows: readonly InboundFlow[]) {
+  constructor(flows: readonly Flow[]) {
     this.#flows = new Map(flows.map((flow) => [flow.id, flow]));
   }
 
-  async get(id: string): Promise<InboundFlow | undefined> {
+  async get(id: string): Promise<Flow | undefined> {
     return this.#flows.get(id);
+  }
+}
+
+/** Counters in memory: `prefix` and the next number, padded to `width`, per flow and environment. */
+export class MemoryReferences implements References {
+  readonly #next = new Map<string, number>();
+  readonly #prefix: string;
+  readonly #width: number;
+  readonly #first: number;
+
+  constructor(options: { prefix?: string; width?: number; first?: number } = {}) {
+    this.#prefix = options.prefix ?? "IC";
+    this.#width = options.width ?? 6;
+    this.#first = options.first ?? 1;
+  }
+
+  async allocate(_client: unknown, flow: OutboundFlow, environment: string): Promise<string> {
+    const key = `${flow.id}:${environment}`;
+    const number = this.#next.get(key) ?? this.#first;
+    this.#next.set(key, number + 1);
+    return `${this.#prefix}${String(number).padStart(this.#width, "0")}`;
   }
 }
 

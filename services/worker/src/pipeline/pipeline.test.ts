@@ -53,6 +53,7 @@ async function ordersFlow(mappings?: InboundFlow["mappings"]): Promise<InboundFl
     version: number;
   };
   return {
+    direction: "inbound",
     id: "orders-to-csv",
     message: { type: "ORDERS", version: "D", release: "96A", agency: "UN" },
     registries: corpusRegistries,

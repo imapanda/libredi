@@ -1,4 +1,4 @@
-import type { RegistryView } from "@libredi/edifact";
+import type { EnvelopeSettings, RegistryView } from "@libredi/edifact";
 import type { CsvFormat, FixedWidthFormat, JsonFormat, XmlFormat } from "@libredi/erp-formats";
 import type { State, Transition } from "@libredi/lifecycle";
 import type { Mapping } from "@libredi/mapping";
@@ -18,8 +18,13 @@ export interface StoredMessage {
   readonly environment: "test" | "production";
   readonly flowId: string;
   readonly state: State;
-  /** The file as received, in the archive. */
+  /**
+   * The file as received, in the archive: the EDIFACT file of an inbound message, the ERP file of
+   * an outbound one.
+   */
   readonly fileSha256: string;
+  /** The name of that file, which an ERP format of several files needs to tell them apart. */
+  readonly fileName?: string;
   /** The ERP files written for it, once rendered. */
   readonly outputs?: readonly OutputFile[];
 }
@@ -72,6 +77,7 @@ export type ErpFormat = CsvFormat | FixedWidthFormat | JsonFormat | XmlFormat;
 
 /** What the worker needs of an inbound flow (contracts/flow, #255). */
 export interface InboundFlow {
+  readonly direction: "inbound";
   readonly id: string;
   /** The message the flow reads: UNH 0065, 0052, 0054, 0051. */
   readonly message: {
@@ -90,6 +96,44 @@ export interface InboundFlow {
   readonly endpoint: string;
 }
 
+/** What the worker needs of an outbound flow: ERP files to one EDIFACT interchange. */
+export interface OutboundFlow {
+  readonly direction: "outbound";
+  readonly id: string;
+  /** The message it writes, with the association code of UNH. */
+  readonly message: {
+    readonly type: string;
+    readonly version: string;
+    readonly release: string;
+    readonly agency: string;
+    readonly associationCode?: string;
+  };
+  readonly registries: readonly RegistryView[];
+  /** The ERP mappings first, the partner's mapping last. */
+  readonly mappings: readonly (Mapping & { readonly name: string; readonly version: number })[];
+  /** The ERP format it reads: CSV or fixed width. */
+  readonly format: CsvFormat | FixedWidthFormat;
+  /** The envelope of the interchanges, without the reference and the date of each. */
+  readonly envelope: Omit<EnvelopeSettings, "reference" | "preparedAt">;
+  /** The outbound endpoint of the connectors that sends the interchanges to the partner. */
+  readonly endpoint: string;
+}
+
+export type Flow = InboundFlow | OutboundFlow;
+
 export interface Flows {
-  get(id: string): Promise<InboundFlow | undefined>;
+  get(id: string): Promise<Flow | undefined>;
+}
+
+/**
+ * Interchange control references (UNB 0020), gap-free per partner and environment: the function
+ * api.allocate_reference of the data model (#237), which locks the counter in the transaction of
+ * `client`, so that a step that rolls back gives its number back.
+ */
+export interface References {
+  allocate(
+    client: SqlClient,
+    flow: OutboundFlow,
+    environment: "test" | "production",
+  ): Promise<string>;
 }
