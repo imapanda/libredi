@@ -3,6 +3,15 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 export interface HealthServerOptions {
   /** Name reported in the response, for example "api". */
   readonly service: string;
+  /**
+   * The routes of the service. It is asked first, for every request except `/healthz`, and answers
+   * the ones it knows, returning true; for any other path it returns false, and the server answers
+   * 404. If it throws, the answer is a 500.
+   */
+  readonly handle?: (
+    request: IncomingMessage,
+    response: ServerResponse,
+  ) => boolean | Promise<boolean>;
 }
 
 function send(
@@ -28,8 +37,8 @@ function sendProblem(response: ServerResponse, status: number, title: string): v
 }
 
 /**
- * A server that only answers `GET /healthz`: liveness of the process.
- * Services replace or extend it with their own routes later.
+ * A server that answers `GET /healthz`: liveness of the process. A service adds its own routes
+ * with `handle`.
  */
 export function createHealthServer(options: HealthServerOptions): Server {
   const body = JSON.stringify({ status: "ok", service: options.service });
@@ -37,9 +46,21 @@ export function createHealthServer(options: HealthServerOptions): Server {
   const server = createServer(
     // Check timeouts every second: the default interval is 30 s.
     { connectionsCheckingInterval: 1_000 },
-    (request: IncomingMessage, response: ServerResponse) => {
+    async (request: IncomingMessage, response: ServerResponse) => {
       const path = (request.url ?? "").split("?", 1)[0];
       if (path !== "/healthz") {
+        try {
+          if (options.handle !== undefined && (await options.handle(request, response))) {
+            return;
+          }
+        } catch {
+          if (!response.headersSent) {
+            sendProblem(response, 500, "Internal Server Error");
+          } else {
+            response.destroy();
+          }
+          return;
+        }
         sendProblem(response, 404, "Not Found");
         return;
       }

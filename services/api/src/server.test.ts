@@ -1,4 +1,4 @@
-import { createApiClient } from "@libredi/api-client";
+import { ApiError, createApiClient } from "@libredi/api-client";
 import { type RunningService, startService } from "@libredi/service-kit";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { type ApiServer, createApiServer, SERVICE } from "./server.ts";
@@ -7,10 +7,14 @@ import { type ApiServer, createApiServer, SERVICE } from "./server.ts";
 let api: ApiServer;
 let running: RunningService;
 let baseUrl = "";
+const ADMIN_TOKEN = `libredi_0123456789abcdef_${"s".repeat(43)}`;
 
 beforeAll(async () => {
   // Port 9 (discard) on loopback refuses connections: the database is "down".
-  api = await createApiServer({ PGHOST: "127.0.0.1", PGPORT: "9" }, false);
+  api = await createApiServer(
+    { PGHOST: "127.0.0.1", PGPORT: "9", LIBREDI_ADMIN_TOKEN: ADMIN_TOKEN },
+    false,
+  );
   running = await startService({
     service: SERVICE,
     createServer: () => api.server,
@@ -43,7 +47,38 @@ describe("the api service over HTTP, through the generated client", () => {
     expect(document["openapi"]).toMatch(/^3\.1\./);
   });
 
-  it("refuses an invalid PGPORT at start-up", async () => {
+  it("accepts LIBREDI_ADMIN_TOKEN as an admin token, which creates and revokes tokens", async () => {
+    const admin = createApiClient({ baseUrl, token: ADMIN_TOKEN });
+    await expect(admin.getCurrentToken()).resolves.toMatchObject({ role: "admin" });
+    const { token, secret } = await admin.createToken({ body: { name: "viewer", role: "viewer" } });
+    const viewer = createApiClient({ baseUrl, token: secret });
+    await expect(viewer.getCurrentToken()).resolves.toMatchObject({ id: token.id });
+    await expect(viewer.listTokens()).rejects.toMatchObject({ status: 403 });
+    await admin.revokeToken({ params: { id: token.id } });
+    const error = await viewer.getCurrentToken().catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error).toMatchObject({ status: 401, problem: { title: "Unauthorized" } });
+  });
+
+  it("receives a file idempotently through the client", async () => {
+    const admin = createApiClient({ baseUrl, token: ADMIN_TOKEN });
+    const body = new TextEncoder().encode("UNB+UNOC:3+A:14+B:14+261201:0100+REF1'UNZ+0+REF1'");
+    const intake = {
+      query: { environment: "test" },
+      headers: { "Idempotency-Key": "upload-1" },
+      body,
+    };
+    const first = await admin.receiveMessage(intake);
+    const retry = await admin.receiveMessage(intake);
+    expect(retry.id).toBe(first.id);
+    await expect(admin.getMessage({ params: { id: first.id } })).resolves.toEqual(first);
+    await expect(admin.getMessageContent({ params: { id: first.id } })).resolves.toEqual(body);
+  });
+
+  it("refuses an invalid PGPORT or LIBREDI_ADMIN_TOKEN at start-up", async () => {
     await expect(createApiServer({ PGPORT: "postgres" }, false)).rejects.toThrow(/PGPORT/);
+    await expect(createApiServer({ LIBREDI_ADMIN_TOKEN: "secret" }, false)).rejects.toThrow(
+      /LIBREDI_ADMIN_TOKEN is invalid/,
+    );
   });
 });
