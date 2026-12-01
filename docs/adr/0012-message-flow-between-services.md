@@ -3,9 +3,32 @@
 - Status: proposed
 - Date: 2026-12-01
 
-The founder accepts this ADR, amends it, or rejects it. Until then it records proposals: each
-decision below is already implemented in a pull request, merged or not, and each can still be
-changed.
+The founder accepts this ADR, amends it, or rejects it. Until then it records proposals. Each
+decision below is implemented in pull requests, some already merged into `main` and others in
+review, as the table says, and each can still be changed.
+
+| # | Decision | On `main` | In review |
+| --- | --- | --- | --- |
+| 1 | Files handed over by reference | #310, #317 | #229 (the archive package) |
+| 2 | Direction from the endpoint | #326, #331 | #327 (on PostgreSQL) |
+| 3 | Delivery results on `worker_events`, the worker as the only writer of states | #311 (connectors) | #316 (worker) |
+| 4 | Fencing by `read_ct` | #300 (connectors) | #312 (`@libredi/queue`) |
+| 5 | Chained steps | | #316 |
+| 6 | Wake-up by LISTEN/NOTIFY | | #319 |
+| 7 | Queues created by migrations | #311 (`CheckQueues`) | #319 (migration 0010) |
+| 8 | Dead-letter queue `<queue>_dlq` | #246 (as `<queue>_dead`), #300 | #312 (`_dlq`, string `id`) |
+| 9 | Mappings in stoppable workers | #254, #288, #330 | #247 (child processes) |
+| 10 | Alerts delivered by the connectors | | #281, #329, #360 |
+
+**Where the figures come from.** All are from the Compose stack of #325, on 2026-12-01:
+
+- **Before the changes of the night.** A chaos run of 2 × 500 orders with 72 replicas killed, and
+  29.8 rows per order.
+- **After.** With chained steps (#316) and notifications (#319): a chaos run of 500 orders with 56
+  replicas killed, and 23.6 logged rows per order.
+
+Together, 1,500 orders and 128 replicas killed. The details are in
+`docs/research/measurements-2026-12.md` (#348).
 
 ## Context
 
@@ -15,7 +38,8 @@ travel by reference, one schema and one role per service. It left open how a mes
 one service to the next.
 
 On the night of 2026-11-30 to 2026-12-01, the first end-to-end chain was assembled and run in
-Compose: #114 and #115, an ORDERS in and a DESADV out with its CONTRL back (#325, #348). It was
+Compose: #114 (an ORDERS received over SFTP becomes the ERP's CSV) and #115 (an ERP despatch file
+becomes a DESADV, and its CONTRL comes back), in #325 and #348. It was
 then measured (`docs/research/measurements-2026-12.md`, in #348) and tested under chaos
 (#101). Ten decisions were made along the way, each in its own pull request. This ADR gathers
 them, with the reasons and the figures, so that they can be reviewed together.
@@ -36,8 +60,9 @@ them, with the reasons and the figures, so that they can be reviewed together.
 - **Consequences.** One copy of each file, written once. The intake is idempotent on its key: a
   connector that retries gets the same message. The archive is a dependency of the intake: an api
   without the shared folder refuses archived files (422).
-- **Measured.** No file was lost or recorded twice in the chaos tests. Those tests did not kill the
-  api.
+- **Measured.** No file was lost or recorded twice in the chaos tests. Those tests killed workers,
+  translators and connectors, but not the api: the intake under an api crash is not covered yet
+  (see "Open", with #369).
 
 ### 2. A message's direction comes from its endpoint
 
@@ -65,9 +90,14 @@ them, with the reasons and the figures, so that they can be reviewed together.
   applies it and records the transition. The connectors never write a message's state.
 - **Consequences.** One writer for the lifecycle. A result received twice is harmless: the worker
   moves `mapped → delivered` once. The connectors need no right on the api's tables.
-- **Measured.** In the chaos tests (1,500 orders over three runs, more than 120 replicas killed),
-  no order was delivered without its message ending `delivered`, and none ended `delivered`
-  without its file.
+- **A case found while testing the operations guide** (#359). The worker applies `delivered` only
+  to a `mapped` message. A delivery that failed moves its message to `failed`. If the same delivery
+  is then sent again from the dead-letter queue and succeeds, the file reaches the ERP, but the
+  message stays `failed`, and a replay would deliver it a second time. The rule today is to replay
+  the message, not to redrive the delivery. Whether the lifecycle should have `failed → delivered`
+  is for the founder.
+- **Measured.** In the chaos runs (1,500 orders, 128 replicas killed), no order was delivered
+  without its message ending `delivered`, and none ended `delivered` without its file.
 
 ### 4. Every change to a job is fenced by `read_ct`, and a job is completed in its handler's transaction
 
@@ -96,9 +126,13 @@ them, with the reasons and the figures, so that they can be reviewed together.
   before keeps its work, as with one job per step. Each change of state still has its own
   transition.
 - **Consequences.** Six fewer rows and four fewer transactions per order. A crash retries the whole
-  job, which is idempotent. A transaction now spans the call to the translator.
-- **Measured.** `pgmq.q_messages` rows went from 9.3 to 3.0 per order, all logged rows from 29.8
-  to 23.6, and WAL from 14.0 to 11.7 KiB. Chaos with 56 replicas killed lost and doubled nothing.
+  job, which is idempotent. A transaction now spans the call to the translator: a database
+  connection, and the lock on the message's row, are held during a mapping, up to its time limit.
+  Each worker holds one such connection per queue it consumes, so the pool of PostgreSQL
+  connections must cover the workers, not the jobs.
+- **Measured** (600 orders at 20 orders/s, 1 worker): `pgmq.q_messages` rows went from 9.3 to 3.0
+  per order, logged rows from 29.8 to 23.6, and WAL from 14.0 to 11.7 KiB. The chaos run after the
+  change (500 orders, 56 replicas killed) lost and doubled nothing.
 
 ### 6. The worker is woken by LISTEN/NOTIFY, throttled to 100 ms, with polling as the fallback
 
@@ -112,8 +146,8 @@ them, with the reasons and the figures, so that they can be reviewed together.
   the interval unnotified. While listening, the worker still polls every 10 s; when the connection
   is lost, every second, until it reconnects. `LIBREDI_WORKER_NOTIFY=off` keeps polling only.
 - **Consequences.** One more connection per queue and per worker. The services that send jobs
-  update a row of `pgmq.notify_insert_throttle` (UNLOGGED, no WAL). A single worker per job cannot
-  be woken this way, since pgmq notifies every listener.
+  update a row of `pgmq.notify_insert_throttle` (UNLOGGED, no WAL). Every listening worker is woken
+  for each notification, and the first to read takes the job; the others find the queue empty.
 - **Measured.** At 2 orders/s, p50 went from 1.25 s to 0.35 s and p95 from 2.37 s to 0.56 s. At
   20 orders/s with 3 workers, throttling brought commits from 16.8 to 12.8 per order, against
   one notification per job.
@@ -134,12 +168,17 @@ them, with the reasons and the figures, so that they can be reviewed together.
 
 - **Context.** A job that keeps failing (a poison job, a permanent error, too many attempts) must
   leave the queue without being lost.
-- **Decision.** It moves to the dead-letter queue `<queue>_dlq`, with a letter: the job, the
-  reason and the attempts (`{id, message, reason, attempts}`, #246, #312). `redrive` sends
-  letters back once the cause is fixed, with their attempts counted from 1 again.
+- **Decision.** It moves to the dead-letter queue `<queue>_dlq` with a letter: its id in the queue
+  (a string in both languages, since pgmq's `bigint` does not fit a JavaScript number), the job, the
+  reason and the attempts. The letter follows `contracts/jobs/dead-letter.schema.json` (#312).
+  `@libredi/queue` on `main` still names the queue `<queue>_dead`; #312 renames it `_dlq`, as the
+  connectors and migration 0010 already name it. `redrive` sends letters back once the cause is
+  fixed, with their attempts counted from 1 again.
 - **Consequences.** Nothing is dropped. A person sees why each job stopped, and decides. The
   `CONFLICT` deliveries of the measurements, a file already there under the same name, are such
-  letters.
+  letters. **Redrive is not for every letter**: redrive a delivery only while its message is still
+  `mapped`. If the message is already `failed`, replay it (#271) instead, for the reason given in
+  decision 3.
 
 ### 9. Fixtures and mappings run in worker threads that can be stopped
 
@@ -151,7 +190,11 @@ them, with the reasons and the figures, so that they can be reviewed together.
   that exceeds either is stopped and replaced, and that document fails with `TIMEOUT` or
   `OUT_OF_MEMORY`. A mapping is compiled once per worker, keyed by the SHA-256 of its canonical
   JSON (#330).
-- **Consequences.** A bad mapping cannot stop the api or the translator, which keep answering.
+- **Consequences.** A mapping that runs too long cannot stop the api or the translator, which keep
+  answering. Running out of heap is different: with worker **threads**, a document that exhausts its
+  heap can now and then abort the whole process (#233, `packages/mapping/README.md`). Running the
+  workers in child processes (#247, in review) removes that. Until then, a mapping that fills its
+  heap can stop the service, which restarts.
 - **Measured** (#330). Keyed by object, the pool compiled each mapping again for each request, and
   one document in about 180 failed with `OUT_OF_MEMORY`. Keyed by content: none, translator CPU
   fell from 40–69 % to 5–6 % of a core, and its memory at rest after load from 155–290 MiB to
@@ -165,7 +208,9 @@ them, with the reasons and the figures, so that they can be reviewed together.
 - **Decision.** `@libredi/alerts` finds the incidents and builds the event, but sends nothing
   itself; the connectors deliver it, as a mail or a signed webhook (#281). The event
   (`contracts/alerts/alert-event.schema.json`) is a union: one envelope, and either a message or
-  an endpoint as its subject, with four endpoint kinds for the checks of #329. Each incident has
+  an endpoint as its subject. The four endpoint kinds, for the checks of #329, are
+  `certificate-expiring`, `certificate-expired`, `certificate-untrusted` and `host-key-changed`.
+  #360 delivers alerts with `transport.deliver`, to the endpoint a channel names. Each incident has
   an id that is the same however often it is found, so it is sent once per channel.
 - **Consequences.** One way out of the platform. A receiver tells an alert's subject by its `kind`.
 
@@ -176,6 +221,11 @@ them, with the reasons and the figures, so that they can be reviewed together.
 - The figures of ADR 10's objectives are in `docs/research/measurements-2026-12.md` (#348):
   95 % of orders delivered within 5 s at a steady 20 orders/s, met with one worker.
 - Open, outside this ADR:
-  - the api's intake records the message and sends its job in two transactions;
-  - an ERP file name used for every file gives `CONFLICT` (decision 4 for the founder in #325);
-  - running several jobs at a time per worker.
+  - **the api's intake under a crash.** It records the message and sends its job in two
+    transactions, so a crash in between leaves a message without a job (#369). No chaos test kills
+    the api yet (decision 1);
+  - **`failed → delivered`** after a redriven delivery (decision 3), for the founder;
+  - **the ERP file names question**: one fixed name for every file gives `CONFLICT` (in the
+    decisions of #325);
+  - running several jobs at a time per worker;
+  - worker processes rather than threads for mappings (#247, decision 9).
