@@ -69,9 +69,24 @@ describe("createMappingPool", () => {
   });
 
   it("refuses an output too large as JSON instead of aborting the process", async () => {
-    const tree = '$reduce([1..22], function($a, $i){ {"l": $a, "r": $a} }, 1)';
-    await expect(pool.run(one(tree), {})).rejects.toMatchObject({ code: "TOO_LONG" });
-    expect(await pool.run(one("3"), {})).toEqual({ a: 3 });
+    // A tree of 2^22 leaves whose halves are shared: small in memory, gigabytes as JSON. The size
+    // is counted by walking the tree until the budget is spent, synchronously, so the walk is
+    // bounded by maxOutputSize, not by the tree. With the default 10 MB, it visits about a million
+    // nodes: some 40 ms here, but more than the 300 ms (+100 ms of grace) of the shared pool on a
+    // loaded CI runner, which then killed the worker and reported TIMEOUT. This test is about size,
+    // not time: its own pool has a budget of 100 kB, spent in a few thousand nodes (about 1 ms),
+    // and a time limit far above it, so that only TOO_LONG can end the document.
+    const sized = createMappingPool({
+      size: 1,
+      limits: { timeoutMs: 10_000, maxOutputSize: 100_000 },
+    });
+    try {
+      const tree = '$reduce([1..22], function($a, $i){ {"l": $a, "r": $a} }, 1)';
+      await expect(sized.run(one(tree), {})).rejects.toMatchObject({ code: "TOO_LONG" });
+      expect(await sized.run(one("3"), {})).toEqual({ a: 3 });
+    } finally {
+      await sized.close();
+    }
   });
 
   // Fills 16 MiB, which a slow runner can take a few seconds over.
@@ -141,9 +156,8 @@ describe("the key of a mapping", () => {
       ),
     ),
   );
-  // The heap of a worker goes up and down between collections (about 30 to 65 MiB here); the bound
-  // is under the 128 MiB of resourceLimits, which copies kept per request reached by the 179th.
-  const MiB = 1024 * 1024;
+  // What a worker keeps compiled is counted, not its heap: the heap depends on when the garbage
+  // collector runs and on the load of the machine (#339), the count does not.
 
   it("is the SHA-256 of the canonical JSON, the same for a mapping parsed again or with its keys in another order", async () => {
     const pool = createMappingPool({ size: 1, workerUrl: keyWorker });
@@ -179,16 +193,14 @@ describe("the key of a mapping", () => {
   it("keeps a worker within its memory over 400 requests of the same mapping, each parsed again", {
     timeout: 60_000,
   }, async () => {
-    // Before the key named the content, the 179th copy of this mapping ran out of 128 MiB.
+    // Before the key named the content, each copy was compiled and kept, and the 179th ran out of
+    // the 128 MiB of the worker: the run below then failed with OUT_OF_MEMORY.
     const pool = createMappingPool({ size: 1 });
     try {
-      const heaps: number[] = [];
       for (let n = 1; n <= 400; n++) {
         await pool.run(JSON.parse(ordersMapping) as Mapping, {});
-        if (n % 50 === 0) heaps.push(...(await pool.heapUsed()));
+        if (n % 50 === 0) expect(await pool.compiledMappings()).toEqual([1]);
       }
-      expect(heaps).toHaveLength(8); // one worker throughout: none was stopped
-      expect(Math.max(...heaps)).toBeLessThan(96 * MiB);
     } finally {
       await pool.close();
     }
@@ -200,14 +212,17 @@ describe("the key of a mapping", () => {
     const pool = createMappingPool({ size: 1 });
     try {
       const base = JSON.parse(ordersMapping) as Mapping & { name: string };
-      const heaps: number[] = [];
+      const kept: number[] = [];
       for (let n = 1; n <= 300; n++) {
         // A distinct mapping each time: the name is part of the content.
         await pool.run({ ...base, name: `orders ${n}` } as Mapping, {});
-        if (n % 50 === 0) heaps.push(...(await pool.heapUsed()));
+        if (n % 50 === 0) kept.push(...(await pool.compiledMappings()));
       }
-      expect(heaps).toHaveLength(6);
-      expect(Math.max(...heaps)).toBeLessThan(96 * MiB);
+      // One worker throughout, which keeps the 32 it used last and no more (worker.ts).
+      expect(kept).toEqual([32, 32, 32, 32, 32, 32]);
+      // The one used again is kept, the least recently used is compiled again.
+      await pool.run({ ...base, name: "orders 300" } as Mapping, {});
+      expect(await pool.compiledMappings()).toEqual([32]);
     } finally {
       await pool.close();
     }

@@ -111,7 +111,7 @@ func (m *Memory) Extend(_ context.Context, c Claim, lease time.Duration) (bool, 
 }
 
 // Complete implements Queue.
-func (m *Memory) Complete(_ context.Context, c Claim) (bool, error) {
+func (m *Memory) Complete(_ context.Context, c Claim, then ...Outgoing) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	q, e := m.held(c)
@@ -119,7 +119,18 @@ func (m *Memory) Complete(_ context.Context, c Claim) (bool, error) {
 		return false, nil
 	}
 	q.entries = slices.DeleteFunc(q.entries, func(x *memEntry) bool { return x == e })
+	m.sendLocked(then)
 	return true, nil
+}
+
+// sendLocked adds the outgoing messages; m.mu is held.
+func (m *Memory) sendLocked(out []Outgoing) {
+	now := m.now()
+	for _, o := range out {
+		m.next++
+		q := m.named(o.Queue)
+		q.entries = append(q.entries, &memEntry{id: strconv.FormatInt(m.next, 10), message: slices.Clone(o.Message), enqueued: now, visibleAt: now})
+	}
 }
 
 // Release implements Queue.
@@ -135,7 +146,7 @@ func (m *Memory) Release(_ context.Context, c Claim, delay time.Duration) (bool,
 }
 
 // DeadLetter implements Queue.
-func (m *Memory) DeadLetter(_ context.Context, c Claim, reason string) (bool, error) {
+func (m *Memory) DeadLetter(_ context.Context, c Claim, reason string, then ...Outgoing) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	q, e := m.held(c)
@@ -144,6 +155,7 @@ func (m *Memory) DeadLetter(_ context.Context, c Claim, reason string) (bool, er
 	}
 	q.entries = slices.DeleteFunc(q.entries, func(x *memEntry) bool { return x == e })
 	q.dead = append(q.dead, DeadLetter{ID: e.id, Message: e.message, Reason: reason, Attempts: e.attempts})
+	m.sendLocked(then)
 	return true, nil
 }
 

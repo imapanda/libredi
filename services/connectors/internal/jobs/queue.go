@@ -40,15 +40,23 @@ type Stats struct {
 	DeadLettered     int64 // jobs given up on
 }
 
+// Outgoing is a message sent together with the end of a job: in the same transaction as
+// Complete or DeadLetter, so it is sent exactly when the job ends, never lost and never
+// sent twice (for example the result of a delivery, for the worker).
+type Outgoing struct {
+	Queue   string
+	Message json.RawMessage
+}
+
 // Queue is the port the consumer takes jobs through. Extend, Complete, Release and
 // DeadLetter report false when the claim is no longer the current one.
 type Queue interface {
 	Send(ctx context.Context, queue string, message json.RawMessage, delay time.Duration) (string, error)
 	Claim(ctx context.Context, queue string, limit int, lease time.Duration) ([]ClaimedJob, error)
 	Extend(ctx context.Context, c Claim, lease time.Duration) (bool, error)
-	Complete(ctx context.Context, c Claim) (bool, error)
+	Complete(ctx context.Context, c Claim, then ...Outgoing) (bool, error)
 	Release(ctx context.Context, c Claim, delay time.Duration) (bool, error)
-	DeadLetter(ctx context.Context, c Claim, reason string) (bool, error)
+	DeadLetter(ctx context.Context, c Claim, reason string, then ...Outgoing) (bool, error)
 	Stats(ctx context.Context, queue string) (Stats, error)
 }
 
