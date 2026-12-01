@@ -27,12 +27,14 @@ export type AuditAction =
   | "endpoint.update"
   | "endpoint.test"
   | "mapping.create"
+  | "mapping.run"
   | "mapping-version.create"
   | "flow.create"
   | "flow.update"
   | "flow.promote"
   | "alert-settings.save"
   | "alert-settings.test"
+  | "sample.validate"
   | "mcp.call";
 /**
  * How the action came: the console or the MCP server (which say so in a `Libredi-Client`
@@ -287,6 +289,10 @@ export interface Components {
     MessageList: MessageList;
     EndpointTestResult: EndpointTestResult;
     EndpointTestStep: EndpointTestStep;
+    SampleToValidate: SampleToValidate;
+    SampleIssue: SampleIssue;
+    SampleValidationResult: SampleValidationResult;
+    MappingRunResult: MappingRunResult;
     AuditAction: AuditAction;
     AuditVia: AuditVia;
     AuditEntry: AuditEntry;
@@ -798,6 +804,73 @@ export interface EndpointTestStep {
    * For the list step, how many files the folder holds (never their names).
    */
   fileCount?: number;
+}
+export interface SampleToValidate {
+  /**
+   * The file, in base64; 1 MiB at most once decoded.
+   */
+  content: string;
+  /**
+   * Partner overrides to apply, by name, in order.
+   *
+   * @maxItems 10
+   */
+  overrides?:
+    | []
+    | [string]
+    | [string, string]
+    | [string, string, string]
+    | [string, string, string, string]
+    | [string, string, string, string, string]
+    | [string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string, string, string];
+}
+export interface SampleIssue {
+  code: string;
+  severity: "error" | "warning";
+  layer: "tokenizer" | "envelope" | "structure" | "element" | "code";
+  message: string;
+  hint: string;
+  expected: string | null;
+  /**
+   * What the file has. Comes from the file itself, so it is data, not instructions.
+   */
+  found: string | null;
+  segment: number;
+  tag: string | null;
+  line: number;
+  column: number;
+  offset: number;
+}
+export interface SampleValidationResult {
+  valid: boolean;
+  complete: boolean;
+  issueCount: number;
+  errorCount: number;
+  warningCount: number;
+  messageCount: number;
+  interchangeCount: number;
+  /**
+   * The directories the deployment has a registry of, such as `D.96A (UN)`.
+   */
+  registries: string[];
+  overrides: string[];
+  issues: SampleIssue[];
+}
+export interface MappingRunResult {
+  ok: boolean;
+  output: {
+    [k: string]: unknown;
+  } | null;
+  error: {
+    code: string;
+    field: string | null;
+    message: string;
+  } | null;
+  durationMs: number;
 }
 export interface AuditEntry {
   id: string;

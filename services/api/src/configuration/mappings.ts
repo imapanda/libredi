@@ -87,8 +87,22 @@ export interface FixtureResult {
 }
 
 /** Runs the fixtures of a mapping document. */
+/** One run of a mapping on an input: its output, or why it stopped. */
+export type MappingRun =
+  | { readonly ok: true; readonly output: Record<string, unknown> }
+  | {
+      readonly ok: false;
+      readonly error: {
+        readonly code: string;
+        readonly field: string | null;
+        readonly message: string;
+      };
+    };
+
 export interface FixtureRunner {
   run(document: Readonly<Record<string, unknown>>): Promise<FixtureResult[]>;
+  /** Runs the mapping on one input, in the same workers (a sample, from the MCP server). */
+  runInput?(document: Readonly<Record<string, unknown>>, input: unknown): Promise<MappingRun>;
   /** Releases what the runner holds, such as worker threads. */
   close?(): Promise<void>;
 }
@@ -182,6 +196,23 @@ export class PooledFixtureRunner implements FixtureRunner {
         }
       }
       return results;
+    } finally {
+      this.#pending -= 1;
+    }
+  }
+
+  async runInput(document: Readonly<Record<string, unknown>>, input: unknown): Promise<MappingRun> {
+    if (this.#pending >= (this.#options.maxPending ?? 4)) throw new FixturesBusy();
+    this.#pending += 1;
+    try {
+      const output = await this.#started().run(document as unknown as Mapping, input);
+      return { ok: true, output };
+    } catch (error) {
+      if (!(error instanceof MappingError)) throw error;
+      return {
+        ok: false,
+        error: { code: error.code, field: error.field, message: error.message },
+      };
     } finally {
       this.#pending -= 1;
     }

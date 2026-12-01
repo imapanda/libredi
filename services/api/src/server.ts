@@ -9,6 +9,7 @@ import { PooledFixtureRunner } from "./configuration/mappings.ts";
 import { ConfigurationService } from "./configuration/service.ts";
 import { endpointTesterFromEnv } from "./connectors/endpoint-test.ts";
 import { databaseCheck } from "./readiness.ts";
+import { loadSampleLibrary } from "./samples/library.ts";
 
 export { SERVICE } from "./app.ts";
 
@@ -54,6 +55,7 @@ export async function createApiServer(
     tokens,
     configuration,
     endpointTester: endpointTesterFromEnv(env),
+    samples: await loadSampleLibrary(env),
     readiness: { database: databaseCheck(env) },
   });
   await app.ready();

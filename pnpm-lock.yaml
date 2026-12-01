@@ -533,9 +533,15 @@ importers:
       '@libredi/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
+      '@libredi/edifact':
+        specifier: workspace:*
+        version: link:../../packages/edifact
       '@libredi/mapping':
         specifier: workspace:*
         version: link:../../packages/mapping
+      '@libredi/registry':
+        specifier: workspace:*
+        version: link:../../packages/registry
       '@libredi/service-kit':
         specifier: workspace:*
         version: link:../../packages/service-kit

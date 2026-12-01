@@ -15,16 +15,23 @@ COPY packages/contracts/package.json packages/contracts/
 COPY packages/api-client/package.json packages/api-client/
 COPY packages/mapping/package.json packages/mapping/
 COPY packages/alerts/package.json packages/alerts/
+COPY packages/edifact/package.json packages/edifact/
+COPY packages/registry/package.json packages/registry/
 COPY services/api/package.json services/api/
 RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
     pnpm install --frozen-lockfile --filter @libredi/api...
 
 COPY tsconfig.base.json ./
 COPY packages/service-kit packages/service-kit
-# The OpenAPI contract is bundled from its generated module: contracts/ itself is not needed.
+# The OpenAPI contract is bundled from its generated module; the registry package bundles the
+# schemas of contracts/registry and contracts/overrides, which samples are checked against.
 COPY packages/contracts packages/contracts
+COPY contracts/registry/registry.schema.json contracts/registry/
+COPY contracts/overrides/overrides.schema.json contracts/overrides/
 COPY packages/mapping packages/mapping
 COPY packages/alerts packages/alerts
+COPY packages/edifact packages/edifact
+COPY packages/registry packages/registry
 COPY services/api services/api
 RUN pnpm --filter @libredi/api build
 

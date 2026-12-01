@@ -1,0 +1,231 @@
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterAll, describe, expect, it } from "vitest";
+import { buildApp } from "../app.ts";
+import { MemoryAuditLog } from "../audit/log.ts";
+import { InMemoryTokenRepository } from "../auth/repository.ts";
+import { TokenService } from "../auth/service.ts";
+import { ConfigurationService } from "../configuration/service.ts";
+import { loadSampleLibrary, type SampleLibrary } from "./library.ts";
+
+const examples = (path: string) =>
+  fileURLToPath(new URL(`../../../../contracts/${path}`, import.meta.url));
+
+/** The invented directory of contracts/registry/examples, and the retailer of contracts/overrides. */
+function exampleFolders() {
+  const registries = mkdtempSync(join(tmpdir(), "libredi-registries-"));
+  const overrides = mkdtempSync(join(tmpdir(), "libredi-overrides-"));
+  writeFileSync(
+    join(registries, "zz.json"),
+    readFileSync(examples("registry/examples/fictitious-registry.json")),
+  );
+  writeFileSync(
+    join(overrides, "retailer.json"),
+    JSON.stringify({
+      ...JSON.parse(
+        readFileSync(examples("overrides/examples/fictitious-retailer.overrides.json"), "utf8"),
+      ),
+      name: "retailer",
+    }),
+  );
+  return { LIBREDI_REGISTRY_DIR: registries, LIBREDI_OVERRIDES_DIR: overrides };
+}
+
+const SOUND = [
+  "XHD+DOC1:1",
+  "XDT+10:20301015",
+  "XPT+BU+ID1+NAME",
+  "UNS+D",
+  "XLN+1+TEXT+X1",
+  "XQT+Q1:10",
+  "UNS+S",
+  "XTT+1",
+];
+const sample = (segments: string[]) =>
+  Buffer.from(
+    [
+      "UNA:+.?*'",
+      "UNB+UNOA:4+A:1+B:1+20301015:0830+R1'",
+      "UNH+1+SAMPLE:Z:00A:ZZ'",
+      ...segments.map((segment) => `${segment}'`),
+      `UNT+${segments.length + 2}+1'`,
+      "UNZ+1+R1'",
+    ].join("\n"),
+  ).toString("base64");
+// The retailer allows the agent code AG, which the directory does not have.
+const AGENT = SOUND.map((segment, i) => (i === 2 ? "XPT+AG+ID1+NAME" : segment));
+
+/** A mapping with one field and one fixture, as contracts/mapping wants it. */
+const mappingDocument = (expression = "documentNumber") => ({
+  formatVersion: 1,
+  name: "Order to ERP",
+  version: 1,
+  flow: {
+    direction: "inbound",
+    message: { syntax: "edifact", type: "ORDERS", version: "D.96A" },
+    canonical: { documentType: "order", schemaVersion: 1 },
+  },
+  fields: { number: { expression, confidence: "high" } },
+  fixtures: [{ name: "one", input: { documentNumber: "PO-1" }, expected: { number: "PO-1" } }],
+});
+
+async function setup(library?: SampleLibrary) {
+  const tokens = new TokenService(new InMemoryTokenRepository());
+  const both = ["test", "production"] as const;
+  const operator = (await tokens.create({ name: "ops", role: "operator", environments: both }))
+    .secret;
+  const viewer = (await tokens.create({ name: "reader", role: "viewer", environments: both }))
+    .secret;
+  const configuration = new ConfigurationService();
+  const audit = new MemoryAuditLog();
+  const app = buildApp({
+    tokens,
+    configuration,
+    audit,
+    ...(library === undefined ? {} : { samples: library }),
+  });
+  const post = (url: string, payload: object, token = operator) =>
+    app.inject({ method: "POST", url, headers: { authorization: `Bearer ${token}` }, payload });
+  return { app, configuration, audit, post, viewer };
+}
+
+describe("validating a sample in test", () => {
+  const apps: { close(): Promise<unknown> }[] = [];
+  afterAll(async () => {
+    for (const app of apps) await app.close();
+  });
+
+  it("checks the envelopes only without a registry, and says so", async () => {
+    const { app, post } = await setup();
+    apps.push(app);
+    const response = await post("/environments/test/samples/validate", {
+      content: sample(SOUND),
+    });
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({
+      valid: true,
+      complete: true,
+      messageCount: 1,
+      interchangeCount: 1,
+      registries: [],
+      overrides: [],
+    });
+  });
+
+  it("uses the registry configured, and the partner overrides named", async () => {
+    const library = await loadSampleLibrary(exampleFolders());
+    const { app, post, audit } = await setup(library);
+    apps.push(app);
+    const plain = (
+      await post("/environments/test/samples/validate", { content: sample(AGENT) })
+    ).json();
+    expect(plain).toMatchObject({ valid: false, errorCount: 1, registries: ["Z.00A (ZZ)"] });
+    expect(plain.issues[0]).toMatchObject({
+      code: "UNKNOWN_CODE",
+      severity: "error",
+      layer: "code",
+      tag: "XPT",
+      line: 6,
+    });
+    expect(plain.issues[0].message).toEqual(expect.any(String));
+    expect(plain.issues[0].hint).toEqual(expect.any(String));
+
+    const retailer = (
+      await post("/environments/test/samples/validate", {
+        content: sample(AGENT),
+        overrides: ["retailer"],
+      })
+    ).json();
+    expect(retailer).toMatchObject({ valid: true, errorCount: 0, overrides: ["retailer"] });
+
+    const [entry] = (await audit.list({ limit: 1 })).items;
+    expect(entry).toMatchObject({
+      action: "sample.validate",
+      environment: "test",
+      details: { valid: true, errors: 0, overrides: ["retailer"] },
+    });
+    expect(JSON.stringify(entry)).not.toContain("XPT");
+  });
+
+  it("refuses production, unknown overrides, what is not base64 or too large, and viewers", async () => {
+    const { app, post, viewer } = await setup();
+    apps.push(app);
+    const url = "/environments/test/samples/validate";
+    expect(
+      (await post("/environments/production/samples/validate", { content: sample(SOUND) }))
+        .statusCode,
+    ).toBe(409);
+    const unknown = await post(url, { content: sample(SOUND), overrides: ["nobody"] });
+    expect(unknown.statusCode).toBe(422);
+    expect(unknown.json().detail).toMatch(/nobody/);
+    expect((await post(url, { content: "not base64!" })).statusCode).toBe(422);
+    const large = Buffer.alloc(1024 * 1024 + 3, 65).toString("base64");
+    expect((await post(url, { content: large })).statusCode).toBe(422);
+    expect((await post(url, { content: sample(SOUND) }, viewer)).statusCode).toBe(403);
+  });
+
+  it("stops the start-up on a document that is not a registry", async () => {
+    const folder = mkdtempSync(join(tmpdir(), "libredi-registries-"));
+    writeFileSync(join(folder, "broken.json"), JSON.stringify({ schemaVersion: 1 }));
+    await expect(loadSampleLibrary({ LIBREDI_REGISTRY_DIR: folder })).rejects.toThrow(
+      /registry broken.json/,
+    );
+  });
+});
+
+describe("running a mapping version in test", () => {
+  it("answers the output, or what stopped the run, and records the outcome only", async () => {
+    const { app, configuration, post, audit } = await setup();
+    try {
+      const mapping = await configuration.createMapping({ name: "orders in" });
+      await configuration.createVersion(mapping.id, mappingDocument());
+      const url = `/environments/test/mappings/${mapping.id}/versions/1/run`;
+      const ran = await post(url, { input: { documentNumber: "PO-42" } });
+      expect(ran.statusCode).toBe(200);
+      expect(ran.json()).toMatchObject({ ok: true, output: { number: "PO-42" }, error: null });
+
+      await configuration.createVersion(
+        mapping.id,
+        mappingDocument("$match(documentNumber, /(a+)+$/) ? 'x' : 'y'"),
+      );
+      const stopped = (
+        await post(`/environments/test/mappings/${mapping.id}/versions/2/run`, {
+          input: { documentNumber: `${"a".repeat(40)}!` },
+        })
+      ).json();
+      expect(stopped).toMatchObject({ ok: false, output: null, error: { code: "TIMEOUT" } });
+
+      const entries = (await audit.list({ limit: 10 })).items;
+      expect(entries.map((entry) => `${entry.action} ${entry.outcome}`)).toEqual([
+        "mapping.run error",
+        "mapping.run success",
+      ]);
+      expect(JSON.stringify(entries)).not.toContain("PO-42");
+    } finally {
+      await app.close();
+    }
+  }, 15_000);
+
+  it("refuses production and an unknown version", async () => {
+    const { app, configuration, post } = await setup();
+    try {
+      const mapping = await configuration.createMapping({ name: "orders in" });
+      await configuration.createVersion(mapping.id, mappingDocument());
+      expect(
+        (
+          await post(`/environments/production/mappings/${mapping.id}/versions/1/run`, {
+            input: {},
+          })
+        ).statusCode,
+      ).toBe(409);
+      expect(
+        (await post(`/environments/test/mappings/${mapping.id}/versions/9/run`, { input: {} }))
+          .statusCode,
+      ).toBe(404);
+    } finally {
+      await app.close();
+    }
+  });
+});

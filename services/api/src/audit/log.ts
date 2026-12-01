@@ -11,12 +11,14 @@ export const AUDIT_ACTIONS = [
   "endpoint.update",
   "endpoint.test",
   "mapping.create",
+  "mapping.run",
   "mapping-version.create",
   "flow.create",
   "flow.update",
   "flow.promote",
   "alert-settings.save",
   "alert-settings.test",
+  "sample.validate",
   "mcp.call",
 ] as const;
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
