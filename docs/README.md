@@ -16,4 +16,5 @@
 | [Registry generator](registry-generator.md) | How the EDIFACT definition registry is built from the official UN/ECE directories: download, checksums, offline mode, what is read |
 | [Observability](observability.md) | Structured logs, metrics and traces of the services, and how to follow a message across them |
 | [Local MCP server](mcp-local.md) | Using Libredi's read-only tools from Claude Code or Claude Desktop: setup, the four tools, privacy notes on partner data |
+| [SFTP gateway](sftp-gateway.md) | How partners and the ERP exchange files over SFTP/FTPS through SFTPGo: users, storage, replicas, the upload hook, and SFTPGo's attribution terms |
 | [Mapping reference](mapping-reference.md) | One page for writing and reviewing a mapping: the keys of the file, the kinds of field, the shape of the input, a JSONata cheat sheet for EDI, the sandbox |
