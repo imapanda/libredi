@@ -187,6 +187,9 @@ jobs:
               - '.grype.yaml'
             api:
               - *ts-shared
+              - 'contracts/openapi/**'
+              - 'packages/api-client/**'
+              - 'packages/contracts/**'
               - 'services/api/**'
             worker:
               - *ts-shared
@@ -283,6 +286,17 @@ jobs:
         run: scripts/check-pins.sh
       - run: pnpm --filter "./packages/*" typecheck
       - run: pnpm --filter "./packages/*" test
+      - name: The API types and client regenerate to what is committed
+        run: |
+          pnpm --filter @libredi/contracts generate
+          pnpm --filter @libredi/api-client generate
+          drift=$(git status --porcelain --untracked-files=all -- packages/contracts/src/generated packages/api-client/src/generated)
+          if [ -n "$drift" ]; then
+            echo "$drift"
+            git --no-pager diff -- packages/contracts/src/generated packages/api-client/src/generated
+            echo "::error::Generated API code is out of date. Run the two generate scripts and commit the result."
+            exit 1
+          fi
 
   # Property-based fuzzing of the EDIFACT engine, from the tokenizer to the CONTRL: many more runs
   # than the tests of the workspace job make. Seeded, so a failure is the same on every machine and
