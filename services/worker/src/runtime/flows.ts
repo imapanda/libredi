@@ -64,11 +64,23 @@ export async function loadFlow(
     ),
   );
   if (mappings.length === 0) throw new FlowConfigError(`${folder}: the flow has no mapping`);
-  const partner = (mapping: unknown) =>
-    (mapping as { flow?: { direction?: string; message?: { type?: string; version?: string } } })
-      .flow;
-  const direction = partner(mappings[0])?.direction === "inbound" ? "inbound" : "outbound";
-  const edifact = partner(direction === "inbound" ? mappings[0] : mappings.at(-1));
+  const settingsOf = (mapping: unknown) =>
+    (
+      mapping as {
+        flow?: {
+          direction?: string;
+          message?: { syntax?: string; type?: string; version?: string };
+        };
+      }
+    ).flow;
+  // The partner's mapping is the one on the EDIFACT side: its direction is the flow's. An ERP
+  // mapping of an outbound flow reads ERP files into canonical documents, and says "inbound".
+  const edifact = settingsOf(
+    mappings.find((mapping) => settingsOf(mapping)?.message?.syntax === "edifact"),
+  );
+  if (edifact === undefined)
+    throw new FlowConfigError(`${folder}: no mapping of the flow is on the EDIFACT side`);
+  const direction = edifact.direction === "outbound" ? "outbound" : "inbound";
   const [version = "D", release = ""] = (edifact?.message?.version ?? "").split(".");
   const message = {
     type: edifact?.message?.type ?? "",
