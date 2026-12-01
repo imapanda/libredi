@@ -220,9 +220,12 @@ describe.each(Object.entries(COMPONENTS))("the Zod schema %s", (name, schema) =>
 });
 
 describe("responses conform to the contract", () => {
-  const ajv = new Ajv2020({ strict: false });
+  // The whole contract is one schema document, so that references between components resolve.
+  const ajv = new Ajv2020({ strict: false, validateFormats: false });
+  ajv.addSchema(openapi as object, "contract");
   const validate = (name: string, body: unknown) => {
-    const check = ajv.compile(contractSchema(name) as object);
+    contractSchema(name);
+    const check = ajv.compile({ $ref: `contract#/components/schemas/${name}` });
     expect(check(body), JSON.stringify(check.errors)).toBe(true);
   };
 

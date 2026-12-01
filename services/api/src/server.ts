@@ -1,8 +1,12 @@
+import { existsSync } from "node:fs";
 import type { Server } from "node:http";
+import { fileURLToPath } from "node:url";
 import type { FastifyServerOptions } from "fastify";
 import { buildApp, ShutdownSignal } from "./app.ts";
 import { InMemoryTokenRepository } from "./auth/repository.ts";
 import { TokenService } from "./auth/service.ts";
+import { PooledFixtureRunner } from "./configuration/mappings.ts";
+import { ConfigurationService } from "./configuration/service.ts";
 import { databaseCheck } from "./readiness.ts";
 
 export { SERVICE } from "./app.ts";
@@ -36,7 +40,20 @@ export async function createApiServer(
     }
   }
   const shutdown = new ShutdownSignal();
-  const app = buildApp({ logger, shutdown, tokens, readiness: { database: databaseCheck(env) } });
+  // The bundle of the image places the worker of the mapping pool next to main.js; from source,
+  // the pool finds its own.
+  const bundledWorker = new URL("./mapping-worker.js", import.meta.url);
+  const fixtures = new PooledFixtureRunner(
+    existsSync(fileURLToPath(bundledWorker)) ? { workerUrl: bundledWorker } : {},
+  );
+  const configuration = new ConfigurationService({ fixtures });
+  const app = buildApp({
+    logger,
+    shutdown,
+    tokens,
+    configuration,
+    readiness: { database: databaseCheck(env) },
+  });
   await app.ready();
   if (!(await tokens.hasActiveAdmin())) {
     app.log.warn("no admin API token: set LIBREDI_ADMIN_TOKEN (scripts/init-env.sh generates one)");
