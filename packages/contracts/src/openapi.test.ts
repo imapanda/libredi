@@ -11,10 +11,17 @@ interface OpenApiDocument {
 
 const HTTP_METHODS = ["get", "put", "post", "delete", "options", "head", "patch", "trace"];
 
-const raw = loadYaml("openapi/api.yaml") as Record<string, unknown>;
-const document = raw as unknown as OpenApiDocument;
+// Each document, and where it is served: `api` behind the reverse proxy, which strips /api; the
+// translator on the internal network, by the name of its service.
+const documents = [
+  { path: "openapi/api.yaml", servers: ["/api"] },
+  { path: "openapi/translator.yaml", servers: ["http://translator:8080"] },
+];
 
-describe("contracts/openapi/api.yaml", () => {
+describe.each(documents)("contracts/$path", ({ path, servers }) => {
+  const raw = loadYaml(path) as Record<string, unknown>;
+  const document = raw as unknown as OpenApiDocument;
+
   it("is a valid OpenAPI 3.1 document", async () => {
     const result = await new Validator().validate(structuredClone(raw));
     expect(result.errors ?? []).toEqual([]);
@@ -22,12 +29,12 @@ describe("contracts/openapi/api.yaml", () => {
     expect(document.openapi).toMatch(/^3\.1\./);
   });
 
-  it("is served under /api, the prefix the reverse proxy strips", () => {
-    expect(document.servers.map((server) => server.url)).toEqual(["/api"]);
+  it("is served where the services that call it reach it", () => {
+    expect(document.servers.map((server) => server.url)).toEqual(servers);
   });
 
   it("declares no x-go-* extension, which the Go generator would turn into code", () => {
-    expect(readContract("openapi/api.yaml")).not.toMatch(/x-go-/);
+    expect(readContract(path)).not.toMatch(/x-go-/);
   });
 
   it("gives every operation a unique operationId", () => {
