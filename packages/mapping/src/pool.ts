@@ -4,6 +4,9 @@ import { MappingError, type MappingErrorCode } from "./errors.ts";
 import { DEFAULT_LIMITS, type Limits, type Mapping } from "./evaluate.ts";
 import type { Job, Reply } from "./worker.ts";
 
+/** Mappings whose key the pool remembers, the least recently used forgotten first. */
+const KEYS_KEPT = 256;
+
 export interface PoolOptions {
   /** Most worker threads. Default: one per core the process may use. */
   readonly size?: number;
@@ -63,8 +66,25 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
   }
 
   // The mapping as JSON, taken when it is first given, and a key for the workers' caches.
+  // The key names the content, not the object: a service that parses its mapping again for each
+  // document (the translator, from each request) still gets one compiled copy per worker. Keyed by
+  // object, each worker compiled and kept a copy per document, until its heap ran out and the
+  // document in hand failed with OUT_OF_MEMORY.
   const sources = new WeakMap<Mapping, { key: number; source: string }>();
+  const keys = new Map<string, number>();
   let nextKey = 0;
+  const keyOf = (source: string): number => {
+    let key = keys.get(source);
+    if (key === undefined) {
+      key = nextKey++;
+      // As many as a worker keeps compiled (worker.ts); one forgotten is compiled again.
+      if (keys.size >= KEYS_KEPT) keys.delete(keys.keys().next().value as string);
+    } else {
+      keys.delete(source);
+    }
+    keys.set(source, key);
+    return key;
+  };
   let nextJob = 0;
   const slots = new Set<Slot>();
   const queue: Pending[] = [];
@@ -155,7 +175,8 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
       if (closed) return Promise.reject(failure("WORKER_FAILED", "The pool is closed."));
       let known = sources.get(mapping);
       if (known === undefined) {
-        known = { key: nextKey++, source: JSON.stringify(mapping) };
+        const source = JSON.stringify(mapping);
+        known = { key: keyOf(source), source };
         sources.set(mapping, known);
       }
       const job: Job = { id: nextJob++, key: known.key, source: known.source, input };

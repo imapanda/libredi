@@ -1,4 +1,6 @@
+import { readFileSync } from "node:fs";
 import { afterAll, describe, expect, it } from "vitest";
+import { parse } from "yaml";
 import type { Mapping } from "./evaluate.ts";
 import { createMappingPool } from "./pool.ts";
 import { example, exampleNames } from "./testing.ts";
@@ -115,6 +117,53 @@ describe("workerUrl", () => {
     try {
       const mapping: Mapping = { fields: { id: { expression: "number" } } };
       expect(await pool.run(mapping, { number: "42" })).toEqual({ id: "42" });
+    } finally {
+      await pool.close();
+    }
+  });
+});
+
+describe("the key of a mapping", () => {
+  // A worker that answers with the key of each job: the key names the compiled copy it keeps.
+  const keyWorker = new URL(
+    `data:text/javascript,${encodeURIComponent(`
+      import { parentPort } from "node:worker_threads";
+      parentPort.on("message", (job) => parentPort.postMessage({ id: job.id, ok: true, output: { key: job.key } }));
+      parentPort.postMessage("ready");
+    `)}`,
+  );
+
+  it("is the same for equal mappings parsed again for each document, as the translator does", async () => {
+    const pool = createMappingPool({ size: 1, workerUrl: keyWorker });
+    try {
+      const text = JSON.stringify(one("n * 2"));
+      const keys = new Set();
+      for (let n = 0; n < 50; n++) {
+        keys.add((await pool.run(JSON.parse(text) as Mapping, {}))["key"]);
+      }
+      expect(keys.size).toBe(1);
+      const other = await pool.run(one("n * 3"), {});
+      expect(keys.has(other["key"])).toBe(false);
+    } finally {
+      await pool.close();
+    }
+  });
+
+  it("keeps a worker within its memory over many requests of the same mapping", {
+    timeout: 60_000,
+  }, async () => {
+    // Before the key named the content, the 179th copy of this mapping ran out of 128 MiB.
+    const pool = createMappingPool({ size: 1 });
+    try {
+      const text = JSON.stringify(
+        parse(
+          readFileSync(
+            new URL("../../../examples/flows/orders-to-csv/orders.mapping.yaml", import.meta.url),
+            "utf8",
+          ),
+        ),
+      );
+      for (let n = 0; n < 400; n++) await pool.run(JSON.parse(text) as Mapping, {});
     } finally {
       await pool.close();
     }
