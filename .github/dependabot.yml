@@ -41,6 +41,8 @@ updates:
       - /services/connectors
       # The pinned code generators: a new version regenerates services/connectors/internal/generated.
       - /tools/codegen
+      # Caddy and the libraries it is built with (the reverse proxy).
+      - /infra/caddy
     schedule:
       interval: weekly
       day: monday
@@ -61,8 +63,10 @@ updates:
       - /services/worker
       - /services/translator
       - /services/mcp
+      - /services/web
       - /services/connectors
       - /infra/postgres
+      - /infra/caddy
     schedule:
       interval: weekly
       day: monday
@@ -80,7 +84,7 @@ updates:
       prefix: build
       include: scope
 
-  # Images used by compose.yaml (the reverse proxy).
+  # Images that compose.yaml pulls (the SFTP gateway); the others are built from the Dockerfiles above.
   - package-ecosystem: docker-compose
     directory: /
     schedule:

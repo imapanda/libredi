@@ -656,6 +656,10 @@ position in the terms of the registry (segment, tag, element, component counted 
   `UNS_2`, a trigger that comes back as `DTM_2`), the envelope from the settings, the order of the
   structure whatever the order of the properties, escaping, empty values, a message of 150,000
   segments, data the registry has no place for, and each `DocumentError` with its path;
+- fuzzing (`src/fuzz.test.ts`): the corpus cut, bent, joined and edited, and noise, through the
+  tokenizer, the splitter, the parser, the serializer, the validator and the CONTRL, with the
+  invariants of [Performance](../../docs/performance.md#fuzzing); 300 seeded runs of each property
+  here, 20,000 in the CI;
 - CONTRL: the CONTRL generated for each interchange the four CONTRL samples answer is the sample, byte
   for byte; the file it makes validates and reads back as what it says; UNB 0031, no UNB, no
   address, syntax and character set (a value the set cannot hold is replaced, not an exception),
@@ -706,8 +710,12 @@ pnpm --filter @libredi/edifact bench -- --size-mb=100 --runs=5 --no-baseline  # 
 
 It generates a deterministic ORDERS interchange (1,087 orders of 80 lines, 443,498 segments,
 9.25 MB, the shape measured in [languages](../../docs/research/languages.md)) and prints
-throughput and memory. MB means 10^6 bytes. There is no threshold yet: issue #54 adds fuzzing
-and a regression check in CI.
+throughput and memory. MB means 10^6 bytes. The thresholds are those of the
+[performance gate](../../docs/performance.md#the-gate), which compares a pull request with `main`
+on `bench/gate.ts` (the same figures, steadier and cheaper); `bench/per-message.ts` gives the CPU
+of one order, each on its own, with the 95th percentile of its best case (the pauses of the machine
+left out), the figure the rewrite triggers of the `translator` are checked with
+([ADR 11](../../docs/adr/0011-translator-language-checkpoint.md)).
 
 Measured on 2026-10-24, Node.js 26.12.1, AMD EPYC 9R45 (one core of a shared cloud machine, on a
 quiet moment; runs agree within 5 %, but expect other machines to differ):
