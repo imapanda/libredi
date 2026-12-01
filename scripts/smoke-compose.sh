@@ -47,6 +47,12 @@ published=$(echo "$ps_json" | jq -rs '[.[] | select(.Service != "proxy") | .Publ
 exposed=$(echo "$ps_json" | jq -rs '[.[] | select(.Service == "proxy") | .Publishers[]? | select(.PublishedPort != 0 and .URL != "127.0.0.1")] | length')
 [ "$exposed" -eq 0 ] || fail "the proxy listens on an interface other than 127.0.0.1"
 
+# Every container has a limit on memory, on CPU and on processes (compose.yaml).
+unlimited=$(docker compose ps --quiet | xargs docker inspect --format \
+  '{{index .Config.Labels "com.docker.compose.service"}} {{.HostConfig.Memory}} {{.HostConfig.NanoCpus}} {{.HostConfig.PidsLimit}}' |
+  awk '$2 + 0 <= 0 || $3 + 0 <= 0 || $4 == "<nil>" || $4 + 0 <= 0 { print $1 }' | sort -u | tr '\n' ' ')
+[ -z "$unlimited" ] || fail "containers without a limit on memory, CPU or processes: $unlimited"
+
 check_route() {
   path=$1
   expected=$2
