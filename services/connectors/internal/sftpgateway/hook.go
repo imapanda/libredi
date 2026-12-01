@@ -2,9 +2,10 @@
 // Libredi messages.
 //
 // SFTPGo runs an event rule on every upload into an "in" folder: an HTTP action posts the
-// file, as multipart form data, to Hook. Hook checks the caller, reads the file, and hands
-// it to an Intake (the api's message intake, POST /messages) with an idempotency key
-// derived from the user, the path and the content. It answers 2xx only once the intake
+// file, as multipart form data, to Hook. Hook checks the caller, writes the file to the
+// shared archive, and hands its reference to an Intake (the api's intake by reference,
+// POST /messages/archived) with an idempotency key derived from the user, the path and
+// the content. It answers 2xx only once the intake
 // recorded the message; only then does the next action of the rule move the file to
 // "in/.processed". On any other answer the file stays in "in", and sending it again gives
 // the same idempotency key, hence the same message: an upload produces one message, even
@@ -24,16 +25,20 @@ import (
 	"net/http"
 	"path"
 	"strings"
+
+	"github.com/imapanda/libredi/services/connectors/internal/archive"
 )
 
 // Upload is one file received by the SFTP gateway.
 type Upload struct {
-	User           string // SFTPGo user name, one per partner endpoint or ERP
-	Path           string // virtual path of the file, for example "/in/orders.edi"
-	FileName       string // base name of Path
-	Body           []byte
-	SHA256         string // hexadecimal SHA-256 of Body
+	User           string      // SFTPGo user name, one per partner endpoint or ERP
+	Path           string      // virtual path of the file, for example "/in/orders.edi"
+	FileName       string      // base name of Path
+	Ref            archive.Ref // where the bytes are in the shared archive
+	Size           int64
 	IdempotencyKey string // the same for every attempt of one upload
+
+	body []byte // read from the request, until it is archived
 }
 
 // Intake records a received file as a message, idempotently on Upload.IdempotencyKey, and
@@ -47,7 +52,8 @@ var ErrRejected = errors.New("sftpgateway: upload rejected")
 
 // Hook is the http.Handler SFTPGo's upload action calls.
 type Hook struct {
-	Intake Intake
+	Intake  Intake
+	Archive archive.Archive // the shared archive the api reads
 	// Username and Password are the HTTP basic credentials of SFTPGo's HTTP action
 	// (stored encrypted by SFTPGo). The password is compared in constant time.
 	Username string
@@ -88,6 +94,16 @@ func (h *Hook) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		problem(w, status)
 		return
 	}
+	ref, size, err := h.Archive.Put(r.Context(), bytes.NewReader(u.body))
+	switch {
+	case errors.Is(err, archive.ErrTooLarge):
+		problem(w, http.StatusRequestEntityTooLarge)
+		return
+	case err != nil:
+		problem(w, http.StatusServiceUnavailable)
+		return
+	}
+	u.Ref, u.Size, u.body = ref, size, nil
 	id, err := h.Intake.Receive(r.Context(), u)
 	switch {
 	case errors.Is(err, ErrRejected):
@@ -141,7 +157,7 @@ func readUpload(body io.Reader, contentType string, limit int64) (Upload, int) {
 			if n > limit {
 				return Upload{}, http.StatusRequestEntityTooLarge
 			}
-			u.Body, gotFile = buf.Bytes(), true
+			u.body, gotFile = buf.Bytes(), true
 		}
 		_ = part.Close()
 	}
@@ -149,9 +165,8 @@ func readUpload(body io.Reader, contentType string, limit int64) (Upload, int) {
 		return Upload{}, http.StatusBadRequest
 	}
 	u.FileName = path.Base(u.Path)
-	sum := sha256.Sum256(u.Body)
-	u.SHA256 = hex.EncodeToString(sum[:])
-	key := sha256.Sum256([]byte(u.User + "\x00" + u.Path + "\x00" + u.SHA256))
+	sum := sha256.Sum256(u.body)
+	key := sha256.Sum256([]byte(u.User + "\x00" + u.Path + "\x00" + hex.EncodeToString(sum[:])))
 	u.IdempotencyKey = "sftp:" + hex.EncodeToString(key[:])
 	return u, 0
 }

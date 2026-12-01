@@ -141,12 +141,13 @@ comes first ([architecture](architecture.md), "Archive first"):
    name, the virtual path and the file. It authenticates with HTTP basic credentials that
    SFTPGo stores encrypted.
 3. The hook (`services/connectors/internal/sftpgateway`) checks the credentials in
-   constant time, reads the file (50 MiB at most), and calls the api's intake,
-   `POST /messages` with the bytes as `application/octet-stream`, an operator token and an
-   `Idempotency-Key` derived from the user, the path and the SHA-256 of the content. SFTPGo
-   can only send files as multipart, which is why the hook sits in between.
-4. The api stores the bytes in the archive, records the message, and answers 2xx only after
-   that commit. The hook then answers 200, and the next actions of the rule create
+   constant time, reads the file (50 MiB at most), writes it to the shared archive, and
+   calls the api's intake by reference, `POST /messages/archived`, with an operator token,
+   the SHA-256, the size and an idempotency key derived from the user, the path and the
+   content. Only the reference travels to the api (ADR 10, section 4). SFTPGo can only
+   send files as multipart, which is why the hook sits in between.
+4. The api checks that the archive holds the object with that size, records the message,
+   and answers 2xx only after that commit. The hook then answers 200, and the next actions of the rule create
    `in/.processed/` and move the file there, under a name prefixed with the event time.
 5. On any other answer (`stop_on_failure`), the file stays in `in/`. Sending it again gives
    the same idempotency key, so the api returns the message it already recorded instead of

@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/imapanda/libredi/services/connectors/internal/archive"
 )
 
 // form builds the multipart body SFTPGo's HTTP action sends.
@@ -42,46 +44,61 @@ func post(t *testing.T, h http.Handler, user, pass string, body io.Reader, conte
 	return w
 }
 
-// fakeAPI follows the contract of POST /messages: 201 for a new idempotency key, 200 with
-// the same message for a known one.
+// fakeAPI follows POST /messages/archived: 422 unless the archive holds the object with
+// that size, 201 for a new idempotency key, 200 with the same message for a known one.
 type fakeAPI struct {
 	mu       sync.Mutex
+	archive  archive.Archive
 	byKey    map[string]string
-	requests []*http.Request
+	requests []archivedFile
 	fail     int
 }
 
 func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.requests = append(f.requests, r)
 	if f.fail > 0 {
 		f.fail--
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return
 	}
-	if r.Method != http.MethodPost || r.URL.Path != "/messages" || r.Header.Get("Authorization") != "Bearer test-token" ||
-		r.Header.Get("Content-Type") != "application/octet-stream" || r.URL.Query().Get("environment") != "test" {
+	var a archivedFile
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if r.Method != http.MethodPost || r.URL.Path != "/messages/archived" || r.Header.Get("Authorization") != "Bearer test-token" ||
+		dec.Decode(&a) != nil || a.Environment != "test" || a.ReceivedAt == "" {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
-	key := r.Header.Get("Idempotency-Key")
-	if id, ok := f.byKey[key]; ok {
+	obj, err := f.archive.Get(r.Context(), archive.Ref(a.ArchiveSha256))
+	if err != nil {
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		return
+	}
+	n, _ := io.Copy(io.Discard, obj)
+	_ = obj.Close()
+	if n != a.Size {
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		return
+	}
+	f.requests = append(f.requests, a)
+	if id, ok := f.byKey[a.IdempotencyKey]; ok {
 		w.WriteHeader(http.StatusOK)
 		_ = json.NewEncoder(w).Encode(map[string]string{"id": id})
 		return
 	}
 	id := "msg-" + string(rune('a'+len(f.byKey)))
-	f.byKey[key] = id
+	f.byKey[a.IdempotencyKey] = id
 	w.WriteHeader(http.StatusCreated)
 	_ = json.NewEncoder(w).Encode(map[string]string{"id": id})
 }
 
 func TestUploadBecomesOneMessageEvenWhenSentAgain(t *testing.T) {
-	api := &fakeAPI{byKey: map[string]string{}, fail: 1}
+	store := &archive.Memory{}
+	api := &fakeAPI{archive: store, byKey: map[string]string{}, fail: 1}
 	srv := httptest.NewServer(api)
 	defer srv.Close()
-	hook := &Hook{Username: "sftpgo", Password: []byte("hook-secret"),
+	hook := &Hook{Username: "sftpgo", Password: []byte("hook-secret"), Archive: store,
 		Intake: &APIIntake{BaseURL: srv.URL, Token: "test-token", Environment: "test", Partners: map[string]string{"acme": "p-1"}}}
 
 	var ids []string
@@ -104,9 +121,9 @@ func TestUploadBecomesOneMessageEvenWhenSentAgain(t *testing.T) {
 	if len(ids) != 2 || ids[0] != ids[1] || len(api.byKey) != 1 {
 		t.Fatalf("message ids %v, %d recorded; want one message", ids, len(api.byKey))
 	}
-	q := api.requests[len(api.requests)-1].URL.Query()
-	if q.Get("partnerId") != "p-1" || q.Get("fileName") != "orders.edi" {
-		t.Fatalf("query %v", q)
+	last := api.requests[len(api.requests)-1]
+	if last.PartnerID != "p-1" || last.RemoteName != "acme:/in/orders.edi" || last.Size != 13 || !strings.HasPrefix(last.IdempotencyKey, "sftp:") {
+		t.Fatalf("request %+v", last)
 	}
 
 	// Another file at the same path is another message.
@@ -122,7 +139,7 @@ func (f intakeFunc) Receive(ctx context.Context, u Upload) (string, error) { ret
 
 func TestHookRejections(t *testing.T) {
 	ok := intakeFunc(func(context.Context, Upload) (string, error) { return "m", nil })
-	hook := &Hook{Username: "sftpgo", Password: []byte("hook-secret"), MaxSize: 8, Intake: ok}
+	hook := &Hook{Username: "sftpgo", Password: []byte("hook-secret"), MaxSize: 8, Intake: ok, Archive: &archive.Memory{}}
 	body := func(user, path, content string) (io.Reader, string) {
 		b, ct := form(t, user, path, content)
 		return b, ct
@@ -149,13 +166,13 @@ func TestHookRejections(t *testing.T) {
 			t.Errorf("%s: status %d, want %d", c.name, got, c.want)
 		}
 	}
-	rejected := &Hook{Username: "sftpgo", Password: []byte("hook-secret"),
+	rejected := &Hook{Username: "sftpgo", Password: []byte("hook-secret"), Archive: &archive.Memory{},
 		Intake: intakeFunc(func(context.Context, Upload) (string, error) { return "", ErrRejected })}
 	b, ct := form(t, "u", "/in/a", "x")
 	if w := post(t, rejected, "sftpgo", "hook-secret", b, ct); w.Code != http.StatusUnprocessableEntity {
 		t.Errorf("rejected: status %d", w.Code)
 	}
-	empty := &Hook{Username: "sftpgo", Intake: ok}
+	empty := &Hook{Username: "sftpgo", Intake: ok, Archive: &archive.Memory{}}
 	b, ct = form(t, "u", "/in/a", "x")
 	if w := post(t, empty, "sftpgo", "", b, ct); w.Code != http.StatusUnauthorized {
 		t.Errorf("empty configured password accepted: %d", w.Code)
@@ -165,7 +182,7 @@ func TestHookRejections(t *testing.T) {
 func TestAPIIntakeClassifiesAnswers(t *testing.T) {
 	for status, rejected := range map[int]bool{400: true, 403: true, 409: true, 429: false, 500: false, 503: false} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }))
-		_, err := (&APIIntake{BaseURL: srv.URL, Environment: "test"}).Receive(t.Context(), Upload{FileName: "a"})
+		_, err := (&APIIntake{BaseURL: srv.URL, Environment: "test"}).Receive(t.Context(), Upload{FileName: "a", Ref: archive.Ref(strings.Repeat("0", 64)), Size: 1})
 		srv.Close()
 		if err == nil || errors.Is(err, ErrRejected) != rejected {
 			t.Errorf("status %d: got %v, rejected should be %v", status, err, rejected)

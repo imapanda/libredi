@@ -9,7 +9,6 @@ import (
 	"io"
 	"mime"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 )
@@ -18,8 +17,9 @@ func mimeParams(contentType string) (string, map[string]string, error) {
 	return mime.ParseMediaType(contentType)
 }
 
-// APIIntake is the Intake of the api service: POST /messages with the file as an
-// application/octet-stream body (the contract of the api's message intake, #273).
+// APIIntake is the Intake of the api service: POST /messages/archived, the intake by
+// reference (contracts/openapi/api.yaml, ArchivedFile). The file is already in the shared
+// archive; only its reference and size travel, and the api checks them (ADR 10, section 4).
 type APIIntake struct {
 	BaseURL     string // the api, for example "http://api:8080"
 	Token       string // API token of an operator, sent as a bearer token
@@ -27,23 +27,41 @@ type APIIntake struct {
 	// Partners maps an SFTPGo user name to a partner id. A user absent from the map is sent
 	// without partnerId; the api decides what an unknown partner means.
 	Partners map[string]string
-	Client   *http.Client // nil means a client with a 60 s timeout
+	Client   *http.Client     // nil means a client with a 60 s timeout
+	Now      func() time.Time // nil means time.Now
+}
+
+type archivedFile struct {
+	Environment    string `json:"environment"`
+	ArchiveSha256  string `json:"archiveSha256"`
+	Size           int64  `json:"size"`
+	ReceivedAt     string `json:"receivedAt"`
+	IdempotencyKey string `json:"idempotencyKey"`
+	EndpointID     string `json:"endpointId,omitempty"`
+	PartnerID      string `json:"partnerId,omitempty"`
+	RemoteName     string `json:"remoteName,omitempty"`
 }
 
 // Receive implements Intake.
 func (a *APIIntake) Receive(ctx context.Context, u Upload) (string, error) {
-	q := url.Values{"environment": {a.Environment}, "fileName": {u.FileName}}
-	if id, ok := a.Partners[u.User]; ok {
-		q.Set("partnerId", id)
+	now := a.Now
+	if now == nil {
+		now = time.Now
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		strings.TrimSuffix(a.BaseURL, "/")+"/messages?"+q.Encode(), bytes.NewReader(u.Body))
+	body, err := json.Marshal(archivedFile{
+		Environment: a.Environment, ArchiveSha256: string(u.Ref), Size: u.Size,
+		ReceivedAt: now().UTC().Format(time.RFC3339Nano), IdempotencyKey: u.IdempotencyKey,
+		EndpointID: "sftp-gateway", PartnerID: a.Partners[u.User], RemoteName: u.User + ":" + u.Path,
+	})
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", ErrRejected, err)
 	}
-	req.Header.Set("Content-Type", "application/octet-stream")
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimSuffix(a.BaseURL, "/")+"/messages/archived", bytes.NewReader(body))
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", ErrRejected, err)
+	}
+	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+a.Token)
-	req.Header.Set("Idempotency-Key", u.IdempotencyKey)
 	client := a.Client
 	if client == nil {
 		client = &http.Client{Timeout: 60 * time.Second}
@@ -53,13 +71,13 @@ func (a *APIIntake) Receive(ctx context.Context, u Upload) (string, error) {
 		return "", err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	answer, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	switch {
 	case resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusCreated:
 		var m struct {
 			ID string `json:"id"`
 		}
-		if err := json.Unmarshal(body, &m); err != nil || m.ID == "" {
+		if err := json.Unmarshal(answer, &m); err != nil || m.ID == "" {
 			return "", errors.New("intake: answer without a message id")
 		}
 		return m.ID, nil
