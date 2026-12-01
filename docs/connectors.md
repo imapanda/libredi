@@ -21,7 +21,7 @@ the file: each is `{"env": "NAME"}` or `{"file": "/run/secrets/name"}`.
 | `database` | PostgreSQL with pgmq: leases shared by the replicas, and the `transport.deliver` queue. Without it, leases hold in one process only: run a single replica |
 | `archiveDir` | The shared archive volume, with the layout of `@libredi/archive` |
 | `intake` | `url`, `token` (an operator API token) and `environment` of the api, whose `POST /messages/archived` records received files. Required when an endpoint polls |
-| `deliver` | Takes `transport.deliver` jobs from `queue` (`connectors_deliver` by default) with `concurrency` workers. Needs `database` |
+| `deliver` | Takes `transport.deliver` jobs from `queue` (`connectors_deliver` by default) with `concurrency` workers. Needs `database`. The queues (`connectors_deliver`, its `_dlq`, and `worker_events` for the results) are created by the database migrations; the service checks they exist at start-up and stops with their names if not |
 | `endpoints` | The endpoints, below |
 
 ## Endpoints

@@ -31,7 +31,9 @@ func tables(queue string) (q, a string, err error) {
 
 func seconds(d time.Duration) float64 { return d.Seconds() }
 
-// Create creates the queue and its dead-letter queue if they do not exist.
+// Create creates the queue and its dead-letter queue if they do not exist. It is for
+// tests and development: in a deployment the database migrations create the queues and
+// grant the services their rights, and a service only checks them (CheckQueues).
 func (p *Postgres) Create(ctx context.Context, queue string) error {
 	if err := checkWithDeadLetter(queue); err != nil {
 		return err
@@ -180,14 +182,31 @@ func sendAll(ctx context.Context, tx pgx.Tx, out []Outgoing) error {
 	return nil
 }
 
-// Ensure creates a queue if it does not exist, without a dead-letter queue: for a queue
-// this service only sends to.
-func (p *Postgres) Ensure(ctx context.Context, queue string) error {
-	if err := CheckQueue(queue); err != nil {
-		return err
+// ErrMissingQueue means a queue the service needs does not exist in the database.
+var ErrMissingQueue = errors.New("jobs: queue missing")
+
+// CheckQueues verifies that the queues exist, without creating them: queues are created
+// by the database migrations, with their privileges, and a service role may not create
+// them. to_regclass needs no privilege on the tables themselves.
+func (p *Postgres) CheckQueues(ctx context.Context, queues ...string) error {
+	var missing []string
+	for _, queue := range queues {
+		q, _, err := tables(queue)
+		if err != nil {
+			return err
+		}
+		var exists bool
+		if err := p.Pool.QueryRow(ctx, "select to_regclass($1) is not null", q).Scan(&exists); err != nil {
+			return fmt.Errorf("jobs: check queue %s: %w", queue, err)
+		}
+		if !exists {
+			missing = append(missing, queue)
+		}
 	}
-	_, err := p.Pool.Exec(ctx, "select pgmq.create($1)", queue)
-	return err
+	if len(missing) > 0 {
+		return fmt.Errorf("%w: %v; the database migrations create them (pgmq.create), run them first", ErrMissingQueue, missing)
+	}
+	return nil
 }
 
 // DeadLetter implements Queue: in one transaction, the job is archived and a DeadLetter
