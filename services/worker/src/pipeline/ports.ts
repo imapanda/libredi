@@ -38,6 +38,8 @@ export interface StoredMessage {
 export interface OutputFile {
   readonly name: string;
   readonly sha256: string;
+  /** In bytes: the database records it with the archived object. */
+  readonly size?: number;
   /** The connectors delivered it (transport.result). */
   readonly delivered?: boolean;
 }

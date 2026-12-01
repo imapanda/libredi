@@ -233,6 +233,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
       const output: OutputFile = {
         name: `${reference}.contrl.edi`,
         sha256: await archive.put(interchange.contrl),
+        size: interchange.contrl.length,
       };
       await deliver(client, job, flow.acknowledgements.endpoint, output, "application/EDIFACT");
     }
@@ -403,7 +404,11 @@ export function createPipeline(dependencies: PipelineDependencies) {
     }
     const reference = await dependencies.references.allocate(client, flow, message.environment);
     const bytes = write(reference);
-    const output: OutputFile = { name: `${reference}.edi`, sha256: await archive.put(bytes) };
+    const output: OutputFile = {
+      name: `${reference}.edi`,
+      sha256: await archive.put(bytes),
+      size: bytes.length,
+    };
     if (!(await store.setOutputs(client, message.id, [output]))) return;
     // What the partner's CONTRL will name: the reference, the parties and the messages.
     await store.setSent(client, message.id, {
@@ -447,7 +452,11 @@ export function createPipeline(dependencies: PipelineDependencies) {
     }
     const outputs: OutputFile[] = [];
     for (const file of files)
-      outputs.push({ name: file.name, sha256: await archive.put(file.bytes) });
+      outputs.push({
+        name: file.name,
+        sha256: await archive.put(file.bytes),
+        size: file.bytes.length,
+      });
     if (!(await store.setOutputs(client, message.id, outputs))) return;
     for (const output of outputs) await deliver(client, job, flow.endpoint, output);
   }
