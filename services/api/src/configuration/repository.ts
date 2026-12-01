@@ -1,0 +1,121 @@
+import {
+  type Endpoint,
+  type Flow,
+  flowKey,
+  type Mapping,
+  type MappingVersion,
+  type Partner,
+} from "./model.ts";
+
+/**
+ * Where the configuration is kept. The in-memory implementation serves tests and the first
+ * releases; the PostgreSQL one writes the tables of PR #237, and runs `transaction` as one
+ * database transaction, so that a promotion is all or nothing.
+ */
+export interface ConfigurationRepository {
+  transaction<T>(work: () => Promise<T>): Promise<T>;
+  nextId(): Promise<string>;
+
+  listPartners(): Promise<Partner[]>;
+  getPartner(id: string): Promise<Partner | undefined>;
+  savePartner(partner: Partner): Promise<void>;
+
+  listEndpoints(environment: string): Promise<Endpoint[]>;
+  getEndpoint(environment: string, id: string): Promise<Endpoint | undefined>;
+  saveEndpoint(endpoint: Endpoint): Promise<void>;
+
+  listMappings(): Promise<Mapping[]>;
+  getMapping(id: string): Promise<Mapping | undefined>;
+  saveMapping(mapping: Mapping): Promise<void>;
+  listVersions(mappingId: string): Promise<MappingVersion[]>;
+  getVersion(mappingId: string, version: number): Promise<MappingVersion | undefined>;
+  saveVersion(version: MappingVersion): Promise<void>;
+
+  listFlows(environment: string): Promise<Flow[]>;
+  getFlow(environment: string, id: string): Promise<Flow | undefined>;
+  saveFlow(flow: Flow): Promise<void>;
+}
+
+const byName = <T extends { name: string }>(a: T, b: T) => a.name.localeCompare(b.name);
+
+export class InMemoryConfigurationRepository implements ConfigurationRepository {
+  #counter = 0;
+  readonly #partners = new Map<string, Partner>();
+  readonly #endpoints = new Map<string, Endpoint>();
+  readonly #mappings = new Map<string, Mapping>();
+  readonly #versions = new Map<string, MappingVersion>();
+  readonly #flows = new Map<string, Flow>();
+  #queue: Promise<unknown> = Promise.resolve();
+
+  /** One at a time: what a transaction reads cannot change before it writes. */
+  transaction<T>(work: () => Promise<T>): Promise<T> {
+    const result = this.#queue.then(work);
+    this.#queue = result.catch(() => undefined);
+    return result;
+  }
+
+  async nextId(): Promise<string> {
+    this.#counter += 1;
+    return String(this.#counter);
+  }
+
+  async listPartners() {
+    return [...this.#partners.values()].sort(byName);
+  }
+  async getPartner(id: string) {
+    return this.#partners.get(id);
+  }
+  async savePartner(partner: Partner) {
+    this.#partners.set(partner.id, partner);
+  }
+
+  async listEndpoints(environment: string) {
+    return [...this.#endpoints.values()].filter((e) => e.environment === environment).sort(byName);
+  }
+  async getEndpoint(environment: string, id: string) {
+    const endpoint = this.#endpoints.get(id);
+    return endpoint?.environment === environment ? endpoint : undefined;
+  }
+  async saveEndpoint(endpoint: Endpoint) {
+    this.#endpoints.set(endpoint.id, endpoint);
+  }
+
+  async listMappings() {
+    return [...this.#mappings.values()].sort(byName);
+  }
+  async getMapping(id: string) {
+    return this.#mappings.get(id);
+  }
+  async saveMapping(mapping: Mapping) {
+    this.#mappings.set(mapping.id, mapping);
+  }
+  async listVersions(mappingId: string) {
+    return [...this.#versions.values()]
+      .filter((v) => v.mappingId === mappingId)
+      .sort((a, b) => b.version - a.version);
+  }
+  async getVersion(mappingId: string, version: number) {
+    return this.#versions.get(JSON.stringify([mappingId, version]));
+  }
+  async saveVersion(version: MappingVersion) {
+    this.#versions.set(JSON.stringify([version.mappingId, version.version]), version);
+  }
+
+  async listFlows(environment: string) {
+    return [...this.#flows.values()].filter((f) => f.environment === environment).sort(byName);
+  }
+  async getFlow(environment: string, id: string) {
+    const flow = this.#flows.get(id);
+    return flow?.environment === environment ? flow : undefined;
+  }
+  async saveFlow(flow: Flow) {
+    const same = [...this.#flows.values()].find(
+      (other) =>
+        other.id !== flow.id &&
+        other.environment === flow.environment &&
+        flowKey(other) === flowKey(flow),
+    );
+    if (same !== undefined) throw new Error(`flow ${same.id} already handles this message`);
+    this.#flows.set(flow.id, flow);
+  }
+}

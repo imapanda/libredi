@@ -102,6 +102,19 @@ export const openapi: { readonly [key: string]: unknown } = ${JSON.stringify(ope
 `);
 }
 
+/**
+ * TypeScript source that holds the JSON Schema of mappings as data, so that the api validates a
+ * mapping revision without reading contracts/ at run time.
+ */
+export function generateMappingSchema(
+  schema: unknown = loadJson("mapping/mapping.schema.json"),
+): Promise<string> {
+  return Promise.resolve(`${banner("The JSON Schema of mappings, as data.", "contracts/mapping/mapping.schema.json")}
+
+export const mappingSchema: { readonly [key: string]: unknown } = ${JSON.stringify(schema, null, 2)};
+`);
+}
+
 /** TypeScript source for the envelope of the jobs in the queue. */
 export async function generateJobTypes(
   envelope: unknown = loadJson("jobs/job-envelope.schema.json"),
@@ -119,6 +132,7 @@ export const GENERATED = [
   { file: "api.ts", generate: generateApiTypes },
   { file: "jobs.ts", generate: generateJobTypes },
   { file: "openapi.ts", generate: generateOpenApiDocument },
+  { file: "mapping-schema.ts", generate: generateMappingSchema },
 ].map((entry) => ({ ...entry, path: `${generatedDir}${entry.file}` }));
 
 if (import.meta.main) {

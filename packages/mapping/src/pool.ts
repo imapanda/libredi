@@ -17,6 +17,11 @@ export interface PoolOptions {
    * that does not end, such as a regular expression that backtracks. Default 100.
    */
   readonly graceMs?: number;
+  /**
+   * The worker's script. Default: `worker.ts` next to this file. A service bundled with esbuild
+   * bundles `worker.ts` as a second entry point and gives its location here.
+   */
+  readonly workerUrl?: URL;
 }
 
 /** Runs mappings in worker threads that can be stopped: Node.js only. */
@@ -52,6 +57,7 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
   const limits: Limits = { ...DEFAULT_LIMITS, ...options.limits };
   const memoryMb = options.memoryMb ?? 128;
   const graceMs = options.graceMs ?? 100;
+  const workerUrl = options.workerUrl ?? new URL("./worker.ts", import.meta.url);
   if (!Number.isSafeInteger(size) || size < 1) {
     throw new RangeError(`The pool needs at least one worker, not ${size}`);
   }
@@ -81,7 +87,7 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
   };
 
   const start = (): Slot => {
-    const worker = new Worker(new URL("./worker.ts", import.meta.url), {
+    const worker = new Worker(workerUrl, {
       workerData: limits,
       resourceLimits: { maxOldGenerationSizeMb: memoryMb },
     });
