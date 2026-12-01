@@ -8,11 +8,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"regexp"
 	"time"
 
 	"github.com/imapanda/libredi/services/connectors/internal/dropfolder"
+	"github.com/imapanda/libredi/services/connectors/internal/egress"
 	"github.com/imapanda/libredi/services/connectors/internal/email"
 	"github.com/imapanda/libredi/services/connectors/internal/remote"
 	"github.com/imapanda/libredi/services/connectors/internal/secret"
@@ -50,11 +52,31 @@ type Config struct {
 	// Intake is where received files go: the api's message intake.
 	Intake *IntakeConfig `json:"intake,omitempty"`
 	// Deliver configures the consumer of transport.deliver jobs; it needs Database.
-	Deliver   *DeliverConfig `json:"deliver,omitempty"`
-	Endpoints []Endpoint     `json:"endpoints"`
+	Deliver *DeliverConfig `json:"deliver,omitempty"`
+	// CertificateCheck sets the checks of TLS certificates and SSH host keys.
+	CertificateCheck *CertCheckConfig `json:"certificateCheck,omitempty"`
+	Endpoints        []Endpoint       `json:"endpoints"`
 	// SFTPGateway serves the hook of SFTPGo's upload action at /hooks/sftpgo/upload
 	// (docs/sftp-gateway.md); it needs Intake.
 	SFTPGateway *SFTPGatewayConfig `json:"sftpGateway,omitempty"`
+	// Egress opens exceptions to the destination guard (internal/egress): connections to
+	// endpoints never reach loopback, private, link-local, metadata or reserved addresses
+	// unless a CIDR, an address or a host name of Allow covers them.
+	Egress *EgressConfig `json:"egress,omitempty"`
+}
+
+// EgressConfig lists the internal destinations endpoints may reach, such as an ERP on
+// the private network: CIDRs ("10.20.0.0/16"), addresses or host names ("erp.internal").
+type EgressConfig struct {
+	Allow []string `json:"allow"`
+}
+
+// EgressPolicy is the destination guard for the endpoints of this configuration.
+func (c *Config) EgressPolicy() (egress.Policy, error) {
+	if c.Egress == nil {
+		return egress.Policy{}, nil
+	}
+	return egress.ParseAllow(c.Egress.Allow)
 }
 
 // SFTPGatewayConfig holds the HTTP basic credentials SFTPGo's upload action sends, and
@@ -152,6 +174,17 @@ func (c *Config) Validate() error {
 	if c.ArchiveDir == "" {
 		errs = append(errs, errors.New("archiveDir is required"))
 	}
+	if cc := c.CertificateCheck; cc != nil && !cc.Off {
+		if cc.Interval != 0 && cc.Interval < Duration(time.Minute) {
+			errs = append(errs, errors.New("certificateCheck.interval must be at least 1m"))
+		}
+		if cc.Environment != "" && cc.Environment != "test" && cc.Environment != "production" {
+			errs = append(errs, errors.New("certificateCheck.environment must be test or production"))
+		}
+		if u, err := url.Parse(cc.ConsoleURL); cc.ConsoleURL != "" && (err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "") {
+			errs = append(errs, errors.New("certificateCheck.consoleUrl must be an http or https URL"))
+		}
+	}
 	if c.Deliver != nil && c.Database.IsZero() {
 		errs = append(errs, errors.New("deliver needs database"))
 	}
@@ -166,6 +199,9 @@ func (c *Config) Validate() error {
 			errs = append(errs, errors.New("sftpGateway needs username"))
 		}
 		errs = append(errs, g.Password.Validate())
+	}
+	if _, err := c.EgressPolicy(); err != nil {
+		errs = append(errs, err)
 	}
 	if c.Intake != nil {
 		if c.Intake.URL == "" || c.Intake.Environment == "" {
