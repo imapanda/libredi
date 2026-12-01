@@ -279,3 +279,10 @@ code.wrap,
 .steps .step-failed {
   font-weight: 600;
 }
+
+/* A row that the promotion changes: marked by its "Changes" cell, and in bold for the eye. */
+tr.changed th,
+tr.changed td {
+  font-weight: 600;
+  background: var(--color-surface);
+}

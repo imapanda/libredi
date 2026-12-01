@@ -40,6 +40,8 @@ export interface LibrediApi {
   updateFlow(input: { params: { environment: string; id: string }; body: Schemas["FlowUpdate"] }, options?: CallOptions): Promise<Schemas["Flow"]>;
   /** Promote a flow to production. */
   promoteFlow(input: { params: { environment: string; id: string } }, options?: CallOptions): Promise<Schemas["PromotionResult"]>;
+  /** Check a promotion without promoting. */
+  checkFlowPromotion(input: { params: { environment: string; id: string } }, options?: CallOptions): Promise<Schemas["PromotionReport"]>;
   /** Liveness of the process. */
   getHealth(options?: CallOptions): Promise<Schemas["Health"]>;
   /** List the mappings. */
@@ -96,6 +98,7 @@ export function bindOperations(transport: Transport): LibrediApi {
     createFlow: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/flows", statuses: [201] }, input, options),
     updateFlow: (input, options) => transport.call({ method: "PATCH", path: "/environments/{environment}/flows/{id}", statuses: [200] }, input, options),
     promoteFlow: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/flows/{id}/promotion", statuses: [200] }, input, options),
+    checkFlowPromotion: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/flows/{id}/promotion/check", statuses: [200] }, input, options),
     getHealth: (options) => transport.call({ method: "GET", path: "/healthz", statuses: [200] }, undefined, options),
     listMappings: (options) => transport.call({ method: "GET", path: "/mappings", statuses: [200] }, undefined, options),
     createMapping: (input, options) => transport.call({ method: "POST", path: "/mappings", statuses: [201] }, input, options),
