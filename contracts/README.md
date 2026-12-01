@@ -6,6 +6,7 @@ them. A service in any language reads these files; none of them is generated fro
 | Path | Describes | Used for |
 | --- | --- | --- |
 | [`openapi/api.yaml`](openapi/api.yaml) | The REST API of the `api` service (OpenAPI 3.1) | Synchronous calls between services, the web console and the MCP server |
+| [`openapi/translator.yaml`](openapi/translator.yaml) | The REST interface of the `translator` service (OpenAPI 3.1): run a mapping on a document of the archive. See [its guide](../docs/translator.md) | Synchronous calls from the `worker` |
 | [`jobs/job-envelope.schema.json`](jobs/job-envelope.schema.json) | The envelope of every job in the PostgreSQL queue (JSON Schema 2020-12) | Asynchronous steps, through pgmq |
 | [`alerts/alert-event.schema.json`](alerts/alert-event.schema.json) | What Libredi sends when a message needs attention: the body of a webhook alert, which the connectors post with their signed webhook (JSON Schema 2020-12). See [`packages/alerts`](../packages/alerts/README.md) | Webhook receivers (chat, ticketing, monitoring) and the alert emails |
 | [`canonical/`](canonical/README.md) | The neutral order, order response, despatch advice and invoice (JSON Schema 2020-12, versioned) | The documents partner mappings produce and ERP exports read |
