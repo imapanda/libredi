@@ -250,6 +250,34 @@ describe.skipIf(TEST_DATABASE_URL === "")("the stores of the services", () => {
       expiresAt: null,
       revokedAt: null,
       bootstrap: false,
+      environments: ["test"],
+    });
+
+    it("keeps the environments of a token: test only by default, both for the bootstrap token (#361)", async () => {
+      await as("libredi_api", async (client) => {
+        const repository = new PgTokenRepository(client);
+        const { environments: _none, ...plain } = token("env-default", "2026-01-01T00:00:00Z");
+        await repository.insert(plain);
+        await repository.insert({ ...plain, id: "env-boot", bootstrap: true });
+        await repository.insert({ ...plain, id: "env-prod", environments: ["production"] });
+        expect((await repository.findById("env-default"))?.environments).toEqual(["test"]);
+        expect((await repository.findById("env-boot"))?.environments).toEqual([
+          "test",
+          "production",
+        ]);
+        expect((await repository.findById("env-prod"))?.environments).toEqual(["production"]);
+      });
+      for (const environments of [[], ["staging"]]) {
+        await expect(
+          as("libredi_api", (client) =>
+            new PgTokenRepository(client).insert({
+              ...token(`env-${environments.length}`, "2026-01-01T00:00:00Z"),
+              environments: environments as never,
+            }),
+          ),
+        ).rejects.toThrow(/check constraint/);
+      }
+      await pool.query("DELETE FROM api.tokens WHERE id LIKE 'env-%'");
     });
 
     it("behaves as the in-memory repository of the api (repository.test.ts of #264)", async () => {

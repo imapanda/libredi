@@ -30,6 +30,20 @@ import {
  */
 
 const UNIQUE_VIOLATION = "23505";
+
+/**
+ * A message with the same content was recorded at the same moment (the unique index
+ * `messages_same_content`): this one is its duplicate. The intake records it as such (#327 review,
+ * point 5; the api moves this error to messages/ports.ts).
+ */
+export class ContentTaken extends Error {
+  override readonly name = "ContentTaken";
+  readonly existingId: string;
+  constructor(existingId: string) {
+    super(`a message with the same content was recorded at the same moment: ${existingId}`);
+    this.existingId = existingId;
+  }
+}
 const ROW_ID = /^[1-9][0-9]{0,18}$/;
 const rowId = (value: string | null): string | null =>
   value !== null && ROW_ID.test(value) ? value : null;
@@ -87,10 +101,10 @@ export class PgMessageRepository implements MessageRepository {
         "INSERT INTO api.archive_objects (sha256, size) VALUES (decode($1, 'hex'), $2) ON CONFLICT DO NOTHING",
         [value.fileSha256, value.size],
       );
-      // INTEGRATION PATCH (#325, to be decided in the api's intake, #317): the flow of the
-      // message, and its direction and partner, from the endpoint it came from (by id or by name,
-      // as the connectors name endpoints): an ERP folder feeds an outbound flow. Without an
-      // endpoint flow, the only flow of the partner in the direction the intake gave.
+      // The direction is the intake's (#326), stored as it answered it. The intake gives no flow
+      // yet: the flow is the endpoint's (by id or by name, as the connectors name endpoints) in
+      // that direction, or else the partner's only flow in that direction. The partner is the
+      // intake's; when it gives none (a file from the ERP), the flow's, which numbering needs.
       // The column of the idempotency key comes with the schema of #237: named only when a key is
       // given, so that an intake without one works on the schema of main.
       const [keyColumn, keyValue] =
@@ -99,13 +113,13 @@ export class PgMessageRepository implements MessageRepository {
         `WITH env AS (SELECT id FROM api.environments WHERE key = $2),
             ep AS (SELECT en.id FROM api.endpoints en JOIN env ON en.environment_id = env.id
                   WHERE en.id::text = $5 OR en.name = $5 LIMIT 1),
-            fl AS (SELECT f.id, f.direction, f.partner_id FROM api.flows f JOIN env ON f.environment_id = env.id
-                  WHERE f.enabled AND f.source_endpoint_id = (SELECT id FROM ep) LIMIT 1),
+            fl AS (SELECT f.id, f.partner_id FROM api.flows f JOIN env ON f.environment_id = env.id
+                  WHERE f.enabled AND f.direction = $3 AND f.source_endpoint_id = (SELECT id FROM ep) LIMIT 1),
             fallback AS (SELECT min(f.id) AS id FROM api.flows f JOIN env ON f.environment_id = env.id
                   WHERE f.enabled AND f.direction = $3 AND f.partner_id = $4::bigint HAVING count(*) = 1)
           INSERT INTO api.messages (id, environment_id, direction, partner_id, endpoint_id, flow_id,
             file_sha256, file_name, state, duplicate_of, received_at${keyColumn})
-          SELECT $1, env.id, coalesce((SELECT direction FROM fl), $3),
+          SELECT $1, env.id, $3,
             coalesce($4::bigint, (SELECT partner_id FROM fl)), (SELECT id FROM ep),
             coalesce((SELECT id FROM fl), (SELECT id FROM fallback)),
             decode($6, 'hex'), $7, $8, $9, $10${keyValue}
@@ -135,6 +149,19 @@ export class PgMessageRepository implements MessageRepository {
       ) {
         const earlier = await this.findByIdempotencyKey(value.environment, idempotencyKey);
         if (earlier !== undefined) throw new IdempotencyKeyTaken(earlier.id);
+      }
+      if (code === UNIQUE_VIOLATION && constraint === "messages_same_content") {
+        // The same file, from the same partner and direction, recorded at the same moment by
+        // another request: the original is that one.
+        const [original] = (
+          await this.#pool.query<{ id: string }>(
+            `SELECT m.id FROM api.messages m JOIN api.environments e ON e.id = m.environment_id
+              WHERE e.key = $1 AND m.direction = $2 AND m.partner_id IS NOT DISTINCT FROM $3::bigint
+                AND m.file_sha256 = decode($4, 'hex') AND m.duplicate_of IS NULL`,
+            [value.environment, value.direction, rowId(value.partnerId), value.fileSha256],
+          )
+        ).rows;
+        if (original !== undefined) throw new ContentTaken(original.id);
       }
       throw error;
     } finally {

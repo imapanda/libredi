@@ -7,6 +7,7 @@ import { describeTokenRepository } from "../auth/repository.test.ts";
 import { IdempotencyKeyTaken, type StoredMessage } from "../messages/repository.ts";
 import { uuidv7 } from "../messages/uuid.ts";
 import {
+  ContentTaken,
   PgDuplicateCheck,
   PgEndpointDirectory,
   PgMessageRepository,
@@ -101,16 +102,38 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
       expect(await messages.findById(uuidv7(Date.now()))).toBeUndefined();
     });
 
-    it("gives the message the flow of its endpoint, named or by id, and that flow's direction", async () => {
+    it("stores the direction the intake gives, with the flow of the endpoint in that direction", async () => {
       const messages = new PgMessageRepository(api);
       const fromPartner = message({ endpointId: "partner-drop", partnerId: null });
       await messages.insert(fromPartner);
       expect(await flowOf(fromPartner.id)).toEqual({ name: "orders", direction: "inbound" });
 
-      const fromErp = message({ endpointId: "erp-despatch", partnerId: null });
+      // The ERP's file is outbound because the intake says so (#326), not because of its flow.
+      const fromErp = message({
+        endpointId: "erp-despatch",
+        partnerId: null,
+        direction: "outbound",
+      });
       await messages.insert(fromErp);
       expect(await flowOf(fromErp.id)).toEqual({ name: "despatch", direction: "outbound" });
       expect((await messages.findById(fromErp.id))?.partnerId).toBe(partner);
+
+      // A direction the flow of the endpoint does not have: stored as given, without that flow.
+      const odd = message({ endpointId: "erp-despatch", partnerId: null, direction: "inbound" });
+      await messages.insert(odd);
+      expect((await flowOf(odd.id)).direction).toBe("inbound");
+      expect((await flowOf(odd.id)).name).not.toBe("despatch");
+    });
+
+    it("names the original when the same content is recorded at the same moment (ContentTaken)", async () => {
+      const messages = new PgMessageRepository(api);
+      const first = message();
+      await messages.insert(first);
+      const error = await messages
+        .insert({ ...first, id: uuidv7(Date.now()) })
+        .catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(ContentTaken);
+      expect((error as ContentTaken).existingId).toBe(first.id);
     });
 
     it("falls back to the only flow of the partner in the direction given, without an endpoint", async () => {
@@ -238,8 +261,37 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
     });
   });
 
+  // Until #361 is merged here, StoredToken has no environments: the shared behaviour is compared
+  // without them, and the column is checked on its own below. Remove the wrapper with #361.
   describeTokenRepository("PostgreSQL", async () => {
     await owner.query("DELETE FROM api.tokens");
-    return new PgTokens(api);
+    const tokens = new PgTokens(api);
+    const strip = <T>(value: T): T => {
+      if (value === undefined) return value;
+      const { environments: _environments, ...rest } = value as Record<string, unknown>;
+      return rest as T;
+    };
+    return {
+      insert: (token) => tokens.insert(token),
+      findById: async (id) => strip(await tokens.findById(id)),
+      list: async () => (await tokens.list()).map(strip),
+      revoke: async (id, at) => strip(await tokens.revoke(id, at)),
+    };
+  });
+
+  it("keeps the environments of a token, as the api of #361 gives them", async () => {
+    const tokens = new PgTokens(api);
+    const base = {
+      id: "envs",
+      name: "envs",
+      role: "operator" as const,
+      secretHash: "1".repeat(64),
+      createdAt: new Date("2026-01-01T00:00:00Z"),
+      expiresAt: null,
+      revokedAt: null,
+      bootstrap: false,
+    };
+    await tokens.insert({ ...base, environments: ["test", "production"] } as never);
+    expect(await tokens.findById("envs")).toMatchObject({ environments: ["test", "production"] });
   });
 });
