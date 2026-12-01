@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"regexp"
 	"time"
@@ -51,8 +52,10 @@ type Config struct {
 	// Intake is where received files go: the api's message intake.
 	Intake *IntakeConfig `json:"intake,omitempty"`
 	// Deliver configures the consumer of transport.deliver jobs; it needs Database.
-	Deliver   *DeliverConfig `json:"deliver,omitempty"`
-	Endpoints []Endpoint     `json:"endpoints"`
+	Deliver *DeliverConfig `json:"deliver,omitempty"`
+	// CertificateCheck sets the checks of TLS certificates and SSH host keys.
+	CertificateCheck *CertCheckConfig `json:"certificateCheck,omitempty"`
+	Endpoints        []Endpoint       `json:"endpoints"`
 	// SFTPGateway serves the hook of SFTPGo's upload action at /hooks/sftpgo/upload
 	// (docs/sftp-gateway.md); it needs Intake.
 	SFTPGateway *SFTPGatewayConfig `json:"sftpGateway,omitempty"`
@@ -170,6 +173,17 @@ func (c *Config) Validate() error {
 	var errs []error
 	if c.ArchiveDir == "" {
 		errs = append(errs, errors.New("archiveDir is required"))
+	}
+	if cc := c.CertificateCheck; cc != nil && !cc.Off {
+		if cc.Interval != 0 && cc.Interval < Duration(time.Minute) {
+			errs = append(errs, errors.New("certificateCheck.interval must be at least 1m"))
+		}
+		if cc.Environment != "" && cc.Environment != "test" && cc.Environment != "production" {
+			errs = append(errs, errors.New("certificateCheck.environment must be test or production"))
+		}
+		if u, err := url.Parse(cc.ConsoleURL); cc.ConsoleURL != "" && (err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "") {
+			errs = append(errs, errors.New("certificateCheck.consoleUrl must be an http or https URL"))
+		}
 	}
 	if c.Deliver != nil && c.Database.IsZero() {
 		errs = append(errs, errors.New("deliver needs database"))
