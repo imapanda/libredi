@@ -115,11 +115,9 @@ proxy or tunnel in front of it, with TLS and access control, and add its host na
 
 ### Backup
 
-The state is the PostgreSQL database. Until the backup tooling of milestone 7, a dump does it:
-
-```bash
-docker compose exec -T postgres pg_dump --username=libredi --format=custom libredi > libredi.dump
-```
+The state is the PostgreSQL database, and the archive once there is one.
+`scripts/backup.sh` and `scripts/restore.sh` back them up and restore them, checking every file:
+see [Backup and restore](backup.md).
 
 ### Remove
 

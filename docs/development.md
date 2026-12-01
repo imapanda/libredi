@@ -24,7 +24,7 @@ pnpm install                              # all TypeScript packages and services
 pnpm verify                               # Biome, typecheck, tests
 
 scripts/init-env.sh                       # once: creates .env with a random database password
-docker compose up --build --wait          # PostgreSQL + pgmq, five services, reverse proxy
+docker compose up --build --wait          # PostgreSQL + pgmq, six services, reverse proxy
 curl http://127.0.0.1:8080/api/healthz    # {"status":"ok","service":"api"}
 
 docker compose up --wait --scale worker=5 # five workers; --scale translator=2 works too
@@ -47,6 +47,7 @@ access; only `connectors` can reach partners. `scripts/smoke-compose.sh` checks 
 | Path | Content |
 | --- | --- |
 | `services/api`, `worker`, `translator`, `mcp` | TypeScript services. Each has its `Dockerfile`, a `src/main.ts` entry point and tests. |
+| `services/web` | The console: a React single-page app (Vite, TanStack Router and Query, the generated API client, English and French), built into static files that a small Node.js server on the service kit serves (`server/`: `/healthz`, the files, the page for every other path, security headers). The proxy sends it every path but `/api` and `/mcp`. |
 | `services/connectors` | Go service, with its own `go.mod` and `Dockerfile`. |
 | `packages/service-kit` | Shared runtime of the TypeScript services: `/healthz`, port handling, graceful shutdown. |
 | `packages/contracts` | Tests that check that the files in `contracts/` are valid, and the TypeScript types generated from them (`@libredi/contracts/canonical/v1`, `/api`, `/jobs`), plus the OpenAPI document as data (`/openapi`). Each service tests its own responses against the contracts. |
@@ -64,7 +65,7 @@ access; only `connectors` can reach partners. `scripts/smoke-compose.sh` checks 
 | `infra/postgres`, `infra/caddy` | Image of PostgreSQL with pgmq; configuration of the reverse proxy. |
 | `compose.yaml`, `.env.example` | The stack on one machine. |
 | `tools/codegen` | Go module that pins the generators of the Go code (`oapi-codegen`, `go-jsonschema`). |
-| `scripts/` | `init-env.sh`, `new-admin-token.sh`, `check-pins.sh`, `check-derived-data.sh`, `generate-go.sh`, `smoke-image.sh`, `scan-image.sh`, `smoke-compose.sh`, `install.sh`. |
+| `scripts/` | `init-env.sh`, `new-admin-token.sh`, `check-pins.sh`, `check-derived-data.sh`, `generate-go.sh`, `smoke-image.sh`, `scan-image.sh`, `smoke-compose.sh`, `backup.sh`, `restore.sh`, `install.sh`. |
 
 The `api` service runs Fastify with Zod schemas: it answers `GET /healthz` (liveness),
 `GET /readyz` (readiness, 503 while the database is unreachable) and `GET /openapi.json` (its
@@ -90,6 +91,14 @@ memory until the PostgreSQL repository lands with the M3 schema, so tokens creat
 are lost when the api restarts, and the bootstrap token of `.env` is registered again, for a new
 24 hours: only the PostgreSQL repository will remember that it was used up. Each replica also has
 its own tokens: run one api replica until then.
+`POST /api/messages?environment=test` (operator role) receives a file: the body is the file as
+is, whatever its content type, up to 50 MiB. The api archives the bytes, records the message,
+then answers 201; a retry with the same `Idempotency-Key` answers 200 with the same message, and
+a file received again is recorded as a `duplicate` of the original. A connector that has written
+the file to the archive itself posts a reference instead (`POST /api/messages/archived`, JSON with
+`archiveSha256`, `size`, `receivedAt`, `idempotencyKey`): the api checks the archive holds it, then
+records it the same way. Archive, duplicate keys and
+records are in memory until `@libredi/archive`, `@libredi/duplicates` and the M3 schema plug in.
 The other services are stubs that answer `GET /healthz` only. Business logic comes with the
 milestones of the [roadmap](roadmap.md).
 
@@ -100,7 +109,7 @@ milestones of the [roadmap](roadmap.md).
 | `pnpm check` / `pnpm fix` | Lint and format check / apply the safe fixes (Biome, whole repository). |
 | `pnpm typecheck` | `tsc --noEmit` in every package. |
 | `pnpm test` | Vitest (with fast-check for property tests) in every package. |
-| `pnpm build` | Bundle every service into `dist/main.js` with esbuild. |
+| `pnpm build` | Bundle every service into `dist/main.js` with esbuild, and the console into `services/web/dist` with Vite. |
 | `pnpm --filter @libredi/edifact bench` | Benchmark the EDIFACT tokenizer, parser and serializer on a generated 10 MB interchange: throughput and memory. Never part of `verify`. |
 | `pnpm --filter @libredi/edifact fuzz` | Fuzz the EDIFACT engine (`LIBREDI_FUZZ_RUNS`, `LIBREDI_FUZZ_SEED`); the tests run 300 seeded runs of each property, the CI 20,000. See [Performance](performance.md). |
 | `scripts/bench-gate.sh <base> <checkout> <folder>` | The performance gate of the CI, by hand: the engine of two checkouts, measured alternately and compared ([Performance](performance.md#the-gate)). |
@@ -108,6 +117,8 @@ milestones of the [roadmap](roadmap.md).
 | `pnpm --filter @libredi/contracts generate` | Regenerate the TypeScript types after changing a contract in `contracts/`. The tests fail when they are out of date. |
 | `scripts/generate-go.sh` | Regenerate the Go code of `services/connectors/internal/generated` from the contracts. The Go job of the CI fails when it is out of date. |
 | `pnpm --filter @libredi/api dev` | Run a service from source with `node --watch`. |
+| `pnpm --filter @libredi/web dev` | Run the console with Vite; it forwards `/api` to `API_URL` (default `http://127.0.0.1:8080`, the api run as above with `PORT=8080`). Sign in with an API token. |
+| `pnpm --filter @libredi/api-client generate` | Regenerate the API client after `pnpm --filter @libredi/contracts generate`. |
 | `scripts/check-pins.sh` | Check that the Node.js, pnpm, Go and Biome versions agree across files. |
 | `scripts/check-derived-data.sh` | Check that Git tracks no UN/EDIFACT directory file and no registry built from one ([ADR 7](adr/0007-standards-licensing.md)). |
 | `pnpm --filter @libredi/cli libredi inspect <file>` | Show an EDIFACT file, validate it (`--json`, `--registry <path>`, exit status 0, 1, 2 or 3): see the [README](../packages/cli/README.md). |
@@ -118,6 +129,8 @@ milestones of the [roadmap](roadmap.md).
 | `scripts/smoke-image.sh api` | Build one image, run it locked down, check health, user and shutdown. |
 | `scripts/scan-image.sh api` | Scan that image for vulnerabilities with Grype (needs `docker`, `jq`, `curl`). |
 | `scripts/smoke-compose.sh` | The acceptance test: whole stack, three workers, routes, network isolation, pgmq. |
+| `scripts/smoke-compose.sh` | The acceptance test: whole stack, three workers, routes, network isolation, pgmq, a backup restored. |
+| `scripts/backup.sh`, `scripts/restore.sh` | Back up and restore the database of the stack and a filesystem archive ([Backup and restore](backup.md)). |
 
 Go, from `services/connectors`:
 
