@@ -29,12 +29,27 @@ type IMAPConfig struct {
 	Mailbox string `json:"mailbox,omitempty"` // INBOX when empty
 	// AllowedSenders lists the addresses ("orders@partner.example") or domains
 	// ("@partner.example") whose attachments are accepted. It is required: a mailbox is
-	// open to the world. The From header can be forged, so the mail server should also
-	// reject mail that fails SPF, DKIM or DMARC.
+	// open to the world.
+	//
+	// The From header is written by the sender and can be forged: the allow-list alone
+	// only stops mistakes, not an attacker. Set RequireAuthentication so that the
+	// receiving server's own DKIM or DMARC verdict must vouch for the From domain.
 	AllowedSenders []string `json:"allowedSenders"`
+	// RequireAuthentication is "dkim" or "dmarc": a message is accepted only with an
+	// Authentication-Results header from AuthServID that has dkim=pass aligned with the
+	// From domain, or dmarc=pass for it. Empty accepts the From header as it is.
+	RequireAuthentication string `json:"requireAuthentication,omitempty"`
+	// AuthServID is the authserv-id the receiving mail server writes at the start of its
+	// Authentication-Results headers (often its host name). Headers with another id are
+	// ignored, since a sender can add its own.
+	AuthServID string `json:"authServId,omitempty"`
 	// MoveTo is the mailbox processed messages move to; empty marks them as seen.
 	MoveTo string `json:"moveTo,omitempty"`
-	// MaxMessageSize skips larger messages, in bytes; 25 MiB when zero.
+	// ErrorMailbox receives the messages Libredi cannot take: too large or unreadable.
+	// A person can look at them there. Empty marks them as seen, and they are only
+	// reported to the caller.
+	ErrorMailbox string `json:"errorMailbox,omitempty"`
+	// MaxMessageSize sends larger messages to ErrorMailbox, in bytes; 25 MiB when zero.
 	MaxMessageSize int64 `json:"maxMessageSize,omitempty"`
 }
 
@@ -43,6 +58,15 @@ func (c IMAPConfig) Validate() error {
 	err := c.validate("imap", true)
 	if len(c.AllowedSenders) == 0 {
 		err = errors.Join(err, fmt.Errorf("imap %s: allowedSenders is required", c.Host))
+	}
+	switch c.RequireAuthentication {
+	case "":
+	case AuthDKIM, AuthDMARC:
+		if c.AuthServID == "" {
+			err = errors.Join(err, fmt.Errorf("imap %s: requireAuthentication needs authServId", c.Host))
+		}
+	default:
+		err = errors.Join(err, fmt.Errorf("imap %s: requireAuthentication must be dkim or dmarc, got %q", c.Host, c.RequireAuthentication))
 	}
 	return err
 }
@@ -197,7 +221,7 @@ func (p *Poller) process(ctx context.Context, client *imapclient.Client, h *leas
 		}
 		return nil, p.done(client, uids)
 	case head[0].RFC822Size > limit:
-		return nil, errors.Join(fmt.Errorf("message of %d bytes over the %d limit", head[0].RFC822Size, limit), p.done(client, uids))
+		return nil, errors.Join(fmt.Errorf("message of %d bytes over the %d limit", head[0].RFC822Size, limit), p.failed(client, uids))
 	}
 
 	section := &imap.FetchItemBodySection{Peek: true}
@@ -207,7 +231,14 @@ func (p *Poller) process(ctx context.Context, client *imapclient.Client, h *leas
 	}
 	reader, err := mail.CreateReader(bytes.NewReader(body[0].FindBodySection(section)))
 	if err != nil {
-		return nil, errors.Join(fmt.Errorf("parse: %w", err), p.done(client, uids))
+		return nil, errors.Join(fmt.Errorf("parse: %w", err), p.failed(client, uids))
+	}
+	if mode := p.Config.RequireAuthentication; mode != "" &&
+		!Authenticated(reader.Header.Values("Authentication-Results"), domainOf(from), p.Config.AuthServID, mode) {
+		if p.Rejected != nil {
+			p.Rejected(from, env.MessageID)
+		}
+		return nil, p.done(client, uids)
 	}
 	messageID := env.MessageID
 	if id, err := reader.Header.MessageID(); err == nil && id != "" {
@@ -244,12 +275,26 @@ func (p *Poller) process(ctx context.Context, client *imapclient.Client, h *leas
 	return got, p.done(client, uids)
 }
 
+// failed moves a message Libredi cannot take to the error mailbox, where a person sees it,
+// or marks it as seen when there is none.
+func (p *Poller) failed(client *imapclient.Client, uids imap.UIDSet) error {
+	if p.Config.ErrorMailbox != "" {
+		_, err := client.Move(uids, p.Config.ErrorMailbox).Wait()
+		return err
+	}
+	return p.markSeen(client, uids)
+}
+
+func (p *Poller) markSeen(client *imapclient.Client, uids imap.UIDSet) error {
+	return client.Store(uids, &imap.StoreFlags{Op: imap.StoreFlagsAdd, Silent: true, Flags: []imap.Flag{imap.FlagSeen}}, nil).Close()
+}
+
 func (p *Poller) done(client *imapclient.Client, uids imap.UIDSet) error {
 	if p.Config.MoveTo != "" {
 		_, err := client.Move(uids, p.Config.MoveTo).Wait()
 		return err
 	}
-	return client.Store(uids, &imap.StoreFlags{Op: imap.StoreFlagsAdd, Silent: true, Flags: []imap.Flag{imap.FlagSeen}}, nil).Close()
+	return p.markSeen(client, uids)
 }
 
 // safeName keeps the last path element of an attachment name, decoded, without control
