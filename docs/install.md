@@ -64,6 +64,18 @@ docker compose up --build --wait          # builds the images, starts, waits unt
 curl http://127.0.0.1:8080/api/healthz    # {"status":"ok","service":"api"}
 ```
 
+On a fresh Linux server (amd64 or arm64), `scripts/install.sh` does the same in one command, after
+checking Docker, Compose and Git, as a user allowed to use Docker (it never runs `sudo`):
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/imapanda/libredi/main/scripts/install.sh
+sh install.sh --check                      # only check the prerequisites
+sh install.sh --dir ~/libredi --port 8080  # the latest release, or main while there is none
+```
+
+Read the script before running it. It refuses a folder that exists, and `--version` installs a
+given tag or branch.
+
 `scripts/init-env.sh` copies `.env.example` to `.env` with a random PostgreSQL password, and never
 overwrites an existing `.env`. Keep that file out of Git and backed up with the database: the
 password is needed to reach the data.
@@ -77,7 +89,8 @@ password is needed to reach the data.
 What runs:
 
 - The reverse proxy (Caddy) is the only container with a port on the host, on `127.0.0.1`. It
-  routes `/api/*` to `api` and `/mcp/*` to `mcp`.
+  routes `/api/*` to `api` and `/mcp/*` to `mcp`. Its image is built on your machine from the
+  sources of Caddy (a minute or two the first time), with the fixes of its libraries.
 - PostgreSQL keeps its data in the Compose volume `libredi_postgres-data`. The `translator` cannot
   reach the database, and only `connectors` can reach the Internet; `scripts/smoke-compose.sh`
   checks these rules.
@@ -103,11 +116,9 @@ proxy or tunnel in front of it, with TLS and access control, and add its host na
 
 ### Backup
 
-The state is the PostgreSQL database. Until the backup tooling of milestone 7, a dump does it:
-
-```bash
-docker compose exec -T postgres pg_dump --username=libredi --format=custom libredi > libredi.dump
-```
+The state is the PostgreSQL database, and the archive once there is one.
+`scripts/backup.sh` and `scripts/restore.sh` back them up and restore them, checking every file:
+see [Backup and restore](backup.md).
 
 ### Remove
 

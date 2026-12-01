@@ -11,6 +11,15 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      fuzz-runs:
+        description: "Runs of each fuzzing property (default 20000)"
+        required: false
+        type: string
+      fuzz-seed:
+        description: "Seed of the fuzzing, to repeat a failure or to look somewhere else (default 20261029)"
+        required: false
+        type: string
 
 permissions: {}
 
@@ -137,6 +146,13 @@ jobs:
         with:
           fail-on-severity: moderate
           comment-summary-in-pr: never
+          # go-jose v3 is compiled into the reverse proxy (infra/caddy) by Caddy's internal CA
+          # (smallstep). These three advisories have no fixed version of v3, only of v4, which
+          # smallstep does not use yet (go.step.sm/crypto 0.92 asks for a newer smallstep/certificates
+          # than the 0.30.2 that Caddy 2.11.9 requires). They are about JWK, JWS and JWE data from
+          # outside; the proxy parses none (no acme_server, no admin endpoint, a Caddyfile that we
+          # write). Remove them when Caddy takes a smallstep on go-jose v4; see docs/development.md.
+          allow-ghsas: GHSA-mgcc-cww5-fp2q, GHSA-4w3g-jfj2-cw2q, GHSA-vvm8-gf78-28g4
 
   # Decides which of the jobs below have something to check. The filtering happens in
   # the jobs, not on the workflow's `paths`: a workflow that does not run would never
@@ -153,6 +169,8 @@ jobs:
       compose: ${{ steps.plan.outputs.compose }}
       ts-services: ${{ steps.plan.outputs.ts-services }}
       connectors: ${{ steps.plan.outputs.connectors }}
+      fuzz: ${{ steps.plan.outputs.fuzz }}
+      performance: ${{ steps.plan.outputs.performance }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -172,25 +190,43 @@ jobs:
               - 'tsconfig.base.json'
               - 'packages/service-kit/**'
               - 'scripts/smoke-image.sh'
+              - 'scripts/scan-image.sh'
+              - '.grype.yaml'
             api:
               - *ts-shared
+              - 'contracts/openapi/**'
+              - 'packages/api-client/**'
+              - 'packages/contracts/**'
+              - 'packages/mapping/**'
               - 'services/api/**'
             worker:
               - *ts-shared
               - 'services/worker/**'
             translator:
               - *ts-shared
+              - 'contracts/mapping/**'
+              - 'contracts/openapi/translator.yaml'
+              - 'packages/mapping/**'
               - 'services/translator/**'
             mcp:
               - *ts-shared
               - 'services/mcp/**'
+            web:
+              - *ts-shared
+              - 'contracts/openapi/**'
+              - 'packages/api-client/**'
+              - 'packages/contracts/**'
+              - 'services/web/**'
             connectors:
               - '.github/workflows/ci.yml'
               - 'contracts/jobs/**'
               - 'contracts/openapi/**'
               - 'scripts/generate-go.sh'
               - 'scripts/smoke-image.sh'
+              - 'scripts/scan-image.sh'
+              - '.grype.yaml'
               - 'services/connectors/**'
+              - 'infra/postgres/**'
               - 'tools/codegen/**'
             workspace:
               - *ts-shared
@@ -205,6 +241,23 @@ jobs:
               - 'scripts/check-pins.sh'
               - 'services/**'
               - 'tools/codegen/go.mod'
+              - 'infra/caddy/Dockerfile'
+              - 'infra/caddy/go.mod'
+            # What the engine's fuzzing reads or runs on: the engine, its samples and registries.
+            fuzz:
+              - '.github/workflows/ci.yml'
+              - '.nvmrc'
+              - 'pnpm-lock.yaml'
+              - 'packages/edifact/**'
+              - 'samples/edifact/**'
+              - 'contracts/registry/**'
+              - 'contracts/overrides/**'
+            # The engine has no dependency: only its code, the harness and the Node.js version count.
+            performance:
+              - '.github/workflows/ci.yml'
+              - '.nvmrc'
+              - 'packages/edifact/**'
+              - 'scripts/bench-gate.sh'
             compose:
               - *ts-shared
               - '.env.example'
@@ -219,13 +272,15 @@ jobs:
         run: |
           # A manual run has no base to compare with: check everything.
           if [ "$EVENT" = workflow_dispatch ]; then
-            CHANGES='["workspace","compose","api","worker","translator","mcp","connectors"]'
+            CHANGES='["workspace","compose","api","worker","translator","mcp","web","connectors","fuzz","performance"]'
           fi
           {
             echo "workspace=$(jq 'any(.[]; . == "workspace")' <<< "$CHANGES")"
             echo "compose=$(jq 'any(.[]; . == "compose")' <<< "$CHANGES")"
             echo "connectors=$(jq 'any(.[]; . == "connectors")' <<< "$CHANGES")"
-            echo "ts-services=$(jq -c '[.[] | select(IN("api", "worker", "translator", "mcp"))]' <<< "$CHANGES")"
+            echo "fuzz=$(jq 'any(.[]; . == "fuzz")' <<< "$CHANGES")"
+            echo "performance=$(jq 'any(.[]; . == "performance")' <<< "$CHANGES")"
+            echo "ts-services=$(jq -c '[.[] | select(IN("api", "worker", "translator", "mcp", "web"))]' <<< "$CHANGES")"
           } >> "$GITHUB_OUTPUT"
 
   workspace:
@@ -251,6 +306,83 @@ jobs:
         run: scripts/check-pins.sh
       - run: pnpm --filter "./packages/*" typecheck
       - run: pnpm --filter "./packages/*" test
+      - name: The API types and client regenerate to what is committed
+        run: |
+          pnpm --filter @libredi/contracts generate
+          pnpm --filter @libredi/api-client generate
+          drift=$(git status --porcelain --untracked-files=all -- packages/contracts/src/generated packages/api-client/src/generated)
+          if [ -n "$drift" ]; then
+            echo "$drift"
+            git --no-pager diff -- packages/contracts/src/generated packages/api-client/src/generated
+            echo "::error::Generated API code is out of date. Run the two generate scripts and commit the result."
+            exit 1
+          fi
+
+  # Property-based fuzzing of the EDIFACT engine, from the tokenizer to the CONTRL: many more runs
+  # than the tests of the workspace job make. Seeded, so a failure is the same on every machine and
+  # can be repeated with the seed in the log; the number of runs is fixed, so the time is bounded.
+  # See docs/performance.md.
+  fuzz:
+    name: Fuzzing (EDIFACT engine)
+    needs: changes
+    if: needs.changes.outputs.fuzz == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      LIBREDI_FUZZ_RUNS: ${{ inputs.fuzz-runs || '20000' }}
+      LIBREDI_FUZZ_SEED: ${{ inputs.fuzz-seed || '20261029' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --filter "@libredi/edifact..."
+      - name: Fuzz the engine (the seed and the runs are in the report of a failure)
+        run: pnpm --filter @libredi/edifact exec vitest run src/fuzz.test.ts
+
+  # The performance gate: the engine of the pull request against the engine of its base, measured
+  # alternately on this one machine, so that the noise of a shared runner mostly cancels. It fails
+  # when throughput falls or memory grows by more than the thresholds of the comparison, and
+  # publishes the table in the summary of the run and the numbers as an artifact. See
+  # docs/performance.md for the choices and scripts/bench-gate.sh to run it by hand.
+  performance:
+    name: Performance (engine against main)
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.performance == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: pr
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+          persist-credentials: false
+      # The engine has no dependency: Node.js runs its TypeScript as it is, so nothing is installed.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: pr/.nvmrc
+          package-manager-cache: false
+      - name: Measure the base and the pull request alternately, and compare
+        run: pr/scripts/bench-gate.sh base pr "$RUNNER_TEMP/bench" 6
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: engine-benchmark
+          path: ${{ runner.temp }}/bench/*.json
+          if-no-files-found: ignore
+          retention-days: 30
 
   # One job per TypeScript service, run only when that service or a shared package changed.
   typescript-service:
@@ -282,6 +414,9 @@ jobs:
       - run: pnpm --filter "@libredi/$SERVICE" build
       - name: Build the image, run it, check health, user and clean shutdown
         run: scripts/smoke-image.sh "$SERVICE"
+      # The image that has just been run: nothing is built twice, and nothing is pushed.
+      - name: Scan the image for known vulnerabilities (fails on a high or critical one with a fix)
+        run: scripts/scan-image.sh "$SERVICE"
 
   connectors:
     name: Service (connectors)
@@ -327,10 +462,32 @@ jobs:
             exit 1
           fi
       - run: go vet ./...
+      # Tests that need PostgreSQL (leases, pgmq jobs) run against the stack's own image:
+      # same PostgreSQL pin, same pgmq SQL checked by its SHA-256. Skipped when
+      # LIBREDI_TEST_DATABASE_URL is unset, as on a laptop without Docker.
+      - name: Start PostgreSQL with pgmq for the tests
+        working-directory: .
+        run: |
+          docker build --quiet --tag libredi-postgres-test infra/postgres
+          docker run --detach --name libredi-postgres-test --env POSTGRES_PASSWORD=test \
+            --publish 127.0.0.1:5432:5432 libredi-postgres-test
+          # Over TCP: during its first start the image runs a socket-only server for the init
+          # scripts, then restarts; TCP only answers once that is done.
+          for _ in $(seq 1 60); do
+            pg_isready --host=127.0.0.1 --port=5432 --username=postgres --quiet && exit 0
+            sleep 1
+          done
+          docker logs libredi-postgres-test
+          exit 1
       - run: go test -race -count=1 ./...
+        env:
+          LIBREDI_TEST_DATABASE_URL: postgres://postgres:test@127.0.0.1:5432/postgres?sslmode=disable
       - name: Build the image, run it, check health, user and clean shutdown
         working-directory: .
         run: scripts/smoke-image.sh connectors
+      - name: Scan the image for known vulnerabilities (fails on a high or critical one with a fix)
+        working-directory: .
+        run: scripts/scan-image.sh connectors
 
   compose:
     name: Compose (3 workers)
@@ -346,6 +503,12 @@ jobs:
           persist-credentials: false
       - name: Start the stack with 3 workers and check it
         run: scripts/smoke-compose.sh
+      # The images of the stack that are not services: PostgreSQL with pgmq, and the reverse proxy.
+      - name: Scan the PostgreSQL image for known vulnerabilities
+        run: scripts/scan-image.sh postgres
+      # The reverse proxy, the container that faces the network: Caddy built from its sources.
+      - name: Scan the reverse proxy image for known vulnerabilities
+        run: scripts/scan-image.sh proxy
 
   ci-result:
     name: CI result
@@ -361,6 +524,8 @@ jobs:
       - dependency-review
       - changes
       - workspace
+      - fuzz
+      - performance
       - typescript-service
       - connectors
       - compose

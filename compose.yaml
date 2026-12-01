@@ -22,6 +22,13 @@ networks:
     internal: true
   egress:
 
+# Limits of every container (ADR 10, section 7: a TypeScript service idles within 150 MiB, a Go one
+# within 50 MiB). A limit is the most a service may use at its busiest, so it is a multiple of the
+# budget at rest: a TypeScript service is given three times it or more, a Go one five times. Memory and swap are
+# the same figure, so that a service over its limit is stopped (and restarted) and does not slow the
+# machine down by swapping. A host that needs other figures changes them in a compose.override.yaml.
+# compose.test.ts of packages/contracts checks that every service has all three and that none falls
+# under its budget.
 x-service: &service
   restart: unless-stopped
   init: true
@@ -31,17 +38,28 @@ x-service: &service
   security_opt: ["no-new-privileges:true"]
   # Longer than the 10 s the services wait for requests in flight, so they exit by themselves.
   stop_grace_period: 20s
+  mem_limit: 512m
+  memswap_limit: 512m
+  cpus: 1
+  pids_limit: 256
 
 services:
   postgres:
     build: ./infra/postgres
     restart: unless-stopped
     security_opt: ["no-new-privileges:true"]
+    # Shared buffers (128 MiB), one process per connection, and the queue: the busiest container.
+    mem_limit: 1g
+    memswap_limit: 1g
+    cpus: 2
+    pids_limit: 512
     networks: [db]
     environment:
       POSTGRES_USER: libredi
       POSTGRES_DB: libredi
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run scripts/init-env.sh, or copy .env.example to .env and set POSTGRES_PASSWORD}
+      # Creates the sftpgo database and role on first start, when set (infra/postgres/20-sftpgo.sh).
+      SFTPGO_DB_PASSWORD: ${SFTPGO_DB_PASSWORD:-}
     volumes:
       - postgres-data:/var/lib/postgresql
     healthcheck:
@@ -57,6 +75,8 @@ services:
     build:
       context: .
       dockerfile: services/api/Dockerfile
+    environment:
+      LIBREDI_ADMIN_TOKEN: ${LIBREDI_ADMIN_TOKEN:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -74,6 +94,11 @@ services:
   # The translator is pure (bytes in, result out): it has no database access.
   translator:
     <<: *service
+    # A worker process of the mapping pool takes about 77 MiB, and the pool has one per CPU.
+    mem_limit: 768m
+    memswap_limit: 768m
+    cpus: 2
+    pids_limit: 512
     networks: [work]
     build:
       context: .
@@ -82,6 +107,7 @@ services:
   # The MCP server only talks to the api (through the proxy network).
   mcp:
     <<: *service
+    cpus: 0.5
     networks: [edge]
     build:
       context: .
@@ -90,16 +116,66 @@ services:
       api:
         condition: service_healthy
 
+  # The console: static files, calling the api through the proxy (/api).
+  web:
+    <<: *service
+    networks: [edge]
+    build:
+      context: .
+      dockerfile: services/web/Dockerfile
+
   connectors:
     <<: *service
+    # Go: 50 MiB at rest, and the buffers of the transfers that are running.
+    mem_limit: 256m
+    memswap_limit: 256m
+    cpus: 1
     networks: [db, egress]
     build: ./services/connectors
     depends_on:
       postgres:
         condition: service_healthy
 
+  # SFTP server for partners and the ERP: SFTPGo, unmodified, configured by environment
+  # variables only (docs/sftp-gateway.md). Off unless the "sftp" profile is on:
+  #   COMPOSE_PROFILES=sftp docker compose up --wait
+  # SFTP is not HTTP, so it has its own port, on 127.0.0.1 only. Several replicas need a TCP
+  # load balancer and shared storage instead of this published port.
+  sftp-gateway:
+    image: drakkan/sftpgo:v2.7.6-alpine@sha256:484f430b2115ec8e015644b1a5e54a5f5b8568f883cb5146e9043885f691d8f7
+    profiles: [sftp]
+    <<: *service
+    networks: [edge, db]
+    environment:
+      SFTPGO_DATA_PROVIDER__DRIVER: postgresql
+      SFTPGO_DATA_PROVIDER__NAME: sftpgo
+      SFTPGO_DATA_PROVIDER__HOST: postgres
+      SFTPGO_DATA_PROVIDER__PORT: "5432"
+      SFTPGO_DATA_PROVIDER__USERNAME: sftpgo
+      SFTPGO_DATA_PROVIDER__PASSWORD: ${SFTPGO_DB_PASSWORD:-}
+      SFTPGO_DATA_PROVIDER__SSLMODE: "0" # internal network only
+      SFTPGO_DATA_PROVIDER__CREATE_DEFAULT_ADMIN: "false"
+      SFTPGO_HTTPD__BINDINGS__0__ENABLE_WEB_CLIENT: "false"
+    volumes:
+      # Host keys, generated on first start: partners pin them, so they must survive restarts.
+      - sftpgo-keys:/var/lib/sftpgo
+      - sftpgo-data:/srv/sftpgo
+    ports:
+      - "127.0.0.1:${LIBREDI_SFTP_PORT:-2022}:2022"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "sftpgo", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 10s
+
+  # Caddy built from its sources, with fixed libraries and Alpine packages (infra/caddy/Dockerfile),
+  # and scanned in CI like the services: it is the container that faces the network.
   proxy:
-    image: caddy:2.11.7-alpine@sha256:e70b164da81ef698b3ad19af799ea6086ce6d9e48ed4079eb9fe26f6fbf14ee5
+    build: ./infra/caddy
     restart: unless-stopped
     networks: [edge]
     environment:
@@ -110,15 +186,20 @@ services:
     cap_drop: [ALL]
     cap_add: [NET_BIND_SERVICE]
     security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    memswap_limit: 128m
+    cpus: 0.5
+    pids_limit: 128
     ports:
       - "127.0.0.1:${LIBREDI_PORT:-8080}:80"
     volumes:
       - ./infra/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
-      - ./infra/caddy/site:/srv/placeholder:ro
     depends_on:
       api:
         condition: service_healthy
       mcp:
+        condition: service_healthy
+      web:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "wget", "--quiet", "--spider", "http://127.0.0.1/healthz"]
@@ -129,3 +210,5 @@ services:
 
 volumes:
   postgres-data:
+  sftpgo-keys:
+  sftpgo-data:
