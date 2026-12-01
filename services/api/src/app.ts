@@ -1,4 +1,5 @@
 import { createServer as createHttpServer } from "node:http";
+import rateLimit from "@fastify/rate-limit";
 import { openapi } from "@libredi/contracts/openapi";
 import Fastify, {
   type FastifyInstance,
@@ -53,6 +54,8 @@ export interface AppOptions {
 /** Request size and time limits. A slow or oversized client cannot hold a replica. */
 export const LIMITS = {
   bodyBytes: 1024 * 1024,
+  /** Requests of one client address to the authenticated API, per minute, failed ones included. */
+  requestsPerMinute: 1200,
   headersTimeoutMs: 10_000,
   requestTimeoutMs: 30_000,
   keepAliveTimeoutMs: 5_000,
@@ -65,6 +68,16 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
     bodyLimit: LIMITS.bodyBytes,
     genReqId: requestIdOf,
     requestIdHeader: false,
+    // The client address is the one the reverse proxy forwards: only proxies on a private network
+    // or this host are believed, so a client cannot choose the address it is limited by.
+    trustProxy: [
+      "loopback",
+      "linklocal",
+      "uniquelocal",
+      "10.0.0.0/8",
+      "172.16.0.0/12",
+      "192.168.0.0/16",
+    ],
     serverFactory: (handler) => {
       // Check timeouts every second instead of every 30 s.
       const server = createHttpServer({ connectionsCheckingInterval: 1_000 }, handler);
@@ -81,6 +94,8 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
   registerProblemHandlers(app);
 
   const shutdown = options.shutdown ?? new ShutdownSignal();
+  // Loaded first, without a global hook: the v1 plugin places it before the token check.
+  void app.register(rateLimit, { global: false });
   // Two encapsulated plugins: hooks added in one (authentication, the shutdown refusal) never
   // reach the other, so the public routes need no list of exceptions.
   void app.register(publicRoutes(options.readiness ?? {}, shutdown));
@@ -145,6 +160,11 @@ function v1Routes(
         });
       }
     });
+    // Before authentication, so that failed attempts count too.
+    scope.addHook(
+      "onRequest",
+      scope.rateLimit({ max: LIMITS.requestsPerMinute, timeWindow: 60_000 }),
+    );
     try {
       registerAuth(scope, tokens);
       registerAuthRoutes(scope, tokens);
