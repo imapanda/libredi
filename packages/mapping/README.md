@@ -69,7 +69,9 @@ function of comparison aborted the process in two runs out of six
 its limits, and talks to the pool over IPC; nothing else changes. It costs memory: measured with
 four idle workers, about 75 MiB of resident memory per process against about 25 MiB per thread.
 Use it wherever mappings may be hostile, as in the translator; threads stay the default for
-`libredi test` and the tests.
+`libredi test` and the tests. A service bundled with esbuild gives the location of its bundled
+`worker-process.ts` as `processUrl`, as it gives that of `worker.ts` as `workerUrl`;
+`heapUsed()` asks each process for its heap over the same channel.
 
 ## Choices
 

@@ -1,6 +1,9 @@
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { afterAll, describe, expect, it } from "vitest";
+import { parse } from "yaml";
 import type { Mapping } from "./evaluate.ts";
-import { createMappingPool } from "./pool.ts";
+import { canonicalJson, createMappingPool } from "./pool.ts";
 import { example, exampleNames } from "./testing.ts";
 
 const one = (expression: string): Mapping => ({ fields: { a: { expression } } });
@@ -8,6 +11,13 @@ const one = (expression: string): Mapping => ({ fields: { a: { expression } } })
 describe.each(["thread", "process"] as const)("createMappingPool, isolation %s", (isolation) => {
   const pool = createMappingPool({ size: 2, limits: { timeoutMs: 300 }, memoryMb: 32, isolation });
   afterAll(() => pool.close());
+
+  it("reports the heap each running worker uses", async () => {
+    await pool.run(one("1 + 1"), {});
+    const heaps = await pool.heapUsed();
+    expect(heaps.length).toBeGreaterThan(0);
+    for (const heap of heaps) expect(heap).toBeGreaterThan(1024 * 1024);
+  });
 
   it("runs the fixtures of the examples", async () => {
     for (const name of exampleNames) {
@@ -138,6 +148,108 @@ describe("a pool of processes", () => {
         }
       }
       expect(await pool.run(one("1 + 1"), {})).toEqual({ a: 2 });
+    } finally {
+      await pool.close();
+    }
+  });
+});
+
+describe("workerUrl", () => {
+  it("runs the worker script it is given, as a bundled service places it", async () => {
+    const pool = createMappingPool({ size: 1, workerUrl: new URL("./worker.ts", import.meta.url) });
+    try {
+      const mapping: Mapping = { fields: { id: { expression: "number" } } };
+      expect(await pool.run(mapping, { number: "42" })).toEqual({ id: "42" });
+    } finally {
+      await pool.close();
+    }
+  });
+});
+
+describe("the key of a mapping", () => {
+  // A worker that answers with the key of each job: the key names the compiled copy it keeps.
+  const keyWorker = new URL(
+    `data:text/javascript,${encodeURIComponent(`
+      import { parentPort } from "node:worker_threads";
+      parentPort.on("message", (job) => parentPort.postMessage({ id: job.id, ok: true, output: { key: job.key } }));
+      parentPort.postMessage("ready");
+    `)}`,
+  );
+  const ordersMapping = JSON.stringify(
+    parse(
+      readFileSync(
+        new URL("../../../examples/flows/orders-to-csv/orders.mapping.yaml", import.meta.url),
+        "utf8",
+      ),
+    ),
+  );
+  // The heap of a worker goes up and down between collections (about 30 to 65 MiB here); the bound
+  // is under the 128 MiB of resourceLimits, which copies kept per request reached by the 179th.
+  const MiB = 1024 * 1024;
+
+  it("is the SHA-256 of the canonical JSON, the same for a mapping parsed again or with its keys in another order", async () => {
+    const pool = createMappingPool({ size: 1, workerUrl: keyWorker });
+    try {
+      const text = JSON.stringify(one("n * 2"));
+      const keys = new Set();
+      for (let n = 0; n < 50; n++) {
+        keys.add((await pool.run(JSON.parse(text) as Mapping, {}))["key"]);
+      }
+      const fields = { a: { expression: "n * 2" } };
+      keys.add((await pool.run({ formatVersion: 1, fields } as Mapping, {}))["key"]);
+      keys.add((await pool.run({ fields, formatVersion: 1 } as Mapping, {}))["key"]);
+      expect(keys.size).toBe(2); // one("n * 2"), and the same with formatVersion in any order
+      const [key] = keys;
+      expect(key).toBe(
+        createHash("sha256")
+          .update(canonicalJson(one("n * 2")))
+          .digest("hex"),
+      );
+      const other = await pool.run(one("n * 3"), {});
+      expect(keys.has(other["key"])).toBe(false);
+    } finally {
+      await pool.close();
+    }
+  });
+
+  it("sorts the keys of every object, at every depth, and keeps arrays in order", () => {
+    expect(canonicalJson({ b: 1, a: { d: [2, { y: 1, x: 2 }], c: null } })).toBe(
+      '{"a":{"c":null,"d":[2,{"x":2,"y":1}]},"b":1}',
+    );
+  });
+
+  it("keeps a worker within its memory over 400 requests of the same mapping, each parsed again", {
+    timeout: 60_000,
+  }, async () => {
+    // Before the key named the content, the 179th copy of this mapping ran out of 128 MiB.
+    const pool = createMappingPool({ size: 1 });
+    try {
+      const heaps: number[] = [];
+      for (let n = 1; n <= 400; n++) {
+        await pool.run(JSON.parse(ordersMapping) as Mapping, {});
+        if (n % 50 === 0) heaps.push(...(await pool.heapUsed()));
+      }
+      expect(heaps).toHaveLength(8); // one worker throughout: none was stopped
+      expect(Math.max(...heaps)).toBeLessThan(96 * MiB);
+    } finally {
+      await pool.close();
+    }
+  });
+
+  it("forgets the compilation of the least recently used mappings beyond a few dozen", {
+    timeout: 60_000,
+  }, async () => {
+    const pool = createMappingPool({ size: 1 });
+    try {
+      const base = JSON.parse(ordersMapping) as Mapping & { name: string };
+      const heaps: number[] = [];
+      for (let n = 1; n <= 300; n++) {
+        // A distinct mapping each time: the name is part of the content.
+        await pool.run({ ...base, name: `orders ${n}` } as Mapping, {});
+        if (n % 50 === 0) heaps.push(...(await pool.heapUsed()));
+      }
+      expect(heaps).toHaveLength(6);
+      expect(Math.max(...heaps)).toBeLessThan(96 * MiB);
     } finally {
       await pool.close();
     }

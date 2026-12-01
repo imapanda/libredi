@@ -8,12 +8,16 @@
 # and read https://github.com/pgmq/pgmq/blob/main/UPDATING.md. The unversioned SQL
 # install only supports a fresh database, so an existing one needs the upgrade scripts.
 
-FROM postgres:18.6-alpine@sha256:898c60cb390d1085bc97bdd6a1ae968757421df394b071848b52b1c09c89d6a5
+FROM postgres:18.7-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
 LABEL org.opencontainers.image.title="libredi-postgres" \
       org.opencontainers.image.description="PostgreSQL with the pgmq job queue, for Libredi" \
       org.opencontainers.image.source="https://github.com/imapanda/libredi" \
       org.opencontainers.image.licenses="PostgreSQL"
+# The base image lags behind Alpine's security fixes (libcurl, krb5, OpenSSL, zlib...): take them now.
+RUN apk upgrade --no-cache
 ADD --checksum=sha256:e861fcbd8c602df70a00eb9d230b1a2f591860a2230b9a6084172e3eff463642 \
     --chmod=0644 \
     https://raw.githubusercontent.com/pgmq/pgmq/v1.13.1/pgmq-extension/sql/pgmq.sql \
     /docker-entrypoint-initdb.d/10-pgmq.sql
+# Database and role of the sftp-gateway (SFTPGo), created only when SFTPGO_DB_PASSWORD is set.
+COPY --chmod=0755 20-sftpgo.sh /docker-entrypoint-initdb.d/20-sftpgo.sh

@@ -1,10 +1,12 @@
 # @libredi/cli
 
-The `libredi` command line program. Today it has three commands:
+The `libredi` command line program. Today it has five commands:
 
 | Command | What it does |
 | --- | --- |
 | `libredi inspect <file>` | Shows the interchanges, messages and segments of an EDIFACT file and what is wrong with it, as text or as JSON ([#52](https://github.com/imapanda/libredi/issues/52)) |
+| `libredi convert <input>...` | Converts an EDIFACT file into the files of the ERP, or the files of the ERP into an EDIFACT interchange, through a flow ([#71](https://github.com/imapanda/libredi/issues/71)) |
+| `libredi compare <ours> <theirs>` | Compares the ERP files that two tools wrote for the same messages, such as Libredi and the provider it replaces, field by field, as text or as JSON ([#161](https://github.com/imapanda/libredi/issues/161)) |
 | `libredi test <mapping>` | Runs the fixtures of a mapping in the sandbox and shows how the output differs from what they expect ([#62](https://github.com/imapanda/libredi/issues/62)) |
 | `libredi registry build` | Builds the EDIFACT definition registry from the UN/ECE directories ([Registry generator](../../docs/registry-generator.md)) |
 
@@ -32,6 +34,9 @@ A package of its own, `packages/cli`, and not the registry generator or the EDIF
   exported as `@libredi/registry/cli`; the program here hands it the arguments that follow
   `registry`. Its own `libredi` script still works.
 - `@libredi/mapping` runs mappings; `libredi test` gives it the mapping and its fixtures.
+- `@libredi/erp-formats` reads and writes the files of the ERP. `libredi convert` chains it with
+  the EDIFACT engine and the mappings (`src/pipeline.ts`, bytes in and bytes out, which the
+  translator service can take over), and reads the flow file (`src/flow.ts`).
 - This package depends on them, reads files, and is where the next commands (`validate` against a
   partner's rules, `ack`, `translate`) will go, one file for each.
 
@@ -212,6 +217,116 @@ production; they do not change the exit status.
 The canonical side of the fixtures is not checked against the canonical schemas here; the tests of
 `@libredi/contracts` do it for the examples.
 
+## `libredi convert`
+
+```text
+libredi convert <input>... --flow <flow> --registry <path> [--output <path>]
+                [--reference <ref>] [--prepared-at <time>]
+```
+
+Converts a file through a [flow](../../examples/README.md#flow-files): the mappings, the ERP format
+and, outbound, the envelope it names. The direction is that of the flow.
+
+- **Inbound**, an EDIFACT file (or `-` for standard input) becomes the files of the ERP format.
+  The file is validated against the registry first, as `inspect` does: a file with errors is not
+  converted. Each message, which must be the type and version of the flow, is read as a document,
+  goes through the mappings in the sandbox of `libredi test`, and becomes one document of the ERP
+  files.
+- **Outbound**, the files of the ERP format become one EDIFACT interchange: each document they hold
+  goes through the mappings and becomes one message, numbered from 1, with the envelope of the flow,
+  the `--reference` given and the date and time of `--prepared-at` (default: now). What is built is
+  validated before anything is written: an interchange with errors is not written. Give the files
+  of a format with several files each under the name the format gives it.
+- The output goes to standard output, or to `--output`: a file, or, for a format of several files,
+  a folder, which must exist, where each keeps its name. Bytes are written as they are: a CSV in
+  Windows-1252 stays Windows-1252.
+
+```bash
+# An order from a distributor to the CSV of the ERP.
+libredi convert examples/flows/orders-to-csv/fixtures/po-0100.edi \
+  --flow examples/flows/orders-to-csv/flow.yaml --registry ~/.local/share/libredi/registry > orders.csv
+# The despatch file of the ERP to a DESADV for the distributor.
+libredi convert despatch.csv --flow examples/flows/csv-to-desadv/flow.yaml \
+  --registry ~/.local/share/libredi/registry --reference IC000901 --output des-0001.edi
+```
+
+| Status | Meaning |
+| --- | --- |
+| 0 | Converted |
+| 1 | The input is not valid (its issues are listed), is another message, a mapping fails (which one, the error and the field), or what is built is not valid (its issues are listed): nothing is written |
+| 2 | The command line is wrong: no input, no `--flow` or `--registry`, an outbound flow without `--reference`, the wrong number of files, several output files and no `--output` |
+| 3 | A file, the flow, a mapping, the format or a registry cannot be read or is not valid |
+| 4 | Something else went wrong: the output cannot be written, or a bug |
+
+The interchange reference is given each time: allocating it without gaps, per partner and
+environment, is the numbering of M3.
+
+## `libredi compare`
+
+```text
+libredi compare <ours> <theirs> (--flow <flow> | --format <format>) [--file <name>]
+                [--sort <record>=<column>,...]... [--ignore <column>]... [--pair-by <how>]
+                [--json] [--limit <n>]
+```
+
+Compares the files of a CSV or fixed-width ERP format that two tools wrote for the same messages:
+during a pilot, what Libredi writes and what the EDI provider it replaces writes. The format comes
+from the flow, or from `--format`. Both files are read with it, record by record, and each value is
+normalized before it is compared, so that only what changes a value is a difference:
+
+- the byte order mark and the line endings (CRLF or LF) are not part of a value;
+- a fixed-width value is taken out of its padding, and implied decimals are read;
+- a decimal or integer column is compared as a number: `12,50`, `12.5` and `0012.500` are equal;
+  a text column is compared as written;
+- `--sort line=GTIN` sorts, on both sides, the records of type `line` that follow each other, by
+  the columns given, for records whose order carries no meaning; records of other types stay
+  where they are;
+- `--ignore CREATED` (every record type) or `--ignore header.CREATED` (one) leaves a column out:
+  a time of creation, a number each tool gives on its own.
+
+The records are then aligned (a shortest edit script, so that a missing line does not make every
+line after it different), and two records of the same type at the same place are compared column
+by column. Each difference has the record type and the line in each file, and for a field the
+column, its number and the two values as written; a record that only one file has is listed with
+its values. Above 2,000 edits, the files are compared line by line, and the report says so.
+
+Two folders are compared file by file: by name, or with `--pair-by header.ORDER_NO` by the value
+of that column in the first record of that type of each file, for a provider that names its files
+its own way. The report ends with how many pairs are identical, different, in one folder only, or
+not readable (a file that does not follow the format, has no reference or the reference of another).
+With a format of several files, each file is the file of the format whose name ends its name, or
+the one `--file` names.
+
+```bash
+libredi compare out/po-0100.orders.csv provider/po-0100.csv --flow examples/flows/orders-to-csv/flow.yaml
+libredi compare out/ provider/ --flow examples/flows/orders-to-csv/flow.yaml \
+  --pair-by header.ORDER_NO --sort line=LINE --json > report.json
+```
+
+```text
+PO-1 (po-1.orders.csv / 0001.orders.csv): identical (4 records)
+PO-2 (po-2.orders.csv / 0002.orders.csv): 1 difference (4 records)
+  line 2, line, column 6 QUANTITY: ours "12", theirs "13"
+PO-3 (po-3.orders.csv): only in ours
+Identical: 1, different: 1, only in ours: 1, only in theirs: 0, not readable: 0.
+```
+
+The JSON has `result` (`identical` or `different`), `summary` (the counts) and `files`: for each,
+its `result` (`identical`, `different`, `onlyOurs`, `onlyTheirs` or `unreadable`), the paths, the
+reference when pairing by one, `records` (how many on each side) and `differences`, each with a
+`kind` (`field`, `onlyOurs` or `onlyTheirs`), as `compareFiles` of `@libredi/erp-formats` gives
+them. The text shows 50 differences per file (`--limit`); the JSON has all of them.
+
+| Status | Meaning |
+| --- | --- |
+| 0 | The files, or every pair of files, are the same once normalized |
+| 1 | They differ: a value, a record or a file one side only has, or a file that does not follow the format |
+| 2 | The command line is wrong, or `--sort`, `--ignore`, `--pair-by` or `--file` name what the format does not have |
+| 3 | A file, a folder, the flow or the format cannot be read or is not valid, or the format is JSON or XML |
+| 4 | Something else went wrong |
+
+Running it every day on the files of the day is a matter of operations, not of this command.
+
 ## Tests
 
 `pnpm --filter @libredi/cli test` runs:
@@ -229,7 +344,13 @@ The canonical side of the fixtures is not checked against the canonical schemas 
 - the program as a process: the five exit statuses, standard input, a closed pipe and a full disk;
 - `test`: the examples of `contracts/mapping`, a wrong expected value, missing and unexpected
   values, an expression that fails, a runaway expression stopped by `--timeout`, `$eval`, files that
-  are not YAML or not valid mappings, the usage errors, and the program as a process.
+  are not YAML or not valid mappings, the usage errors, and the program as a process;
+- the three reference flows of `examples/flows`: each mapping passes its own fixtures, and each
+  fixture of a flow gives its expected files byte for byte, the expected EDIFACT files being valid;
+- `convert`: both directions, standard output and files, a format of two files written to a
+  folder, the time of preparation by default, an invalid input or another message, a failing
+  mapping, an invalid result that is not written, flow files that are not valid, the usage errors,
+  and the program as a process.
 
 The tests use only the fictitious registries of the corpus; no UN/EDIFACT directory is downloaded or
 committed ([ADR 7](../../docs/adr/0007-standards-licensing.md)).

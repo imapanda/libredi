@@ -1,0 +1,529 @@
+import { open, readdir, readFile } from "node:fs/promises";
+import { basename, join, resolve } from "node:path";
+import { parseArgs } from "node:util";
+import {
+  CompareOptionError,
+  type CompareOptions,
+  type CsvFormat,
+  compareFiles,
+  type Difference,
+  type FileComparison,
+  type FixedWidthFormat,
+  FormatError,
+  type RecordFile,
+  readCsvRecords,
+  readFixedWidthRecords,
+} from "@libredi/erp-formats";
+import { type CliContext, EXIT } from "./context.ts";
+import { type ErpFormat, FlowError, loadFlow, loadFormatFile } from "./flow.ts";
+import { plain, reason } from "./plain.ts";
+
+const COMPARE_USAGE = `Usage: libredi compare <ours> <theirs> (--flow <flow> | --format <format>) [options]
+
+Compares the files of an ERP format that two tools wrote for the same messages, such as Libredi
+and the EDI provider it replaces: record by record and column by column. What does not change a
+value is not a difference: the byte order mark, the line endings, the padding of fixed-width
+columns, the decimal mark, the zeros that do not count in a number and, with --sort, the order
+of records whose order carries no meaning. Reads CSV and fixed-width formats.
+
+Arguments:
+  <ours> <theirs>         Two files, or two folders of files. Folders are paired file by file,
+                          by name or, with --pair-by, by a reference the files hold.
+
+Options:
+  --flow <path>           The flow whose ERP format the files follow.
+  --format <path>         Or the ERP format file itself (contracts/erp-formats).
+  --file <name>           The file of the format the files are, when the format has several.
+                          Default: the one whose name ends the name of the file.
+  --sort <record>=<column>[,<column>...]
+                          Sort the records of that type that follow each other by these columns
+                          before comparing them, on both sides. Repeat for several record types.
+  --ignore <column>       Leave a column out of the comparison: COLUMN in every record type, or
+                          record.COLUMN in one. Repeat for several.
+  --pair-by <how>         Folders: "name" (default), or <record>.<column>, the value of that
+                          column in the first record of that type of each file.
+  --json                  Write the report as JSON.
+  --limit <n>             In the text, the most differences shown for each file (default 50; 0
+                          for all). The JSON has them all.
+  -h, --help              Show this help.
+
+Exit status:
+  0  the files are the same once normalized
+  1  they differ: a value, a record or a file that one side only has, or a file that does not
+      follow the format
+  2  the command line is wrong
+  3  a file, a folder, the flow or the format cannot be read, or is not valid
+  4  something else went wrong
+`;
+
+class UsageError extends Error {}
+
+interface Arguments {
+  readonly ours: string;
+  readonly theirs: string;
+  readonly flow: string | undefined;
+  readonly format: string | undefined;
+  readonly file: string | undefined;
+  readonly options: CompareOptions;
+  readonly pairBy: { readonly record: string; readonly column: string } | undefined;
+  readonly json: boolean;
+  readonly limit: number;
+}
+
+function parseArguments(argv: readonly string[]): Arguments | "help" {
+  const { values, positionals } = parseArgs({
+    args: [...argv],
+    allowPositionals: true,
+    strict: true,
+    options: {
+      flow: { type: "string" },
+      format: { type: "string" },
+      file: { type: "string" },
+      sort: { type: "string", multiple: true },
+      ignore: { type: "string", multiple: true },
+      "pair-by": { type: "string" },
+      json: { type: "boolean" },
+      limit: { type: "string" },
+      help: { type: "boolean", short: "h" },
+    },
+  });
+  if (values.help) return "help";
+  if (positionals.length !== 2) {
+    throw new UsageError("compare needs two files or two folders: ours, then theirs");
+  }
+  if ((values.flow === undefined) === (values.format === undefined)) {
+    throw new UsageError("compare needs the flow (--flow) or the ERP format (--format), not both");
+  }
+  if (values.flow === "" || values.format === "") {
+    throw new UsageError("--flow and --format expect a path");
+  }
+  const sortKeys: Record<string, string[]> = {};
+  for (const entry of values.sort ?? []) {
+    const match = /^([^=]+)=(.+)$/.exec(entry);
+    if (!match)
+      throw new UsageError(`--sort expects <record>=<column>[,<column>...], not ${entry}`);
+    const record = match[1] as string;
+    if (Object.hasOwn(sortKeys, record)) throw new UsageError(`--sort gives ${record} twice`);
+    sortKeys[record] = (match[2] as string).split(",");
+  }
+  let pairBy: Arguments["pairBy"];
+  const how = values["pair-by"];
+  if (how !== undefined && how !== "name") {
+    const dot = how.indexOf(".");
+    if (dot <= 0 || dot === how.length - 1) {
+      throw new UsageError(`--pair-by expects name or <record>.<column>, not ${how}`);
+    }
+    pairBy = { record: how.slice(0, dot), column: how.slice(dot + 1) };
+  }
+  let limit = 50;
+  if (values.limit !== undefined) {
+    if (!/^[0-9]+$/.test(values.limit)) throw new UsageError("--limit expects a number");
+    limit = Number(values.limit);
+  }
+  return {
+    ours: positionals[0] as string,
+    theirs: positionals[1] as string,
+    flow: values.flow,
+    format: values.format,
+    file: values.file,
+    options: { sortKeys, ignore: values.ignore ?? [] },
+    pairBy,
+    json: values.json ?? false,
+    limit,
+  };
+}
+
+type RecordFormat = CsvFormat | FixedWidthFormat;
+
+/** One pair of files, or a file that one side only has, and what comparing them found. */
+interface Entry {
+  readonly file?: string | undefined;
+  readonly reference?: string | undefined;
+  readonly ours?: string | undefined;
+  readonly theirs?: string | undefined;
+  readonly comparison?: FileComparison;
+  /** The file has no reference, or the same as another one, or no file of the format fits it. */
+  readonly problem?: string;
+}
+
+type Result = "identical" | "different" | "onlyOurs" | "onlyTheirs" | "unreadable";
+
+const resultOf = (entry: Entry): Result =>
+  entry.problem !== undefined
+    ? "unreadable"
+    : entry.ours === undefined
+      ? "onlyTheirs"
+      : entry.theirs === undefined
+        ? "onlyOurs"
+        : ((entry.comparison as FileComparison).result as Result);
+
+/** The file of the format that a file is: --file, the only one, or the one its name ends with. */
+function formatFileFor(
+  format: RecordFormat,
+  path: string,
+  chosen: string | undefined,
+): string | undefined {
+  const files = format.files as RecordFile[];
+  if (chosen !== undefined) return chosen;
+  if (files.length === 1) return files[0]?.name;
+  const name = basename(path);
+  return files
+    .map((file) => file.name)
+    .filter((candidate) => name === candidate || name.endsWith(candidate))
+    .sort((a, b) => b.length - a.length)[0];
+}
+
+/** The value of `column` in the first record of type `record` of a file. */
+function referenceOf(
+  format: RecordFormat,
+  file: string,
+  bytes: Uint8Array,
+  pairBy: { record: string; column: string },
+): string | undefined {
+  const layout = (format.files as RecordFile[]).find((candidate) => candidate.name === file);
+  if (!layout) return undefined;
+  const records =
+    format.format === "csv"
+      ? readCsvRecords(format, layout as CsvFormat["files"][number], bytes)
+      : readFixedWidthRecords(format, layout as FixedWidthFormat["files"][number], bytes);
+  for (const read of records) {
+    if (read.record.name !== pairBy.record) continue;
+    const index = read.record.columns.findIndex((column) => column.name === pairBy.column);
+    return index < 0 ? undefined : read.cells[index];
+  }
+  return undefined;
+}
+
+/** A folder, or the bytes of a file: read through one handle, so that both come from the same file. */
+type Input = "folder" | Uint8Array;
+
+async function readInput(path: string): Promise<Input> {
+  const handle = await open(path, "r");
+  try {
+    if ((await handle.stat()).isDirectory()) return "folder";
+    return await handle.readFile();
+  } finally {
+    await handle.close();
+  }
+}
+
+async function filesOf(folder: string): Promise<string[]> {
+  const names = (await readdir(folder, { withFileTypes: true }))
+    .filter((entry) => entry.isFile() && !entry.name.startsWith("."))
+    .map((entry) => entry.name);
+  return names.sort();
+}
+
+function checkPairBy(format: RecordFormat, pairBy: { record: string; column: string }): void {
+  const fits = (format.files as RecordFile[]).some((file) =>
+    file.records.some(
+      (record) =>
+        record.name === pairBy.record &&
+        record.columns.some((column) => column.name === pairBy.column),
+    ),
+  );
+  if (!fits) {
+    throw new CompareOptionError(
+      `the format has no record type ${pairBy.record} with a column ${pairBy.column}`,
+    );
+  }
+}
+
+/** `libredi compare`. The arguments are those after the command. Returns the exit status. */
+export async function compare(argv: readonly string[], context: CliContext): Promise<number> {
+  const { stdout, stderr } = context;
+  const fail = (status: number, message: string): number => {
+    stderr(`libredi: ${plain(message)}\n`);
+    return status;
+  };
+  const usage = (message: string): number => {
+    stderr(`libredi: ${plain(message)}\n\n${COMPARE_USAGE}`);
+    return EXIT.usage;
+  };
+  let args: Arguments | "help";
+  try {
+    args = parseArguments(argv);
+  } catch (error) {
+    if (
+      error instanceof UsageError ||
+      (error as { code?: string }).code?.startsWith("ERR_PARSE_ARGS")
+    ) {
+      return usage((error as Error).message);
+    }
+    throw error;
+  }
+  if (args === "help") {
+    await stdout(COMPARE_USAGE);
+    return EXIT.ok;
+  }
+
+  const cwd = context.cwd ?? process.cwd();
+  let format: ErpFormat;
+  try {
+    format =
+      args.flow !== undefined
+        ? (await loadFlow(resolve(cwd, args.flow))).format
+        : await loadFormatFile(resolve(cwd, args.format as string));
+  } catch (error) {
+    if (error instanceof FlowError) {
+      return fail(EXIT.unreadable, `${basename(args.flow ?? args.format ?? "")}: ${error.message}`);
+    }
+    throw error;
+  }
+  if (format.format !== "csv" && format.format !== "fixed-width") {
+    return fail(
+      EXIT.unreadable,
+      `compare reads CSV and fixed-width formats, and this format is ${format.format}`,
+    );
+  }
+  const recordFormat = format;
+  if (
+    args.file !== undefined &&
+    !(recordFormat.files as RecordFile[]).some((file) => file.name === args.file)
+  ) {
+    return usage(`the format has no file ${args.file}`);
+  }
+
+  const ours = resolve(cwd, args.ours);
+  const theirs = resolve(cwd, args.theirs);
+  let inputs: [Input, Input];
+  try {
+    inputs = await Promise.all([readInput(ours), readInput(theirs)]);
+  } catch (error) {
+    return fail(EXIT.unreadable, `cannot read ${reason(error)}`);
+  }
+  const [ourInput, theirInput] = inputs;
+  if ((ourInput === "folder") !== (theirInput === "folder")) {
+    return usage("compare needs two files or two folders, not one of each");
+  }
+  const folders = ourInput === "folder";
+
+  const entries: Entry[] = [];
+  try {
+    if (args.pairBy) checkPairBy(recordFormat, args.pairBy);
+    const compareOne = (file: string, a: Uint8Array, b: Uint8Array) =>
+      compareFiles(recordFormat, file, a, b, args.options);
+    if (!folders) {
+      const file = formatFileFor(recordFormat, ours, args.file);
+      if (file === undefined) {
+        return usage(
+          `the format has several files (${(recordFormat.files as RecordFile[]).map((f) => f.name).join(", ")}): say which with --file`,
+        );
+      }
+      entries.push({
+        file,
+        ours: args.ours,
+        theirs: args.theirs,
+        comparison: compareOne(file, ourInput as Uint8Array, theirInput as Uint8Array),
+      });
+    } else {
+      entries.push(...(await compareFolders(recordFormat, args, ours, theirs, compareOne)));
+    }
+  } catch (error) {
+    if (error instanceof CompareOptionError) return usage(error.message);
+    if ((error as NodeJS.ErrnoException).code !== undefined) {
+      return fail(EXIT.unreadable, `cannot read ${reason(error)}`);
+    }
+    throw error;
+  }
+
+  const different = entries.some((entry) => resultOf(entry) !== "identical");
+  if (args.json) {
+    await stdout(`${JSON.stringify(jsonReport(entries), null, 2)}\n`);
+  } else {
+    for (const line of textReport(entries, args.limit, folders)) await stdout(line);
+  }
+  return different ? EXIT.invalid : EXIT.ok;
+}
+
+async function compareFolders(
+  format: RecordFormat,
+  args: Arguments,
+  ours: string,
+  theirs: string,
+  compareOne: (file: string, a: Uint8Array, b: Uint8Array) => FileComparison,
+): Promise<Entry[]> {
+  const entries: Entry[] = [];
+  /** By pairing key, the file of each side; and the files that cannot be paired. */
+  const sides = { ours: new Map<string, string>(), theirs: new Map<string, string>() };
+  const bytes = new Map<string, Uint8Array>();
+  const formatFiles = new Map<string, string>();
+  for (const [side, folder, shown] of [
+    ["ours", ours, args.ours],
+    ["theirs", theirs, args.theirs],
+  ] as const) {
+    for (const name of await filesOf(folder)) {
+      const path = join(folder, name);
+      const display = join(shown, name);
+      const file = formatFileFor(format, name, args.file);
+      if (file === undefined) {
+        entries.push({ [side]: display, problem: "is no file of the format: give --file" });
+        continue;
+      }
+      let key = name;
+      if (args.pairBy) {
+        const content = await readFile(path);
+        bytes.set(display, content);
+        let reference: string | undefined;
+        try {
+          reference = referenceOf(format, file, content, args.pairBy);
+        } catch (error) {
+          if (!(error instanceof FormatError)) throw error;
+          entries.push({
+            file,
+            [side]: display,
+            problem: `does not follow the format: ${error.message}`,
+          });
+          continue;
+        }
+        if (reference === undefined || reference === "") {
+          entries.push({
+            file,
+            [side]: display,
+            problem: `has no ${args.pairBy.record} record with a ${args.pairBy.column}`,
+          });
+          continue;
+        }
+        key = reference;
+      }
+      const earlier = sides[side].get(key);
+      if (earlier !== undefined) {
+        entries.push({
+          file,
+          [side]: display,
+          problem: `has the same reference ${key} as ${earlier}`,
+        });
+        continue;
+      }
+      sides[side].set(key, display);
+      formatFiles.set(display, file);
+    }
+  }
+  const read = async (display: string, folder: string, shown: string) =>
+    bytes.get(display) ?? (await readFile(join(folder, display.slice(shown.length + 1))));
+  const keys = [...new Set([...sides.ours.keys(), ...sides.theirs.keys()])].sort();
+  for (const key of keys) {
+    const a = sides.ours.get(key);
+    const b = sides.theirs.get(key);
+    const reference = args.pairBy ? key : undefined;
+    const file = formatFiles.get((a ?? b) as string) as string;
+    if (a === undefined || b === undefined) {
+      entries.push({ file, reference, ours: a, theirs: b });
+      continue;
+    }
+    if (formatFiles.get(b) !== file) {
+      entries.push({
+        file,
+        reference,
+        ours: a,
+        theirs: b,
+        problem: "the two files are different files of the format",
+      });
+      continue;
+    }
+    const comparison = compareOne(
+      file,
+      await read(a, ours, args.ours),
+      await read(b, theirs, args.theirs),
+    );
+    entries.push({ file, reference, ours: a, theirs: b, comparison });
+  }
+  return entries;
+}
+
+function jsonReport(entries: readonly Entry[]): object {
+  const summary = { identical: 0, different: 0, onlyOurs: 0, onlyTheirs: 0, unreadable: 0 };
+  const files = entries.map((entry) => {
+    const result = resultOf(entry);
+    summary[result]++;
+    const comparison = entry.comparison;
+    return {
+      result,
+      ...(entry.file === undefined ? {} : { file: entry.file }),
+      ...(entry.reference === undefined ? {} : { reference: entry.reference }),
+      ours: entry.ours ?? null,
+      theirs: entry.theirs ?? null,
+      ...(entry.problem === undefined ? {} : { problem: entry.problem }),
+      ...(comparison === undefined
+        ? {}
+        : comparison.result === "unreadable"
+          ? {
+              unreadable: {
+                side: comparison.side,
+                message: comparison.message,
+                position: comparison.position,
+              },
+            }
+          : {
+              records: comparison.records,
+              aligned: comparison.aligned,
+              differences: comparison.differences,
+            }),
+    };
+  });
+  const result = files.every((file) => file.result === "identical") ? "identical" : "different";
+  return { result, summary, files };
+}
+
+const quote = (value: string) => JSON.stringify(plain(value));
+
+function differenceLine(difference: Difference): string {
+  if (difference.kind === "field") {
+    const lines =
+      difference.ours.line === difference.theirs.line
+        ? `line ${difference.ours.line}`
+        : `line ${difference.ours.line} of ours, ${difference.theirs.line} of theirs`;
+    return `  ${lines}, ${difference.record}, column ${difference.columnNumber} ${plain(difference.column)}: ours ${quote(difference.ours.value)}, theirs ${quote(difference.theirs.value)}\n`;
+  }
+  const side = difference.kind === "onlyOurs" ? "ours" : "theirs";
+  return `  line ${difference.line} of ${side}, ${difference.record}: only in ${side}: ${difference.values.map(plain).join(" | ")}\n`;
+}
+
+function* textReport(
+  entries: readonly Entry[],
+  limit: number,
+  folders: boolean,
+): Generator<string> {
+  const counts = { identical: 0, different: 0, onlyOurs: 0, onlyTheirs: 0, unreadable: 0 };
+  for (const entry of entries) {
+    const result = resultOf(entry);
+    counts[result]++;
+    const name = plain(
+      [entry.ours, entry.theirs]
+        .filter((path) => path !== undefined)
+        .map((path) => basename(path as string))
+        .filter((value, index, all) => all.indexOf(value) === index)
+        .join(" / "),
+    );
+    const label = entry.reference === undefined ? name : `${plain(entry.reference)} (${name})`;
+    const comparison = entry.comparison;
+    if (entry.problem !== undefined) {
+      yield `${label}: ${plain(entry.problem)}\n`;
+    } else if (result === "onlyOurs" || result === "onlyTheirs") {
+      yield `${label}: only in ${result === "onlyOurs" ? "ours" : "theirs"}\n`;
+    } else if (comparison?.result === "unreadable") {
+      yield `${label}: ${comparison.side} does not follow the format: ${plain(comparison.message)}\n`;
+    } else if (comparison) {
+      const records =
+        comparison.records.ours === comparison.records.theirs
+          ? `${comparison.records.ours} records`
+          : `${comparison.records.ours} records in ours, ${comparison.records.theirs} in theirs`;
+      if (comparison.result === "identical") {
+        yield `${label}: identical (${records})\n`;
+      } else {
+        const count = comparison.differences.length;
+        yield `${label}: ${count} difference${count === 1 ? "" : "s"} (${records})\n`;
+        if (!comparison.aligned) {
+          yield "  too different to align: compared line by line\n";
+        }
+        const shown = limit === 0 ? comparison.differences : comparison.differences.slice(0, limit);
+        for (const difference of shown) yield differenceLine(difference);
+        if (shown.length < count)
+          yield `  and ${count - shown.length} more (--limit 0, or --json)\n`;
+      }
+    }
+  }
+  if (folders) {
+    yield `Identical: ${counts.identical}, different: ${counts.different}, only in ours: ${counts.onlyOurs}, only in theirs: ${counts.onlyTheirs}, not readable: ${counts.unreadable}.\n`;
+  }
+}

@@ -11,7 +11,149 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 )
+
+// Defines values for EndpointKind.
+const (
+	EndpointKindAs2         EndpointKind = "as2"
+	EndpointKindFtpRemote   EndpointKind = "ftp-remote"
+	EndpointKindHttpWebhook EndpointKind = "http-webhook"
+	EndpointKindLocalFolder EndpointKind = "local-folder"
+	EndpointKindMailbox     EndpointKind = "mailbox"
+	EndpointKindSftpFolder  EndpointKind = "sftp-folder"
+	EndpointKindSftpRemote  EndpointKind = "sftp-remote"
+)
+
+// Valid indicates whether the value is a known member of the EndpointKind enum.
+func (e EndpointKind) Valid() bool {
+	switch e {
+	case EndpointKindAs2:
+		return true
+	case EndpointKindFtpRemote:
+		return true
+	case EndpointKindHttpWebhook:
+		return true
+	case EndpointKindLocalFolder:
+		return true
+	case EndpointKindMailbox:
+		return true
+	case EndpointKindSftpFolder:
+		return true
+	case EndpointKindSftpRemote:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for FlowAcknowledgement.
+const (
+	FlowAcknowledgementContrl FlowAcknowledgement = "contrl"
+	FlowAcknowledgementNone   FlowAcknowledgement = "none"
+)
+
+// Valid indicates whether the value is a known member of the FlowAcknowledgement enum.
+func (e FlowAcknowledgement) Valid() bool {
+	switch e {
+	case FlowAcknowledgementContrl:
+		return true
+	case FlowAcknowledgementNone:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for FlowDirection.
+const (
+	FlowDirectionInbound  FlowDirection = "inbound"
+	FlowDirectionOutbound FlowDirection = "outbound"
+)
+
+// Valid indicates whether the value is a known member of the FlowDirection enum.
+func (e FlowDirection) Valid() bool {
+	switch e {
+	case FlowDirectionInbound:
+		return true
+	case FlowDirectionOutbound:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for FlowSyntax.
+const (
+	FlowSyntaxEdifact FlowSyntax = "edifact"
+	FlowSyntaxX12     FlowSyntax = "x12"
+)
+
+// Valid indicates whether the value is a known member of the FlowSyntax enum.
+func (e FlowSyntax) Valid() bool {
+	switch e {
+	case FlowSyntaxEdifact:
+		return true
+	case FlowSyntaxX12:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for FlowValidation.
+const (
+	FlowValidationLenient FlowValidation = "lenient"
+	FlowValidationStrict  FlowValidation = "strict"
+)
+
+// Valid indicates whether the value is a known member of the FlowValidation enum.
+func (e FlowValidation) Valid() bool {
+	switch e {
+	case FlowValidationLenient:
+		return true
+	case FlowValidationStrict:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for FlowUpdateAcknowledgement.
+const (
+	FlowUpdateAcknowledgementContrl FlowUpdateAcknowledgement = "contrl"
+	FlowUpdateAcknowledgementNone   FlowUpdateAcknowledgement = "none"
+)
+
+// Valid indicates whether the value is a known member of the FlowUpdateAcknowledgement enum.
+func (e FlowUpdateAcknowledgement) Valid() bool {
+	switch e {
+	case FlowUpdateAcknowledgementContrl:
+		return true
+	case FlowUpdateAcknowledgementNone:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for FlowUpdateValidation.
+const (
+	FlowUpdateValidationLenient FlowUpdateValidation = "lenient"
+	FlowUpdateValidationStrict  FlowUpdateValidation = "strict"
+)
+
+// Valid indicates whether the value is a known member of the FlowUpdateValidation enum.
+func (e FlowUpdateValidation) Valid() bool {
+	switch e {
+	case FlowUpdateValidationLenient:
+		return true
+	case FlowUpdateValidationStrict:
+		return true
+	default:
+		return false
+	}
+}
 
 // Defines values for HealthStatus.
 const (
@@ -28,6 +170,433 @@ func (e HealthStatus) Valid() bool {
 	}
 }
 
+// Defines values for MappingVersionStatus.
+const (
+	MappingVersionStatusDraft    MappingVersionStatus = "draft"
+	MappingVersionStatusPromoted MappingVersionStatus = "promoted"
+	MappingVersionStatusRetired  MappingVersionStatus = "retired"
+)
+
+// Valid indicates whether the value is a known member of the MappingVersionStatus enum.
+func (e MappingVersionStatus) Valid() bool {
+	switch e {
+	case MappingVersionStatusDraft:
+		return true
+	case MappingVersionStatusPromoted:
+		return true
+	case MappingVersionStatusRetired:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for MessageDirection.
+const (
+	MessageDirectionInbound  MessageDirection = "inbound"
+	MessageDirectionOutbound MessageDirection = "outbound"
+)
+
+// Valid indicates whether the value is a known member of the MessageDirection enum.
+func (e MessageDirection) Valid() bool {
+	switch e {
+	case MessageDirectionInbound:
+		return true
+	case MessageDirectionOutbound:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for MessageState.
+const (
+	MessageStateAcknowledged MessageState = "acknowledged"
+	MessageStateDelivered    MessageState = "delivered"
+	MessageStateDuplicate    MessageState = "duplicate"
+	MessageStateFailed       MessageState = "failed"
+	MessageStateMapped       MessageState = "mapped"
+	MessageStateParsed       MessageState = "parsed"
+	MessageStateReceived     MessageState = "received"
+	MessageStateValidated    MessageState = "validated"
+)
+
+// Valid indicates whether the value is a known member of the MessageState enum.
+func (e MessageState) Valid() bool {
+	switch e {
+	case MessageStateAcknowledged:
+		return true
+	case MessageStateDelivered:
+		return true
+	case MessageStateDuplicate:
+		return true
+	case MessageStateFailed:
+		return true
+	case MessageStateMapped:
+		return true
+	case MessageStateParsed:
+		return true
+	case MessageStateReceived:
+		return true
+	case MessageStateValidated:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for NewFlowAcknowledgement.
+const (
+	NewFlowAcknowledgementContrl NewFlowAcknowledgement = "contrl"
+	NewFlowAcknowledgementNone   NewFlowAcknowledgement = "none"
+)
+
+// Valid indicates whether the value is a known member of the NewFlowAcknowledgement enum.
+func (e NewFlowAcknowledgement) Valid() bool {
+	switch e {
+	case NewFlowAcknowledgementContrl:
+		return true
+	case NewFlowAcknowledgementNone:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for NewFlowDirection.
+const (
+	NewFlowDirectionInbound  NewFlowDirection = "inbound"
+	NewFlowDirectionOutbound NewFlowDirection = "outbound"
+)
+
+// Valid indicates whether the value is a known member of the NewFlowDirection enum.
+func (e NewFlowDirection) Valid() bool {
+	switch e {
+	case NewFlowDirectionInbound:
+		return true
+	case NewFlowDirectionOutbound:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for NewFlowSyntax.
+const (
+	NewFlowSyntaxEdifact NewFlowSyntax = "edifact"
+	NewFlowSyntaxX12     NewFlowSyntax = "x12"
+)
+
+// Valid indicates whether the value is a known member of the NewFlowSyntax enum.
+func (e NewFlowSyntax) Valid() bool {
+	switch e {
+	case NewFlowSyntaxEdifact:
+		return true
+	case NewFlowSyntaxX12:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for NewFlowValidation.
+const (
+	NewFlowValidationLenient NewFlowValidation = "lenient"
+	NewFlowValidationStrict  NewFlowValidation = "strict"
+)
+
+// Valid indicates whether the value is a known member of the NewFlowValidation enum.
+func (e NewFlowValidation) Valid() bool {
+	switch e {
+	case NewFlowValidationLenient:
+		return true
+	case NewFlowValidationStrict:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PartnerIdentifierScheme.
+const (
+	PartnerIdentifierSchemeDuns    PartnerIdentifierScheme = "duns"
+	PartnerIdentifierSchemeEdifact PartnerIdentifierScheme = "edifact"
+	PartnerIdentifierSchemeGln     PartnerIdentifierScheme = "gln"
+	PartnerIdentifierSchemeOther   PartnerIdentifierScheme = "other"
+	PartnerIdentifierSchemeSiret   PartnerIdentifierScheme = "siret"
+	PartnerIdentifierSchemeX12     PartnerIdentifierScheme = "x12"
+)
+
+// Valid indicates whether the value is a known member of the PartnerIdentifierScheme enum.
+func (e PartnerIdentifierScheme) Valid() bool {
+	switch e {
+	case PartnerIdentifierSchemeDuns:
+		return true
+	case PartnerIdentifierSchemeEdifact:
+		return true
+	case PartnerIdentifierSchemeGln:
+		return true
+	case PartnerIdentifierSchemeOther:
+		return true
+	case PartnerIdentifierSchemeSiret:
+		return true
+	case PartnerIdentifierSchemeX12:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ProblemErrorsLocation.
+const (
+	ProblemErrorsLocationBody        ProblemErrorsLocation = "body"
+	ProblemErrorsLocationHeaders     ProblemErrorsLocation = "headers"
+	ProblemErrorsLocationParams      ProblemErrorsLocation = "params"
+	ProblemErrorsLocationQuerystring ProblemErrorsLocation = "querystring"
+)
+
+// Valid indicates whether the value is a known member of the ProblemErrorsLocation enum.
+func (e ProblemErrorsLocation) Valid() bool {
+	switch e {
+	case ProblemErrorsLocationBody:
+		return true
+	case ProblemErrorsLocationHeaders:
+		return true
+	case ProblemErrorsLocationParams:
+		return true
+	case ProblemErrorsLocationQuerystring:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ReadinessChecks.
+const (
+	ReadinessChecksFailed ReadinessChecks = "failed"
+	ReadinessChecksOk     ReadinessChecks = "ok"
+)
+
+// Valid indicates whether the value is a known member of the ReadinessChecks enum.
+func (e ReadinessChecks) Valid() bool {
+	switch e {
+	case ReadinessChecksFailed:
+		return true
+	case ReadinessChecksOk:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ReadinessStatus.
+const (
+	ReadinessStatusNotReady ReadinessStatus = "not_ready"
+	ReadinessStatusReady    ReadinessStatus = "ready"
+)
+
+// Valid indicates whether the value is a known member of the ReadinessStatus enum.
+func (e ReadinessStatus) Valid() bool {
+	switch e {
+	case ReadinessStatusNotReady:
+		return true
+	case ReadinessStatusReady:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for Role.
+const (
+	RoleAdmin    Role = "admin"
+	RoleOperator Role = "operator"
+	RoleViewer   Role = "viewer"
+)
+
+// Valid indicates whether the value is a known member of the Role enum.
+func (e Role) Valid() bool {
+	switch e {
+	case RoleAdmin:
+		return true
+	case RoleOperator:
+		return true
+	case RoleViewer:
+		return true
+	default:
+		return false
+	}
+}
+
+// ApiToken defines model for ApiToken.
+type ApiToken struct {
+	CreatedAt time.Time `json:"createdAt"`
+
+	// ExpiresAt When the token stops working. Tokens created through the API always have one.
+	ExpiresAt *time.Time `json:"expiresAt"`
+
+	// Id Public identifier, the part of the token after `libredi_`.
+	Id string `json:"id"`
+
+	// Name What the token is for.
+	Name      string     `json:"name"`
+	RevokedAt *time.Time `json:"revokedAt"`
+
+	// Role What a token may do. viewer reads, operator also acts on messages, admin also manages configuration and tokens.
+	Role Role `json:"role"`
+}
+
+// ApiTokenList defines model for ApiTokenList.
+type ApiTokenList struct {
+	Items []ApiToken `json:"items"`
+}
+
+// ArchivedFile A file a connector received and wrote to the archive.
+type ArchivedFile struct {
+	// ArchiveSha256 Address of the bytes in the archive.
+	ArchiveSha256 string `json:"archiveSha256"`
+
+	// EndpointId The endpoint the file came through. It gives the direction: an endpoint of a partner
+	// receives inbound messages, one of the ERP (no partner) outbound ones; without it, the
+	// message is inbound. An endpoint the environment does not have is 422.
+	EndpointId  *string `json:"endpointId,omitempty"`
+	Environment string  `json:"environment"`
+
+	// IdempotencyKey The same for every retry of one intake, such as the endpoint, the remote name and its time.
+	IdempotencyKey string  `json:"idempotencyKey"`
+	PartnerId      *string `json:"partnerId,omitempty"`
+
+	// ReceivedAt When the connector received the file.
+	ReceivedAt time.Time `json:"receivedAt"`
+
+	// RemoteName The name of the file where the connector found it.
+	RemoteName *string `json:"remoteName,omitempty"`
+	Size       int     `json:"size"`
+}
+
+// CreatedApiToken defines model for CreatedApiToken.
+type CreatedApiToken struct {
+	// Secret The full token, to send as a bearer token. Shown once.
+	Secret string   `json:"secret"`
+	Token  ApiToken `json:"token"`
+}
+
+// Endpoint defines model for Endpoint.
+type Endpoint struct {
+	CreatedAt   time.Time    `json:"createdAt"`
+	Enabled     bool         `json:"enabled"`
+	Environment string       `json:"environment"`
+	Id          string       `json:"id"`
+	Kind        EndpointKind `json:"kind"`
+	Name        string       `json:"name"`
+
+	// PartnerId Null for an endpoint of the ERP.
+	PartnerId *string                `json:"partnerId"`
+	Settings  map[string]interface{} `json:"settings"`
+	UpdatedAt time.Time              `json:"updatedAt"`
+}
+
+// EndpointKind defines model for EndpointKind.
+type EndpointKind string
+
+// EndpointList defines model for EndpointList.
+type EndpointList struct {
+	Items []Endpoint `json:"items"`
+}
+
+// EndpointUpdate defines model for EndpointUpdate.
+type EndpointUpdate struct {
+	Enabled  *bool                   `json:"enabled,omitempty"`
+	Name     *string                 `json:"name,omitempty"`
+	Settings *map[string]interface{} `json:"settings,omitempty"`
+}
+
+// Environment defines model for Environment.
+type Environment struct {
+	IsProduction bool   `json:"isProduction"`
+	Key          string `json:"key"`
+	Name         string `json:"name"`
+}
+
+// EnvironmentList defines model for EnvironmentList.
+type EnvironmentList struct {
+	Items []Environment `json:"items"`
+}
+
+// FixtureResult defines model for FixtureResult.
+type FixtureResult struct {
+	// Differences How the output differs from what the fixture expects, one line each.
+	Differences []string `json:"differences"`
+
+	// Error The error of the mapping on this fixture, if it failed.
+	Error  *string `json:"error"`
+	Name   string  `json:"name"`
+	Passed bool    `json:"passed"`
+}
+
+// Flow defines model for Flow.
+type Flow struct {
+	Acknowledgement       FlowAcknowledgement    `json:"acknowledgement"`
+	AssociationCode       string                 `json:"associationCode"`
+	CreatedAt             time.Time              `json:"createdAt"`
+	DestinationEndpointId *string                `json:"destinationEndpointId"`
+	Direction             FlowDirection          `json:"direction"`
+	Enabled               bool                   `json:"enabled"`
+	Environment           string                 `json:"environment"`
+	Id                    string                 `json:"id"`
+	Mappings              []FlowMapping          `json:"mappings"`
+	MessageType           string                 `json:"messageType"`
+	MessageVersion        string                 `json:"messageVersion"`
+	Name                  string                 `json:"name"`
+	PartnerId             string                 `json:"partnerId"`
+	Settings              map[string]interface{} `json:"settings"`
+	SourceEndpointId      *string                `json:"sourceEndpointId"`
+	Syntax                FlowSyntax             `json:"syntax"`
+	UpdatedAt             time.Time              `json:"updatedAt"`
+	Validation            FlowValidation         `json:"validation"`
+}
+
+// FlowAcknowledgement defines model for Flow.Acknowledgement.
+type FlowAcknowledgement string
+
+// FlowDirection defines model for Flow.Direction.
+type FlowDirection string
+
+// FlowSyntax defines model for Flow.Syntax.
+type FlowSyntax string
+
+// FlowValidation defines model for Flow.Validation.
+type FlowValidation string
+
+// FlowList defines model for FlowList.
+type FlowList struct {
+	Items []Flow `json:"items"`
+}
+
+// FlowMapping A mapping version of a flow's chain, in the order they run.
+type FlowMapping struct {
+	MappingId string `json:"mappingId"`
+	Version   int    `json:"version"`
+}
+
+// FlowUpdate defines model for FlowUpdate.
+type FlowUpdate struct {
+	Acknowledgement       *FlowUpdateAcknowledgement `json:"acknowledgement,omitempty"`
+	DestinationEndpointId *string                    `json:"destinationEndpointId,omitempty"`
+	Enabled               *bool                      `json:"enabled,omitempty"`
+	Mappings              *[]FlowMapping             `json:"mappings,omitempty"`
+	Name                  *string                    `json:"name,omitempty"`
+	Settings              *map[string]interface{}    `json:"settings,omitempty"`
+	SourceEndpointId      *string                    `json:"sourceEndpointId,omitempty"`
+	Validation            *FlowUpdateValidation      `json:"validation,omitempty"`
+}
+
+// FlowUpdateAcknowledgement defines model for FlowUpdate.Acknowledgement.
+type FlowUpdateAcknowledgement string
+
+// FlowUpdateValidation defines model for FlowUpdate.Validation.
+type FlowUpdateValidation string
+
 // Health defines model for Health.
 type Health struct {
 	// Service Name of the service that answered.
@@ -40,16 +609,258 @@ type Health struct {
 // HealthStatus defines model for Health.Status.
 type HealthStatus string
 
+// Mapping defines model for Mapping.
+type Mapping struct {
+	CreatedAt     time.Time `json:"createdAt"`
+	Id            string    `json:"id"`
+	LatestVersion *int      `json:"latestVersion"`
+	Name          string    `json:"name"`
+}
+
+// MappingCheck defines model for MappingCheck.
+type MappingCheck struct {
+	Fixtures []FixtureResult `json:"fixtures"`
+
+	// LowConfidence Fields of low confidence, which block promotion until reviewed.
+	LowConfidence []string `json:"lowConfidence"`
+	MappingId     string   `json:"mappingId"`
+	Name          string   `json:"name"`
+	Version       int      `json:"version"`
+}
+
+// MappingList defines model for MappingList.
+type MappingList struct {
+	Items []Mapping `json:"items"`
+}
+
+// MappingVersion defines model for MappingVersion.
+type MappingVersion struct {
+	CreatedAt time.Time `json:"createdAt"`
+
+	// Document The mapping (contracts/mapping).
+	Document   map[string]interface{} `json:"document"`
+	MappingId  string                 `json:"mappingId"`
+	PromotedAt *time.Time             `json:"promotedAt"`
+
+	// Sha256 SHA-256 of the canonical JSON text of the document.
+	Sha256 string `json:"sha256"`
+
+	// Status draft can be used in test; promoted is frozen and usable in production; retired is kept for replays.
+	Status  MappingVersionStatus `json:"status"`
+	Version int                  `json:"version"`
+}
+
+// MappingVersionStatus draft can be used in test; promoted is frozen and usable in production; retired is kept for replays.
+type MappingVersionStatus string
+
+// MappingVersionList defines model for MappingVersionList.
+type MappingVersionList struct {
+	Items []MappingVersion `json:"items"`
+}
+
+// Message defines model for Message.
+type Message struct {
+	Direction MessageDirection `json:"direction"`
+
+	// DuplicateOf The original message, when this one is a duplicate.
+	DuplicateOf *string `json:"duplicateOf"`
+
+	// EndpointId The endpoint the file came through, when a connector received it.
+	EndpointId  *string `json:"endpointId"`
+	Environment string  `json:"environment"`
+	FileName    *string `json:"fileName"`
+
+	// FileSha256 Address of the bytes in the archive.
+	FileSha256 string `json:"fileSha256"`
+
+	// Id UUID version 7 (lower case), ordered by reception time.
+	Id         string    `json:"id"`
+	PartnerId  *string   `json:"partnerId"`
+	ReceivedAt time.Time `json:"receivedAt"`
+	Size       int       `json:"size"`
+
+	// State Where the message is in its processing (docs/architecture.md). The intake records `received` or `duplicate`.
+	State MessageState `json:"state"`
+}
+
+// MessageDirection defines model for Message.Direction.
+type MessageDirection string
+
+// MessageState Where the message is in its processing (docs/architecture.md). The intake records `received` or `duplicate`.
+type MessageState string
+
+// MessageList defines model for MessageList.
+type MessageList struct {
+	Items []Message `json:"items"`
+
+	// NextCursor Where the next page starts, or null on the last page.
+	NextCursor *string `json:"nextCursor"`
+}
+
+// NewApiToken defines model for NewApiToken.
+type NewApiToken struct {
+	// ExpiresInDays Lifetime of the token, 90 days unless a longer or shorter one is asked for.
+	ExpiresInDays *int   `json:"expiresInDays,omitempty"`
+	Name          string `json:"name"`
+
+	// Role What a token may do. viewer reads, operator also acts on messages, admin also manages configuration and tokens.
+	Role Role `json:"role"`
+}
+
+// NewEndpoint defines model for NewEndpoint.
+type NewEndpoint struct {
+	Enabled   *bool                   `json:"enabled,omitempty"`
+	Kind      EndpointKind            `json:"kind"`
+	Name      string                  `json:"name"`
+	PartnerId *string                 `json:"partnerId,omitempty"`
+	Settings  *map[string]interface{} `json:"settings,omitempty"`
+}
+
+// NewFlow defines model for NewFlow.
+type NewFlow struct {
+	Acknowledgement       *NewFlowAcknowledgement `json:"acknowledgement,omitempty"`
+	AssociationCode       *string                 `json:"associationCode,omitempty"`
+	DestinationEndpointId *string                 `json:"destinationEndpointId,omitempty"`
+	Direction             NewFlowDirection        `json:"direction"`
+	Enabled               *bool                   `json:"enabled,omitempty"`
+	Mappings              []FlowMapping           `json:"mappings"`
+	MessageType           string                  `json:"messageType"`
+	MessageVersion        string                  `json:"messageVersion"`
+	Name                  string                  `json:"name"`
+	PartnerId             string                  `json:"partnerId"`
+	Settings              *map[string]interface{} `json:"settings,omitempty"`
+	SourceEndpointId      *string                 `json:"sourceEndpointId,omitempty"`
+	Syntax                *NewFlowSyntax          `json:"syntax,omitempty"`
+	Validation            *NewFlowValidation      `json:"validation,omitempty"`
+}
+
+// NewFlowAcknowledgement defines model for NewFlow.Acknowledgement.
+type NewFlowAcknowledgement string
+
+// NewFlowDirection defines model for NewFlow.Direction.
+type NewFlowDirection string
+
+// NewFlowSyntax defines model for NewFlow.Syntax.
+type NewFlowSyntax string
+
+// NewFlowValidation defines model for NewFlow.Validation.
+type NewFlowValidation string
+
+// NewMapping defines model for NewMapping.
+type NewMapping struct {
+	Name string `json:"name"`
+}
+
+// NewMappingVersion defines model for NewMappingVersion.
+type NewMappingVersion struct {
+	Document map[string]interface{} `json:"document"`
+}
+
+// NewPartner defines model for NewPartner.
+type NewPartner struct {
+	Identifiers *[]PartnerIdentifier `json:"identifiers,omitempty"`
+	Name        string               `json:"name"`
+}
+
+// Partner defines model for Partner.
+type Partner struct {
+	Active      bool                `json:"active"`
+	CreatedAt   time.Time           `json:"createdAt"`
+	Id          string              `json:"id"`
+	Identifiers []PartnerIdentifier `json:"identifiers"`
+	Name        string              `json:"name"`
+	UpdatedAt   time.Time           `json:"updatedAt"`
+}
+
+// PartnerIdentifier How a partner is named in messages, such as a GLN or an EDIFACT identifier with its qualifier.
+type PartnerIdentifier struct {
+	// Qualifier The EDIFACT qualifier (14 for a GLN, ZZ...), empty when the scheme has none.
+	Qualifier string                  `json:"qualifier"`
+	Scheme    PartnerIdentifierScheme `json:"scheme"`
+	Value     string                  `json:"value"`
+}
+
+// PartnerIdentifierScheme defines model for PartnerIdentifier.Scheme.
+type PartnerIdentifierScheme string
+
+// PartnerList defines model for PartnerList.
+type PartnerList struct {
+	Items []Partner `json:"items"`
+}
+
+// PartnerUpdate defines model for PartnerUpdate.
+type PartnerUpdate struct {
+	Active      *bool                `json:"active,omitempty"`
+	Identifiers *[]PartnerIdentifier `json:"identifiers,omitempty"`
+	Name        *string              `json:"name,omitempty"`
+}
+
 // Problem Problem details for HTTP APIs (RFC 9457).
 type Problem struct {
-	Detail   *string `json:"detail,omitempty"`
+	Detail *string `json:"detail,omitempty"`
+
+	// Errors Each part of the request that does not match the schema (status 400).
+	Errors *[]struct {
+		Location ProblemErrorsLocation `json:"location"`
+		Message  string                `json:"message"`
+
+		// Path JSON Pointer to the offending value.
+		Path *string `json:"path,omitempty"`
+	} `json:"errors,omitempty"`
 	Instance *string `json:"instance,omitempty"`
-	Status   int     `json:"status"`
-	Title    string  `json:"title"`
+
+	// Promotion Why a promotion was refused (status 422).
+	Promotion *PromotionReport `json:"promotion,omitempty"`
+
+	// RequestId Identifier of the request, as in the X-Request-Id header.
+	RequestId *string `json:"requestId,omitempty"`
+	Status    int     `json:"status"`
+	Title     string  `json:"title"`
 
 	// Type URI reference that identifies the problem type.
 	Type string `json:"type"`
 }
+
+// ProblemErrorsLocation defines model for Problem.Errors.Location.
+type ProblemErrorsLocation string
+
+// PromotionReport defines model for PromotionReport.
+type PromotionReport struct {
+	Mappings []MappingCheck `json:"mappings"`
+	Passed   bool           `json:"passed"`
+
+	// Problems What else stops the promotion, such as an endpoint missing in production.
+	Problems []string `json:"problems"`
+}
+
+// PromotionResult defines model for PromotionResult.
+type PromotionResult struct {
+	Flow   Flow            `json:"flow"`
+	Report PromotionReport `json:"report"`
+}
+
+// Readiness defines model for Readiness.
+type Readiness struct {
+	// Checks Result of each dependency check, by name.
+	//
+	// Examples: {"database":"ok"}
+	Checks map[string]ReadinessChecks `json:"checks"`
+
+	// Service Name of the service that answered.
+	//
+	// Examples: api
+	Service string          `json:"service"`
+	Status  ReadinessStatus `json:"status"`
+}
+
+// ReadinessChecks defines model for Readiness.Checks.
+type ReadinessChecks string
+
+// ReadinessStatus defines model for Readiness.Status.
+type ReadinessStatus string
+
+// Role What a token may do. viewer reads, operator also acts on messages, admin also manages configuration and tokens.
+type Role string
 
 // RequestEditorFn is the function signature for the RequestEditor callback function
 type RequestEditorFn func(ctx context.Context, req *http.Request) error
@@ -131,6 +942,22 @@ type ClientInterface interface {
 	//
 	// Corresponds with GET /healthz (the `GetHealth` operationId).
 	GetHealth(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetOpenApi This OpenAPI document
+	//
+	// The contract the service implements, as JSON.
+	//
+	// Corresponds with GET /openapi.json (the `GetOpenApi` operationId).
+	GetOpenApi(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetReadiness Readiness to serve requests
+	//
+	// Runs every dependency check (the database first) and answers 200 when all pass, 503
+	// otherwise. A load balancer stops routing to a replica that is not ready. Check details
+	// stay in the logs: the response only says which check failed.
+	//
+	// Corresponds with GET /readyz (the `GetReadiness` operationId).
+	GetReadiness(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
 }
 
 // GetHealth Liveness of the process
@@ -140,6 +967,42 @@ type ClientInterface interface {
 // Corresponds with GET /healthz (the `GetHealth` operationId).
 func (c *Client) GetHealth(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewGetHealthRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// GetOpenApi This OpenAPI document
+//
+// The contract the service implements, as JSON.
+//
+// Corresponds with GET /openapi.json (the `GetOpenApi` operationId).
+func (c *Client) GetOpenApi(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetOpenApiRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// GetReadiness Readiness to serve requests
+//
+// Runs every dependency check (the database first) and answers 200 when all pass, 503
+// otherwise. A load balancer stops routing to a replica that is not ready. Check details
+// stay in the logs: the response only says which check failed.
+//
+// Corresponds with GET /readyz (the `GetReadiness` operationId).
+func (c *Client) GetReadiness(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetReadinessRequest(c.Server)
 	if err != nil {
 		return nil, err
 	}
@@ -160,6 +1023,60 @@ func NewGetHealthRequest(server string) (*http.Request, error) {
 	}
 
 	operationPath := fmt.Sprintf("/healthz")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewGetOpenApiRequest constructs an http.Request for the GetOpenApi method
+func NewGetOpenApiRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/openapi.json")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewGetReadinessRequest constructs an http.Request for the GetReadiness method
+func NewGetReadinessRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/readyz")
 	if operationPath[0] == '/' {
 		operationPath = "." + operationPath
 	}
@@ -229,6 +1146,26 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with GET /healthz (the `GetHealth` operationId).
 	GetHealthWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetHealthResponse, error)
+
+	// GetOpenApiWithResponse This OpenAPI document
+	//
+	// The contract the service implements, as JSON.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /openapi.json (the `GetOpenApi` operationId).
+	GetOpenApiWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetOpenApiResponse, error)
+
+	// GetReadinessWithResponse Readiness to serve requests
+	//
+	// Runs every dependency check (the database first) and answers 200 when all pass, 503
+	// otherwise. A load balancer stops routing to a replica that is not ready. Check details
+	// stay in the logs: the response only says which check failed.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /readyz (the `GetReadiness` operationId).
+	GetReadinessWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetReadinessResponse, error)
 }
 
 type GetHealthResponse struct {
@@ -279,6 +1216,109 @@ func (r GetHealthResponse) ContentType() string {
 	return ""
 }
 
+type GetOpenApiResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *map[string]interface{}
+	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
+	ApplicationproblemJSONDefault *Problem
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r GetOpenApiResponse) GetJSON200() *map[string]interface{} {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
+func (r GetOpenApiResponse) GetApplicationproblemJSONDefault() *Problem {
+	return r.ApplicationproblemJSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r GetOpenApiResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r GetOpenApiResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetOpenApiResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetOpenApiResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type GetReadinessResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *Readiness
+	// JSON503 the response for an HTTP 503 `application/json` response
+	JSON503 *Readiness
+	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
+	ApplicationproblemJSONDefault *Problem
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r GetReadinessResponse) GetJSON200() *Readiness {
+	return r.JSON200
+}
+
+// GetJSON503 returns the response for an HTTP 503 `application/json` response
+func (r GetReadinessResponse) GetJSON503() *Readiness {
+	return r.JSON503
+}
+
+// GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
+func (r GetReadinessResponse) GetApplicationproblemJSONDefault() *Problem {
+	return r.ApplicationproblemJSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r GetReadinessResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r GetReadinessResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetReadinessResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetReadinessResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 // GetHealthWithResponse Liveness of the process
 //
 // Answers 200 as long as the process is running. It never touches the database.
@@ -292,6 +1332,38 @@ func (c *ClientWithResponses) GetHealthWithResponse(ctx context.Context, reqEdit
 		return nil, err
 	}
 	return ParseGetHealthResponse(rsp)
+}
+
+// GetOpenApiWithResponse This OpenAPI document
+//
+// The contract the service implements, as JSON.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /openapi.json (the `GetOpenApi` operationId).
+func (c *ClientWithResponses) GetOpenApiWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetOpenApiResponse, error) {
+	rsp, err := c.GetOpenApi(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetOpenApiResponse(rsp)
+}
+
+// GetReadinessWithResponse Readiness to serve requests
+//
+// Runs every dependency check (the database first) and answers 200 when all pass, 503
+// otherwise. A load balancer stops routing to a replica that is not ready. Check details
+// stay in the logs: the response only says which check failed.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /readyz (the `GetReadiness` operationId).
+func (c *ClientWithResponses) GetReadinessWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetReadinessResponse, error) {
+	rsp, err := c.GetReadiness(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetReadinessResponse(rsp)
 }
 
 // ParseGetHealthResponse parses an HTTP response from a GetHealthWithResponse call
@@ -314,6 +1386,79 @@ func ParseGetHealthResponse(rsp *http.Response) (*GetHealthResponse, error) {
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest Problem
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSONDefault = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetOpenApiResponse parses an HTTP response from a GetOpenApiWithResponse call
+func ParseGetOpenApiResponse(rsp *http.Response) (*GetOpenApiResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetOpenApiResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest map[string]interface{}
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest Problem
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSONDefault = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetReadinessResponse parses an HTTP response from a GetReadinessWithResponse call
+func ParseGetReadinessResponse(rsp *http.Response) (*GetReadinessResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetReadinessResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest Readiness
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Readiness
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest Problem
