@@ -1,0 +1,209 @@
+# Performance
+
+What Libredi promises about speed and memory, how each promise is measured, and which of them the
+CI enforces. The promises are the initial objectives of
+[ADR 10](adr/0010-service-boundaries-and-communication.md), section 7; they are objectives "to be
+confirmed by measurement", and this page is where the measurement lives
+([#183](https://github.com/imapanda/libredi/issues/183),
+[#54](https://github.com/imapanda/libredi/issues/54)). The rewrite triggers of the `translator`
+are in [ADR 4](adr/0004-language-per-service.md) and were checked in
+[ADR 11](adr/0011-translator-language-checkpoint.md).
+
+## Objectives
+
+| Objective | Target | How it is measured | Threshold in the CI |
+| --- | --- | --- | --- |
+| Translator throughput | At least 500 typical orders per second per core. A typical order is the 100-line order (about 10 KB) on which [ADR 4](adr/0004-language-per-service.md) sized it; 20 lines, 80 lines and the 50 KB message of the rewrite trigger are reported too | CPU of one order, each on its own, with its 95th percentile: `bench/per-message.ts` for reading and validating, and the mapping runner's own benchmark (`packages/mapping/bench`, 90 % of the cost), added up as in [ADR 11](adr/0011-translator-language-checkpoint.md) | **Not met today: 345 orders of 100 lines per second per core** (1,430 for 20 lines), see [the mapping](#the-mapping-runner). **Enforced against regressions for the engine:** no fall of more than 20 % in the throughput of the tokenizer, splitter, parser, validator, validator with a registry and serializer against `main` (the gate below); there is no absolute check of the 500. **Not yet for the mapping:** the same 20 % against `main` on `packages/mapping/bench`, to be added to the gate when the `translator` calls the runner |
+| End-to-end latency | 95 % of messages delivered within 5 s of receipt at nominal load | Time between the arrival of a file in the archive and its delivery, from the timestamps of the message lifecycle, in the load test before milestone 3 (PostgreSQL and pgmq) and then in the nightly run of the Compose stack | **Not measurable yet**, there is no pipeline to time. When it exists: the load test fails above 5 s at the 95th percentile, and `scripts/smoke-compose.sh` fails when one message takes more than 5 s |
+| Memory per idle replica | 150 MiB for a TypeScript service, 50 MiB for a Go service | Resident memory of the container, read with `docker stats --no-stream` 30 s after it reports healthy, in `scripts/smoke-image.sh` | **Not yet enforced:** the smoke test checks health, user and shutdown, not memory. When added: fail above 150 MiB (TypeScript) or 50 MiB (Go) |
+| Cost per 1,000 messages | Tracked for the hosted offer | Cost of the machines of a load test, divided by the messages it handled (a figure of the load test, in the report of the milestone) | None: it is a figure to follow, not a limit |
+| Memory on large interchanges | Bounded, whatever the size of the file (ADR 4) | Heap and buffers while parsing an interchange of 10 MB and of 100 MB: `bench/run.ts`, and `bench/gate.ts` for the exact bound | **Enforced:** the bytes the parser needs for one message (`parse.workingBytes`) and the memory of the whole tree (`parseInterchanges.retainedBytes`) may not grow by more than 25 % against `main` |
+
+The rewrite triggers of the `translator` (95th percentile CPU above about 20 ms per typical 50 KB
+message, more than 8 to 10 cores, unbounded memory, JSONata above about 70 % of the profile) are
+limits of a different kind: they are checked at the checkpoints, the first of which is
+[ADR 11](adr/0011-translator-language-checkpoint.md), with `bench/per-message.ts` (the 95th
+percentile of the best case of each order, which leaves out the pauses of the machine) and the
+benchmark of the mapping runner.
+
+## What the engine does today
+
+Figures of the generated file of the benchmark (1,087 orders of 80 lines, 9.25 MB), Node.js 26.12.1,
+AMD EPYC 9R45, one core, a quiet moment of a shared machine, on 2026-11-30. They are the reference,
+not the limit: the limit is the comparison with `main`. The detailed tables are in the
+[README of the package](../packages/edifact/README.md#benchmark).
+
+| Metric of the gate | Result |
+| --- | --- |
+| `tokenizer.mbps` | 478 MB/s |
+| `split.mbps`, `split.msgps` | 186 MB/s, 21,900 messages/s |
+| `parse.mbps`, `parse.msgps` | 143 MB/s, 16,800 messages/s |
+| `validate.mbps`, `validate.msgps` | 137 MB/s, 16,100 messages/s |
+| `validateRegistry.mbps`, `validateRegistry.msgps` | 48 MB/s, 5,600 messages/s |
+| `serializeData.mbps`, `serializeData.msgps` | 74 MB/s, 8,700 messages/s |
+| `parse.workingBytes` | 40 KiB (the arrays of one message) |
+| `parseInterchanges.retainedBytes` | 32.6 MiB for 9.25 MB (3.7 times the input) |
+
+The CPU of one order, read and validated against a registry (95th percentile, `bench/per-message.ts`):
+72 µs for 20 lines, 212 µs for 80, 250 µs for 100, 1.14 ms for 480 (a 50 KB message).
+
+### The mapping runner
+
+[`packages/mapping`](../packages/mapping/README.md) runs the mappings; its benchmark gives the
+throughput, one core, the order to CSV rows mapping of
+[`contracts/mapping/examples`](../contracts/mapping/README.md) with the number of lines that says
+(one document at a time on the main thread, 95th percentile of runs of 3 s):
+
+| Lines | Documents per second | p50 | p95 | In a pool, per worker |
+| ---: | ---: | ---: | ---: | ---: |
+| 3 | 12,100 | 0.08 ms | 0.09 ms | 9,300 |
+| 20 | 1,830 | 0.54 ms | 0.63 ms | 1,760 |
+| 80 | 460 | 2.16 ms | 2.26 ms | 443 |
+| 100 | 390 | 2.55 ms | 2.65 ms | |
+| 480 | 78 | 12.75 ms | 12.99 ms | |
+
+Added to reading and validating, an order of 100 lines costs 2.9 ms (345 per second per core) and a
+50 KB message 14.1 ms, against 20 ms. The mapping is 90 % of it, which is why the work to reach the
+objective is on the mapping and not on the language ([ADR 11](adr/0011-translator-language-checkpoint.md)).
+
+### The other parts of milestone 2
+
+- **ERP formats** ([`packages/erp-formats`](../packages/erp-formats)): reading and writing CSV,
+  fixed-width, JSON and XML files. No benchmark yet; the checkpoint of milestone 3 measures the
+  writing of the ERP file with the rest.
+- **Partner overrides** ([`docs/partner-overrides.md`](partner-overrides.md)): applying a document
+  costs nothing once it is applied (the result is cached for a pair of objects) and about 50 µs the
+  first time on the small test registry; validating with overrides is as fast as without. They are
+  not part of the gate: the harness does not pass overrides to the base, which has none.
+
+## The gate
+
+`performance` in [`ci.yml`](../.github/workflows/ci.yml) runs on every pull request that touches the
+engine (`packages/edifact`, the workflow, `.nvmrc`, `scripts/bench-gate.sh`). The engine has no
+dependency, so nothing is installed. It checks out the pull request (the merge of the pull request
+with the base) and the tip of the base, and `scripts/bench-gate.sh` measures both with the harness
+of the pull request, `packages/edifact/bench/gate.ts`, and compares them with `bench/compare.ts`.
+The table is written to the summary of the run, the numbers are kept as the artifact
+`engine-benchmark` for 30 days, and the job is one of those that `CI result` waits for.
+**How the noise of a shared runner is handled.** A runner is a virtual machine that other jobs
+share: the same code can be 30 % faster or slower from one run to the next. So the pull request is
+not compared with numbers taken on another day:
+
+- **Same job, same machine.** The base and the pull request are measured one after the other, six
+  times each, alternating who goes first (so each goes first three times), so that a machine that
+  slows down during the job slows both. Each measure is a fresh process (the JIT and the heap start
+  the same) that warms up with 12 runs, then times 11 and keeps the median. The collector is not
+  forced between the runs: a collection forced while V8 is still optimising keeps it in a mode
+  three times slower for the rest of the process, which the warm-up of 12 runs stays clear of.
+- **Medians of the six.** A metric is the median of the six processes of each side.
+- **Two conditions to fail.** A metric regresses when its median is worse than the base's median
+  by more than the threshold, **and** even the best run of the pull request is worse than the base's
+  median by half the threshold. One bad stretch of the machine does not fail a pull request; a
+  change that is slow in every run does.
+- **Noise is shown, not hidden.** The table gives the spread (largest over smallest) of the runs of
+  each side. A metric whose spread is above 30 % and which did not regress is marked "noisy" and is
+  not judged; it is there to be looked at.
+- **Thresholds: 20 % for a throughput, 25 % for memory.** On a quiet machine the spread of the
+  runs is below 7 % (3 % typical), so 20 % leaves room for a shared runner of about three times
+  that noise; memory is exact (the same number every time), so 25 % is a real growth. What the
+  rule catches, simulated with noise between the processes of 5 % and of 10 % (no noise common to
+  the two sides): a fall of 30 % every time (100 % and 92 %), one of 25 % nearly every time (95 %
+  and 71 %), one of 20 % about every other time, and one of 10 % never, as no fall under the
+  threshold; an unchanged engine never fails below a noise of 10 %. A single fast process of the pull
+  request saves it, which is the price of not failing on a busy moment: a slowdown that comes and goes
+  is not seen. The first runs of
+  the CI show the spread of the runners: if it stays small, the thresholds can be tightened by
+  changing `DEFAULTS` in `bench/compare.ts`, with this page.
+- **The gate shows that it can fail.** After the comparison, the job measures the pull request once
+  more with `--slowdown=2`, which makes every timed call twice as long, and checks that the
+  comparison fails (`--expect-fail`). A job that is green has therefore also proved, on that
+  machine, that a slowdown would have been red. `bench/compare.test.ts` tests the rules, and the
+  harness; a slowdown put into the validator (a loop over the bytes) made the gate fail by 24 % in the
+  development of this page.
+- **The two engines must have done the same work.** Each timed call returns a number (the segments
+  it found, the issues it reported, the bytes it wrote). If the two engines return different
+  numbers for the same bytes, the table says so next to the metric: a pull request that is faster
+  because it does less is not a faster pull request. It does not fail the gate, since a change that
+  legitimately changes what is found has to be read by a person.
+
+**When the API changes.** The harness is the pull request's and measures the base with it. A metric
+needs the exports it calls (`Tokenizer`, `validate`...); an engine that lacks one is measured on
+what it has. A metric that only the pull request has ("new": the base lacks the API) is not judged.
+A metric that the **base** has and the pull request lacks fails the gate, with the sentence that
+says the harness no longer measures it or the engine lost an API it measures: the gate cannot be
+disarmed by removing what it measures. A pull request that renames an API updates `bench/gate.ts` in
+the same change, and its first comparison lacks the metrics that changed on the base side only. The
+gate also fails when fewer than half of the base's metrics could be compared. `--allow-missing` and
+`--min-compared` of `bench/compare.ts` say it is wanted.
+**What it does not do.** A series of changes that each slow the engine by 19 % is never seen, since
+each is compared with the one before it. The reference figures above, and the README of the package,
+are checked by hand at each release; a history of the figures of `main` (an artifact of the
+`push` run) would catch the drift and can be added if it happens. It measures on x64, where ADR 4
+asks for ARM64 as well: the same harness runs on an ARM64 machine, but no such runner is used yet. It
+measures the engine and not the services or the mapping runner. The base is the tip of the base
+branch when the run starts: if it moved since the merge ref of the pull request was made, the
+comparison includes what moved, which a rerun clears.
+
+**When it fails.** Read the table: a metric that regressed in both its median and its best run is
+real. Run the same comparison on your machine, with the base in another worktree:
+
+```bash
+git worktree add ../libredi-base origin/main
+scripts/bench-gate.sh ../libredi-base . /tmp/bench
+```
+
+If the spread is large (a busy machine), run again. If the slowdown is wanted, say why in the pull
+request: the gate is a check, and a reviewer can accept a cost that buys something (the validator
+with a registry costs about 130 µs per order on top of parsing, for the structure and every value).
+
+## Fuzzing
+
+`packages/edifact/src/fuzz.test.ts` is property-based fuzzing of the whole engine, with
+[fast-check](https://fast-check.dev). The inputs are the 41 samples of the corpus, cut, bent, joined,
+duplicated, swapped and edited byte by byte, and bytes that are nothing like EDIFACT. Each property
+is a promise that holds for every input:
+
+- the tokenizer gives the same tokens and the same error whatever the size of its batches, and
+  its tokens are in order and inside the file;
+- the splitter, the parser and the stream stop on the same bytes and find the same messages;
+- a parsed tree written as data is read back as the same segments, elements and values, or the
+  serializer refuses it with its documented error;
+- the validator never throws, says the same twice, keeps its counts (`errorCount + warningCount`
+  is `issueCount`; the summary adds up to the report), and lists its issues in file order;
+- limiting the number of issues kept limits the list and nothing else;
+- a registry adds issues to those of the file and its envelopes and takes none away;
+- every interchange is answered by a CONTRL that is itself valid and says what the validation said.
+
+Fuzzing found a defect on its first run: a CONTRL repeated a character of the interchange it
+answered (a control character in a party identifier) that its character set does not allow, so the
+answer was not valid itself. It is fixed and has a test of its own.
+
+**In the tests**, each property runs 300 times with a fixed seed, about a second in all, so
+`pnpm verify` keeps every property true. **In the CI**, the `fuzz` job runs each property 20,000
+times (about a minute) on every pull request that touches the engine. The seed is fixed too, so that
+a failure is never a matter of luck and a pull request is never blocked by a bug it did not bring;
+look for new bugs by changing it. A failure prints the seed and the shrunk counterexample:
+
+```bash
+# Repeat a failure, or look elsewhere with another seed and more runs.
+LIBREDI_FUZZ_SEED=20261029 LIBREDI_FUZZ_RUNS=20000 pnpm --filter @libredi/edifact exec vitest run src/fuzz.test.ts
+```
+
+The `CI` workflow can be started by hand (Actions, Run workflow) with `fuzz-seed` and `fuzz-runs` to
+fuzz further without changing the repository. The time is bounded by the number of runs and by the
+timeout of the job (15 minutes), never by chance.
+
+## Running things
+
+| To | Run |
+| --- | --- |
+| See the tables of the engine | `pnpm --filter @libredi/edifact bench` |
+| See the mapping runner's throughput | `pnpm --filter @libredi/mapping bench` |
+| Get the CPU per order, with the 95th percentile | `node --expose-gc bench/per-message.ts --lines=80`, in `packages/edifact` |
+| Take the numbers the gate takes | `node --expose-gc bench/gate.ts`, in `packages/edifact` |
+| Run the gate against `main` | `scripts/bench-gate.sh <base checkout> <checkout> <folder> [rounds]` |
+| Fuzz more than the tests do | `LIBREDI_FUZZ_RUNS=100000 pnpm --filter @libredi/edifact exec vitest run src/fuzz.test.ts` |
+
+The benchmarks use invented orders generated from a seed (`bench/generate.ts`) and the hand-written
+registries of the test corpus: no partner data and no UN/EDIFACT directory data
+([ADR 7](adr/0007-standards-licensing.md)).

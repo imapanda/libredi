@@ -1,0 +1,13 @@
+# Settings of Grype, for scripts/scan-image.sh (see docs/ci-cd.md).
+#
+# The scan fails on a high or critical vulnerability with a fix. When it cannot be fixed at once (the
+# fix is in a base image that is not published yet, or the vulnerable code is never run), ignore it
+# here, with the reason and the date on which to look at it again, and nothing else:
+#
+# ignore:
+#   # Reason, who decided, and the date to look at it again (2027-01-15).
+#   - vulnerability: CVE-0000-00000
+#     package:
+#       name: example-package
+#     fix-state: fixed
+ignore: []

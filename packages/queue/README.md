@@ -64,8 +64,9 @@ await redrive(client, "parse", { select: (letter) => letter.reason.startsWith("E
 
 `pnpm --filter @libredi/queue test` runs on PGlite, PostgreSQL 18 compiled to WebAssembly, in the
 process: no container. pgmq is installed from its SQL file, the one
-[`infra/postgres`](../../infra/postgres/Dockerfile) installs: the URL and the checksum are read from
-that Dockerfile, the file is downloaded once into `node_modules/.cache` and checked. The tests cover
+[`infra/postgres`](../../infra/postgres/Dockerfile) installs: its URL and checksum are constants of
+`src/testing.ts`, which a test checks against that Dockerfile; the file is downloaded once per test
+process, checked, and kept in memory (nothing is written to disk). The tests cover
 the schemas of jobs, a send rolled back with its transaction, a handler's writes committed with the
 removal of its job or rolled back with its failure, the delays of the retries, the dead-letter
 queue after the last attempt, a permanent failure, a job that is not valid, a redrive of the dead

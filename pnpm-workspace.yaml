@@ -18,6 +18,7 @@ catalog:
   ajv-formats: 3.0.1
   esbuild: 0.28.2
   fast-check: 4.10.2
+  fastify: 5.12.8
   json-schema-to-typescript: 16.0.0
   jsonata: 2.2.2
   pg: 8.23.1
