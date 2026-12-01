@@ -32,12 +32,14 @@ expect "Node.js in the devcontainer" "$node" \
   "$(sed -n '/features\/node/,/}/s/.*"version": "\([^"]*\)".*/\1/p' .devcontainer/devcontainer.json)"
 expect "Go in tools/codegen/go.mod" "$go" \
   "$(sed -n 's/^go \([0-9.]*\)$/\1/p' tools/codegen/go.mod)"
+expect "Go in infra/caddy/go.mod" "$go" \
+  "$(sed -n 's/^go \([0-9.]*\)$/\1/p' infra/caddy/go.mod)"
 expect "Go in the devcontainer" "$go" \
   "$(sed -n '/features\/go/,/}/s/.*"version": "\([^"]*\)".*/\1/p' .devcontainer/devcontainer.json)"
 expect "pnpm in the devcontainer" "$pnpm" \
   "$(sed -n 's/.*install --global pnpm@\([0-9.]*\).*/\1/p' .devcontainer/devcontainer.json)"
 
-for dockerfile in services/api services/worker services/translator services/mcp; do
+for dockerfile in services/api services/worker services/translator services/mcp services/web; do
   file="$dockerfile/Dockerfile"
   expect "Node.js images in $file" "node:$node-alpine" \
     "$(grep -o 'node:[0-9.]*-alpine' "$file" | sort -u | tr '\n' ' ' | sed 's/ $//')"
@@ -45,8 +47,10 @@ for dockerfile in services/api services/worker services/translator services/mcp;
   expect "esbuild target in $dockerfile/package.json" "--target=node$node_major" \
     "$(grep -o -e '--target=node[0-9]*' "$dockerfile/package.json")"
 done
-expect "Go image in services/connectors/Dockerfile" "golang:$go-alpine" \
-  "$(grep -o 'golang:[0-9.]*-alpine' services/connectors/Dockerfile | sort -u)"
+for dockerfile in services/connectors infra/caddy; do
+  expect "Go image in $dockerfile/Dockerfile" "golang:$go-alpine" \
+    "$(grep -o 'golang:[0-9.]*-alpine' "$dockerfile/Dockerfile" | sort -u)"
+done
 
 for version in "$node" "$pnpm" "$go"; do
   grep -q -F "$version" docs/development.md || {

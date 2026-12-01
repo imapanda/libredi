@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:libredi:schema:job:transport.result:1",
+  "title": "Transport result job payload",
+  "description": "Payload of the transport.result job, version 1: what became of one transport.deliver job. The connectors service sends it on the worker_events queue, in the transaction that ends the delivery job, so that a result exists if and only if the delivery is over. The envelope's messageId is the message the delivered file belongs to. The worker applies the transition: once every file of the message is delivered, mapped to delivered; on a failure, to failed with the error. The connectors never change the state of a message themselves (ADR 10).",
+  "type": "object",
+  "required": ["deliveryId", "archiveSha256", "outcome", "at", "attempt"],
+  "properties": {
+    "deliveryId": {
+      "description": "The delivery: the id of the transport.deliver job in the connectors_deliver queue, as text. The same in every result of that delivery, so that the worker applies a result once.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100
+    },
+    "archiveSha256": {
+      "description": "The file delivered, as the transport.deliver job named it: a message can have several files (several ERP files, or a CONTRL sent back).",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "outcome": {
+      "description": "delivered: the endpoint took the file. failed: the connectors gave up (the attempts ran out, or the endpoint refused it for good).",
+      "enum": ["delivered", "failed"]
+    },
+    "at": {
+      "description": "When the delivery ended.",
+      "type": "string",
+      "format": "date-time"
+    },
+    "attempt": {
+      "description": "The attempt of the delivery job that ended it, 1 for the first.",
+      "type": "integer",
+      "minimum": 1
+    },
+    "error": {
+      "description": "Why it failed, for outcome failed: a code and a message in plain language, without secrets.",
+      "type": "object",
+      "required": ["code", "message"],
+      "properties": {
+        "code": {
+          "type": "string",
+          "pattern": "^[A-Z][A-Z0-9_]{0,63}$"
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "outcome": {
+            "const": "failed"
+          }
+        },
+        "required": ["outcome"]
+      },
+      "then": {
+        "properties": {
+          "error": true
+        },
+        "required": ["error"]
+      },
+      "else": {
+        "properties": {
+          "error": false
+        }
+      }
+    }
+  ],
+  "additionalProperties": false
+}

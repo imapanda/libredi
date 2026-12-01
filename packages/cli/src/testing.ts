@@ -17,6 +17,8 @@ export interface Ran {
   readonly status: number;
   readonly out: string;
   readonly err: string;
+  /** What was written as bytes (`convert`). */
+  readonly bytes: Uint8Array;
 }
 
 export async function cli(
@@ -25,6 +27,7 @@ export async function cli(
 ): Promise<Ran> {
   let out = "";
   let err = "";
+  const chunks: Uint8Array[] = [];
   const status = await run(args, {
     env: options.env ?? {},
     stdout: (text) => {
@@ -33,10 +36,13 @@ export async function cli(
     stderr: (text) => {
       err += text;
     },
+    stdoutBytes: (bytes) => {
+      chunks.push(bytes);
+    },
     stdin: async () => options.stdin ?? new Uint8Array(),
     ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
   });
-  return { status, out, err };
+  return { status, out, err, bytes: Buffer.concat(chunks) };
 }
 
 /** A registry of the corpus as the document of contracts/registry (the names the schema asks for added). */

@@ -12,7 +12,7 @@ It has two layers, so that the browser preview runs exactly what the translator 
 | Import | Runs in | What it does |
 | --- | --- | --- |
 | `@libredi/mapping` | Anywhere: no Node.js API | `compileMapping` parses the expressions once and maps documents; `diffJson` compares an output with a fixture |
-| `@libredi/mapping/pool` | Node.js | `createMappingPool` runs the same code in worker threads that it can terminate, with a heap limit |
+| `@libredi/mapping/pool` | Node.js | `createMappingPool` runs the same code in worker threads, or child processes, that it can terminate, with a heap limit |
 
 ```ts
 import { compileMapping } from "@libredi/mapping";
@@ -40,10 +40,12 @@ kept. `libredi test <mapping>` runs the fixtures of a mapping with the pool
 | Sequence length | 1,000,000 items (`maxSequence`), ranges `[1..n]` included | JSONata | `TOO_LONG` |
 | Padding added by `$pad` | 100,000 characters (`maxPadLength`) | the runner's own `$pad`, the same as JSONata's otherwise | `TOO_LONG` |
 | Length of a string | 1,000,000 characters (`maxStringLength`) | a check of the result of every step of an evaluation, and the runner's own `$join`, which checks before it builds | `TOO_LONG` |
-| Heap of a worker | 128 MiB (`memoryMb`) | `resourceLimits.maxOldGenerationSizeMb` of the worker | `OUT_OF_MEMORY` |
+| Size of the output | 10,000,000 characters of JSON (`maxOutputSize`), for the whole document | the runner, which counts each field as it is computed, a part shared in memory as many times as it appears, before anything is serialized | `TOO_LONG` |
+| Heap of a worker | 128 MiB (`memoryMb`) | `resourceLimits.maxOldGenerationSizeMb` of a thread, `--max-old-space-size` of a process (`isolation`) | `OUT_OF_MEMORY` |
 
 An expression that does not parse is `INVALID_EXPRESSION`, one that fails (`$error`, a number that
-is not one) `EXPRESSION_FAILED`, and a worker that stops for another reason `WORKER_FAILED`.
+is not one, or a function given as a value, such as `$string` without parentheses)
+`EXPRESSION_FAILED`, and a worker that stops for another reason `WORKER_FAILED`.
 
 What the runner is given is checked too, so that a mistake of the caller gets a message rather than
 a `TypeError`:
@@ -68,11 +70,23 @@ The memory limit is enforced by V8 as the heap grows. One allocation larger than
 the limit plus 16 MiB makes V8 abort the whole process, not just the worker; this is how Node.js
 worker threads are built. The ways found for an expression to make such an allocation from a
 small input are capped: ranges and sequences by `maxSequence`, `$pad` by `maxPadLength`, a string
-that doubles with `&` and `$join` of the same string many times by `maxStringLength`. The guard is
+that doubles with `&` and `$join` of the same string many times by `maxStringLength`, and an
+output whose parts are shared in memory (a tree that reuses its branches, one string repeated
+in many items), which is small until it is serialized, by `maxOutputSize`. The guard is
 a list of known paths, not a proof: a document of hundreds of megabytes, or a function not yet
-found, could still get there. The translator must bound the size of what it is given, and runs as
-a service of its own whose crash restarts it; running each worker in a process of its own would
-close the gap, at about 40 MiB per worker instead of 16.
+found, could still get there. Ordinary growth can get there too: sorting a million items with a
+function of comparison aborted the process in two runs out of six
+([#233](https://github.com/imapanda/libredi/issues/233)).
+
+`isolation: "process"` closes the gap: each worker is a child process with its own heap limit
+(`--max-old-space-size`), so running out of memory ends that process, reported as
+`OUT_OF_MEMORY`, and never the one that runs the pool. The process gets no environment variable but
+its limits, and talks to the pool over IPC; nothing else changes. It costs memory: measured with
+four idle workers, about 75 MiB of resident memory per process against about 25 MiB per thread.
+Use it wherever mappings may be hostile, as in the translator; threads stay the default for
+`libredi test` and the tests. A service bundled with esbuild gives the location of its bundled
+`worker-process.ts` as `processUrl`, as it gives that of `worker.ts` as `workerUrl`;
+`heapUsed()` asks each process for its heap over the same channel.
 
 ## Choices
 
