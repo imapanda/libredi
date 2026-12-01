@@ -24,6 +24,8 @@ gate passes, where the gateway lives is part of the decision.
 | Dispositions: `processed`, `processed/warning: duplicate-document`, `processed/error:` `decryption-failed`, `authentication-failed`, `integrity-check-failed`, `insufficient-message-security`, `unexpected-processing-error` | yes |
 | Duplicates by `Message-ID` per partner: delivered once, acknowledged again | yes, in memory |
 | Unknown `AS2-From` or `AS2-To`: refused with 403 and no MDN | yes |
+| Compression (RFC 5402): CMS compressed data with zlib (RFC 3274), before signing when sending (the MIC then covers the compressed entity), before or after signing when receiving, capped at 200 MiB once expanded | yes |
+| Asynchronous MDN (`Receipt-Delivery-Option`): the receiver answers 200 at once and posts the signed MDN later with retries; the sender's receipt handler checks it against the pending message | yes, pending messages in memory |
 
 Cryptography: `go.mozilla.org/pkcs7` v0.10.0 (MIT), the PKCS#7/CMS library most Go S/MIME
 code uses, maintained by Mozilla, with SHA-256 signatures and AES-CBC and AES-GCM
@@ -44,14 +46,18 @@ Drummond's AS2 test suites are not public. Instead:
   `openssl` is installed, which includes the CI runners): `openssl smime -decrypt` and
   `-verify` read what the prototype sends; the prototype receives, verifies and
   acknowledges a message that `openssl smime -sign -binary -md sha256` then
-  `-encrypt -aes256` produced.
+  `-encrypt -aes256` produced. OpenSSL's `asn1parse` reads the CMS structure of the
+  compressed data (compressed-data content type, zlib algorithm); this OpenSSL build has
+  no zlib, so the compressed content itself is checked by the prototype's own round trip
+  and through the AS2 exchange, compressed before and after signing.
+- **Asynchronous MDN**: delivered to the receipt handler, verified and matched; the URL
+  named by the message is never contacted (the MDN goes to the URL configured for the
+  partner), and without one the failure is reported rather than sent anywhere.
 
 ## What is left before the interop test
 
-- **Compression** (RFC 5402, `application/pkcs7-mime; smime-type=compressed-data`), which
-  the matrix of #167 includes.
-- **Asynchronous MDN** (`Receipt-Delivery-Option`): the receiver posts the MDN later to a
-  URL of the sender, with retries; the sender matches it to the message.
+- **Asynchronous MDN in production form**: pending messages and MDNs to send in the
+  database, so that a restart loses neither, and a retry schedule shared by replicas.
 - **Algorithm choice per partner**: SHA-1 and 3DES for old stations, SHA-384/512, and the
   `micalg` the sender asks for; the prototype signs SHA-256 and encrypts AES-256-CBC only.
 - **Unsigned or unencrypted messages** when a partner agreement allows them; the
@@ -66,6 +72,11 @@ Drummond's AS2 test suites are not public. Instead:
   directions, each feature above, automated in CI (#167).
 
 ## Risks
+
+- **Asynchronous MDN URLs**: RFC 4130 lets the message name where its MDN goes. Posting
+  there would let anyone who can send a message make the gateway call any address
+  (server-side request forgery). The prototype only posts to the URL configured for the
+  partner; some stations may expect the URL of the message to be honoured.
 
 - **The gateway's security would rest on a small PKCS#7 library.** State on 2026-12-01:
   `go.mozilla.org/pkcs7` (repository `mozilla-services/pkcs7`, MIT, not archived) released

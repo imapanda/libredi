@@ -1,6 +1,7 @@
 package as2
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -57,7 +58,19 @@ type Server struct {
 	Seen     Seen
 	Deliver  func(ctx context.Context, r Received) error
 	MaxBody  int64 // 50 MiB when zero
+	// HTTP posts asynchronous MDNs; nil means a client with a 1 minute timeout.
+	HTTP *http.Client
+	// AsyncRetries is how many times an asynchronous MDN is posted before giving up;
+	// 5 when zero, with a doubling pause from 1 second.
+	AsyncRetries int
+	// OnAsyncError, when set, is told about an asynchronous MDN that could not be sent.
+	OnAsyncError func(partner, messageID string, err error)
+
+	wg sync.WaitGroup
 }
+
+// Wait waits for the asynchronous MDNs in flight, for a graceful stop.
+func (s *Server) Wait() { s.wg.Wait() }
 
 const reportingUA = "Libredi AS2 prototype"
 
@@ -101,7 +114,80 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		got.From, got.To, got.MessageID = from, to, id
 		mdn.Disposition = s.take(r.Context(), got)
 	}
+	if r.Header.Get("Receipt-Delivery-Option") != "" {
+		s.sendAsync(r, partner, mdn)
+		w.WriteHeader(http.StatusOK) // the MDN follows in its own request
+		return
+	}
 	s.answer(w, r, partner, mdn)
+}
+
+// sendAsync posts the MDN to the partner's configured asynchronous MDN URL, with retries,
+// after the message's own request has been answered.
+func (s *Server) sendAsync(r *http.Request, partner Partner, m MDN) {
+	if partner.AsyncMDNURL == "" {
+		if s.OnAsyncError != nil {
+			s.OnAsyncError(partner.ID, m.OriginalMessageID, errors.New("as2: no asynchronous MDN URL configured for this partner"))
+		}
+		return
+	}
+	body, header := s.mdnMessage(r, partner, m)
+	client := s.HTTP
+	if client == nil {
+		client = &http.Client{Timeout: time.Minute}
+	}
+	tries := s.AsyncRetries
+	if tries <= 0 {
+		tries = 5
+	}
+	s.wg.Go(func() {
+		pause := time.Second
+		var err error
+		for attempt := 1; attempt <= tries; attempt++ {
+			var req *http.Request
+			if req, err = http.NewRequest(http.MethodPost, partner.AsyncMDNURL, bytes.NewReader(body)); err != nil {
+				break
+			}
+			req.Header = header.Clone()
+			var resp *http.Response
+			if resp, err = client.Do(req); err == nil {
+				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+				_ = resp.Body.Close()
+				if resp.StatusCode/100 == 2 {
+					return
+				}
+				err = fmt.Errorf("as2: asynchronous MDN answered %d", resp.StatusCode)
+			}
+			if attempt < tries {
+				time.Sleep(pause)
+				pause *= 2
+			}
+		}
+		if s.OnAsyncError != nil {
+			s.OnAsyncError(partner.ID, m.OriginalMessageID, err)
+		}
+	})
+}
+
+// mdnMessage builds the MDN body and its HTTP headers, signed when the sender asked.
+func (s *Server) mdnMessage(r *http.Request, partner Partner, m MDN) ([]byte, http.Header) {
+	report := m.render(reportingUA)
+	body := report
+	if strings.Contains(strings.ToLower(r.Header.Get("Disposition-Notification-Options")), "pkcs7-signature") {
+		if signed, _, err := signedMIME(report, s.Self); err == nil {
+			body = signed
+		}
+	}
+	e, _ := splitEntity(body)
+	h := http.Header{}
+	h.Set("AS2-Version", "1.2")
+	h.Set("AS2-From", quote(s.Self.ID))
+	h.Set("AS2-To", quote(partner.ID))
+	h.Set("Message-ID", newMessageID(s.Self.ID))
+	h.Set("Date", time.Now().UTC().Format(http.TimeFormat))
+	h.Set("MIME-Version", "1.0")
+	h.Set("Content-Type", e.header["content-type"])
+	return e.body, h
 }
 
 // take records the message once and delivers it; a duplicate gets its MDN again.
@@ -135,6 +221,14 @@ func (s *Server) open(contentType string, body []byte, partner Partner) (Receive
 	if err != nil || e.header["content-type"] == "" {
 		return Received{}, fmt.Errorf("%w: the content does not read as MIME", ErrDecryption)
 	}
+	if isCompressed(e) { // compressed after signing (RFC 5402)
+		if inner, err = uncompress(e); err != nil {
+			return Received{}, err
+		}
+		if e, err = splitEntity(inner); err != nil {
+			return Received{}, err
+		}
+	}
 	if mediaType(e.header["content-type"]) != "multipart/signed" {
 		return Received{}, fmt.Errorf("%w: %s", ErrInsecure, e.header["content-type"])
 	}
@@ -149,6 +243,15 @@ func (s *Server) open(contentType string, body []byte, partner Partner) (Receive
 	if err != nil {
 		return Received{}, err
 	}
+	if isCompressed(content) { // compressed before signing: the MIC covers the compressed entity
+		raw, err := uncompress(content)
+		if err != nil {
+			return Received{}, err
+		}
+		if content, err = splitEntity(raw); err != nil {
+			return Received{}, err
+		}
+	}
 	data, err := decodeBody(content)
 	if err != nil {
 		return Received{}, err
@@ -159,24 +262,12 @@ func (s *Server) open(contentType string, body []byte, partner Partner) (Receive
 
 // answer writes the synchronous MDN, signed when the sender asked for a signed receipt.
 func (s *Server) answer(w http.ResponseWriter, r *http.Request, partner Partner, m MDN) {
-	report := m.render(reportingUA)
-	h := w.Header()
-	h.Set("AS2-Version", "1.2")
-	h.Set("AS2-From", quote(s.Self.ID))
-	h.Set("AS2-To", quote(partner.ID))
-	h.Set("Message-ID", newMessageID(s.Self.ID))
-	h.Set("Date", time.Now().UTC().Format(http.TimeFormat))
-	h.Set("MIME-Version", "1.0")
-	body := report
-	if strings.Contains(strings.ToLower(r.Header.Get("Disposition-Notification-Options")), "pkcs7-signature") {
-		if signed, _, err := signedMIME(report, s.Self); err == nil {
-			body = signed
-		}
+	body, header := s.mdnMessage(r, partner, m)
+	for k, v := range header {
+		w.Header()[k] = v
 	}
-	e, _ := splitEntity(body)
-	h.Set("Content-Type", e.header["content-type"])
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(e.body)
+	_, _ = w.Write(body)
 }
 
 // AS2 names with spaces are quoted in headers (RFC 4130, section 6.2).

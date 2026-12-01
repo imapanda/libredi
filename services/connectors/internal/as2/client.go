@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"crypto/rand"
@@ -19,6 +20,9 @@ type Message struct {
 	ContentType string // for example application/EDIFACT
 	Filename    string
 	Body        []byte
+	// Compress compresses the content before signing it (RFC 5402); the MIC then covers
+	// the compressed entity.
+	Compress bool
 }
 
 // Receipt is the outcome of a send: the partner's MDN, checked.
@@ -65,7 +69,13 @@ func (c *Client) Build(p Partner, m Message, messageID string) (body []byte, hea
 	}
 	ent.WriteString("\r\n")
 	ent.Write(m.Body)
-	signed, _, err := signedMIME(ent.Bytes(), c.Self)
+	toSign := ent.Bytes()
+	if m.Compress {
+		if toSign, err = compressedEntity(toSign); err != nil {
+			return nil, nil, "", err
+		}
+	}
+	signed, _, err := signedMIME(toSign, c.Self)
 	if err != nil {
 		return nil, nil, "", err
 	}
@@ -86,7 +96,38 @@ func (c *Client) Build(p Partner, m Message, messageID string) (body []byte, hea
 	header.Set("Content-Disposition", "attachment; filename=smime.p7m")
 	header.Set("Disposition-Notification-To", c.Self.ID)
 	header.Set("Disposition-Notification-Options", "signed-receipt-protocol=optional, pkcs7-signature; signed-receipt-micalg=optional, sha-256")
-	return body, header, mic(ent.Bytes()), nil
+	return body, header, mic(toSign), nil
+}
+
+// SendAsync posts m to p asking for an asynchronous MDN at receiptURL, and returns once
+// the partner took the request. The MDN arrives later at a Receipts handler, which
+// checks it against the pending message registered here.
+func (c *Client) SendAsync(ctx context.Context, p Partner, m Message, receiptURL string, pending *Receipts) (Receipt, error) {
+	id := newMessageID(c.Self.ID)
+	body, header, micValue, err := c.Build(p, m, id)
+	if err != nil {
+		return Receipt{}, err
+	}
+	header.Set("Receipt-Delivery-Option", receiptURL)
+	pending.expect(p, Receipt{MessageID: id, MIC: micValue})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.URL, bytes.NewReader(body))
+	if err != nil {
+		return Receipt{}, err
+	}
+	req.Header = header
+	client := c.HTTP
+	if client == nil {
+		client = &http.Client{Timeout: 2 * time.Minute}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return Receipt{}, err
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		return Receipt{}, fmt.Errorf("as2: partner answered %d", resp.StatusCode)
+	}
+	return Receipt{MessageID: id, MIC: micValue}, nil
 }
 
 // Send posts m to p and checks the synchronous MDN: signed with the partner's pinned
@@ -119,28 +160,85 @@ func (c *Client) Send(ctx context.Context, p Partner, m Message) (Receipt, error
 		return Receipt{}, fmt.Errorf("as2: partner answered %d", resp.StatusCode)
 	}
 	rec := Receipt{MessageID: id, MIC: micValue}
-	full := append([]byte("Content-Type: "+resp.Header.Get("Content-Type")+"\r\n\r\n"), raw...)
-	e, err := splitEntity(full)
+	return rec, checkMDN(&rec, resp.Header.Get("Content-Type"), raw, p)
+}
+
+// checkMDN verifies a signed MDN from p and compares it with the receipt expected.
+func checkMDN(rec *Receipt, contentType string, raw []byte, p Partner) error {
+	id, micValue := rec.MessageID, rec.MIC
+	e, err := splitEntity(append([]byte("Content-Type: "+contentType+"\r\n\r\n"), raw...))
 	if err != nil {
-		return rec, err
+		return err
 	}
 	signed, sig, err := signedParts(e)
 	if err != nil {
-		return rec, fmt.Errorf("%w: unsigned MDN: %w", ErrMDN, err)
+		return fmt.Errorf("%w: unsigned MDN: %w", ErrMDN, err)
 	}
 	if err := verifyDetached(signed, sig, p.Cert); err != nil {
-		return rec, fmt.Errorf("%w: %w", ErrMDN, err)
+		return fmt.Errorf("%w: %w", ErrMDN, err)
 	}
 	if rec.MDN, err = parseMDN(signed); err != nil {
-		return rec, err
+		return err
 	}
 	switch {
 	case rec.MDN.OriginalMessageID != id:
-		return rec, fmt.Errorf("%w: it is about %s", ErrMDN, rec.MDN.OriginalMessageID)
+		return fmt.Errorf("%w: it is about %s", ErrMDN, rec.MDN.OriginalMessageID)
 	case !rec.MDN.Processed():
-		return rec, fmt.Errorf("%w: %s", ErrMDN, rec.MDN.Disposition)
+		return fmt.Errorf("%w: %s", ErrMDN, rec.MDN.Disposition)
 	case !sameMIC(rec.MDN.MIC, micValue):
-		return rec, fmt.Errorf("%w: MIC %q, sent %q", ErrMDN, rec.MDN.MIC, micValue)
+		return fmt.Errorf("%w: MIC %q, sent %q", ErrMDN, rec.MDN.MIC, micValue)
 	}
-	return rec, nil
+	return nil
+}
+
+// Receipts is the HTTP handler that takes asynchronous MDNs: it checks each against the
+// message it acknowledges (signature of the partner, disposition, MIC) and hands the
+// outcome to Done. The production gateway keeps the pending messages in its database.
+type Receipts struct {
+	Partners map[string]Partner // by AS2 name
+	// Done receives each checked receipt; err says why it does not confirm the message.
+	Done func(r Receipt, err error)
+
+	mu      sync.Mutex
+	pending map[string]Receipt // by Message-ID
+}
+
+func (rs *Receipts) expect(p Partner, r Receipt) {
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	if rs.pending == nil {
+		rs.pending = map[string]Receipt{}
+	}
+	rs.pending[r.MessageID] = r
+}
+
+func (rs *Receipts) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	p, ok := rs.Partners[unquote(r.Header.Get("AS2-From"))]
+	if r.Method != http.MethodPost || !ok {
+		http.Error(w, "unknown AS2-From", http.StatusForbidden)
+		return
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		http.Error(w, "unreadable", http.StatusBadRequest)
+		return
+	}
+	// Read the Original-Message-ID first, then check everything against the pending one.
+	var probe Receipt
+	_ = checkMDN(&probe, r.Header.Get("Content-Type"), raw, p)
+	rs.mu.Lock()
+	rec, ok := rs.pending[probe.MDN.OriginalMessageID]
+	if ok {
+		delete(rs.pending, rec.MessageID)
+	}
+	rs.mu.Unlock()
+	if !ok {
+		http.Error(w, "no message waits for this MDN", http.StatusNotFound)
+		return
+	}
+	err = checkMDN(&rec, r.Header.Get("Content-Type"), raw, p)
+	w.WriteHeader(http.StatusOK)
+	if rs.Done != nil {
+		rs.Done(rec, err)
+	}
 }

@@ -35,6 +35,10 @@ type Partner struct {
 	ID   string
 	URL  string
 	Cert *x509.Certificate
+	// AsyncMDNURL is where this partner takes asynchronous MDNs. A message that asks for
+	// an asynchronous MDN gets it there, never at the URL the message names: a URL from
+	// a message would let anyone make the gateway post to any address.
+	AsyncMDNURL string
 }
 
 // Errors of the S/MIME layer, which an MDN reports.
