@@ -1,0 +1,65 @@
+/*
+ * The configuration of the worker, from the environment. Without LIBREDI_DATABASE_URL the worker
+ * runs with stores in memory: nothing it records survives a restart, so it says so at start.
+ */
+export interface WorkerConfig {
+  /** PostgreSQL, with the schema of packages/db and pgmq. */
+  readonly databaseUrl: string | undefined;
+  /** The translator service (#254), such as http://translator:8080. */
+  readonly translatorUrl: string | undefined;
+  /** The archive folder shared with the api and the connectors. */
+  readonly archiveDir: string;
+  /** The flows: one folder each, with its flow.yaml (examples/flows). */
+  readonly flowsDir: string;
+  /** Database flow ids to folders of flowsDir: `1=orders-to-csv,2=csv-to-desadv`. */
+  readonly flowFolders: ReadonlyMap<string, string>;
+  /** Registries of the EDIFACT directories (JSON files of contracts/registry). */
+  readonly registriesDir: string | undefined;
+  /** Jobs of a queue read at once. */
+  readonly batch: number;
+}
+
+export class ConfigError extends Error {
+  override readonly name = "ConfigError";
+}
+
+function folders(value: string | undefined): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const pair of (value ?? "")
+    .split(",")
+    .map((p) => p.trim())
+    .filter(Boolean)) {
+    const [id, folder] = pair.split("=", 2).map((p) => p.trim());
+    if (!id || !folder || !/^[a-z0-9][a-z0-9._-]*$/.test(folder)) {
+      throw new ConfigError(`LIBREDI_FLOW_FOLDERS: "${pair}" is not id=folder`);
+    }
+    map.set(id, folder);
+  }
+  return map;
+}
+
+export function readConfig(env: Readonly<Record<string, string | undefined>>): WorkerConfig {
+  const url = (name: string) => {
+    const value = env[name];
+    if (value === undefined || value === "") return undefined;
+    try {
+      new URL(value);
+    } catch {
+      throw new ConfigError(`${name} is not a URL`);
+    }
+    return value;
+  };
+  const batch = Number(env["LIBREDI_WORKER_BATCH"] ?? "5");
+  if (!Number.isInteger(batch) || batch < 1 || batch > 100) {
+    throw new ConfigError("LIBREDI_WORKER_BATCH is a whole number from 1 to 100");
+  }
+  return {
+    databaseUrl: url("LIBREDI_DATABASE_URL"),
+    translatorUrl: url("LIBREDI_TRANSLATOR_URL"),
+    archiveDir: env["LIBREDI_ARCHIVE_DIR"] || "/var/lib/libredi/archive",
+    flowsDir: env["LIBREDI_FLOWS_DIR"] || "/etc/libredi/flows",
+    flowFolders: folders(env["LIBREDI_FLOW_FOLDERS"]),
+    registriesDir: env["LIBREDI_REGISTRIES_DIR"] || undefined,
+    batch,
+  };
+}

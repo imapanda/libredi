@@ -1,0 +1,180 @@
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { migrate } from "@libredi/db";
+import { freshDatabase, TEST_DATABASE_URL, type TestDatabase } from "@libredi/db/testing";
+import { corpusRegistries } from "@libredi/edifact/testing/corpus-registry";
+import pg from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { folderArchive } from "./archive.ts";
+import { readConfig } from "./config.ts";
+import { type RunningWorker, startWorker } from "./start.ts";
+
+/*
+ * The worker as it runs in production, on PostgreSQL: its login role is a member of
+ * libredi_worker only, its queues and stores are those of packages/db, its archive a folder, its
+ * flows the reference flow orders-to-csv. A message recorded as the api's intake does, and its
+ * first job, end as a transport.deliver job for the connectors with the CSV the flow expects; the
+ * connectors' result then moves it to delivered.
+ */
+
+const repo = new URL("../../../../", import.meta.url);
+
+describe.skipIf(TEST_DATABASE_URL === "")("the worker on PostgreSQL", () => {
+  let database: TestDatabase;
+  let owner: pg.Pool;
+  let scratch: string;
+  let worker: RunningWorker | undefined;
+  const logs: Record<string, unknown>[] = [];
+
+  beforeAll(async () => {
+    database = await freshDatabase();
+    await migrate({ connection: database.url });
+    owner = new pg.Pool({ connectionString: database.url, max: 3 });
+    await owner.query(
+      "CREATE ROLE libredi_test_worker LOGIN PASSWORD 'test-only-password' IN ROLE libredi_worker",
+    );
+    scratch = await mkdtemp(join(tmpdir(), "libredi-worker-"));
+    await mkdir(join(scratch, "flows"));
+    await cp(
+      new URL("examples/flows/orders-to-csv/", repo),
+      join(scratch, "flows", "orders-to-csv"),
+      { recursive: true },
+    );
+    await writeFile(
+      join(scratch, "flows", "orders-to-csv", "deliver.yaml"),
+      "endpoint: erp-orders\n",
+    );
+    await mkdir(join(scratch, "registries"));
+    for (const [i, registry] of corpusRegistries.entries()) {
+      await writeFile(join(scratch, "registries", `${i}.json`), JSON.stringify(registry));
+    }
+  }, 30_000);
+  afterAll(async () => {
+    worker?.stop();
+    await worker?.closed();
+    await owner?.end();
+    await database?.drop();
+    if (scratch) await rm(scratch, { recursive: true, force: true });
+  });
+
+  it("takes an ORDERS from its intake to delivered, through the queues and stores of the database", async () => {
+    const environment = (
+      await owner.query(
+        "INSERT INTO api.environments (key, name) VALUES ('test', 'Test') RETURNING id",
+      )
+    ).rows[0].id;
+    const partner = (
+      await owner.query("INSERT INTO api.partners (name) VALUES ('Sample Retail') RETURNING id")
+    ).rows[0].id;
+    const flow = (
+      await owner.query(
+        "INSERT INTO api.flows (environment_id, partner_id, name, direction, message_type, message_version) VALUES ($1, $2, 'orders', 'inbound', 'ORDERS', 'D.96A') RETURNING id",
+        [environment, partner],
+      )
+    ).rows[0].id;
+
+    // What the api's intake does: the file in the archive, the message, its first job.
+    const archive = await folderArchive(join(scratch, "archive"));
+    const fileSha256 = await archive.put(
+      await readFile(new URL("examples/flows/orders-to-csv/fixtures/po-0100.edi", repo)),
+    );
+    await owner.query(
+      "INSERT INTO api.archive_objects (sha256, size) VALUES (decode($1, 'hex'), 1)",
+      [fileSha256],
+    );
+    const id = (
+      await owner.query(
+        "INSERT INTO api.messages (environment_id, direction, partner_id, flow_id, file_sha256) VALUES ($1, 'inbound', $2, $3, decode($4, 'hex')) RETURNING id",
+        [environment, partner, flow, fileSha256],
+      )
+    ).rows[0].id as string;
+    await owner.query("SELECT pgmq.send('messages', $1::jsonb)", [
+      JSON.stringify({
+        type: "message.parse",
+        version: 1,
+        messageId: id,
+        environment: "test",
+        enqueuedAt: new Date().toISOString(),
+        payload: { fileSha256 },
+      }),
+    ]);
+
+    const url = new URL(database.url);
+    url.username = "libredi_test_worker";
+    url.password = "test-only-password";
+    worker = await startWorker(
+      readConfig({
+        LIBREDI_DATABASE_URL: url.toString(),
+        LIBREDI_ARCHIVE_DIR: join(scratch, "archive"),
+        LIBREDI_FLOWS_DIR: join(scratch, "flows"),
+        LIBREDI_FLOW_FOLDERS: `${flow}=orders-to-csv`,
+        LIBREDI_REGISTRIES_DIR: join(scratch, "registries"),
+      }),
+      (entry) => logs.push(entry),
+    );
+
+    const deliveries = async () =>
+      (
+        await owner.query<{ msg_id: string; message: { payload: Record<string, string> } }>(
+          "SELECT msg_id, message FROM pgmq.q_connectors_deliver",
+        )
+      ).rows;
+    for (let i = 0; i < 100 && (await deliveries()).length === 0; i++)
+      await new Promise((r) => setTimeout(r, 100));
+    const [delivery] = await deliveries();
+    expect(delivery?.message.payload).toMatchObject({
+      endpoint: "erp-orders",
+      fileName: "orders.csv",
+    });
+    const csv = await archive.get(delivery?.message.payload["archiveSha256"] as string);
+    expect(Buffer.from(csv)).toEqual(
+      await readFile(new URL("examples/flows/orders-to-csv/fixtures/po-0100.orders.csv", repo)),
+    );
+    expect(
+      (await owner.query("SELECT state FROM api.messages WHERE id = $1", [id])).rows[0].state,
+    ).toBe("mapped");
+
+    // The connectors say it is delivered.
+    await owner.query("SELECT pgmq.send('worker_events', $1::jsonb)", [
+      JSON.stringify({
+        type: "transport.result",
+        version: 1,
+        messageId: id,
+        environment: "test",
+        enqueuedAt: new Date().toISOString(),
+        payload: {
+          deliveryId: String(delivery?.msg_id),
+          archiveSha256: delivery?.message.payload["archiveSha256"],
+          outcome: "delivered",
+          at: new Date().toISOString(),
+          attempt: 1,
+        },
+      }),
+    ]);
+    const state = async () =>
+      (await owner.query("SELECT state FROM api.messages WHERE id = $1", [id])).rows[0].state;
+    for (let i = 0; i < 100 && (await state()) !== "delivered"; i++)
+      await new Promise((r) => setTimeout(r, 100));
+    expect(await state()).toBe("delivered");
+    const history = (
+      await owner.query(
+        "SELECT from_state, to_state, login_role FROM api.transitions WHERE message_id = $1 ORDER BY id",
+        [id],
+      )
+    ).rows;
+    expect(history.map((row) => `${row.from_state}>${row.to_state}`)).toEqual([
+      "received>parsed",
+      "parsed>validated",
+      "validated>mapped",
+      "mapped>delivered",
+    ]);
+    expect(new Set(history.map((row) => row.login_role))).toEqual(new Set(["libredi_test_worker"]));
+
+    // A clean stop: the consumers finish and close their connections.
+    worker.stop();
+    await worker.closed();
+    worker = undefined;
+    expect(logs.filter((entry) => entry["level"] === "error")).toEqual([]);
+  }, 30_000);
+});
