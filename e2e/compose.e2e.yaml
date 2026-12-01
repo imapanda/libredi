@@ -39,9 +39,21 @@ services:
       CONNECTORS_CONFIG: /etc/libredi/connectors.json
       LIBREDI_DATABASE_URL: postgres://libredi_connectors_login:${E2E_PASSWORD:?}@postgres:5432/libredi
       LIBREDI_CONNECTORS_API_TOKEN: ${LIBREDI_ADMIN_TOKEN:?}
+      LIBREDI_SFTPGO_HOOK_PASSWORD: ${E2E_HOOK_PASSWORD:?}
     volumes:
       - ${E2E_DIR:?}/archive:/var/lib/libredi/archive
       - ./e2e/connectors.json:/etc/libredi/connectors.json:ro
       - ${E2E_DIR:?}/partner:/srv/partner
       - ${E2E_DIR:?}/erp:/srv/erp
 
+
+  # The partner's SFTP server (profile sftp of compose.yaml). An admin of this run only, so that
+  # the script creates the partner's user and loads the upload rule (infra/sftpgo/upload-rule.json)
+  # through SFTPGo's REST API, published on 127.0.0.1 for the run.
+  sftp-gateway:
+    environment:
+      SFTPGO_DATA_PROVIDER__CREATE_DEFAULT_ADMIN: "true"
+      SFTPGO_DEFAULT_ADMIN_USERNAME: e2e-admin
+      SFTPGO_DEFAULT_ADMIN_PASSWORD: ${E2E_PASSWORD:?}
+    ports:
+      - "127.0.0.1:${E2E_SFTPGO_API_PORT:?}:8080"

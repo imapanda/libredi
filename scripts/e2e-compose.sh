@@ -1,16 +1,19 @@
 #!/bin/sh
-# End to end on the Compose stack. #114: a fictitious ORDERS dropped in a partner's folder becomes
-# the CSV of the reference flow orders-to-csv in the ERP's folder. #115: a despatch CSV dropped in
+# End to end on the Compose stack. #114: a fictitious ORDERS a partner uploads over SFTP to SFTPGo
+# becomes the CSV of the reference flow orders-to-csv in the ERP's folder; SFTPGo's upload rule
+# posts it to the connectors' hook, which archives it and calls the api's intake. #115: a despatch CSV dropped in
 # the ERP's folder becomes a DESADV (csv-to-desadv) in the partner's folder, and the CONTRL the
-# partner sends back moves it to acknowledged. The connectors poll the partner
-# folder and hand the file to the api's intake (by reference to the shared archive); the api
+# partner drops in its folder moves it to acknowledged. The connectors poll the
+# folders and hand the files to the api's intake (by reference to the shared archive); the api
 # records it and sends its first job; the worker validates, maps through the translator and
 # renders; the connectors deliver the CSV and report it; the worker moves the message to delivered.
 #
 #   scripts/e2e-compose.sh            # runs, checks, and removes the stack and its volumes
 #   E2E_KEEP=1 scripts/e2e-compose.sh # leaves the stack running to look at it
+#   E2E_MEASURE=200 scripts/e2e-compose.sh # then measures the chain (e2e/measure.sh)
 #
-# Needs docker compose, node and pnpm (for the migrations and the registries). Fictitious data only.
+# Needs docker compose, node and pnpm (for the migrations and the registries), curl, sftp and
+# ssh-keygen. Fictitious data only.
 set -eu
 
 cd "$(dirname "$0")/.."
@@ -25,7 +28,7 @@ cleanup() {
   status=$?
   if [ "$status" -ne 0 ]; then
     echo "--- logs (the run failed)" >&2
-    compose logs --no-color --tail 40 api worker translator connectors >&2 || true
+    compose logs --no-color --tail 40 api worker translator connectors sftp-gateway >&2 || true
   fi
   if [ "${E2E_KEEP:-}" = "" ]; then
     compose down --volumes --remove-orphans >/dev/null 2>&1 || true
@@ -47,6 +50,17 @@ export LIBREDI_ADMIN_TOKEN
 LIBREDI_ADMIN_TOKEN="libredi_$(head -c 8 /dev/urandom | od -An -tx1 | tr -d ' \n')_$(head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n' | cut -c1-43)"
 export E2E_DIR="$work"
 export E2E_FLOW_FOLDERS="1=orders-to-csv,2=csv-to-desadv"
+# SFTPGo (profile sftp): its database, the password of the connectors' hook, and two free ports on
+# 127.0.0.1, for SFTP and for SFTPGo's REST API.
+export COMPOSE_PROFILES=sftp
+export SFTPGO_DB_PASSWORD
+SFTPGO_DB_PASSWORD=$(random)
+export E2E_HOOK_PASSWORD
+E2E_HOOK_PASSWORD=$(random)
+free_port() { node -e "const s = require('node:net').createServer().listen(0, '127.0.0.1', () => { console.log(s.address().port); s.close(); })"; }
+export LIBREDI_SFTP_PORT E2E_SFTPGO_API_PORT
+LIBREDI_SFTP_PORT=$(free_port)
+E2E_SFTPGO_API_PORT=$(free_port)
 
 # What the worker reads: the reference flow with its endpoint, and the registries of the corpus.
 mkdir -p "$work/flows" "$work/registries" "$work/partner/out" "$work/partner/in" "$work/erp/in" "$work/erp/out" "$work/archive"
@@ -63,6 +77,7 @@ chmod -R a+rwX "$work"
 
 echo "Building and starting the stack..."
 compose build --quiet api worker translator connectors
+compose pull --quiet sftp-gateway
 compose up --detach --wait postgres
 
 # The schema, the login role of each service, and the configuration of the demonstration.
@@ -81,19 +96,49 @@ INSERT INTO api.environments (key, name) VALUES ('test', 'Test');
 INSERT INTO api.partners (name) VALUES ('Sample Retail');
 INSERT INTO api.endpoints (environment_id, partner_id, name, kind) VALUES
   (1, 1, 'partner-drop', 'local-folder'),
-  (1, NULL, 'erp-despatch', 'local-folder');
+  (1, NULL, 'erp-despatch', 'local-folder'),
+  (1, 1, 'sftp-gateway', 'sftp-folder');
+-- Orders come over SFTP (endpoint 3); the CONTRL dropped in partner-drop finds the partner's only
+-- inbound flow.
 INSERT INTO api.flows (environment_id, partner_id, name, direction, message_type, message_version, source_endpoint_id)
-  VALUES (1, 1, 'Distributor orders to the ERP', 'inbound', 'ORDERS', 'D.96A', 1),
-         (1, 1, 'ERP despatches to the distributor', 'outbound', 'DESADV', 'D.96A', 2);
+  VALUES (1, 1, 'Distributor orders to the ERP', 'inbound', 'ORDERS', 'D.96A', 3),
+          (1, 1, 'ERP despatches to the distributor', 'outbound', 'DESADV', 'D.96A', 2);
 -- The interchanges of the partner are numbered IC000901, IC000902...: the reference flow's.
 INSERT INTO api.reference_counters (environment_id, partner_id, kind, next_value, prefix, width)
   VALUES (1, 1, 'interchange', 901, 'IC', 6);
 SQL
 
-compose up --detach --wait api worker translator connectors
+compose up --detach --wait api worker translator connectors sftp-gateway
 
-echo "Dropping a fictitious ORDERS in the partner's folder..."
-cp examples/flows/orders-to-csv/fixtures/po-0100.edi "$work/partner/out/po-0100.edi"
+# The partner's SFTPGo user, with a key of this run, and the upload rule that posts each file
+# uploaded under /in to the connectors' hook.
+sftpgo="http://127.0.0.1:$E2E_SFTPGO_API_PORT/api/v2"
+ssh-keygen -q -t ed25519 -N '' -C e2e-partner -f "$work/partner.key"
+token=$(curl --silent --fail --user "e2e-admin:$E2E_PASSWORD" "$sftpgo/token" | node -e "process.stdin.on('data', (d) => console.log(JSON.parse(d).access_token))")
+sftpgo_post() {
+  curl --silent --show-error --fail --header "Authorization: Bearer $token" \
+    --header 'Content-Type: application/json' --data-binary @- "$sftpgo/$1" >/dev/null
+}
+PUBLIC_KEY=$(cat "$work/partner.key.pub") node -e "
+  console.log(JSON.stringify({ username: 'retail', status: 1, home_dir: '/srv/sftpgo/retail',
+    public_keys: [process.env.PUBLIC_KEY], permissions: { '/': ['*'] } }));
+" | sftpgo_post users
+HOOK_PASSWORD="$E2E_HOOK_PASSWORD" node -e "
+  const rule = JSON.parse(require('node:fs').readFileSync('infra/sftpgo/upload-rule.json', 'utf8'));
+  rule.event_actions[0].options.http_config.password.payload = process.env.HOOK_PASSWORD;
+  for (const action of rule.event_actions) console.log(JSON.stringify(action));
+" | while IFS= read -r action; do printf '%s' "$action" | sftpgo_post eventactions; done
+node -e "
+  const rule = JSON.parse(require('node:fs').readFileSync('infra/sftpgo/upload-rule.json', 'utf8'));
+  console.log(JSON.stringify(rule.event_rules[0]));
+" | sftpgo_post eventrules
+partner_sftp() {
+  sftp -q -b - -i "$work/partner.key" -P "$LIBREDI_SFTP_PORT" -o StrictHostKeyChecking=no \
+    -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR retail@127.0.0.1
+}
+
+echo "The partner uploads a fictitious ORDERS over SFTP..."
+printf '%s\n' '-mkdir in' 'put examples/flows/orders-to-csv/fixtures/po-0100.edi in/po-0100.edi' | partner_sftp
 
 tries=0
 until [ -f "$work/erp/in/orders.csv" ]; do
@@ -115,7 +160,13 @@ until [ "$(query "SELECT state FROM api.messages WHERE direction = 'inbound' ORD
 done
 echo "Transitions of the message:"
 query "SELECT from_state || ' -> ' || to_state || '  (' || login_role || ')' FROM api.transitions ORDER BY id"
-echo "OK: #114, an ORDERS from the partner's folder is a CSV in the ERP's folder, and the message is delivered."
+printf '%s\n' 'ls in/.processed' | partner_sftp | grep -q 'po-0100.edi' ||
+  { echo "SFTPGo did not move the uploaded file to in/.processed" >&2; exit 1; }
+echo "SFTPGo moved the uploaded file to in/.processed."
+endpoint=$(query "SELECT e.name FROM api.messages m JOIN api.endpoints e ON e.id = m.endpoint_id WHERE m.direction = 'inbound' ORDER BY m.received_at LIMIT 1")
+[ "$endpoint" = "sftp-gateway" ] || { echo "The order came through '$endpoint', not sftp-gateway" >&2; exit 1; }
+echo "The api recorded it as received through the endpoint sftp-gateway."
+echo "OK: #114, an ORDERS uploaded over SFTP is a CSV in the ERP's folder, and the message is delivered."
 
 echo
 echo "Dropping a fictitious despatch CSV in the ERP's folder..."
@@ -158,3 +209,9 @@ done
 echo "Messages:"
 query "SELECT direction || '  ' || state || coalesce('  ' || (error ->> 'code'), '') FROM api.messages ORDER BY received_at"
 echo "OK: #115, a despatch CSV from the ERP is a DESADV in the partner's folder, and the partner's CONTRL acknowledged it."
+
+if [ "${E2E_MEASURE:-}" != "" ]; then
+  echo
+  echo "Measuring with $E2E_MEASURE orders per run (e2e/measure.sh)..."
+  . ./e2e/measure.sh
+fi
