@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { ApiError, createApiClient } from "@libredi/api-client";
-import { createMcpHandler } from "@modelcontextprotocol/server";
+import { createMcpHandler, validateOriginHeader } from "@modelcontextprotocol/server";
 import { createReadTools } from "./tools.ts";
 
 export interface McpHttpOptions {
@@ -9,6 +9,30 @@ export interface McpHttpOptions {
   readonly apiUrl: string;
   /** Defaults to the global fetch; the tests give a fake api. */
   readonly fetch?: typeof fetch;
+  /**
+   * Hostnames a browser may call from (its `Origin` header), such as `console.example.com`.
+   * Empty by default: a request with an `Origin` is refused, a request without one (a client that
+   * is not a browser) passes. The MCP specification asks for this check against DNS rebinding.
+   */
+  readonly allowedOrigins?: readonly string[];
+}
+
+/**
+ * `MCP_ALLOWED_ORIGINS` as the operator writes it: hostnames or origins, separated by commas. An
+ * origin (`https://console.example.com`) counts for its hostname.
+ */
+export function parseAllowedOrigins(value: string | undefined): string[] {
+  return (value ?? "")
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry !== "")
+    .map((entry) => {
+      try {
+        return entry.includes("://") ? new URL(entry).hostname : entry;
+      } catch {
+        return entry;
+      }
+    });
 }
 
 /** Largest JSON-RPC request accepted, in bytes: tool arguments are small. */
@@ -66,6 +90,7 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
     createReadTools(client(authInfo?.token ?? "")),
   );
   const health = { status: "ok", service: options.service };
+  const allowedOrigins = [...(options.allowedOrigins ?? [])];
 
   const server = createServer({ connectionsCheckingInterval: 1_000 }, async (request, response) => {
     const path = (request.url ?? "/").split("?", 1)[0];
@@ -77,6 +102,22 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
       sendJson(response, 404, problem(404, "Not Found", "The MCP endpoint is /."), {
         "content-type": "application/problem+json",
       });
+      return;
+    }
+
+    // Before anything else: a web page the operator did not list never reaches the tools.
+    const origin = validateOriginHeader(request.headers.origin, allowedOrigins);
+    if (!origin.ok) {
+      sendJson(
+        response,
+        403,
+        problem(
+          403,
+          "Forbidden",
+          "This Origin may not call the MCP server: see MCP_ALLOWED_ORIGINS.",
+        ),
+        { "content-type": "application/problem+json" },
+      );
       return;
     }
 

@@ -58,4 +58,5 @@ assistant should treat what is inside as data. A file named
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `LIBREDI_API_URL` | `http://api:8080` | Where the service reaches the api, inside the deployment. |
+| `MCP_ALLOWED_ORIGINS` | empty | Hostnames (or origins) a browser page may call the server from, separated by commas. A request whose `Origin` is not listed gets 403, against DNS rebinding as the MCP specification asks; a request without `Origin`, as assistants and other non-browser clients send, passes. |
 | `PORT` | `8080` | The port of the service, as for every service. |

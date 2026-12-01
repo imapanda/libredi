@@ -133,6 +133,47 @@ describe("the mcp service over HTTP", () => {
     expect(unknown.headers.get("www-authenticate")).toBe('Bearer error="invalid_token"');
   });
 
+  it("refuses a browser Origin that is not listed, and lets a client without Origin through", async () => {
+    const listed = createServer(
+      {
+        LIBREDI_API_URL: "http://api",
+        MCP_ALLOWED_ORIGINS: "https://console.example.com, ops.example.com",
+      },
+      api,
+    );
+    await new Promise<void>((resolve) => listed.listen(0, "127.0.0.1", resolve));
+    const base = `http://127.0.0.1:${(listed.address() as AddressInfo).port}`;
+    const post = (url: string, origin?: string) =>
+      fetch(`${url}/`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${VIEWER}`,
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          ...(origin === undefined ? {} : { origin }),
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }),
+      });
+    try {
+      // No list (the default): any Origin is refused.
+      const rebound = await post(bases[0] as string, "http://attacker.example");
+      expect(rebound.status).toBe(403);
+      expect(((await rebound.json()) as { detail: string }).detail).toMatch(/MCP_ALLOWED_ORIGINS/);
+      expect((await post(bases[0] as string, "null")).status).toBe(403);
+      // Without Origin, as every non-browser client calls: it passes.
+      expect((await post(bases[0] as string)).status).toBe(200);
+      // A listed hostname passes, whatever its port; another one does not.
+      expect((await post(base, "https://console.example.com")).status).toBe(200);
+      expect((await post(base, "http://ops.example.com:8443")).status).toBe(200);
+      expect((await post(base, "https://evil.example.com")).status).toBe(403);
+    } finally {
+      await new Promise<void>((resolve) => {
+        listed.close(() => resolve());
+        listed.closeAllConnections();
+      });
+    }
+  });
+
   it("answers 503 when the api cannot check the token", async () => {
     const down = createServer({ LIBREDI_API_URL: "http://api" }, (async () => {
       throw new TypeError("fetch failed");

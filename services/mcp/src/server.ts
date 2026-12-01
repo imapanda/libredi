@@ -1,5 +1,5 @@
 import type { Server } from "node:http";
-import { createMcpHttpServer } from "./http.ts";
+import { createMcpHttpServer, parseAllowedOrigins } from "./http.ts";
 
 export const SERVICE = "mcp";
 
@@ -13,6 +13,7 @@ export function createServer(
   return createMcpHttpServer({
     service: SERVICE,
     apiUrl: env["LIBREDI_API_URL"] || DEFAULT_API_URL,
+    allowedOrigins: parseAllowedOrigins(env["MCP_ALLOWED_ORIGINS"]),
     ...(fetch === undefined ? {} : { fetch }),
   });
 }
