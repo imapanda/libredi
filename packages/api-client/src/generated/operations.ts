@@ -43,11 +43,11 @@ export interface LibrediApi {
   /** Check a promotion without promoting. */
   checkFlowPromotion(input: { params: { environment: string; id: string } }, options?: CallOptions): Promise<Schemas["PromotionReport"]>;
   /** Run a mapping version on an input in test. */
-  runMappingVersion(input: { params: { environment: string; id: string; version: string }; body: Schemas["MappingRunInput"] }, options?: CallOptions): Promise<Schemas["MappingRunResult"]>;
+  runMappingVersion(input: { params: { environment: string; id: string; version: string }; headers?: { "Idempotency-Key"?: string }; body: Schemas["MappingRunInput"] }, options?: CallOptions): Promise<Schemas["MappingRunResult"]>;
   /** What samples are validated against. */
   getSampleLibrary(input: { params: { environment: string } }, options?: CallOptions): Promise<Schemas["SampleLibraryView"]>;
   /** Validate a sample file in test. */
-  validateSample(input: { params: { environment: string }; body: Schemas["SampleToValidate"] }, options?: CallOptions): Promise<Schemas["SampleValidationResult"]>;
+  validateSample(input: { params: { environment: string }; headers?: { "Idempotency-Key"?: string }; body: Schemas["SampleToValidate"] }, options?: CallOptions): Promise<Schemas["SampleValidationResult"]>;
   /** Liveness of the process. */
   getHealth(options?: CallOptions): Promise<Schemas["Health"]>;
   /** List the mappings. */

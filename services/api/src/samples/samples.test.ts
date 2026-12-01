@@ -90,8 +90,18 @@ async function setup(library?: SampleLibrary, options: SampleValidatorOptions = 
       ? {}
       : { samples: new SampleValidator(library ?? EMPTY_LIBRARY, options) }),
   });
-  const post = (url: string, payload: object, token = operator) =>
-    app.inject({ method: "POST", url, headers: { authorization: `Bearer ${token}` }, payload });
+  const post = (
+    url: string,
+    payload: object,
+    token = operator,
+    headers: Record<string, string> = {},
+  ) =>
+    app.inject({
+      method: "POST",
+      url,
+      headers: { authorization: `Bearer ${token}`, ...headers },
+      payload,
+    });
   const get = (url: string, token = operator) =>
     app.inject({ url, headers: { authorization: `Bearer ${token}` } });
   return { app, configuration, audit, post, get, viewer };
@@ -261,6 +271,70 @@ describe("running a mapping version in test", () => {
         (await post(`/environments/test/mappings/${mapping.id}/versions/9/run`, { input: {} }))
           .statusCode,
       ).toBe(404);
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+describe("idempotency keys (#141)", () => {
+  it("answer a repeated validation from the first result, without counting or recording it again", async () => {
+    const { app, post, audit } = await setup();
+    try {
+      const url = "/environments/test/samples/validate";
+      const first = await post(url, { content: sample(SOUND) }, undefined, {
+        "idempotency-key": "try-1",
+      });
+      expect(first.statusCode).toBe(200);
+      expect(first.headers["idempotent-replayed"]).toBeUndefined();
+      // More replays than the rate limit allows: they do not count.
+      for (let n = 0; n < SAMPLES_PER_MINUTE + 2; n++) {
+        const again = await post(url, { content: sample(SOUND) }, undefined, {
+          "idempotency-key": "try-1",
+        });
+        expect(again.statusCode, `replay ${n + 1}`).toBe(200);
+        expect(again.headers["idempotent-replayed"]).toBe("true");
+        expect(again.json()).toEqual(first.json());
+      }
+      expect((await audit.list({ limit: 100 })).items).toHaveLength(1);
+      const reused = await post(url, { content: sample(AGENT) }, undefined, {
+        "idempotency-key": "try-1",
+      });
+      expect(reused.statusCode).toBe(409);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("answer a repeated mapping run from the first result, and do not keep errors", async () => {
+    const { app, configuration, post } = await setup();
+    try {
+      const mapping = await configuration.createMapping({ name: "orders in" });
+      await configuration.createVersion(mapping.id, mappingDocument());
+      const url = `/environments/test/mappings/${mapping.id}/versions/1/run`;
+      const key = { "idempotency-key": "run-1" };
+      const first = await post(url, { input: { documentNumber: "PO-1" } }, undefined, key);
+      const again = await post(url, { input: { documentNumber: "PO-1" } }, undefined, key);
+      expect(again.headers["idempotent-replayed"]).toBe("true");
+      expect(again.json()).toEqual(first.json());
+      // An error is not kept: once the version exists, the same key runs it.
+      const missing = await post(
+        `/environments/test/mappings/${mapping.id}/versions/9/run`,
+        { input: {} },
+        undefined,
+        { "idempotency-key": "run-2" },
+      );
+      expect(missing.statusCode).toBe(404);
+      for (let n = 2; n <= 9; n++) {
+        await configuration.createVersion(mapping.id, mappingDocument());
+      }
+      const retried = await post(
+        `/environments/test/mappings/${mapping.id}/versions/9/run`,
+        { input: {} },
+        undefined,
+        { "idempotency-key": "run-2" },
+      );
+      expect(retried.statusCode).toBe(200);
     } finally {
       await app.close();
     }

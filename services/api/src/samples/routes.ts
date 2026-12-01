@@ -11,12 +11,26 @@ import {
   SampleValidationResult,
 } from "../schemas.ts";
 import type { ZodTypeProvider } from "../zod.ts";
+import { IdempotentResults } from "./idempotency.ts";
 import { decodeSample, MAX_SAMPLE_BYTES } from "./validate.ts";
 import type { SampleValidator } from "./validator.ts";
 
 const EnvironmentParams = z.strictObject({
   environment: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/),
 });
+const IdempotencyHeaders = z.looseObject({
+  "idempotency-key": z
+    .string()
+    .regex(/^[A-Za-z0-9._:-]{1,255}$/)
+    .optional(),
+});
+
+/** More samples than a token may validate in a minute (HTTP 429). */
+class TooManySamples extends Error {
+  override readonly name = "TooManySamples";
+  readonly statusCode = 429;
+}
+
 /** Samples one token may validate per minute. */
 export const SAMPLES_PER_MINUTE = 10;
 
@@ -36,6 +50,7 @@ export function registerSampleRoutes(
   config: ConfigurationService,
   validator: SampleValidator,
   log: AuditLog,
+  results: IdempotentResults = new IdempotentResults(),
 ): void {
   const api = app.withTypeProvider<ZodTypeProvider>();
   const library = validator.library;
@@ -84,6 +99,7 @@ export function registerSampleRoutes(
       bodyLimit: Math.ceil(MAX_SAMPLE_BYTES / 3) * 4 + 64 * 1024,
       schema: {
         params: EnvironmentParams,
+        headers: IdempotencyHeaders,
         body: SampleToValidate,
         response: { 200: SampleValidationResult },
       },
@@ -95,57 +111,68 @@ export function registerSampleRoutes(
           detail: "Samples are validated in a test environment only.",
         });
       }
-      const limited = await perToken(request);
-      if (!limited.isAllowed && limited.isExceeded) {
-        reply.header("retry-after", String(limited.ttlInSeconds));
-        return sendProblem(request, reply, 429, {
-          detail: `A token may validate ${SAMPLES_PER_MINUTE} samples a minute. Retry in ${limited.ttlInSeconds} seconds.`,
-        });
-      }
-      const bytes = decodeSample(request.body.content);
-      const overrides = request.body.overrides ?? [];
-      const report = await validator.validate(bytes, overrides);
-      const registries = library.registries.map(directoryOf);
-      await audit(log, request, {
-        action: "sample.validate",
-        environment,
-        targetType: "sample",
-        targetId: `${bytes.byteLength} bytes`,
-        details: {
-          size: bytes.byteLength,
-          valid: report.valid,
-          errors: report.errorCount,
-          warnings: report.warningCount,
-          overrides: [...overrides],
+      const key = request.headers["idempotency-key"];
+      const done = await results.run(
+        `${request.token?.id}:validateSample`,
+        key,
+        { environment, body: request.body },
+        async () => {
+          // A replay answers from the first result: it neither counts nor waits for the worker.
+          const limited = await perToken(request);
+          if (!limited.isAllowed && limited.isExceeded) {
+            reply.header("retry-after", String(limited.ttlInSeconds));
+            throw new TooManySamples(
+              `A token may validate ${SAMPLES_PER_MINUTE} samples a minute. Retry in ${limited.ttlInSeconds} seconds.`,
+            );
+          }
+          const bytes = decodeSample(request.body.content);
+          const overrides = request.body.overrides ?? [];
+          const report = await validator.validate(bytes, overrides);
+          const registries = library.registries.map(directoryOf);
+          await audit(log, request, {
+            action: "sample.validate",
+            environment,
+            targetType: "sample",
+            targetId: `${bytes.byteLength} bytes`,
+            details: {
+              size: bytes.byteLength,
+              valid: report.valid,
+              errors: report.errorCount,
+              warnings: report.warningCount,
+              overrides: [...overrides],
+            },
+          });
+          return {
+            valid: report.valid,
+            complete: report.complete,
+            issueCount: report.issueCount,
+            errorCount: report.errorCount,
+            warningCount: report.warningCount,
+            messageCount: report.messageCount,
+            interchangeCount: report.interchangeCount,
+            registries: [...registries],
+            overrides: [...overrides],
+            issues: report.issues.map((issue) => ({
+              code: issue.code,
+              severity: issue.severity,
+              layer: issue.layer,
+              message: issue.message,
+              hint: issue.hint,
+              expected: issue.expected,
+              found: issue.found,
+              segment: issue.position.segment,
+              tag: issue.position.tag,
+              element: issue.position.element,
+              component: issue.position.component,
+              line: issue.line,
+              column: issue.column,
+              offset: issue.offset,
+            })),
+          };
         },
-      });
-      return {
-        valid: report.valid,
-        complete: report.complete,
-        issueCount: report.issueCount,
-        errorCount: report.errorCount,
-        warningCount: report.warningCount,
-        messageCount: report.messageCount,
-        interchangeCount: report.interchangeCount,
-        registries: [...registries],
-        overrides: [...overrides],
-        issues: report.issues.map((issue) => ({
-          code: issue.code,
-          severity: issue.severity,
-          layer: issue.layer,
-          message: issue.message,
-          hint: issue.hint,
-          expected: issue.expected,
-          found: issue.found,
-          segment: issue.position.segment,
-          tag: issue.position.tag,
-          element: issue.position.element,
-          component: issue.position.component,
-          line: issue.line,
-          column: issue.column,
-          offset: issue.offset,
-        })),
-      };
+      );
+      if (done.replayed) reply.header("idempotent-replayed", "true");
+      return done.result;
     },
   );
 
@@ -153,24 +180,38 @@ export function registerSampleRoutes(
     "/environments/:environment/mappings/:id/versions/:version/run",
     {
       config: { access: "operator" },
-      schema: { params: RunParams, body: MappingRunInput, response: { 200: MappingRunResult } },
+      schema: {
+        params: RunParams,
+        headers: IdempotencyHeaders,
+        body: MappingRunInput,
+        response: { 200: MappingRunResult },
+      },
     },
-    async (request) => {
+    async (request, reply) => {
       const { environment, id, version } = request.params;
-      const started = performance.now();
-      const run = await config.runMapping(environment, id, Number(version), request.body.input);
-      const durationMs = Math.round(performance.now() - started);
-      await audit(log, request, {
-        action: "mapping.run",
-        environment,
-        targetType: "mapping",
-        targetId: id,
-        outcome: run.ok ? "success" : "error",
-        details: { version: Number(version), ok: run.ok, code: run.ok ? null : run.error.code },
-      });
-      return run.ok
-        ? { ok: true, output: run.output, error: null, durationMs }
-        : { ok: false, output: null, error: { ...run.error }, durationMs };
+      const done = await results.run(
+        `${request.token?.id}:runMappingVersion`,
+        request.headers["idempotency-key"],
+        { environment, id, version, body: request.body },
+        async () => {
+          const started = performance.now();
+          const run = await config.runMapping(environment, id, Number(version), request.body.input);
+          const durationMs = Math.round(performance.now() - started);
+          await audit(log, request, {
+            action: "mapping.run",
+            environment,
+            targetType: "mapping",
+            targetId: id,
+            outcome: run.ok ? "success" : "error",
+            details: { version: Number(version), ok: run.ok, code: run.ok ? null : run.error.code },
+          });
+          return run.ok
+            ? { ok: true, output: run.output, error: null, durationMs }
+            : { ok: false, output: null, error: { ...run.error }, durationMs };
+        },
+      );
+      if (done.replayed) reply.header("idempotent-replayed", "true");
+      return done.result;
     },
   );
 }
