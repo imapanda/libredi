@@ -112,6 +112,7 @@ describe("role-aware navigation", () => {
       "Flows",
       "Mappings",
       "Alerts",
+      "Validate a sample",
       "Audit log",
       "API tokens",
     ]);
@@ -999,5 +1000,114 @@ describe("promotion screen", () => {
       await screen.findByRole("table", { name: "Differences between test and production" }),
     ).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Promote to production" })).toBeNull();
+  });
+});
+
+describe("validate a sample (#141)", () => {
+  const report = {
+    valid: false,
+    complete: true,
+    issueCount: 1,
+    errorCount: 1,
+    warningCount: 0,
+    messageCount: 1,
+    interchangeCount: 1,
+    registries: ["Z.00A (ZZ)"],
+    overrides: ["retailer"],
+    issues: [
+      {
+        code: "UNKNOWN_CODE",
+        severity: "error" as const,
+        layer: "code" as const,
+        message: "The code AG is not in the code list of data element 3035.",
+        hint: "Use a code of the list.",
+        expected: null,
+        found: "AG",
+        segment: 4,
+        tag: "XPT",
+        element: 1,
+        component: null,
+        line: 6,
+        column: 5,
+        offset: 80,
+      },
+    ],
+  };
+
+  it("validates a file with a partner's overrides, and explains the problems", async () => {
+    const api = fakeApi();
+    api.config.sampleLibrary = {
+      registries: ["Z.00A (ZZ)"],
+      overrides: [{ name: "retailer", directory: "Z.00A (ZZ)", description: null }],
+    };
+    api.config.sampleReport = report;
+    renderApp(api, "/samples");
+    const user = await signIn(api.add("ops", "operator"));
+    expect(
+      await screen.findByRole("heading", { name: "Validate a sample", level: 1 }),
+    ).toBeTruthy();
+    expect(
+      await screen.findByText("Messages are checked against the directories Z.00A (ZZ)."),
+    ).toBeTruthy();
+    await user.upload(
+      screen.getByLabelText("File to validate"),
+      new File(["UNB+UNOA:4+A+B'"], "orders.edi", { type: "application/octet-stream" }),
+    );
+    await user.selectOptions(screen.getByLabelText("Partner overrides"), "retailer");
+    await user.click(screen.getByRole("button", { name: "Validate" }));
+
+    expect(
+      await screen.findByText(
+        /“orders\.edi” is not valid \(1 messages\): see the problems below\./,
+      ),
+    ).toBeTruthy();
+    expect(api.config.samples).toEqual([
+      { content: btoa("UNB+UNOA:4+A+B'"), overrides: ["retailer"] },
+    ]);
+    const panel = screen.getByRole("region", { name: "Problems" });
+    expect(within(panel).getByText("Line 6, column 5, segment XPT")).toBeTruthy();
+    expect(within(panel).getByText("AG")).toBeTruthy();
+    expect(
+      within(panel).getByText(
+        "Checked by Libredi against the directories Z.00A (ZZ), with the overrides retailer.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("refuses a file over 1 MiB before sending it, and is not offered to a viewer", async () => {
+    const api = fakeApi();
+    renderApp(api, "/samples");
+    const user = await signIn(api.add("ops", "operator"));
+    await screen.findByText(/No registry is configured/);
+    await user.upload(
+      screen.getByLabelText("File to validate"),
+      new File([new Uint8Array(1024 * 1024 + 1)], "big.edi"),
+    );
+    await user.click(screen.getByRole("button", { name: "Validate" }));
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "This file is larger than 1 MiB: validate a shorter sample.",
+    );
+    expect(api.config.samples).toEqual([]);
+  });
+
+  it("is not in the navigation of a viewer", async () => {
+    const api = fakeApi();
+    renderApp(api);
+    await signIn(api.add("reader", "viewer"));
+    const nav = await screen.findByRole("navigation", { name: "Main" });
+    expect(within(nav).queryByRole("link", { name: "Validate a sample" })).toBeNull();
+  });
+});
+
+describe("promotion without production (#274)", () => {
+  it("explains that a token without production cannot promote, and calls nothing of production", async () => {
+    const api = fakeApi();
+    renderApp(api, "/flows/10/promotion");
+    await signIn(api.add("test admin", "admin", ["test"]));
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Your token does not have the production environment: an administrator with production promotes the flow.",
+    );
+    expect(screen.queryByRole("button", { name: "Promote to production" })).toBeNull();
+    expect(api.calls.some((call) => call.includes("production"))).toBe(false);
   });
 });
