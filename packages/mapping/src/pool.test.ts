@@ -8,9 +8,26 @@ import { example, exampleNames } from "./testing.ts";
 
 const one = (expression: string): Mapping => ({ fields: { a: { expression } } });
 
-describe("createMappingPool", () => {
-  const pool = createMappingPool({ size: 2, limits: { timeoutMs: 300 }, memoryMb: 32 });
+/** A real mapping of the reference flows, as JSON, to parse again for each document. */
+const ordersMapping = JSON.stringify(
+  parse(
+    readFileSync(
+      new URL("../../../examples/flows/orders-to-csv/orders.mapping.yaml", import.meta.url),
+      "utf8",
+    ),
+  ),
+);
+
+describe.each(["thread", "process"] as const)("createMappingPool, isolation %s", (isolation) => {
+  const pool = createMappingPool({ size: 2, limits: { timeoutMs: 300 }, memoryMb: 32, isolation });
   afterAll(() => pool.close());
+
+  it("reports the heap each running worker uses", async () => {
+    await pool.run(one("1 + 1"), {});
+    const heaps = await pool.heapUsed();
+    expect(heaps.length).toBeGreaterThan(0);
+    for (const heap of heaps) expect(heap).toBeGreaterThan(1024 * 1024);
+  });
 
   it("runs the fixtures of the examples", async () => {
     for (const name of exampleNames) {
@@ -79,6 +96,7 @@ describe("createMappingPool", () => {
     const sized = createMappingPool({
       size: 1,
       limits: { timeoutMs: 10_000, maxOutputSize: 100_000 },
+      isolation,
     });
     try {
       const tree = '$reduce([1..22], function($a, $i){ {"l": $a, "r": $a} }, 1)';
@@ -91,7 +109,13 @@ describe("createMappingPool", () => {
 
   // Fills 16 MiB, which a slow runner can take a few seconds over.
   it("stops a document that needs more memory than the limit", { timeout: 15_000 }, async () => {
-    const big = createMappingPool({ size: 1, memoryMb: 16 });
+    // A long time limit: this test is about memory, and a slow runner fills 16 MiB slowly.
+    const big = createMappingPool({
+      size: 1,
+      memoryMb: 16,
+      isolation,
+      limits: { timeoutMs: 10_000 },
+    });
     try {
       await expect(
         big.run(one("$count($keys($merge([1..999999].{$string($): 1})))"), {}),
@@ -117,13 +141,42 @@ describe("createMappingPool", () => {
   });
 
   it("refuses work once closed", async () => {
-    const closing = createMappingPool({ size: 1 });
+    const closing = createMappingPool({ size: 1, isolation });
     const queued = expect(closing.run(one("1"), {})).rejects.toMatchObject({
       code: "WORKER_FAILED",
     });
     await closing.close();
     await queued;
     await expect(closing.run(one("1"), {})).rejects.toMatchObject({ code: "WORKER_FAILED" });
+  });
+});
+
+describe("a pool of processes", () => {
+  // Fills the heap of several processes one after the other, which a slow runner takes seconds over.
+  it("survives documents that exhaust their memory, one after the other", {
+    timeout: 15_000,
+  }, async () => {
+    const pool = createMappingPool({
+      size: 2,
+      memoryMb: 32,
+      isolation: "process",
+      limits: { timeoutMs: 5000 },
+    });
+    try {
+      const exhausting = [
+        "$count($sort([1..1000000], function($a, $b){ $a < $b }))",
+        "$count($keys($merge([1..999999].{$string($): 1})))",
+      ];
+      for (let round = 0; round < 3; round++) {
+        const results = await Promise.allSettled(exhausting.map((e) => pool.run(one(e), {})));
+        for (const result of results) {
+          expect(result).toMatchObject({ status: "rejected", reason: { code: "OUT_OF_MEMORY" } });
+        }
+      }
+      expect(await pool.run(one("1 + 1"), {})).toEqual({ a: 2 });
+    } finally {
+      await pool.close();
+    }
   });
 });
 
@@ -148,16 +201,6 @@ describe("the key of a mapping", () => {
       parentPort.postMessage("ready");
     `)}`,
   );
-  const ordersMapping = JSON.stringify(
-    parse(
-      readFileSync(
-        new URL("../../../examples/flows/orders-to-csv/orders.mapping.yaml", import.meta.url),
-        "utf8",
-      ),
-    ),
-  );
-  // What a worker keeps compiled is counted, not its heap: the heap depends on when the garbage
-  // collector runs and on the load of the machine (#339), the count does not.
 
   it("is the SHA-256 of the canonical JSON, the same for a mapping parsed again or with its keys in another order", async () => {
     const pool = createMappingPool({ size: 1, workerUrl: keyWorker });
@@ -189,42 +232,50 @@ describe("the key of a mapping", () => {
       '{"a":{"c":null,"d":[2,{"x":2,"y":1}]},"b":1}',
     );
   });
-
-  it("keeps a worker within its memory over 400 requests of the same mapping, each parsed again", {
-    timeout: 60_000,
-  }, async () => {
-    // Before the key named the content, each copy was compiled and kept, and the 179th ran out of
-    // the 128 MiB of the worker: the run below then failed with OUT_OF_MEMORY.
-    const pool = createMappingPool({ size: 1 });
-    try {
-      for (let n = 1; n <= 400; n++) {
-        await pool.run(JSON.parse(ordersMapping) as Mapping, {});
-        if (n % 50 === 0) expect(await pool.compiledMappings()).toEqual([1]);
-      }
-    } finally {
-      await pool.close();
-    }
-  });
-
-  it("forgets the compilation of the least recently used mappings beyond a few dozen", {
-    timeout: 60_000,
-  }, async () => {
-    const pool = createMappingPool({ size: 1 });
-    try {
-      const base = JSON.parse(ordersMapping) as Mapping & { name: string };
-      const kept: number[] = [];
-      for (let n = 1; n <= 300; n++) {
-        // A distinct mapping each time: the name is part of the content.
-        await pool.run({ ...base, name: `orders ${n}` } as Mapping, {});
-        if (n % 50 === 0) kept.push(...(await pool.compiledMappings()));
-      }
-      // One worker throughout, which keeps the 32 it used last and no more (worker.ts).
-      expect(kept).toEqual([32, 32, 32, 32, 32, 32]);
-      // The one used again is kept, the least recently used is compiled again.
-      await pool.run({ ...base, name: "orders 300" } as Mapping, {});
-      expect(await pool.compiledMappings()).toEqual([32]);
-    } finally {
-      await pool.close();
-    }
-  });
 });
+
+// What a worker keeps compiled is counted, not its heap: the heap depends on when the garbage
+// collector runs and on the load of the machine (#339), the count does not. Threads and processes
+// keep the same cache (serve.ts), and answer the same request.
+describe.each(["thread", "process"] as const)(
+  "the cache of a worker, isolation %s",
+  (isolation) => {
+    it("keeps a worker within its memory over 400 requests of the same mapping, each parsed again", {
+      timeout: 60_000,
+    }, async () => {
+      // Before the key named the content, each copy was compiled and kept, and the 179th ran out of
+      // the 128 MiB of the worker: the run below then failed with OUT_OF_MEMORY.
+      const pool = createMappingPool({ size: 1, isolation });
+      try {
+        for (let n = 1; n <= 400; n++) {
+          await pool.run(JSON.parse(ordersMapping) as Mapping, {});
+          if (n % 50 === 0) expect(await pool.compiledMappings()).toEqual([1]);
+        }
+      } finally {
+        await pool.close();
+      }
+    });
+
+    it("forgets the compilation of the least recently used mappings beyond a few dozen", {
+      timeout: 60_000,
+    }, async () => {
+      const pool = createMappingPool({ size: 1, isolation });
+      try {
+        const base = JSON.parse(ordersMapping) as Mapping & { name: string };
+        const kept: number[] = [];
+        for (let n = 1; n <= 300; n++) {
+          // A distinct mapping each time: the name is part of the content.
+          await pool.run({ ...base, name: `orders ${n}` } as Mapping, {});
+          if (n % 50 === 0) kept.push(...(await pool.compiledMappings()));
+        }
+        // One worker throughout, which keeps the 32 it used last and no more (serve.ts).
+        expect(kept).toEqual([32, 32, 32, 32, 32, 32]);
+        // The one used again is kept, the least recently used is compiled again.
+        await pool.run({ ...base, name: "orders 300" } as Mapping, {});
+        expect(await pool.compiledMappings()).toEqual([32]);
+      } finally {
+        await pool.close();
+      }
+    });
+  },
+);
