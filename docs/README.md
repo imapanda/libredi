@@ -19,8 +19,10 @@
 | [Release checklist](release-checklist.md) | What a maintainer checks before and after merging a release: CI, alerts, upgrade notes, fresh installs on amd64 and arm64 |
 | [Validation errors](validation-errors.md) | The error model of the EDIFACT validator: what an issue tells you, and the catalogue of codes with what each means and what to do |
 | [Troubleshooting](troubleshooting.md) | What to do when installing, checking a file, testing a mapping, the local MCP server or the Compose stack goes wrong, from what you see |
+| [Accessibility](accessibility.md) | What the automatic audit of the console checks on every change, and what a person checks before a release |
 | [Registry generator](registry-generator.md) | How the EDIFACT definition registry is built from the official UN/ECE directories: download, checksums, offline mode, what is read |
 | [Translator service](translator.md) | The stateless REST interface that runs mappings: one call, archive references, answers, settings, scaling |
 | [Local MCP server](mcp-local.md) | Using Libredi's read-only tools from Claude Code or Claude Desktop: setup, the four tools, privacy notes on partner data |
+| [Connectors service](connectors.md) | What the connectors service does with its configuration: endpoints, files in through the intake, files out through `transport.deliver` jobs, replicas and shutdown |
 | [SFTP gateway](sftp-gateway.md) | How partners and the ERP exchange files over SFTP/FTPS through SFTPGo: users, storage, replicas, the upload hook, and SFTPGo's attribution terms |
 | [Mapping reference](mapping-reference.md) | One page for writing and reviewing a mapping: the keys of the file, the kinds of field, the shape of the input, a JSONata cheat sheet for EDI, the sandbox |

@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"strings"
 	"sync"
@@ -86,6 +87,7 @@ func TestQueueContract(t *testing.T) {
 			t.Run("claim and complete", func(t *testing.T) { contractComplete(t, h(t)) })
 			t.Run("fencing after the lease runs out", func(t *testing.T) { contractFencing(t, h(t)) })
 			t.Run("release and dead-letter", func(t *testing.T) { contractRelease(t, h(t)) })
+			t.Run("messages sent with the end of a job", func(t *testing.T) { contractOutgoing(t, h(t)) })
 		})
 	}
 }
@@ -174,5 +176,42 @@ func contractRelease(t *testing.T, h harness) {
 	dead := h.dead(t)
 	if len(dead) != 1 || dead[0].Reason != "invalid message" || dead[0].Attempts != 2 || !strings.Contains(string(dead[0].Message), `"n"`) {
 		t.Fatalf("dead letters %+v", dead)
+	}
+}
+
+func contractOutgoing(t *testing.T, h harness) {
+	ctx := t.Context()
+	out := h.queue + DeadLetterSuffix // a queue every harness has
+	if _, err := h.q.Send(ctx, h.queue, json.RawMessage(`{}`), 0); err != nil {
+		t.Fatal(err)
+	}
+	first := claimOne(t, h)
+	h.pass()
+	second := claimOne(t, h)
+	result := Outgoing{Queue: out, Message: json.RawMessage(`{"outcome":"delivered"}`)}
+	if ok, err := h.q.Complete(ctx, first.Claim, result); ok || err != nil {
+		t.Fatalf("fenced complete: %v, %v", ok, err)
+	}
+	if got, _ := h.q.Claim(ctx, out, 10, time.Minute); len(got) != 0 {
+		t.Fatalf("a fenced complete sent %d messages", len(got))
+	}
+	if ok, err := h.q.Complete(ctx, second.Claim, result); !ok || err != nil {
+		t.Fatalf("complete: %v, %v", ok, err)
+	}
+	got, err := h.q.Claim(ctx, out, 10, time.Minute)
+	if err != nil || len(got) != 1 || !strings.Contains(string(got[0].Message), "delivered") {
+		t.Fatalf("sent with the end of the job: %v, %v", got, err)
+	}
+}
+
+func TestPostgresCheckQueuesFindsMissingQueues(t *testing.T) {
+	h := postgresHarness(t)
+	p := h.q.(*Postgres)
+	if err := p.CheckQueues(t.Context(), h.queue, h.queue+DeadLetterSuffix); err != nil {
+		t.Fatalf("created queues reported missing: %v", err)
+	}
+	err := p.CheckQueues(t.Context(), h.queue, "no_such_queue_here")
+	if !errors.Is(err, ErrMissingQueue) || !strings.Contains(err.Error(), "no_such_queue_here") || strings.Contains(err.Error(), "["+h.queue) {
+		t.Fatalf("got %v", err)
 	}
 }

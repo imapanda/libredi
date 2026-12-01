@@ -580,8 +580,12 @@ type ArchivedFile struct {
 	Environment string  `json:"environment"`
 
 	// IdempotencyKey The same for every retry of one intake, such as the endpoint, the remote name and its time.
-	IdempotencyKey string  `json:"idempotencyKey"`
-	PartnerId      *string `json:"partnerId,omitempty"`
+	IdempotencyKey string `json:"idempotencyKey"`
+
+	// PartnerId Through an endpoint of a partner, the partner is that endpoint's: another one is 422.
+	// Through an endpoint of the ERP, the partner the outbound file is for, when the caller
+	// knows it (otherwise the worker finds it from the file and its flow).
+	PartnerId *string `json:"partnerId,omitempty"`
 
 	// ReceivedAt When the connector received the file.
 	ReceivedAt time.Time `json:"receivedAt"`
