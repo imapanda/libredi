@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/imapanda/libredi/services/connectors/internal/generated/api"
 )
 
 func mimeParams(contentType string) (string, map[string]string, error) {
@@ -18,7 +20,7 @@ func mimeParams(contentType string) (string, map[string]string, error) {
 }
 
 // APIIntake is the Intake of the api service: POST /messages/archived, the intake by
-// reference (contracts/openapi/api.yaml, ArchivedFile). The file is already in the shared
+// reference, with the generated api.ArchivedFile of contracts/openapi/api.yaml. The file is already in the shared
 // archive; only its reference and size travel, and the api checks them (ADR 10, section 4).
 type APIIntake struct {
 	BaseURL     string // the api, for example "http://api:8080"
@@ -31,28 +33,21 @@ type APIIntake struct {
 	Now      func() time.Time // nil means time.Now
 }
 
-type archivedFile struct {
-	Environment    string `json:"environment"`
-	ArchiveSha256  string `json:"archiveSha256"`
-	Size           int64  `json:"size"`
-	ReceivedAt     string `json:"receivedAt"`
-	IdempotencyKey string `json:"idempotencyKey"`
-	EndpointID     string `json:"endpointId,omitempty"`
-	PartnerID      string `json:"partnerId,omitempty"`
-	RemoteName     string `json:"remoteName,omitempty"`
-}
-
 // Receive implements Intake.
 func (a *APIIntake) Receive(ctx context.Context, u Upload) (string, error) {
 	now := a.Now
 	if now == nil {
 		now = time.Now
 	}
-	body, err := json.Marshal(archivedFile{
-		Environment: a.Environment, ArchiveSha256: string(u.Ref), Size: u.Size,
-		ReceivedAt: now().UTC().Format(time.RFC3339Nano), IdempotencyKey: u.IdempotencyKey,
-		EndpointID: "sftp-gateway", PartnerID: a.Partners[u.User], RemoteName: u.User + ":" + u.Path,
-	})
+	file := api.ArchivedFile{
+		Environment: a.Environment, ArchiveSha256: string(u.Ref), Size: int(u.Size),
+		ReceivedAt: now().UTC(), IdempotencyKey: u.IdempotencyKey,
+		EndpointId: ptr("sftp-gateway"), RemoteName: ptr(u.User + ":" + u.Path),
+	}
+	if partner, ok := a.Partners[u.User]; ok {
+		file.PartnerId = &partner
+	}
+	body, err := json.Marshal(file)
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", ErrRejected, err)
 	}
@@ -88,3 +83,5 @@ func (a *APIIntake) Receive(ctx context.Context, u Upload) (string, error) {
 		return "", fmt.Errorf("intake answered %d", resp.StatusCode)
 	}
 }
+
+func ptr(s string) *string { return &s }

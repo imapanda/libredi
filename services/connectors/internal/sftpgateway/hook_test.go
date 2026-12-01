@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
+	"github.com/imapanda/libredi/services/connectors/internal/generated/api"
 )
 
 // form builds the multipart body SFTPGo's HTTP action sends.
@@ -50,7 +51,7 @@ type fakeAPI struct {
 	mu       sync.Mutex
 	archive  archive.Archive
 	byKey    map[string]string
-	requests []archivedFile
+	requests []api.ArchivedFile
 	fail     int
 }
 
@@ -62,11 +63,11 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return
 	}
-	var a archivedFile
+	var a api.ArchivedFile
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	if r.Method != http.MethodPost || r.URL.Path != "/messages/archived" || r.Header.Get("Authorization") != "Bearer test-token" ||
-		dec.Decode(&a) != nil || a.Environment != "test" || a.ReceivedAt == "" {
+		dec.Decode(&a) != nil || a.Environment != "test" || a.ReceivedAt.IsZero() {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
@@ -77,7 +78,7 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	n, _ := io.Copy(io.Discard, obj)
 	_ = obj.Close()
-	if n != a.Size {
+	if n != int64(a.Size) {
 		w.WriteHeader(http.StatusUnprocessableEntity)
 		return
 	}
@@ -122,7 +123,8 @@ func TestUploadBecomesOneMessageEvenWhenSentAgain(t *testing.T) {
 		t.Fatalf("message ids %v, %d recorded; want one message", ids, len(api.byKey))
 	}
 	last := api.requests[len(api.requests)-1]
-	if last.PartnerID != "p-1" || last.RemoteName != "acme:/in/orders.edi" || last.Size != 13 || !strings.HasPrefix(last.IdempotencyKey, "sftp:") {
+	if last.PartnerId == nil || *last.PartnerId != "p-1" || last.RemoteName == nil || *last.RemoteName != "acme:/in/orders.edi" ||
+		last.Size != 13 || !strings.HasPrefix(last.IdempotencyKey, "sftp:") {
 		t.Fatalf("request %+v", last)
 	}
 
