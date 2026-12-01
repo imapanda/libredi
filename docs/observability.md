@@ -49,6 +49,15 @@ fields of the call; a field cannot replace a standard one. `LOG_LEVEL` (`debug`,
 `error`; default `info`) sets the least level written. A service writes with
 `createLogger({ service })`; `errorFields(error)` gives the fields that say what went wrong.
 
+**What a log line says of an error is its kind, not its text.** The errors of the engine quote the
+values of the file they could not read (a price, a GLN, a name), so the text and the stack of an
+error can hold **data of a partner**. A line at any level has only `errorName`, `errorCode` and
+`errorPosition`; the text and the stack are written in a separate line at the **debug** level
+(`errorDetails`), which an operator turns on to find a bug, and which is to be kept as customer data.
+A span that fails says the same, `RangeError` or `MappingError TIMEOUT`, because spans leave for a
+collector. Do the same in new code: `logger.error("...", errorFields(error))`, and the text only
+through `logger.debug("...", errorDetails(error))`.
+
 ## Metrics
 
 Prometheus text format, on a port **of its own**: set `METRICS_PORT` (for example `9464`) and
@@ -66,7 +75,7 @@ served when `METRICS_PORT` is not set, which is the default; Compose publishes n
 | `libredi_job_wait_seconds` | histogram | `queue`, `type` | Time a job waited in its queue before it was taken (latency) |
 | `libredi_queue_depth` | gauge | `queue` | Messages waiting in a queue |
 | `libredi_queue_oldest_message_age_seconds` | gauge | `queue` | Age of the oldest message waiting: a queue that is not drained |
-| `process_resident_memory_bytes`, `nodejs_heap_used_bytes`, `process_uptime_seconds`, `nodejs_eventloop_lag_seconds` | gauge | | The process (the event loop lag is the 99th percentile since the last reading) |
+| `process_resident_memory_bytes`, `nodejs_heap_used_bytes`, `process_uptime_seconds`, `nodejs_eventloop_lag_seconds` | gauge | | The process (the event loop lag is the 99th percentile since the previous reading: each reading starts a new window, so one scraper should read them) |
 | `process_cpu_seconds_total` | counter | | CPU time of the process |
 | `tracing_spans_exported_total`, `tracing_spans_dropped_total` | counter | | Spans sent to the collector, and spans lost |
 
@@ -74,8 +83,9 @@ The names are the ones that the dashboards and alerts of the pull request that a
 `infra/observability` read: `libredi_` prefix, seconds and bytes, `_total` for counters. The
 `service` label is not in the table because Prometheus adds it when it scrapes.
 
-`route` is one of the paths a service declares (`runService({ routes: [...] })`) or `other`: **a
-label is never made of what a client sends**. A metric also stops recording new label sets beyond
+`route` is one of the paths a service declares (`runService({ routes: [...] })`) or `other`, and
+`method` is one of the standard HTTP methods or `other`: **a label is never made of what a client
+sends**. A metric also stops recording new label sets beyond
 1000, and says how many it dropped, so a label made of an id by mistake cannot fill the memory. A
 service adds its own with `defaultRegistry.counter(name, help, labelNames)` (also `gauge` and
 `histogram`).

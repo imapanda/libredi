@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { currentContext } from "./context.ts";
 import { createJobTracker } from "./jobs.ts";
+import { createLogger } from "./log.ts";
 import { Registry } from "./metrics.ts";
 import { memoryExporter } from "./testing.ts";
 import { Tracer } from "./tracing.ts";
@@ -113,9 +114,9 @@ describe("createJobTracker.track", () => {
     );
   });
 
-  it("logs a failure with its message, in the context of the job, and fails the span; the error goes on", async () => {
+  it("logs a failure with its kind, in the context of the job, and fails the span; the error goes on", async () => {
     const { jobs, lines, tracer, exporter } = setup();
-    const failure = new RangeError("segment 12 is missing");
+    const failure = new RangeError("segment 12 holds the price 12.50 of GLN 3012345678908");
     await expect(
       jobs.track({ ...info, traceparent: PARENT, messageId: MESSAGE }, async () => {
         throw failure;
@@ -125,14 +126,41 @@ describe("createJobTracker.track", () => {
       level: "error",
       messageId: MESSAGE,
       traceId: "0af7651916cd43dd8448eb211c80319c",
-      error: "segment 12 is missing",
       errorName: "RangeError",
     });
+    // The text of the error quotes the file of a partner: it is neither in the log at the default
+    // level, nor in the span that is sent to the collector.
+    expect(JSON.stringify(lines)).not.toContain("12.50");
+    expect(JSON.stringify(lines)).not.toContain("stack");
     await tracer.flush();
-    expect(exporter.spans[0]).toMatchObject({
-      status: "error",
-      statusMessage: "segment 12 is missing",
+    expect(exporter.spans[0]).toMatchObject({ status: "error", statusMessage: "RangeError" });
+    expect(JSON.stringify(exporter.spans[0]?.statusMessage)).not.toContain("12.50");
+  });
+
+  it("writes the text and the stack of a failure at the debug level only", async () => {
+    const registry = new Registry();
+    const lines: Record<string, unknown>[] = [];
+    vi.spyOn(console, "info").mockImplementation((line: string) => {
+      lines.push(JSON.parse(line) as Record<string, unknown>);
     });
+    const jobs = createJobTracker({
+      service: "worker",
+      registry,
+      tracer: new Tracer(),
+      logger: createLogger({ service: "worker", level: "debug" }),
+    });
+    await expect(
+      jobs.track({ ...info, messageId: MESSAGE }, async () => {
+        throw new RangeError("price 12.50");
+      }),
+    ).rejects.toThrow("price 12.50");
+    const detail = lines.find((line) => line["msg"] === "job failure detail");
+    expect(detail).toMatchObject({ level: "debug", error: "price 12.50", messageId: MESSAGE });
+    expect(String(detail?.["stack"])).toContain("RangeError");
+    // The line that is written at every level has neither.
+    const failed = lines.find((line) => line["msg"] === "job failed");
+    expect(failed).not.toHaveProperty("error");
+    expect(failed).not.toHaveProperty("stack");
   });
 
   it("measures how long the job waited in its queue", async () => {

@@ -88,6 +88,30 @@ describe("instrumentServer", () => {
     expect(text).toContain("libredi_http_requests_in_flight 0\n");
   });
 
+  it("labels a method that is not a standard one as other, so that a client cannot make labels", async () => {
+    const { registry, server } = service();
+    const base = await listen(server);
+    for (const method of ["PURGE", "LINK", "SEARCH"]) {
+      await new Promise<void>((resolve, reject) => {
+        const request = httpRequest(`${base}/v1/run`, { method }, (response) => {
+          response.resume();
+          response.once("end", () => resolve());
+        });
+        request.once("error", reject);
+        request.end();
+      });
+    }
+    await fetch(`${base}/v1/run`, { method: "OPTIONS" });
+    const text = registry.render();
+    expect(text).toContain(
+      'libredi_http_requests_total{method="other",route="/v1/run",status="200"} 3\n',
+    );
+    expect(text).toContain(
+      'libredi_http_requests_total{method="OPTIONS",route="/v1/run",status="200"} 1\n',
+    );
+    for (const method of ["PURGE", "LINK", "SEARCH"]) expect(text).not.toContain(method);
+  });
+
   it("runs the service's handlers inside the context of the request, across awaits", async () => {
     const { server, seen } = service();
     const base = await listen(server);

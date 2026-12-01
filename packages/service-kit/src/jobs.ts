@@ -1,5 +1,5 @@
 import { isSafeId, parseTraceparent } from "./context.ts";
-import { createLogger, errorFields, type Logger } from "./log.ts";
+import { createLogger, errorDetails, errorFields, type Logger } from "./log.ts";
 import { defaultRegistry, type Registry } from "./metrics.ts";
 import { getTracer, type Tracer } from "./tracing.ts";
 
@@ -118,6 +118,8 @@ export function createJobTracker(options: JobTrackerOptions): JobTracker {
               durationMs: Math.round(stop() * 1000),
               ...errorFields(error),
             });
+            // The text of the error can quote the file: only at the level that is turned on for a bug.
+            logger.debug("job failure detail", { ...labels, ...errorDetails(error) });
             throw error;
           }
         },

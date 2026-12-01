@@ -1,4 +1,5 @@
 import { currentContext } from "./context.ts";
+import { describeError } from "./error-info.ts";
 
 export type LogLevel = "debug" | "info" | "warn" | "error";
 
@@ -35,14 +36,29 @@ export function readLogLevel(env: NodeJS.ProcessEnv = process.env): LogLevel {
   return raw === "debug" || raw === "info" || raw === "warn" || raw === "error" ? raw : "info";
 }
 
-/** An `Error` as the fields that tell what happened, for a log line; the stack stays in the log. */
+/**
+ * What a log line says about an error at any level: its name, its code and its position, which tell
+ * what kind of failure it was and say nothing of the document. The text of an error is left out,
+ * because the errors of the engine quote values of the file (a price, a GLN, a name), so it can hold
+ * data of a partner: see {@link errorDetails}.
+ */
 export function errorFields(error: unknown): Record<string, unknown> {
+  const { name, code, position } = describeError(error);
+  return {
+    errorName: name,
+    ...(code === undefined ? {} : { errorCode: code }),
+    ...(position === undefined ? {} : { errorPosition: position }),
+  };
+}
+
+/**
+ * The text and the stack of an error, for a line written at the debug level, which an operator turns
+ * on to find a bug (`LOG_LEVEL=debug`). **They can hold data of a partner**, quoted by the engine from
+ * the file it failed on: a debug log is customer data and is kept as such.
+ */
+export function errorDetails(error: unknown): Record<string, unknown> {
   if (error instanceof Error) {
-    return {
-      error: error.message,
-      errorName: error.name,
-      ...(error.stack ? { stack: error.stack } : {}),
-    };
+    return { error: error.message, ...(error.stack ? { stack: error.stack } : {}) };
   }
   return { error: String(error) };
 }

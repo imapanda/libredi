@@ -6,6 +6,7 @@ import {
   runWithContext,
   type TraceContext,
 } from "./context.ts";
+import { errorSummary } from "./error-info.ts";
 import type { Registry } from "./metrics.ts";
 
 /*
@@ -41,8 +42,13 @@ export interface Span {
   /** The context that work done for this span runs with, and that other services are given. */
   readonly context: TraceContext;
   setAttribute(key: string, value: AttributeValue): void;
-  /** Marks the span as failed; the message is the error's, never its stack. */
-  setError(error: unknown): void;
+  /**
+   * Marks the span as failed. What the span says of the error is its kind, `RangeError` or
+   * `MappingError TIMEOUT`, never its text or its stack, which can quote a file of a partner and
+   * leave for the collector. A `message` the caller wrote, which is known to hold no data, is said
+   * instead.
+   */
+  setError(error: unknown, message?: string): void;
   /** Ends the span. Ending it again does nothing. */
   end(): void;
 }
@@ -108,10 +114,10 @@ class RecordedSpan implements Span {
     if (!this.ended) this.data.attributes[key] = value;
   }
 
-  setError(error: unknown): void {
+  setError(error: unknown, message?: string): void {
     if (this.ended) return;
     this.status = "error";
-    this.statusMessage = error instanceof Error ? error.message : String(error);
+    this.statusMessage = message ?? errorSummary(error);
   }
 
   end(): void {

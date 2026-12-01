@@ -22,6 +22,7 @@ export interface HttpObservation {
 }
 
 const HEALTH = "/healthz";
+const METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]);
 
 /**
  * Runs `handle` for a request inside its trace context and records it: a server span (not for the
@@ -64,7 +65,8 @@ export function observeRequest(
 
   const path = (request.url ?? "").split("?", 1)[0] ?? "";
   const route = path === HEALTH || options.routes?.includes(path) ? path : "other";
-  const method = request.method ?? "GET";
+  // A client chooses the method it sends: only the standard ones are labels.
+  const method = METHODS.has(request.method ?? "") ? (request.method as string) : "other";
   const remote = remoteContextOf(request.headers);
   const timer = process.hrtime.bigint();
   inFlight.inc();
@@ -90,7 +92,7 @@ export function observeRequest(
       durations.observe({ method, route }, Number(process.hrtime.bigint() - timer) / 1e9);
       inFlight.dec();
       span?.setAttribute("http.response.status_code", response.statusCode);
-      if (aborted || response.statusCode >= 500) span?.setError(`HTTP ${status}`);
+      if (aborted || response.statusCode >= 500) span?.setError(undefined, `HTTP ${status}`);
       span?.end();
       resolve();
     });

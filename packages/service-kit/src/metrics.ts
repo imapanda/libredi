@@ -332,7 +332,7 @@ export function registerProcessMetrics(registry: Registry = defaultRegistry): vo
   );
   registry.gauge(
     "nodejs_eventloop_lag_seconds",
-    "99th percentile of the lag of the event loop since the last reading.",
+    "99th percentile of the lag of the event loop since the previous reading of the metrics: each reading starts a new window, so only one scraper should read them.",
     [],
     (gauge) => {
       gauge.set(undefined, delay.percentile(99) / 1e9);

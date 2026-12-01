@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runWithContext } from "./context.ts";
-import { createLogger, errorFields, readLogLevel } from "./log.ts";
+import { createLogger, errorDetails, errorFields, readLogLevel } from "./log.ts";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -103,11 +103,31 @@ describe("createLogger", () => {
 });
 
 describe("errorFields", () => {
-  it("tells the message, the name and the stack of an Error, and the text of anything else", () => {
-    const fields = errorFields(new TypeError("broken"));
-    expect(fields).toMatchObject({ error: "broken", errorName: "TypeError" });
-    expect(String(fields["stack"])).toContain("TypeError: broken");
-    expect(errorFields("plain")).toEqual({ error: "plain" });
-    expect(errorFields(42)).toEqual({ error: "42" });
+  it("tells the name, the code and the position of an error, and never its text or its stack", () => {
+    const quoted = new TypeError("price 12.50 is not allowed for GLN 3012345678908");
+    expect(errorFields(quoted)).toEqual({ errorName: "TypeError" });
+    const failure = Object.assign(new Error("value 'ACME GmbH' is too long"), {
+      name: "MappingError",
+      code: "EXPRESSION_FAILED",
+      position: 14,
+    });
+    expect(errorFields(failure)).toEqual({
+      errorName: "MappingError",
+      errorCode: "EXPRESSION_FAILED",
+      errorPosition: 14,
+    });
+    expect(JSON.stringify(errorFields(failure))).not.toContain("ACME");
+    // Something that is not an Error says nothing of what it holds.
+    expect(errorFields("a string with 12.50 in it")).toEqual({ errorName: "non-error" });
+    expect(errorFields(42)).toEqual({ errorName: "non-error" });
+    expect(errorFields(null)).toEqual({ errorName: "non-error" });
+  });
+
+  it("keeps the text for the debug level, where it is said to be able to hold data", () => {
+    const details = errorDetails(new TypeError("broken"));
+    expect(details).toMatchObject({ error: "broken" });
+    expect(String(details["stack"])).toContain("TypeError: broken");
+    expect(errorDetails("plain")).toEqual({ error: "plain" });
+    expect(errorDetails(42)).toEqual({ error: "42" });
   });
 });

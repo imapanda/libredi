@@ -74,7 +74,7 @@ describe("Tracer.startSpan", () => {
       kind: "client",
       attributes: { a: 1, b: "two" },
       status: "error",
-      statusMessage: "it broke",
+      statusMessage: "Error",
     });
     expect(data?.startNs).toBeGreaterThanOrEqual(before);
     expect(data?.endNs).toBeGreaterThanOrEqual(data?.startNs ?? 0n);
@@ -141,7 +141,33 @@ describe("Tracer.withSpan", () => {
       }),
     ).rejects.toThrow("out of range");
     await tracer.flush();
-    expect(exporter.spans[0]).toMatchObject({ status: "error", statusMessage: "out of range" });
+    expect(exporter.spans[0]).toMatchObject({ status: "error", statusMessage: "RangeError" });
+  });
+});
+
+describe("what a failed span says of its error", () => {
+  it("is its kind, never its text, which can quote a file of a partner and leaves for the collector", async () => {
+    const exporter = memoryExporter();
+    const tracer = new Tracer({ exporter });
+    const quoted = Object.assign(new Error("price 12.50 for GLN 3012345678908 is not allowed"), {
+      code: "EXPRESSION_FAILED",
+    });
+    const span = tracer.startSpan("a");
+    span.setError(quoted);
+    span.end();
+    const other = tracer.startSpan("b");
+    other.setError("a thrown string with 12.50 in it");
+    other.end();
+    const http = tracer.startSpan("c");
+    http.setError(undefined, "HTTP 503");
+    http.end();
+    await tracer.flush();
+    expect(exporter.spans.map((data) => data.statusMessage)).toEqual([
+      "Error EXPRESSION_FAILED",
+      "non-error",
+      "HTTP 503",
+    ]);
+    expect(JSON.stringify(exporter.spans.map((data) => data.statusMessage))).not.toContain("12.50");
   });
 });
 
