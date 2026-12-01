@@ -1,4 +1,4 @@
-import { parentPort, workerData } from "node:worker_threads";
+import { isMainThread, parentPort, workerData } from "node:worker_threads";
 import { type MappingErrorData, toMappingError } from "./errors.ts";
 import { type CompiledMapping, compileMapping, type Limits, type Mapping } from "./evaluate.ts";
 
@@ -19,7 +19,15 @@ export type Reply =
 /** Compiled mappings kept by a worker, the least recently used dropped first. */
 const CACHE_SIZE = 256;
 
-const limits = workerData as Limits;
+// Run as a worker thread, the pool gives it the limits as `workerData` and talks to it through
+// `parentPort`; run as a process, through the first argument and the IPC channel. Either way it only
+// ever reads one document at a time and answers with `Reply`.
+const inThread = !isMainThread && parentPort !== null;
+const limits = (inThread ? workerData : JSON.parse(process.argv[2] ?? "{}")) as Limits;
+const send = (message: Reply | "ready"): void => {
+  if (inThread) parentPort?.postMessage(message);
+  else process.send?.(message);
+};
 const cache = new Map<number, CompiledMapping>();
 
 function compiled(job: Job): CompiledMapping {
@@ -36,15 +44,22 @@ function compiled(job: Job): CompiledMapping {
   return mapping;
 }
 
-parentPort?.on("message", async (job: Job) => {
+const onJob = async (job: Job): Promise<void> => {
   let reply: Reply;
   try {
     reply = { id: job.id, ok: true, output: await compiled(job).run(job.input) };
   } catch (thrown) {
     reply = { id: job.id, ok: false, error: toMappingError(thrown, null).toData() };
   }
-  parentPort?.postMessage(reply);
-});
+  send(reply);
+};
+if (inThread) {
+  parentPort?.on("message", onJob);
+} else {
+  process.on("message", onJob);
+  // A process whose pool is gone has nothing left to do.
+  process.on("disconnect", () => process.exit(0));
+}
 
 // Sent once the code is loaded: the pool starts counting the time of a document from here.
-parentPort?.postMessage("ready");
+send("ready");

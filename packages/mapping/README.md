@@ -12,7 +12,7 @@ It has two layers, so that the browser preview runs exactly what the translator 
 | Import | Runs in | What it does |
 | --- | --- | --- |
 | `@libredi/mapping` | Anywhere: no Node.js API | `compileMapping` parses the expressions once and maps documents; `diffJson` compares an output with a fixture |
-| `@libredi/mapping/pool` | Node.js | `createMappingPool` runs the same code in worker threads that it can terminate, with a heap limit |
+| `@libredi/mapping/pool` | Node.js | `createMappingPool` runs the same code in workers that it can terminate, each in a process of its own, with a heap limit |
 
 ```ts
 import { compileMapping } from "@libredi/mapping";
@@ -41,7 +41,7 @@ kept. `libredi test <mapping>` runs the fixtures of a mapping with the pool
 | Padding added by `$pad` | 100,000 characters (`maxPadLength`) | the runner's own `$pad`, the same as JSONata's otherwise | `TOO_LONG` |
 | Length of a string | 1,000,000 characters (`maxStringLength`) | a check of the result of every step of an evaluation, and the runner's own `$join`, which checks before it builds | `TOO_LONG` |
 | Size of the output | 10,000,000 characters of JSON (`maxOutputSize`), for the whole document | the runner, which counts each field as it is computed, a part shared in memory as many times as it appears, before anything is serialized | `TOO_LONG` |
-| Heap of a worker | 128 MiB (`memoryMb`) | `resourceLimits.maxOldGenerationSizeMb` of the worker | `OUT_OF_MEMORY` |
+| Heap of a worker | 128 MiB (`memoryMb`) | `--max-old-space-size` of the worker process (`resourceLimits.maxOldGenerationSizeMb` for a thread): V8 aborts the worker, never the pool | `OUT_OF_MEMORY` |
 
 An expression that does not parse is `INVALID_EXPRESSION`, one that fails (`$error`, a number that
 is not one, or a function given as a value, such as `$string` without parentheses)
@@ -51,17 +51,26 @@ The time limit of the pure layer is checked between two steps: a single step tha
 as a regular expression that backtracks (`$match(s, /(a+)+$/)`), is stopped only by the pool. Use
 the pool for anything that is not a preview.
 
-The memory limit is enforced by V8 as the heap grows. One allocation larger than what is left of
-the limit plus 16 MiB makes V8 abort the whole process, not just the worker; this is how Node.js
-worker threads are built. The ways found for an expression to make such an allocation from a
-small input are capped: ranges and sequences by `maxSequence`, `$pad` by `maxPadLength`, a string
-that doubles with `&` and `$join` of the same string many times by `maxStringLength`, and an
-output whose parts are shared in memory (a tree that reuses its branches, one string repeated
-in many items), which is small until it is serialized, by `maxOutputSize`. The guard is
-a list of known paths, not a proof: a document of hundreds of megabytes, or a function not yet
-found, could still get there. The translator must bound the size of what it is given, and runs as
-a service of its own whose crash restarts it; running each worker in a process of its own would
-close the gap, at about 40 MiB per worker instead of 16.
+The memory limit is enforced by V8 as the heap grows, and what V8 does at the limit is abort the
+process that holds the heap. So **each worker is a process of its own** (`isolation: "process"`, the
+default): a document that exhausts the memory of its worker ends that process, the pool reports
+`OUT_OF_MEMORY` for the document and starts a new worker for the next one, and the process that
+holds the pool, the translator, is never in the way. In a thread (`isolation: "thread"`) a single
+large allocation, from a small input, aborts the whole process, and so did an expression as ordinary
+as `$count($sort([1..1000000], function($a, $b) { $a < $b }))` in two runs out of six (issue #233);
+use threads only for mappings you trust. The ways found for an expression to make a large allocation
+are also capped, so that most are refused early with a clear error rather than by the heap: ranges
+and sequences by `maxSequence`, `$pad` by `maxPadLength`, a string that doubles with `&` and `$join`
+of the same string many times by `maxStringLength`, and an output whose parts are shared in memory
+(a tree that reuses its branches, one string repeated in many items), which is small until it is
+serialized, by `maxOutputSize`.
+
+What a process costs: a worker takes about 77 MiB once it has run a document (a thread, about 21
+MiB), so a pool of 4 holds about 310 MiB at work. The pool starts a worker when a document needs
+one and **retires a process that has been idle for 30 seconds** (`idleMs`), so an idle service holds
+none. The input and the output go through JSON, as they do in the browser preview: a `Date` is its
+ISO text, a function or `undefined` is not there, and a circular object or a `BigInt` is refused
+with `WORKER_FAILED`. A worker process is given nothing of the environment of the service but `PATH`.
 
 ## Choices
 
@@ -99,9 +108,15 @@ AMD EPYC 9R45 cloud machine (16 cores, load average under 1), in documents per s
 | order to CSV rows | 80 | 12.0 KB | 483 | 436 | 1,781 |
 | CSV rows to order response | 80 | 25.7 KB | 517 | 460 | 1,756 |
 
+Workers in processes, the default, cost 3 to 15 % fewer documents per second than threads on the
+same machine (a pool of 4 workers, 2 seconds per figure, `--isolation=thread` to compare): 35,016
+against 36,631 documents per second for an order of 3 lines, 6,493 against 6,980 for 20 lines, 1,639
+against 1,762 for 80 lines. The sending of a document through the channel of a process is not what
+costs: the evaluation is.
+
 The cost grows with the number of fields evaluated: about 2 microseconds per field and item, of
 which about 5 % is the check of string lengths. The pool costs about 10 % over the main thread
-(copying the input and the output between threads) and scales with the workers. Against the
+(copying the input and the output between workers) and scales with the workers. Against the
 objective of ADR 10, about 500 typical orders per second per core end to end, mapping alone takes
 all of a core for an order of 80 lines and about a third of it for 20 lines; parsing is measured in
 the [EDIFACT benchmark](../edifact/README.md#benchmark).
@@ -111,5 +126,6 @@ the [EDIFACT benchmark](../edifact/README.md#benchmark).
 `pnpm --filter @libredi/mapping test` runs the equivalence tests above, each rule of the evaluation,
 each limit (a runaway recursion stopped by the time limit, a backtracking regular expression stopped
 by terminating its worker while the next document goes on, a deep recursion, a long sequence, a
-huge padding, a string that doubles, a long join, a worker over its heap), `$eval` and the other
+huge padding, a string that doubles, a long join, a worker over its heap, twenty documents in a row
+that exhaust it), in a process and in a thread, `$eval` and the other
 functions refused even when renamed, and the JSON comparison of the fixtures.
