@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/imapanda/libredi/main/contracts/retention/retention.schema.json",
+  "title": "Retention policy",
+  "description": "How long the archive keeps the files of each environment, by kind of document. A file is removed only when every message that refers to it is past its retention and none is on legal hold. Durations not given take the defaults of Libredi.",
+  "type": "object",
+  "properties": {
+    "schemaVersion": { "description": "Version of this format.", "const": 1 },
+    "environments": {
+      "description": "The policy of each environment, by name: production, test.",
+      "type": "object",
+      "propertyNames": { "pattern": "^[a-z][a-z0-9-]{0,62}$" },
+      "additionalProperties": { "$ref": "#/$defs/environment" }
+    }
+  },
+  "required": ["schemaVersion", "environments"],
+  "additionalProperties": false,
+  "$defs": {
+    "duration": {
+      "description": "An ISO 8601 duration in whole years, months or days, such as P10Y, P18M or P90D, counted on the calendar from the moment a file was archived.",
+      "type": "string",
+      "pattern": "^P([1-9][0-9]{0,2})(Y|M|D)$"
+    },
+    "environment": {
+      "type": "object",
+      "properties": {
+        "default": {
+          "description": "For a document type not listed in documents, and for files of no document type (an acknowledgement, a file that could not be read).",
+          "$ref": "#/$defs/duration"
+        },
+        "documents": {
+          "description": "By document type: order, orderResponse, despatchAdvice, invoice...",
+          "type": "object",
+          "propertyNames": { "pattern": "^[a-zA-Z][a-zA-Z0-9]{0,62}$" },
+          "additionalProperties": { "$ref": "#/$defs/duration" }
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}
