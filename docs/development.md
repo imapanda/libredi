@@ -133,8 +133,9 @@ diagnosis as is, step by step, within 12 seconds, and records the test in the au
 reaches them at `LIBREDI_CONNECTORS_URL` (`http://connectors:8080` by default) with the shared
 service secret of the deployment, from `CONNECTORS_API_SECRET` or the file named by
 `CONNECTORS_API_SECRET_FILE`, the same as the connectors'. Without it, tests answer 503.
-The other services are stubs that answer `GET /healthz` only. Business logic comes with the
-milestones of the [roadmap](roadmap.md).
+The `mcp` service is the remote MCP server: read-only tools over the api, behind an API token
+([Remote MCP server](mcp-remote.md)). The other services are stubs that answer `GET /healthz`
+only. Business logic comes with the milestones of the [roadmap](roadmap.md).
 
 ## Commands
 

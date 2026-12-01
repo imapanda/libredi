@@ -570,10 +570,22 @@ importers:
 
   services/mcp:
     dependencies:
+      '@libredi/api-client':
+        specifier: workspace:*
+        version: link:../../packages/api-client
       '@libredi/service-kit':
         specifier: workspace:*
         version: link:../../packages/service-kit
+      '@modelcontextprotocol/server':
+        specifier: 'catalog:'
+        version: 2.4.0
+      zod:
+        specifier: 'catalog:'
+        version: 4.6.7
     devDependencies:
+      '@modelcontextprotocol/client':
+        specifier: 'catalog:'
+        version: 2.4.0
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.5
