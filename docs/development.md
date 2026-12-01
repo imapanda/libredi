@@ -88,7 +88,8 @@ was lost), run `scripts/new-admin-token.sh` and restart the api.
 The secret is in that response only: the service stores a SHA-256 hash of it. Tokens live in
 memory until the PostgreSQL repository lands with the M3 schema, so tokens created through the API
 are lost when the api restarts, and the bootstrap token of `.env` is registered again, for a new
-24 hours: only the PostgreSQL repository will remember that it was used up.
+24 hours: only the PostgreSQL repository will remember that it was used up. Each replica also has
+its own tokens: run one api replica until then.
 Configuration (`/partners`, `/environments/{environment}/endpoints`, `/mappings` and their
 versions, `/environments/{environment}/flows`) is read by any token and changed by an admin. A
 mapping version is checked against `contracts/mapping` and compiled when it is added, and never
