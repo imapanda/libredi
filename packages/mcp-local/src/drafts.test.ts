@@ -99,7 +99,9 @@ describe("drafting a mapping from a specification", () => {
     expect(names).toEqual(
       expect.arrayContaining(["read_specification", "draft_mapping", "run_draft_fixtures"]),
     );
-    expect(names.filter((name) => /promote|promotion|production|publish|deploy/i.test(name))).toEqual([]);
+    expect(
+      names.filter((name) => /promote|promotion|production|publish|deploy/i.test(name)),
+    ).toEqual([]);
     const readOnly = (await readOnlyClient.listTools()).tools.map((tool) => tool.name);
     expect(readOnly).not.toContain("draft_mapping");
     expect(readOnly).not.toContain("run_draft_fixtures");

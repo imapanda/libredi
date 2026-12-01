@@ -1,4 +1,4 @@
-import { lstat, mkdir, readFile, realpath, rename, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, open, readFile, realpath, rename, stat, writeFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { parse } from "yaml";
 import { ToolProblem } from "./files.ts";
@@ -25,11 +25,17 @@ export interface Specification {
 }
 
 export async function readSpecification(file: string): Promise<Specification> {
-  const info = await stat(file);
-  if (info.size > MAX_SPEC_BYTES) {
-    throw new ToolProblem(`The specification is larger than ${MAX_SPEC_BYTES / 1024 / 1024} MB.`);
+  // One handle for the size and the bytes: the file cannot be swapped between the two.
+  const handle = await open(file, "r");
+  let bytes: Buffer;
+  try {
+    if ((await handle.stat()).size > MAX_SPEC_BYTES) {
+      throw new ToolProblem(`The specification is larger than ${MAX_SPEC_BYTES / 1024 / 1024} MB.`);
+    }
+    bytes = await handle.readFile();
+  } finally {
+    await handle.close();
   }
-  const bytes = await readFile(file);
   if (bytes.subarray(0, 5).toString("latin1") === "%PDF-") {
     throw new ToolProblem(
       "This is a PDF. Convert it to text with its pages kept, for example `pdftotext -layout guide.pdf guide.txt`, and read the text file.",
