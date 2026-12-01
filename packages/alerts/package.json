@@ -1,0 +1,23 @@
+{
+  "name": "@libredi/alerts",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Alerts when a message needs attention (failed, stuck, no acknowledgement), once per incident, by email and webhook through ports the connectors implement, with settings per environment",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "ajv": "catalog:",
+    "ajv-formats": "catalog:",
+    "fast-check": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

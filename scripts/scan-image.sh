@@ -4,11 +4,11 @@
 # (when it is not there yet) and read on this machine. Used by CI, on pull requests and every week
 # (.github/workflows/image-scan.yml), and by developers:
 #
-#   scripts/scan-image.sh api|worker|translator|mcp|connectors|postgres
+#   scripts/scan-image.sh api|worker|translator|mcp|web|connectors|postgres|proxy
 #
 # The image is the one that scripts/smoke-image.sh builds and tests (libredi/<service>:smoke), so
-# that CI scans what it has just run; the PostgreSQL image of infra/postgres is built as
-# libredi/postgres:scan. The table of findings goes to the standard output and, in GitHub Actions, to
+# that CI scans what it has just run; the PostgreSQL image of infra/postgres and the reverse proxy
+# (Caddy, infra/caddy) are built as libredi/postgres:scan and libredi/proxy:scan. The table of findings goes to the standard output and, in GitHub Actions, to
 # the summary of the job. A finding with no fix yet is listed and does not fail the build: nobody can
 # act on it. One that is wrong for us, or that waits for a base image, goes in .grype.yaml with a reason
 # and a date to look at it again.
@@ -26,12 +26,13 @@ GRYPE_SHA256_LINUX_ARM64=819e5be3d9516432fedb7b6b56df7306c3a16607606dfc05826eefb
 GRYPE_SHA256_DARWIN_AMD64=8063aef11b52e6da342068aa6980e92f40b28849eff990c8375a0a8e6b6dfbc5
 GRYPE_SHA256_DARWIN_ARM64=8bbb3c01695d1e954875cf9f7403c5d3cdb652caf763867955fad520e3cd6c00
 
-service=${1:?usage: scripts/scan-image.sh api|worker|translator|mcp|connectors|postgres}
+service=${1:?usage: scripts/scan-image.sh api|worker|translator|mcp|web|connectors|postgres|proxy}
 root=$(cd "$(dirname "$0")/.." && pwd)
 
 case "$service" in
-  api | worker | translator | mcp | connectors) tag="libredi/$service:smoke" ;;
+  api | worker | translator | mcp | web | connectors) tag="libredi/$service:smoke" ;;
   postgres) tag="libredi/postgres:scan" ;;
+  proxy) tag="libredi/proxy:scan" ;;
   *)
     echo "unknown service: $service" >&2
     exit 2
@@ -50,6 +51,7 @@ if ! docker image inspect "$tag" >/dev/null 2>&1; then
   case "$service" in
     connectors) docker build --tag "$tag" "$root/services/connectors" ;;
     postgres) docker build --tag "$tag" "$root/infra/postgres" ;;
+    proxy) docker build --tag "$tag" "$root/infra/caddy" ;;
     *) docker build --tag "$tag" --file "$root/services/$service/Dockerfile" "$root" ;;
   esac
 fi

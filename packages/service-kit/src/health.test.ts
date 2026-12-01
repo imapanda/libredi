@@ -6,6 +6,49 @@ import { createHealthServer } from "./health.ts";
 const server = createHealthServer({ service: "demo" });
 let base = "";
 
+/*
+ * Paths that are valid in a URL: the characters of RFC 3986 that a segment may hold, percent-encoded
+ * bytes (valid or not), dot segments, and the names next to /healthz, with a query or a fragment.
+ * It is not `fc.webPath()`: that one expands a table of every percent-encoded Unicode character when
+ * it is built, which takes about 300 ms of CPU on a free machine and 3 s on a busy one, and on CI
+ * that, not the requests (under a millisecond each), used up the 5 s of the test.
+ */
+const piece = fc.oneof(
+  fc.string({
+    unit: fc.constantFrom(..."AZaz09-._~!$&'()*+,;=:@"),
+    maxLength: 8,
+  }),
+  fc.constantFrom(
+    "healthz",
+    "Healthz",
+    "health",
+    "%2e",
+    "%2E",
+    "%2f",
+    "%2F",
+    "%00",
+    "%25",
+    "%zz",
+    "%",
+    "%F0%9F%98%80",
+    "%C3%A9",
+    "%68ealthz",
+    ".",
+    "..",
+  ),
+);
+const segment = fc.array(piece, { maxLength: 3 }).map((pieces) => pieces.join(""));
+const paths = fc
+  .tuple(
+    fc.array(segment, { maxLength: 6 }),
+    fc.constantFrom("", "", "", "?", "?probe=1", "?%00", "#fragment"),
+  )
+  .map(([segments, suffix]) => `/${segments.join("/")}${suffix}`);
+
+// What the server sees once the client has resolved dot segments and dropped the fragment and query.
+const isHealthz = (path: string): boolean =>
+  new URL(`http://localhost${path}`).pathname === "/healthz";
+
 beforeAll(async () => {
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -63,13 +106,28 @@ describe("any other path", () => {
   it("answers 404 for every path except /healthz", async () => {
     await fc.assert(
       fc.asyncProperty(
-        fc.webPath().filter((path) => path !== "/healthz" && path !== "/healthz/"),
+        paths.filter((path) => !isHealthz(path)),
         async (path) => {
-          const response = await fetch(`${base}${path}`);
-          expect(response.status).toBe(404);
+          const response = await fetch(`${base}${path}`, { signal: AbortSignal.timeout(2_000) });
+          // The body is read so that the connection is released, not left to the garbage collector.
+          await response.arrayBuffer();
+          expect(response.status, path).toBe(404);
         },
       ),
-      { numRuns: 25 },
+      {
+        numRuns: 200,
+        // The paths that sit next to /healthz and must not be taken for it.
+        examples: [
+          ["/healthz/"],
+          ["//healthz"],
+          ["/healthz%2F"],
+          ["/Healthz"],
+          ["/%68ealthz"],
+          ["/healthz;x"],
+          ["/healthz/."],
+          ["/health"],
+        ],
+      },
     );
   });
 });

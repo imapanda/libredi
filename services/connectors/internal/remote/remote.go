@@ -25,6 +25,7 @@ import (
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/imapanda/libredi/services/connectors/internal/egress"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
 
@@ -162,7 +163,7 @@ func (c *idleConn) Write(b []byte) (int, error) {
 }
 
 func dialIdle(ctx context.Context, addr string, timeout time.Duration) (*idleConn, error) {
-	conn, err := (&net.Dialer{Timeout: timeout, KeepAlive: 15 * time.Second}).DialContext(ctx, "tcp", addr)
+	conn, err := egress.Dial(ctx, "tcp", addr, timeout) // refuses internal addresses once the policy is set
 	if err != nil {
 		return nil, err
 	}
