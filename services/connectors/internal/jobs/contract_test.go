@@ -211,8 +211,8 @@ func contractRelease(t *testing.T, h harness) {
 	if len(dead) != 1 || dead[0].Reason != "invalid message" || dead[0].Attempts != 2 || !strings.Contains(string(dead[0].Message), `"n"`) {
 		t.Fatalf("dead letters %+v", dead)
 	}
-	if h.archived != nil && h.archived(t) != 1 {
-		t.Fatal("a dead-lettered job is not in the archive")
+	if h.archived != nil && h.archived(t) != 0 {
+		t.Fatal("a dead-lettered job was archived: its letter holds it, as in @libredi/queue")
 	}
 }
 
