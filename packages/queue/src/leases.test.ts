@@ -5,6 +5,7 @@ import { type Job, JobTypes } from "./jobs.ts";
 import {
   consume,
   createQueue,
+  HEARTBEAT_TRIES,
   type Outcome,
   processJobs,
   type SqlClient,
@@ -50,7 +51,7 @@ describe("leases and shutdown", () => {
     await db.query("SELECT * FROM pgmq.read($1, 1, 1)", [QUEUE]);
     expect(await processJobs(db, types, QUEUE, record)).toEqual([]);
     await sleep(1100);
-    expect(await processJobs(db, types, QUEUE, record)).toEqual([{ msgId: 1, result: "done" }]);
+    expect(await processJobs(db, types, QUEUE, record)).toEqual([{ msgId: "1", result: "done" }]);
     expect(await handled()).toEqual([{ message_id: job(1).messageId, attempt: 2 }]);
   });
 
@@ -68,14 +69,14 @@ describe("leases and shutdown", () => {
       { batch: 3, visibilitySeconds: 600, signal: stop.signal },
     );
     expect(outcomes).toEqual([
-      { msgId: 1, result: "done" },
-      { msgId: 2, result: "released" },
-      { msgId: 3, result: "released" },
+      { msgId: "1", result: "done" },
+      { msgId: "2", result: "released" },
+      { msgId: "3", result: "released" },
     ]);
     // Not in 600 seconds: now, for the next worker.
     expect(await processJobs(db, types, QUEUE, record, { batch: 3 })).toEqual([
-      { msgId: 2, result: "done" },
-      { msgId: 3, result: "done" },
+      { msgId: "2", result: "done" },
+      { msgId: "3", result: "done" },
     ]);
     expect((await handled()).map((row) => row.message_id)).toEqual(
       [1, 2, 3].map((n) => job(n).messageId),
@@ -87,7 +88,7 @@ describe("leases and shutdown", () => {
     const stop = new AbortController();
     stop.abort();
     expect(await processJobs(db, types, QUEUE, record, { signal: stop.signal })).toEqual([]);
-    expect(await processJobs(db, types, QUEUE, record)).toEqual([{ msgId: 1, result: "done" }]);
+    expect(await processJobs(db, types, QUEUE, record)).toEqual([{ msgId: "1", result: "done" }]);
   });
 
   it("consumes until stopped, then returns without waiting for the next poll", async () => {
@@ -127,17 +128,36 @@ describe("leases and shutdown", () => {
       },
       { visibilitySeconds: 3, heartbeat },
     );
-    expect(outcomes).toEqual([{ msgId: 1, result: "done" }]);
+    expect(outcomes).toEqual([{ msgId: "1", result: "done" }]);
     // An UPDATE of the queue's table, fenced by the attempt read (msg_id 1, read_ct 1), for 3 s.
     expect(beats).toEqual([
-      ["UPDATE", 1, 1, 3],
-      ["UPDATE", 1, 1, 3],
+      ["UPDATE", "1", 1, 3],
+      ["UPDATE", "1", 1, 3],
     ]);
     await sleep(1100);
     expect(beats).toHaveLength(2);
   });
 
-  it("goes on when the heartbeat fails: the lease then ends as without one", async () => {
+  it("keeps the lease through a heartbeat that fails now and then, trying again at the next tick", async () => {
+    await sendJob(db, types, QUEUE, job(1));
+    let calls = 0;
+    const flaky: SqlClient = {
+      query: async (sql, values) => {
+        calls++;
+        if (calls === 1) throw new Error("connection reset");
+        return db.query(sql, values as unknown[]) as never;
+      },
+    };
+    // Longer than the lease: only the heartbeats that went through keep it.
+    const outcomes = await processJobs(db, types, QUEUE, () => sleep(3500), {
+      visibilitySeconds: 3,
+      heartbeat: flaky,
+    });
+    expect(outcomes).toEqual([{ msgId: "1", result: "done" }]);
+    expect(calls).toBeGreaterThanOrEqual(3);
+  });
+
+  it(`gives the lease up after ${HEARTBEAT_TRIES} heartbeats fail in a row, and stops the handler`, async () => {
     await sendJob(db, types, QUEUE, job(1));
     let calls = 0;
     const lost: SqlClient = {
@@ -146,11 +166,14 @@ describe("leases and shutdown", () => {
         throw new Error("connection lost");
       },
     };
-    const outcomes = await processJobs(db, types, QUEUE, () => sleep(2300), {
-      visibilitySeconds: 3,
-      heartbeat: lost,
-    });
-    expect(outcomes).toEqual([{ msgId: 1, result: "done" }]);
-    expect(calls).toBe(1);
+    const outcomes = await processJobs(
+      db,
+      types,
+      QUEUE,
+      (_j, _client, delivery) => sleep(10_000, undefined, { signal: delivery.signal }),
+      { visibilitySeconds: 3, heartbeat: lost },
+    );
+    expect(outcomes).toEqual([{ msgId: "1", result: "lost" }]);
+    expect(calls).toBe(HEARTBEAT_TRIES);
   });
 });
