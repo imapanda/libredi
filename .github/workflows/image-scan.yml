@@ -1,0 +1,37 @@
+# Weekly scan of the images of every service for known vulnerabilities, with the database of the day.
+# A pull request scans the images it changes (ci.yml); this run catches what is published after a
+# merge: a new vulnerability, or a fix, in a package of a base image that nobody touched. Each image
+# is built here, from the sources of main, and read; nothing is pushed or published.
+# See docs/ci-cd.md and scripts/scan-image.sh.
+name: Image scan
+
+on:
+  schedule:
+    - cron: "42 5 * * 1" # Mondays 05:42 UTC
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: true
+
+jobs:
+  scan:
+    name: Scan (${{ matrix.image }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [api, worker, translator, mcp, web, connectors, postgres, proxy]
+    env:
+      IMAGE: ${{ matrix.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the image and scan it (fails on a high or critical vulnerability with a fix)
+        run: scripts/scan-image.sh "$IMAGE"

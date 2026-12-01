@@ -843,3 +843,33 @@ describe("what the mutants of the second round showed", () => {
     });
   });
 });
+
+describe("what the fuzzing found", () => {
+  it("a CONTRL repeats nothing the character set does not allow, and is valid itself", () => {
+    // A control character in the sender, a lowercase letter in UNOA, an accented letter in UNOA, in
+    // the reference of the interchange and of a message: all are rejected in the file, none may
+    // reach the CONTRL.
+    for (const [set, value] of [
+      ["UNOA", "\u0000520000000035"],
+      ["UNOA", "ab\u00e9c"],
+      ["UNOA", "A\u0007B"],
+      ["UNOB", "A\u0001B"],
+      ["UNOC", "A\u0085B"],
+      ["UNOC", "A\u007fB"],
+    ] as const) {
+      const text =
+        `UNB+${set}:3+${value}:14+B:1+301015:0830+${value}++++1'` +
+        `UNH+${value}+ORDERS:D:96A:UN'BGM+220'UNT+3+${value}'UNZ+1+${value}'`;
+      const bytes = new Uint8Array(Buffer.from(text, "latin1"));
+      const { interchanges } = acknowledge(bytes, { reference: "C1", now: NOW });
+      const [one] = interchanges;
+      expect(one?.contrl, `${set} ${JSON.stringify(value)}`).not.toBeNull();
+      const report = validate(one?.contrl ?? new Uint8Array());
+      expect(
+        report.issues.map((i) => i.code),
+        `${set} ${JSON.stringify(value)}`,
+      ).toEqual([]);
+      expect(readContrl(one?.contrl ?? new Uint8Array()).complete).toBe(true);
+    }
+  });
+});
