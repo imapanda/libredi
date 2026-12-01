@@ -2,6 +2,8 @@ import { describe, expect, it, onTestFinished } from "vitest";
 import { buildApp } from "../app.ts";
 import { InMemoryTokenRepository } from "../auth/repository.ts";
 import { TokenService } from "../auth/service.ts";
+import { IntakeService } from "../messages/intake.ts";
+import { MemoryIntakeArchive, MemoryProcessingQueue } from "../messages/ports.ts";
 import {
   canonicalJson,
   checkMappingDocument,
@@ -326,4 +328,93 @@ describe("fixtures that would harm the api", () => {
     expect((await slow)[0]?.error).toMatch(/^TIMEOUT/);
     expect(new FixturesBusy().statusCode).toBe(503);
   }, 15_000);
+});
+
+describe("checkPromotion", () => {
+  it("answers the report of the gate and changes nothing, passed or not", async () => {
+    const service = new ConfigurationService();
+    const passing = await testFlow(service);
+    const report = await service.checkPromotion("test", passing.flow.id);
+    expect(report.passed).toBe(true);
+    expect(report.mappings[0]?.fixtures[0]?.passed).toBe(true);
+    expect((await service.getVersion(passing.mapping.id, 1)).status).toBe("draft");
+    expect(await service.listFlows("production")).toEqual([]);
+
+    const failing = new ConfigurationService();
+    const { flow } = await testFlow(failing, mappingDocument({ confidence: "low" }));
+    const refused = await failing.checkPromotion("test", flow.id);
+    expect(refused).toMatchObject({ passed: false });
+    expect(refused.mappings[0]?.lowConfidence).toEqual(["number"]);
+  });
+
+  it("is refused for a production flow, and over HTTP for a viewer", async () => {
+    const service = new ConfigurationService();
+    const { flow } = await testFlow(service);
+    await expect(service.checkPromotion("production", flow.id)).rejects.toMatchObject({
+      statusCode: 409,
+    });
+    const tokens = new TokenService(new InMemoryTokenRepository());
+    const viewer = (await tokens.create({ name: "v", role: "viewer" })).secret;
+    const admin = (await tokens.create({ name: "a", role: "admin" })).secret;
+    const app = buildApp({ tokens, configuration: service });
+    onTestFinished(() => app.close());
+    const url = `/environments/test/flows/${flow.id}/promotion/check`;
+    const asViewer = await app.inject({
+      method: "POST",
+      url,
+      headers: { authorization: `Bearer ${viewer}` },
+    });
+    expect(asViewer.statusCode).toBe(403);
+    const asAdmin = await app.inject({
+      method: "POST",
+      url,
+      headers: { authorization: `Bearer ${admin}` },
+    });
+    expect(asAdmin.statusCode).toBe(200);
+    expect(asAdmin.json().passed).toBe(true);
+  });
+});
+
+describe("the direction of an archived file, from the configured endpoints", () => {
+  it("is outbound for an endpoint of the ERP, inbound for a partner's, and sends the parse job", async () => {
+    const configuration = new ConfigurationService();
+    const partner = await configuration.createPartner({ name: "Retailer" });
+    const erp = await configuration.createEndpoint("test", {
+      name: "erp out",
+      kind: "local-folder",
+    });
+    const sftp = await configuration.createEndpoint("test", {
+      partnerId: partner.id,
+      name: "retailer sftp",
+      kind: "sftp-remote",
+    });
+    const archive = new MemoryIntakeArchive();
+    const queue = new MemoryProcessingQueue();
+    const intake = new IntakeService({ archive, queue, endpoints: configuration });
+    const bytes = new TextEncoder().encode("order;1");
+    const { sha256, size } = await archive.put(bytes);
+    const at = new Date("2026-12-01T02:00:00Z");
+    const fromErp = await intake.receiveArchived({
+      environment: "test",
+      sha256,
+      size,
+      receivedAt: at,
+      idempotencyKey: "erp-1",
+      endpointId: erp.id,
+    });
+    expect(fromErp.message).toMatchObject({ direction: "outbound", partnerId: null });
+    const fromPartner = await intake.receiveArchived({
+      environment: "test",
+      sha256,
+      size,
+      receivedAt: at,
+      idempotencyKey: "sftp-1",
+      endpointId: sftp.id,
+    });
+    expect(fromPartner.message).toMatchObject({ direction: "inbound", partnerId: partner.id });
+    expect(queue.sent.map((sent) => sent.job.type)).toEqual(["message.parse", "message.parse"]);
+    // An endpoint of production is not one of test.
+    expect(await configuration.endpoint("production", erp.id)).toBeUndefined();
+    expect(await configuration.endpoint("staging", erp.id)).toBeUndefined();
+  });
 });

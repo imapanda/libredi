@@ -121,6 +121,17 @@ export class ConfigurationService {
     this.#now = options.now ?? (() => new Date());
   }
 
+  /** The partner of an endpoint (null for the ERP), for the intake; undefined when unknown. */
+  async endpoint(
+    environment: string,
+    endpointId: string,
+  ): Promise<{ partnerId: string | null } | undefined> {
+    const known = this.#environments.find((candidate) => candidate.key === environment);
+    if (known === undefined) return undefined;
+    const endpoint = await this.#repository.getEndpoint(known.key, endpointId);
+    return endpoint === undefined ? undefined : { partnerId: endpoint.partnerId };
+  }
+
   /** Stops the workers that run fixtures; the app calls it when it closes. */
   async close(): Promise<void> {
     await this.#fixtures.close?.();
@@ -427,93 +438,120 @@ export class ConfigurationService {
     }
   }
 
+  /** The environment promotions go to. */
+  #production(): Environment {
+    const target = this.#environments.find((candidate) => candidate.isProduction);
+    if (target === undefined) {
+      throw new ConfigurationError(409, "This instance has no production environment.");
+    }
+    return target;
+  }
+
   /**
-   * Promotes a test flow to production: runs the fixtures of every mapping version of its chain,
-   * and refuses (PromotionRefused, nothing changed) when one fails, a field has low confidence or
-   * production lacks an endpoint the flow uses. Otherwise freezes the versions and writes the
-   * production flow, replacing the one that handles the same message.
+   * The gate of a promotion: runs the fixtures of every mapping version of the flow's chain, and
+   * finds production's endpoints by name. Changes nothing.
+   */
+  async #gate(source: string, target: string, flow: Flow) {
+    const problems: string[] = [];
+    const checks: MappingCheck[] = [];
+    const versions: MappingVersion[] = [];
+    for (const step of flow.mappings) {
+      const version = await this.#repository.getVersion(step.mappingId, step.version);
+      const mapping = await this.#repository.getMapping(step.mappingId);
+      if (version === undefined || mapping === undefined) {
+        problems.push(`Mapping ${step.mappingId} has no version ${step.version}.`);
+        continue;
+      }
+      versions.push(version);
+      const fields = (version.document["fields"] ?? {}) as Parameters<
+        typeof lowConfidenceFields
+      >[0];
+      checks.push({
+        mappingId: mapping.id,
+        name: mapping.name,
+        version: version.version,
+        fixtures: await this.#fixtures.run(version.document),
+        lowConfidence: lowConfidenceFields(fields),
+      });
+    }
+    if (flow.mappings.length === 0) problems.push("The flow has no mapping.");
+
+    const production = await this.#repository.listEndpoints(target);
+    const endpointIn = async (endpointId: string | null): Promise<string | null> => {
+      if (endpointId === null) return null;
+      const endpoint = await this.#repository.getEndpoint(source, endpointId);
+      const match = production.find((candidate) => candidate.name === endpoint?.name);
+      if (match === undefined) {
+        problems.push(
+          `Production has no endpoint named "${endpoint?.name ?? endpointId}": create it there first.`,
+        );
+        return null;
+      }
+      return match.id;
+    };
+    const sourceEndpointId = await endpointIn(flow.sourceEndpointId);
+    const destinationEndpointId = await endpointIn(flow.destinationEndpointId);
+
+    const passed =
+      problems.length === 0 &&
+      checks.every(
+        (check) =>
+          check.lowConfidence.length === 0 && check.fixtures.every((fixture) => fixture.passed),
+      );
+    const report: PromotionReport = { passed, mappings: checks, problems };
+    return { report, versions, sourceEndpointId, destinationEndpointId };
+  }
+
+  /**
+   * What a promotion of the flow would answer, without promoting: the same gate, run now. The
+   * console shows it before the button.
+   */
+  async checkPromotion(environment: string, id: string): Promise<PromotionReport> {
+    const source = this.#editable(environment);
+    const target = this.#production().key;
+    const flow = await this.#repository.getFlow(source, id);
+    if (flow === undefined) throw notFound("flow");
+    return (await this.#gate(source, target, flow)).report;
+  }
+
+  /**
+   * Promotes a test flow to production: runs the gate, and refuses (PromotionRefused, nothing
+   * changed) when a fixture fails, a field has low confidence or production lacks an endpoint the
+   * flow uses. Otherwise freezes the versions and writes the production flow, replacing the one
+   * that handles the same message.
    */
   async promoteFlow(
     environment: string,
     id: string,
   ): Promise<{ flow: Flow; report: PromotionReport }> {
     const source = this.#editable(environment);
-    const target = this.#environments.find((candidate) => candidate.isProduction);
-    if (target === undefined)
-      throw new ConfigurationError(409, "This instance has no production environment.");
+    const target = this.#production().key;
     return this.#repository.transaction(async () => {
       const flow = await this.#repository.getFlow(source, id);
       if (flow === undefined) throw notFound("flow");
-
-      const problems: string[] = [];
-      const checks: MappingCheck[] = [];
-      const versions: MappingVersion[] = [];
-      for (const step of flow.mappings) {
-        const version = await this.#repository.getVersion(step.mappingId, step.version);
-        const mapping = await this.#repository.getMapping(step.mappingId);
-        if (version === undefined || mapping === undefined) {
-          problems.push(`Mapping ${step.mappingId} has no version ${step.version}.`);
-          continue;
-        }
-        versions.push(version);
-        const fields = (version.document["fields"] ?? {}) as Parameters<
-          typeof lowConfidenceFields
-        >[0];
-        checks.push({
-          mappingId: mapping.id,
-          name: mapping.name,
-          version: version.version,
-          fixtures: await this.#fixtures.run(version.document),
-          lowConfidence: lowConfidenceFields(fields),
-        });
-      }
-      if (flow.mappings.length === 0) problems.push("The flow has no mapping.");
-
-      const production = await this.#repository.listEndpoints(target.key);
-      const endpointIn = async (endpointId: string | null): Promise<string | null> => {
-        if (endpointId === null) return null;
-        const endpoint = await this.#repository.getEndpoint(source, endpointId);
-        const match = production.find((candidate) => candidate.name === endpoint?.name);
-        if (match === undefined) {
-          problems.push(
-            `Production has no endpoint named "${endpoint?.name ?? endpointId}": create it there first.`,
-          );
-          return null;
-        }
-        return match.id;
-      };
-      const sourceEndpointId = await endpointIn(flow.sourceEndpointId);
-      const destinationEndpointId = await endpointIn(flow.destinationEndpointId);
-
-      const passed =
-        problems.length === 0 &&
-        checks.every(
-          (check) =>
-            check.lowConfidence.length === 0 && check.fixtures.every((fixture) => fixture.passed),
-        );
-      const report: PromotionReport = { passed, mappings: checks, problems };
-      if (!passed) throw new PromotionRefused(report);
+      const gate = await this.#gate(source, target, flow);
+      if (!gate.report.passed) throw new PromotionRefused(gate.report);
 
       const now = this.#now();
-      for (const version of versions) {
+      for (const version of gate.versions) {
         if (version.status === "draft") {
           await this.#repository.saveVersion({ ...version, status: "promoted", promotedAt: now });
         }
       }
-      const existing = (await this.#repository.listFlows(target.key)).find(
+      const existing = (await this.#repository.listFlows(target)).find(
         (other) => flowKey(other) === flowKey(flow),
       );
       const promoted: Flow = {
         ...flow,
         id: existing?.id ?? (await this.#repository.nextId()),
-        environment: target.key,
-        sourceEndpointId,
-        destinationEndpointId,
+        environment: target,
+        sourceEndpointId: gate.sourceEndpointId,
+        destinationEndpointId: gate.destinationEndpointId,
         createdAt: existing?.createdAt ?? now,
         updatedAt: now,
       };
       await this.#repository.saveFlow(promoted);
-      return { flow: promoted, report };
+      return { flow: promoted, report: gate.report };
     });
   }
 }
