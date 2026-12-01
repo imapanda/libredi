@@ -3,6 +3,9 @@
     "env": "LIBREDI_DATABASE_URL"
   },
   "archiveDir": "/var/lib/libredi/archive",
+  "egress": {
+    "allow": ["10.20.0.0/16"]
+  },
   "intake": {
     "url": "http://api:8080",
     "token": {
