@@ -46,6 +46,12 @@ export class FakeS3 implements S3Client {
     return { Body: body() };
   }
 
+  async deleteObject(input: { Bucket: string; Key: string }): Promise<unknown> {
+    this.calls.push(`deleteObject ${input.Key}`);
+    this.objects.delete(input.Key);
+    return {};
+  }
+
   async headObject(input: { Bucket: string; Key: string }): Promise<{ ContentLength?: number }> {
     this.calls.push(`headObject ${input.Key}`);
     const bytes = this.objects.get(input.Key);
