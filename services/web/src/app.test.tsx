@@ -492,11 +492,13 @@ describe("message detail", () => {
       screen.getByText("Recorded as a duplicate: not processed.", { exact: false }),
     ).toBeTruthy();
     const table = await screen.findByRole("table", { name: "File as received" });
+    // The UNB of this file lacks its mandatory elements: the error panel marks its row.
+    await screen.findByText(/^Errors: /);
     expect(
       within(table)
         .getAllByRole("row")
         .map((row) => row.textContent),
-    ).toEqual(["SegmentByteText", "10UNB+UNOC:3+A+B'", "215UNZ+0+1'"]);
+    ).toEqual(["SegmentByteText", "1⚠Has a problem0UNB+UNOC:3+A+B'", "215UNZ+0+1'"]);
 
     await user.click(screen.getByRole("link", { name: original }));
     expect(await screen.findByRole("heading", { name: "first.edi", level: 1 })).toBeTruthy();
