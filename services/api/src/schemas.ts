@@ -18,6 +18,29 @@ export const Readiness = z.strictObject({
   checks: z.record(z.string(), CheckResult),
 });
 
+export const Role = z.enum(["viewer", "operator", "admin"]);
+
+const DateTime = z.iso.datetime();
+
+export const ApiToken = z.strictObject({
+  id: z.string(),
+  name: z.string(),
+  role: Role,
+  createdAt: DateTime,
+  expiresAt: DateTime.nullable(),
+  revokedAt: DateTime.nullable(),
+});
+
+export const ApiTokenList = z.strictObject({ items: z.array(ApiToken) });
+
+export const NewApiToken = z.strictObject({
+  name: z.string().min(1).max(100),
+  role: Role,
+  expiresInDays: z.int().min(1).max(3650).optional(),
+});
+
+export const CreatedApiToken = z.strictObject({ token: ApiToken, secret: z.string() });
+
 export const ValidationIssue = z.strictObject({
   location: z.enum(["body", "querystring", "params", "headers"]),
   path: z.string().optional(),
@@ -38,4 +61,13 @@ export type Problem = z.infer<typeof Problem>;
 export type ValidationIssue = z.infer<typeof ValidationIssue>;
 
 /** Components checked against the contract, by their name in `components.schemas`. */
-export const COMPONENTS = { Health, Readiness, Problem } as const;
+export const COMPONENTS = {
+  Health,
+  Readiness,
+  Problem,
+  Role,
+  ApiToken,
+  ApiTokenList,
+  NewApiToken,
+  CreatedApiToken,
+} as const;
