@@ -265,4 +265,37 @@ describe("the audit log", () => {
     const page = await log.list({ limit: 10 });
     expect(page.items.map((entry) => entry.targetId)).toEqual(["3", "2"]);
   });
+
+  it("shows a token the entries of its environments only, and those without one (#274)", async () => {
+    const tokens = new TokenService(new InMemoryTokenRepository());
+    const root = (
+      await tokens.create({ name: "root", role: "admin", environments: ["test", "production"] })
+    ).secret;
+    const testAdmin = (await tokens.create({ name: "test admin", role: "admin" })).secret;
+    const app = buildApp({ tokens, audit: new MemoryAuditLog() });
+    const as = (token: string, method: "GET" | "POST", url: string, payload?: object) =>
+      app.inject({
+        method,
+        url,
+        headers: { authorization: `Bearer ${token}` },
+        ...(payload === undefined ? {} : { payload }),
+      });
+    for (const environment of ["test", "production"]) {
+      await as(root, "POST", `/environments/${environment}/endpoints`, {
+        name: `${environment} drop`,
+        kind: "local-folder",
+        partnerId: null,
+        settings: {},
+      });
+    }
+    await as(root, "POST", "/partners", { name: "Retailer", identifiers: [] });
+    const seen = (await as(testAdmin, "GET", "/audit"))
+      .json()
+      .items.map(
+        (entry: { action: string; environment: string | null }) =>
+          `${entry.action} ${entry.environment}`,
+      );
+    expect(seen).toEqual(["partner.create null", "endpoint.create test"]);
+    expect((await as(root, "GET", "/audit")).json().items).toHaveLength(3);
+  });
 });

@@ -301,6 +301,36 @@ describe("each route acts only on the environments of its token (#274)", () => {
     }
     expect(wrong).toEqual([]);
   });
+
+  it("lets an admin see and revoke only the tokens whose every environment it has", async () => {
+    const wrong: string[] = [];
+    for (const by of SETS) {
+      const admin = secrets.get(`admin ${by}`) as string;
+      const listed = (
+        await app.inject({ url: "/tokens", headers: { authorization: `Bearer ${admin}` } })
+      ).json().items as { name: string; environments: TokenEnvironment[] }[];
+      for (const target of SETS) {
+        const covered = target.every((environment) => by.includes(environment));
+        const seen = listed.some((token) => token.name === `operator ${target}`);
+        if (seen !== covered) wrong.push(`admin of ${by} ${seen ? "sees" : "misses"} ${target}`);
+        // A token of its own to revoke, so that the shared ones stay.
+        const created = await tokens.create({
+          name: `victim ${by}/${target}`,
+          role: "viewer",
+          environments: target,
+        });
+        const revoked = await app.inject({
+          method: "DELETE",
+          url: `/tokens/${created.token.id}`,
+          headers: { authorization: `Bearer ${admin}` },
+        });
+        if ((revoked.statusCode === 204) !== covered) {
+          wrong.push(`admin of ${by} revoking a token of ${target}: ${revoked.statusCode}`);
+        }
+      }
+    }
+    expect(wrong).toEqual([]);
+  });
 });
 
 describe.each(Object.entries(COMPONENTS))("the Zod schema %s", (name, schema) => {

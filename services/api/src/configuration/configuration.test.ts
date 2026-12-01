@@ -300,7 +300,8 @@ describe("configuration over HTTP", () => {
 
   it("answers 404 for an unknown environment or partner, and 409 for flows in production", async () => {
     const { call } = await setup();
-    expect((await call("GET", "/environments/staging/flows")).statusCode).toBe(404);
+    // An environment no token has is refused before anything is looked up (#274: fail closed).
+    expect((await call("GET", "/environments/staging/flows")).statusCode).toBe(403);
     expect((await call("PATCH", "/partners/999", { active: false })).statusCode).toBe(404);
     const response = await call("POST", "/environments/production/flows", {
       partnerId: "1",
@@ -380,10 +381,20 @@ describe("checkPromotion", () => {
     });
     const tokens = new TokenService(new InMemoryTokenRepository());
     const viewer = (await tokens.create({ name: "v", role: "viewer" })).secret;
-    const admin = (await tokens.create({ name: "a", role: "admin" })).secret;
+    const admin = (
+      await tokens.create({ name: "a", role: "admin", environments: ["test", "production"] })
+    ).secret;
+    // The check reads production: an admin of test alone is refused (#274).
+    const testAdmin = (await tokens.create({ name: "t", role: "admin" })).secret;
     const app = buildApp({ tokens, configuration: service });
     onTestFinished(() => app.close());
     const url = `/environments/test/flows/${flow.id}/promotion/check`;
+    const asTestAdmin = await app.inject({
+      method: "POST",
+      url,
+      headers: { authorization: `Bearer ${testAdmin}` },
+    });
+    expect(asTestAdmin.statusCode).toBe(403);
     const asViewer = await app.inject({
       method: "POST",
       url,

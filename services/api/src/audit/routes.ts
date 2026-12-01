@@ -40,6 +40,7 @@ export function registerAuditRoutes(app: FastifyInstance, log: AuditLog): void {
       const { limit, ...filters } = request.query;
       const page = await log.list({
         ...filters,
+        visibleEnvironments: request.token?.environments ?? [],
         limit: limit === undefined ? 50 : Number(limit),
       });
       return { items: page.items.map(entryView), nextCursor: page.nextCursor };
