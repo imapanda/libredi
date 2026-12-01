@@ -52,10 +52,34 @@ describe.skipIf(TEST_DATABASE_URL === "")("waking the worker when a job is sent"
       const waiting = wakeup.wait(30_000, signal);
       setTimeout(() => void send(), 50);
       expect(await timed(waiting)).toBeLessThan(2_000);
-      // Sent between a read and the next wait: that wait returns at once.
+      // Sent between a read and the next wait, past the 100 ms throttle: that wait returns at once.
+      await new Promise((r) => setTimeout(r, 150));
       await send();
       await new Promise((r) => setTimeout(r, 200));
       expect(await timed(wakeup.wait(30_000, signal))).toBeLessThan(50);
+    } finally {
+      await wakeup.close();
+    }
+  });
+
+  it("reads once more shortly after a notification, for the jobs the throttle did not notify", async () => {
+    const wakeup = new Wakeup(connect, "messages", () => {}, { safetyMs: 30_000, catchUpMs: 150 });
+    await wakeup.start();
+    try {
+      const signal = new AbortController().signal;
+      await wakeup.wait(30_000, signal); // the read after starting
+      await new Promise((r) => setTimeout(r, 200)); // past the throttle of the start
+      const waiting = wakeup.wait(30_000, signal);
+      setTimeout(() => void send(), 50);
+      await waiting;
+      // Woken by a notification: the next wait is the short one, with no notification needed.
+      const short = await timed(wakeup.wait(30_000, signal));
+      expect(short).toBeGreaterThanOrEqual(140);
+      expect(short).toBeLessThan(1_000);
+      // Then the long one again, until a job is sent.
+      const long = wakeup.wait(30_000, signal);
+      setTimeout(() => void send(), 300);
+      expect(await timed(long)).toBeGreaterThanOrEqual(250);
     } finally {
       await wakeup.close();
     }
