@@ -7,7 +7,8 @@ export type EInvoiceErrorCode =
   | "TOTALS_MISMATCH"
   | "MISSING_COUNTRY"
   | "MISSING_TAX"
-  | "MISSING_EXEMPTION_REASON";
+  | "MISSING_EXEMPTION_REASON"
+  | "MISSING_PAYMENT_TERMS";
 
 /** An invoice that would not be a valid EN 16931 invoice, said before any XML is written. */
 export class EInvoiceError extends Error {
@@ -251,5 +252,17 @@ export function checkInvoice(invoice: Invoice): Totals {
     totals.payable,
     "BR-CO-16",
   );
+  if (
+    totals.payable > 0n &&
+    invoice.payment?.dueDate === undefined &&
+    invoice.payment?.terms === undefined
+  ) {
+    throw new EInvoiceError(
+      "MISSING_PAYMENT_TERMS",
+      "payment",
+      "an amount is due: give the due date or the payment terms",
+      "BR-CO-25",
+    );
+  }
   return totals;
 }

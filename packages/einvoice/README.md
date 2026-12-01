@@ -26,6 +26,7 @@ invoice and the business rule, what would make an invalid invoice:
 | `MISSING_COUNTRY` | The seller or the buyer has no country | BR-9, BR-11 |
 | `MISSING_TAX` | A discount or charge on the whole invoice has no tax category | BR-32, BR-37 |
 | `MISSING_EXEMPTION_REASON` | An `exempt` subtotal has no `exemptionReason` (the article of law) | BR-E-10 |
+| `MISSING_PAYMENT_TERMS` | An amount is due, and there is neither a due date nor payment terms | BR-CO-25 |
 
 ## From the canonical invoice to EN 16931
 

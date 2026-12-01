@@ -182,6 +182,13 @@ describe("what EN 16931 refuses, said before writing", () => {
         rule: "BR-E-10",
       },
     ],
+    [
+      "an amount due without a due date or payment terms",
+      (i: Invoice) => {
+        delete i.payment;
+      },
+      { code: "MISSING_PAYMENT_TERMS", path: "payment", rule: "BR-CO-25" },
+    ],
   ])("refuses %s", (_label, change, expected) => {
     const invoice = clone();
     change(invoice);
