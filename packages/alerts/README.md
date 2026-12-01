@@ -61,8 +61,10 @@ This package makes no network call. Only the `connectors` service reaches the In
 - `mail.send(message)`: the same, to the SMTP sender of the connectors.
 
 A sender resolves once the job is sent, and throws if it could not be: the alert is then tried
-again. The job type that carries an alert to the connectors is to be defined in
-[`contracts/jobs`](../../contracts/jobs) (see the issue linked from the pull request).
+again. The job is `transport.deliver` of [`contracts/jobs`](../../contracts/jobs) (#311): the worker
+archives the event (webhook) or the email text, and the job names the archived file and the
+outbound endpoint of the connectors that the channel stands for. How a channel names that endpoint
+is [#315](https://github.com/imapanda/libredi/issues/315).
 
 ## Email
 
