@@ -1,4 +1,7 @@
+import type { Components } from "@libredi/contracts/api";
 import type { ApiToken, Role } from "./session.tsx";
+
+type Message = Components["schemas"]["Message"];
 
 /**
  * A fake api for the tests: the routes the console calls, with tokens checked like the real
@@ -7,6 +10,7 @@ import type { ApiToken, Role } from "./session.tsx";
 export function fakeApi() {
   const tokens = new Map<string, ApiToken>();
   const calls: string[] = [];
+  const messages: Message[] = [];
   let ready = true;
   let offline = false;
   let counter = 0;
@@ -36,7 +40,7 @@ export function fakeApi() {
   const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(String(input), "http://console.test");
     const method = init?.method ?? "GET";
-    calls.push(`${method} ${url.pathname}`);
+    calls.push(`${method} ${url.pathname}${url.search}`);
     if (offline) throw new TypeError("Failed to fetch");
     const path = url.pathname.replace(/^\/api/, "");
     if (path === "/readyz") {
@@ -50,6 +54,19 @@ export function fakeApi() {
     const me = tokens.get(header.replace(/^Bearer /, ""));
     if (me === undefined || me.revokedAt !== null) return problem(401, "Unauthorized");
     if (path === "/auth/me") return json(200, me);
+    if (path === "/messages" && method === "GET") {
+      const query = url.searchParams;
+      const limit = Number(query.get("limit") ?? "50");
+      const cursor = query.get("cursor");
+      const matching = messages
+        .filter((m) => m.environment === query.get("environment"))
+        .filter((m) => !query.has("state") || m.state === query.get("state"))
+        .filter((m) => cursor === null || m.id < cursor)
+        .sort((a, b) => (a.id < b.id ? 1 : -1));
+      const page = matching.slice(0, limit);
+      const next = matching.length > limit ? (page.at(-1)?.id ?? null) : null;
+      return json(200, { items: page, nextCursor: next });
+    }
     if (me.role !== "admin") return problem(403, "Forbidden");
     if (path === "/tokens" && method === "GET") {
       return json(200, { items: [...tokens.values()] });
@@ -70,10 +87,30 @@ export function fakeApi() {
     return problem(404, "Not Found");
   }) as typeof globalThis.fetch;
 
+  /** Adds a message; ids sort in the order messages are added. */
+  const addMessage = (fields: Partial<Message> = {}) => {
+    const n = String(messages.length + 1).padStart(12, "0");
+    messages.push({
+      id: `01900000-0000-7000-8000-${n}`,
+      environment: "test",
+      direction: "inbound",
+      partnerId: null,
+      endpointId: null,
+      fileSha256: "0".repeat(64),
+      fileName: `file-${messages.length + 1}.edi`,
+      size: 1234,
+      state: "received",
+      duplicateOf: null,
+      receivedAt: "2026-11-01T10:00:00.000Z",
+      ...fields,
+    });
+  };
+
   return {
     fetch,
     calls,
     add,
+    addMessage,
     setOffline: (value: boolean) => {
       offline = value;
     },
