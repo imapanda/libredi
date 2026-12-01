@@ -133,6 +133,24 @@ The connectors follow the conventions of the TypeScript services (`docs/observab
 that does not match the envelope's pattern is counted as `unknown`. Each metric keeps at
 most 1000 label sets and counts the others in `libredi_metric_series_dropped_total`.
 
+## Testing an endpoint
+
+The console's "test the connection" button goes through the api, which calls the
+connectors' `POST /v1/endpoints/test` ([contract](../contracts/openapi/connectors.yaml)) on
+the internal network, with the deployment's shared service secret as a bearer token: set
+`CONNECTORS_API_SECRET`, or `CONNECTORS_API_SECRET_FILE` for a mounted secret, in both
+services. Without it, the route refuses every call.
+
+The request is the endpoint's kind and settings, secrets by reference, plus `write` to
+also check the right to write. The connectors run the steps a transfer would, and stop at
+the first failure: `dns`, `tcp`, then `tls` (certificate trusted, its expiry and days
+left) or `ssh-host-key` (the fingerprint presented, against the pinned one),
+`authentication`, `list` (the number of files, never their names), and `write` (a
+`.libredi-test-*` file created then removed). Each step has its duration and, when it
+fails, a code and a generic message; the whole test takes at most 10 seconds. Webhook
+endpoints are only checked up to TLS: a test request would reach the ERP as a delivery.
+The SFTP gateway's folders and AS2 cannot be tested from the connectors.
+
 ## Stopping
 
 On `SIGTERM` the service stops polling, lets running jobs finish for 8 seconds, gives the

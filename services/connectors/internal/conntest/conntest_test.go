@@ -1,0 +1,322 @@
+package conntest
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"math/big"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/emersion/go-imap/v2"
+	"github.com/emersion/go-imap/v2/imapserver"
+	"github.com/emersion/go-imap/v2/imapserver/imapmemserver"
+	ftpserver "github.com/fclairamb/ftpserverlib"
+	"github.com/pkg/sftp"
+	"github.com/spf13/afero"
+	"golang.org/x/crypto/ssh"
+)
+
+const password = "not-a-real-password"
+
+func env(name string) string {
+	if name == "PW" {
+		return password
+	}
+	return ""
+}
+
+func tester() *Tester { return &Tester{Getenv: env, Timeout: 5 * time.Second} }
+
+func settings(t *testing.T, v any) json.RawMessage {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// steps renders a result as "step:ok" or "step:CODE", for short assertions.
+func steps(r Result) string {
+	var out []string
+	for _, s := range r.Steps {
+		if s.OK {
+			out = append(out, s.Step+":ok")
+		} else {
+			out = append(out, s.Step+":"+s.Code)
+		}
+	}
+	return strings.Join(out, " ")
+}
+
+func listen(t *testing.T) net.Listener {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	return ln
+}
+
+func port(ln net.Listener) int { return ln.Addr().(*net.TCPAddr).Port }
+
+func startSFTP(t *testing.T) (int, string) {
+	t.Helper()
+	_, key, _ := ed25519.GenerateKey(rand.Reader)
+	signer, _ := ssh.NewSignerFromKey(key)
+	cfg := &ssh.ServerConfig{PasswordCallback: func(c ssh.ConnMetadata, pass []byte) (*ssh.Permissions, error) {
+		if c.User() == "edi" && string(pass) == password {
+			return nil, nil
+		}
+		return nil, errors.New("denied")
+	}}
+	cfg.AddHostKey(signer)
+	mem := sftp.InMemHandler()
+	ln := listen(t)
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				_, chans, reqs, err := ssh.NewServerConn(conn, cfg)
+				if err != nil {
+					return
+				}
+				go ssh.DiscardRequests(reqs)
+				for nc := range chans {
+					ch, requests, err := nc.Accept()
+					if err != nil {
+						return
+					}
+					go func() {
+						for req := range requests {
+							ok := req.Type == "subsystem" && string(req.Payload[4:]) == "sftp"
+							_ = req.Reply(ok, nil)
+							if ok {
+								rs := sftp.NewRequestServer(ch, mem)
+								_ = rs.Serve()
+								_ = rs.Close()
+								_ = ch.Close()
+							}
+						}
+					}()
+				}
+			}()
+		}
+	}()
+	return port(ln), ssh.FingerprintSHA256(signer.PublicKey())
+}
+
+func sftpSettings(p int, fingerprint, passEnv string) map[string]any {
+	return map[string]any{"host": "127.0.0.1", "port": p, "user": "edi", "password": map[string]string{"env": passEnv},
+		"hostKeyFingerprint": fingerprint, "dir": "/"}
+}
+
+func TestSFTP(t *testing.T) {
+	p, fp := startSFTP(t)
+	ctx := context.Background()
+	res, err := tester().Run(ctx, Request{Kind: "sftp-remote", Settings: settings(t, sftpSettings(p, fp, "PW")), Write: true})
+	if err != nil || !res.OK || steps(res) != "dns:ok tcp:ok ssh-host-key:ok authentication:ok list:ok write:ok" {
+		t.Fatalf("%s, %v", steps(res), err)
+	}
+	if res.Steps[2].HostKeyFingerprint != fp || res.Steps[4].FileCount == nil || *res.Steps[4].FileCount != 0 {
+		t.Fatalf("details %+v", res.Steps)
+	}
+	res, _ = tester().Run(ctx, Request{Kind: "sftp-remote", Settings: settings(t, sftpSettings(p, "SHA256:"+strings.Repeat("A", 43), "PW"))})
+	if res.OK || steps(res) != "dns:ok tcp:ok ssh-host-key:HOST_KEY_MISMATCH" || res.Steps[2].HostKeyFingerprint != fp {
+		t.Fatalf("wrong key: %s", steps(res))
+	}
+	t.Setenv("WRONG_PW", "nope")
+	wrong := &Tester{Getenv: func(k string) string { return map[string]string{"WRONG_PW": "nope"}[k] }, Timeout: 5 * time.Second}
+	res, _ = wrong.Run(ctx, Request{Kind: "sftp-remote", Settings: settings(t, sftpSettings(p, fp, "WRONG_PW"))})
+	if steps(res) != "dns:ok tcp:ok ssh-host-key:ok authentication:AUTHENTICATION_FAILED" {
+		t.Fatalf("wrong password: %s", steps(res))
+	}
+	res, _ = tester().Run(ctx, Request{Kind: "sftp-remote", Settings: settings(t, sftpSettings(p, fp, "UNSET"))})
+	if steps(res) != "authentication:SECRET_UNAVAILABLE" {
+		t.Fatalf("missing secret: %s", steps(res))
+	}
+	closed := listen(t)
+	cp := port(closed)
+	_ = closed.Close()
+	res, _ = tester().Run(ctx, Request{Kind: "sftp-remote", Settings: settings(t, sftpSettings(cp, fp, "PW"))})
+	if steps(res) != "dns:ok tcp:CONNECT_FAILED" {
+		t.Fatalf("closed port: %s", steps(res))
+	}
+}
+
+func TestLocalFolder(t *testing.T) {
+	dir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir, "a.csv"), []byte("x"), 0o600)
+	_ = os.WriteFile(filepath.Join(dir, "b.csv"), []byte("x"), 0o600)
+	res, err := tester().Run(t.Context(), Request{Kind: "local-folder", Settings: settings(t, map[string]string{"dir": dir}), Write: true})
+	if err != nil || steps(res) != "list:ok write:ok" || *res.Steps[0].FileCount != 2 {
+		t.Fatalf("%s, %v", steps(res), err)
+	}
+	if left, _ := os.ReadDir(dir); len(left) != 2 {
+		t.Fatalf("the test file was left: %v", left)
+	}
+	res, _ = tester().Run(t.Context(), Request{Kind: "local-folder", Settings: settings(t, map[string]string{"dir": dir + "/missing"})})
+	if steps(res) != "list:FOLDER_MISSING" {
+		t.Fatalf("missing: %s", steps(res))
+	}
+	if _, err := tester().Run(t.Context(), Request{Kind: "local-folder", Settings: settings(t, map[string]string{"dir": "relative"})}); !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("relative dir: %v", err)
+	}
+}
+
+// pki makes a CA and a certificate for 127.0.0.1, and writes the CA as a PEM file.
+func pki(t *testing.T, notAfter time.Time) (*tls.Config, string) {
+	t.Helper()
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	tpl := &x509.Certificate{SerialNumber: big.NewInt(time.Now().UnixNano()), Subject: pkix.Name{CommonName: "127.0.0.1"},
+		IPAddresses: []net.IP{net.ParseIP("127.0.0.1")}, NotBefore: time.Now().Add(-time.Hour), NotAfter: notAfter,
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca := filepath.Join(t.TempDir(), "ca.pem")
+	_ = os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600)
+	return &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}, MinVersion: tls.VersionTLS12}, ca
+}
+
+type ftpDriver struct{ tls *tls.Config }
+
+func (d ftpDriver) GetSettings() (*ftpserver.Settings, error) {
+	return &ftpserver.Settings{ListenAddr: "127.0.0.1:0", TLSRequired: ftpserver.MandatoryEncryption}, nil
+}
+func (ftpDriver) ClientConnected(ftpserver.ClientContext) (string, error) { return "test", nil }
+func (ftpDriver) ClientDisconnected(ftpserver.ClientContext)              {}
+func (d ftpDriver) GetTLSConfig() (*tls.Config, error)                    { return d.tls, nil }
+func (ftpDriver) AuthUser(_ ftpserver.ClientContext, user, pass string) (ftpserver.ClientDriver, error) {
+	if user == "edi" && pass == password {
+		fs := afero.NewMemMapFs()
+		_ = afero.WriteFile(fs, "/one.edi", []byte("x"), 0o600)
+		return fs, nil
+	}
+	return nil, errors.New("denied")
+}
+
+func TestFTPS(t *testing.T) {
+	cfg, ca := pki(t, time.Now().Add(40*24*time.Hour))
+	srv := ftpserver.NewFtpServer(ftpDriver{tls: cfg})
+	if err := srv.Listen(); err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = srv.Serve() }()
+	t.Cleanup(func() { _ = srv.Stop() })
+	_, ps, _ := net.SplitHostPort(srv.Addr())
+	p, _ := strconv.Atoi(ps)
+	res, err := tester().Run(t.Context(), Request{Kind: "ftp-remote", Write: true, Settings: settings(t, map[string]any{
+		"host": "127.0.0.1", "port": p, "user": "edi", "password": map[string]string{"env": "PW"}, "caFile": ca, "dir": "/"})})
+	if err != nil || steps(res) != "dns:ok tcp:ok tls:ok authentication:ok list:ok write:ok" {
+		t.Fatalf("%s, %v", steps(res), err)
+	}
+	if *res.Steps[2].DaysLeft < 39 || *res.Steps[4].FileCount != 1 {
+		t.Fatalf("details %+v", res.Steps)
+	}
+}
+
+func TestWebhookChecksTheCertificateWithoutPosting(t *testing.T) {
+	posted := false
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { posted = true }))
+	defer srv.Close()
+	res, err := tester().Run(t.Context(), Request{Kind: "http-webhook", Settings: settings(t, map[string]string{"url": srv.URL + "/hook"})})
+	if err != nil || steps(res) != "dns:ok tcp:ok tls:TLS_UNTRUSTED" || posted {
+		t.Fatalf("%s, %v, posted %v", steps(res), err, posted) // httptest's certificate is not in the system roots
+	}
+}
+
+func TestMailbox(t *testing.T) {
+	cfg, ca := pki(t, time.Now().Add(90*24*time.Hour))
+	user := imapmemserver.NewUser("edi", password)
+	_ = user.Create("INBOX", nil)
+	mem := imapmemserver.New()
+	mem.AddUser(user)
+	srv := imapserver.New(&imapserver.Options{
+		NewSession: func(*imapserver.Conn) (imapserver.Session, *imapserver.GreetingData, error) {
+			return mem.NewSession(), nil, nil
+		},
+		Caps: imap.CapSet{imap.CapIMAP4rev1: {}},
+	})
+	ln := tls.NewListener(listen(t), cfg)
+	go func() { _ = srv.Serve(ln) }()
+	base := map[string]any{"host": "127.0.0.1", "port": port(ln), "user": "edi", "caFile": ca}
+	base["password"] = map[string]string{"env": "PW"}
+	res, err := tester().Run(t.Context(), Request{Kind: "mailbox", Settings: settings(t, base)})
+	if err != nil || steps(res) != "dns:ok tcp:ok tls:ok authentication:ok list:ok" || *res.Steps[4].FileCount != 0 {
+		t.Fatalf("%s, %v", steps(res), err)
+	}
+	wrong := &Tester{Getenv: func(string) string { return "nope" }, Timeout: 5 * time.Second}
+	res, _ = wrong.Run(t.Context(), Request{Kind: "mailbox", Settings: settings(t, base)})
+	if steps(res) != "dns:ok tcp:ok tls:ok authentication:AUTHENTICATION_FAILED" {
+		t.Fatalf("wrong password: %s", steps(res))
+	}
+}
+
+func TestHandler(t *testing.T) {
+	h := &Handler{Tester: tester(), Secret: []byte("service-secret")}
+	call := func(auth, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPost, "/v1/endpoints/test", strings.NewReader(body))
+		if auth != "" {
+			r.Header.Set("Authorization", "Bearer "+auth)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	dir := t.TempDir()
+	good := `{"kind":"local-folder","settings":{"dir":"` + dir + `"}}`
+	if w := call("", good); w.Code != http.StatusUnauthorized {
+		t.Fatalf("no secret: %d", w.Code)
+	}
+	if w := call("wrong", good); w.Code != http.StatusUnauthorized {
+		t.Fatalf("wrong secret: %d", w.Code)
+	}
+	if w := call("service-secret", `{"kind":"as2","settings":{}}`); w.Code != http.StatusBadRequest {
+		t.Fatalf("as2: %d", w.Code)
+	}
+	w := call("service-secret", good)
+	var res Result
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &res) != nil || !res.OK {
+		t.Fatalf("good: %d %s", w.Code, w.Body)
+	}
+	p, fp := startSFTP(t)
+	body, _ := json.Marshal(Request{Kind: "sftp-remote", Settings: settings(t, sftpSettings(p, fp, "PW"))})
+	if w := call("service-secret", string(body)); w.Code != http.StatusOK || strings.Contains(w.Body.String(), password) ||
+		strings.Contains(w.Body.String(), "service-secret") {
+		t.Fatalf("answer %d %s", w.Code, w.Body)
+	}
+	if w := (&Handler{Tester: tester()}).serve(good); w.Code != http.StatusUnauthorized {
+		t.Fatalf("no configured secret: %d", w.Code)
+	}
+}
+
+func (h *Handler) serve(body string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(http.MethodPost, "/v1/endpoints/test", strings.NewReader(body))
+	r.Header.Set("Authorization", "Bearer ")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w
+}

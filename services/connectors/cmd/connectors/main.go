@@ -11,12 +11,14 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
 	"github.com/imapanda/libredi/services/connectors/internal/config"
+	"github.com/imapanda/libredi/services/connectors/internal/conntest"
 	"github.com/imapanda/libredi/services/connectors/internal/obs"
 	"github.com/imapanda/libredi/services/connectors/internal/server"
 	"github.com/imapanda/libredi/services/connectors/internal/service"
@@ -90,6 +92,19 @@ func run(args []string, getenv func(string) string, stdout io.Writer) int {
 		go func() { _ = server.Serve(ctx, ml, registry.Handler(), 2*time.Second) }()
 	}
 
+	// The connection test the api calls, behind the shared service secret; without a
+	// secret it refuses every call.
+	secret, err := conntest.SecretFromEnv(getenv)
+	if err != nil {
+		_ = listener.Close()
+		logger.Error("invalid configuration", "error", err)
+		return 2
+	}
+	mux := http.NewServeMux()
+	mux.Handle("/v1/endpoints/test", &conntest.Handler{Tester: &conntest.Tester{Getenv: getenv}, Secret: secret, Log: logger})
+	mux.Handle("/", server.New(name))
+	routes := http.Handler(mux)
+
 	var svc *service.Service
 	if path := getenv("CONNECTORS_CONFIG"); path != "" {
 		cfg, err := service.Load(path)
@@ -113,7 +128,7 @@ func run(args []string, getenv func(string) string, stdout io.Writer) int {
 	}()
 
 	logger.Info("listening", "service", name, "port", port)
-	err = server.Serve(ctx, listener, server.New(name), 10*time.Second)
+	err = server.Serve(ctx, listener, routes, 10*time.Second)
 	<-ran // jobs given back or finished, pollers stopped
 	if err != nil {
 		logger.Error("server stopped with an error", "error", err)
