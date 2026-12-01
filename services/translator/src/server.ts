@@ -1,13 +1,14 @@
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
+import { type Archive, ArchiveError } from "@libredi/archive";
 import { MappingError } from "@libredi/mapping";
 import { createMappingPool, type MappingPool } from "@libredi/mapping/pool";
 import { createHealthServer } from "@libredi/service-kit";
 import {
-  type Archive,
-  ArchiveCorruptedError,
-  ArchiveTooLargeError,
   ArchiveUnavailableError,
-  createFileArchive,
+  directoryArchive,
+  InputTooLargeError,
+  readInput,
+  storeOutput,
 } from "./archive.ts";
 import { type Config, MAX_REQUEST_BYTES, readConfig } from "./config.ts";
 import { type Problem, sendJson, sendProblem } from "./problem.ts";
@@ -35,7 +36,7 @@ export function createApp(config: Config, archive?: Archive): App {
   return {
     archive:
       archive ??
-      (config.archiveDir === undefined ? undefined : createFileArchive(config.archiveDir)),
+      (config.archiveDir === undefined ? undefined : directoryArchive(config.archiveDir)),
     pool,
     config,
     close: () => pool.close(),
@@ -74,7 +75,7 @@ function problemOf(error: unknown): { problem: Problem; unexpected: boolean } {
       },
     };
   }
-  if (error instanceof ArchiveTooLargeError) {
+  if (error instanceof InputTooLargeError) {
     return {
       unexpected: false,
       problem: {
@@ -85,16 +86,41 @@ function problemOf(error: unknown): { problem: Problem; unexpected: boolean } {
       },
     };
   }
-  if (error instanceof ArchiveCorruptedError) {
-    return {
-      unexpected: true,
-      problem: {
-        type: "archive-corrupted",
-        title: "Archive file damaged",
-        status: 500,
-        detail: error.message,
-      },
-    };
+  if (error instanceof ArchiveError) {
+    if (error.code === "NOT_FOUND") {
+      return {
+        unexpected: false,
+        problem: {
+          type: "archive-object-not-found",
+          title: "Not found in the archive",
+          status: 404,
+          detail: `The archive has no file ${error.address ?? "with that SHA-256"}.`,
+        },
+      };
+    }
+    if (error.code === "CORRUPTED") {
+      return {
+        unexpected: true,
+        problem: {
+          type: "archive-corrupted",
+          title: "Archive file damaged",
+          status: 500,
+          detail: `${error.address === null ? "A file of the archive" : `The archive file ${error.address}`} does not match its SHA-256.`,
+        },
+      };
+    }
+    if (error.code === "INVALID_ADDRESS") {
+      return {
+        unexpected: false,
+        problem: {
+          type: "invalid-request",
+          title: "Invalid request",
+          status: 400,
+          detail: error.message,
+        },
+      };
+    }
+    // HASH_MISMATCH cannot happen here: the translator does not say what it expects to store.
   }
   if (error instanceof ArchiveUnavailableError) {
     return {
@@ -197,15 +223,7 @@ async function runMapping(
       detail: "This replica has no archive: set ARCHIVE_DIR.",
     });
   }
-  const bytes = await archive.get(parsed.value.input.sha256, app.config.maxInputBytes);
-  if (bytes === undefined) {
-    throw new Refusal({
-      type: "archive-object-not-found",
-      title: "Not found in the archive",
-      status: 404,
-      detail: `The archive has no file ${parsed.value.input.sha256}.`,
-    });
-  }
+  const bytes = await readInput(archive, parsed.value.input.sha256, app.config.maxInputBytes);
   let input: unknown;
   try {
     input = JSON.parse(UTF8.decode(bytes));
@@ -219,7 +237,7 @@ async function runMapping(
   }
 
   const output = await app.pool.run(parsed.value.mapping, input);
-  return archive.put(Buffer.from(JSON.stringify(output), "utf8"));
+  return storeOutput(archive, Buffer.from(JSON.stringify(output), "utf8"));
 }
 
 function routes(app: App) {

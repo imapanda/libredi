@@ -40,7 +40,20 @@ function compiled(job: Job): CompiledMapping {
   return mapping;
 }
 
-parentPort?.on("message", async (job: Job) => {
+/** Asks a worker how many mappings it keeps compiled, for tests and metrics. */
+export interface StatsRequest {
+  readonly stats: true;
+}
+
+export interface StatsReply {
+  readonly stats: { readonly compiled: number };
+}
+
+parentPort?.on("message", async (job: Job | StatsRequest) => {
+  if ("stats" in job) {
+    parentPort?.postMessage({ stats: { compiled: cache.size } } satisfies StatsReply);
+    return;
+  }
   let reply: Reply;
   try {
     reply = { id: job.id, ok: true, output: await compiled(job).run(job.input) };

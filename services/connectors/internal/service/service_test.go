@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"mime/multipart"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/dropfolder"
+	"github.com/imapanda/libredi/services/connectors/internal/egress"
 	"github.com/imapanda/libredi/services/connectors/internal/generated/api"
 	genjobs "github.com/imapanda/libredi/services/connectors/internal/generated/jobs"
 	"github.com/imapanda/libredi/services/connectors/internal/jobs"
@@ -387,5 +389,21 @@ func TestSMTPEndpointSendsTheFileAsBodyOrAttachment(t *testing.T) {
 	bad := Endpoint{Name: "alerts", Kind: KindSMTP, SMTP: &SMTPEndpoint{To: []string{"ops@libredi.test"}, Body: "html"}}
 	if err := bad.validate(); err == nil || !strings.Contains(err.Error(), "inline-text") {
 		t.Fatalf("validate = %v, want the body values named", err)
+	}
+}
+
+func TestEgressAllowListIsCheckedAndForbiddenDestinationsHaveTheirCode(t *testing.T) {
+	cfg := Config{ArchiveDir: t.TempDir(), Egress: &EgressConfig{Allow: []string{"10.20.0.0/16", "erp.internal", "10.0.0.0/99"}}}
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "10.0.0.0/99") {
+		t.Fatalf("Validate() = %v, want the invalid CIDR named", err)
+	}
+	cfg.Egress.Allow = cfg.Egress.Allow[:2]
+	p, err := cfg.EgressPolicy()
+	if err != nil || len(p.Allow) != 1 || len(p.AllowHosts) != 1 {
+		t.Fatalf("policy %+v, %v", p, err)
+	}
+	wrapped := fmt.Errorf("sftp push: %w", retry.Permanent(egress.ErrForbidden))
+	if r := classify(wrapped); r.Code != "DESTINATION_FORBIDDEN" || strings.Contains(r.Message, "sftp") {
+		t.Fatalf("classify = %+v", r)
 	}
 }

@@ -3,6 +3,9 @@
     "env": "LIBREDI_DATABASE_URL"
   },
   "archiveDir": "/var/lib/libredi/archive",
+  "egress": {
+    "allow": ["10.20.0.0/16"]
+  },
   "intake": {
     "url": "http://api:8080",
     "token": {
@@ -22,6 +25,11 @@
   "deliver": {
     "queue": "connectors_deliver",
     "concurrency": 4
+  },
+  "certificateCheck": {
+    "interval": "12h",
+    "environment": "test",
+    "consoleUrl": "https://libredi.example.com"
   },
   "endpoints": [
     {

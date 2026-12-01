@@ -1,30 +1,44 @@
 import type { AddressInfo } from "node:net";
-import { type Archive, type ArchiveReference, ArchiveTooLargeError, sha256Of } from "./archive.ts";
+import { type Archive, MemoryArchive } from "@libredi/archive";
 import type { Config } from "./config.ts";
 import { type App, createApp, createServer } from "./server.ts";
 
 /** Helpers of the tests: an archive in memory, and a replica on a free port. */
 
-export interface MemoryArchive extends Archive {
+export interface RecordingArchive extends Archive {
+  /** The bytes of every file written, by address, to look at what the service stored. */
   readonly files: Map<string, Uint8Array>;
 }
 
-export function memoryArchive(): MemoryArchive {
+/** The archive of the tests: the `MemoryArchive` of `@libredi/archive`, and a record of its files. */
+export function memoryArchive(): RecordingArchive {
+  const inner = new MemoryArchive();
   const files = new Map<string, Uint8Array>();
   return {
     files,
-    async get(sha256, maxBytes) {
-      const bytes = files.get(sha256);
-      if (bytes !== undefined && bytes.byteLength > maxBytes) {
-        throw new ArchiveTooLargeError(bytes.byteLength, maxBytes);
+    async put(content, options) {
+      const result = await inner.put(content, options);
+      if (!files.has(result.sha256)) {
+        files.set(result.sha256, await inner.get(result.sha256));
       }
-      return bytes;
+      return result;
     },
-    async put(bytes): Promise<ArchiveReference> {
-      const sha256 = sha256Of(bytes);
-      files.set(sha256, bytes);
-      return { sha256, size: bytes.byteLength };
-    },
+    get: (sha256) => inner.get(sha256),
+    read: (sha256) => inner.read(sha256),
+    stat: (sha256) => inner.stat(sha256),
+    has: (sha256) => inner.has(sha256),
+  };
+}
+
+/** An archive that behaves as `base` (an empty one by default) except for what `changes` replaces. */
+export function archiveWith(changes: Partial<Archive>, base: Archive = memoryArchive()): Archive {
+  return {
+    put: (content, options) => base.put(content, options),
+    get: (sha256) => base.get(sha256),
+    read: (sha256) => base.read(sha256),
+    stat: (sha256) => base.stat(sha256),
+    has: (sha256) => base.has(sha256),
+    ...changes,
   };
 }
 

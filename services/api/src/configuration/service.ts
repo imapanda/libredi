@@ -124,12 +124,15 @@ export class ConfigurationService {
   /** The partner of an endpoint (null for the ERP), for the intake; undefined when unknown. */
   async endpoint(
     environment: string,
-    endpointId: string,
-  ): Promise<{ partnerId: string | null } | undefined> {
+    idOrName: string,
+  ): Promise<{ id: string; partnerId: string | null } | undefined> {
     const known = this.#environments.find((candidate) => candidate.key === environment);
     if (known === undefined) return undefined;
-    const endpoint = await this.#repository.getEndpoint(known.key, endpointId);
-    return endpoint === undefined ? undefined : { partnerId: endpoint.partnerId };
+    // By id first; else by name, which is unique in an environment, as the connectors name it.
+    const endpoint =
+      (await this.#repository.getEndpoint(known.key, idOrName)) ??
+      (await this.#repository.listEndpoints(known.key)).find((e) => e.name === idOrName);
+    return endpoint === undefined ? undefined : { id: endpoint.id, partnerId: endpoint.partnerId };
   }
 
   /** Stops the workers that run fixtures; the app calls it when it closes. */
