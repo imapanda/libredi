@@ -3,6 +3,7 @@
 #
 #   E2E_MEASURE=200 scripts/e2e-compose.sh           # 200 orders per run, with 1 then 3 workers
 #   E2E_MEASURE=200 E2E_WORKERS="1 2 3" scripts/e2e-compose.sh
+#   E2E_MEASURE=600 E2E_RATE=20 E2E_WORKERS=1 scripts/e2e-compose.sh # 20 orders a second
 #
 # For each number of workers: memory of each container at rest, then a batch of distinct fictitious
 # ORDERS (the reference flow's, renumbered) dropped at once in the partner's folder; the connectors
@@ -41,7 +42,7 @@ batch=0
 for workers in ${E2E_WORKERS:-1 3}; do
   batch=$((batch + 1))
   say ""
-  say "## $workers worker(s), $E2E_MEASURE orders"
+  say "## $workers worker(s), $E2E_MEASURE orders${E2E_RATE:+, $E2E_RATE per second}"
   compose up --detach --wait --scale "worker=$workers" worker >/dev/null 2>&1
   sleep 5
   say ""
@@ -77,8 +78,13 @@ for workers in ${E2E_WORKERS:-1 3}; do
     done
   ) &
   erp_pid=$!
-  # One rename each into the polled folder (same file system), so no file is read half-written.
-  mv "$stage"/*.edi "$work/partner/out/"
+  # One rename each into the polled folder (same file system), so no file is read half-written:
+  # all at once, or E2E_RATE files a second (a steady load instead of a burst).
+  if [ -n "${E2E_RATE:-}" ]; then
+    (ls "$stage"/*.edi | xargs -n "$E2E_RATE" sh -c 'mv "$@" "$0"; sleep 1' "$work/partner/out/") &
+  else
+    mv "$stage"/*.edi "$work/partner/out/"
+  fi
 
   peak="$work/peak-$batch"
   : >"$peak"

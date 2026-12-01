@@ -39,7 +39,7 @@ An earlier run of 200 orders gave 24 and 45 orders/s with 1 and 3 workers.
 
 | Objective | Measured | Verdict |
 | --- | --- | --- |
-| 95 % of messages delivered within 5 s of receipt, at nominal load | p95 of 1.1 s when the workers keep up (5 workers); 3.8 s with 3 workers and 8.5 s with 1 worker for a burst of 300, because orders wait in the queue | **Met** when the workers keep up with the arrivals. A burst larger than the workers absorb waits in the queue: one worker sustains about 25 orders/s |
+| 95 % of messages delivered within 5 s of receipt, at nominal load | At a steady 20 orders/s: p95 of **2.6 s** with 1 worker, 2.1 s with 3. For a burst of 300: 1.1 s with 5 workers, 3.8 s with 3 and 8.5 s with 1, as orders wait in the queue | **Met** at a steady 20 orders/s, even with one worker. A burst larger than the workers absorb waits in the queue: one worker sustains about 25 orders/s |
 | Idle memory: 150 MiB per TypeScript replica | api 87–109, worker 39–49, translator 47 at start, 109 after load with #330 | **Met** with #330. Without it, the translator stayed at 155–290 MiB at rest after load: the compiled copies of the defect below |
 | Idle memory: 50 MiB per Go replica | connectors 9–13, SFTPGo 23–25 | **Met** |
 | Translator: 500 orders/s per core | not measured alone | **Not measured** here: the chain delivered at most 56 orders/s, for 0.4 to 0.7 core of translator on average |
@@ -48,6 +48,24 @@ An earlier run of 200 orders gave 24 and 45 orders/s with 1 and 3 workers.
 Two defects showed up, both described below: one order in about 180 per mapping thread failed with
 `OUT_OF_MEMORY` (a bug of the mapping pool, fixed in #330), and an ERP format that names every
 file the same makes the next order fail while the ERP has not taken the previous file.
+
+## At a steady rate
+
+The objective of ADR 10 is "at nominal load". With #330 merged, 600 orders dropped at 20 per second
+for 30 seconds (`E2E_MEASURE=600 E2E_RATE=20 E2E_WORKERS="1 3"`), rather than all at once:
+
+| | 1 worker | 3 workers |
+| --- | --- | --- |
+| Delivered | 559 (41 `CONFLICT`, the fixed ERP file name) | 574 (26 `CONFLICT`) |
+| Throughput | 17.5 orders/s, the pace of the arrivals | 18.2 orders/s |
+| Latency p50 / p95 / max | 2.1 s / **2.6 s** / 2.9 s | 1.3 s / **2.1 s** / 2.3 s |
+| Jobs waiting, at most | 40 | 40 |
+| PostgreSQL per order | 29.8 rows, 13.5 transactions, 14.0 KiB of WAL | 29.9 rows, 13.8 transactions, 13.0 KiB |
+| Mean CPU: worker / translator / PostgreSQL | 19 % / 4 % / 11 % | 5–9 % each / 2 % / 9 % |
+
+At 20 orders a second, one worker keeps up, and 95 % of the orders are delivered within 2.6 s of
+receipt, about half the objective. At that rate it runs at 19 % of one core on average. The jobs
+that wait (40 at most) are those of the files a 2-second poll hands over together.
 
 ## With the fix of #330
 
@@ -119,6 +137,7 @@ To run it again:
 
 ```sh
 E2E_MEASURE=300 E2E_WORKERS="1 3 5" scripts/e2e-compose.sh
+E2E_MEASURE=600 E2E_RATE=20 E2E_WORKERS="1 3" scripts/e2e-compose.sh
 E2E_CHAOS=500 E2E_CHAOS_RUNS=2 scripts/e2e-compose.sh
 ```
 
@@ -221,8 +240,7 @@ To decide (for the founder or the connectors session):
 
 ## Not measured yet
 
-- A steady rate (orders per second over several minutes) instead of a burst, to state the
-  nominal load and check the 5 s objective against it.
+- A steady rate for several minutes, and above 20 orders a second: the run here lasts 30 seconds.
 - More jobs at a time per worker, and a poller that hands several files to the intake at once:
   the two limits found here.
 - The translator alone, per core (ADR 10's 500 orders per second per core), and several
