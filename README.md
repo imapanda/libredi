@@ -65,7 +65,8 @@ configure. Libredi aims to be the simple, reliable one.
   a new flow before going live.
 - **AI-assisted onboarding**: an MCP server that lets an AI assistant read a partner's
   specification sheet (message implementation guide) and draft the matching mapping.
-- **Self-hosted**: run it on your own server with Docker Compose.
+- **Self-hosted or hosted**: run it on your own server with Docker Compose, or use a
+  managed instance (not available yet).
 
 ## Contributing
 
