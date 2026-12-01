@@ -9,7 +9,11 @@
 //
 // The receiver recomputes the HMAC, compares in constant time, and rejects timestamps
 // outside a replay window. Signing the timestamp stops an old request from being replayed
-// later; the idempotency key lets the receiver drop the duplicates that retries create.
+// later. Inside the window (5 minutes by default) a captured request can be replayed:
+// the Receiver does not keep state across replicas to stop it. Duplicates, from replays
+// or from the sender's retries, are dropped downstream instead: Receiver.Deliver must be
+// idempotent on the idempotency key and on the archive reference, which is the same for
+// the same body.
 package webhook
 
 import (
