@@ -104,7 +104,15 @@ describe("role-aware navigation", () => {
       within(nav)
         .getAllByRole("link")
         .map((link) => link.textContent),
-    ).toEqual(["Dashboard", "Messages", "Partners", "Endpoints", "Flows", "Mappings", "API tokens"]);
+    ).toEqual([
+      "Dashboard",
+      "Messages",
+      "Partners",
+      "Endpoints",
+      "Flows",
+      "Mappings",
+      "API tokens",
+    ]);
   });
 
   it("tells a non-administrator who opens /tokens directly that it is not for them", async () => {
