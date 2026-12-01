@@ -59,6 +59,9 @@ CREATE TABLE api.messages (
   duplicate_of uuid REFERENCES api.messages,
   -- The last error, in plain language, with its code and position (docs/validation-errors.md).
   error jsonb CHECK (error IS NULL OR (jsonb_typeof(error) = 'object' AND octet_length(error::text) <= 16384)),
+  -- The Idempotency-Key of the intake request that created it (#83): a retry with the same key
+  -- gets this message back; the same key with other bytes is refused (409) by the api.
+  idempotency_key text CHECK (idempotency_key ~ '^[A-Za-z0-9._:-]{1,255}$'),
   received_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
   -- A message and its flow or endpoint are in one environment.
@@ -80,6 +83,9 @@ CREATE UNIQUE INDEX messages_same_content ON api.messages (environment_id, direc
   NULLS NOT DISTINCT
   WHERE duplicate_of IS NULL AND file_sha256 IS NOT NULL;
 CREATE INDEX ON api.messages (duplicate_of) WHERE duplicate_of IS NOT NULL;
+-- One message per key and environment; requests without a key are not limited.
+CREATE UNIQUE INDEX messages_idempotency_key ON api.messages (environment_id, idempotency_key)
+  WHERE idempotency_key IS NOT NULL;
 
 -- A message enters the database as `received`, or as `duplicate` of an original, without an
 -- error: every other state is reached through api.record_transition, which records the move.
@@ -235,7 +241,7 @@ GRANT SELECT, INSERT ON api.archive_objects, api.interchanges, api.documents, ap
 GRANT SELECT ON api.messages, api.transitions TO libredi_api;
 -- The api records a message (received, or a duplicate of an original) and what intake learns of it.
 -- The state and the error change only through api.record_transition, which writes the history.
-GRANT INSERT (environment_id, direction, partner_id, flow_id, endpoint_id, file_sha256, file_name, state, duplicate_of)
+GRANT INSERT (environment_id, direction, partner_id, flow_id, endpoint_id, file_sha256, file_name, state, duplicate_of, idempotency_key)
   ON api.messages TO libredi_api;
 GRANT UPDATE (partner_id, flow_id, file_sha256, file_name) ON api.messages TO libredi_api;
 GRANT UPDATE (canonical_sha256) ON api.documents TO libredi_api;

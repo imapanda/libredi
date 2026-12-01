@@ -44,6 +44,15 @@ $member$;
 
 -- Nobody may create objects in public: an object there would be shared by every service.
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+-- Only the roles of Libredi may connect to its database: by default PUBLIC may, so any other role
+-- of the cluster could (the role of SFTPGo, which has its own database, #289).
+DO $connect$
+BEGIN
+  EXECUTE format('REVOKE CONNECT ON DATABASE %I FROM PUBLIC', current_database());
+  EXECUTE format('GRANT CONNECT ON DATABASE %I TO libredi_owner, libredi_api, libredi_worker, libredi_connectors',
+    current_database());
+END
+$connect$;
 
 CREATE SCHEMA api AUTHORIZATION libredi_owner;
 CREATE SCHEMA worker AUTHORIZATION libredi_owner;
@@ -94,6 +103,12 @@ BEGIN
   EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON pgmq.%I, pgmq.%I TO %I',
     'q_' || p_queue, 'a_' || p_queue, p_role);
   EXECUTE format('GRANT USAGE, SELECT ON SEQUENCE pgmq.%I TO %I', 'q_' || p_queue || '_msg_id_seq', p_role);
+  -- Its dead-letter queue, when there is one: a consumer moves the jobs it gives up on there.
+  IF to_regclass(format('pgmq.%I', 'q_' || p_queue || '_dlq')) IS NOT NULL THEN
+    EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON pgmq.%I, pgmq.%I TO %I',
+      'q_' || p_queue || '_dlq', 'a_' || p_queue || '_dlq', p_role);
+    EXECUTE format('GRANT USAGE, SELECT ON SEQUENCE pgmq.%I TO %I', 'q_' || p_queue || '_dlq_msg_id_seq', p_role);
+  END IF;
 END
 $$;
 ALTER FUNCTION api.grant_queue OWNER TO libredi_owner;
