@@ -4,12 +4,16 @@ import { type AlertEvent, alertEvent } from "./event.ts";
 import type { Incident } from "./incidents.ts";
 import type { AlertSettings, Channel } from "./settings.ts";
 import type { AlertStore } from "./store.ts";
-import { postWebhook } from "./webhook.ts";
 
+/**
+ * How alerts leave Libredi. Only the connectors service reaches the Internet (ADR 10): the worker
+ * implements both by sending a job to the connectors, which sign the webhook (their
+ * Libredi-Timestamp, Libredi-Signature and Idempotency-Key headers, with the event id as key) and
+ * speak SMTP. A sender resolves once the job is sent, and throws when it could not be.
+ */
 export interface Senders {
   readonly mail: MailTransport;
-  /** Default: {@link postWebhook}. */
-  readonly webhook?: (
+  readonly webhook: (
     channel: Extract<Channel, { type: "webhook" }>,
     event: AlertEvent,
   ) => Promise<void>;
@@ -69,7 +73,6 @@ export async function sendAlerts(
   options: SendOptions,
 ): Promise<SendReport> {
   const retryAfterMs = options.retryAfterMs ?? 5 * 60_000;
-  const webhook = options.senders.webhook ?? ((channel, event) => postWebhook(channel, event));
   let sent = 0;
   let skipped = 0;
   const failed: { incident: string; channel: string; reason: string }[] = [];
@@ -86,7 +89,7 @@ export async function sendAlerts(
       try {
         if (channel.type === "email")
           await options.senders.mail.send(alertEmail(event, channel.to));
-        else await webhook(channel, event);
+        else await options.senders.webhook(channel, event);
         await options.store.sent(key, options.now);
         sent++;
       } catch (error) {

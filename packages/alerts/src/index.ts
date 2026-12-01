@@ -18,10 +18,3 @@ export {
 } from "./notify.ts";
 export { type AlertSettings, type Channel, checkSettings, type Environment } from "./settings.ts";
 export { type AlertStore, MemoryAlertStore } from "./store.ts";
-export {
-  DeliveryError,
-  postWebhook,
-  signature,
-  verifySignature,
-  type WebhookOptions,
-} from "./webhook.ts";

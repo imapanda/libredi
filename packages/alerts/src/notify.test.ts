@@ -156,3 +156,18 @@ describe("sending alerts", () => {
     );
   });
 });
+
+describe("the package", () => {
+  it("makes no network call of its own: only the connectors reach the Internet (ADR 10)", async () => {
+    const { readdir, readFile } = await import("node:fs/promises");
+    const folder = new URL("./", import.meta.url);
+    for (const name of (await readdir(folder)).filter(
+      (file) => file.endsWith(".ts") && !file.endsWith(".test.ts"),
+    )) {
+      const code = await readFile(new URL(name, folder), "utf8");
+      expect(code, name).not.toMatch(
+        /\bfetch\(|node:(https?|net|tls|dgram)|XMLHttpRequest|WebSocket/,
+      );
+    }
+  });
+});

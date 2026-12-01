@@ -2,8 +2,8 @@
 
 Tells people when a message needs attention, once per incident, by email and by webhook, with
 settings per environment ([#90](https://github.com/imapanda/libredi/issues/90)). A library: the
-worker reads the messages and the settings, calls it on a schedule, and gives it a store and an
-SMTP transport. It does no I/O of its own except posting webhooks.
+worker reads the messages and the settings, calls it on a schedule, and gives it a store and the
+senders. It does no I/O of its own: email and webhooks are sent by the connectors.
 
 ## What alerts
 
@@ -39,27 +39,30 @@ same time send it once:
 
 Nothing can promise exactly once to a mail server or a webhook: a replica that dies after sending
 and before recording it sends it again after the lease. Every alert carries the incident id (the
-`id` of the event, `Libredi-Event-Id` in emails and webhooks), so a receiver can drop the repeat.
+`id` of the event: `Libredi-Event-Id` in emails, `Idempotency-Key` in webhooks), so a receiver
+can drop the repeat.
 
 `MemoryAlertStore` is the rules in memory. The worker's store will be a table of PostgreSQL (one
 row per incident and channel, claimed with `INSERT ... ON CONFLICT DO NOTHING` and
 `FOR UPDATE SKIP LOCKED`), with the data model of [#77](https://github.com/imapanda/libredi/issues/77).
 
-## Webhooks
+## How alerts leave
 
-A `POST` of the event as JSON, as
-[`contracts/alerts/alert-event.schema.json`](../../contracts/alerts/alert-event.schema.json)
-describes it ([example](../../contracts/alerts/examples/alert-event.json)), with:
+This package makes no network call. Only the `connectors` service reaches the Internet
+([ADR 10](../../docs/adr/0010-service-boundaries-and-communication.md)), so both senders of
+`sendAlerts` are ports the worker gives:
 
-| Header | Value |
-| --- | --- |
-| `Libredi-Event-Id` | The incident id |
-| `Libredi-Signature` | `t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<body>" with the channel's secret>` |
+- `webhook(channel, event)`: the worker sends a job to the connectors, which post the event
+  (JSON, as [`contracts/alerts/alert-event.schema.json`](../../contracts/alerts/alert-event.schema.json)
+  describes it, [example](../../contracts/alerts/examples/alert-event.json)) with the signed
+  webhook of the connectors: `Libredi-Timestamp`, `Libredi-Signature: sha256=<hex>` (HMAC-SHA256 of
+  `timestamp.body` with the channel's secret) and `Idempotency-Key`, which is the event id, so a
+  receiver drops a repeat;
+- `mail.send(message)`: the same, to the SMTP sender of the connectors.
 
-A receiver recomputes the HMAC over the raw body and refuses a request whose `t` is more than five
-minutes away, so a recorded request cannot be replayed later (`verifySignature` does both). Only a
-2xx answer counts: anything else, a redirect (never followed), a timeout (10 s) or a network
-failure is a `DeliveryError`, and the alert is tried again.
+A sender resolves once the job is sent, and throws if it could not be: the alert is then tried
+again. The job type that carries an alert to the connectors is to be defined in
+[`contracts/jobs`](../../contracts/jobs) (see the issue linked from the pull request).
 
 ## Email
 
