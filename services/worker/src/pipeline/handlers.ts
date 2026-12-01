@@ -68,6 +68,12 @@ export interface PipelineDependencies {
   readonly now?: () => Date;
   /** The component recorded on each transition. Default "worker". */
   readonly component?: string;
+  /**
+   * Whether a step goes on with the next one in the same job and transaction (true, the default),
+   * or sends it as a job of its own (false). Both record one transition per change of state; going
+   * on saves, per message, two jobs sent, read and deleted, and four transactions.
+   */
+  readonly chainSteps?: boolean;
 }
 
 /** A date and time as the envelope settings take it: `2030-10-16T09:00`, in UTC. */
@@ -114,8 +120,22 @@ export function createPipeline(dependencies: PipelineDependencies) {
   const { store, archive, translator, flows } = dependencies;
   const component = dependencies.component ?? "worker";
 
-  const next = (client: SqlClient, from: Job, type: string, payload: Record<string, unknown>) =>
-    sendJob(client, pipelineJobs, MESSAGES_QUEUE, {
+  const chainSteps = dependencies.chainSteps ?? true;
+
+  /**
+   * The next step of a message: run here, in the transaction of the job that leads to it, or sent
+   * as a job of its own. Run here, it is inside a savepoint: if it fails, what it did is undone and
+   * it is sent as a job of its own after all, with its own retries and dead-letter queue, while
+   * the step before keeps what it did (its transitions, the CONTRL it sent). A crash retries the
+   * whole job: nothing of it was committed, and each step starts from the state it finds.
+   */
+  const next = async (
+    client: SqlClient,
+    from: Job,
+    type: string,
+    payload: Record<string, unknown>,
+  ): Promise<void> => {
+    const job: Job = {
       type,
       version: 1,
       messageId: from.messageId,
@@ -124,7 +144,21 @@ export function createPipeline(dependencies: PipelineDependencies) {
       ...(from.traceparent === undefined ? {} : { traceparent: from.traceparent }),
       enqueuedAt: new Date().toISOString(),
       payload,
-    });
+    };
+    pipelineJobs.check(job);
+    const step = chainSteps ? steps[type] : undefined;
+    if (step !== undefined) {
+      await client.query("SAVEPOINT next_step");
+      try {
+        await step(job, client);
+        await client.query("RELEASE SAVEPOINT next_step");
+        return;
+      } catch {
+        await client.query("ROLLBACK TO SAVEPOINT next_step");
+      }
+    }
+    await sendJob(client, pipelineJobs, MESSAGES_QUEUE, job);
+  };
 
   async function load(
     client: SqlClient,

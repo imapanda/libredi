@@ -1,4 +1,8 @@
+import type { Components } from "@libredi/contracts/api";
 import type { ApiToken, Role } from "./session.tsx";
+
+type Message = Components["schemas"]["Message"];
+type Schemas = Components["schemas"];
 
 /**
  * A fake api for the tests: the routes the console calls, with tokens checked like the real
@@ -7,6 +11,16 @@ import type { ApiToken, Role } from "./session.tsx";
 export function fakeApi() {
   const tokens = new Map<string, ApiToken>();
   const calls: string[] = [];
+  const messages: Message[] = [];
+  const contents = new Map<string, Uint8Array<ArrayBuffer>>();
+  const config = {
+    partners: [] as Schemas["Partner"][],
+    endpoints: [] as Schemas["Endpoint"][],
+    mappings: [] as Schemas["Mapping"][],
+    flows: [] as Schemas["Flow"][],
+  };
+  let nextId = 100;
+  const stamp = { createdAt: "2026-11-01T10:00:00.000Z", updatedAt: "2026-11-01T10:00:00.000Z" };
   let ready = true;
   let offline = false;
   let counter = 0;
@@ -36,7 +50,7 @@ export function fakeApi() {
   const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(String(input), "http://console.test");
     const method = init?.method ?? "GET";
-    calls.push(`${method} ${url.pathname}`);
+    calls.push(`${method} ${url.pathname}${url.search}`);
     if (offline) throw new TypeError("Failed to fetch");
     const path = url.pathname.replace(/^\/api/, "");
     if (path === "/readyz") {
@@ -50,7 +64,122 @@ export function fakeApi() {
     const me = tokens.get(header.replace(/^Bearer /, ""));
     if (me === undefined || me.revokedAt !== null) return problem(401, "Unauthorized");
     if (path === "/auth/me") return json(200, me);
+    const messageRoute = /^\/messages\/([\w-]+)(\/content)?$/.exec(path);
+    if (messageRoute !== null && method === "GET") {
+      const found = messages.find((m) => m.id === messageRoute[1]);
+      if (found === undefined) return problem(404, "Not Found");
+      if (messageRoute[2] === undefined) return json(200, found);
+      return new Response(contents.get(found.id) ?? new Uint8Array(), {
+        status: 200,
+        headers: { "content-type": "application/octet-stream" },
+      });
+    }
+    if (path === "/messages" && method === "GET") {
+      const query = url.searchParams;
+      const limit = Number(query.get("limit") ?? "50");
+      const cursor = query.get("cursor");
+      const matching = messages
+        .filter((m) => m.environment === query.get("environment"))
+        .filter((m) => !query.has("state") || m.state === query.get("state"))
+        .filter((m) => cursor === null || m.id < cursor)
+        .sort((a, b) => (a.id < b.id ? 1 : -1));
+      const page = matching.slice(0, limit);
+      const next = matching.length > limit ? (page.at(-1)?.id ?? null) : null;
+      return json(200, { items: page, nextCursor: next });
+    }
+    const body = () => JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+    const environment = /^\/environments\/(\w+)\//.exec(path)?.[1];
+    if (method === "GET") {
+      if (path === "/partners") return json(200, { items: config.partners });
+      if (path === "/mappings") return json(200, { items: config.mappings });
+      if (path.endsWith("/endpoints")) {
+        return json(200, { items: config.endpoints.filter((e) => e.environment === environment) });
+      }
+      if (path.endsWith("/flows")) {
+        return json(200, { items: config.flows.filter((f) => f.environment === environment) });
+      }
+    }
     if (me.role !== "admin") return problem(403, "Forbidden");
+    if (path === "/partners" && method === "POST") {
+      const partner = {
+        id: String(nextId++),
+        active: true,
+        identifiers: [],
+        ...stamp,
+        ...body(),
+      } as unknown as Schemas["Partner"];
+      config.partners.push(partner);
+      return json(201, partner);
+    }
+    const partnerUpdate = /^\/partners\/(\w+)$/.exec(path);
+    if (partnerUpdate !== null && method === "PATCH") {
+      const index = config.partners.findIndex((p) => p.id === partnerUpdate[1]);
+      config.partners[index] = { ...(config.partners[index] as Schemas["Partner"]), ...body() };
+      return json(200, config.partners[index]);
+    }
+    if (path.endsWith("/endpoints") && method === "POST") {
+      const endpoint = {
+        id: String(nextId++),
+        environment,
+        partnerId: null,
+        settings: {},
+        enabled: true,
+        ...stamp,
+        ...body(),
+      } as unknown as Schemas["Endpoint"];
+      config.endpoints.push(endpoint);
+      return json(201, endpoint);
+    }
+    if (path.endsWith("/flows") && method === "POST") {
+      const flow = {
+        id: String(nextId++),
+        environment,
+        associationCode: "",
+        settings: {},
+        enabled: true,
+        ...stamp,
+        ...body(),
+      } as unknown as Schemas["Flow"];
+      config.flows.push(flow);
+      return json(201, flow);
+    }
+    if (path.endsWith("/promotion") && method === "POST") {
+      const flow = config.flows.find((f) => path.includes(`/flows/${f.id}/`));
+      if (flow?.name.includes("broken")) {
+        return json(422, {
+          type: "about:blank",
+          title: "Unprocessable Content",
+          status: 422,
+          promotion: {
+            passed: false,
+            problems: [],
+            mappings: [
+              {
+                mappingId: "1",
+                name: "orders in",
+                version: 1,
+                lowConfidence: ["number"],
+                fixtures: [
+                  {
+                    name: "one line",
+                    passed: false,
+                    differences: ['number: expected "1", got "2"'],
+                    error: null,
+                  },
+                ],
+              },
+            ],
+          },
+        });
+      }
+      const promoted = {
+        ...(flow as Schemas["Flow"]),
+        id: String(nextId++),
+        environment: "production",
+      };
+      config.flows.push(promoted);
+      return json(200, { flow: promoted, report: { passed: true, mappings: [], problems: [] } });
+    }
     if (path === "/tokens" && method === "GET") {
       return json(200, { items: [...tokens.values()] });
     }
@@ -70,10 +199,34 @@ export function fakeApi() {
     return problem(404, "Not Found");
   }) as typeof globalThis.fetch;
 
+  /** Adds a message; ids sort in the order messages are added. */
+  const addMessage = (fields: Partial<Message> = {}, content?: string) => {
+    const n = String(messages.length + 1).padStart(12, "0");
+    if (content !== undefined)
+      contents.set(`01900000-0000-7000-8000-${n}`, new TextEncoder().encode(content));
+    messages.push({
+      id: `01900000-0000-7000-8000-${n}`,
+      environment: "test",
+      direction: "inbound",
+      partnerId: null,
+      endpointId: null,
+      fileSha256: "0".repeat(64),
+      fileName: `file-${messages.length + 1}.edi`,
+      size: 1234,
+      state: "received",
+      duplicateOf: null,
+      receivedAt: "2026-11-01T10:00:00.000Z",
+      ...fields,
+    });
+    return `01900000-0000-7000-8000-${n}`;
+  };
+
   return {
     fetch,
     calls,
+    config,
     add,
+    addMessage,
     setOffline: (value: boolean) => {
       offline = value;
     },

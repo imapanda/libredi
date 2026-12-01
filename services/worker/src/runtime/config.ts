@@ -17,6 +17,11 @@ export interface WorkerConfig {
   readonly registriesDir: string | undefined;
   /** Jobs of a queue read at once. */
   readonly batch: number;
+  /**
+   * Wake on pgmq's notifications when a job is sent (LIBREDI_WORKER_NOTIFY, on by default), with
+   * polling as the fallback; off: polling only.
+   */
+  readonly notify: boolean;
 }
 
 export class ConfigError extends Error {
@@ -53,6 +58,11 @@ export function readConfig(env: Readonly<Record<string, string | undefined>>): W
   if (!Number.isInteger(batch) || batch < 1 || batch > 100) {
     throw new ConfigError("LIBREDI_WORKER_BATCH is a whole number from 1 to 100");
   }
+  const notifySetting = env["LIBREDI_WORKER_NOTIFY"] ?? "on";
+  if (notifySetting !== "on" && notifySetting !== "off") {
+    throw new ConfigError("LIBREDI_WORKER_NOTIFY is on or off");
+  }
+  const notify = notifySetting === "on";
   return {
     databaseUrl: url("LIBREDI_DATABASE_URL"),
     translatorUrl: url("LIBREDI_TRANSLATOR_URL"),
@@ -61,5 +71,6 @@ export function readConfig(env: Readonly<Record<string, string | undefined>>): W
     flowFolders: folders(env["LIBREDI_FLOW_FOLDERS"]),
     registriesDir: env["LIBREDI_REGISTRIES_DIR"] || undefined,
     batch,
+    notify,
   };
 }

@@ -86,8 +86,9 @@ async function receive(path: string): Promise<string> {
 async function work(
   translator: Translator = new LocalTranslator(archive),
   flows = new MemoryFlows([flow]),
+  chainSteps = false, // one job per step, as most tests here count them
 ) {
-  const handler = createPipeline({ store, archive, translator, flows });
+  const handler = createPipeline({ store, archive, translator, flows, chainSteps });
   const all: Outcome[] = [];
   for (let round = 0; round < 20; round++) {
     const outcomes = await processJobs(db, pipelineJobs, MESSAGES_QUEUE, handler, {
@@ -234,5 +235,95 @@ describe("the pipeline of the worker", () => {
     expect(outcomes).toMatchObject([
       { result: "dead", error: expect.stringContaining("is not known") },
     ]);
+  });
+
+  describe("with the steps chained in one job (the default)", () => {
+    it("takes the ORDERS to the same delivery, with the same transitions, in one job and no other job sent", async () => {
+      const id = await receive("examples/flows/orders-to-csv/fixtures/po-0100.edi");
+      const translator = new LocalTranslator(archive);
+      const outcomes = await work(translator, new MemoryFlows([flow]), true);
+      expect(outcomes.map((outcome) => outcome.result)).toEqual(["done"]);
+      expect(translator.calls).toBe(1);
+      const [delivery, ...more] = await deliveries();
+      expect(more).toEqual([]);
+      expect(delivery).toMatchObject({
+        type: "transport.deliver",
+        payload: { endpoint: "erp-orders", fileName: "orders.csv" },
+      });
+      const csv = await archive.get((delivery as Job).payload["archiveSha256"] as string);
+      expect(Buffer.from(csv)).toEqual(
+        await read("examples/flows/orders-to-csv/fixtures/po-0100.orders.csv"),
+      );
+      expect(store.transitions.get(id)?.map((t) => `${t.from}>${t.to}`)).toEqual([
+        "received>parsed",
+        "parsed>validated",
+        "validated>mapped",
+      ]);
+      const left = await db.query(`SELECT count(*)::int AS n FROM pgmq.q_${MESSAGES_QUEUE}`);
+      expect(left.rows).toEqual([{ n: 0 }]);
+    });
+
+    it("does nothing more when the job is delivered again after its commit", async () => {
+      const id = await receive("examples/flows/orders-to-csv/fixtures/po-0100.edi");
+      await work(undefined, undefined, true);
+      const translator = new LocalTranslator(archive);
+      await sendJob(db, pipelineJobs, MESSAGES_QUEUE, {
+        type: "message.parse",
+        version: 1,
+        messageId: id,
+        environment: "test",
+        enqueuedAt: new Date().toISOString(),
+        payload: { fileSha256: store.messages.get(id)?.fileSha256 as string },
+      });
+      expect((await work(translator, undefined, true)).map((o) => o.result)).toEqual(["done"]);
+      expect(translator.calls).toBe(0);
+      expect(await deliveries()).toHaveLength(1);
+      expect(store.transitions.get(id)).toHaveLength(3);
+    });
+
+    it("sends the next step as a job of its own when it fails, keeping what the step before did", async () => {
+      const id = await receive("examples/flows/orders-to-csv/fixtures/po-0100.edi");
+      const local = new LocalTranslator(archive);
+      let down = true;
+      const flaky: Translator = {
+        runMapping: async (mapping, input) => {
+          if (down) throw new Error("503 Service Unavailable");
+          return local.runMapping(mapping, input);
+        },
+      };
+      const first = await work(flaky, new MemoryFlows([flow]), true);
+      // parse (and validation) done; map failed inside it, so it was sent as a job and retried.
+      expect(first.map((outcome) => outcome.result)).toEqual(["done", "retry"]);
+      expect(store.messages.get(id)?.state).toBe("validated");
+      down = false;
+      await db.query(`UPDATE pgmq.q_${MESSAGES_QUEUE} SET vt = clock_timestamp()`);
+      expect((await work(flaky, new MemoryFlows([flow]), true)).map((o) => o.result)).toEqual([
+        "done",
+      ]);
+      expect(store.transitions.get(id)?.map((t) => `${t.from}>${t.to}`)).toEqual([
+        "received>parsed",
+        "parsed>validated",
+        "validated>mapped",
+      ]);
+      expect(await deliveries()).toHaveLength(1);
+    });
+
+    it("still fails a message the mapping cannot map at validated, with its error", async () => {
+      flow = await ordersFlow([
+        {
+          name: "refuses everything",
+          version: 3,
+          fields: { orderNumber: { expression: '$error("this order cannot be mapped")' } },
+        } as unknown as InboundFlow["mappings"][number],
+      ]);
+      const id = await receive("examples/flows/orders-to-csv/fixtures/po-0100.edi");
+      await work(undefined, new MemoryFlows([flow]), true);
+      expect(store.transitions.get(id)?.map((t) => `${t.from}>${t.to}`)).toEqual([
+        "received>parsed",
+        "parsed>validated",
+        "validated>failed",
+      ]);
+      expect(await deliveries()).toEqual([]);
+    });
   });
 });

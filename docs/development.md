@@ -42,6 +42,18 @@ Compose networks enforce the architecture: the `translator` shares a network wit
 only, so it cannot reach PostgreSQL; `postgres`, `worker` and `translator` have no Internet
 access; only `connectors` can reach partners. `scripts/smoke-compose.sh` checks this.
 
+Every container has a limit on memory (swap included), on CPU and on processes, so that one service
+cannot take the whole machine: 512 MiB and one CPU for `api`, `worker`, `mcp`, `web` and
+`sftp-gateway` (the budget at rest of the first three is 150 MiB,
+[ADR 10](adr/0010-service-boundaries-and-communication.md)), 768 MiB and two CPUs for the
+`translator` (a worker process of the mapping pool takes about 77 MiB, and the pool has one per
+CPU), 256 MiB for `connectors` (50 MiB at rest), 1 GiB and two CPUs for PostgreSQL, 128 MiB for
+the proxy. A service over its memory limit is stopped and restarted. A host that needs other figures
+puts them in a `compose.override.yaml` (`services: { api: { mem_limit: 1g, memswap_limit: 1g } }`:
+set the two together). `packages/contracts/src/compose.test.ts` checks that every service has all
+the limits and none is under three times its budget; `scripts/smoke-compose.sh` checks that the
+containers have them.
+
 ## Repository layout
 
 | Path | Content |
@@ -100,8 +112,19 @@ then answers 201; a retry with the same `Idempotency-Key` answers 200 with the s
 a file received again is recorded as a `duplicate` of the original. A connector that has written
 the file to the archive itself posts a reference instead (`POST /api/messages/archived`, JSON with
 `archiveSha256`, `size`, `receivedAt`, `idempotencyKey`): the api checks the archive holds it, then
-records it the same way. Archive, duplicate keys and
+records it the same way. Its `endpointId` gives the direction: a file from an endpoint of a partner
+is inbound, from an endpoint of the ERP (no partner) outbound, such as a shipping CSV that becomes a
+DESADV; without an endpoint, inbound. Archive, duplicate keys and
 records are in memory until `@libredi/archive`, `@libredi/duplicates` and the M3 schema plug in.
+Configuration (`/partners`, `/environments/{environment}/endpoints`, `/mappings` and their
+versions, `/environments/{environment}/flows`) is read by any token and changed by an admin. A
+mapping version is checked against `contracts/mapping` and compiled when it is added, and never
+changes. Flows are edited in `test` only: `POST /environments/test/flows/{id}/promotion` runs the
+fixtures of every mapping of the flow and copies it to `production` (its endpoints found there by
+name), or answers 422 with the report when a fixture fails or a field has low confidence. Fixtures run
+in the worker threads of `@libredi/mapping/pool` (one worker, 1 s per fixture, 128 MiB), so a
+mapping that loops or fills its heap fails its fixture and the api keeps answering. All of it is
+in memory until the M3 schema lands.
 The other services are stubs that answer `GET /healthz` only. Business logic comes with the
 milestones of the [roadmap](roadmap.md).
 
@@ -133,7 +156,6 @@ milestones of the [roadmap](roadmap.md).
 | `pnpm --filter @libredi/cli libredi registry build` | Build the EDIFACT definition registry from the UN/ECE directories ([docs](registry-generator.md)). |
 | `scripts/smoke-image.sh api` | Build one image, run it locked down, check health, user and shutdown. |
 | `scripts/scan-image.sh api` | Scan that image for vulnerabilities with Grype (needs `docker`, `jq`, `curl`). |
-| `scripts/smoke-compose.sh` | The acceptance test: whole stack, three workers, routes, network isolation, pgmq. |
 | `scripts/smoke-compose.sh` | The acceptance test: whole stack, three workers, routes, network isolation, pgmq, a backup restored. |
 | `scripts/backup.sh`, `scripts/restore.sh` | Back up and restore the database of the stack and a filesystem archive ([Backup and restore](backup.md)). |
 
