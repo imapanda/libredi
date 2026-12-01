@@ -2,6 +2,8 @@ import { describe, expect, it, onTestFinished } from "vitest";
 import { buildApp } from "../app.ts";
 import { InMemoryTokenRepository } from "../auth/repository.ts";
 import { TokenService } from "../auth/service.ts";
+import { IntakeService } from "../messages/intake.ts";
+import { MemoryIntakeArchive, MemoryProcessingQueue } from "../messages/ports.ts";
 import {
   canonicalJson,
   checkMappingDocument,
@@ -326,4 +328,48 @@ describe("fixtures that would harm the api", () => {
     expect((await slow)[0]?.error).toMatch(/^TIMEOUT/);
     expect(new FixturesBusy().statusCode).toBe(503);
   }, 15_000);
+});
+
+describe("the direction of an archived file, from the configured endpoints", () => {
+  it("is outbound for an endpoint of the ERP, inbound for a partner's, and sends the parse job", async () => {
+    const configuration = new ConfigurationService();
+    const partner = await configuration.createPartner({ name: "Retailer" });
+    const erp = await configuration.createEndpoint("test", {
+      name: "erp out",
+      kind: "local-folder",
+    });
+    const sftp = await configuration.createEndpoint("test", {
+      partnerId: partner.id,
+      name: "retailer sftp",
+      kind: "sftp-remote",
+    });
+    const archive = new MemoryIntakeArchive();
+    const queue = new MemoryProcessingQueue();
+    const intake = new IntakeService({ archive, queue, endpoints: configuration });
+    const bytes = new TextEncoder().encode("order;1");
+    const { sha256, size } = await archive.put(bytes);
+    const at = new Date("2026-12-01T02:00:00Z");
+    const fromErp = await intake.receiveArchived({
+      environment: "test",
+      sha256,
+      size,
+      receivedAt: at,
+      idempotencyKey: "erp-1",
+      endpointId: erp.id,
+    });
+    expect(fromErp.message).toMatchObject({ direction: "outbound", partnerId: null });
+    const fromPartner = await intake.receiveArchived({
+      environment: "test",
+      sha256,
+      size,
+      receivedAt: at,
+      idempotencyKey: "sftp-1",
+      endpointId: sftp.id,
+    });
+    expect(fromPartner.message).toMatchObject({ direction: "inbound", partnerId: partner.id });
+    expect(queue.sent.map((sent) => sent.job.type)).toEqual(["message.parse", "message.parse"]);
+    // An endpoint of production is not one of test.
+    expect(await configuration.endpoint("production", erp.id)).toBeUndefined();
+    expect(await configuration.endpoint("staging", erp.id)).toBeUndefined();
+  });
 });
