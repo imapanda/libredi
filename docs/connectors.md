@@ -78,6 +78,37 @@ failure has a code (`UNKNOWN_ENDPOINT`, `INVALID_JOB`, `FILE_UNAVAILABLE`, `CONF
 the partner's answer, which stays in the debug logs. A job given back for a retry has no
 result yet.
 
+## Observability
+
+The connectors follow the conventions of the TypeScript services (`docs/observability.md`):
+
+- **Logs**: one JSON object per line, `time`, `level`, `msg` and `service` first, then
+  `traceId`, `spanId`, `messageId` and `correlationId` for the work of a job (read from its
+  envelope) or of a received file (a new trace). `LOG_LEVEL` is `debug`, `info` (default),
+  `warn` or `error`. An error is logged by its kind only (`errorName`, `errorCode`); its
+  text, which can quote a partner's file or answer, is written at the debug level only.
+- **Traces**: a job continues the trace of its `traceparent`; the `transport.result` it
+  sends carries a span of the same trace; a received file starts a trace, sent to the
+  intake as a `traceparent` header.
+- **Metrics**: set `METRICS_PORT` and `GET /metrics` answers there, in the Prometheus text
+  format, on a port of its own.
+
+| Metric | Type | Labels |
+| --- | --- | --- |
+| `libredi_jobs_total` | counter | `queue`, `type`, `outcome` (`succeeded`, `retried`, `dead_lettered`) |
+| `libredi_job_duration_seconds` | histogram | `queue`, `type` |
+| `libredi_job_wait_seconds` | histogram | `queue`, `type` |
+| `libredi_queue_depth` | gauge | `queue` (read every 15 s) |
+| `libredi_queue_oldest_message_age_seconds` | gauge | `queue` |
+| `libredi_connector_files_received_total` | counter | `endpoint` |
+| `libredi_connector_files_delivered_total` | counter | `endpoint` |
+| `libredi_connector_poll_errors_total` | counter | `endpoint` |
+| `process_uptime_seconds`, `process_resident_memory_bytes`, `go_goroutines`, `go_heap_inuse_bytes` | gauge | |
+
+`endpoint` is the name from the configuration, never a value a partner sends; a job type
+that does not match the envelope's pattern is counted as `unknown`. Each metric keeps at
+most 1000 label sets and counts the others in `libredi_metric_series_dropped_total`.
+
 ## Stopping
 
 On `SIGTERM` the service stops polling, lets running jobs finish for 8 seconds, gives the

@@ -458,9 +458,16 @@ describe("configuration screens", () => {
     expect(api.config.flows[0]?.mappings).toEqual([{ mappingId: "7", version: 2 }]);
 
     await user.click(
-      screen.getByRole("button", { name: "Promote the flow “broken orders” to production" }),
+      screen.getByRole("link", { name: "Review the flow “broken orders” and promote it" }),
     );
-    const refusal = await screen.findByText("Promotion refused, nothing was changed:");
+    expect(
+      await screen.findByText("This flow is not in production yet: the promotion creates it."),
+    ).toBeTruthy();
+    // The checks run at once, and show why the promotion would be refused; the button waits.
+    const refusal = await screen.findByText("The promotion would be refused:");
+    expect(
+      (screen.getByRole("button", { name: "Promote to production" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
     const block = refusal.closest("[role=alert]") as HTMLElement;
     expect(
       within(block).getByText("Mapping “orders in”: the fixture “one line” fails."),
@@ -645,5 +652,118 @@ describe("message detail", () => {
     expect((await screen.findByRole("alert")).textContent).toMatch(
       /^The message could not be loaded\./,
     );
+  });
+});
+
+describe("promotion screen", () => {
+  it("shows what the promotion changes in production, then promotes", async () => {
+    const api = fakeApi();
+    const stamp = { createdAt: "2026-11-01T10:00:00.000Z", updatedAt: "2026-11-01T10:00:00.000Z" };
+    api.config.mappings.push({
+      id: "7",
+      name: "orders in",
+      latestVersion: 3,
+      createdAt: stamp.createdAt,
+    });
+    const base = {
+      partnerId: "1",
+      name: "Orders",
+      direction: "inbound" as const,
+      syntax: "edifact" as const,
+      messageType: "ORDERS",
+      messageVersion: "D96A",
+      associationCode: "",
+      sourceEndpointId: null,
+      destinationEndpointId: null,
+      acknowledgement: "none" as const,
+      settings: {},
+      enabled: true,
+      ...stamp,
+    };
+    api.config.flows.push(
+      {
+        ...base,
+        id: "10",
+        environment: "test",
+        validation: "lenient",
+        mappings: [{ mappingId: "7", version: 3 }],
+      },
+      {
+        ...base,
+        id: "20",
+        environment: "production",
+        validation: "strict",
+        mappings: [{ mappingId: "7", version: 2 }],
+      },
+    );
+    api.config.versions.set("7@2", {
+      fields: {
+        number: { expression: "documentNumber", confidence: "high" },
+        date: { expression: "issueDate" },
+      },
+    });
+    api.config.versions.set("7@3", {
+      fields: {
+        number: { expression: "documentNumber", confidence: "medium" },
+        buyer: { expression: "buyer" },
+      },
+    });
+    renderApp(api, "/flows/10/promotion");
+    const user = await signIn(api.add("root", "admin"));
+    expect(await screen.findByRole("heading", { name: "Promote “Orders”", level: 1 })).toBeTruthy();
+    const fields = await screen.findByRole("table", { name: "Mapping “orders in”" });
+    expect(
+      within(fields)
+        .getAllByRole("row")
+        .map((r) => r.textContent),
+    ).toEqual([
+      "Output fieldChangeProduction nowAfter the promotionConfidence",
+      "numberChangeddocumentNumberdocumentNumberhigh → medium",
+      "buyerAddedbuyernot stated",
+      "dateRemovedissueDatenot stated",
+    ]);
+    expect(await screen.findByText(/Every fixture passes/)).toBeTruthy();
+    expect(screen.getByText("2 differences with production.")).toBeTruthy();
+    const table = screen.getByRole("table", { name: "Differences between test and production" });
+    const row = (field: string) =>
+      within(table).getByRole("rowheader", { name: field }).closest("tr");
+    expect(row("Mappings")?.textContent).toBe("Mappingsorders in v2orders in v3Changes");
+    expect(row("Validation")?.textContent).toBe("Validationstrictlenient" + "Changes");
+    expect(row("Name")?.textContent).toContain("Same");
+
+    vi.spyOn(globalThis, "confirm").mockReturnValue(true);
+    await user.click(screen.getByRole("button", { name: "Promote to production" }));
+    expect(await screen.findByText("Promoted: production now uses this flow.")).toBeTruthy();
+    expect(api.calls).toContain("POST /api/environments/test/flows/10/promotion");
+  });
+
+  it("lets a viewer see the differences, without the promote button", async () => {
+    const api = fakeApi();
+    const stamp = { createdAt: "2026-11-01T10:00:00.000Z", updatedAt: "2026-11-01T10:00:00.000Z" };
+    api.config.flows.push({
+      id: "10",
+      environment: "test",
+      partnerId: "1",
+      name: "Orders",
+      direction: "inbound",
+      syntax: "edifact",
+      messageType: "ORDERS",
+      messageVersion: "D96A",
+      associationCode: "",
+      sourceEndpointId: null,
+      destinationEndpointId: null,
+      validation: "strict",
+      acknowledgement: "none",
+      settings: {},
+      enabled: true,
+      mappings: [],
+      ...stamp,
+    });
+    renderApp(api, "/flows/10/promotion");
+    await signIn(api.add("reader", "viewer"));
+    expect(
+      await screen.findByRole("table", { name: "Differences between test and production" }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Promote to production" })).toBeNull();
   });
 });

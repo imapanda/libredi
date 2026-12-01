@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import { InvalidJobError, type Job, type JobTypes } from "./jobs.ts";
 
 /*
@@ -9,6 +10,12 @@ import { InvalidJobError, type Job, type JobTypes } from "./jobs.ts";
  * - process: a batch is read with a visibility timeout; each job is checked, then handled in a
  *   transaction that also removes it, so that what the handler writes and the removal of the job
  *   commit together, or not at all.
+ * - leases: a job read is hidden for `visibilitySeconds`, its lease. A worker that dies (killed,
+ *   out of memory, machine lost) rolls back with its connection, and the job is read again by
+ *   another once the lease ends. A long handler keeps its lease with a heartbeat on a second
+ *   connection.
+ * - shutdown: given an AbortSignal, a worker finishes the job in hand, hands the other jobs it has
+ *   read back at once, and reads no more.
  * - a handler that fails is retried after a delay that doubles at each attempt, with jitter, until
  *   the policy gives up; a job that cannot succeed (an invalid job, a PermanentError) is not
  *   retried. Both end in the dead-letter queue of the queue, with the error, and can be redriven.
@@ -124,7 +131,9 @@ export type Outcome =
       readonly delaySeconds: number;
       readonly error: string;
     }
-  | { readonly msgId: number; readonly result: "dead"; readonly error: string };
+  | { readonly msgId: number; readonly result: "dead"; readonly error: string }
+  /** Read, then handed back unhandled because the worker is stopping: visible again at once. */
+  | { readonly msgId: number; readonly result: "released" };
 
 /** What the dead-letter queue keeps of a job: where it was, how it failed, and the job as it was. */
 export interface DeadLetter {
@@ -146,6 +155,17 @@ export interface ProcessOptions {
   readonly done?: "delete" | "archive";
   /** For tests: the random numbers of the jitter. */
   readonly random?: () => number;
+  /**
+   * Stops the work: once aborted, no job is read, and the jobs read but not started are handed
+   * back. The job in hand is finished (its transaction commits or rolls back as usual).
+   */
+  readonly signal?: AbortSignal;
+  /**
+   * Keeps the lease of the job in hand while its handler runs, by pushing its visibility back by
+   * `visibilitySeconds` every `visibilitySeconds / 3`. Needs a second connection: the first is in
+   * the handler's transaction, where the change would not be seen until it ends.
+   */
+  readonly heartbeat?: SqlClient;
 }
 
 const message = (error: unknown): { name: string; message: string } =>
@@ -206,19 +226,30 @@ export async function processJobs(
   options: ProcessOptions = {},
 ): Promise<Outcome[]> {
   checkName(queue);
+  if (options.signal?.aborted) return [];
   const policy: RetryPolicy = { ...DEFAULT_RETRY, ...options.retry };
+  const visibilitySeconds = options.visibilitySeconds ?? 30;
   const { rows } = await client.query<{
     msg_id: string | number;
     read_ct: number;
     message: unknown;
   }>("SELECT msg_id, read_ct, message FROM pgmq.read($1, $2, $3)", [
     queue,
-    options.visibilitySeconds ?? 30,
+    visibilitySeconds,
     options.batch ?? 1,
   ]);
   const outcomes: Outcome[] = [];
   for (const raw of rows) {
     const row = { msg_id: Number(raw.msg_id), read_ct: raw.read_ct, message: raw.message };
+    if (options.signal?.aborted) {
+      // Stopping: another worker takes it now rather than when the lease ends.
+      await client.query("SELECT pgmq.set_vt($1, $2::bigint, clock_timestamp())", [
+        queue,
+        row.msg_id,
+      ]);
+      outcomes.push({ msgId: row.msg_id, result: "released" });
+      continue;
+    }
     let job: Job;
     try {
       job = types.check(row.message);
@@ -227,6 +258,7 @@ export async function processJobs(
       outcomes.push(await deadLetter(client, queue, row, error));
       continue;
     }
+    const stopHeartbeat = keepLease(options.heartbeat, queue, row.msg_id, visibilitySeconds);
     try {
       await inTransaction(client, async () => {
         await handler(job, client, { msgId: row.msg_id, attempt: row.read_ct });
@@ -237,8 +269,10 @@ export async function processJobs(
           [queue, row.msg_id],
         );
       });
+      await stopHeartbeat();
       outcomes.push({ msgId: row.msg_id, result: "done" });
     } catch (error) {
+      await stopHeartbeat();
       if (
         error instanceof PermanentError ||
         error instanceof InvalidJobError ||
@@ -262,6 +296,70 @@ export async function processJobs(
     }
   }
   return outcomes;
+}
+
+/**
+ * Pushes the visibility of a job back every third of its lease while its handler runs, on another
+ * connection. Returns a function that stops it and waits for a push under way. A push that fails
+ * (the connection is lost) is not retried: the lease then ends as if there were no heartbeat.
+ */
+function keepLease(
+  heartbeat: SqlClient | undefined,
+  queue: string,
+  msgId: number,
+  visibilitySeconds: number,
+): () => Promise<void> {
+  if (heartbeat === undefined) return async () => {};
+  let pushing: Promise<unknown> = Promise.resolve();
+  let failed = false;
+  const timer = setInterval(
+    () => {
+      if (failed) return;
+      pushing = heartbeat
+        .query("SELECT pgmq.set_vt($1, $2::bigint, $3::integer)", [queue, msgId, visibilitySeconds])
+        .catch(() => {
+          failed = true;
+        });
+    },
+    Math.max(1, visibilitySeconds / 3) * 1000,
+  );
+  return async () => {
+    clearInterval(timer);
+    await pushing;
+  };
+}
+
+export interface ConsumeOptions extends ProcessOptions {
+  /** Stops the loop: see {@link ProcessOptions.signal}. */
+  readonly signal: AbortSignal;
+  /** How long to wait when the queue is empty, in milliseconds. Default 1000. */
+  readonly idleMs?: number;
+  /** Told what became of each job, for logs and metrics. */
+  readonly onOutcome?: (outcome: Outcome) => void;
+}
+
+/**
+ * Handles the jobs of a queue until `signal` is aborted, then returns once the job in hand is
+ * finished and the other jobs read are handed back. Wire the signal to SIGTERM: a replica that is
+ * stopped loses nothing, and one that is killed loses nothing either, its jobs being read again
+ * when their leases end. A failure of the database is thrown: the service then exits and is
+ * restarted.
+ */
+export async function consume(
+  client: SqlClient,
+  types: JobTypes,
+  queue: string,
+  handler: (job: Job, client: SqlClient, delivery: Delivery) => Promise<void>,
+  options: ConsumeOptions,
+): Promise<void> {
+  const { signal } = options;
+  while (!signal.aborted) {
+    const outcomes = await processJobs(client, types, queue, handler, options);
+    for (const outcome of outcomes) options.onOutcome?.(outcome);
+    if (outcomes.length === 0) {
+      await sleep(options.idleMs ?? 1000, undefined, { signal }).catch(() => {});
+    }
+  }
 }
 
 export interface RedriveOptions {

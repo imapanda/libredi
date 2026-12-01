@@ -224,7 +224,8 @@ describe("readCsv", () => {
         fc.array(document, { minLength: 1, maxLength: 4 }),
         settings,
         (documents, options) => {
-          const format = simple(options);
+          // Libredi reads back a file it wrote: the apostrophes of the formula guard come off.
+          const format = simple({ ...options, unquoteFormulaGuard: true });
           // Documents in a row with the same number are one document to a reader: keep them apart.
           const distinct = documents.map((d, i) => ({
             ...d,

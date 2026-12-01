@@ -21,6 +21,8 @@ export function fakeApi() {
     alerts: new Map<string, Schemas["AlertSettingsView"]>(),
     /** Bodies of the PUTs of alert settings, as sent (secrets included). */
     alertUpdates: [] as Schemas["AlertSettingsUpdate"][],
+    /** Documents of mapping versions, by "mappingId@version". */
+    versions: new Map<string, Record<string, unknown>>(),
   };
   const alertsOf = (environment: string): Schemas["AlertSettingsView"] =>
     config.alerts.get(environment) ?? {
@@ -32,6 +34,27 @@ export function fakeApi() {
       channels: [],
     };
   let nextId = 100;
+  /** The report of a flow whose name contains "broken": a failing fixture and a low field. */
+  const refusedReport = {
+    passed: false,
+    problems: [],
+    mappings: [
+      {
+        mappingId: "1",
+        name: "orders in",
+        version: 1,
+        lowConfidence: ["number"],
+        fixtures: [
+          {
+            name: "one line",
+            passed: false,
+            differences: ['number: expected "1", got "2"'],
+            error: null,
+          },
+        ],
+      },
+    ],
+  };
   const stamp = { createdAt: "2026-11-01T10:00:00.000Z", updatedAt: "2026-11-01T10:00:00.000Z" };
   let ready = true;
   let offline = false;
@@ -115,6 +138,20 @@ export function fakeApi() {
       }
       if (path.endsWith("/alert-settings")) return json(200, alertsOf(environment ?? ""));
     }
+    const versionRoute = /^\/mappings\/(\w+)\/versions\/(\d+)$/.exec(path);
+    if (versionRoute !== null && method === "GET") {
+      const document = config.versions.get(`${versionRoute[1]}@${versionRoute[2]}`);
+      if (document === undefined) return problem(404, "Not Found");
+      return json(200, {
+        mappingId: versionRoute[1],
+        version: Number(versionRoute[2]),
+        status: "draft",
+        sha256: "0".repeat(64),
+        document,
+        createdAt: stamp.createdAt,
+        promotedAt: null,
+      });
+    }
     if (me.role !== "admin") return problem(403, "Forbidden");
     if (path.endsWith("/alert-settings") && method === "PUT") {
       const update = body() as unknown as Schemas["AlertSettingsUpdate"];
@@ -150,6 +187,15 @@ export function fakeApi() {
       const channels = alertsOf(environment ?? "").channels.length;
       if (channels === 0) return problem(409, "Conflict");
       return json(202, { id: "test-1", channels });
+    }
+    if (path.endsWith("/promotion/check") && method === "POST") {
+      const flow = config.flows.find((f) => path.includes(`/flows/${f.id}/`));
+      return json(
+        200,
+        flow?.name.includes("broken")
+          ? refusedReport
+          : { passed: true, mappings: [], problems: [] },
+      );
     }
     if (path === "/partners" && method === "POST") {
       const partner = {
@@ -201,26 +247,7 @@ export function fakeApi() {
           type: "about:blank",
           title: "Unprocessable Content",
           status: 422,
-          promotion: {
-            passed: false,
-            problems: [],
-            mappings: [
-              {
-                mappingId: "1",
-                name: "orders in",
-                version: 1,
-                lowConfidence: ["number"],
-                fixtures: [
-                  {
-                    name: "one line",
-                    passed: false,
-                    differences: ['number: expected "1", got "2"'],
-                    error: null,
-                  },
-                ],
-              },
-            ],
-          },
+          promotion: refusedReport,
         });
       }
       const promoted = {
