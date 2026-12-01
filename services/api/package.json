@@ -13,14 +13,18 @@
   },
   "dependencies": {
     "@fastify/rate-limit": "catalog:",
+    "@libredi/archive": "workspace:*",
     "@libredi/contracts": "workspace:*",
+    "@libredi/db": "workspace:*",
     "@libredi/service-kit": "workspace:*",
     "fastify": "catalog:",
+    "pg": "catalog:",
     "zod": "catalog:"
   },
   "devDependencies": {
     "@libredi/api-client": "workspace:*",
     "@types/node": "catalog:",
+    "@types/pg": "catalog:",
     "ajv": "catalog:",
     "ajv-formats": "catalog:",
     "esbuild": "catalog:",

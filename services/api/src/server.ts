@@ -3,7 +3,9 @@ import type { FastifyServerOptions } from "fastify";
 import { buildApp, ShutdownSignal } from "./app.ts";
 import { InMemoryTokenRepository } from "./auth/repository.ts";
 import { TokenService } from "./auth/service.ts";
+import { IntakeService } from "./messages/intake.ts";
 import { databaseCheck } from "./readiness.ts";
+import { type PostgresStorage, postgresStorage } from "./storage/postgres.ts";
 
 export { SERVICE } from "./app.ts";
 
@@ -24,9 +26,26 @@ export async function createApiServer(
     redact: ["req.headers.authorization", "req.headers.cookie"],
   },
 ): Promise<ApiServer> {
-  // In memory until the PostgreSQL repository arrives with the M3 schema: tokens created through
-  // the API last until the process stops, LIBREDI_ADMIN_TOKEN is registered again at each start.
-  const tokens = new TokenService(new InMemoryTokenRepository());
+  // On PostgreSQL and the shared archive folder when LIBREDI_DATABASE_URL is set; in memory
+  // otherwise: tokens and messages then last until the process stops.
+  const databaseUrl = env["LIBREDI_DATABASE_URL"];
+  const storage: PostgresStorage | undefined =
+    databaseUrl === undefined || databaseUrl === ""
+      ? undefined
+      : await postgresStorage(
+          databaseUrl,
+          env["LIBREDI_ARCHIVE_DIR"] || "/var/lib/libredi/archive",
+        );
+  const tokens = new TokenService(storage?.tokens ?? new InMemoryTokenRepository());
+  const intake =
+    storage === undefined
+      ? undefined
+      : new IntakeService({
+          archive: storage.archive,
+          duplicates: storage.duplicates,
+          messages: storage.messages,
+          queue: storage.queue,
+        });
   const adminToken = env["LIBREDI_ADMIN_TOKEN"];
   if (adminToken !== undefined && adminToken !== "") {
     try {
@@ -36,7 +55,13 @@ export async function createApiServer(
     }
   }
   const shutdown = new ShutdownSignal();
-  const app = buildApp({ logger, shutdown, tokens, readiness: { database: databaseCheck(env) } });
+  const app = buildApp({
+    logger,
+    shutdown,
+    tokens,
+    readiness: { database: databaseCheck(env) },
+    ...(intake === undefined ? {} : { intake }),
+  });
   await app.ready();
   if (!(await tokens.hasActiveAdmin())) {
     app.log.warn("no admin API token: set LIBREDI_ADMIN_TOKEN (scripts/init-env.sh generates one)");
@@ -44,6 +69,9 @@ export async function createApiServer(
   return {
     server: app.server,
     beginShutdown: () => shutdown.begin(),
-    close: () => app.close(),
+    close: async () => {
+      await app.close();
+      await storage?.close();
+    },
   };
 }
