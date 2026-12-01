@@ -52,7 +52,9 @@ flowchart LR
 - **zizmor**: [zizmor](https://github.com/zizmorcore/zizmor) audits workflow security.
 - **Dependency review**: [dependency-review-action](https://github.com/actions/dependency-review-action)
   blocks a pull request that adds a dependency with a known vulnerability of moderate
-  severity or higher.
+  severity or higher. Its one exception, three advisories of `go-jose` v3 inside the proxy with
+  no fixed version, is justified in `ci.yml` and in the
+  [development guide](development.md#the-reverse-proxy-image).
 - **Changes** decides which of the jobs below have something to check, from the files of the
   pull request ([paths-filter](https://github.com/dorny/paths-filter)). The filtering is done
   in the jobs, not in the workflow's `paths`: a workflow that does not run never reports

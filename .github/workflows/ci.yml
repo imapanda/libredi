@@ -146,6 +146,13 @@ jobs:
         with:
           fail-on-severity: moderate
           comment-summary-in-pr: never
+          # go-jose v3 is compiled into the reverse proxy (infra/caddy) by Caddy's internal CA
+          # (smallstep). These three advisories have no fixed version of v3, only of v4, which
+          # smallstep does not use yet (go.step.sm/crypto 0.92 asks for a newer smallstep/certificates
+          # than the 0.30.2 that Caddy 2.11.9 requires). They are about JWK, JWS and JWE data from
+          # outside; the proxy parses none (no acme_server, no admin endpoint, a Caddyfile that we
+          # write). Remove them when Caddy takes a smallstep on go-jose v4; see docs/development.md.
+          allow-ghsas: GHSA-mgcc-cww5-fp2q, GHSA-4w3g-jfj2-cw2q, GHSA-vvm8-gf78-28g4
 
   # Decides which of the jobs below have something to check. The filtering happens in
   # the jobs, not on the workflow's `paths`: a workflow that does not run would never

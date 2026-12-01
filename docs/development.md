@@ -254,6 +254,17 @@ library before Caddy does, `go get <module>@<version>` there. Dependabot propose
 images of the Dockerfile. `scripts/scan-image.sh proxy` fails on a high or critical vulnerability
 that has a fix, in the Compose job of the CI and every week.
 
+One exception is written down: `github.com/go-jose/go-jose/v3` is compiled in through Caddy's
+internal certificate authority (`smallstep/certificates`), and three advisories name it
+(GHSA-mgcc-cww5-fp2q, GHSA-4w3g-jfj2-cw2q, GHSA-vvm8-gf78-28g4: a denial of service or a panic on
+a crafted JWK, JWS or JWE) with no fixed version of v3: the fix is in v4, which smallstep does not
+use yet (`go.step.sm/crypto` 0.92 moves to it, but needs a `smallstep/certificates` newer than the
+0.30.2 that Caddy 2.11.9 requires, and the proxy no longer builds with it). The proxy never parses
+JOSE data from outside: it has no `acme_server`, its admin endpoint is off and its Caddyfile is
+ours; the internal authority of the `tls` profile only signs. So `allow-ghsas` of the dependency
+review in `ci.yml` lists these three advisories, and nothing else. Look at it again at each Caddy
+update, and remove the line when Caddy's go-jose is v4 only.
+
 ## Versions to bump together
 
 | Pin | Where |
