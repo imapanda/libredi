@@ -78,6 +78,14 @@ export function layoutFor(
 const text = (component: Component | undefined): string | undefined =>
   component === undefined || component.empty ? undefined : component.text();
 
+/**
+ * A number of the message with a point as decimal mark, whatever the interchange uses: a mapping
+ * copies it into a canonical document as it is. A number has at most one mark, and only `.` or
+ * `,` can be one, so a comma in a numeric value is the decimal mark.
+ */
+const number = (value: string | undefined, numeric: boolean | undefined): string | undefined =>
+  numeric && value !== undefined ? value.replace(",", ".") : value;
+
 /** Leaves out the properties that are undefined. */
 function compact(entries: [string, unknown][]): Record<string, unknown> {
   return Object.fromEntries(entries.filter(([, value]) => value !== undefined));
@@ -96,8 +104,10 @@ function readValue(components: Component[], layout: ElementLayout, segment: Segm
     (component, i) => i >= Math.max(1, layout.components) && !component.empty,
   );
   if (extra >= 0) throw unexpected(segment, `component ${extra + 1} of an element`);
-  if (layout.components === 0) return text(components[0]);
-  const value = compact(components.map((component, i) => [`c${i + 1}`, text(component)]));
+  if (layout.components === 0) return number(text(components[0]), layout.numeric[0]);
+  const value = compact(
+    components.map((component, i) => [`c${i + 1}`, number(text(component), layout.numeric[i])]),
+  );
   return Object.keys(value).length > 0 ? value : undefined;
 }
 

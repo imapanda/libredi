@@ -1,0 +1,107 @@
+/**
+ * Operations of the Libredi REST API.
+ *
+ * Generated from contracts/openapi/api.yaml (through @libredi/contracts/openapi) by src/generate.ts.
+ * Do not edit: change the contract, then run `pnpm --filter @libredi/contracts generate` and
+ * `pnpm --filter @libredi/api-client generate`. The tests fail when this file is out of date.
+ */
+
+import type { Components } from "@libredi/contracts/api";
+import type { CallOptions, Transport } from "../transport.ts";
+
+type Schemas = Components["schemas"];
+
+export interface LibrediApi {
+  /** The token of the caller. */
+  getCurrentToken(options?: CallOptions): Promise<Schemas["ApiToken"]>;
+  /** List the environments. */
+  listEnvironments(options?: CallOptions): Promise<Schemas["EnvironmentList"]>;
+  /** List the endpoints of an environment. */
+  listEndpoints(input: { params: { environment: string } }, options?: CallOptions): Promise<Schemas["EndpointList"]>;
+  /** Create an endpoint. */
+  createEndpoint(input: { params: { environment: string }; body: Schemas["NewEndpoint"] }, options?: CallOptions): Promise<Schemas["Endpoint"]>;
+  /** Change an endpoint. */
+  updateEndpoint(input: { params: { environment: string; id: string }; body: Schemas["EndpointUpdate"] }, options?: CallOptions): Promise<Schemas["Endpoint"]>;
+  /** List the flows of an environment. */
+  listFlows(input: { params: { environment: string } }, options?: CallOptions): Promise<Schemas["FlowList"]>;
+  /** Create a flow. */
+  createFlow(input: { params: { environment: string }; body: Schemas["NewFlow"] }, options?: CallOptions): Promise<Schemas["Flow"]>;
+  /** Change a flow. */
+  updateFlow(input: { params: { environment: string; id: string }; body: Schemas["FlowUpdate"] }, options?: CallOptions): Promise<Schemas["Flow"]>;
+  /** Promote a flow to production. */
+  promoteFlow(input: { params: { environment: string; id: string } }, options?: CallOptions): Promise<Schemas["PromotionResult"]>;
+  /** Check a promotion without promoting. */
+  checkFlowPromotion(input: { params: { environment: string; id: string } }, options?: CallOptions): Promise<Schemas["PromotionReport"]>;
+  /** Liveness of the process. */
+  getHealth(options?: CallOptions): Promise<Schemas["Health"]>;
+  /** List the mappings. */
+  listMappings(options?: CallOptions): Promise<Schemas["MappingList"]>;
+  /** Create a mapping. */
+  createMapping(input: { body: Schemas["NewMapping"] }, options?: CallOptions): Promise<Schemas["Mapping"]>;
+  /** List the versions of a mapping. */
+  listMappingVersions(input: { params: { id: string } }, options?: CallOptions): Promise<Schemas["MappingVersionList"]>;
+  /** Add a version to a mapping. */
+  createMappingVersion(input: { params: { id: string }; body: Schemas["NewMappingVersion"] }, options?: CallOptions): Promise<Schemas["MappingVersion"]>;
+  /** Read a version of a mapping. */
+  getMappingVersion(input: { params: { id: string; version: string } }, options?: CallOptions): Promise<Schemas["MappingVersion"]>;
+  /** List messages. */
+  listMessages(input: { query: { environment: string; state?: "received" | "duplicate" | "parsed" | "validated" | "mapped" | "delivered" | "acknowledged" | "failed"; partnerId?: string; receivedFrom?: string; receivedTo?: string; q?: string; limit?: string; cursor?: string } }, options?: CallOptions): Promise<Schemas["MessageList"]>;
+  /** Receive a file. */
+  receiveMessage(input: { query: { environment: string; partnerId?: string; fileName?: string }; headers?: { "Idempotency-Key"?: string }; body: Blob | Uint8Array<ArrayBuffer> | string }, options?: CallOptions): Promise<Schemas["Message"]>;
+  /** Record a file already in the archive. */
+  receiveArchivedMessage(input: { body: Schemas["ArchivedFile"] }, options?: CallOptions): Promise<Schemas["Message"]>;
+  /** Read a message. */
+  getMessage(input: { params: { id: string } }, options?: CallOptions): Promise<Schemas["Message"]>;
+  /** Read the file of a message. */
+  getMessageContent(input: { params: { id: string } }, options?: CallOptions): Promise<Uint8Array<ArrayBuffer>>;
+  /** This OpenAPI document. */
+  getOpenApi(options?: CallOptions): Promise<{ readonly [key: string]: unknown }>;
+  /** List the partners. */
+  listPartners(options?: CallOptions): Promise<Schemas["PartnerList"]>;
+  /** Create a partner. */
+  createPartner(input: { body: Schemas["NewPartner"] }, options?: CallOptions): Promise<Schemas["Partner"]>;
+  /** Change a partner. */
+  updatePartner(input: { params: { id: string }; body: Schemas["PartnerUpdate"] }, options?: CallOptions): Promise<Schemas["Partner"]>;
+  /** Readiness to serve requests. */
+  getReadiness(options?: CallOptions): Promise<Schemas["Readiness"]>;
+  /** List the API tokens. */
+  listTokens(options?: CallOptions): Promise<Schemas["ApiTokenList"]>;
+  /** Create an API token. */
+  createToken(input: { body: Schemas["NewApiToken"] }, options?: CallOptions): Promise<Schemas["CreatedApiToken"]>;
+  /** Revoke an API token. */
+  revokeToken(input: { params: { id: string } }, options?: CallOptions): Promise<void>;
+}
+
+export function bindOperations(transport: Transport): LibrediApi {
+  return {
+    getCurrentToken: (options) => transport.call({ method: "GET", path: "/auth/me", statuses: [200] }, undefined, options),
+    listEnvironments: (options) => transport.call({ method: "GET", path: "/environments", statuses: [200] }, undefined, options),
+    listEndpoints: (input, options) => transport.call({ method: "GET", path: "/environments/{environment}/endpoints", statuses: [200] }, input, options),
+    createEndpoint: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/endpoints", statuses: [201] }, input, options),
+    updateEndpoint: (input, options) => transport.call({ method: "PATCH", path: "/environments/{environment}/endpoints/{id}", statuses: [200] }, input, options),
+    listFlows: (input, options) => transport.call({ method: "GET", path: "/environments/{environment}/flows", statuses: [200] }, input, options),
+    createFlow: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/flows", statuses: [201] }, input, options),
+    updateFlow: (input, options) => transport.call({ method: "PATCH", path: "/environments/{environment}/flows/{id}", statuses: [200] }, input, options),
+    promoteFlow: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/flows/{id}/promotion", statuses: [200] }, input, options),
+    checkFlowPromotion: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/flows/{id}/promotion/check", statuses: [200] }, input, options),
+    getHealth: (options) => transport.call({ method: "GET", path: "/healthz", statuses: [200] }, undefined, options),
+    listMappings: (options) => transport.call({ method: "GET", path: "/mappings", statuses: [200] }, undefined, options),
+    createMapping: (input, options) => transport.call({ method: "POST", path: "/mappings", statuses: [201] }, input, options),
+    listMappingVersions: (input, options) => transport.call({ method: "GET", path: "/mappings/{id}/versions", statuses: [200] }, input, options),
+    createMappingVersion: (input, options) => transport.call({ method: "POST", path: "/mappings/{id}/versions", statuses: [201] }, input, options),
+    getMappingVersion: (input, options) => transport.call({ method: "GET", path: "/mappings/{id}/versions/{version}", statuses: [200] }, input, options),
+    listMessages: (input, options) => transport.call({ method: "GET", path: "/messages", statuses: [200] }, input, options),
+    receiveMessage: (input, options) => transport.call({ method: "POST", path: "/messages", statuses: [200, 201], body: "binary" }, input, options),
+    receiveArchivedMessage: (input, options) => transport.call({ method: "POST", path: "/messages/archived", statuses: [200, 201] }, input, options),
+    getMessage: (input, options) => transport.call({ method: "GET", path: "/messages/{id}", statuses: [200] }, input, options),
+    getMessageContent: (input, options) => transport.call({ method: "GET", path: "/messages/{id}/content", statuses: [200], result: "binary" }, input, options),
+    getOpenApi: (options) => transport.call({ method: "GET", path: "/openapi.json", statuses: [200] }, undefined, options),
+    listPartners: (options) => transport.call({ method: "GET", path: "/partners", statuses: [200] }, undefined, options),
+    createPartner: (input, options) => transport.call({ method: "POST", path: "/partners", statuses: [201] }, input, options),
+    updatePartner: (input, options) => transport.call({ method: "PATCH", path: "/partners/{id}", statuses: [200] }, input, options),
+    getReadiness: (options) => transport.call({ method: "GET", path: "/readyz", statuses: [200, 503] }, undefined, options),
+    listTokens: (options) => transport.call({ method: "GET", path: "/tokens", statuses: [200] }, undefined, options),
+    createToken: (input, options) => transport.call({ method: "POST", path: "/tokens", statuses: [201] }, input, options),
+    revokeToken: (input, options) => transport.call({ method: "DELETE", path: "/tokens/{id}", statuses: [204] }, input, options),
+  };
+}

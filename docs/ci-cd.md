@@ -52,7 +52,9 @@ flowchart LR
 - **zizmor**: [zizmor](https://github.com/zizmorcore/zizmor) audits workflow security.
 - **Dependency review**: [dependency-review-action](https://github.com/actions/dependency-review-action)
   blocks a pull request that adds a dependency with a known vulnerability of moderate
-  severity or higher.
+  severity or higher. Its one exception, three advisories of `go-jose` v3 inside the proxy with
+  no fixed version, is justified in `ci.yml` and in the
+  [development guide](development.md#the-reverse-proxy-image).
 - **Changes** decides which of the jobs below have something to check, from the files of the
   pull request ([paths-filter](https://github.com/dorny/paths-filter)). The filtering is done
   in the jobs, not in the workflow's `paths`: a workflow that does not run never reports
@@ -83,8 +85,8 @@ flowchart LR
 - **Compose (3 workers)**: `scripts/smoke-compose.sh` starts PostgreSQL with pgmq, the five
   services and the proxy with `--scale worker=3`, and checks that everything is healthy, that
   no service publishes a host port, that the proxy routes work, that the translator cannot
-  reach PostgreSQL and that a message goes through a pgmq queue. It also scans the PostgreSQL
-  image, the only one of the stack that is not a service.
+  reach PostgreSQL and that a message goes through a pgmq queue. It also scans the two images
+  of the stack that are not services: PostgreSQL, and the reverse proxy.
 - **Observability (promtool)**: `scripts/check-observability.sh` checks the alert rules and the
   scrape configuration of `infra/observability` with promtool, downloaded at a pinned version and
   checksum, when they change. See [Health dashboards](health-dashboards.md#checks).
@@ -109,8 +111,9 @@ own, pinned to GitHub Actions like the other required checks.
 
 [`scripts/scan-image.sh`](../scripts/scan-image.sh) looks for known vulnerabilities in the image
 of a service with [Grype](https://github.com/anchore/grype) (`api`, `worker`, `translator`, `mcp`,
-`connectors`, or `postgres` for the PostgreSQL image of `infra/postgres`). It is the same script in
-CI and on a developer's machine, and it only builds and reads: **nothing is pushed or published**.
+`web`, `connectors`, `postgres` for the PostgreSQL image of `infra/postgres`, or `proxy` for the
+reverse proxy of `infra/caddy`). It is the same script in CI and on a developer's machine, and it
+only builds and reads: **nothing is pushed or published**.
 
 - **What fails the build**: a vulnerability of severity *High* or *Critical* for which a fixed
   version of the package exists. One that nobody can fix yet (no fix, "won't fix", or an
@@ -122,17 +125,23 @@ CI and on a developer's machine, and it only builds and reads: **nothing is push
 - **Which image**: in `ci.yml`, the image that `scripts/smoke-image.sh` has just built and run
   (`libredi/<service>:smoke`), so nothing is built twice. The scan is a step of the job of the
   service, hence part of `CI result`, and runs under the same path filters as the job.
-- **Weekly**: [`image-scan.yml`](../.github/workflows/image-scan.yml) builds the six images from
-  `main` every Monday and scans them, because the database of vulnerabilities moves without any
-  change of ours: the same image can pass on Friday and fail on Monday. Run it by hand from the
-  Actions tab (*Run workflow*) to check a fix. A failure of this run is the signal to update a
-  base image or a package.
+- **Weekly**: [`image-scan.yml`](../.github/workflows/image-scan.yml) builds the images of the
+  services, PostgreSQL and the proxy from `main` every Monday and scans them, because the database
+  of vulnerabilities moves without any change of ours: the same image can pass on Friday and fail on
+  Monday. Run it by hand from the Actions tab (*Run workflow*) to check a fix. A failure of this run
+  is the signal to update a base image or a package.
 - **Grype is pinned**: the script downloads one version of the release (`GRYPE_VERSION`) and
   checks its SHA-256 against the value written in the script, one for each platform, before it
   runs it; a download that does not match is deleted and the build fails. The script does not use
   a third-party action, so there is nothing more to pin by SHA. To update Grype, change the
   version and the four checksums (the `checksums.txt` of the release lists them) in the same pull
   request.
+- **The proxy** is the one container that faces the network, so it is held to the same rule: the
+  image of Caddy on Docker Hub carried dozens of fixable high and critical vulnerabilities (the
+  Alpine packages, and libraries compiled into the release binary), so
+  [`infra/caddy/Dockerfile`](../infra/caddy/Dockerfile) builds Caddy from its sources with the
+  versions of its libraries in `infra/caddy/go.mod`, on an Alpine that runs `apk upgrade`. The scan
+  of that image is a step of the Compose job, and the pull requests that touch `infra/` run it.
 - **What the images do about it**: the runtime stages run `apk upgrade --no-cache`, so that they
   carry the fixed packages of Alpine that were published after the base image, and the Node.js
   images remove npm, which the services never run and which carries its own dependencies.

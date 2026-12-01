@@ -21,6 +21,10 @@ type Ref string
 // ErrNotFound means the archive holds no file with that reference.
 var ErrNotFound = errors.New("archive: not found")
 
+// ErrTooLarge means the file is over the archive's size limit: storing it again will fail
+// again. Other Put errors may be transient (disk full, backend unreachable).
+var ErrTooLarge = errors.New("archive: file too large")
+
 // Archive stores files by content. Put is idempotent: storing the same bytes twice returns
 // the same reference and keeps one copy.
 type Archive interface {
@@ -64,7 +68,7 @@ func (m *Memory) Put(ctx context.Context, r io.Reader) (Ref, int64, error) {
 		return "", 0, fmt.Errorf("archive: read: %w", err)
 	}
 	if n > limit {
-		return "", 0, fmt.Errorf("archive: file larger than %d bytes", limit)
+		return "", 0, fmt.Errorf("%w: over %d bytes", ErrTooLarge, limit)
 	}
 	ref := Ref(hex.EncodeToString(hash.Sum(nil)))
 	m.mu.Lock()
