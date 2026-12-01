@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { extname, join, relative, sep } from "node:path";
 
@@ -34,17 +34,18 @@ interface File {
 export function loadFiles(root: string): Map<string, File> {
   const files = new Map<string, File>();
   const walk = (folder: string) => {
-    for (const name of readdirSync(folder)) {
-      const path = join(folder, name);
-      if (statSync(path).isDirectory()) {
+    // The kind of each entry comes with the listing: no separate check that could race the read.
+    for (const entry of readdirSync(folder, { withFileTypes: true })) {
+      const path = join(folder, entry.name);
+      if (entry.isDirectory()) {
         walk(path);
-        continue;
+      } else if (entry.isFile()) {
+        const url = `/${relative(root, path).split(sep).join("/")}`;
+        files.set(url, {
+          body: readFileSync(path),
+          type: TYPES[extname(entry.name)] ?? "application/octet-stream",
+        });
       }
-      const url = `/${relative(root, path).split(sep).join("/")}`;
-      files.set(url, {
-        body: readFileSync(path),
-        type: TYPES[extname(name)] ?? "application/octet-stream",
-      });
     }
   };
   walk(root);

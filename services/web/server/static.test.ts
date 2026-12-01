@@ -1,7 +1,11 @@
 // @vitest-environment node
+
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createStaticServer, SECURITY_HEADERS } from "./static.ts";
+import { createStaticServer, loadFiles, SECURITY_HEADERS } from "./static.ts";
 
 const files = new Map([
   ["/index.html", { body: Buffer.from('<div id="root"></div>'), type: "text/html; charset=utf-8" }],
@@ -65,5 +69,17 @@ describe("the static server of the console", () => {
 
   it("refuses to start without an index.html", () => {
     expect(() => createStaticServer({ service: "web", files: new Map() })).toThrow(/index\.html/);
+  });
+});
+
+describe("loadFiles", () => {
+  it("reads every file of the built console by its URL path, with its media type", () => {
+    const root = mkdtempSync(join(tmpdir(), "console-"));
+    mkdirSync(join(root, "assets"));
+    writeFileSync(join(root, "index.html"), "<div></div>");
+    writeFileSync(join(root, "assets", "app.js"), "x");
+    const files = loadFiles(root);
+    expect([...files.keys()].sort()).toEqual(["/assets/app.js", "/index.html"]);
+    expect(files.get("/assets/app.js")?.type).toBe("text/javascript; charset=utf-8");
   });
 });
