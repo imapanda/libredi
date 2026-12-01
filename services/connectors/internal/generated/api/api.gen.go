@@ -25,7 +25,7 @@ const (
 	AuditActionFlowUpdate           AuditAction = "flow.update"
 	AuditActionMappingCreate        AuditAction = "mapping.create"
 	AuditActionMappingVersionCreate AuditAction = "mapping-version.create"
-	AuditActionMcpTool              AuditAction = "mcp.tool"
+	AuditActionMcpCall              AuditAction = "mcp.call"
 	AuditActionPartnerCreate        AuditAction = "partner.create"
 	AuditActionPartnerUpdate        AuditAction = "partner.update"
 	AuditActionTokenCreate          AuditAction = "token.create"
@@ -53,7 +53,7 @@ func (e AuditAction) Valid() bool {
 		return true
 	case AuditActionMappingVersionCreate:
 		return true
-	case AuditActionMcpTool:
+	case AuditActionMcpCall:
 		return true
 	case AuditActionPartnerCreate:
 		return true
@@ -302,24 +302,6 @@ func (e MappingVersionStatus) Valid() bool {
 	case MappingVersionStatusPromoted:
 		return true
 	case MappingVersionStatusRetired:
-		return true
-	default:
-		return false
-	}
-}
-
-// Defines values for McpToolCallOutcome.
-const (
-	McpToolCallOutcomeError   McpToolCallOutcome = "error"
-	McpToolCallOutcomeSuccess McpToolCallOutcome = "success"
-)
-
-// Valid indicates whether the value is a known member of the McpToolCallOutcome enum.
-func (e McpToolCallOutcome) Valid() bool {
-	switch e {
-	case McpToolCallOutcomeError:
-		return true
-	case McpToolCallOutcomeSuccess:
 		return true
 	default:
 		return false
@@ -631,8 +613,10 @@ type AuditEntry struct {
 	TokenId    string `json:"tokenId"`
 	TokenName  string `json:"tokenName"`
 
-	// Via How the action came: the console (which says so in a `Libredi-Client: console` header),
-	// the MCP server, or the api called directly. Informative: the token is what proves who.
+	// Via How the action came: the console or the MCP server (which say so in a `Libredi-Client`
+	// header, `console` or `mcp`), or the api called directly. Informative: the token is what
+	// proves who. The api records every call marked `mcp`, under its token, and allows a token
+	// 300 of them a minute (429 beyond).
 	Via AuditVia `json:"via"`
 }
 
@@ -648,8 +632,10 @@ type AuditList struct {
 	NextCursor *string      `json:"nextCursor"`
 }
 
-// AuditVia How the action came: the console (which says so in a `Libredi-Client: console` header),
-// the MCP server, or the api called directly. Informative: the token is what proves who.
+// AuditVia How the action came: the console or the MCP server (which say so in a `Libredi-Client`
+// header, `console` or `mcp`), or the api called directly. Informative: the token is what
+// proves who. The api records every call marked `mcp`, under its token, and allows a token
+// 300 of them a minute (429 beyond).
 type AuditVia string
 
 // CreatedApiToken defines model for CreatedApiToken.
@@ -835,16 +821,6 @@ type MappingVersionStatus string
 type MappingVersionList struct {
 	Items []MappingVersion `json:"items"`
 }
-
-// McpToolCall defines model for McpToolCall.
-type McpToolCall struct {
-	Arguments map[string]interface{} `json:"arguments"`
-	Outcome   McpToolCallOutcome     `json:"outcome"`
-	Tool      string                 `json:"tool"`
-}
-
-// McpToolCallOutcome defines model for McpToolCall.Outcome.
-type McpToolCallOutcome string
 
 // Message defines model for Message.
 type Message struct {

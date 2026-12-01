@@ -25,7 +25,7 @@ export const AUDIT_ACTIONS: readonly Action[] = [
   "flow.promote",
   "alert-settings.save",
   "alert-settings.test",
-  "mcp.tool",
+  "mcp.call",
 ];
 const VIAS: readonly Via[] = ["console", "api", "mcp"];
 

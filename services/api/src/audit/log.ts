@@ -16,7 +16,7 @@ export const AUDIT_ACTIONS = [
   "flow.promote",
   "alert-settings.save",
   "alert-settings.test",
-  "mcp.tool",
+  "mcp.call",
 ] as const;
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
 export type AuditVia = "api" | "console" | "mcp";
@@ -76,16 +76,27 @@ export interface AuditLog {
 }
 
 /**
- * The audit log in memory: the most recent `capacity` entries, so that a long-running api does
- * not grow without bound. Lost on restart, like the rest of the in-memory configuration.
+ * Calls of the MCP server are kept apart from changes, by action: a header cannot move a change
+ * among them.
+ */
+const kindOf = (entry: AuditEntry) => (entry.action === "mcp.call" ? "mcp" : "changes");
+
+/**
+ * The audit log in memory: the most recent `capacity` changes and, apart, the most recent
+ * `mcpCapacity` calls of the MCP server, so that a long-running api does not grow without bound
+ * and a flood of reads through MCP never pushes a change out. Lost on restart, like the rest of
+ * the in-memory configuration.
  */
 export class MemoryAuditLog implements AuditLog {
   readonly #entries: AuditEntry[] = [];
   readonly #capacity: number;
+  readonly #mcpCapacity: number;
+  readonly #count = { changes: 0, mcp: 0 };
   readonly #now: () => Date;
 
-  constructor(options: { capacity?: number; now?: () => Date } = {}) {
+  constructor(options: { capacity?: number; mcpCapacity?: number; now?: () => Date } = {}) {
     this.#capacity = options.capacity ?? 10_000;
+    this.#mcpCapacity = options.mcpCapacity ?? 10_000;
     this.#now = options.now ?? (() => new Date());
   }
 
@@ -93,7 +104,15 @@ export class MemoryAuditLog implements AuditLog {
     const at = this.#now();
     const saved: AuditEntry = { ...entry, id: uuidv7(at.getTime()), at };
     this.#entries.push(saved);
-    if (this.#entries.length > this.#capacity) this.#entries.shift();
+    const kind = kindOf(saved);
+    this.#count[kind] += 1;
+    const capacity = kind === "mcp" ? this.#mcpCapacity : this.#capacity;
+    if (this.#count[kind] > capacity) {
+      // The oldest entry of the same kind goes: MCP calls and changes never evict each other.
+      const oldest = this.#entries.findIndex((other) => kindOf(other) === kind);
+      this.#entries.splice(oldest, 1);
+      this.#count[kind] -= 1;
+    }
     return saved;
   }
 
@@ -122,9 +141,10 @@ export class MemoryAuditLog implements AuditLog {
   }
 }
 
-/** How the request came: the console says so in a header; informative only. */
+/** How the request came: the console and the MCP server say so in a header; informative only. */
 export function viaOf(request: FastifyRequest): AuditVia {
-  return request.headers["libredi-client"] === "console" ? "console" : "api";
+  const client = request.headers["libredi-client"];
+  return client === "console" || client === "mcp" ? client : "api";
 }
 
 /**
@@ -164,10 +184,11 @@ const MAX_ARGUMENTS = 20;
 const MAX_ARGUMENT_LENGTH = 200;
 
 /**
- * The arguments of a tool call as the log keeps them: short strings, numbers and booleans. Text
- * longer than 200 characters, objects and lists are dropped, as content could hide in them.
+ * Parameters as the log keeps them: short strings, numbers and booleans. Text longer than 200
+ * characters, objects and lists are dropped, as content could hide in them.
  */
-export function shortArguments(args: { readonly [name: string]: unknown }): AuditDetails {
+export function shortArguments(args: unknown): AuditDetails {
+  if (args === null || typeof args !== "object") return {};
   const kept: Record<string, AuditValue> = {};
   for (const [name, value] of Object.entries(args).slice(0, MAX_ARGUMENTS)) {
     if (name.length > 64) continue;

@@ -273,7 +273,7 @@ export const en = {
   "audit.action.flow.promote": "Flow promoted",
   "audit.action.alert-settings.save": "Alert settings saved",
   "audit.action.alert-settings.test": "Test alert sent",
-  "audit.action.mcp.tool": "MCP tool called",
+  "audit.action.mcp.call": "Call through the MCP server",
   "error.title": "Something went wrong",
   "error.notFound": "This page does not exist.",
   "error.back": "Back to the dashboard",
