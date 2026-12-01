@@ -17,6 +17,7 @@ them. A service in any language reads these files; none of them is generated fro
 | [`secrets/`](secrets/README.md) | How a secret is sealed before it is stored (envelope encryption with AES-256-GCM, master keys from the environment), with test vectors | Every service that stores or opens endpoint credentials and keys, in TypeScript or in Go |
 | [`jobs/transport-deliver.schema.json`](jobs/transport-deliver.schema.json) | The payload of `transport.deliver` v1: send one archived file to one endpoint | The connectors service, queue `connectors_deliver` |
 | [`jobs/transport-result.schema.json`](jobs/transport-result.schema.json) | The payload of `transport.result` v1: the outcome of one delivery | The worker, queue `worker_events` |
+| [`jobs/dead-letter.schema.json`](jobs/dead-letter.schema.json) | The letter a dead-letter queue `<queue>_dlq` keeps of a job given up on: its id (a string), the job, the reason, the attempts | `@libredi/queue` and the connectors write it; `redrive` and operators read it |
 
 ## Rules
 
