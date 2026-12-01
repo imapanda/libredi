@@ -281,6 +281,33 @@ describe("the pipeline of the worker", () => {
       expect(store.transitions.get(id)).toHaveLength(3);
     });
 
+    it("sends the next step as a job of its own when it fails, keeping what the step before did", async () => {
+      const id = await receive("examples/flows/orders-to-csv/fixtures/po-0100.edi");
+      const local = new LocalTranslator(archive);
+      let down = true;
+      const flaky: Translator = {
+        runMapping: async (mapping, input) => {
+          if (down) throw new Error("503 Service Unavailable");
+          return local.runMapping(mapping, input);
+        },
+      };
+      const first = await work(flaky, new MemoryFlows([flow]), true);
+      // parse (and validation) done; map failed inside it, so it was sent as a job and retried.
+      expect(first.map((outcome) => outcome.result)).toEqual(["done", "retry"]);
+      expect(store.messages.get(id)?.state).toBe("validated");
+      down = false;
+      await db.query(`UPDATE pgmq.q_${MESSAGES_QUEUE} SET vt = clock_timestamp()`);
+      expect((await work(flaky, new MemoryFlows([flow]), true)).map((o) => o.result)).toEqual([
+        "done",
+      ]);
+      expect(store.transitions.get(id)?.map((t) => `${t.from}>${t.to}`)).toEqual([
+        "received>parsed",
+        "parsed>validated",
+        "validated>mapped",
+      ]);
+      expect(await deliveries()).toHaveLength(1);
+    });
+
     it("still fails a message the mapping cannot map at validated, with its error", async () => {
       flow = await ordersFlow([
         {
