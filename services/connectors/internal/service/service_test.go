@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -33,16 +34,19 @@ func TestTheExampleConfigurationIsValid(t *testing.T) {
 
 func TestLoadReportsMistakes(t *testing.T) {
 	cases := map[string]string{
-		"unknown key":          `{"archiveDir":"/a","endpoints":[],"archive_dir":"/b"}`,
-		"no archive":           `{"endpoints":[]}`,
-		"poll without intake":  `{"archiveDir":"/a","endpoints":[{"name":"f","kind":"folder","folder":{"dir":"/f"},"poll":{"interval":"10s"}}]}`,
-		"deliver without db":   `{"archiveDir":"/a","deliver":{},"endpoints":[]}`,
-		"duplicate endpoint":   `{"archiveDir":"/a","endpoints":[{"name":"f","kind":"folder","folder":{"dir":"/f"}},{"name":"f","kind":"folder","folder":{"dir":"/g"}}]}`,
-		"interval too short":   `{"archiveDir":"/a","intake":{"url":"http://api","environment":"test","token":{"env":"T"}},"endpoints":[{"name":"f","kind":"folder","folder":{"dir":"/f"},"poll":{"interval":"10ms"}}]}`,
-		"kind and section":     `{"archiveDir":"/a","endpoints":[{"name":"f","kind":"sftp","folder":{"dir":"/f"}}]}`,
-		"sftp without hostkey": `{"archiveDir":"/a","endpoints":[{"name":"s","kind":"sftp","sftp":{"host":"h","user":"u","password":{"env":"P"}},"push":{"dir":"/in"}}]}`,
-		"bad name":             `{"archiveDir":"/a","endpoints":[{"name":"Bad Name","kind":"folder","folder":{"dir":"/f"}}]}`,
-		"interval not string":  `{"archiveDir":"/a","endpoints":[{"name":"f","kind":"folder","folder":{"dir":"/f"},"poll":{"interval":30}}]}`,
+		"unknown key":            `{"archiveDir":"/a","endpoints":[],"archive_dir":"/b"}`,
+		"no archive":             `{"endpoints":[]}`,
+		"poll without intake":    `{"archiveDir":"/a","endpoints":[{"name":"f","kind":"folder","folder":{"dir":"/f"},"poll":{"interval":"10s"}}]}`,
+		"deliver without db":     `{"archiveDir":"/a","deliver":{},"endpoints":[]}`,
+		"duplicate endpoint":     `{"archiveDir":"/a","endpoints":[{"name":"f","kind":"folder","folder":{"dir":"/f"}},{"name":"f","kind":"folder","folder":{"dir":"/g"}}]}`,
+		"interval too short":     `{"archiveDir":"/a","intake":{"url":"http://api","environment":"test","token":{"env":"T"}},"endpoints":[{"name":"f","kind":"folder","folder":{"dir":"/f"},"poll":{"interval":"10ms"}}]}`,
+		"kind and section":       `{"archiveDir":"/a","endpoints":[{"name":"f","kind":"sftp","folder":{"dir":"/f"}}]}`,
+		"sftp without hostkey":   `{"archiveDir":"/a","endpoints":[{"name":"s","kind":"sftp","sftp":{"host":"h","user":"u","password":{"env":"P"}},"push":{"dir":"/in"}}]}`,
+		"bad name":               `{"archiveDir":"/a","endpoints":[{"name":"Bad Name","kind":"folder","folder":{"dir":"/f"}}]}`,
+		"interval not string":    `{"archiveDir":"/a","endpoints":[{"name":"f","kind":"folder","folder":{"dir":"/f"},"poll":{"interval":30}}]}`,
+		"gateway without intake": `{"archiveDir":"/a","endpoints":[],"sftpGateway":{"username":"sftpgo","password":{"env":"P"}}}`,
+		"gateway without user":   `{"archiveDir":"/a","intake":{"url":"http://api","environment":"test","token":{"env":"T"}},"endpoints":[],"sftpGateway":{"password":{"env":"P"}}}`,
+		"gateway without secret": `{"archiveDir":"/a","intake":{"url":"http://api","environment":"test","token":{"env":"T"}},"endpoints":[],"sftpGateway":{"username":"sftpgo"}}`,
 	}
 	for name, body := range cases {
 		path := filepath.Join(t.TempDir(), "c.json")
@@ -271,4 +275,73 @@ func resultSchema(t *testing.T) *jsonschema.Schema {
 		t.Fatal(err)
 	}
 	return sch
+}
+
+// SFTPGo's upload action reaches the hook through the service's handler: wrong credentials
+// are refused, an upload is archived and handed to the intake with the partner of its user,
+// and every other path still goes to the base handler.
+func TestServiceServesTheSFTPGoHook(t *testing.T) {
+	dir := t.TempDir()
+	fake := &fakeIntake{archive: &archive.Filesystem{Root: dir}}
+	apiSrv := httptest.NewServer(fake)
+	defer apiSrv.Close()
+	cfg := &Config{
+		ArchiveDir:  dir,
+		Intake:      &IntakeConfig{URL: apiSrv.URL, Token: secret.Ref{Env: "INTAKE_TOKEN"}, Environment: "test"},
+		Endpoints:   []Endpoint{},
+		SFTPGateway: &SFTPGatewayConfig{Username: "sftpgo", Password: secret.Ref{Env: "HOOK_PASSWORD"}, Partners: map[string]string{"retail": "7"}},
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{"INTAKE_TOKEN": "intake-token", "HOOK_PASSWORD": "hook-secret"}
+	svc, err := New(context.Background(), cfg, func(k string) string { return env[k] }, slog.New(slog.DiscardHandler), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	base := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
+	srv := httptest.NewServer(svc.Handler(base))
+	defer srv.Close()
+
+	upload := func(password string) *http.Response {
+		t.Helper()
+		var body strings.Builder
+		form := multipart.NewWriter(&body)
+		_ = form.WriteField("user", "retail")
+		_ = form.WriteField("path", "/in/orders.edi")
+		part, _ := form.CreateFormFile("file", "orders.edi")
+		_, _ = io.WriteString(part, "UNA:+.? 'UNB+UNOC:3'")
+		_ = form.Close()
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+HookPath, strings.NewReader(body.String()))
+		req.Header.Set("Content-Type", form.FormDataContentType())
+		req.SetBasicAuth("sftpgo", password)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		return resp
+	}
+	if got := upload("wrong").StatusCode; got != http.StatusUnauthorized {
+		t.Fatalf("wrong password: %d", got)
+	}
+	if got := upload("hook-secret").StatusCode; got != http.StatusOK {
+		t.Fatalf("upload: %d", got)
+	}
+	fake.mu.Lock()
+	received := fake.received
+	fake.mu.Unlock()
+	if len(received) != 1 || received[0].PartnerId == nil || *received[0].PartnerId != "7" ||
+		received[0].EndpointId == nil || *received[0].EndpointId != "sftp-gateway" {
+		t.Fatalf("intake got %+v", received)
+	}
+	resp, err := http.Get(srv.URL + "/healthz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusTeapot {
+		t.Fatalf("other paths: %d", resp.StatusCode)
+	}
 }
