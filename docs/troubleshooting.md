@@ -1,0 +1,79 @@
+# Troubleshooting
+
+What to do when something goes wrong with what Libredi can do today: installing, checking an
+EDIFACT file, testing a mapping, the local MCP server and the Compose stack. Each entry starts
+from what you see. For the meaning of every validation code, see the
+[catalogue of validation errors](validation-errors.md); for the limits of the mapping sandbox, the
+[mapping runner](../packages/mapping/README.md#what-a-mapping-cannot-do).
+
+## Installing
+
+| You see | Cause | Fix |
+| --- | --- | --- |
+| `ERR_PNPM_UNSUPPORTED_ENGINE` on `pnpm install` | Another major version of Node.js or pnpm than the pinned ones (`engine-strict`) | Install Node.js 26.12.1 and pnpm 12.15.0 ([development](development.md#prerequisites)) |
+| `sh: tsc: not found`, `vitest: not found` | The install stopped before the end | Fix the error of `pnpm install` and run it again |
+| A dependency newer than a week is not installed | `minimumReleaseAge`: pnpm ignores versions published less than 7 days ago | Wait, or pin the older version; this cooldown is a protection, not a fault |
+| `POSTGRES_PASSWORD` is required, when starting Compose | No `.env`, or no password in it | `scripts/init-env.sh` |
+
+## `libredi inspect` (checking an EDIFACT file)
+
+Exit status 0: no error; 1: the file has errors; 2: the command line is wrong; 3: a file, a
+registry or a document of overrides cannot be read or is not valid; 4: anything else.
+
+| You see | Cause | Fix |
+| --- | --- | --- |
+| `No registry: only the file and its envelopes were checked` | No `--registry`: there is no default one | Build the registry of your directories once ([registry generator](registry-generator.md)) and give its folder with `--registry` |
+| `MESSAGE_NOT_CHECKED` warning | The registries given do not describe the directory of the message (`D.96A`, `D.01B`...) | Build and give the registry of that directory |
+| Exit status 3 naming a registry | Not a registry of `contracts/registry`, two registries for one directory, or a file that is not JSON | Give the folder `libredi registry build` wrote, or one file per directory |
+| Exit status 3 naming overrides | The document does not follow `contracts/overrides`, or names what the registry does not have | Read the problems shown (up to three) and [Partner overrides](partner-overrides.md) |
+| `INVALID_CHARACTER` | A character the character set of UNB does not allow: lowercase in UNOA, an accent in UNOA or UNOB, broken UTF-8 in UNOW | Ask the partner which character set it sends, and check that UNB says the same (UNOC for accents) |
+| `UNEXPECTED_END_OF_FILE` | The file is cut off | Get the whole file again: a transfer stopped, or a mail client cut it |
+| `UNT_COUNT_MISMATCH`, `UNZ_COUNT_MISMATCH` | A count in the trailer is wrong | A tool of the partner counts wrongly; their hint says how to count |
+| `UNZ_REFERENCE_MISMATCH`, `UNT_REFERENCE_MISMATCH` | The trailer does not close what the header opened | The partner's software reuses or mixes references |
+| `UNKNOWN_CODE` that the partner uses on purpose | The partner adds codes of its own | Allow them in the partner's [overrides](partner-overrides.md), not in the registry |
+| Strange characters in the output of the terminal | A value that holds control characters | They are shown as `?` on purpose, so that a file cannot act on your terminal; `--json` gives the exact value |
+
+## `libredi test` (testing a mapping)
+
+Exit status 0: every fixture passes; 1: a fixture fails; 2: the command line is wrong; 3: the
+mapping cannot be read, is not YAML, does not follow its schema, or has an expression that does
+not parse or calls an unavailable function; 4: anything else.
+
+| You see | Cause | Fix |
+| --- | --- | --- |
+| `not a valid mapping: ...` | The file does not follow `mapping.schema.json`; the message names the place | Start the file with `# yaml-language-server: $schema=...` so that your editor shows the problem as you type |
+| `INVALID_EXPRESSION` | An expression is not valid JSONata | The position in the message points at the character; a quote or a bracket is often missing |
+| `UNAVAILABLE_FUNCTION` | `$eval`, `$now`, `$millis`, `$random` or `$shuffle` | A mapping must depend on its input alone: pass a date in through the input |
+| `EXPRESSION_FAILED` | An expression failed: `$error`, `$number` of something that is not a number, a function given a wrong value | Read the message and the field; `$number("")` fails, so test `$exists` first or use `??` |
+| `TIMEOUT`, `TOO_DEEP`, `TOO_LONG`, `OUT_OF_MEMORY` | A limit of the sandbox | A recursion without end, a range such as `[1..n]` with a huge `n`, a string built in a loop; rewrite the expression |
+| `lines[1]: missing, expected ...` | The output has nothing where the fixture expects a value | The expression gave nothing: a wrong path, a qualifier that does not match, a hyphen without backticks (`` `order-number` ``) |
+| `... not expected, got ...` | The output has a value the fixture does not expect | Update the fixture if the value is right, or filter the expression |
+| `expected "10", got 10` | A number where the target is text, or the other way round | Canonical amounts and quantities are text: do not use `$number` there |
+| A lookup never matches | YAML read a key as a number (`01` becomes `1`) | Quote every key and value of a lookup table |
+| `Low confidence, to review before promotion: ...` | Fields of `low` confidence | Not an error: a person reviews them, then raises or removes the confidence |
+
+## Local MCP server
+
+| You see | Cause | Fix |
+| --- | --- | --- |
+| The assistant does not list the tools, or says the server failed | Node.js is not 26, or a path in the configuration is relative | Use absolute paths, and the absolute path of Node.js 26 in Claude Desktop ([local MCP server](mcp-local.md)) |
+| `... is outside the folders this server may read` | The file is not inside a folder the server was started with | Start the server with that folder, or copy the file into one |
+| `... does not exist or cannot be read` | A wrong path, or a relative path that no folder of the server has | Give an absolute path, or one relative to a folder of the server |
+| Accents are wrong in a file given as content | Content is read as UTF-8 | Give a file that is not UTF-8 (UNOC is Latin-1) by path |
+
+## The Compose stack
+
+| You see | Cause | Fix |
+| --- | --- | --- |
+| HTTP 421 Misdirected Request | The host name of the request is not in `LIBREDI_HOSTS` | Add it to `.env` and restart the proxy: `docker compose up --wait` |
+| `curl: (7) Failed to connect to 127.0.0.1 port 8080` | The stack is not up, or `LIBREDI_PORT` is another port | `docker compose ps`; check `.env` |
+| `port is already allocated` | Another program uses `LIBREDI_PORT` | Choose another port in `.env` |
+| A service stays `unhealthy` | It cannot reach PostgreSQL, or failed to start | `docker compose logs <service>`: each service logs JSON lines with the reason |
+| The database password was lost | `.env` was deleted after the first start | The data volume keeps the old password: restore `.env` from a backup, or start again with `docker compose down --volumes` (which deletes the data) |
+
+## Still stuck
+
+Search the [issues](https://github.com/imapanda/libredi/issues) and the
+[discussions](https://github.com/imapanda/libredi/discussions), and open one with the command, the
+exit status and the message. Never attach a real partner file: make an anonymized copy that shows
+the problem. A vulnerability goes to the private channel of [SECURITY.md](../SECURITY.md).

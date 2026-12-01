@@ -17,8 +17,45 @@ import {
   throwIfAny,
   validateSchema,
 } from "./layout.ts";
-import { FileAssembler, joinFiles, renderRecords } from "./records.ts";
+import { FileAssembler, joinFiles, type ReadRecord, renderRecords } from "./records.ts";
 import type { DecimalMark, JsonObject } from "./values.ts";
+
+/**
+ * What a text value that a spreadsheet would read as a formula becomes: `quote` (the default) puts
+ * an apostrophe in front of it, `reject` refuses the document, `none` writes it as it is, for an ERP
+ * that never opens the files in a spreadsheet.
+ */
+export type FormulaGuard = "quote" | "reject" | "none";
+
+/**
+ * A text value that starts, after any apostrophes, with a character a spreadsheet reads as the
+ * start of a formula (OWASP, "CSV injection"). The apostrophes are counted so that writing and
+ * reading stay exact: `'=x` is written `''=x` and read back as `'=x`.
+ */
+const FORMULA = /^'*[=+\-@\t\r]/;
+
+/** Applies the guard of a format to a text value about to be written. */
+export function guardFormula(guard: FormulaGuard, text: string, where: Position): string {
+  if (guard === "none" || !FORMULA.test(text)) return text;
+  if (guard === "quote") return `'${text}`;
+  throw new FormatError(
+    `starts with ${describeCharacter(text, text.search(/[^']/))}, which a spreadsheet would read as a formula; the format refuses it (formulaGuard: reject)`,
+    where,
+  );
+}
+
+/**
+ * The text value a guarded cell held before `quote`: one apostrophe less, and only in front of
+ * apostrophes and then a character that starts a formula (`'=1+1`, `''@x`). Anything else is kept:
+ * `'s-Hertogenbosch` stays as it is.
+ */
+export function unguardFormula(text: string): string {
+  return text.startsWith("'") && FORMULA.test(text) ? text.slice(1) : text;
+}
+
+/** Whether the guard applies to a column: text from the document, not a constant or a number. */
+export const isGuarded = (column: Column): boolean =>
+  column.type === "string" && column.value === undefined;
 
 /** A CSV file of a format, with its defaults filled in. */
 export interface CsvFile extends RecordFile {
@@ -36,6 +73,12 @@ export interface CsvFormat {
   quote: string;
   quoting: "minimal" | "all" | "none";
   decimalMark: DecimalMark;
+  formulaGuard: FormulaGuard;
+  /**
+   * Whether a reader removes the apostrophe that `quote` put in front of a formula. Off by
+   * default: the files Libredi reads are written by the ERP, whose values are kept as they are.
+   */
+  unquoteFormulaGuard: boolean;
   files: CsvFile[];
 }
 
@@ -71,6 +114,8 @@ export function loadCsvFormat(config: unknown): CsvFormat {
     quote: raw.quote ?? '"',
     quoting: raw.quoting ?? "minimal",
     decimalMark,
+    formulaGuard: raw.formulaGuard ?? "quote",
+    unquoteFormulaGuard: raw.unquoteFormulaGuard ?? false,
     files: raw.files.map((file) => ({
       name: file.name,
       header: file.header ?? false,
@@ -143,7 +188,15 @@ export function renderCsv(format: CsvFormat, documents: readonly unknown[]): Ren
       );
     }
     for (const rendered of renderRecords(file, documents)) {
-      add(rendered.cells, (index) => rendered.cellWhere[index] ?? rendered.where);
+      const where = (index: number) => rendered.cellWhere[index] ?? rendered.where;
+      const columns = rendered.record.columns;
+      const cells = rendered.cells.map((cell, index) => {
+        const column = columns[index];
+        return column && isGuarded(column)
+          ? guardFormula(format.formulaGuard, cell, where(index))
+          : cell;
+      });
+      add(cells, where);
     }
     const text = lines.length === 0 ? "" : lines.join(eol) + eol;
     refuseBomLike(text, format.encoding, { file: file.name, line: 1, character: 1 });
@@ -261,6 +314,88 @@ function matchRecord(file: CsvFile, row: Row, where: Position): RecordType {
 }
 
 /**
+ * Reads one file of a CSV format into its records, in the order of the file, without making
+ * documents of them: each record has its type and the text of each of its columns, as written.
+ * Stops at the first thing the format does not allow, with a FormatError and its position.
+ */
+export function* readCsvRecords(
+  format: CsvFormat,
+  file: CsvFile,
+  bytes: Uint8Array,
+): Generator<ReadRecord<Column>> {
+  const { text, offsetOf } = decode(bytes, format.encoding, file.name);
+  const at = (index: number, line: number, lineStart: number): Position => ({
+    file: file.name,
+    line,
+    character: [...text.slice(lineStart, index)].length + 1,
+    offset: offsetOf(index),
+  });
+  let first = true;
+  for (const row of parseRows(text, format, at)) {
+    const cellAt = (index: number) =>
+      at(row.starts[index] ?? 0, row.lines[index] ?? row.line, row.lineStarts[index] ?? 0);
+    const where = cellAt(0);
+    if (
+      row.cells.length === 1 &&
+      row.cells[0] === "" &&
+      text[row.starts[0] ?? 0] !== format.quote
+    ) {
+      throw new FormatError("is empty", {
+        file: file.name,
+        line: row.line,
+        character: 1,
+        offset: where.offset ?? 0,
+      });
+    }
+    if (first && file.header) {
+      first = false;
+      const columns = (file.records[0] as RecordType).columns;
+      columns.forEach((column, index) => {
+        if (row.cells[index] !== column.name) {
+          throw new FormatError(
+            `the header has ${JSON.stringify(row.cells[index] ?? "nothing")} where the format expects ${JSON.stringify(column.name)}`,
+            cellAt(Math.min(index, row.cells.length - 1)),
+          );
+        }
+      });
+      if (row.cells.length > columns.length) {
+        throw new FormatError(
+          `the header has ${row.cells.length} names, the format ${columns.length}`,
+          cellAt(columns.length),
+        );
+      }
+      continue;
+    }
+    first = false;
+    const record = matchRecord(file, row, where);
+    if (row.cells.length !== record.columns.length) {
+      throw new FormatError(
+        `has ${row.cells.length} values, record type ${record.name} has ${record.columns.length} columns`,
+        { ...where, record: record.name },
+      );
+    }
+    yield {
+      record,
+      cells: row.cells.map((cell, index) => {
+        const column = record.columns[index];
+        return format.unquoteFormulaGuard && column && isGuarded(column)
+          ? unguardFormula(cell)
+          : cell;
+      }),
+      where: { ...where, record: record.name },
+      cellWhere: (index) => ({
+        ...cellAt(index),
+        record: record.name,
+        column: record.columns[index]?.name ?? "",
+      }),
+    };
+  }
+  if (first && file.header) {
+    throw new FormatError("the header line is missing", { file: file.name, line: 1, offset: 0 });
+  }
+}
+
+/**
  * Reads the files of a CSV format back into documents, one per document they hold, in the order
  * of the first file. `files` maps the name of each file of the format to its bytes. Anything the
  * format does not allow is an error with its position; nothing is guessed.
@@ -277,72 +412,8 @@ export function readCsv(
   const assemblers = format.files.map((file) => {
     const bytes = Object.hasOwn(files, file.name) ? files[file.name] : undefined;
     if (!bytes) throw new FormatError("is missing", { file: file.name });
-    const { text, offsetOf } = decode(bytes, format.encoding, file.name);
-    const at = (index: number, line: number, lineStart: number): Position => ({
-      file: file.name,
-      line,
-      character: [...text.slice(lineStart, index)].length + 1,
-      offset: offsetOf(index),
-    });
     const assembler = new FileAssembler<Column>(file);
-    let first = true;
-    for (const row of parseRows(text, format, at)) {
-      const cellAt = (index: number) =>
-        at(row.starts[index] ?? 0, row.lines[index] ?? row.line, row.lineStarts[index] ?? 0);
-      const where = cellAt(0);
-      if (
-        row.cells.length === 1 &&
-        row.cells[0] === "" &&
-        text[row.starts[0] ?? 0] !== format.quote
-      ) {
-        throw new FormatError("is empty", {
-          file: file.name,
-          line: row.line,
-          character: 1,
-          offset: where.offset ?? 0,
-        });
-      }
-      if (first && file.header) {
-        first = false;
-        const columns = (file.records[0] as RecordType).columns;
-        columns.forEach((column, index) => {
-          if (row.cells[index] !== column.name) {
-            throw new FormatError(
-              `the header has ${JSON.stringify(row.cells[index] ?? "nothing")} where the format expects ${JSON.stringify(column.name)}`,
-              cellAt(Math.min(index, row.cells.length - 1)),
-            );
-          }
-        });
-        if (row.cells.length > columns.length) {
-          throw new FormatError(
-            `the header has ${row.cells.length} names, the format ${columns.length}`,
-            cellAt(columns.length),
-          );
-        }
-        continue;
-      }
-      first = false;
-      const record = matchRecord(file, row, where);
-      if (row.cells.length !== record.columns.length) {
-        throw new FormatError(
-          `has ${row.cells.length} values, record type ${record.name} has ${record.columns.length} columns`,
-          { ...where, record: record.name },
-        );
-      }
-      assembler.add({
-        record,
-        cells: row.cells,
-        where: { ...where, record: record.name },
-        cellWhere: (index) => ({
-          ...cellAt(index),
-          record: record.name,
-          column: record.columns[index]?.name ?? "",
-        }),
-      });
-    }
-    if (first && file.header) {
-      throw new FormatError("the header line is missing", { file: file.name, line: 1, offset: 0 });
-    }
+    for (const read of readCsvRecords(format, file, bytes)) assembler.add(read);
     return assembler;
   });
   return joinFiles(assemblers);
