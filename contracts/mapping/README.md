@@ -48,14 +48,15 @@ by the structure of the message in the registry of its directory, so that both d
 ```yaml
 interchange: { sender: { id: "9520000000011", qualifier: "14" }, reference: IC000108, ... }
 message: { reference: "1", type: ORDRSP, version: D, release: 96A, agency: UN }
-BGM: { e1: { c1: "231" }, e2: { c1: ORS-0100 }, e3: "29" }
+BGM: { e1: { c1: "231" }, e2: ORS-0100, e3: "29" }
 DTM:
   - { e1: { c1: "137", c2: "20301016", c3: "102" } }
-SG2:
+SG3:
   - NAD: { e1: BY, e2: { c1: "9520000000011", c3: "9" } }
-SG27:
+SG26:
   - LIN: { e1: "1", e2: "5", e3: { c1: "9520000010010", c2: EN } }
     QTY: [{ e1: { c1: "21", c2: "12", c3: PCE } }]
+    SG30: [{ PRI: { e1: { c1: AAA, c2: "1.00" } } }]
 UNS: { e1: S }
 ```
 

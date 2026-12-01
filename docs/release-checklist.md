@@ -23,6 +23,11 @@ the tag cannot be moved or deleted afterwards, so the checks come first.
       there and the stack healthy. (Manual until an upgrade test runs in CI.)
 - [ ] **Fresh install** with `scripts/install.sh --version main` on a new **amd64** server and a
       new **arm64** server: the script finishes and `/api/healthz` answers.
+- [ ] **Reference flows against the real directories**: the tests run the flows of
+      `examples/flows` against the hand-written registry of the corpus, not against UN/EDIFACT. Build
+      the registries (`libredi registry build`), then convert the fixture of each flow with them
+      (`libredi convert`, with the `--reference` and `--prepared-at` of its `flow.yaml` for an
+      outbound flow): each must give its expected file, byte for byte.
 - [ ] **Documentation**: the install guide, the troubleshooting guide and the READMEs describe
       what the release does; nothing promises what does not exist.
 - [ ] **No real data**: no partner file, registry built from the UN/ECE directories or secret in

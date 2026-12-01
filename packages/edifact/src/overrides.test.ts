@@ -59,11 +59,11 @@ describe("a rule of a document changes what is valid", () => {
 
   it("makes a data element shorter, or of another type", () => {
     const shorter: OverridesView = { directory: D96A, dataElements: { "1004": { maxLength: 5 } } };
-    expect(rows(MINIMAL, shorter)).toEqual([["VALUE_TOO_LONG", "error", 3, "BGM", 2, 1]]);
+    expect(rows(MINIMAL, shorter)).toEqual([["VALUE_TOO_LONG", "error", 3, "BGM", 2, null]]);
     const numeric: OverridesView = { directory: D96A, dataElements: { "1004": { type: "n" } } };
-    expect(rows(MINIMAL, numeric)).toEqual([["INVALID_DATA_TYPE", "error", 3, "BGM", 2, 1]]);
+    expect(rows(MINIMAL, numeric)).toEqual([["INVALID_DATA_TYPE", "error", 3, "BGM", 2, null]]);
     const longer: OverridesView = { directory: D96A, dataElements: { "1004": { minLength: 8 } } };
-    expect(rows(MINIMAL, longer)).toEqual([["VALUE_TOO_SHORT", "error", 3, "BGM", 2, 1]]);
+    expect(rows(MINIMAL, longer)).toEqual([["VALUE_TOO_SHORT", "error", 3, "BGM", 2, null]]);
   });
 
   it("makes a data element longer: what the directory refuses, the partner may send", () => {
@@ -137,7 +137,7 @@ describe("a rule of a document changes what is valid", () => {
     expect(rows(twice)).toEqual([]);
     const once: OverridesView = {
       directory: D96A,
-      messages: { ORDERS: { nodes: { "SG28/QTY": { maxOccurs: 1 } } } },
+      messages: { ORDERS: { nodes: { "SG25/QTY": { maxOccurs: 1 } } } },
     };
     expect(rows(twice, once)).toEqual([["TOO_MANY_REPETITIONS", "error", 9, "QTY", null, null]]);
     // Only the QTY directly in that group: the same tag elsewhere is another node.
@@ -213,7 +213,7 @@ describe("several documents and other directories", () => {
     const first: OverridesView = { directory: D96A, dataElements: { "1004": { maxLength: 5 } } };
     const second: OverridesView = { directory: D96A, dataElements: { "1004": { maxLength: 10 } } };
     expect(rows(MINIMAL, first, second)).toEqual([]);
-    expect(rows(MINIMAL, second, first)).toEqual([["VALUE_TOO_LONG", "error", 3, "BGM", 2, 1]]);
+    expect(rows(MINIMAL, second, first)).toEqual([["VALUE_TOO_LONG", "error", 3, "BGM", 2, null]]);
   });
 
   it("are for one directory: the agency, the version and the release all count", () => {
@@ -312,7 +312,7 @@ describe("several documents and other directories", () => {
     const rules = (specific: number): OverridesView => ({
       directory: D96A,
       messages: {
-        ORDERS: { nodes: { QTY: { maxOccurs: 5 }, "SG28/QTY": { maxOccurs: specific } } },
+        ORDERS: { nodes: { QTY: { maxOccurs: 5 }, "SG25/QTY": { maxOccurs: specific } } },
       },
     });
     expect(rows(twice, rules(2)).map((r) => r[0])).toEqual(["TOO_MANY_REPETITIONS"]);
@@ -425,7 +425,7 @@ describe("a document that does not fit the registry", () => {
           tag("ORDERS", "ORDRSP"),
           fc.record({
             nodes: section(
-              fc.constantFrom("DTM", "SG2", "SG28", "SG28/QTY", "SG1/NAD", "NOPE"),
+              fc.constantFrom("DTM", "SG2", "SG25", "SG25/QTY", "SG1/NAD", "NOPE"),
               ofNode,
             ),
           }),
