@@ -49,6 +49,8 @@ export async function createApiServer(
           duplicates: storage.duplicates,
           messages: storage.messages,
           queue: storage.queue,
+          // The direction and the partner of a file, from the endpoint it came through (#326).
+          endpoints: storage.endpoints,
         });
   const adminToken = env["LIBREDI_ADMIN_TOKEN"];
   if (adminToken !== undefined && adminToken !== "") {
