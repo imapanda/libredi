@@ -2,22 +2,23 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:libredi:schema:job:transport.result:1",
   "title": "Transport result job payload",
-  "description": "Payload of the transport.result job, version 1: the outcome of one transport.deliver job, sent by the connectors service on the worker_events queue in the same transaction as the end of the delivery job, so a result is never lost and never sent twice. The worker moves the message to delivered or failed. The error carries a code and a generic text only, never data from the file or the partner's answer.",
+  "description": "Payload of the transport.result job, version 1: what became of one transport.deliver job. The connectors service sends it on the worker_events queue, in the transaction that ends the delivery job, so that a result exists if and only if the delivery is over. The envelope's messageId is the message the delivered file belongs to. The worker applies the transition: once every file of the message is delivered, mapped to delivered; on a failure, to failed with the error. The connectors never change the state of a message themselves (ADR 10).",
   "type": "object",
-  "required": ["messageId", "deliveryId", "outcome", "at", "attempt"],
-  "additionalProperties": false,
+  "required": ["deliveryId", "archiveSha256", "outcome", "at", "attempt"],
   "properties": {
-    "messageId": {
-      "description": "The message that was delivered, as in the envelope.",
-      "type": "string",
-      "format": "uuid"
-    },
     "deliveryId": {
-      "description": "The deliveryId of the transport.deliver job this result ends.",
+      "description": "The delivery: the id of the transport.deliver job in the connectors_deliver queue, as text. The same in every result of that delivery, so that the worker applies a result once.",
       "type": "string",
-      "format": "uuid"
+      "minLength": 1,
+      "maxLength": 100
+    },
+    "archiveSha256": {
+      "description": "The file delivered, as the transport.deliver job named it: a message can have several files (several ERP files, or a CONTRL sent back).",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
     },
     "outcome": {
+      "description": "delivered: the endpoint took the file. failed: the connectors gave up (the attempts ran out, or the endpoint refused it for good).",
       "enum": ["delivered", "failed"]
     },
     "at": {
@@ -26,50 +27,50 @@
       "format": "date-time"
     },
     "attempt": {
-      "description": "The attempt of the delivery job that ended it.",
+      "description": "The attempt of the delivery job that ended it, 1 for the first.",
       "type": "integer",
       "minimum": 1
     },
     "error": {
-      "description": "Why the delivery failed; present only when outcome is failed.",
+      "description": "Why it failed, for outcome failed: a code and a message in plain language, without secrets.",
       "type": "object",
       "required": ["code", "message"],
-      "additionalProperties": false,
       "properties": {
         "code": {
-          "enum": [
-            "unknown_endpoint",
-            "invalid_job",
-            "file_unavailable",
-            "conflict",
-            "rejected",
-            "unreachable",
-            "worker_stopped"
-          ]
+          "type": "string",
+          "pattern": "^[A-Z][A-Z0-9_]{0,63}$"
         },
         "message": {
           "type": "string",
-          "maxLength": 200
+          "minLength": 1,
+          "maxLength": 2000
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "outcome": {
+            "const": "failed"
+          }
+        },
+        "required": ["outcome"]
+      },
+      "then": {
+        "properties": {
+          "error": true
+        },
+        "required": ["error"]
+      },
+      "else": {
+        "properties": {
+          "error": false
         }
       }
     }
-  },
-  "if": {
-    "properties": {
-      "outcome": {
-        "const": "failed"
-      }
-    }
-  },
-  "then": {
-    "properties": {
-      "error": true
-    },
-    "required": ["error"]
-  },
-  "else": {
-    "properties": {
-      "error": false
-    }
-  }
+  ],
+  "additionalProperties": false
 }

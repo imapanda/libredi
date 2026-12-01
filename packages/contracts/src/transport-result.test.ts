@@ -13,35 +13,38 @@ const payload = ajv.compile(
 const example = loadJson("jobs/examples/transport-result.json") as {
   payload: Record<string, unknown>;
 };
-const delivered = { ...example.payload, outcome: "delivered" } as Record<string, unknown>;
-delete delivered["error"];
 
 describe("contracts/jobs/transport-result.schema.json", () => {
-  it("accepts the documented failure, in a valid envelope", () => {
+  it("accepts the documented example, in a valid envelope", () => {
     expect(envelope(example), JSON.stringify(envelope.errors)).toBe(true);
     expect(payload(example.payload), JSON.stringify(payload.errors)).toBe(true);
   });
 
-  it("accepts a delivery without an error", () => {
-    expect(payload(delivered), JSON.stringify(payload.errors)).toBe(true);
+  it("accepts a delivery that succeeded, without an error", () => {
+    const { error: _error, ...rest } = example.payload;
+    expect(payload({ ...rest, outcome: "delivered", attempt: 1 })).toBe(true);
   });
 
-  it.each(["messageId", "deliveryId", "outcome", "at", "attempt"])(
+  it.each(["deliveryId", "archiveSha256", "outcome", "at", "attempt"])(
     "rejects a payload without %s",
     (field) => {
-      const { [field]: _removed, ...rest } = delivered;
+      const { [field]: _removed, ...rest } = example.payload;
       expect(payload(rest)).toBe(false);
     },
   );
 
   it.each([
-    ["a failure without an error", { ...example.payload, error: undefined }],
-    ["a delivery with an error", { ...example.payload, outcome: "delivered" }],
-    ["an unknown outcome", { ...delivered, outcome: "sent" }],
-    ["an unknown error code", { ...example.payload, error: { code: "boom", message: "x" } }],
-    ["an attempt of 0", { ...delivered, attempt: 0 }],
-    ["an extra property", { ...delivered, file: "UNH+1" }],
-  ])("rejects %s", (_label, value) => {
-    expect(payload(JSON.parse(JSON.stringify(value)))).toBe(false);
+    ["a failure without its error", { error: undefined }],
+    ["a success with an error", { outcome: "delivered" }],
+    ["an outcome that is not one", { outcome: "sent" }],
+    ["an attempt of 0", { attempt: 0 }],
+    ["a time that is not a date-time", { at: "yesterday" }],
+    ["an error code in lower case", { error: { code: "auth", message: "refused" } }],
+    ["an upper-case file reference", { archiveSha256: "A".repeat(64) }],
+  ])("rejects %s", (_label, override) => {
+    const changed = { ...example.payload, ...override } as Record<string, unknown>;
+    for (const [key, value] of Object.entries(changed))
+      if (value === undefined) delete changed[key];
+    expect(payload(changed)).toBe(false);
   });
 });

@@ -54,7 +54,7 @@ drop-folder file moved to `done/`, or the mail flagged.
 
 The api or the worker enqueues a `transport.deliver` job
 ([schema](../contracts/jobs/transport-deliver.schema.json)) on `connectors_deliver`, with
-a `deliveryId`, the endpoint, the file name and the archive reference. The consumer
+the endpoint, the file name and the archive reference. The consumer
 (`services/connectors/internal/jobs`: leases, fencing, retries, dead-lettering) sends the
 file and completes the job; a transport failure is retried with backoff, then
 dead-lettered to `connectors_deliver_dlq`. A job for
@@ -69,12 +69,13 @@ When a delivery job ends, delivered or given up on, the service sends a
 `transport.result` job ([schema](../contracts/jobs/transport-result.schema.json)) to the
 worker's `worker_events` queue, **in the same transaction** as the end of the delivery job
 (the fenced delete of pgmq): a result is never lost and never sent twice, and a replica
-that lost the job's lease sends none. It carries the message id, the `deliveryId` of the
-`transport.deliver` job, the outcome (`delivered` or `failed`), the time and the attempt.
-A failure has a code (`unknown_endpoint`, `invalid_job`, `file_unavailable`, `conflict`,
-`rejected`, `unreachable`, `worker_stopped`) and a generic text: no data from the file
-or the partner's answer, which stays in the debug logs. A job given back for a retry has
-no result yet.
+that lost the job's lease sends none. The envelope names the message; the payload carries
+the `deliveryId` (the id of the `transport.deliver` job in its queue), the file delivered
+(`archiveSha256`), the outcome (`delivered` or `failed`), the time and the attempt. A
+failure has a code (`UNKNOWN_ENDPOINT`, `INVALID_JOB`, `FILE_UNAVAILABLE`, `CONFLICT`,
+`REJECTED`, `UNREACHABLE`, `WORKER_STOPPED`) and a generic text: no data from the file or
+the partner's answer, which stays in the debug logs. A job given back for a retry has no
+result yet.
 
 ## Stopping
 

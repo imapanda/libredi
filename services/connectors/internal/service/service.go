@@ -55,7 +55,6 @@ type sender func(ctx context.Context, d Delivery) error
 // Delivery is one transport.deliver job, decoded.
 type Delivery struct {
 	MessageID   string
-	DeliveryID  string `json:"deliveryId"`
 	Endpoint    string `json:"endpoint"`
 	FileName    string `json:"fileName"`
 	Ref         string `json:"archiveSha256"`
@@ -311,7 +310,7 @@ func decode(message []byte) (genjobs.JobEnvelope, Delivery, error) {
 		return env, d, fmt.Errorf("%w: payload: %w", errInvalidJob, err)
 	}
 	d.MessageID = env.MessageID
-	if d.DeliveryID == "" || dropfolder.CheckName(d.FileName) != nil || !archive.Ref(d.Ref).Valid() {
+	if dropfolder.CheckName(d.FileName) != nil || !archive.Ref(d.Ref).Valid() {
 		return env, d, fmt.Errorf("%w: payload fields", errInvalidJob)
 	}
 	return env, d, nil
@@ -330,7 +329,7 @@ func (s *Service) handle(ctx context.Context, job jobs.ClaimedJob, _ jobs.JobCon
 	if err := send(ctx, d); err != nil {
 		return err
 	}
-	s.log.Info("delivered", "endpoint", d.Endpoint, "deliveryId", d.DeliveryID, "messageId", d.MessageID, "attempt", job.Attempt)
+	s.log.Info("delivered", "endpoint", d.Endpoint, "deliveryId", job.ID, "messageId", d.MessageID, "attempt", job.Attempt)
 	return nil
 }
 

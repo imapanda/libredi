@@ -34,13 +34,16 @@ type resultError struct {
 	Message string `json:"message"`
 }
 
+// resultPayload is contracts/jobs/transport-result.schema.json. The message is named by
+// the envelope; deliveryId is the id of the transport.deliver job in its queue, the same
+// in every result of that delivery.
 type resultPayload struct {
-	MessageID  string       `json:"messageId"`
-	DeliveryID string       `json:"deliveryId"`
-	Outcome    string       `json:"outcome"` // delivered or failed
-	At         string       `json:"at"`
-	Attempt    int          `json:"attempt"`
-	Error      *resultError `json:"error,omitempty"`
+	DeliveryID    string       `json:"deliveryId"`
+	ArchiveSha256 string       `json:"archiveSha256"`
+	Outcome       string       `json:"outcome"` // delivered or failed
+	At            string       `json:"at"`
+	Attempt       int          `json:"attempt"`
+	Error         *resultError `json:"error,omitempty"`
 }
 
 // classify turns a delivery error into the code and generic text of the result.
@@ -48,36 +51,37 @@ func classify(err error) *resultError {
 	var status webhook.StatusError
 	switch {
 	case errors.Is(err, jobs.ErrPoison):
-		return &resultError{"worker_stopped", "The delivery stopped its worker on every attempt."}
+		return &resultError{"WORKER_STOPPED", "The delivery stopped its worker on every attempt."}
 	case errors.Is(err, errUnknownEndpoint):
-		return &resultError{"unknown_endpoint", "No destination endpoint has the name the job gives."}
+		return &resultError{"UNKNOWN_ENDPOINT", "No destination endpoint has the name the job gives."}
 	case errors.Is(err, errInvalidJob):
-		return &resultError{"invalid_job", "The delivery job is not a valid transport.deliver v1 job."}
+		return &resultError{"INVALID_JOB", "The delivery job is not a valid transport.deliver v1 job."}
 	case errors.Is(err, archive.ErrNotFound), errors.Is(err, archive.ErrCorrupted):
-		return &resultError{"file_unavailable", "The file is missing from the archive or damaged."}
+		return &resultError{"FILE_UNAVAILABLE", "The file is missing from the archive or damaged."}
 	case errors.Is(err, remote.ErrConflict), errors.Is(err, dropfolder.ErrExists):
-		return &resultError{"conflict", "A different file already exists under that name at the destination."}
+		return &resultError{"CONFLICT", "A different file already exists under that name at the destination."}
 	case errors.As(err, &status):
-		return &resultError{"rejected", "The destination refused the file."}
+		return &resultError{"REJECTED", "The destination refused the file."}
 	case retry.IsPermanent(err):
-		return &resultError{"rejected", "The destination refused the delivery."}
+		return &resultError{"REJECTED", "The destination refused the delivery."}
 	default:
-		return &resultError{"unreachable", "The destination could not be reached after several attempts."}
+		return &resultError{"UNREACHABLE", "The destination could not be reached after several attempts."}
 	}
 }
 
 // result builds the transport.result job that ends a transport.deliver job.
 func (s *Service) result(job jobs.ClaimedJob, err error) []jobs.Outgoing {
-	env, d, decodeErr := decode(job.Message)
-	if decodeErr != nil || d.DeliveryID == "" {
-		s.log.Warn("no result for a job that names no delivery", "queue", job.Queue, "id", job.ID)
+	env, d, _ := decode(job.Message)
+	if env.MessageID == "" || !archive.Ref(d.Ref).Valid() {
+		// Without the message or the file there is nothing the worker could apply.
+		s.log.Warn("no result for a job that names no message or file", "queue", job.Queue, "id", job.ID)
 		return nil
 	}
-	p := resultPayload{MessageID: env.MessageID, DeliveryID: d.DeliveryID, Outcome: "delivered",
+	p := resultPayload{DeliveryID: job.ID, ArchiveSha256: d.Ref, Outcome: "delivered",
 		At: s.now().UTC().Format(time.RFC3339Nano), Attempt: job.Attempt}
 	if err != nil {
 		p.Outcome, p.Error = "failed", classify(err)
-		s.log.Debug("delivery failed", "deliveryId", d.DeliveryID, "code", p.Error.Code, "error", err)
+		s.log.Debug("delivery failed", "deliveryId", job.ID, "code", p.Error.Code, "error", err)
 	}
 	var payload map[string]any
 	raw, _ := json.Marshal(p)

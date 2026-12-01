@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/santhosh-tekuri/jsonschema/v6"
+
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/dropfolder"
 	genjobs "github.com/imapanda/libredi/services/connectors/internal/generated/jobs"
@@ -177,18 +179,21 @@ func TestServiceReceivesAndDelivers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	payload := func(endpoint, delivery string) map[string]any {
-		return map[string]any{"deliveryId": delivery, "endpoint": endpoint, "fileName": "orders.edi", "archiveSha256": string(ref)}
+	payload := func(endpoint string) map[string]any {
+		return map[string]any{"endpoint": endpoint, "fileName": "orders.edi", "archiveSha256": string(ref)}
 	}
-	for _, j := range []json.RawMessage{
-		envelope(t, "11111111-1111-4111-8111-111111111111", payload("erp-in", "d1")),
-		envelope(t, "11111111-1111-4111-8111-111111111111", payload("erp-in", "d1")),
-		envelope(t, "22222222-2222-4222-8222-222222222222", payload("erp-hook", "d2")),
-		envelope(t, "33333333-3333-4333-8333-333333333333", payload("nowhere", "d3")),
+	ids := map[string]string{} // queue id of each delivery job -> what it is
+	for name, j := range map[string]json.RawMessage{
+		"folder":       envelope(t, "11111111-1111-4111-8111-111111111111", payload("erp-in")),
+		"folder again": envelope(t, "11111111-1111-4111-8111-111111111111", payload("erp-in")),
+		"webhook":      envelope(t, "22222222-2222-4222-8222-222222222222", payload("erp-hook")),
+		"nowhere":      envelope(t, "33333333-3333-4333-8333-333333333333", payload("nowhere")),
 	} {
-		if _, err := queue.Send(t.Context(), DefaultQueue, j, 0); err != nil {
+		id, err := queue.Send(t.Context(), DefaultQueue, j, 0)
+		if err != nil {
 			t.Fatal(err)
 		}
+		ids[id] = name
 	}
 	eventually(t, "the deliveries", func() bool {
 		s, _ := queue.Stats(t.Context(), DefaultQueue)
@@ -208,26 +213,38 @@ func TestServiceReceivesAndDelivers(t *testing.T) {
 	}
 
 	// Every delivery that ended has its transport.result for the worker, sent with the end
-	// of the job; the failure carries a code and a generic text only.
+	// of the job, valid against contracts/jobs/transport-result.schema.json; a failure
+	// carries a code and a generic text only.
 	results, err := queue.Claim(t.Context(), ResultQueue, 10, time.Minute)
 	if err != nil || len(results) != 4 {
 		t.Fatalf("results %d, %v", len(results), err)
 	}
+	validate := resultSchema(t)
 	outcomes := map[string]string{}
 	for _, r := range results {
 		var env genjobs.JobEnvelope
 		if err := json.Unmarshal(r.Message, &env); err != nil || env.Type != ResultJobType || env.Version != 1 {
 			t.Fatalf("result envelope %s: %v", r.Message, err)
 		}
-		outcomes[env.Payload["deliveryId"].(string)] = env.Payload["outcome"].(string)
-		if env.Payload["deliveryId"] == "d3" {
+		var payload any
+		raw, _ := json.Marshal(env.Payload)
+		_ = json.Unmarshal(raw, &payload)
+		if err := validate.Validate(payload); err != nil {
+			t.Fatalf("result %s does not match the schema: %v", raw, err)
+		}
+		name := ids[env.Payload["deliveryId"].(string)]
+		outcomes[name] = env.Payload["outcome"].(string)
+		if env.Payload["archiveSha256"] != string(ref) {
+			t.Fatalf("result names file %v", env.Payload["archiveSha256"])
+		}
+		if name == "nowhere" {
 			e := env.Payload["error"].(map[string]any)
-			if e["code"] != "unknown_endpoint" || strings.Contains(e["message"].(string), "nowhere") {
+			if e["code"] != "UNKNOWN_ENDPOINT" || strings.Contains(e["message"].(string), "nowhere") || env.MessageID != "33333333-3333-4333-8333-333333333333" {
 				t.Fatalf("failure result %v", e)
 			}
 		}
 	}
-	if outcomes["d1"] != "delivered" || outcomes["d2"] != "delivered" || outcomes["d3"] != "failed" {
+	if outcomes["folder"] != "delivered" || outcomes["folder again"] != "delivered" || outcomes["webhook"] != "delivered" || outcomes["nowhere"] != "failed" {
 		t.Fatalf("outcomes %v", outcomes)
 	}
 
@@ -237,4 +254,20 @@ func TestServiceReceivesAndDelivers(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("Run did not return after the context ended")
 	}
+}
+
+// resultSchema compiles the transport.result payload schema of contracts/jobs.
+func resultSchema(t *testing.T) *jsonschema.Schema {
+	t.Helper()
+	c := jsonschema.NewCompiler()
+	c.AssertFormat()
+	path, err := filepath.Abs(filepath.Join("..", "..", "..", "..", "contracts", "jobs", "transport-result.schema.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sch, err := c.Compile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sch
 }

@@ -20,13 +20,10 @@ describe("contracts/jobs/transport-deliver.schema.json", () => {
     expect(payload(example.payload), JSON.stringify(payload.errors)).toBe(true);
   });
 
-  it.each(["deliveryId", "endpoint", "fileName", "archiveSha256"])(
-    "rejects a payload without %s",
-    (field) => {
-      const { [field]: _removed, ...rest } = example.payload;
-      expect(payload(rest)).toBe(false);
-    },
-  );
+  it.each(["endpoint", "fileName", "archiveSha256"])("rejects a payload without %s", (field) => {
+    const { [field]: _removed, ...rest } = example.payload;
+    expect(payload(rest)).toBe(false);
+  });
 
   it.each([
     ["a file name with a directory", { fileName: "../orders.edi" }],
@@ -36,7 +33,6 @@ describe("contracts/jobs/transport-deliver.schema.json", () => {
     ["an upper-case reference", { archiveSha256: "A".repeat(64) }],
     ["a short reference", { archiveSha256: "0".repeat(63) }],
     ["an endpoint with a space", { endpoint: "acme sftp" }],
-    ["a delivery id that is not a UUID", { deliveryId: "d1" }],
   ])("rejects %s", (_label, override) => {
     expect(payload({ ...example.payload, ...override })).toBe(false);
   });
