@@ -9,6 +9,7 @@ import { Layout } from "./Layout.tsx";
 import { DashboardPage } from "./routes/DashboardPage.tsx";
 import { EndpointsPage } from "./routes/EndpointsPage.tsx";
 import { FlowsPage } from "./routes/FlowsPage.tsx";
+import { MessagePage } from "./routes/MessagePage.tsx";
 import { MessagesPage } from "./routes/MessagesPage.tsx";
 import { NotFoundPage } from "./routes/NotFoundPage.tsx";
 import { PartnersPage } from "./routes/PartnersPage.tsx";
@@ -24,6 +25,11 @@ const messagesRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/messages",
   component: MessagesPage,
+});
+const messageRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/messages/$id",
+  component: MessagePage,
 });
 const partnersRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -59,6 +65,7 @@ const mappingsRoute = createRoute({
 const routeTree = rootRoute.addChildren([
   dashboardRoute,
   messagesRoute,
+  messageRoute,
   partnersRoute,
   endpointsRoute,
   flowsRoute,
