@@ -78,8 +78,12 @@ for path in / /tokens; do
   esac
 done
 
-code=$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 5 "$base/worker/healthz")
-[ "$code" = 404 ] || fail "internal service worker is reachable through the proxy (HTTP $code)"
+# The console answers every other path with its page, so the check is on the body: the
+# worker's own health answer must never come through.
+body=$(curl --silent --max-time 5 "$base/worker/healthz")
+case "$body" in
+  *'"service":"worker"'*) fail "internal service worker is reachable through the proxy" ;;
+esac
 
 code=$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 5 \
   --header 'Host: attacker.example' "$base/api/healthz")
