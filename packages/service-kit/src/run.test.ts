@@ -29,6 +29,29 @@ describe("startService", () => {
     await running.close();
   });
 
+  it("awaits an asynchronous server factory, and calls onClose once the server has stopped", async () => {
+    const events: string[] = [];
+    const running = await startService({
+      service: "demo",
+      createServer: async () => {
+        await Promise.resolve();
+        const server = createServer((_request, response) => response.end("late"));
+        server.on("close", () => events.push("server closed"));
+        return server;
+      },
+      onShutdown: () => events.push("onShutdown"),
+      onClose: async () => {
+        events.push("onClose");
+      },
+      port: 0,
+      host: "127.0.0.1",
+    });
+    expect(await (await fetch(`http://127.0.0.1:${running.port}/`)).text()).toBe("late");
+    await running.close();
+    await running.close();
+    expect(events).toEqual(["onShutdown", "server closed", "onClose"]);
+  });
+
   it("can be closed twice", async () => {
     const running = await startService({ service: "demo", port: 0, host: "127.0.0.1" });
     await running.close();

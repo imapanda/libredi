@@ -297,7 +297,11 @@ describe("the harness of the measurements", () => {
       { encoding: "utf8", maxBuffer: 1 << 24 },
     );
     expect(result.status, result.stderr).toBe(0);
-    return JSON.parse(result.stdout) as Result & { settings: { slowdown: number }; engine: string };
+    return JSON.parse(result.stdout) as Result & {
+      settings: { slowdown: number };
+      spent: { workMs: number; totalMs: number };
+      engine: string;
+    };
   };
 
   it("measures the engine it is given, and takes longer when asked to slow down", () => {
@@ -318,39 +322,32 @@ describe("the harness of the measurements", () => {
       "parse.workingBytes",
       "parseInterchanges.retainedBytes",
     ]);
-    // Two processes timed one after the other on a machine that others share: one of them can be
-    // caught by a busy moment, and a run that is four times as slow can still look as fast as the
-    // plain one. So the comparison is tried up to three times, and fails only if it never holds.
-    const holds = (first: typeof plain, slow: typeof plain): string[] => {
+    // Inside the slowed process, every timed call took four times its own work: this is what
+    // `--slowdown` promises, and it does not depend on how fast the machine is.
+    const slow = measure("--slowdown=4");
+    expect(slow.settings.slowdown).toBe(4);
+    expect(slow.spent.totalMs / slow.spent.workMs).toBeGreaterThanOrEqual(3.9);
+    expect(plain.spent.totalMs / plain.spent.workMs).toBeLessThan(1.1);
+    // What the gate reads as a regression in every metric of time, and not in memory. The two
+    // runs are separate processes on a machine that others share, and the JIT finishes optimising
+    // the slowed one during its waits, so its calls can be faster than the plain ones (CI
+    // measured 0.62 of the plain throughput for the tokenizer, not 0.25): the comparison is tried up to
+    // three times, and fails only if it never holds.
+    const holds = (first: typeof plain, slowed: typeof plain): string[] => {
       const problems: string[] = [];
-      // The wait is four times the time of the call: far below the plain run.
-      for (const name of ["tokenizer.mbps", "parse.mbps", "validate.mbps", "serializeData.mbps"]) {
-        const ratio = (slow.metrics[name] as Metric).value / (first.metrics[name] as Metric).value;
-        if (!(ratio < 0.6)) {
-          problems.push(`${name} is ${ratio.toFixed(2)} of the plain run, not under 0.6`);
-        }
-      }
-      // ... and that is what the gate reads as a regression, in every metric of time.
-      const verdict = compare([first, first], [slow, slow]);
+      const verdict = compare([first, first], [slowed, slowed]);
       const regressions = verdict.rows.filter((row) => row.status === "regression").length;
       if (!verdict.failed || regressions < 9) {
         problems.push(`the gate saw ${regressions} regressions, 9 or more were expected`);
       }
-      // Memory is not slowed down.
       if (verdict.rows.find((row) => row.name === "parse.workingBytes")?.status !== "ok") {
         problems.push("parse.workingBytes is not ok");
       }
       return problems;
     };
-    let problems: string[] = [];
-    for (let attempt = 1; attempt <= 3; attempt++) {
-      const first = attempt === 1 ? plain : measure(`--engine=${engine}`);
-      const slow = measure("--slowdown=4");
-      expect(slow.settings.slowdown).toBe(4);
-      problems = holds(first, slow);
-      if (problems.length === 0) {
-        break;
-      }
+    let problems = holds(plain, slow);
+    for (let attempt = 2; attempt <= 3 && problems.length > 0; attempt++) {
+      problems = holds(measure(`--engine=${engine}`), measure("--slowdown=4"));
     }
     expect(problems).toEqual([]);
   }, 60_000);
