@@ -31,7 +31,7 @@ const job = (n: number): Job => ({
 describe("fencing, poison jobs and time limits", () => {
   let db: PGlite;
   /** As another worker reading the job: pgmq.read counts one more read. */
-  const readByAnother = (client: SqlClient, id: number) =>
+  const readByAnother = (client: SqlClient, id: string) =>
     client.query(`UPDATE pgmq.q_${QUEUE} SET read_ct = read_ct + 1 WHERE msg_id = $1`, [id]);
   const handled = async () => (await db.query("SELECT * FROM handled")).rows.length;
   const inQueue = async () =>
@@ -59,7 +59,7 @@ describe("fencing, poison jobs and time limits", () => {
       // The lease ended while this worker was slow, and another worker read the job.
       await readByAnother(client, delivery.msgId);
     });
-    expect(outcomes).toEqual([{ msgId: 1, result: "lost" }]);
+    expect(outcomes).toEqual([{ msgId: "1", result: "lost" }]);
     // The write of the handler was rolled back with the failed removal; the job is still queued.
     expect(await handled()).toBe(0);
     expect(await inQueue()).toEqual([{ msg_id: 1, read_ct: 1 }]);
@@ -75,13 +75,13 @@ describe("fencing, poison jobs and time limits", () => {
       async (_j, client) => {
         stop.abort();
         // Meanwhile, the second job of the batch was read by another worker.
-        await readByAnother(client, 2);
+        await readByAnother(client, "2");
       },
       { batch: 2, visibilitySeconds: 600, signal: stop.signal },
     );
     expect(outcomes).toEqual([
-      { msgId: 1, result: "done" },
-      { msgId: 2, result: "lost" },
+      { msgId: "1", result: "done" },
+      { msgId: "2", result: "lost" },
     ]);
     // The other worker's lease (600 s from the read) was not shortened to now.
     const [left] = (
@@ -109,7 +109,7 @@ describe("fencing, poison jobs and time limits", () => {
     expect(ran).toBe(0);
     expect(outcomes).toEqual([
       {
-        msgId: 1,
+        msgId: "1",
         result: "dead",
         error: "poison: read 4 times without finishing, more than the 3 attempts allowed",
       },
@@ -119,16 +119,15 @@ describe("fencing, poison jobs and time limits", () => {
     );
     expect(letters.rows.map((row) => row.message)).toEqual([
       {
-        id: 1,
+        id: "1",
         message: job(1),
         reason: outcomes[0]?.result === "dead" ? outcomes[0].error : "",
         attempts: 4,
       },
     ]);
     expect(await inQueue()).toEqual([]);
-    expect((await db.query(`SELECT msg_id, read_ct FROM pgmq.a_${QUEUE}`)).rows).toEqual([
-      { msg_id: 1, read_ct: 4 },
-    ]);
+    // Deleted, not archived: its letter keeps it.
+    expect((await db.query(`SELECT msg_id FROM pgmq.a_${QUEUE}`)).rows).toEqual([]);
   });
 
   it("stops a handler past its time limit, and gives up the connection rather than reuse it", async () => {
@@ -154,7 +153,7 @@ describe("fencing, poison jobs and time limits", () => {
     await sleep(1100);
     // The job comes back to another worker once its lease ends.
     expect(await processJobs(db, types, QUEUE, async () => {})).toEqual([
-      { msgId: 1, result: "done" },
+      { msgId: "1", result: "done" },
     ]);
   });
 
@@ -179,7 +178,7 @@ describe("fencing, poison jobs and time limits", () => {
       { visibilitySeconds: 3, heartbeat },
     );
     expect(reason).toBeInstanceOf(LeaseLostError);
-    expect(outcomes).toEqual([{ msgId: 1, result: "lost" }]);
+    expect(outcomes).toEqual([{ msgId: "1", result: "lost" }]);
     expect(await handled()).toBe(0);
   });
 });

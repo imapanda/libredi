@@ -32,5 +32,9 @@ until docker exec "$name" pg_isready --username=libredi --dbname=libredi --host=
 done
 port=$(docker port "$name" 5432/tcp | head -n 1 | sed 's/.*://')
 
+# First the tests of the queue that need a real PostgreSQL (a handler stuck in a query).
+LIBREDI_TEST_DATABASE_URL="postgres://libredi:$password@127.0.0.1:$port/libredi" \
+  pnpm --filter @libredi/queue exec vitest run src/postgres.test.ts
+
 LIBREDI_CHAOS_DATABASE_URL="postgres://libredi:$password@127.0.0.1:$port/libredi" \
   node packages/queue/chaos/chaos.ts "$@"

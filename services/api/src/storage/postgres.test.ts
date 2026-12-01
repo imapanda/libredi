@@ -4,11 +4,12 @@ import { freshDatabase, TEST_DATABASE_URL, type TestDatabase } from "@libredi/db
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { describeTokenRepository } from "../auth/repository.test.ts";
-import { IdempotencyKeyTaken, type StoredMessage } from "../messages/repository.ts";
+import { ContentTaken, IdempotencyKeyTaken, type StoredMessage } from "../messages/repository.ts";
 import { uuidv7 } from "../messages/uuid.ts";
 import {
   PgDuplicateCheck,
   PgEndpointDirectory,
+  PgIntakeUnitOfWork,
   PgMessageRepository,
   PgProcessingQueue,
   PgTokens,
@@ -84,6 +85,10 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
     ...extra,
   });
 
+  /** The id of an endpoint: the intake gives ids since #376, resolving the names of the connectors. */
+  const endpointId = async (name: string) =>
+    String((await owner.query("SELECT id FROM api.endpoints WHERE name = $1", [name])).rows[0].id);
+
   const flowOf = async (id: string) =>
     (
       await owner.query(
@@ -101,16 +106,45 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
       expect(await messages.findById(uuidv7(Date.now()))).toBeUndefined();
     });
 
-    it("gives the message the flow of its endpoint, named or by id, and that flow's direction", async () => {
+    it("stores the direction the intake gives, with the flow of the endpoint in that direction", async () => {
       const messages = new PgMessageRepository(api);
-      const fromPartner = message({ endpointId: "partner-drop", partnerId: null });
+      const fromPartner = message({
+        endpointId: await endpointId("partner-drop"),
+        partnerId: null,
+      });
       await messages.insert(fromPartner);
       expect(await flowOf(fromPartner.id)).toEqual({ name: "orders", direction: "inbound" });
 
-      const fromErp = message({ endpointId: "erp-despatch", partnerId: null });
+      // The ERP's file is outbound because the intake says so (#326), not because of its flow.
+      const fromErp = message({
+        endpointId: await endpointId("erp-despatch"),
+        partnerId: null,
+        direction: "outbound",
+      });
       await messages.insert(fromErp);
       expect(await flowOf(fromErp.id)).toEqual({ name: "despatch", direction: "outbound" });
       expect((await messages.findById(fromErp.id))?.partnerId).toBe(partner);
+
+      // A direction the flow of the endpoint does not have: stored as given, without that flow.
+      const odd = message({
+        endpointId: await endpointId("erp-despatch"),
+        partnerId: null,
+        direction: "inbound",
+      });
+      await messages.insert(odd);
+      expect((await flowOf(odd.id)).direction).toBe("inbound");
+      expect((await flowOf(odd.id)).name).not.toBe("despatch");
+    });
+
+    it("names the original when the same content is recorded at the same moment (ContentTaken)", async () => {
+      const messages = new PgMessageRepository(api);
+      const first = message();
+      await messages.insert(first);
+      const error = await messages
+        .insert({ ...first, id: uuidv7(Date.now()) })
+        .catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(ContentTaken);
+      expect((error as ContentTaken).existingId).toBe(first.id);
     });
 
     it("falls back to the only flow of the partner in the direction given, without an endpoint", async () => {
@@ -205,12 +239,18 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
   describe("PgEndpointDirectory", () => {
     it("gives the partner of an endpoint by name or id, null for the ERP's, and nothing for an unknown or disabled one", async () => {
       const endpoints = new PgEndpointDirectory(api);
-      expect(await endpoints.endpoint("test", "partner-drop")).toEqual({ partnerId: partner });
-      expect(await endpoints.endpoint("test", "erp-despatch")).toEqual({ partnerId: null });
+      expect(await endpoints.endpoint("test", "partner-drop")).toEqual({
+        id: await endpointId("partner-drop"),
+        partnerId: partner,
+      });
+      expect(await endpoints.endpoint("test", "erp-despatch")).toEqual({
+        id: await endpointId("erp-despatch"),
+        partnerId: null,
+      });
       const id = String(
         (await owner.query("SELECT id FROM api.endpoints WHERE name = 'partner-drop'")).rows[0].id,
       );
-      expect(await endpoints.endpoint("test", id)).toEqual({ partnerId: partner });
+      expect(await endpoints.endpoint("test", id)).toEqual({ id, partnerId: partner });
       expect(await endpoints.endpoint("test", "nowhere")).toBeUndefined();
       expect(await endpoints.endpoint("other", "partner-drop")).toBeUndefined();
       await owner.query("UPDATE api.endpoints SET enabled = false WHERE name = 'erp-despatch'");
@@ -219,6 +259,113 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
       } finally {
         await owner.query("UPDATE api.endpoints SET enabled = true WHERE name = 'erp-despatch'");
       }
+    });
+  });
+
+  describe("PgIntakeUnitOfWork", () => {
+    const job = (messageId: string) =>
+      ({
+        type: "message.parse",
+        version: 1,
+        messageId,
+        environment: "test",
+        enqueuedAt: new Date().toISOString(),
+        payload: { fileSha256: "a".repeat(64) },
+      }) as never;
+    const jobs = async (messageId: string) =>
+      Number(
+        (
+          await owner.query(
+            "SELECT count(*)::int AS n FROM pgmq.q_messages WHERE message->>'messageId' = $1",
+            [messageId],
+          )
+        ).rows[0].n,
+      );
+
+    it("writes the message and its job together, in one transaction", async () => {
+      const value = message();
+      await new PgIntakeUnitOfWork(api).run(async (ports) => {
+        await ports.messages.insert(value);
+        await ports.queue.send("messages", job(value.id));
+      });
+      expect((await new PgMessageRepository(api).findById(value.id))?.id).toBe(value.id);
+      expect(await jobs(value.id)).toBe(1);
+    });
+
+    it("writes neither when the work fails after the message (#369)", async () => {
+      const value = message();
+      await expect(
+        new PgIntakeUnitOfWork(api).run(async (ports) => {
+          await ports.messages.insert(value);
+          await ports.queue.send("messages", job(value.id));
+          throw new Error("the api crashed here");
+        }),
+      ).rejects.toThrow("the api crashed here");
+      expect(await new PgMessageRepository(api).findById(value.id)).toBeUndefined();
+      expect(await jobs(value.id)).toBe(0);
+    });
+
+    it("says ContentTaken inside the unit of work, which can go on and record the duplicate", async () => {
+      const original = message();
+      await new PgMessageRepository(api).insert(original);
+      const copy = { ...original, id: uuidv7(Date.now()) };
+      await new PgIntakeUnitOfWork(api).run(async (ports) => {
+        const error = await ports.messages.insert(copy).catch((caught: unknown) => caught);
+        expect(error).toBeInstanceOf(ContentTaken);
+        // The savepoint undid the refused insert only: the transaction goes on.
+        await ports.messages.insert({ ...copy, state: "duplicate", duplicateOf: original.id });
+      });
+      expect((await new PgMessageRepository(api).findById(copy.id))?.duplicateOf).toBe(original.id);
+    });
+  });
+
+  describe("revoking the last admin token", () => {
+    it("lets only one of two revocations at the same moment pass the check, on two connections", async () => {
+      await owner.query("DELETE FROM api.tokens");
+      const admin = (id: string) => ({
+        id,
+        name: id,
+        role: "admin" as const,
+        secretHash: "2".repeat(64),
+        createdAt: new Date("2026-01-01T00:00:00Z"),
+        expiresAt: null,
+        revokedAt: null,
+        bootstrap: false,
+      });
+      const first = new PgTokens(api);
+      const secondPool = new pg.Pool({
+        connectionString: database.url,
+        max: 2,
+        options: "-c role=libredi_api",
+      });
+      const second = new PgTokens(secondPool);
+      await first.insert(admin("admin-a"));
+      await first.insert(admin("admin-b"));
+      // The check of TokenService: an active admin must remain. It waits a little, so that both
+      // revocations are inside it at the same time if nothing locks.
+      const keepOne = (
+        target: { id: string },
+        admins: readonly { id: string; revokedAt: Date | null }[],
+      ) => {
+        const left = admins.filter((a) => a.id !== target.id && a.revokedAt === null);
+        if (left.length === 0) throw new Error("the last admin token cannot be revoked");
+      };
+      const slowly = (check: typeof keepOne) => (target: never, admins: never) => {
+        const started = Date.now();
+        while (Date.now() - started < 200) {
+          // A busy wait: check is synchronous in the port.
+        }
+        check(target, admins);
+      };
+      const at = new Date("2026-02-01T00:00:00Z");
+      const results = await Promise.allSettled([
+        first.revoke("admin-a", at, slowly(keepOne) as never),
+        second.revoke("admin-b", at, slowly(keepOne) as never),
+      ]);
+      expect(results.map((result) => result.status).sort()).toEqual(["fulfilled", "rejected"]);
+      const active = (await first.list()).filter((token) => token.revokedAt === null);
+      expect(active).toHaveLength(1);
+      await secondPool.end();
     });
   });
 
@@ -238,8 +385,37 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
     });
   });
 
+  // Until #361 is merged here, StoredToken has no environments: the shared behaviour is compared
+  // without them, and the column is checked on its own below. Remove the wrapper with #361.
   describeTokenRepository("PostgreSQL", async () => {
     await owner.query("DELETE FROM api.tokens");
-    return new PgTokens(api);
+    const tokens = new PgTokens(api);
+    const strip = <T>(value: T): T => {
+      if (value === undefined) return value;
+      const { environments: _environments, ...rest } = value as Record<string, unknown>;
+      return rest as T;
+    };
+    return {
+      insert: (token) => tokens.insert(token),
+      findById: async (id) => strip(await tokens.findById(id)),
+      list: async () => (await tokens.list()).map(strip),
+      revoke: async (id, at, check) => strip(await tokens.revoke(id, at, check)),
+    };
+  });
+
+  it("keeps the environments of a token, as the api of #361 gives them", async () => {
+    const tokens = new PgTokens(api);
+    const base = {
+      id: "envs",
+      name: "envs",
+      role: "operator" as const,
+      secretHash: "1".repeat(64),
+      createdAt: new Date("2026-01-01T00:00:00Z"),
+      expiresAt: null,
+      revokedAt: null,
+      bootstrap: false,
+    };
+    await tokens.insert({ ...base, environments: ["test", "production"] } as never);
+    expect(await tokens.findById("envs")).toMatchObject({ environments: ["test", "production"] });
   });
 });

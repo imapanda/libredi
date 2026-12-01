@@ -40,6 +40,13 @@ export async function createApiServer(
           databaseUrl,
           env["LIBREDI_ARCHIVE_DIR"] || "/var/lib/libredi/archive",
         );
+  // The bundle of the image places the worker of the mapping pool next to main.js; from source,
+  // the pool finds its own.
+  const bundledWorker = new URL("./mapping-worker.js", import.meta.url);
+  const fixtures = new PooledFixtureRunner(
+    existsSync(fileURLToPath(bundledWorker)) ? { workerUrl: bundledWorker } : {},
+  );
+  const configuration = new ConfigurationService({ fixtures });
   const tokens = new TokenService(storage?.tokens ?? new InMemoryTokenRepository());
   const intake =
     storage === undefined
@@ -49,8 +56,17 @@ export async function createApiServer(
           duplicates: storage.duplicates,
           messages: storage.messages,
           queue: storage.queue,
+          // The claim, the message and its job in one transaction (#376, #369).
+          unitOfWork: storage.unitOfWork,
           // The direction and the partner of a file, from the endpoint it came through (#326).
-          endpoints: storage.endpoints,
+          // The configuration is still in memory (no ConfigurationRepository on PostgreSQL yet):
+          // an endpoint made in the console is there, one made by a migration or a script is in
+          // api.endpoints. Both are read, the configuration first.
+          endpoints: {
+            endpoint: async (environment, endpointId) =>
+              (await configuration.endpoint(environment, endpointId)) ??
+              (await storage.endpoints.endpoint(environment, endpointId)),
+          },
         });
   const adminToken = env["LIBREDI_ADMIN_TOKEN"];
   if (adminToken !== undefined && adminToken !== "") {
@@ -61,13 +77,6 @@ export async function createApiServer(
     }
   }
   const shutdown = new ShutdownSignal();
-  // The bundle of the image places the worker of the mapping pool next to main.js; from source,
-  // the pool finds its own.
-  const bundledWorker = new URL("./mapping-worker.js", import.meta.url);
-  const fixtures = new PooledFixtureRunner(
-    existsSync(fileURLToPath(bundledWorker)) ? { workerUrl: bundledWorker } : {},
-  );
-  const configuration = new ConfigurationService({ fixtures });
   const app = buildApp({
     logger,
     shutdown,
