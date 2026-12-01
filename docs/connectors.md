@@ -70,8 +70,10 @@ folder find the same bytes already there; webhooks carry the message id as
 
 A configured address (an SFTP or FTP host, a mail server, a webhook URL) must not become a
 way into the internal network: every connection the endpoints open goes through one
-destination guard, `services/connectors/internal/egress`. The api intake and the database
-are internal by design and do not go through it.
+destination guard, `services/connectors/internal/egress`, and so do the certificate checks
+and the connection test (`POST /v1/endpoints/test`), which answers `DESTINATION_FORBIDDEN`
+at its `tcp` step. The guard is on from start-up, with or without a configuration file.
+The api intake and the database are internal by design and do not go through it.
 
 The guard refuses by default the loopback (`127.0.0.0/8`, `::1`), private (RFC 1918
 `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, carrier-grade NAT `100.64.0.0/10`, ULA

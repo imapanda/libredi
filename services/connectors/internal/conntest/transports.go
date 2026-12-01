@@ -19,6 +19,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/imapanda/libredi/services/connectors/internal/certcheck"
+	"github.com/imapanda/libredi/services/connectors/internal/egress"
 	"github.com/imapanda/libredi/services/connectors/internal/email"
 	"github.com/imapanda/libredi/services/connectors/internal/remote"
 )
@@ -231,7 +232,7 @@ func (t *Tester) ftp(r *run, req Request) error {
 		if errors.As(err, &reply) && reply.Code == 530 {
 			return "AUTHENTICATION_FAILED"
 		}
-		return timeoutOr(r.ctx, "CONNECT_FAILED")
+		return connectFailure(r.ctx, err)
 	}) {
 		return nil
 	}
@@ -341,9 +342,9 @@ func (t *Tester) mailbox(r *run, req Request) error {
 	}
 	var client *imapclient.Client
 	if !r.step("authentication", func(*Step) string {
-		raw, err := (&net.Dialer{}).DialContext(r.ctx, "tcp", addr)
+		raw, err := egress.Dial(r.ctx, "tcp", addr, 0)
 		if err != nil {
-			return timeoutOr(r.ctx, "CONNECT_FAILED")
+			return connectFailure(r.ctx, err)
 		}
 		if d, ok := r.ctx.Deadline(); ok {
 			_ = raw.SetDeadline(d)

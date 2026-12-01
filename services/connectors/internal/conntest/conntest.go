@@ -22,6 +22,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/imapanda/libredi/services/connectors/internal/egress"
 )
 
 // Request is an EndpointTest of the contract.
@@ -56,6 +58,7 @@ var messages = map[string]string{
 	"SECRET_UNAVAILABLE":    "A secret the endpoint names is not available to the connectors.",
 	"DNS_FAILED":            "The host name does not resolve.",
 	"CONNECT_FAILED":        "The server does not accept connections on this port.",
+	"DESTINATION_FORBIDDEN": "The destination is not allowed for outbound connections.",
 	"TIMEOUT":               "The server did not answer in time.",
 	"TLS_EXPIRED":           "The server's certificate has expired.",
 	"TLS_UNTRUSTED":         "The server's certificate is not trusted (unknown authority or wrong name).",
@@ -171,13 +174,22 @@ func (r *run) network(host string, port int) net.Conn {
 	var conn net.Conn
 	r.step("tcp", func(*Step) string {
 		var err error
-		conn, err = (&net.Dialer{}).DialContext(r.ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
+		conn, err = egress.Dial(r.ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)), 0)
 		if err != nil {
-			return timeoutOr(r.ctx, "CONNECT_FAILED")
+			return connectFailure(r.ctx, err)
 		}
 		return ""
 	})
 	return conn
+}
+
+// connectFailure is the code of a failed connection: refused by the destination guard,
+// timed out, or not accepted.
+func connectFailure(ctx context.Context, err error) string {
+	if errors.Is(err, egress.ErrForbidden) {
+		return "DESTINATION_FORBIDDEN"
+	}
+	return timeoutOr(ctx, "CONNECT_FAILED")
 }
 
 func timeoutOr(ctx context.Context, code string) string {

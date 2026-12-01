@@ -101,6 +101,9 @@ func run(args []string, getenv func(string) string, stdout io.Writer) int {
 		logger.Error("invalid configuration", "error", err)
 		return 2
 	}
+	// Outbound connections, the connection test's included, go through the destination
+	// guard: a request cannot make the connectors reach the internal network.
+	egress.SetDefault(egress.Policy{})
 	mux := http.NewServeMux()
 	mux.Handle("/v1/endpoints/test", &conntest.Handler{Tester: &conntest.Tester{Getenv: getenv}, Secret: secret, Log: logger})
 

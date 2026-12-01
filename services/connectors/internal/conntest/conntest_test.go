@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -30,6 +31,8 @@ import (
 	"github.com/pkg/sftp"
 	"github.com/spf13/afero"
 	"golang.org/x/crypto/ssh"
+
+	"github.com/imapanda/libredi/services/connectors/internal/egress"
 )
 
 const password = "not-a-real-password"
@@ -319,4 +322,32 @@ func (h *Handler) serve(body string) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
 	return w
+}
+
+// With the destination guard on, as in cmd/connectors, a test aimed at the internal
+// network is refused at the tcp step, and no connection is made.
+func TestTheDestinationGuardRefusesInternalAddresses(t *testing.T) {
+	l := listen(t)
+	var accepted atomic.Int32
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			accepted.Add(1)
+			_ = c.Close()
+		}
+	}()
+	egress.SetDefault(egress.Policy{})
+	t.Cleanup(egress.Reset)
+	for _, u := range []string{"http://127.0.0.1:" + strconv.Itoa(port(l)) + "/", "http://169.254.169.254/latest/meta-data/"} {
+		res, err := tester().Run(t.Context(), Request{Kind: "http-webhook", Settings: settings(t, map[string]string{"url": u})})
+		if err != nil || res.OK || !strings.HasSuffix(steps(res), "tcp:DESTINATION_FORBIDDEN") {
+			t.Fatalf("%s: %s, %v", u, steps(res), err)
+		}
+	}
+	if n := accepted.Load(); n != 0 {
+		t.Fatalf("%d connections reached the listener", n)
+	}
 }
