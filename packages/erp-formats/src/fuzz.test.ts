@@ -1,12 +1,20 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
+import { compareFiles } from "./compare.ts";
 import { loadCsvFormat, readCsv, renderCsv } from "./csv.ts";
 import { FormatError } from "./errors.ts";
 import { loadFixedWidthFormat, readFixedWidth, renderFixedWidth } from "./fixed-width.ts";
 import { canonicalExample, formatExample, formatExamples } from "./test-support.ts";
 
+interface Subject {
+  readonly name: string;
+  readonly format: Parameters<typeof compareFiles>[0];
+  readonly files: readonly { readonly name: string; readonly bytes: Uint8Array }[];
+  readonly read: (files: Record<string, Uint8Array>) => unknown;
+}
+
 /** Files of each record-based example, written from fictitious documents, then damaged at random. */
-const subjects = formatExamples.flatMap((name) => {
+const subjects = formatExamples.flatMap((name): Subject[] => {
   const config = formatExample(name) as { format: string };
   const order = canonicalExample("order");
   const rows = {
@@ -23,6 +31,7 @@ const subjects = formatExamples.flatMap((name) => {
     return [
       {
         name,
+        format,
         files: renderCsv(format, documents),
         read: (f: Record<string, Uint8Array>) => readCsv(format, f),
       },
@@ -33,6 +42,7 @@ const subjects = formatExamples.flatMap((name) => {
     return [
       {
         name,
+        format,
         files: renderFixedWidth(format, documents),
         read: (f: Record<string, Uint8Array>) => readFixedWidth(format, f),
       },
@@ -48,7 +58,7 @@ const edits = fc.array(
 
 describe("the readers, given damaged files", () => {
   it.each(subjects.map((subject) => [subject.name, subject] as const))(
-    "%s: read the file or refuse it with a positioned FormatError, never anything else",
+    "%s: read the file or refuse it with a positioned FormatError, and compare it, never anything else",
     (_name, subject) => {
       fc.assert(
         fc.property(fc.nat({ max: subject.files.length - 1 }), edits, (which, changes) => {
@@ -68,6 +78,16 @@ describe("the readers, given damaged files", () => {
             expect(error).toBeInstanceOf(FormatError);
             expect((error as FormatError).position.file).toBeDefined();
           }
+          // libredi compare reads both files record by record: a damaged file is a difference
+          // to report, never an exception, and the original against itself is identical.
+          const damaged = files[target.name] as Uint8Array;
+          const comparison = compareFiles(subject.format, target.name, target.bytes, damaged);
+          if (comparison.result === "unreadable") {
+            expect(comparison.side).toBe("theirs");
+            expect(comparison.position.file).toBe(target.name);
+          }
+          const same = compareFiles(subject.format, target.name, target.bytes, target.bytes);
+          expect(same.result).toBe("identical");
         }),
         { numRuns: 400 },
       );
