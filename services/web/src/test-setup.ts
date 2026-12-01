@@ -21,6 +21,8 @@ for (const name of ["localStorage", "sessionStorage"] as const) {
 }
 
 afterEach(() => {
+  // The tests of the server run without a DOM, and so without web storage.
+  if (typeof document === "undefined") return;
   cleanup();
   localStorage.clear();
   sessionStorage.clear();
