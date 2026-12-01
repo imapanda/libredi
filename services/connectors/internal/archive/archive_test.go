@@ -1,6 +1,7 @@
 package archive
 
 import (
+	"errors"
 	"io"
 	"strings"
 	"testing"
@@ -22,7 +23,7 @@ func TestMemoryStoresOnceBySHA256(t *testing.T) {
 	if b, _ := io.ReadAll(r); string(b) != "abc" {
 		t.Fatalf("got %q", b)
 	}
-	if _, _, err := m.Put(t.Context(), strings.NewReader(strings.Repeat("x", 17))); err == nil {
+	if _, _, err := m.Put(t.Context(), strings.NewReader(strings.Repeat("x", 17))); !errors.Is(err, ErrTooLarge) {
 		t.Fatal("file over MaxSize accepted")
 	}
 	if Ref("ABC").Valid() {

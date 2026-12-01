@@ -50,6 +50,11 @@ const bytes = big.bytes;
 
 /** Keeps the work observable so that the engine cannot drop it. */
 let sink = 0;
+/**
+ * Time spent in the timed calls themselves and in all, waits of `--slowdown` included, over every
+ * call of the process: what shows, inside one process, that a slowdown was applied.
+ */
+const spent = { workMs: 0, totalMs: 0 };
 
 interface Metric {
   value: number;
@@ -87,7 +92,10 @@ function time(work: () => number): { ms: number; check: number } {
         // waiting: the slowdown of the test of the gate
       }
     }
-    return performance.now() - start;
+    const total = performance.now() - start;
+    spent.workMs += took;
+    spent.totalMs += total;
+    return total;
   };
   for (let i = 0; i < options.warmup; i++) {
     once();
@@ -237,6 +245,7 @@ console.info(
     cpu: cpus()[0]?.model ?? "unknown",
     input: { bytes: bytes.length, messages: big.messages.length, segments: big.segments },
     settings: { runs: options.runs, warmup: options.warmup, slowdown: options.slowdown },
+    spent,
     metrics,
     sink,
   }),

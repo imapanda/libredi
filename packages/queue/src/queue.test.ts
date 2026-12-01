@@ -1,0 +1,240 @@
+import type { PGlite } from "@electric-sql/pglite";
+import fc from "fast-check";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { InvalidJobError, type Job, JobTypes } from "./jobs.ts";
+import {
+  createQueue,
+  DEFAULT_RETRY,
+  type DeadLetter,
+  deadLetterQueue,
+  PermanentError,
+  processJobs,
+  redrive,
+  retryDelaySeconds,
+  type SqlClient,
+  sendJob,
+} from "./queue.ts";
+import { databaseWithPgmq } from "./testing.ts";
+
+const PARSE = {
+  type: "message.parse",
+  version: 1,
+  payloadSchema: {
+    type: "object",
+    required: ["archiveSha256"],
+    properties: { archiveSha256: { type: "string", pattern: "^[0-9a-f]{64}$" } },
+    additionalProperties: false,
+  },
+};
+const types = new JobTypes([PARSE]);
+
+const job = (n = 1, payload: Record<string, unknown> = { archiveSha256: "a".repeat(64) }): Job => ({
+  type: "message.parse",
+  version: 1,
+  messageId: `0190c2a4-7b2e-7c3d-8e4f-${String(n).padStart(12, "0")}`,
+  environment: "test",
+  enqueuedAt: "2030-10-15T08:30:00Z",
+  payload,
+});
+
+describe("JobTypes", () => {
+  it("accepts a job that follows the envelope and the schema of its type", () => {
+    expect(types.check(job())).toEqual(job());
+  });
+
+  it.each([
+    [
+      "an envelope without messageId",
+      { ...job(), messageId: undefined },
+      "the job envelope is not valid",
+    ],
+    [
+      "a type that is not known",
+      { ...job(), type: "message.map" },
+      "job type message.map version 1 is not known",
+    ],
+    [
+      "a version that is not known",
+      { ...job(), version: 2 },
+      "job type message.parse version 2 is not known",
+    ],
+    [
+      "a payload that does not follow its schema",
+      job(1, { archiveSha256: "zz" }),
+      "the payload of message.parse version 1 is not valid",
+    ],
+  ])("refuses %s", (_label, value, message) => {
+    expect(() => types.check(value)).toThrow(InvalidJobError);
+    expect(() => types.check(value)).toThrow(message);
+  });
+
+  it("refuses a type registered twice", () => {
+    expect(() => new JobTypes([PARSE, PARSE])).toThrow("registered twice");
+  });
+});
+
+describe("retryDelaySeconds", () => {
+  it("doubles from the base delay, within the jitter, up to the longest delay", () => {
+    const policy = { ...DEFAULT_RETRY, baseDelaySeconds: 5, maxDelaySeconds: 3600, jitter: 0.2 };
+    fc.assert(
+      fc.property(
+        fc.integer({ min: 1, max: 30 }),
+        fc.double({ min: 0, max: 1, noNaN: true, maxExcluded: true }),
+        (attempt, r) => {
+          const exact = Math.min(3600, 5 * 2 ** (attempt - 1));
+          const delay = retryDelaySeconds(attempt, policy, () => r);
+          return delay >= Math.floor(exact * 0.8) && delay <= Math.ceil(exact * 1.2) && delay >= 1;
+        },
+      ),
+    );
+    expect([1, 2, 3, 4].map((a) => retryDelaySeconds(a, { ...policy, jitter: 0 }))).toEqual([
+      5, 10, 20, 40,
+    ]);
+  });
+});
+
+describe("queues on pgmq", () => {
+  let db: PGlite;
+  const QUEUE = "parse";
+
+  /** Makes every job of a queue visible now, as if its delay had passed. */
+  const fastForward = (queue: string) =>
+    db.query(`UPDATE pgmq.q_${queue} SET vt = clock_timestamp() - interval '1 second'`);
+  const count = async (queue: string) =>
+    Number(
+      (await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM pgmq.q_${queue}`)).rows[0]?.n,
+    );
+
+  beforeEach(async () => {
+    db = await databaseWithPgmq();
+    await createQueue(db, QUEUE);
+    await db.query("CREATE TABLE handled (message_id text)");
+  }, 15_000);
+  afterEach(() => db.close());
+
+  it("sends a valid job, and refuses an invalid one before it reaches the queue", async () => {
+    expect(await sendJob(db, types, QUEUE, job())).toBe(1);
+    await expect(sendJob(db, types, QUEUE, job(2, { archiveSha256: 1 }))).rejects.toThrow(
+      InvalidJobError,
+    );
+    expect(await count(QUEUE)).toBe(1);
+  });
+
+  it("sends a job with the transaction of the state change, or not at all", async () => {
+    await db.query("BEGIN");
+    await sendJob(db, types, QUEUE, job());
+    await db.query("ROLLBACK");
+    expect(await count(QUEUE)).toBe(0);
+  });
+
+  it("removes a job its handler did, with what the handler wrote, in one transaction", async () => {
+    await sendJob(db, types, QUEUE, job(7));
+    const outcomes = await processJobs(db, types, QUEUE, async (j, client, delivery) => {
+      expect(delivery.attempt).toBe(1);
+      await client.query("INSERT INTO handled VALUES ($1)", [j.messageId]);
+    });
+    expect(outcomes).toEqual([{ msgId: 1, result: "done" }]);
+    expect(await count(QUEUE)).toBe(0);
+    expect((await db.query("SELECT * FROM handled")).rows).toHaveLength(1);
+    expect(await processJobs(db, types, QUEUE, async () => {})).toEqual([]);
+  });
+
+  it("keeps a copy of a job done in the archive when asked", async () => {
+    await sendJob(db, types, QUEUE, job());
+    await processJobs(db, types, QUEUE, async () => {}, { done: "archive" });
+    expect((await db.query(`SELECT count(*)::int AS n FROM pgmq.a_${QUEUE}`)).rows[0]).toEqual({
+      n: 1,
+    });
+  });
+
+  it("retries a transient failure with backoff, rolling back what the handler wrote, then dead-letters it", async () => {
+    await sendJob(db, types, QUEUE, job(3));
+    const failing = async (j: Job, client: SqlClient) => {
+      await client.query("INSERT INTO handled VALUES ($1)", [j.messageId]);
+      throw new Error("the translator did not answer");
+    };
+    const options = { retry: { maxAttempts: 3, baseDelaySeconds: 10, jitter: 0 } };
+    expect(await processJobs(db, types, QUEUE, failing, options)).toEqual([
+      {
+        msgId: 1,
+        result: "retry",
+        delaySeconds: 10,
+        error: "Error: the translator did not answer",
+      },
+    ]);
+    // Hidden until its delay has passed.
+    expect(await processJobs(db, types, QUEUE, failing, options)).toEqual([]);
+    await fastForward(QUEUE);
+    expect(await processJobs(db, types, QUEUE, failing, options)).toMatchObject([
+      { result: "retry", delaySeconds: 20 },
+    ]);
+    await fastForward(QUEUE);
+    expect(await processJobs(db, types, QUEUE, failing, options)).toMatchObject([
+      { result: "dead", error: "Error: the translator did not answer" },
+    ]);
+    expect((await db.query("SELECT * FROM handled")).rows).toHaveLength(0);
+    expect(await count(QUEUE)).toBe(0);
+    const letters = await db.query<{ message: DeadLetter }>(
+      `SELECT message FROM pgmq.q_${deadLetterQueue(QUEUE)}`,
+    );
+    expect(letters.rows[0]?.message).toMatchObject({
+      queue: QUEUE,
+      msgId: 1,
+      attempts: 3,
+      error: { name: "Error", message: "the translator did not answer" },
+      job: job(3),
+    });
+  });
+
+  it("dead-letters a permanent failure at once, and a job that is not valid without handling it", async () => {
+    await sendJob(db, types, QUEUE, job(4));
+    expect(
+      await processJobs(db, types, QUEUE, async () => {
+        throw new PermanentError("the mapping refuses this order");
+      }),
+    ).toMatchObject([{ result: "dead", error: "PermanentError: the mapping refuses this order" }]);
+    // Sent by another service, bypassing the schema.
+    await db.query("SELECT pgmq.send($1, $2::jsonb)", [
+      QUEUE,
+      JSON.stringify({ type: "nonsense" }),
+    ]);
+    let handled = 0;
+    const outcomes = await processJobs(db, types, QUEUE, async () => {
+      handled++;
+    });
+    expect(outcomes).toMatchObject([
+      { result: "dead", error: expect.stringContaining("InvalidJobError") },
+    ]);
+    expect(handled).toBe(0);
+    expect(await count(deadLetterQueue(QUEUE))).toBe(2);
+  });
+
+  it("redrives the dead letters chosen back to their queue, counting attempts from 1 again", async () => {
+    for (const n of [1, 2, 3]) await sendJob(db, types, QUEUE, job(n));
+    const fail = async () => {
+      throw new PermanentError("not yet");
+    };
+    await processJobs(db, types, QUEUE, fail, { batch: 3 });
+    expect(await count(deadLetterQueue(QUEUE))).toBe(3);
+
+    const moved = await redrive(db, QUEUE, {
+      select: (letter) => (letter.job as Job).messageId.endsWith("2"),
+    });
+    expect(moved).toBe(1);
+    expect(await count(deadLetterQueue(QUEUE))).toBe(2);
+    const outcomes = await processJobs(db, types, QUEUE, async (j, _client, delivery) => {
+      expect(j.messageId.endsWith("2")).toBe(true);
+      expect(delivery.attempt).toBe(1);
+    });
+    expect(outcomes).toMatchObject([{ result: "done" }]);
+    // The letters left aside are still there, and visible for the next redrive.
+    expect(await redrive(db, QUEUE)).toBe(2);
+    expect(await count(QUEUE)).toBe(2);
+  });
+
+  it("refuses a queue name that is not one", async () => {
+    await expect(sendJob(db, types, "parse; drop table x", job())).rejects.toThrow(
+      "is not a queue name",
+    );
+  });
+});

@@ -60,6 +60,11 @@ folders (marked as generated for GitHub, left alone by Biome):
   against the schemas. Tests also change the contracts in memory and check that the generated
   types change with them.
 - **Types for services.** A TypeScript service that wants the types adds `@libredi/contracts` to
-  its dependencies and the matching `COPY` line to its Dockerfile; none does yet. A TypeScript
-  client is not generated yet: `openapi-typescript` needs the TypeScript compiler API, which the
-  native TypeScript 7 of this repository no longer ships.
+  its dependencies and the matching `COPY` line to its Dockerfile, as `services/api` does: it
+  serves the contract from `@libredi/contracts/openapi` (`openapi.ts`, the document as data).
+- **TypeScript client.** [`packages/api-client`](../packages/api-client/src/generate.ts) generates
+  one typed method per operation from that document (`pnpm --filter @libredi/api-client generate`
+  after the contracts). It does not use `openapi-typescript`, which needs the TypeScript compiler
+  API that the native TypeScript 7 of this repository no longer ships; it supports the subset of
+  OpenAPI the contract uses and stops on anything else. The CI regenerates both and fails on a
+  difference.
