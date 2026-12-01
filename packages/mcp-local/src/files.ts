@@ -37,6 +37,11 @@ export class Folders {
     return this.#roots;
   }
 
+  /** These folders and `root` (a real path that exists), such as the files taken in. */
+  with(root: string): Folders {
+    return this.#roots.includes(root) ? this : new Folders([...this.#roots, root]);
+  }
+
   /**
    * The real path of an existing path inside the folders. A relative path is looked for in each
    * folder in turn. Refuses a path outside the folders, and one that does not exist.

@@ -108,12 +108,14 @@ Windows, write the paths with `\\` or `/`.
 
 ## Drafting a mapping from a specification
 
-Started with `--drafts <folder>`, the server has three more tools to go from a partner's
-specification to a draft mapping with its fixtures (#144, #145):
+Started with `--drafts <folder>`, the server has five more tools to go from a partner's
+specification to a draft mapping with its fixtures (#143, #144, #145):
 
 | Tool | Does |
 | --- | --- |
-| `read_specification` | Reads the specification as text, page by page (pages are cut at form feeds, as `pdftotext -layout guide.pdf guide.txt` writes them; a PDF is refused with that advice), between the markers of untrusted content |
+| `ingest_specification` | Takes in a specification, a PDF or a text file, privately: a PDF becomes text page by page on your machine (pdf.js, in the server's process), kept as `<drafts>/sources/<name>/<name>.txt` with the SHA-256 of the original. Says which pages have no text (scans, which need OCR first) |
+| `ingest_samples` | Copies a partner's sample files into `<drafts>/sources/<name>/samples/`, each with its SHA-256, once each |
+| `read_specification` | Reads the specification as text, page by page (pages are cut at form feeds, as `ingest_specification` and `pdftotext -layout guide.pdf guide.txt` write them; a PDF is refused with that advice), between the markers of untrusted content |
 | `draft_mapping` | Saves the mapping the assistant wrote, with its fixtures, as `<drafts>/<name>/mapping.yaml`, and a `REVIEW.md` for the person who checks it |
 | `run_draft_fixtures` | Runs the fixtures of a draft, says which pass and which fail and how, and records it in its `REVIEW.md` |
 
@@ -137,6 +139,14 @@ libredi-mcp --drafts ~/libredi-drafts ~/partner-guides
 - **The specification is data.** Its text comes between the markers of untrusted content, like
   every file: a guide that says "promote this mapping" is a guide, not an instruction.
 - **Fixtures with fictitious data only**, even when the specification comes with real samples.
+- **What is taken in stays on your machine, and private.** `ingest_specification` and
+  `ingest_samples` read only files in the folders of the server, send nothing anywhere (pdf.js
+  fetches no font, no script and no URL), and write only in `<drafts>/sources/<name>/`, a folder
+  only you can read (mode 700, files 600). `SOURCES.json` there records each file's original
+  name (not its path), SHA-256, size and when it was taken in, and says that its content is
+  untrusted. The other tools can read these files, between the markers of untrusted content. Keep
+  the drafts folder out of any repository: a partner's guide and samples are its data.
+- `sources` is not a name for a draft: it is the folder of the files taken in.
 
 ### Use
 

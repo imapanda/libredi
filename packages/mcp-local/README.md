@@ -2,10 +2,11 @@
 
 The local MCP server: `libredi-mcp [--drafts <folder>] [folder...]` serves four read-only tools
 over stdio (`inspect_edifact`, `validate_edifact`, `test_mapping`, `explain_error`) to an AI
-assistant, and with `--drafts` three tools to draft a mapping from a partner's specification
-(`read_specification`, `draft_mapping`, `run_draft_fixtures`), which write only in that folder
-and promote nothing. How to set it up with Claude Code and Claude Desktop, and what to know about
-partner data:
+assistant, and with `--drafts` five tools to take in a partner's specification and samples
+privately and draft a mapping from them (`ingest_specification`, `ingest_samples`,
+`read_specification`, `draft_mapping`, `run_draft_fixtures`), which write only in that folder
+and promote nothing. How to set it up with Claude Code and Claude Desktop, and what to know
+about partner data:
 [Local MCP server](../../docs/mcp-local.md).
 
 ```bash
@@ -24,7 +25,12 @@ node packages/mcp-local/src/main.ts ~/edi-work
 - `explain_error` reads the catalogue of [`@libredi/edifact`](../edifact/README.md)
   (`ISSUE_CATALOGUE`), the same one as [Validation errors](../../docs/validation-errors.md).
 - `Folders` resolves every path, links included, and refuses one outside the folders the server
-  was started with.
+  was started with. With `--drafts`, `<drafts>/sources` is one more folder it may read: the files
+  taken in.
+- `ingest.ts` turns a PDF into text page by page with `pdfjs-dist` (Apache-2.0) in the server's
+  process, pages separated by form feeds so that drafts cite them by number. Its optional native
+  canvas is not installed (`ignoredOptionalDependencies`): nothing is rendered. The tests make a
+  fictitious PDF of three pages, one without text.
 - What comes from a file goes between `<untrusted-file-content id="...">` markers; the id is random
   for each answer, so a file cannot close the markers itself.
 - A failure the assistant can correct (a missing file, a registry that is not valid) is a tool

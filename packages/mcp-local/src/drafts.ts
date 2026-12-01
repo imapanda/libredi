@@ -38,7 +38,7 @@ export async function readSpecification(file: string): Promise<Specification> {
   }
   if (bytes.subarray(0, 5).toString("latin1") === "%PDF-") {
     throw new ToolProblem(
-      "This is a PDF. Convert it to text with its pages kept, for example `pdftotext -layout guide.pdf guide.txt`, and read the text file.",
+      "This is a PDF. Take it in with ingest_specification, which turns it into text page by page on this machine, and read the text it gives; or convert it yourself with its pages kept, for example `pdftotext -layout guide.pdf guide.txt`.",
     );
   }
   const text = new TextDecoder("utf-8", { fatal: false }).decode(bytes).replaceAll("\r\n", "\n");
@@ -51,10 +51,13 @@ export async function readSpecification(file: string): Promise<Specification> {
 /** A name for a draft: its folder in the drafts folder. */
 const DRAFT_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
+/** The folder of the files taken in (ingest.ts), beside the drafts: not a name for a draft. */
+export const SOURCES = "sources";
+
 export function checkDraftName(name: string): void {
-  if (!DRAFT_NAME.test(name)) {
+  if (!DRAFT_NAME.test(name) || name === SOURCES) {
     throw new ToolProblem(
-      "A draft name is 1 to 64 lower case letters, digits and dashes, starting with a letter or a digit, such as sample-retail-orders.",
+      "A name is 1 to 64 lower case letters, digits and dashes, starting with a letter or a digit, such as sample-retail-orders (and not sources).",
     );
   }
 }
@@ -197,7 +200,39 @@ export class Drafts {
       throw new ToolProblem(`The drafts folder ${path} does not exist: create it first.`);
     });
     if (!(await stat(real)).isDirectory()) throw new ToolProblem(`${path} is not a folder.`);
-    return new Drafts(real);
+    const drafts = new Drafts(real);
+    await drafts.subfolder(real, SOURCES);
+    return drafts;
+  }
+
+  /** Where the files of partners are taken in (ingest.ts): the tools may read them. */
+  get sourcesRoot(): string {
+    return join(this.root, SOURCES);
+  }
+
+  /** The folder of the files taken in under `name`, which must not be a link. */
+  async sources(name: string, create: boolean): Promise<string> {
+    checkDraftName(name);
+    const folder = join(this.sourcesRoot, name);
+    const info = await lstat(folder).catch(() => undefined);
+    if (info === undefined) {
+      if (!create) throw new ToolProblem(`Nothing was taken in under ${name}.`);
+      await mkdir(folder, { mode: 0o700 });
+    } else if (!info.isDirectory() || info.isSymbolicLink()) {
+      throw new ToolProblem(`${name} in the sources folder is not a folder.`);
+    }
+    return folder;
+  }
+
+  /** A private folder in `parent`, created if needed; never a link. */
+  async subfolder(parent: string, name: string): Promise<string> {
+    const folder = join(parent, name);
+    const info = await lstat(folder).catch(() => undefined);
+    if (info === undefined) await mkdir(folder, { mode: 0o700 });
+    else if (!info.isDirectory() || info.isSymbolicLink()) {
+      throw new ToolProblem(`${name} in ${parent} is not a folder.`);
+    }
+    return folder;
   }
 
   /** The folder of a draft, which must not be a link; created when `create`. */
@@ -229,7 +264,7 @@ export class Drafts {
   }
 
   /** Writes a file of a draft whole or not at all, never through a link. */
-  async write(folder: string, file: string, text: string): Promise<void> {
+  async write(folder: string, file: string, text: string | Uint8Array): Promise<void> {
     const target = join(folder, file);
     const existing = await lstat(target).catch(() => undefined);
     if (existing?.isSymbolicLink() || (existing !== undefined && !existing.isFile())) {
