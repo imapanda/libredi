@@ -15,7 +15,7 @@ runs it with the others, and a violation fails the build.
 | --- | --- |
 | Signed out | sign-in |
 | An administrator | dashboard, messages, partners, endpoints, flows, API tokens; the forms of partners, endpoints and flows; a token just created |
-| A viewer | the same pages, without their forms; the detail of a message, with its file segment by segment |
+| A viewer | the same pages, without their forms; the detail of a message, with its file segment by segment; the mapping editor, empty, with a mapping and the preview of its fixture, and with a field whose expression does not parse |
 | Data that cannot be loaded | each page but the dashboard, with its error |
 | The API cannot be reached | the console as it keeps the session |
 

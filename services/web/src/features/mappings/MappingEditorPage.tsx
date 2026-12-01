@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useState } from "react";
 import type { Document } from "yaml";
 import { PageHeading } from "../../PageHeading.tsx";
+import { contextValues, forEachChain, type PathTree, pathTree, suggest } from "./completion.ts";
 import {
   changeField,
   changeFixture,
@@ -60,6 +61,29 @@ export function MappingEditorPage({
     [rows],
   );
   const row = rows.find((candidate) => candidate.key === selected);
+
+  // Completion of the input paths: the names of the input of the first fixture, from where the
+  // field being edited reads it (inside the forEach around it).
+  const input = cases[0]?.input;
+  const root = useMemo(() => pathTree(input === undefined ? [] : [input]), [input]);
+  const chain = useMemo(() => (row ? forEachChain(rows, row.path) : []), [rows, row]);
+  const [inside, setInside] = useState<PathTree>();
+  useEffect(() => {
+    if (input === undefined || chain.length === 0) return;
+    let current = true;
+    void contextValues(input, chain).then((values) => {
+      if (current) setInside(pathTree(values));
+    });
+    return () => {
+      current = false;
+    };
+  }, [input, chain]);
+  const here = chain.length === 0 ? root : inside;
+  const complete =
+    input === undefined || here === undefined
+      ? undefined
+      : (text: string, caret: number, explicit: boolean) =>
+          suggest(text, caret, here, root, explicit);
 
   const load = (name: string, text: string) => {
     const parsed = parseMapping(text);
@@ -172,6 +196,7 @@ export function MappingEditorPage({
                     change((document) => changeField(document, row.path, fieldChange))
                   }
                   onClose={() => setSelected(undefined)}
+                  {...(complete === undefined ? {} : { complete })}
                 />
               )}
             </div>

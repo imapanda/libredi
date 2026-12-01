@@ -87,6 +87,20 @@
       }
     },
     {
+      "name": "ops-alerts",
+      "kind": "smtp",
+      "smtp": {
+        "host": "smtp.mail.example",
+        "user": "alerts@mail.example",
+        "password": {
+          "env": "LIBREDI_ALERTS_SMTP_PASSWORD"
+        },
+        "from": "Libredi <alerts@mail.example>",
+        "to": ["ops@mail.example"],
+        "body": "inline-text"
+      }
+    },
+    {
       "name": "erp-webhook",
       "kind": "webhook",
       "webhook": {

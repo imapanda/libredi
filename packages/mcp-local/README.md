@@ -1,8 +1,11 @@
 # @libredi/mcp-local
 
-The local MCP server: `libredi-mcp [folder...]` serves four read-only tools over stdio
-(`inspect_edifact`, `validate_edifact`, `test_mapping`, `explain_error`) to an AI assistant. How to
-set it up with Claude Code and Claude Desktop, and what to know about partner data:
+The local MCP server: `libredi-mcp [--drafts <folder>] [folder...]` serves four read-only tools
+over stdio (`inspect_edifact`, `validate_edifact`, `test_mapping`, `explain_error`) to an AI
+assistant, and with `--drafts` three tools to draft a mapping from a partner's specification
+(`read_specification`, `draft_mapping`, `run_draft_fixtures`), which write only in that folder
+and promote nothing. How to set it up with Claude Code and Claude Desktop, and what to know about
+partner data:
 [Local MCP server](../../docs/mcp-local.md).
 
 ```bash

@@ -275,6 +275,27 @@ importers:
         specifier: 'catalog:'
         version: 2.5.15
 
+  packages/alerts:
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 26.6.5
+      ajv:
+        specifier: 'catalog:'
+        version: 8.20.0
+      ajv-formats:
+        specifier: 'catalog:'
+        version: 3.0.1(ajv@8.20.0)
+      fast-check:
+        specifier: 'catalog:'
+        version: 4.10.2
+      typescript:
+        specifier: 'catalog:'
+        version: 7.0.2
+      vitest:
+        specifier: 'catalog:'
+        version: 4.1.12(@types/node@26.6.5)(jsdom@31.0.1)(vite@8.3.8(@types/node@26.6.5)(esbuild@0.28.2)(yaml@2.9.1))
+
   packages/api-client:
     dependencies:
       '@libredi/contracts':
@@ -379,6 +400,21 @@ importers:
         specifier: 'catalog:'
         version: 2.9.1
 
+  packages/duplicates:
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 26.6.5
+      fast-check:
+        specifier: 'catalog:'
+        version: 4.10.2
+      typescript:
+        specifier: 'catalog:'
+        version: 7.0.2
+      vitest:
+        specifier: 'catalog:'
+        version: 4.1.12(@types/node@26.6.5)(jsdom@31.0.1)(vite@8.3.8(@types/node@26.6.5)(esbuild@0.28.2)(yaml@2.9.1))
+
   packages/edifact:
     devDependencies:
       '@types/node':
@@ -467,6 +503,9 @@ importers:
       '@modelcontextprotocol/server':
         specifier: 'catalog:'
         version: 2.4.0
+      yaml:
+        specifier: 'catalog:'
+        version: 2.9.1
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -612,10 +651,22 @@ importers:
 
   services/mcp:
     dependencies:
+      '@libredi/api-client':
+        specifier: workspace:*
+        version: link:../../packages/api-client
       '@libredi/service-kit':
         specifier: workspace:*
         version: link:../../packages/service-kit
+      '@modelcontextprotocol/server':
+        specifier: 'catalog:'
+        version: 2.4.0
+      zod:
+        specifier: 'catalog:'
+        version: 4.6.7
     devDependencies:
+      '@modelcontextprotocol/client':
+        specifier: 'catalog:'
+        version: 2.4.0
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.5
@@ -671,6 +722,9 @@ importers:
       '@libredi/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
+      '@libredi/edifact':
+        specifier: workspace:*
+        version: link:../../packages/edifact
       '@libredi/mapping':
         specifier: workspace:*
         version: link:../../packages/mapping
