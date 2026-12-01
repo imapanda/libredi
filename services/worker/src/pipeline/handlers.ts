@@ -124,8 +124,10 @@ export function createPipeline(dependencies: PipelineDependencies) {
 
   /**
    * The next step of a message: run here, in the transaction of the job that leads to it, or sent
-   * as a job of its own. Run here, a crash or an error retries the whole job: nothing of it was
-   * committed, and each step starts from the state it finds, so the transitions are the same.
+   * as a job of its own. Run here, it is inside a savepoint: if it fails, what it did is undone and
+   * it is sent as a job of its own after all, with its own retries and dead-letter queue, while
+   * the step before keeps what it did (its transitions, the CONTRL it sent). A crash retries the
+   * whole job: nothing of it was committed, and each step starts from the state it finds.
    */
   const next = async (
     client: SqlClient,
@@ -145,8 +147,17 @@ export function createPipeline(dependencies: PipelineDependencies) {
     };
     pipelineJobs.check(job);
     const step = chainSteps ? steps[type] : undefined;
-    if (step !== undefined) await step(job, client);
-    else await sendJob(client, pipelineJobs, MESSAGES_QUEUE, job);
+    if (step !== undefined) {
+      await client.query("SAVEPOINT next_step");
+      try {
+        await step(job, client);
+        await client.query("RELEASE SAVEPOINT next_step");
+        return;
+      } catch {
+        await client.query("ROLLBACK TO SAVEPOINT next_step");
+      }
+    }
+    await sendJob(client, pipelineJobs, MESSAGES_QUEUE, job);
   };
 
   async function load(
