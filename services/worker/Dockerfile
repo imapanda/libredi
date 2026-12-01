@@ -10,6 +10,7 @@ RUN npm install --global pnpm@12.15.0
 
 # Dependencies first, so that a source change does not reinstall them.
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY packages/alerts/package.json packages/alerts/
 COPY packages/edifact/package.json packages/edifact/
 COPY packages/erp-formats/package.json packages/erp-formats/
 COPY packages/lifecycle/package.json packages/lifecycle/

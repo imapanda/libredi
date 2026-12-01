@@ -36,6 +36,17 @@ export const pipelineJobs = new JobTypes([
     },
   },
   {
+    // A CONTRL received from a partner, to match with what was sent (#50).
+    type: "contrl.receive",
+    version: 1,
+    payloadSchema: {
+      type: "object",
+      required: ["fileSha256"],
+      properties: { fileSha256: sha256 },
+      additionalProperties: false,
+    },
+  },
+  {
     type: "message.render",
     version: 1,
     payloadSchema: {

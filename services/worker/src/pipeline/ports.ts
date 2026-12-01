@@ -1,4 +1,4 @@
-import type { EnvelopeSettings, RegistryView } from "@libredi/edifact";
+import type { EnvelopeSettings, RegistryView, SentInterchange } from "@libredi/edifact";
 import type { CsvFormat, FixedWidthFormat, JsonFormat, XmlFormat } from "@libredi/erp-formats";
 import type { State, Transition } from "@libredi/lifecycle";
 import type { Mapping } from "@libredi/mapping";
@@ -27,6 +27,12 @@ export interface StoredMessage {
   readonly fileName?: string;
   /** The ERP files written for it, once rendered. */
   readonly outputs?: readonly OutputFile[];
+  /** When it entered its state. */
+  readonly since?: Date;
+  /** Outbound: what was sent, to recognise its acknowledgement (CONTRL). */
+  readonly sent?: SentInterchange;
+  /** Outbound: the partner, for alerts. */
+  readonly partner?: string;
 }
 
 export interface OutputFile {
@@ -43,6 +49,13 @@ export interface MessageStore {
   record(client: SqlClient, id: string, transition: Transition): Promise<boolean>;
   /** Records the ERP files of a mapped message, once: false when it has them already. */
   setOutputs(client: SqlClient, id: string, outputs: readonly OutputFile[]): Promise<boolean>;
+  /** Records what an outbound message sent, for the acknowledgement to come. */
+  setSent(client: SqlClient, id: string, sent: SentInterchange): Promise<void>;
+  /** The delivered messages of an environment that wait for an acknowledgement. */
+  awaitingAcknowledgement(
+    client: SqlClient,
+    environment: "test" | "production",
+  ): Promise<StoredMessage[]>;
 }
 
 /** The content-addressed archive: bytes in, their SHA-256 out (#229). */

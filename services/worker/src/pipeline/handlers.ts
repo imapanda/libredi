@@ -1,9 +1,12 @@
 import {
   buildInterchange,
+  correlate,
   DocumentError,
   type Message,
   parseInterchanges,
+  readContrl,
   readMessage,
+  type SentInterchange,
   SerializeError,
   serializeData,
   type ValidationIssue,
@@ -20,6 +23,7 @@ import {
 } from "@libredi/erp-formats";
 import { move, type State } from "@libredi/lifecycle";
 import { type Delivery, type Job, PermanentError, type SqlClient, sendJob } from "@libredi/queue";
+import { refusal } from "./acknowledgements.ts";
 import { DELIVER_QUEUE, deliverJobs, MESSAGES_QUEUE, pipelineJobs } from "./jobs.ts";
 import {
   type Archive,
@@ -342,6 +346,19 @@ export function createPipeline(dependencies: PipelineDependencies) {
     const bytes = write(reference);
     const output: OutputFile = { name: `${reference}.edi`, sha256: await archive.put(bytes) };
     if (!(await store.setOutputs(client, message.id, [output]))) return;
+    // What the partner's CONTRL will name: the reference, the parties and the messages.
+    await store.setSent(client, message.id, {
+      reference,
+      sender: flow.envelope.sender.id,
+      recipient: flow.envelope.recipient.id,
+      ...(flow.envelope.sender.qualifier === undefined
+        ? {}
+        : { senderQualifier: flow.envelope.sender.qualifier }),
+      ...(flow.envelope.recipient.qualifier === undefined
+        ? {}
+        : { recipientQualifier: flow.envelope.recipient.qualifier }),
+      messages: documents.map((_, i) => String(i + 1)),
+    });
     await deliver(client, job, flow.endpoint, output, "application/EDIFACT");
   }
 
@@ -376,7 +393,74 @@ export function createPipeline(dependencies: PipelineDependencies) {
     for (const output of outputs) await deliver(client, job, flow.endpoint, output);
   }
 
+  /**
+   * A CONTRL from a partner: matched with the interchanges sent and delivered in its environment
+   * (by reference and parties). An accepted one moves its message to `acknowledged`; a rejected
+   * one, wholly or in part, to `failed` with the partner's reasons in plain words; one that only
+   * says it was received changes nothing. The CONTRL itself is `validated` once read, or `failed`
+   * when it names nothing that was sent.
+   */
+  async function receiveContrl(job: Job, client: SqlClient): Promise<void> {
+    const contrlMessage = await store.get(client, job.messageId);
+    if (contrlMessage === undefined)
+      throw new PermanentError(`message ${job.messageId} is not known`);
+    if (contrlMessage.state !== "received") return;
+    const reading = readContrl(await archive.get(contrlMessage.fileSha256));
+    if (reading.acknowledgements.length === 0) {
+      await moved(client, contrlMessage.id, "received", "failed", {
+        component,
+        error: {
+          code: "NOT_A_CONTRL",
+          message: "The file holds no CONTRL acknowledgement that can be read.",
+        },
+      });
+      return;
+    }
+    await moved(client, contrlMessage.id, "received", "parsed", { component });
+    const awaiting = await store.awaitingAcknowledgement(client, contrlMessage.environment);
+    const bySent = new Map(awaiting.map((message) => [message.sent as SentInterchange, message]));
+    const { correlations } = correlate(reading.acknowledgements, [...bySent.keys()]);
+    const problems: string[] = [];
+    for (const correlation of correlations) {
+      const { acknowledgement } = correlation;
+      if (correlation.sent === null) {
+        problems.push(
+          `interchange ${acknowledgement.reference}: ${correlation.problems.join(", ") || "not sent"}`,
+        );
+        continue;
+      }
+      const sent = bySent.get(correlation.sent) as StoredMessage;
+      if (acknowledgement.outcome === "accepted") {
+        await moved(client, sent.id, "delivered", "acknowledged", { component });
+      } else if (
+        acknowledgement.outcome === "rejected" ||
+        acknowledgement.outcome === "partially_rejected"
+      ) {
+        await moved(client, sent.id, "delivered", "failed", {
+          component,
+          error: { code: "CONTRL_REJECTED", message: refusal(acknowledgement) },
+        });
+      }
+    }
+    if (problems.length > 0) {
+      await moved(client, contrlMessage.id, "parsed", "failed", {
+        component,
+        error: {
+          code: "CONTRL_NOT_MATCHED",
+          message:
+            `The CONTRL names what was not sent and delivered: ${problems.join("; ")}.`.slice(
+              0,
+              2000,
+            ),
+        },
+      });
+      return;
+    }
+    await moved(client, contrlMessage.id, "parsed", "validated", { component });
+  }
+
   const steps: Record<string, (job: Job, client: SqlClient) => Promise<void>> = {
+    "contrl.receive": receiveContrl,
     "message.parse": parse,
     "message.map": map,
     "message.render": render,

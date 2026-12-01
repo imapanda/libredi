@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { SentInterchange } from "@libredi/edifact";
 import type { Transition } from "@libredi/lifecycle";
 import { compileMapping, type Mapping, MappingError } from "@libredi/mapping";
 import {
@@ -48,9 +49,23 @@ export class MemoryMessageStore implements MessageStore {
   async record(_client: unknown, id: string, transition: Transition): Promise<boolean> {
     const message = this.messages.get(id);
     if (message === undefined || message.state !== transition.from) return false;
-    this.messages.set(id, { ...message, state: transition.to });
+    this.messages.set(id, { ...message, state: transition.to, since: transition.at });
     this.transitions.get(id)?.push(transition);
     return true;
+  }
+
+  async setSent(_client: unknown, id: string, sent: SentInterchange): Promise<void> {
+    const message = this.messages.get(id);
+    if (message !== undefined) this.messages.set(id, { ...message, sent });
+  }
+
+  async awaitingAcknowledgement(_client: unknown, environment: string): Promise<StoredMessage[]> {
+    return [...this.messages.values()].filter(
+      (message) =>
+        message.environment === environment &&
+        message.state === "delivered" &&
+        message.sent !== undefined,
+    );
   }
 
   async setOutputs(_client: unknown, id: string, outputs: readonly OutputFile[]): Promise<boolean> {

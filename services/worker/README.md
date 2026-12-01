@@ -46,6 +46,24 @@ The same jobs, for a flow whose `direction` is `outbound` (ERP files to the part
 - **Nothing invalid leaves.** An interchange that the registries refuse, or that the mapping
   cannot make, fails the message at `mapped` with the reason.
 
+## Acknowledgements (CONTRL)
+
+What the render step sends is recorded on the message (`SentInterchange`: reference, parties,
+messages). A CONTRL from a partner is a message of its own, with a `contrl.receive` job:
+
+- it is matched with the delivered messages of its environment that wait for one
+  ([`correlate`](../../packages/edifact/README.md), by reference and parties);
+- accepted: the message moves `delivered` → `acknowledged`;
+- rejected, wholly or in part: `delivered` → `failed`, with the partner's reasons in plain words
+  (the syntax error codes 0085, the segment and element at fault);
+- a CONTRL that only says it was received changes nothing;
+- the CONTRL itself is `validated` once read, and `failed` when it is not a CONTRL or names an
+  interchange that was not sent and delivered (nothing else is touched).
+
+A CONTRL that does not come: `acknowledgementSnapshots` gives the delivered messages as
+[`@libredi/alerts`](../../packages/alerts/README.md) reads them, and its rule
+`missing-acknowledgement` alerts once the delay of the environment has passed.
+
 ## Tests
 
 `src/pipeline/pipeline.test.ts` runs the pipeline on pgmq in PGlite, with the in-memory stores:
@@ -71,3 +89,10 @@ The same jobs, for a flow whose `direction` is `outbound` (ERP files to the part
 - an ERP file the format cannot read fails at `received`;
 - an interchange the registries refuse fails at `mapped`, leaves nothing, and the next one takes
   the first number.
+
+`src/pipeline/contrl.test.ts`, with CONTRLs written by the engine's own `acknowledge()`, as the
+partner would: an accepted interchange is acknowledged; one sent with a wrong UNT count is
+rejected and the message fails with "the control count does not match what was received (code
+29)"; a CONTRL for an interchange never sent fails and touches nothing; a file without CONTRL
+fails; a delivered message without CONTRL raises the `missing-acknowledgement` alert after 4 hours,
+not before, and no more once the CONTRL comes.

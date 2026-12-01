@@ -603,6 +603,9 @@ importers:
       '@electric-sql/pglite':
         specifier: 'catalog:'
         version: 0.5.17
+      '@libredi/alerts':
+        specifier: workspace:*
+        version: link:../../packages/alerts
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.5
