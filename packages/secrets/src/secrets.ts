@@ -156,6 +156,13 @@ function parse(sealed: string): Parsed {
   if (!base64url.test(wrapped as string) || !base64url.test(data as string)) {
     throw new SecretError("MALFORMED", "A part of the sealed secret is not base64url");
   }
+  // Only the canonical encoding is accepted: the last character of base64url can carry bits that
+  // decoding ignores, so two texts would open the same secret, and a changed character could go
+  // unnoticed.
+  const canonical = (part: string) => Buffer.from(part, "base64url").toString("base64url") === part;
+  if (!canonical(wrapped as string) || !canonical(data as string)) {
+    throw new SecretError("MALFORMED", "A part of the sealed secret is not canonical base64url");
+  }
   const wrappedBytes = Buffer.from(wrapped as string, "base64url");
   if (wrappedBytes.length !== IV_BYTES + KEY_BYTES + TAG_BYTES) {
     throw new SecretError(
