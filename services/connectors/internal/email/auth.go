@@ -13,10 +13,16 @@ const (
 
 var comments = regexp.MustCompile(`\([^()]*\)`)
 
-// Authenticated reports whether one of the Authentication-Results headers (RFC 8601)
-// added by the receiving server authServID vouches for fromDomain with the given method.
-// Headers stamped by any other authserv-id are ignored: a sender can write its own
-// Authentication-Results, and only the receiving server's own verdict counts.
+// Authenticated reports whether the receiving server authServID vouches for fromDomain
+// with the given method, in its Authentication-Results header (RFC 8601).
+//
+// Only the topmost Authentication-Results header counts, and only if it carries
+// authServID: servers add trace headers at the top, so the first one is the receiving
+// server's own verdict. A sender can write Authentication-Results headers too, even with
+// the right authserv-id, and they sit below; and a header of another server above the
+// receiving server's is suspect. headers must be in the order of the message, top first.
+// The receiving server should also remove the Authentication-Results headers that come
+// from outside with its authserv-id (RFC 8601, section 5).
 //
 // DKIM alignment is relaxed, as in DMARC: header.d may be the From domain or a parent of
 // it ("partner.example" vouches for "mail.partner.example").
@@ -25,11 +31,11 @@ func Authenticated(headers []string, fromDomain, authServID, method string) bool
 	if fromDomain == "" || authServID == "" {
 		return false
 	}
-	for _, h := range headers {
+	for _, h := range headers[:min(1, len(headers))] {
 		parts := strings.Split(comments.ReplaceAllString(h, " "), ";")
 		id := strings.Fields(parts[0])
 		if len(id) == 0 || !strings.EqualFold(id[0], authServID) {
-			continue
+			return false
 		}
 		for _, res := range parts[1:] {
 			fields := strings.Fields(strings.ToLower(res))

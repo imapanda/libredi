@@ -40,8 +40,12 @@ type IMAPConfig struct {
 	// From domain, or dmarc=pass for it. Empty accepts the From header as it is.
 	RequireAuthentication string `json:"requireAuthentication,omitempty"`
 	// AuthServID is the authserv-id the receiving mail server writes at the start of its
-	// Authentication-Results headers (often its host name). Headers with another id are
-	// ignored, since a sender can add its own.
+	// Authentication-Results headers (often its host name). Only the topmost
+	// Authentication-Results header counts, and only with this id: a sender can add its
+	// own, even with this id, below it. The receiving server must also remove the
+	// Authentication-Results headers that arrive from outside with its id (RFC 8601,
+	// section 5): turn it on in the mail server, for example the option of OpenDMARC or
+	// of the milter that writes the header that drops foreign ones.
 	AuthServID string `json:"authServId,omitempty"`
 	// MoveTo is the mailbox processed messages move to; empty marks them as seen.
 	MoveTo string `json:"moveTo,omitempty"`
