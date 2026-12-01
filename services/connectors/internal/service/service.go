@@ -145,11 +145,9 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 			s.queueNm = DefaultQueue
 		}
 		if pg, ok := queue.(*jobs.Postgres); ok {
-			err := pg.Create(ctx, s.queueNm)
-			if err == nil {
-				err = pg.Ensure(ctx, ResultQueue)
-			}
-			if err != nil {
+			// The migrations create the queues and grant this role its rights; the service
+			// only checks they are there, and says so clearly when they are not.
+			if err := pg.CheckQueues(ctx, s.queueNm, s.queueNm+jobs.DeadLetterSuffix, ResultQueue); err != nil {
 				s.Close()
 				return nil, err
 			}

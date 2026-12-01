@@ -12,7 +12,9 @@ export const insertChannel = (queue: string) => `pgmq.q_${queue}.INSERT`;
  * lost, every `idleMs` (the usual poll) until it is back.
  *
  * A notification that comes while the consumer is busy is kept, so that its next wait returns at
- * once: no job sent between a read and the wait that follows is left for the next poll.
+ * once: no job sent between a read and the wait that follows is left for the next poll. pgmq
+ * notifies at most once per 100 ms per queue (migration 0012); after a notification, the first
+ * wait lasts `catchUpMs` (100 ms) only, to read the jobs that came in that interval unnotified.
  */
 export class Wakeup {
   readonly #connect: () => Promise<pg.Client>;
@@ -20,6 +22,8 @@ export class Wakeup {
   readonly #log: Log;
   readonly #safetyMs: number;
   readonly #reconnectMs: number;
+  readonly #catchUpMs: number;
+  #catchUp = false;
   #client: pg.Client | undefined;
   #listening = false;
   #pending = false;
@@ -31,13 +35,14 @@ export class Wakeup {
     connect: () => Promise<pg.Client>,
     queue: string,
     log: Log,
-    options: { safetyMs?: number; reconnectMs?: number } = {},
+    options: { safetyMs?: number; reconnectMs?: number; catchUpMs?: number } = {},
   ) {
     this.#connect = connect;
     this.#channel = insertChannel(queue);
     this.#log = log;
     this.#safetyMs = options.safetyMs ?? 10_000;
     this.#reconnectMs = options.reconnectMs ?? 1_000;
+    this.#catchUpMs = options.catchUpMs ?? 100;
   }
 
   /** Whether notifications are being received; polling alone otherwise. */
@@ -90,6 +95,9 @@ export class Wakeup {
   }
 
   #wake(): void {
+    // pgmq notifies at most once per throttle interval (migration 0012): a job sent just after
+    // this notification sends none, so the next wait is short, once.
+    this.#catchUp = true;
     if (this.#waiters.size === 0) {
       this.#pending = true;
       return;
@@ -111,7 +119,9 @@ export class Wakeup {
         this.#pending = false;
         resolve();
       };
-      const timer = setTimeout(done, this.#listening ? this.#safetyMs : idleMs);
+      const timeout = !this.#listening ? idleMs : this.#catchUp ? this.#catchUpMs : this.#safetyMs;
+      this.#catchUp = false;
+      const timer = setTimeout(done, timeout);
       this.#waiters.add(done);
       signal.addEventListener("abort", done, { once: true });
     });

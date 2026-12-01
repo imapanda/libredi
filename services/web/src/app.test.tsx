@@ -92,7 +92,7 @@ describe("role-aware navigation", () => {
       within(nav)
         .getAllByRole("link")
         .map((link) => link.textContent),
-    ).toEqual(["Dashboard", "Messages"]);
+    ).toEqual(["Dashboard", "Messages", "Partners", "Endpoints", "Flows"]);
   });
 
   it("shows an administrator the API tokens too", async () => {
@@ -104,7 +104,7 @@ describe("role-aware navigation", () => {
       within(nav)
         .getAllByRole("link")
         .map((link) => link.textContent),
-    ).toEqual(["Dashboard", "Messages", "API tokens"]);
+    ).toEqual(["Dashboard", "Messages", "Partners", "Endpoints", "Flows", "API tokens"]);
   });
 
   it("tells a non-administrator who opens /tokens directly that it is not for them", async () => {
@@ -348,5 +348,183 @@ describe("messages page", () => {
     renderApp(api, "/messages");
     await signIn(api.add("reader", "viewer"));
     expect(await screen.findByText("No message matches these filters.")).toBeTruthy();
+  });
+});
+
+describe("configuration screens", () => {
+  it("lets an administrator create a partner with a checked GLN, and change it", async () => {
+    const api = fakeApi();
+    renderApp(api, "/partners");
+    const user = await signIn(api.add("root", "admin"));
+    expect(await screen.findByText("No partner yet.")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "New partner" }));
+    await user.type(screen.getByLabelText("Name"), "Retailer");
+    await user.click(screen.getByRole("button", { name: "Add an identifier" }));
+    await user.type(screen.getByLabelText("Value"), "123");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("A GLN has 13 digits.");
+    await user.clear(screen.getByLabelText("Value"));
+    await user.type(screen.getByLabelText("Value"), "3012345678901");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByRole("rowheader", { name: "Retailer" })).toBeTruthy();
+    expect(api.config.partners[0]?.identifiers).toEqual([
+      { scheme: "gln", qualifier: "14", value: "3012345678901" },
+    ]);
+
+    await user.click(screen.getByRole("button", { name: "Change the partner “Retailer”" }));
+    await user.click(screen.getByLabelText("Active"));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(api.config.partners[0]?.active).toBe(false));
+  });
+
+  it("shows a viewer the partners without the forms", async () => {
+    const api = fakeApi();
+    api.config.partners.push({
+      id: "1",
+      name: "Retailer",
+      active: true,
+      identifiers: [],
+      createdAt: "2026-11-01T10:00:00.000Z",
+      updatedAt: "2026-11-01T10:00:00.000Z",
+    });
+    renderApp(api, "/partners");
+    await signIn(api.add("reader", "viewer"));
+    expect(await screen.findByRole("rowheader", { name: "Retailer" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "New partner" })).toBeNull();
+  });
+
+  it("masks settings named like secrets, and refuses to save a pasted secret", async () => {
+    const api = fakeApi();
+    api.config.endpoints.push({
+      id: "1",
+      environment: "test",
+      partnerId: null,
+      name: "erp drop",
+      kind: "sftp-folder",
+      settings: { folder: "/in", password: "hunter2" },
+      enabled: true,
+      createdAt: "2026-11-01T10:00:00.000Z",
+      updatedAt: "2026-11-01T10:00:00.000Z",
+    });
+    renderApp(api, "/endpoints");
+    const user = await signIn(api.add("root", "admin"));
+    expect(await screen.findByText("/in")).toBeTruthy();
+    expect(screen.queryByText("hunter2")).toBeNull();
+    expect(screen.getByText("(hidden)")).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "New endpoint" }));
+    await user.type(screen.getByLabelText("Name"), "partner sftp");
+    await user.type(screen.getByLabelText("Setting"), "apiToken");
+    await user.type(screen.getByLabelText("Value"), "s3cret");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    expect((await screen.findByRole("alert")).textContent).toMatch(/named like a secret/);
+    expect(api.config.endpoints).toHaveLength(1);
+  });
+
+  it("creates a flow in test, and shows why a promotion is refused", async () => {
+    const api = fakeApi();
+    api.config.partners.push({
+      id: "1",
+      name: "Retailer",
+      active: true,
+      identifiers: [],
+      createdAt: "2026-11-01T10:00:00.000Z",
+      updatedAt: "2026-11-01T10:00:00.000Z",
+    });
+    api.config.mappings.push({
+      id: "7",
+      name: "orders in",
+      latestVersion: 2,
+      createdAt: "2026-11-01T10:00:00.000Z",
+    });
+    renderApp(api, "/flows");
+    const user = await signIn(api.add("root", "admin"));
+    await user.click(await screen.findByRole("button", { name: "New flow" }));
+    await user.type(screen.getByLabelText("Name"), "broken orders");
+    await user.selectOptions(screen.getByLabelText("Partner"), "1");
+    await user.selectOptions(screen.getByLabelText("Mapping"), "7");
+    expect((screen.getByLabelText("Mapping version") as HTMLInputElement).value).toBe("2");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByRole("rowheader", { name: "broken orders" })).toBeTruthy();
+    expect(api.config.flows[0]?.mappings).toEqual([{ mappingId: "7", version: 2 }]);
+
+    await user.click(
+      screen.getByRole("button", { name: "Promote the flow “broken orders” to production" }),
+    );
+    const refusal = await screen.findByText("Promotion refused, nothing was changed:");
+    const block = refusal.closest("[role=alert]") as HTMLElement;
+    expect(
+      within(block).getByText("Mapping “orders in”: the fixture “one line” fails."),
+    ).toBeTruthy();
+    expect(within(block).getByText('number: expected "1", got "2"')).toBeTruthy();
+    expect(within(block).getByText(/fields of low confidence to review: number/)).toBeTruthy();
+  });
+
+  it("offers no flow form in production", async () => {
+    const api = fakeApi();
+    renderApp(api, "/flows");
+    const user = await signIn(api.add("root", "admin"));
+    await screen.findByRole("button", { name: "New flow" });
+    await user.selectOptions(screen.getByLabelText("Environment"), "production");
+    expect(
+      await screen.findByText("Flows reach production by promotion from test only."),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "New flow" })).toBeNull();
+  });
+});
+
+describe("message detail", () => {
+  it("opens from the list, shows the file segment by segment and links a duplicate to its original", async () => {
+    const api = fakeApi();
+    const original = api.addMessage({ fileName: "first.edi" }, "UNB+UNOC:3+A+B'UNZ+0+1'");
+    api.addMessage(
+      { fileName: "again.edi", state: "duplicate", duplicateOf: original },
+      "UNB+UNOC:3+A+B'UNZ+0+1'",
+    );
+    renderApp(api, "/messages");
+    const user = await signIn(api.add("reader", "viewer"));
+    await user.click(await screen.findByRole("link", { name: "again.edi" }));
+
+    const heading = await screen.findByRole("heading", { name: "again.edi", level: 1 });
+    expect(document.activeElement).toBe(heading);
+    expect(document.title).toBe("Message – Libredi");
+    expect(
+      screen.getByText("Recorded as a duplicate: not processed.", { exact: false }),
+    ).toBeTruthy();
+    const table = await screen.findByRole("table", { name: "File as received" });
+    expect(
+      within(table)
+        .getAllByRole("row")
+        .map((row) => row.textContent),
+    ).toEqual(["SegmentByteText", "10UNB+UNOC:3+A+B'", "215UNZ+0+1'"]);
+
+    await user.click(screen.getByRole("link", { name: original }));
+    expect(await screen.findByRole("heading", { name: "first.edi", level: 1 })).toBeTruthy();
+  });
+
+  it("downloads the file under its name", async () => {
+    const api = fakeApi();
+    const id = api.addMessage({ fileName: "orders.edi" }, "UNB'");
+    const created: Blob[] = [];
+    URL.createObjectURL = vi.fn((blob: Blob) => {
+      created.push(blob);
+      return "blob:file";
+    });
+    URL.revokeObjectURL = vi.fn();
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    renderApp(api, `/messages/${id}`);
+    const user = await signIn(api.add("reader", "viewer"));
+    await user.click(await screen.findByRole("button", { name: "Download the file" }));
+    expect(click).toHaveBeenCalled();
+    expect(await created[0]?.text()).toBe("UNB'");
+  });
+
+  it("says so when the message does not exist", async () => {
+    const api = fakeApi();
+    renderApp(api, "/messages/01900000-0000-7000-8000-000000000999");
+    await signIn(api.add("reader", "viewer"));
+    expect((await screen.findByRole("alert")).textContent).toMatch(
+      /^The message could not be loaded\./,
+    );
   });
 });

@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"strings"
 	"sync"
@@ -200,5 +201,17 @@ func contractOutgoing(t *testing.T, h harness) {
 	got, err := h.q.Claim(ctx, out, 10, time.Minute)
 	if err != nil || len(got) != 1 || !strings.Contains(string(got[0].Message), "delivered") {
 		t.Fatalf("sent with the end of the job: %v, %v", got, err)
+	}
+}
+
+func TestPostgresCheckQueuesFindsMissingQueues(t *testing.T) {
+	h := postgresHarness(t)
+	p := h.q.(*Postgres)
+	if err := p.CheckQueues(t.Context(), h.queue, h.queue+DeadLetterSuffix); err != nil {
+		t.Fatalf("created queues reported missing: %v", err)
+	}
+	err := p.CheckQueues(t.Context(), h.queue, "no_such_queue_here")
+	if !errors.Is(err, ErrMissingQueue) || !strings.Contains(err.Error(), "no_such_queue_here") || strings.Contains(err.Error(), "["+h.queue) {
+		t.Fatalf("got %v", err)
 	}
 }
