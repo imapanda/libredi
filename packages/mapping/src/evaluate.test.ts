@@ -323,6 +323,49 @@ describe("compileMapping", () => {
       });
     });
 
+    it("refuses an output too large as JSON, even when its parts are shared in memory", async () => {
+      // Small in memory, 2^22 leaves as JSON: serializing it at once would abort the process.
+      const tree = '$reduce([1..22], function($a, $i){ {"l": $a, "r": $a} }, 1)';
+      await expect(
+        compileMapping({ fields: { a: { expression: "1" }, b: { expression: tree } } }).run({}),
+      ).rejects.toMatchObject({ code: "TOO_LONG", field: "b" });
+      const strings = '($x := $pad("", -90000, "y"); $map([1..2000], function($i){ $x }))';
+      await expect(
+        compileMapping({ fields: { a: { expression: strings } } }).run({}),
+      ).rejects.toMatchObject({ code: "TOO_LONG", field: "a" });
+      // The budget is for the whole document, fields and items of a forEach together.
+      const items = { forEach: "[1..30]", fields: { x: { expression: '$pad("", -1000, "z")' } } };
+      await expect(
+        compileMapping(
+          { fields: { lines: items } },
+          { ...DEFAULT_LIMITS, maxOutputSize: 20_000 },
+        ).run({}),
+      ).rejects.toMatchObject({ code: "TOO_LONG", field: "lines[19].x" });
+      expect(
+        await compileMapping({
+          fields: { a: { expression: '{"b": [1, "two", true, null]}' } },
+        }).run({}),
+      ).toEqual({ a: { b: [1, "two", true, null] } });
+    });
+
+    it("refuses a function as output, with a message that says so", async () => {
+      for (const expression of [
+        "$string",
+        '{"f": $uppercase}',
+        "function($x){ $x }",
+        "[function(){ 1 }]",
+      ]) {
+        await expect(
+          compileMapping({ fields: { a: { expression } } }).run({}),
+          expression,
+        ).rejects.toMatchObject({
+          code: "EXPRESSION_FAILED",
+          field: "a",
+          message: expect.stringContaining("a function cannot be part of the output"),
+        });
+      }
+    });
+
     it("stops a sequence longer than the limit", async () => {
       await expect(
         compileMapping(
