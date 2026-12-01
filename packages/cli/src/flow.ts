@@ -350,3 +350,15 @@ export async function loadFlow(path: string): Promise<Flow> {
     folder,
   };
 }
+
+/** Reads an ERP format file (contracts/erp-formats) on its own, without a flow. */
+export async function loadFormatFile(path: string): Promise<ErpFormat> {
+  let config: unknown;
+  try {
+    config = parse(await readText(path, "format"));
+  } catch (error) {
+    if (error instanceof FlowError) throw error;
+    throw new FlowError(`${basename(path)} is not valid YAML: ${reason(error)}`);
+  }
+  return loadFormat(config, basename(path));
+}

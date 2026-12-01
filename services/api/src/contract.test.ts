@@ -188,6 +188,31 @@ describe("the routes of the api service are the operations of the contract", () 
   });
 });
 
+describe("each route requires the role the contract declares", () => {
+  const access = new Map<string, string>();
+  const app = buildApp({
+    onRoute: (route: RouteOptions) => {
+      const methods = Array.isArray(route.method) ? route.method : [route.method];
+      // Routes without a role are those of the public plugin, which has no authentication.
+      for (const method of methods)
+        access.set(`${method} ${route.url}`, route.config?.access ?? "public");
+    },
+  });
+  beforeAll(() => app.ready());
+  const operations = Object.entries(contract.paths).flatMap(([path, item]) =>
+    METHODS.filter((method) => method in item).map((method) => {
+      const operation = item[method] as { security?: unknown[]; "x-libredi-role"?: string };
+      const expected = operation.security?.length === 0 ? "public" : operation["x-libredi-role"];
+      return [`${method.toUpperCase()} ${path.replace(/\{(\w+)\}/g, ":$1")}`, expected] as const;
+    }),
+  );
+
+  it.each(operations)("%s: %s", (route, expected) => {
+    expect(expected, "the contract must set security: [] or x-libredi-role").toBeDefined();
+    expect(access.get(route)).toBe(expected);
+  });
+});
+
 describe.each(Object.entries(COMPONENTS))("the Zod schema %s", (name, schema) => {
   it("has the constraints of the contract's schema", () => {
     expect(fromZod(schema, "output")).toEqual(constraints(contractSchema(name)));
@@ -195,9 +220,12 @@ describe.each(Object.entries(COMPONENTS))("the Zod schema %s", (name, schema) =>
 });
 
 describe("responses conform to the contract", () => {
-  const ajv = new Ajv2020({ strict: false });
+  // The whole contract is one schema document, so that references between components resolve.
+  const ajv = new Ajv2020({ strict: false, validateFormats: false });
+  ajv.addSchema(openapi as object, "contract");
   const validate = (name: string, body: unknown) => {
-    const check = ajv.compile(contractSchema(name) as object);
+    contractSchema(name);
+    const check = ajv.compile({ $ref: `contract#/components/schemas/${name}` });
     expect(check(body), JSON.stringify(check.errors)).toBe(true);
   };
 

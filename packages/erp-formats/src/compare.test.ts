@@ -1,0 +1,319 @@
+import fc from "fast-check";
+import { describe, expect, it } from "vitest";
+import { CompareOptionError, compareFiles, normalizeValue } from "./compare.ts";
+import { loadCsvFormat } from "./csv.ts";
+import { loadFixedWidthFormat } from "./fixed-width.ts";
+import type { Column } from "./layout.ts";
+import { bytes } from "./test-support.ts";
+
+/** A small invoice file: one H record, L records for the lines, T records for the VAT. */
+const csv = loadCsvFormat({
+  formatVersion: 1,
+  format: "csv",
+  separator: ";",
+  decimalMark: ",",
+  lineEnding: "crlf",
+  bom: true,
+  files: [
+    {
+      name: "invoices.csv",
+      records: [
+        {
+          name: "header",
+          columns: [
+            { name: "RECORD", value: "H" },
+            { name: "INVOICE_NO", field: "number" },
+            { name: "CREATED", field: "created" },
+            { name: "TOTAL", field: "total", type: "decimal" },
+          ],
+        },
+        {
+          name: "line",
+          source: "lines",
+          columns: [
+            { name: "RECORD", value: "L" },
+            { name: "LINE", field: "line", type: "integer" },
+            { name: "ITEM", field: "item" },
+            { name: "QUANTITY", field: "quantity", type: "decimal" },
+          ],
+        },
+        {
+          name: "tax",
+          source: "taxes",
+          columns: [
+            { name: "RECORD", value: "T" },
+            { name: "RATE", field: "rate", type: "decimal" },
+            { name: "AMOUNT", field: "amount", type: "decimal" },
+          ],
+        },
+      ],
+    },
+  ],
+});
+
+const ours = [
+  "H;INV-1;2030-10-25T10:00;162,36",
+  "L;1;SUP-001;12",
+  "L;2;SUP-002;24",
+  "L;3;SUP-003;6",
+  "T;5,5;3,96",
+  "T;20;14,40",
+];
+
+/** The lines as Libredi writes them: BOM and CRLF, as the format says. */
+const ourFile = (lines: readonly string[] = ours) =>
+  bytes(lines.length === 0 ? "\uFEFF" : `\uFEFF${lines.join("\r\n")}\r\n`);
+/** The lines as another tool may write them: no BOM, LF. */
+const theirFile = (lines: readonly string[]) =>
+  bytes(lines.length === 0 ? "" : `${lines.join("\n")}\n`);
+
+const compare = (theirs: readonly string[], options = {}) =>
+  compareFiles(csv, "invoices.csv", ourFile(), theirFile(theirs), options);
+
+const decimal: Column = {
+  name: "N",
+  type: "decimal",
+  groupBy: false,
+  required: false,
+  decimalMark: ",",
+};
+
+describe("normalizeValue", () => {
+  it.each([
+    ["162,36", "162.36"],
+    ["162.36", "162.36"],
+    ["0162,360", "162.36"],
+    ["12", "12"],
+    ["12,00", "12"],
+    ["-0,00", "0"],
+    [",5", "0.5"],
+    ["+3,10", "3.1"],
+    [" 7 ", "7"],
+    ["abc", "abc"],
+    ["", ""],
+  ])("reads the number %j as %j", (text, normalized) => {
+    expect(normalizeValue(decimal, text)).toBe(normalized);
+  });
+
+  it("leaves a string and a record code as written", () => {
+    expect(normalizeValue({ ...decimal, type: "string" }, "007")).toBe("007");
+    expect(normalizeValue({ ...decimal, value: "H" }, "H")).toBe("H");
+  });
+
+  it("gives the same value for a number however its zeros and mark are written", () => {
+    fc.assert(
+      fc.property(
+        fc.bigInt({ min: -(10n ** 12n), max: 10n ** 12n }),
+        fc.integer({ min: 0, max: 4 }),
+        fc.integer({ min: 0, max: 3 }),
+        fc.constantFrom(".", ","),
+        (cents, leading, trailing, mark) => {
+          const negative = cents < 0n;
+          const abs = negative ? -cents : cents;
+          const plain = `${negative ? "-" : ""}${abs / 100n}.${String(abs % 100n).padStart(2, "0")}`;
+          const written = `${negative ? "-" : ""}${"0".repeat(leading)}${abs / 100n}${mark}${String(abs % 100n).padStart(2, "0")}${"0".repeat(trailing)}`;
+          expect(normalizeValue(decimal, written)).toBe(normalizeValue(decimal, plain));
+        },
+      ),
+    );
+  });
+});
+
+describe("compareFiles", () => {
+  it("finds two files identical when they differ only by BOM, line endings, decimal mark and zeros", () => {
+    const result = compare([
+      "H;INV-1;2030-10-25T10:00;162.360",
+      "L;01;SUP-001;12,0",
+      "L;2;SUP-002;24",
+      "L;3;SUP-003;6.00",
+      "T;5.5;3.96",
+      "T;20,0;14.4",
+    ]);
+    expect(result).toEqual({
+      result: "identical",
+      records: { ours: 6, theirs: 6 },
+      differences: [],
+      aligned: true,
+    });
+  });
+
+  it("gives the record, the line, the column and both values of a field that differs", () => {
+    const theirs = [...ours];
+    theirs[2] = "L;2;SUP-002;25";
+    expect(compare(theirs)).toMatchObject({
+      result: "different",
+      differences: [
+        {
+          kind: "field",
+          record: "line",
+          column: "QUANTITY",
+          columnNumber: 4,
+          ours: { line: 3, value: "24" },
+          theirs: { line: 3, value: "25" },
+        },
+      ],
+    });
+  });
+
+  it("aligns the records so that a missing line does not shift every line after it", () => {
+    const theirs = ours.filter((_, index) => index !== 1);
+    const result = compare(theirs);
+    expect(result).toMatchObject({
+      result: "different",
+      records: { ours: 6, theirs: 5 },
+      differences: [
+        { kind: "onlyOurs", record: "line", line: 2, values: ["L", "1", "SUP-001", "12"] },
+      ],
+    });
+  });
+
+  it("tells a record only theirs has", () => {
+    const theirs = [...ours, "T;10;0,00"];
+    expect(compare(theirs)).toMatchObject({
+      differences: [{ kind: "onlyTheirs", record: "tax", line: 7, values: ["T", "10", "0,00"] }],
+    });
+  });
+
+  it("pairs records of the same type between two records both files have", () => {
+    const theirs = [...ours];
+    theirs[1] = "L;1;SUP-009;12";
+    theirs[2] = "L;2;SUP-002;99";
+    const result = compare(theirs);
+    expect(result.result).toBe("different");
+    expect(
+      result.result === "different" &&
+        result.differences.map((d) => (d.kind === "field" ? `${d.ours.line}:${d.column}` : d.kind)),
+    ).toEqual(["2:ITEM", "3:QUANTITY"]);
+  });
+
+  it("sorts the records of a type by the columns given, when their order does not matter", () => {
+    const shuffled = [ours[0], ours[3], ours[1], ours[2], ours[5], ours[4]] as string[];
+    expect(compare(shuffled).result).toBe("different");
+    expect(compare(shuffled, { sortKeys: { line: ["ITEM"], tax: ["RATE"] } }).result).toBe(
+      "identical",
+    );
+  });
+
+  it("leaves out the columns to ignore, in every record type or in one", () => {
+    const theirs = [...ours];
+    theirs[0] = "H;INV-1;2030-10-26T07:12;162,36";
+    expect(compare(theirs).result).toBe("different");
+    expect(compare(theirs, { ignore: ["CREATED"] }).result).toBe("identical");
+    expect(compare(theirs, { ignore: ["header.CREATED"] }).result).toBe("identical");
+  });
+
+  it("refuses options that name what the format does not have", () => {
+    expect(() => compare(ours, { ignore: ["NOPE"] })).toThrow(CompareOptionError);
+    expect(() => compare(ours, { ignore: ["nope.CREATED"] })).toThrow(CompareOptionError);
+    expect(() => compare(ours, { sortKeys: { line: ["NOPE"] } })).toThrow(CompareOptionError);
+    expect(() => compare(ours, { sortKeys: { nope: ["ITEM"] } })).toThrow(CompareOptionError);
+  });
+
+  it("reports a file that does not follow the format, with its side and position", () => {
+    const result = compare([...ours, "X;what"]);
+    expect(result).toMatchObject({
+      result: "unreadable",
+      side: "theirs",
+      position: { file: "invoices.csv", line: 7 },
+    });
+  });
+
+  it("finds exactly the records one file lacks, wherever they are", () => {
+    fc.assert(
+      fc.property(
+        fc.array(fc.constantFrom("A", "B", "C"), { minLength: 1, maxLength: 40 }),
+        fc.array(fc.boolean(), { minLength: 40, maxLength: 40 }),
+        (items, drop) => {
+          const lines = items.map((item, index) => `L;${index % 3};${item};1`);
+          const kept = lines.filter((_, index) => !drop[index]);
+          const result = compareFiles(csv, "invoices.csv", ourFile(lines), theirFile(kept));
+          const dropped = lines.length - kept.length;
+          if (dropped === 0) {
+            expect(result.result).toBe("identical");
+          } else {
+            expect(result.result === "different" && result.differences.map((d) => d.kind)).toEqual(
+              Array(dropped).fill("onlyOurs"),
+            );
+          }
+        },
+      ),
+    );
+  });
+
+  it("compares line by line when the files differ too much to be aligned", () => {
+    const many = (prefix: string) =>
+      Array.from({ length: 2100 }, (_, index) => `L;${index + 1};${prefix}-${index};1`);
+    const result = compareFiles(
+      csv,
+      "invoices.csv",
+      ourFile(["H;INV-1;x;1", ...many("A")]),
+      theirFile(["H;INV-1;x;1", ...many("B")]),
+    );
+    expect(result).toMatchObject({ result: "different", aligned: false });
+    expect(result.result === "different" && result.differences).toHaveLength(2100);
+  });
+});
+
+describe("compareFiles, fixed width", () => {
+  const fixed = loadFixedWidthFormat({
+    formatVersion: 1,
+    format: "fixed-width",
+    decimalMark: ".",
+    lineEnding: "lf",
+    files: [
+      {
+        name: "lines.txt",
+        records: [
+          {
+            name: "line",
+            source: "lines",
+            columns: [
+              { name: "ITEM", field: "item", width: 8 },
+              {
+                name: "QUANTITY",
+                field: "quantity",
+                type: "decimal",
+                scale: 2,
+                width: 8,
+                align: "right",
+                pad: "0",
+              },
+              {
+                name: "PRICE",
+                field: "price",
+                type: "decimal",
+                scale: 2,
+                width: 6,
+                align: "right",
+                impliedDecimals: true,
+                pad: "0",
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+
+  it("compares values out of their padding, with implied decimals read", () => {
+    const result = compareFiles(
+      fixed,
+      "lines.txt",
+      bytes("SUP-001 00012.50000150\n"),
+      bytes("SUP-001 000012.5000150\r\n"),
+    );
+    expect(result.result).toBe("identical");
+  });
+
+  it("gives the value without its padding when it differs", () => {
+    const result = compareFiles(
+      fixed,
+      "lines.txt",
+      bytes("SUP-001 00012.50000150\n"),
+      bytes("SUP-002 00012.50000150\n"),
+    );
+    expect(result).toMatchObject({
+      differences: [{ column: "ITEM", ours: { value: "SUP-001" }, theirs: { value: "SUP-002" } }],
+    });
+  });
+});
