@@ -357,7 +357,7 @@ describe("a document that does not fit the registry", () => {
   it("is left alone where it does not fit: no throw, no change", () => {
     const stray: OverridesView = {
       directory: D96A,
-      dataElements: { "0000": { maxLength: 1 } },
+      dataElements: { "9990": { maxLength: 1 } },
       composites: {
         C999: { components: { "1": { status: "M" } } },
         C507: { components: { "9": { status: "M" }, "0": { status: "M" }, x: { status: "M" } } },
