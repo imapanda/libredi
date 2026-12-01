@@ -115,7 +115,7 @@ describe("queues on pgmq", () => {
   afterEach(() => db.close());
 
   it("sends a valid job, and refuses an invalid one before it reaches the queue", async () => {
-    expect(await sendJob(db, types, QUEUE, job())).toBe(1);
+    expect(await sendJob(db, types, QUEUE, job())).toBe("1");
     await expect(sendJob(db, types, QUEUE, job(2, { archiveSha256: 1 }))).rejects.toThrow(
       InvalidJobError,
     );
@@ -135,7 +135,7 @@ describe("queues on pgmq", () => {
       expect(delivery.attempt).toBe(1);
       await client.query("INSERT INTO handled VALUES ($1)", [j.messageId]);
     });
-    expect(outcomes).toEqual([{ msgId: 1, result: "done" }]);
+    expect(outcomes).toEqual([{ msgId: "1", result: "done" }]);
     expect(await count(QUEUE)).toBe(0);
     expect((await db.query("SELECT * FROM handled")).rows).toHaveLength(1);
     expect(await processJobs(db, types, QUEUE, async () => {})).toEqual([]);
@@ -158,7 +158,7 @@ describe("queues on pgmq", () => {
     const options = { retry: { maxAttempts: 3, baseDelaySeconds: 10, jitter: 0 } };
     expect(await processJobs(db, types, QUEUE, failing, options)).toEqual([
       {
-        msgId: 1,
+        msgId: "1",
         result: "retry",
         delaySeconds: 10,
         error: "Error: the translator did not answer",
@@ -186,8 +186,8 @@ describe("queues on pgmq", () => {
       reason: "Error: the translator did not answer",
       attempts: 3,
     });
-    // The job itself is archived with its letter, in the same transaction.
-    expect((await db.query(`SELECT msg_id FROM pgmq.a_${QUEUE}`)).rows).toEqual([{ msg_id: 1 }]);
+    // The job is deleted with its letter sent, in the same transaction: the letter keeps it.
+    expect((await db.query(`SELECT msg_id FROM pgmq.a_${QUEUE}`)).rows).toEqual([]);
   });
 
   it("dead-letters a permanent failure at once, and a job that is not valid without handling it", async () => {
