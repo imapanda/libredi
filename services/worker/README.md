@@ -60,6 +60,14 @@ messages). A CONTRL from a partner is a message of its own, with a `contrl.recei
 - the CONTRL itself is `validated` once read, and `failed` when it is not a CONTRL or names an
   interchange that was not sent and delivered (nothing else is touched).
 
+The other way: an inbound interchange that asks for an acknowledgement (UNB 0031 = 1) gets its
+CONTRL in the `message.parse` step, whatever its check found: written by
+[`acknowledge`](../../packages/edifact/README.md) with the registries of the flow (accepted, or
+rejected with the syntax error codes), numbered by the `References` port (only interchanges that
+will be answered take a number), archived as `<reference>.contrl.edi`, and sent with
+`transport.deliver` to the flow's `acknowledgements.endpoint`, in the transaction of the step. A
+flow without that endpoint sends none.
+
 A CONTRL that does not come: `acknowledgementSnapshots` gives the delivered messages as
 [`@libredi/alerts`](../../packages/alerts/README.md) reads them, and its rule
 `missing-acknowledgement` alerts once the delay of the environment has passed.
@@ -96,3 +104,8 @@ rejected and the message fails with "the control count does not match what was r
 29)"; a CONTRL for an interchange never sent fails and touches nothing; a file without CONTRL
 fails; a delivered message without CONTRL raises the `missing-acknowledgement` alert after 4 hours,
 not before, and no more once the CONTRL comes.
+
+`src/pipeline/contrl-out.test.ts`: an interchange that asks gets an accepting CONTRL numbered
+`CT000001` for its reference, to the flow's endpoint; one with a wrong UNT count fails at
+`received` and gets a CONTRL that rejects it with code 29; an interchange that does not ask, or a
+flow without an acknowledgement endpoint, gets none.

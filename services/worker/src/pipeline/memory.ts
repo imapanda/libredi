@@ -8,7 +8,6 @@ import {
   type Flows,
   MappingFailed,
   type MessageStore,
-  type OutboundFlow,
   type OutputFile,
   type References,
   type StoredMessage,
@@ -101,7 +100,7 @@ export class MemoryReferences implements References {
     this.#first = options.first ?? 1;
   }
 
-  async allocate(_client: unknown, flow: OutboundFlow, environment: string): Promise<string> {
+  async allocate(_client: unknown, flow: Flow, environment: string): Promise<string> {
     const key = `${flow.id}:${environment}`;
     const number = this.#next.get(key) ?? this.#first;
     this.#next.set(key, number + 1);

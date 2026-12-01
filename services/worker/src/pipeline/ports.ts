@@ -107,6 +107,11 @@ export interface InboundFlow {
   readonly outputName: string;
   /** The outbound endpoint of the connectors that receives the ERP files. */
   readonly endpoint: string;
+  /**
+   * Where the CONTRL of an interchange that asks for one (UNB 0031) goes: an outbound endpoint of
+   * the connectors, back to the partner. Without it, no CONTRL is written.
+   */
+  readonly acknowledgements?: { readonly endpoint: string };
 }
 
 /** What the worker needs of an outbound flow: ERP files to one EDIFACT interchange. */
@@ -139,14 +144,11 @@ export interface Flows {
 }
 
 /**
- * Interchange control references (UNB 0020), gap-free per partner and environment: the function
+ * Interchange control references (UNB 0020) of what the worker writes (interchanges of outbound
+ * flows, CONTRLs of inbound ones), gap-free per partner and environment: the function
  * api.allocate_reference of the data model (#237), which locks the counter in the transaction of
  * `client`, so that a step that rolls back gives its number back.
  */
 export interface References {
-  allocate(
-    client: SqlClient,
-    flow: OutboundFlow,
-    environment: "test" | "production",
-  ): Promise<string>;
+  allocate(client: SqlClient, flow: Flow, environment: "test" | "production"): Promise<string>;
 }

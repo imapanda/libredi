@@ -1,4 +1,5 @@
 import {
+  acknowledge,
   buildInterchange,
   correlate,
   DocumentError,
@@ -29,6 +30,7 @@ import {
   type Archive,
   type Flow,
   type Flows,
+  type InboundFlow,
   MappingFailed,
   type MessageStore,
   type OutboundFlow,
@@ -186,6 +188,63 @@ export function createPipeline(dependencies: PipelineDependencies) {
     if (message.state !== "received") return; // done already
     if (flow.direction === "outbound") return parseErpFile(job, client, message, flow);
     const bytes = await archive.get(message.fileSha256);
+    await checkEdifact(job, client, message, flow, bytes);
+    // Whatever the check found, the partner gets the CONTRL its interchange asks for, in the same
+    // transaction: it exists if and only if the step committed.
+    await answer(job, client, message, flow, bytes);
+  }
+
+  /**
+   * The CONTRL of each interchange of the file that asks for one (UNB 0031), written from the
+   * validation with the registries of the flow, numbered, archived and sent to the flow's
+   * acknowledgement endpoint. A flow without one sends none.
+   */
+  async function answer(
+    job: Job,
+    client: SqlClient,
+    message: StoredMessage,
+    flow: InboundFlow,
+    bytes: Uint8Array,
+  ) {
+    if (flow.acknowledgements === undefined) return;
+    const validation = { registries: [...flow.registries] };
+    // First without numbers: only the interchanges that will be answered take one.
+    const asked = acknowledge(bytes, {
+      reference: "PROVISIONAL",
+      validate: validation,
+    }).interchanges.filter((interchange) => interchange.contrl !== null);
+    if (asked.length === 0) return;
+    if (dependencies.references === undefined)
+      throw new PermanentError("the worker has no numbering of interchanges");
+    const references: string[] = [];
+    for (let i = 0; i < asked.length; i++) {
+      references.push(await dependencies.references.allocate(client, flow, message.environment));
+    }
+    let given = 0;
+    const answered = acknowledge(bytes, {
+      reference: () => references[given++] as string,
+      validate: validation,
+      now: dependencies.now?.() ?? new Date(),
+    });
+    let sent = 0;
+    for (const interchange of answered.interchanges) {
+      if (interchange.contrl === null) continue;
+      const reference = references[sent++] as string;
+      const output: OutputFile = {
+        name: `${reference}.contrl.edi`,
+        sha256: await archive.put(interchange.contrl),
+      };
+      await deliver(client, job, flow.acknowledgements.endpoint, output, "application/EDIFACT");
+    }
+  }
+
+  async function checkEdifact(
+    job: Job,
+    client: SqlClient,
+    message: StoredMessage,
+    flow: InboundFlow,
+    bytes: Uint8Array,
+  ) {
     const report = validate(bytes, { registries: [...flow.registries] });
     const errors = report.issues.filter((issue) => issue.severity === "error");
     const unreadable = errors.filter(
