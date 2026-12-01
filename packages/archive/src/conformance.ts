@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { type Archive, ArchiveError, type Sha256 } from "./archive.ts";
+import { type Archive, ArchiveError, type RemovableArchive, type Sha256 } from "./archive.ts";
 
 export { FakeS3 } from "./fake-s3.ts";
 
@@ -132,6 +132,20 @@ export function archiveConformance(name: string, subject: ConformanceSubject): v
         await expect(archive.get(sha256)).rejects.toThrow(`Object ${sha256} is damaged`);
         expect((await archive.put(bytes)).created).toBe(false);
         expect(await archive.get(sha256)).toEqual(bytes);
+      });
+    });
+
+    it("removes an object when retention asks, and only that one", async () => {
+      await withArchive(async (archive) => {
+        if (!("remove" in archive)) return;
+        const removable = archive as RemovableArchive;
+        const kept = await archive.put(encoder.encode("kept"));
+        const gone = await archive.put(encoder.encode("gone"));
+        expect(await removable.remove(gone.sha256)).toBe(true);
+        expect(await removable.remove(gone.sha256)).toBe(false);
+        expect(await code(archive.get(gone.sha256))).toBe("NOT_FOUND");
+        expect(await archive.get(kept.sha256)).toEqual(encoder.encode("kept"));
+        expect((await archive.put(encoder.encode("gone"))).created).toBe(true);
       });
     });
 
