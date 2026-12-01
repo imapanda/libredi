@@ -31,7 +31,9 @@ func tables(queue string) (q, a string, err error) {
 
 func seconds(d time.Duration) float64 { return d.Seconds() }
 
-// Create creates the queue and its dead-letter queue if they do not exist.
+// Create creates the queue and its dead-letter queue if they do not exist. It is for
+// tests and development: in a deployment the database migrations create the queues and
+// grant the services their rights, and a service only checks them (CheckQueues).
 func (p *Postgres) Create(ctx context.Context, queue string) error {
 	if err := checkWithDeadLetter(queue); err != nil {
 		return err
@@ -146,20 +148,74 @@ func archive(ctx context.Context, tx pgx.Tx, c Claim) (json.RawMessage, bool, er
 }
 
 // Complete implements Queue: the job moves to pgmq's archive table.
-func (p *Postgres) Complete(ctx context.Context, c Claim) (bool, error) {
+func (p *Postgres) Complete(ctx context.Context, c Claim, then ...Outgoing) (bool, error) {
+	if err := checkOutgoing(then); err != nil {
+		return false, err
+	}
 	var done bool
 	err := pgx.BeginFunc(ctx, p.Pool, func(tx pgx.Tx) error {
 		var err error
-		_, done, err = archive(ctx, tx, c)
-		return err
+		if _, done, err = archive(ctx, tx, c); err != nil || !done {
+			return err
+		}
+		return sendAll(ctx, tx, then)
 	})
 	return done, err
 }
 
+func checkOutgoing(out []Outgoing) error {
+	for _, o := range out {
+		if err := CheckQueue(o.Queue); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// sendAll sends the outgoing messages inside tx, so they commit with the end of the job.
+func sendAll(ctx context.Context, tx pgx.Tx, out []Outgoing) error {
+	for _, o := range out {
+		if _, err := tx.Exec(ctx, "select pgmq.send($1::text, $2::jsonb)", o.Queue, string(o.Message)); err != nil {
+			return fmt.Errorf("jobs: send to %s: %w", o.Queue, err)
+		}
+	}
+	return nil
+}
+
+// ErrMissingQueue means a queue the service needs does not exist in the database.
+var ErrMissingQueue = errors.New("jobs: queue missing")
+
+// CheckQueues verifies that the queues exist, without creating them: queues are created
+// by the database migrations, with their privileges, and a service role may not create
+// them. to_regclass needs no privilege on the tables themselves.
+func (p *Postgres) CheckQueues(ctx context.Context, queues ...string) error {
+	var missing []string
+	for _, queue := range queues {
+		q, _, err := tables(queue)
+		if err != nil {
+			return err
+		}
+		var exists bool
+		if err := p.Pool.QueryRow(ctx, "select to_regclass($1) is not null", q).Scan(&exists); err != nil {
+			return fmt.Errorf("jobs: check queue %s: %w", queue, err)
+		}
+		if !exists {
+			missing = append(missing, queue)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("%w: %v; the database migrations create them (pgmq.create), run them first", ErrMissingQueue, missing)
+	}
+	return nil
+}
+
 // DeadLetter implements Queue: in one transaction, the job is archived and a DeadLetter
 // is sent to "<queue>_dlq".
-func (p *Postgres) DeadLetter(ctx context.Context, c Claim, reason string) (bool, error) {
+func (p *Postgres) DeadLetter(ctx context.Context, c Claim, reason string, then ...Outgoing) (bool, error) {
 	if err := checkWithDeadLetter(c.Queue); err != nil {
+		return false, err
+	}
+	if err := checkOutgoing(then); err != nil {
 		return false, err
 	}
 	var done bool
@@ -173,6 +229,9 @@ func (p *Postgres) DeadLetter(ctx context.Context, c Claim, reason string) (bool
 			return err
 		}
 		if _, err := tx.Exec(ctx, "select pgmq.send($1::text, $2::jsonb)", c.Queue+DeadLetterSuffix, string(dead)); err != nil {
+			return err
+		}
+		if err := sendAll(ctx, tx, then); err != nil {
 			return err
 		}
 		done = true

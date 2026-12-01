@@ -1,0 +1,210 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { createMemoryHistory } from "@tanstack/react-router";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import { App } from "../../App.tsx";
+import { I18nProvider } from "../../i18n/i18n.tsx";
+import { fakeApi } from "../../test-api.ts";
+import { MappingEditorPage } from "./MappingEditorPage.tsx";
+import { mappingsFr } from "./messages.fr.ts";
+import { runInPlace } from "./preview.ts";
+import type { MappingFile, MappingStore } from "./store.ts";
+
+const example = readFileSync(
+  join(process.cwd(), "../../contracts/mapping/examples/order-to-csv.mapping.yaml"),
+  "utf8",
+);
+
+function fakeStore(file?: MappingFile) {
+  const saved: MappingFile[] = [];
+  const store: MappingStore = {
+    open: vi.fn(async () => file),
+    save: vi.fn(async (next: MappingFile) => {
+      saved.push(next);
+    }),
+  };
+  return { store, saved };
+}
+
+function renderPage(store: MappingStore = fakeStore().store, language: "en" | "fr" = "en") {
+  const user = userEvent.setup();
+  render(
+    <I18nProvider language={language}>
+      <MappingEditorPage store={store} runner={{ run: runInPlace, close: () => {} }} />
+    </I18nProvider>,
+  );
+  return user;
+}
+
+const status = (text: string | RegExp) => screen.findByText(text, {}, { timeout: 2000 });
+
+async function openExample(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByRole("button", { name: "Open the example" }));
+  await status("The output is what the fixture expects.");
+}
+
+describe("the mapping editor", () => {
+  it("opens a mapping, checks it against the contract and runs its fixture", async () => {
+    const user = renderPage();
+    expect(screen.getByRole("heading", { level: 1, name: "Mappings" })).toBeTruthy();
+    expect(screen.getByText("No mapping is open.")).toBeTruthy();
+    await openExample(user);
+    expect(screen.getByText("The mapping follows the contract.")).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Order to ERP order lines (CSV), version 3: 11 fields, 0 with low confidence.",
+      ),
+    ).toBeTruthy();
+    const table = screen.getByRole("table", { name: "Fields" });
+    const unit = within(table).getByRole("button", { name: "Edit rows.unit" }).closest("tr");
+    expect(unit?.textContent).toContain("$lookup($lookups.erpUnits, quantity.unit)");
+    expect(unit?.textContent).toContain("High");
+    expect(unit?.textContent).toContain("Sample ERP import guide, version 4, Column UNIT");
+  });
+
+  it("edits a field with the keyboard, and the preview follows", async () => {
+    const user = renderPage();
+    await openExample(user);
+    screen.getByRole("button", { name: "Edit rows.unit" }).focus();
+    await user.keyboard("{Enter}");
+    const heading = screen.getByRole("heading", { name: "Field rows.unit" });
+    expect(document.activeElement).toBe(heading);
+
+    const expression = screen.getByLabelText("JSONata expression");
+    await user.clear(expression);
+    await user.type(expression, "quantity.unit");
+    expect(screen.getByText("The expression is valid.")).toBeTruthy();
+    await status("2 differences with what the fixture expects.");
+    const diff = screen.getByRole("table", { name: "Preview" });
+    expect(within(diff).getByText("rows[0].unit")).toBeTruthy();
+    expect(within(diff).queryByText("low confidence")).toBeNull();
+
+    // Lowered by the reviewer: the differences on that field are marked.
+    await user.selectOptions(screen.getByLabelText("Confidence"), "low");
+    const row = within(diff).getByText("rows[0].unit").closest("tr");
+    expect(row?.className).toContain("confidence-low");
+    expect(within(row as HTMLElement).getByText("low confidence")).toBeTruthy();
+    expect(screen.getByText(/11 fields, 1 with low confidence\./)).toBeTruthy();
+    expect(screen.getByText("Changed since it was opened")).toBeTruthy();
+  });
+
+  it("says where an expression does not parse, and marks the character", async () => {
+    const user = renderPage();
+    await openExample(user);
+    await user.click(screen.getByRole("button", { name: "Edit rows.gtin" }));
+    const expression = screen.getByLabelText("JSONata expression");
+    await user.type(expression, " +");
+    expect(expression.getAttribute("aria-invalid")).toBe("true");
+    const message = screen.getByText("Line 1, column 14: Unexpected end of expression (S0207)");
+    expect(expression.getAttribute("aria-describedby")).toBe(message.id);
+    expect(document.querySelector("mark.expression-error")).toBeTruthy();
+    // The translator refuses the same expression: so does the preview.
+    await status(/The mapping fails on this input, at rows\.gtin/);
+  });
+
+  it("refuses the functions a mapping may not call, as the translator does", async () => {
+    const user = renderPage();
+    await openExample(user);
+    await user.click(screen.getByRole("button", { name: "Edit rows.order_date" }));
+    const expression = screen.getByLabelText("JSONata expression");
+    await user.clear(expression);
+    await user.type(expression, "$now()");
+    expect(screen.getByText(/now/, { selector: ".field-error" })).toBeTruthy();
+    expect(expression.getAttribute("aria-invalid")).toBe("true");
+  });
+
+  it("changes the confidence, the specification and the note, and downloads the file", async () => {
+    const { store, saved } = fakeStore({ name: "orders.mapping.yaml", text: `# Kept\n${example}` });
+    const user = renderPage(store);
+    await user.click(screen.getByRole("button", { name: "Open a mapping file" }));
+    await status("File: orders.mapping.yaml");
+    await user.click(screen.getByRole("button", { name: "Edit rows.gtin" }));
+    await user.selectOptions(screen.getByLabelText("Confidence"), "medium");
+    await user.type(screen.getByLabelText("Specification: document"), "Guide v2");
+    await user.type(screen.getByLabelText("Note for the next reader"), "Checked.");
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    await user.click(screen.getByRole("button", { name: "Download" }));
+    expect(saved).toHaveLength(1);
+    expect(saved[0]?.name).toBe("orders.mapping.yaml");
+    expect(saved[0]?.text.startsWith("# Kept\n")).toBe(true);
+    expect(saved[0]?.text).toContain(
+      "      gtin:\n        expression: product.gtin\n        confidence: medium\n        specRef:\n          source: Guide v2\n        note: Checked.\n",
+    );
+    await waitFor(() => expect(screen.queryByText("Changed since it was opened")).toBeNull());
+  });
+
+  it("shows only the fields with low confidence when asked", async () => {
+    const lowered = example.replace(
+      "confidence: high\n      order_date",
+      "confidence: low\n      order_date",
+    );
+    const user = renderPage(fakeStore({ name: "m.yaml", text: lowered }).store);
+    await user.click(screen.getByRole("button", { name: "Open a mapping file" }));
+    await status("The output is what the fixture expects.");
+    await user.click(screen.getByLabelText("Show only the fields with low confidence"));
+    const table = screen.getByRole("table", { name: "Fields" });
+    expect(
+      within(table)
+        .getAllByRole("button")
+        .map((button) => button.getAttribute("aria-label")),
+    ).toEqual(["Edit rows.order_number"]);
+  });
+
+  it("edits the fixture, and takes the output as what is expected", async () => {
+    const user = renderPage();
+    await openExample(user);
+    const expected = screen.getByLabelText("Expected output (JSON)");
+    fireEvent.change(expected, { target: { value: "{" } });
+    expect(screen.getByText(/^Not valid JSON:/)).toBeTruthy();
+    fireEvent.change(expected, { target: { value: '{"rows": []}' } });
+    await status("2 differences with what the fixture expects.");
+    await user.click(screen.getByRole("button", { name: "Use the output as the expected output" }));
+    await status("The output is what the fixture expects.");
+  });
+
+  it("tells a file that is not YAML, and one that breaks the contract", async () => {
+    const broken = fakeStore({ name: "bad.yaml", text: "fields: [1, 2" });
+    const user = renderPage(broken.store);
+    await user.click(screen.getByRole("button", { name: "Open a mapping file" }));
+    expect((await screen.findByRole("alert")).textContent).toMatch(
+      /^This file is not valid YAML: /,
+    );
+
+    broken.store.open = vi.fn(async () => ({
+      name: "wrong.yaml",
+      text: example.replace("formatVersion: 1", "formatVersion: 2"),
+    }));
+    await user.click(screen.getByRole("button", { name: "Open a mapping file" }));
+    expect(await screen.findByText("The mapping does not follow the contract:")).toBeTruthy();
+    expect(screen.getByText("formatVersion: must be equal to constant")).toBeTruthy();
+  });
+
+  it("speaks French", async () => {
+    const user = renderPage(undefined, "fr");
+    expect(screen.getByText(mappingsFr["mappings.empty"])).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: mappingsFr["mappings.file.example"] }));
+    expect(await status(mappingsFr["mappings.preview.pass"])).toBeTruthy();
+    expect(
+      screen.getByRole("button", {
+        name: mappingsFr["mappings.edit"].replace("{field}", "rows.unit"),
+      }),
+    ).toBeTruthy();
+  });
+});
+
+describe("the route", () => {
+  it("is in the menu of every role, and loads the editor when opened", async () => {
+    const api = fakeApi();
+    const history = createMemoryHistory({ initialEntries: ["/"] });
+    render(<App baseUrl="/api" fetch={api.fetch} history={history} language="en" />);
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("API token"), api.add("reader", "viewer"));
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+    const nav = await screen.findByRole("navigation", { name: "Main" });
+    await user.click(within(nav).getByRole("link", { name: "Mappings" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "Mappings" })).toBeTruthy();
+    expect(screen.getByText("No mapping is open.")).toBeTruthy();
+  });
+});
