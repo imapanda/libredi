@@ -18,10 +18,10 @@ export interface PoolOptions {
    */
   readonly graceMs?: number;
   /**
-   * The file that runs in each worker. Default: `worker.ts` of this package. A service that is
-   * bundled gives the bundle of that file, because `import.meta.url` is then the bundle's.
+   * The worker's script. Default: `worker.ts` next to this file. A service bundled with esbuild
+   * bundles `worker.ts` as a second entry point and gives its location here.
    */
-  readonly worker?: URL;
+  readonly workerUrl?: URL;
 }
 
 /** Runs mappings in worker threads that can be stopped: Node.js only. */
@@ -57,6 +57,7 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
   const limits: Limits = { ...DEFAULT_LIMITS, ...options.limits };
   const memoryMb = options.memoryMb ?? 128;
   const graceMs = options.graceMs ?? 100;
+  const workerUrl = options.workerUrl ?? new URL("./worker.ts", import.meta.url);
   if (!Number.isSafeInteger(size) || size < 1) {
     throw new RangeError(`The pool needs at least one worker, not ${size}`);
   }
@@ -86,7 +87,7 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
   };
 
   const start = (): Slot => {
-    const worker = new Worker(options.worker ?? new URL("./worker.ts", import.meta.url), {
+    const worker = new Worker(workerUrl, {
       workerData: limits,
       resourceLimits: { maxOldGenerationSizeMb: memoryMb },
     });

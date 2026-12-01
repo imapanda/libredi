@@ -30,7 +30,7 @@ export function createApp(config: Config, archive?: Archive): App {
     size: config.poolSize,
     limits: { timeoutMs: config.timeoutMs },
     memoryMb: config.memoryMb,
-    ...(bundled ? { worker: new URL("./worker.js", import.meta.url) } : {}),
+    ...(bundled ? { workerUrl: new URL("./worker.js", import.meta.url) } : {}),
   });
   return {
     archive:
