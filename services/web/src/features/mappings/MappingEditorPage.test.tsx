@@ -98,7 +98,7 @@ describe("the mapping editor", () => {
     await user.type(expression, " +");
     expect(expression.getAttribute("aria-invalid")).toBe("true");
     const message = screen.getByText("Line 1, column 14: Unexpected end of expression (S0207)");
-    expect(expression.getAttribute("aria-describedby")).toBe(message.id);
+    expect(expression.getAttribute("aria-describedby")?.split(" ")).toContain(message.id);
     expect(document.querySelector("mark.expression-error")).toBeTruthy();
     // The translator refuses the same expression: so does the preview.
     await status(/The mapping fails on this input, at rows\.gtin/);
@@ -206,5 +206,79 @@ describe("the route", () => {
     await user.click(within(nav).getByRole("link", { name: "Mappings" }));
     expect(await screen.findByRole("heading", { level: 1, name: "Mappings" })).toBeTruthy();
     expect(screen.getByText("No mapping is open.")).toBeTruthy();
+  });
+});
+
+describe("the completion of input paths", () => {
+  it("offers the names of the input inside the forEach, and inserts one with the keyboard", async () => {
+    const user = renderPage();
+    await openExample(user);
+    await user.click(screen.getByRole("button", { name: "Edit rows.unit" }));
+    const expression = screen.getByRole("combobox", { name: "JSONata expression" });
+    expect(expression.getAttribute("aria-expanded")).toBe("false");
+    await user.clear(expression);
+    await user.type(expression, "quantity.");
+    // rows is computed for each of the lines: the names are those of a line.
+    const list = screen.getByRole("listbox", { name: "Names of the input" });
+    expect(expression.getAttribute("aria-expanded")).toBe("true");
+    expect(
+      within(list)
+        .getAllByRole("option")
+        .map((option) => option.textContent),
+    ).toEqual(["unit", "value"]);
+    expect(screen.getByText("Names offered: 2.")).toBeTruthy();
+    const first = within(list).getByRole("option", { name: "unit" });
+    expect(first.getAttribute("aria-selected")).toBe("true");
+    expect(expression.getAttribute("aria-activedescendant")).toBe(first.id);
+
+    await user.keyboard("{ArrowDown}");
+    expect(within(list).getByRole("option", { name: "value" }).getAttribute("aria-selected")).toBe(
+      "true",
+    );
+    await user.keyboard("{Enter}");
+    expect((expression as HTMLTextAreaElement).value).toBe("quantity.value");
+    expect(expression.getAttribute("aria-expanded")).toBe("false");
+    expect((expression as HTMLTextAreaElement).selectionStart).toBe("quantity.value".length);
+  });
+
+  it("reads $root from the whole input, opens on Ctrl+Space and closes on Escape", async () => {
+    const user = renderPage();
+    await openExample(user);
+    await user.click(screen.getByRole("button", { name: "Edit rows.order_number" }));
+    const expression = screen.getByRole("combobox", { name: "JSONata expression" });
+    await user.clear(expression);
+    await user.type(expression, "$root.parties.");
+    const list = screen.getByRole("listbox");
+    expect(
+      within(list)
+        .getAllByRole("option")
+        .map((option) => option.textContent),
+    ).toEqual(["buyer", "shipTo", "supplier"]);
+    await user.keyboard("{Escape}");
+    expect(expression.getAttribute("aria-expanded")).toBe("false");
+
+    await user.clear(expression);
+    expect(expression.getAttribute("aria-expanded")).toBe("false");
+    await user.keyboard("{Control>} {/Control}");
+    expect(
+      within(screen.getByRole("listbox")).getByRole("option", { name: "product" }),
+    ).toBeTruthy();
+    // Enter inserts the chosen name; when the list is closed, it is a new line again.
+    await user.keyboard("{Enter}");
+    expect((expression as HTMLTextAreaElement).value).toBe("lineNumber");
+    await user.keyboard("{Enter}");
+    expect((expression as HTMLTextAreaElement).value).toBe("lineNumber\n");
+  });
+
+  it("inserts a name chosen with the pointer", async () => {
+    const user = renderPage();
+    await openExample(user);
+    await user.click(screen.getByRole("button", { name: "Edit rows.gtin" }));
+    const expression = screen.getByRole("combobox", { name: "JSONata expression" });
+    await user.clear(expression);
+    await user.type(expression, "product.s");
+    await user.click(screen.getByRole("option", { name: "supplierItemId" }));
+    expect((expression as HTMLTextAreaElement).value).toBe("product.supplierItemId");
+    expect(document.activeElement).toBe(expression);
   });
 });
