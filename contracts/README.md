@@ -8,6 +8,7 @@ them. A service in any language reads these files; none of them is generated fro
 | [`openapi/api.yaml`](openapi/api.yaml) | The REST API of the `api` service (OpenAPI 3.1) | Synchronous calls between services, the web console and the MCP server |
 | [`jobs/job-envelope.schema.json`](jobs/job-envelope.schema.json) | The envelope of every job in the PostgreSQL queue (JSON Schema 2020-12) | Asynchronous steps, through pgmq |
 | [`jobs/transport-deliver.schema.json`](jobs/transport-deliver.schema.json) | The payload of `transport.deliver` v1: send one archived file to one endpoint | The connectors service, queue `connectors_deliver` |
+| [`jobs/transport-result.schema.json`](jobs/transport-result.schema.json) | The payload of `transport.result` v1: the outcome of one delivery | The worker, queue `worker_events` |
 | [`canonical/`](canonical/README.md) | The neutral order, order response, despatch advice and invoice (JSON Schema 2020-12, versioned) | The documents partner mappings produce and ERP exports read |
 | [`mapping/`](mapping/README.md) | The YAML format of a mapping, with its JSON Schema and examples | Declarative conversion between a message and a canonical document |
 | [`erp-formats/`](erp-formats/README.md) | The CSV, fixed-width, JSON and XML formats of ERP files, as configurations with their JSON Schemas (versioned) and examples | Writing the files ERPs import and reading the ones they export |

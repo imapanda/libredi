@@ -6,6 +6,7 @@
   "environment": "test",
   "enqueuedAt": "2026-01-15T09:35:00Z",
   "payload": {
+    "deliveryId": "5e2f8a10-6c3b-4d7e-9f01-2a3b4c5d6e7f",
     "endpoint": "acme-sftp",
     "fileName": "orders-000123.edi",
     "archiveSha256": "0000000000000000000000000000000000000000000000000000000000000000",

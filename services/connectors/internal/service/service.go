@@ -46,6 +46,7 @@ type Service struct {
 	senders  map[string]sender
 	archive  archive.Archive
 	closers  []func()
+	now      func() time.Time
 }
 
 // sender sends one archived file to one destination.
@@ -54,6 +55,7 @@ type sender func(ctx context.Context, d Delivery) error
 // Delivery is one transport.deliver job, decoded.
 type Delivery struct {
 	MessageID   string
+	DeliveryID  string `json:"deliveryId"`
 	Endpoint    string `json:"endpoint"`
 	FileName    string `json:"fileName"`
 	Ref         string `json:"archiveSha256"`
@@ -68,7 +70,7 @@ type Options struct {
 // New builds the service: it reads every secret and checks every endpoint now, so a
 // configuration mistake stops the start-up instead of failing hours later.
 func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog.Logger, opt Options) (*Service, error) {
-	s := &Service{log: log, senders: map[string]sender{}, archive: &archive.Filesystem{Root: cfg.ArchiveDir}}
+	s := &Service{log: log, senders: map[string]sender{}, archive: &archive.Filesystem{Root: cfg.ArchiveDir}, now: time.Now}
 	owner := cfg.ReplicaID
 	if owner == "" {
 		host, err := os.Hostname()
@@ -127,14 +129,18 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 			s.queueNm = DefaultQueue
 		}
 		if pg, ok := queue.(*jobs.Postgres); ok {
-			if err := pg.Create(ctx, s.queueNm); err != nil {
+			err := pg.Create(ctx, s.queueNm)
+			if err == nil {
+				err = pg.Ensure(ctx, ResultQueue)
+			}
+			if err != nil {
 				s.Close()
 				return nil, err
 			}
 		}
 		s.queue = queue
 		c, err := jobs.NewConsumer(jobs.Options{Queue: queue, Queues: []string{s.queueNm},
-			Handler: s.handle, Concurrency: cfg.Deliver.Concurrency, Logger: log})
+			Handler: s.handle, Concurrency: cfg.Deliver.Concurrency, Logger: log, Result: s.result})
 		if err != nil {
 			s.Close()
 			return nil, err
@@ -289,32 +295,42 @@ func (s *Service) writeFolder(ctx context.Context, folder dropfolder.Config, d D
 	return retry.Permanent(err) // another file under that name: a person must look
 }
 
-// handle runs one transport.deliver job.
-func (s *Service) handle(ctx context.Context, job jobs.ClaimedJob, _ jobs.JobContext) error {
+// decode reads a transport.deliver job: its envelope, with the generated checks, and its
+// payload.
+func decode(message []byte) (genjobs.JobEnvelope, Delivery, error) {
 	var env genjobs.JobEnvelope
-	if err := json.Unmarshal(job.Message, &env); err != nil {
-		return retry.Permanent(fmt.Errorf("invalid job envelope: %w", err))
+	if err := json.Unmarshal(message, &env); err != nil {
+		return env, Delivery{}, fmt.Errorf("%w: envelope: %w", errInvalidJob, err)
 	}
 	if env.Type != DeliverJobType || env.Version != DeliverJobVersion {
-		return retry.Permanent(fmt.Errorf("job %s v%d is not %s v%d", env.Type, env.Version, DeliverJobType, DeliverJobVersion))
+		return env, Delivery{}, fmt.Errorf("%w: %s v%d", errInvalidJob, env.Type, env.Version)
 	}
 	raw, _ := json.Marshal(env.Payload)
 	var d Delivery
 	if err := json.Unmarshal(raw, &d); err != nil {
-		return retry.Permanent(fmt.Errorf("invalid payload: %w", err))
+		return env, d, fmt.Errorf("%w: payload: %w", errInvalidJob, err)
 	}
 	d.MessageID = env.MessageID
-	if err := dropfolder.CheckName(d.FileName); err != nil || !archive.Ref(d.Ref).Valid() {
-		return retry.Permanent(fmt.Errorf("invalid payload: file name %q, reference %q", d.FileName, d.Ref))
+	if d.DeliveryID == "" || dropfolder.CheckName(d.FileName) != nil || !archive.Ref(d.Ref).Valid() {
+		return env, d, fmt.Errorf("%w: payload fields", errInvalidJob)
+	}
+	return env, d, nil
+}
+
+// handle runs one transport.deliver job.
+func (s *Service) handle(ctx context.Context, job jobs.ClaimedJob, _ jobs.JobContext) error {
+	_, d, err := decode(job.Message)
+	if err != nil {
+		return retry.Permanent(err)
 	}
 	send, ok := s.senders[d.Endpoint]
 	if !ok {
-		return retry.Permanent(fmt.Errorf("no destination endpoint %q", d.Endpoint))
+		return retry.Permanent(fmt.Errorf("%w: %q", errUnknownEndpoint, d.Endpoint))
 	}
 	if err := send(ctx, d); err != nil {
 		return err
 	}
-	s.log.Info("delivered", "endpoint", d.Endpoint, "file", d.FileName, "messageId", d.MessageID, "attempt", job.Attempt)
+	s.log.Info("delivered", "endpoint", d.Endpoint, "deliveryId", d.DeliveryID, "messageId", d.MessageID, "attempt", job.Attempt)
 	return nil
 }
 

@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:libredi:schema:job:transport.result:1",
+  "title": "Transport result job payload",
+  "description": "Payload of the transport.result job, version 1: the outcome of one transport.deliver job, sent by the connectors service on the worker_events queue in the same transaction as the end of the delivery job, so a result is never lost and never sent twice. The worker moves the message to delivered or failed. The error carries a code and a generic text only, never data from the file or the partner's answer.",
+  "type": "object",
+  "required": ["messageId", "deliveryId", "outcome", "at", "attempt"],
+  "additionalProperties": false,
+  "properties": {
+    "messageId": {
+      "description": "The message that was delivered, as in the envelope.",
+      "type": "string",
+      "format": "uuid"
+    },
+    "deliveryId": {
+      "description": "The deliveryId of the transport.deliver job this result ends.",
+      "type": "string",
+      "format": "uuid"
+    },
+    "outcome": {
+      "enum": ["delivered", "failed"]
+    },
+    "at": {
+      "description": "When the delivery ended.",
+      "type": "string",
+      "format": "date-time"
+    },
+    "attempt": {
+      "description": "The attempt of the delivery job that ended it.",
+      "type": "integer",
+      "minimum": 1
+    },
+    "error": {
+      "description": "Why the delivery failed; present only when outcome is failed.",
+      "type": "object",
+      "required": ["code", "message"],
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "enum": [
+            "unknown_endpoint",
+            "invalid_job",
+            "file_unavailable",
+            "conflict",
+            "rejected",
+            "unreachable",
+            "worker_stopped"
+          ]
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 200
+        }
+      }
+    }
+  },
+  "if": {
+    "properties": {
+      "outcome": {
+        "const": "failed"
+      }
+    }
+  },
+  "then": {
+    "properties": {
+      "error": true
+    },
+    "required": ["error"]
+  },
+  "else": {
+    "properties": {
+      "error": false
+    }
+  }
+}

@@ -146,20 +146,57 @@ func archive(ctx context.Context, tx pgx.Tx, c Claim) (json.RawMessage, bool, er
 }
 
 // Complete implements Queue: the job moves to pgmq's archive table.
-func (p *Postgres) Complete(ctx context.Context, c Claim) (bool, error) {
+func (p *Postgres) Complete(ctx context.Context, c Claim, then ...Outgoing) (bool, error) {
+	if err := checkOutgoing(then); err != nil {
+		return false, err
+	}
 	var done bool
 	err := pgx.BeginFunc(ctx, p.Pool, func(tx pgx.Tx) error {
 		var err error
-		_, done, err = archive(ctx, tx, c)
-		return err
+		if _, done, err = archive(ctx, tx, c); err != nil || !done {
+			return err
+		}
+		return sendAll(ctx, tx, then)
 	})
 	return done, err
 }
 
+func checkOutgoing(out []Outgoing) error {
+	for _, o := range out {
+		if err := CheckQueue(o.Queue); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// sendAll sends the outgoing messages inside tx, so they commit with the end of the job.
+func sendAll(ctx context.Context, tx pgx.Tx, out []Outgoing) error {
+	for _, o := range out {
+		if _, err := tx.Exec(ctx, "select pgmq.send($1::text, $2::jsonb)", o.Queue, string(o.Message)); err != nil {
+			return fmt.Errorf("jobs: send to %s: %w", o.Queue, err)
+		}
+	}
+	return nil
+}
+
+// Ensure creates a queue if it does not exist, without a dead-letter queue: for a queue
+// this service only sends to.
+func (p *Postgres) Ensure(ctx context.Context, queue string) error {
+	if err := CheckQueue(queue); err != nil {
+		return err
+	}
+	_, err := p.Pool.Exec(ctx, "select pgmq.create($1)", queue)
+	return err
+}
+
 // DeadLetter implements Queue: in one transaction, the job is archived and a DeadLetter
 // is sent to "<queue>_dlq".
-func (p *Postgres) DeadLetter(ctx context.Context, c Claim, reason string) (bool, error) {
+func (p *Postgres) DeadLetter(ctx context.Context, c Claim, reason string, then ...Outgoing) (bool, error) {
 	if err := checkWithDeadLetter(c.Queue); err != nil {
+		return false, err
+	}
+	if err := checkOutgoing(then); err != nil {
 		return false, err
 	}
 	var done bool
@@ -173,6 +210,9 @@ func (p *Postgres) DeadLetter(ctx context.Context, c Claim, reason string) (bool
 			return err
 		}
 		if _, err := tx.Exec(ctx, "select pgmq.send($1::text, $2::jsonb)", c.Queue+DeadLetterSuffix, string(dead)); err != nil {
+			return err
+		}
+		if err := sendAll(ctx, tx, then); err != nil {
 			return err
 		}
 		done = true
