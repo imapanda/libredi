@@ -97,7 +97,9 @@ then answers 201; a retry with the same `Idempotency-Key` answers 200 with the s
 a file received again is recorded as a `duplicate` of the original. A connector that has written
 the file to the archive itself posts a reference instead (`POST /api/messages/archived`, JSON with
 `archiveSha256`, `size`, `receivedAt`, `idempotencyKey`): the api checks the archive holds it, then
-records it the same way. Archive, duplicate keys and
+records it the same way. Its `endpointId` gives the direction: a file from an endpoint of a partner
+is inbound, from an endpoint of the ERP (no partner) outbound, such as a shipping CSV that becomes a
+DESADV; without an endpoint, inbound. Archive, duplicate keys and
 records are in memory until `@libredi/archive`, `@libredi/duplicates` and the M3 schema plug in.
 Configuration (`/partners`, `/environments/{environment}/endpoints`, `/mappings` and their
 versions, `/environments/{environment}/flows`) is read by any token and changed by an admin. A
