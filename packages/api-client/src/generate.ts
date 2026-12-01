@@ -115,8 +115,12 @@ function responseBody(response: Response, where: string): string | undefined {
   const content = response.content;
   if (content === undefined) return "void";
   const json = content["application/json"];
-  return json === undefined ? undefined : typeOf(json.schema, where);
+  if (json !== undefined) return typeOf(json.schema, where);
+  // Bytes, such as an archived file: given to the caller as they are.
+  return content["application/octet-stream"] === undefined ? undefined : BYTES;
 }
+
+const BYTES = "Uint8Array<ArrayBuffer>";
 
 interface OperationSource {
   /** Lines of the method declaration in the LibrediApi interface. */
@@ -184,6 +188,9 @@ function operationSource(method: string, path: string, operation: Operation): Op
   }
   if (statuses.length === 0) throw new Error(`${where}: no response with a JSON body`);
   const result = [...bodies].join(" | ");
+  const bytes = bodies.has(BYTES);
+  if (bytes && bodies.size > 1)
+    throw new Error(`${where}: a response of bytes cannot be mixed with others`);
 
   const required = input.some((field) => !/^\w+\?/.test(field));
   const signature =
@@ -196,7 +203,7 @@ function operationSource(method: string, path: string, operation: Operation): Op
   }
   const summary = operation.summary === undefined ? [] : [`  /** ${operation.summary}. */`];
   // Both are checked above against strict patterns, so they are safe inside quotes.
-  const route = `{ method: "${method.toUpperCase()}", path: "${path}", statuses: [${statuses.join(", ")}]${binary ? ', body: "binary"' : ""} }`;
+  const route = `{ method: "${method.toUpperCase()}", path: "${path}", statuses: [${statuses.join(", ")}]${binary ? ', body: "binary"' : ""}${bytes ? ', result: "binary"' : ""} }`;
   const call =
     input.length === 0
       ? `(options) => transport.call(${route}, undefined, options)`
