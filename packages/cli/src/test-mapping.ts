@@ -7,14 +7,11 @@ import {
   type Difference,
   diffJson,
   type FieldNode,
-  type Mapping,
   MappingError,
 } from "@libredi/mapping";
 import { createMappingPool } from "@libredi/mapping/pool";
-import Ajv2020, { type ErrorObject, type ValidateFunction } from "ajv/dist/2020.js";
-import addFormats from "ajv-formats";
-import { parse } from "yaml";
 import { type CliContext, EXIT } from "./context.ts";
+import { type MappingDocument, readMapping } from "./mapping-file.ts";
 import { plain, reason } from "./plain.ts";
 
 const TEST_USAGE = `Usage: libredi test <mapping> [options]
@@ -45,71 +42,6 @@ const MAX_DIFFERENCES = 20;
 const MAX_VALUE = 120;
 
 class UsageError extends Error {}
-class InvalidMapping extends Error {}
-
-interface Fixture {
-  readonly name: string;
-  readonly input: unknown;
-  readonly expected: unknown;
-}
-
-interface MappingDocument extends Mapping {
-  readonly name: string;
-  readonly version: number;
-  readonly fixtures: readonly Fixture[];
-}
-
-const schemaUrl = new URL("../../../contracts/mapping/mapping.schema.json", import.meta.url);
-
-let validateMapping: ValidateFunction | undefined;
-
-async function loadValidator(): Promise<ValidateFunction> {
-  const ajv = new Ajv2020({ strict: true, allErrors: true });
-  addFormats(ajv);
-  return ajv.compile(JSON.parse(await readFile(schemaUrl, "utf8")) as object);
-}
-
-/**
- * The error to show: the deepest, and there an unknown property before a missing one. A field
- * is one of two shapes (`oneOf`), so a typo in `expression` also fails both shapes, which says
- * less.
- */
-function mostUseful(errors: readonly ErrorObject[]): ErrorObject {
-  const rank = (error: ErrorObject): number =>
-    error.keyword === "additionalProperties" ? 0 : error.keyword === "required" ? 2 : 1;
-  const depth = (error: ErrorObject): number => error.instancePath.split("/").length;
-  const candidates = errors.filter((error) => error.keyword !== "oneOf");
-  const sorted = [...(candidates.length > 0 ? candidates : errors)].sort(
-    (a, b) => depth(b) - depth(a) || rank(a) - rank(b),
-  );
-  return sorted[0] as ErrorObject;
-}
-
-/** The YAML text as a mapping, checked against contracts/mapping/mapping.schema.json. */
-async function readMapping(text: string): Promise<MappingDocument> {
-  let document: unknown;
-  try {
-    document = parse(text);
-  } catch (error) {
-    throw new InvalidMapping(`not valid YAML: ${reason(error)}`);
-  }
-  validateMapping ??= await loadValidator();
-  if (!validateMapping(document)) {
-    const error = mostUseful(validateMapping.errors ?? []);
-    const where =
-      error.instancePath
-        .split("/")
-        .slice(1)
-        .map((part) => part.replaceAll("~1", "/").replaceAll("~0", "~"))
-        .join(".") || "the document";
-    const detail = error.params["additionalProperty"] ?? error.params["missingProperty"];
-    throw new InvalidMapping(
-      `not a valid mapping: ${where} ${error.message ?? "is not valid"}${detail === undefined ? "" : ` (${String(detail)})`}`,
-    );
-  }
-  return document as MappingDocument;
-}
-
 /** The fields of low confidence, which block promotion to production. */
 function lowConfidence(fields: Readonly<Record<string, FieldNode>>, path = ""): string[] {
   return Object.entries(fields).flatMap(([name, node]) => {

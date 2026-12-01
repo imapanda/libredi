@@ -1,0 +1,260 @@
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { cli } from "./testing.ts";
+
+const root = fileURLToPath(new URL("../../../", import.meta.url));
+const FLOW = `${root}examples/flows/orders-to-csv/flow.yaml`;
+const FORMAT = `${root}examples/flows/orders-to-csv/orders.csv.yaml`;
+
+/** The order of the reference flow, as Libredi writes it (BOM, CRLF, decimal comma). */
+const ours = [
+  "H;order;1;PO-0100;2030-10-15;2030-10-22;EUR;9520000000011;SAMPLE RETAIL SA;9520000000035;9520000000028",
+  "L;1;9520000010010;SUP-001;SAMPLE BISCUITS 200G;12;PCE;1,00",
+  "L;2;9520000010027;SUP-002;SAMPLE JUICE 1L;24;PCE;2,50",
+  "L;3;9520000010034;SUP-003;SAMPLE COFFEE 250G;6;PCE;12,00",
+];
+const libredi = (lines: readonly string[]) => `\uFEFF${lines.join("\r\n")}\r\n`;
+/** The same order as a fictitious provider writes it: no BOM, LF, decimal point, other zeros. */
+const provider = [
+  "H;order;1;PO-0100;2030-10-15;2030-10-22;EUR;9520000000011;SAMPLE RETAIL SA;9520000000035;9520000000028",
+  "L;1;9520000010010;SUP-001;SAMPLE BISCUITS 200G;12.000;PCE;1.0",
+  "L;2;9520000010027;SUP-002;SAMPLE JUICE 1L;24;PCE;2.5",
+  "L;3;9520000010034;SUP-003;SAMPLE COFFEE 250G;6;PCE;12",
+];
+const theirs = (lines: readonly string[]) => `${lines.join("\n")}\n`;
+
+describe("libredi compare", () => {
+  let work: string;
+  const write = async (name: string, text: string): Promise<string> => {
+    const path = join(work, name);
+    await mkdir(join(path, ".."), { recursive: true });
+    await writeFile(path, text);
+    return path;
+  };
+
+  beforeAll(async () => {
+    work = await mkdtemp(join(tmpdir(), "libredi-compare-"));
+  });
+  afterAll(async () => {
+    await rm(work, { recursive: true, force: true });
+  });
+
+  it("finds the file of Libredi and the provider's identical once normalized", async () => {
+    const a = await write("a/orders.csv", libredi(ours));
+    const b = await write("b/orders.csv", theirs(provider));
+    const ran = await cli(["compare", a, b, "--flow", FLOW]);
+    expect([ran.status, ran.err]).toEqual([0, ""]);
+    expect(ran.out).toBe("orders.csv: identical (4 records)\n");
+  });
+
+  it("gives each field that differs, with its line, column and both values, and exits 1", async () => {
+    const changed = [...provider];
+    changed[2] = "L;2;9520000010027;SUP-002;SAMPLE JUICE 1L;25;PCE;2.40";
+    const a = await write("c/ours.csv", libredi(ours));
+    const b = await write("c/theirs.csv", theirs(changed));
+    const ran = await cli(["compare", a, b, "--format", FORMAT]);
+    expect([ran.status, ran.err]).toEqual([1, ""]);
+    expect(ran.out).toBe(
+      [
+        "ours.csv / theirs.csv: 2 differences (4 records)",
+        '  line 3, line, column 6 QUANTITY: ours "24", theirs "25"',
+        '  line 3, line, column 8 UNIT_PRICE: ours "2,50", theirs "2.40"',
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("writes the report as JSON", async () => {
+    const changed = provider.slice(0, 3);
+    const a = await write("d/orders.csv", libredi(ours));
+    const b = await write("e/orders.csv", theirs(changed));
+    const ran = await cli(["compare", a, b, "--flow", FLOW, "--json"]);
+    expect(ran.status).toBe(1);
+    expect(JSON.parse(ran.out)).toEqual({
+      result: "different",
+      summary: { identical: 0, different: 1, onlyOurs: 0, onlyTheirs: 0, unreadable: 0 },
+      files: [
+        {
+          result: "different",
+          file: "orders.csv",
+          ours: a,
+          theirs: b,
+          records: { ours: 4, theirs: 3 },
+          aligned: true,
+          differences: [
+            {
+              kind: "onlyOurs",
+              record: "line",
+              line: 4,
+              values: [
+                "L",
+                "3",
+                "9520000010034",
+                "SUP-003",
+                "SAMPLE COFFEE 250G",
+                "6",
+                "PCE",
+                "12,00",
+              ],
+            },
+          ],
+        },
+      ],
+    });
+  });
+
+  it("sorts lines whose order does not matter, and leaves out ignored columns", async () => {
+    const shuffled = [provider[0], provider[3], provider[1], provider[2]] as string[];
+    shuffled[0] = (shuffled[0] as string).replace("2030-10-22", "2030-10-23");
+    const a = await write("f/orders.csv", libredi(ours));
+    const b = await write("g/orders.csv", theirs(shuffled));
+    const plain = await cli(["compare", a, b, "--flow", FLOW]);
+    expect(plain.status).toBe(1);
+    const ran = await cli([
+      "compare",
+      a,
+      b,
+      "--flow",
+      FLOW,
+      "--sort",
+      "line=SUPPLIER_ITEM",
+      "--ignore",
+      "header.DELIVERY_DATE",
+    ]);
+    expect([ran.status, ran.out]).toEqual([0, "orders.csv: identical (4 records)\n"]);
+  });
+
+  it("says which side does not follow the format", async () => {
+    const a = await write("h/orders.csv", libredi(ours));
+    const b = await write("i/orders.csv", theirs([...provider, "X;nothing"]));
+    const ran = await cli(["compare", a, b, "--flow", FLOW]);
+    expect(ran.status).toBe(1);
+    expect(ran.out).toMatch(/^orders\.csv: theirs does not follow the format: .*line 5/);
+  });
+
+  describe("folders", () => {
+    let ourFolder: string;
+    let theirFolder: string;
+    beforeAll(async () => {
+      const order = (number: string, lines: readonly string[]) =>
+        lines.map((line) => line.replace("PO-0100", number));
+      ourFolder = join(work, "libredi");
+      theirFolder = join(work, "provider");
+      await write("libredi/po-1.orders.csv", libredi(order("PO-1", ours)));
+      await write("libredi/po-2.orders.csv", libredi(order("PO-2", ours)));
+      await write("libredi/po-3.orders.csv", libredi(order("PO-3", ours)));
+      // The provider names its files its own way, and lacks PO-3 but has PO-4.
+      await write("provider/0001.orders.csv", theirs(order("PO-1", provider)));
+      const changed = order("PO-2", provider);
+      changed[1] = (changed[1] as string).replace("12.000", "13");
+      await write("provider/0002.orders.csv", theirs(changed));
+      await write("provider/0004.orders.csv", theirs(order("PO-4", provider)));
+      await write("provider/.hidden", "not compared");
+    });
+
+    it("pairs the files by a reference they hold, with a summary", async () => {
+      const ran = await cli([
+        "compare",
+        ourFolder,
+        theirFolder,
+        "--flow",
+        FLOW,
+        "--pair-by",
+        "header.ORDER_NO",
+      ]);
+      expect([ran.status, ran.err]).toEqual([1, ""]);
+      expect(ran.out).toBe(
+        [
+          "PO-1 (po-1.orders.csv / 0001.orders.csv): identical (4 records)",
+          "PO-2 (po-2.orders.csv / 0002.orders.csv): 1 difference (4 records)",
+          '  line 2, line, column 6 QUANTITY: ours "12", theirs "13"',
+          "PO-3 (po-3.orders.csv): only in ours",
+          "PO-4 (0004.orders.csv): only in theirs",
+          "Identical: 1, different: 1, only in ours: 1, only in theirs: 1, not readable: 0.",
+          "",
+        ].join("\n"),
+      );
+    });
+
+    it("pairs the files by name by default", async () => {
+      const ran = await cli(["compare", ourFolder, theirFolder, "--flow", FLOW, "--json"]);
+      const report = JSON.parse(ran.out);
+      expect(ran.status).toBe(1);
+      expect(report.summary).toEqual({
+        identical: 0,
+        different: 0,
+        onlyOurs: 3,
+        onlyTheirs: 3,
+        unreadable: 0,
+      });
+    });
+
+    it("is identical when every pair is", async () => {
+      const ran = await cli([
+        "compare",
+        join(work, "libredi"),
+        join(work, "libredi"),
+        "--flow",
+        FLOW,
+      ]);
+      expect(ran.status).toBe(0);
+      expect(ran.out.split("\n").at(-2)).toBe(
+        "Identical: 3, different: 0, only in ours: 0, only in theirs: 0, not readable: 0.",
+      );
+    });
+  });
+
+  describe("usage and unreadable inputs", () => {
+    it.each([
+      [["compare", "a"], "two files or two folders"],
+      [["compare", "a", "b"], "--flow"],
+      [["compare", "a", "b", "--flow", FLOW, "--format", FORMAT], "not both"],
+      [["compare", "a", "b", "--flow", FLOW, "--sort", "line"], "--sort expects"],
+      [["compare", "a", "b", "--flow", FLOW, "--pair-by", "header"], "--pair-by expects"],
+      [["compare", "a", "b", "--flow", FLOW, "--limit", "x"], "--limit expects"],
+    ])("refuses %j with exit 2", async (args, message) => {
+      const ran = await cli(args);
+      expect(ran.status).toBe(2);
+      expect(ran.err).toContain(message);
+    });
+
+    it("refuses a column the format does not have, with exit 2", async () => {
+      const a = await write("j/orders.csv", libredi(ours));
+      const ran = await cli(["compare", a, a, "--flow", FLOW, "--ignore", "NOPE"]);
+      expect(ran.status).toBe(2);
+      expect(ran.err).toContain("no column NOPE");
+    });
+
+    it("exits 3 for a file that cannot be read", async () => {
+      const ran = await cli([
+        "compare",
+        join(work, "none.csv"),
+        join(work, "none.csv"),
+        "--flow",
+        FLOW,
+      ]);
+      expect(ran.status).toBe(3);
+      expect(ran.err).toContain("cannot read");
+    });
+
+    it("exits 3 for a format that is not CSV or fixed width", async () => {
+      const format = await write(
+        "k/orders.json.yaml",
+        await readFile(`${root}contracts/erp-formats/v1/examples/order.json.yaml`, "utf8"),
+      );
+      const a = await write("k/orders.json", "{}");
+      const ran = await cli(["compare", a, a, "--format", format]);
+      expect(ran.status).toBe(3);
+      expect(ran.err).toContain("CSV and fixed-width");
+    });
+
+    it("shows its help", async () => {
+      const ran = await cli(["compare", "--help"]);
+      expect(ran.status).toBe(0);
+      expect(ran.out).toContain("Usage: libredi compare");
+    });
+  });
+});

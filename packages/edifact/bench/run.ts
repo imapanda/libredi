@@ -7,7 +7,8 @@
  *   pnpm --filter @libredi/edifact bench -- --json                 # numbers for a script
  *
  * It runs on Node.js with `--expose-gc` (the script sets it) and prints Markdown tables to paste
- * in a pull request. Nothing here fails a build: a regression threshold is issue #54.
+ * in a pull request. Nothing here fails a build: the regression gate of the CI is bench/gate.ts and
+ * bench/compare.ts (docs/performance.md).
  * MB means 10^6 bytes. Timings are the median of the runs after a warm-up.
  */
 import { cpus } from "node:os";
