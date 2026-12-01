@@ -52,6 +52,17 @@ type Config struct {
 	// Deliver configures the consumer of transport.deliver jobs; it needs Database.
 	Deliver   *DeliverConfig `json:"deliver,omitempty"`
 	Endpoints []Endpoint     `json:"endpoints"`
+	// SFTPGateway serves the hook of SFTPGo's upload action at /hooks/sftpgo/upload
+	// (docs/sftp-gateway.md); it needs Intake.
+	SFTPGateway *SFTPGatewayConfig `json:"sftpGateway,omitempty"`
+}
+
+// SFTPGatewayConfig holds the HTTP basic credentials SFTPGo's upload action sends, and
+// the partner of each SFTPGo user.
+type SFTPGatewayConfig struct {
+	Username string            `json:"username"`
+	Password secret.Ref        `json:"password"`
+	Partners map[string]string `json:"partners,omitempty"` // SFTPGo user -> partner id
 }
 
 // IntakeConfig points at the api's POST /messages.
@@ -146,6 +157,15 @@ func (c *Config) Validate() error {
 	}
 	if !c.Database.IsZero() {
 		errs = append(errs, c.Database.Validate())
+	}
+	if g := c.SFTPGateway; g != nil {
+		if c.Intake == nil {
+			errs = append(errs, errors.New("sftpGateway needs intake"))
+		}
+		if g.Username == "" {
+			errs = append(errs, errors.New("sftpGateway needs username"))
+		}
+		errs = append(errs, g.Password.Validate())
 	}
 	if c.Intake != nil {
 		if c.Intake.URL == "" || c.Intake.Environment == "" {
