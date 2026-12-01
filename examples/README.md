@@ -44,7 +44,8 @@ messages are valid against them, and have never been checked against the real D.
 For an inbound flow, the CI also checks that the canonical document its partner mapping gives
 for each fixture follows the [canonical schemas](../contracts/canonical/README.md). The
 INVOIC message, its money amounts (MOA) and its duties and taxes (TAX) were added to those
-registries for `invoic-to-csv`, in the EANCOM style of the fixture.
+registries for `invoic-to-csv`, in the EANCOM style of the fixture, with only the components
+the fixture uses and invented lengths and repetitions.
 
 ## Flow files
 
