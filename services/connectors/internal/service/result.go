@@ -7,7 +7,9 @@ import (
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/dropfolder"
+	"github.com/imapanda/libredi/services/connectors/internal/egress"
 	"github.com/imapanda/libredi/services/connectors/internal/jobs"
+	"github.com/imapanda/libredi/services/connectors/internal/obs"
 	"github.com/imapanda/libredi/services/connectors/internal/remote"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 	"github.com/imapanda/libredi/services/connectors/internal/webhook"
@@ -58,6 +60,8 @@ func classify(err error) *resultError {
 		return &resultError{"INVALID_JOB", "The delivery job is not a valid transport.deliver v1 job."}
 	case errors.Is(err, archive.ErrNotFound), errors.Is(err, archive.ErrCorrupted):
 		return &resultError{"FILE_UNAVAILABLE", "The file is missing from the archive or damaged."}
+	case errors.Is(err, egress.ErrForbidden):
+		return &resultError{"DESTINATION_FORBIDDEN", "The destination is not allowed for outbound connections."}
 	case errors.Is(err, remote.ErrConflict), errors.Is(err, dropfolder.ErrExists):
 		return &resultError{"CONFLICT", "A different file already exists under that name at the destination."}
 	case errors.As(err, &status):
@@ -81,14 +85,21 @@ func (s *Service) result(job jobs.ClaimedJob, err error) []jobs.Outgoing {
 		At: s.now().UTC().Format(time.RFC3339Nano), Attempt: job.Attempt}
 	if err != nil {
 		p.Outcome, p.Error = "failed", classify(err)
-		s.log.Debug("delivery failed", "deliveryId", job.ID, "code", p.Error.Code, "error", err)
+		s.log.Debug("delivery failed", append([]any{"deliveryId", job.ID, "code", p.Error.Code}, obs.ErrorDetails(err)...)...)
 	}
 	var payload map[string]any
 	raw, _ := json.Marshal(p)
 	_ = json.Unmarshal(raw, &payload)
+	// The result continues the trace of the delivery job, as a span of its own.
+	trace := obs.NewTrace()
+	if env.Traceparent != nil {
+		if parent, ok := obs.ParseTraceparent(*env.Traceparent); ok {
+			trace = parent.Child()
+		}
+	}
 	msg, marshalErr := json.Marshal(map[string]any{
 		"type": ResultJobType, "version": ResultJobVersion, "messageId": env.MessageID,
-		"correlationId": env.CorrelationID, "environment": env.Environment, "traceparent": env.Traceparent,
+		"correlationId": env.CorrelationID, "environment": env.Environment, "traceparent": trace.Traceparent(),
 		"enqueuedAt": p.At, "payload": payload,
 	})
 	if marshalErr != nil {
