@@ -183,6 +183,8 @@ export class IntakeService {
   async #origin(request: ArchivedIntakeRequest): Promise<{
     direction: "inbound" | "outbound";
     partnerId?: string | undefined;
+    /** The id of the endpoint, also when the caller named it: what the record keeps. */
+    endpointId?: string | undefined;
   }> {
     if (request.endpointId === undefined) return { direction: "inbound" };
     const endpoint = await this.#endpoints.endpoint(request.environment, request.endpointId);
@@ -192,14 +194,14 @@ export class IntakeService {
       );
     }
     // The ERP's endpoint: outbound, for the partner the caller names, if any.
-    if (endpoint.partnerId === null) return { direction: "outbound" };
+    if (endpoint.partnerId === null) return { direction: "outbound", endpointId: endpoint.id };
     // A partner's endpoint: the file is that partner's, whatever the caller says.
     if (request.partnerId !== undefined && request.partnerId !== endpoint.partnerId) {
       throw new ArchiveMismatch(
         `Endpoint ${request.endpointId} belongs to partner ${endpoint.partnerId}, not ${request.partnerId}.`,
       );
     }
-    return { direction: "inbound", partnerId: endpoint.partnerId };
+    return { direction: "inbound", partnerId: endpoint.partnerId, endpointId: endpoint.id };
   }
 
   /** The message an idempotency key already recorded, if any; 409 when its bytes differ. */

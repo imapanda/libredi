@@ -366,10 +366,14 @@ describe("POST /messages/archived", () => {
     const operator = (await tokens.create({ name: "connectors", role: "operator" })).secret;
     const viewer = (await tokens.create({ name: "reader", role: "viewer" })).secret;
     const archive = new MemoryIntakeArchive();
-    // Endpoint 7 is a partner's (p1), endpoint 8 the ERP's.
+    // Endpoint 7 ("retailer sftp") is a partner's (p1), endpoint 8 ("erp out") the ERP's.
     const endpoints = {
-      endpoint: async (_environment: string, id: string) =>
-        id === "7" ? { partnerId: "p1" } : id === "8" ? { partnerId: null } : undefined,
+      endpoint: async (_environment: string, idOrName: string) =>
+        idOrName === "7" || idOrName === "retailer sftp"
+          ? { id: "7", partnerId: "p1" }
+          : idOrName === "8" || idOrName === "erp out"
+            ? { id: "8", partnerId: null }
+            : undefined,
     };
     const intake = new IntakeService({ archive, endpoints });
     const app = buildApp({ tokens, intake });
@@ -406,6 +410,20 @@ describe("POST /messages/archived", () => {
       size: FILE.byteLength,
       receivedAt: "2026-12-01T01:00:00.000Z",
     });
+  });
+
+  it("takes an endpoint named as the connectors name it, and keeps its id", async () => {
+    const { app, archive, record, viewer } = await setup();
+    await archive.put(FILE);
+    const created = await record(reference({ endpointId: "erp out" }));
+    expect(created.statusCode).toBe(201);
+    expect(created.json()).toMatchObject({ endpointId: "8", direction: "outbound" });
+    // What is read back is what was answered.
+    const read = await app.inject({
+      url: `/messages/${created.json().id}`,
+      headers: { authorization: `Bearer ${viewer}` },
+    });
+    expect(read.json()).toEqual(created.json());
   });
 
   it("answers a retry with the same message, and records a second file with the same bytes as a duplicate", async () => {

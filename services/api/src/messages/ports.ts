@@ -202,11 +202,14 @@ export class MemoryProcessingQueue implements ProcessingQueue {
  * endpoint of a partner is inbound; through an endpoint of the ERP (no partner), outbound.
  */
 export interface EndpointDirectory {
-  /** The partner of the endpoint (null for the ERP), or undefined when it does not exist there. */
+  /**
+   * The endpoint named by its id or, as the connectors name endpoints, by its name: its id and its
+   * partner (null for the ERP). Undefined when it does not exist in that environment.
+   */
   endpoint(
     environment: string,
-    endpointId: string,
-  ): Promise<{ partnerId: string | null } | undefined>;
+    idOrName: string,
+  ): Promise<{ id: string; partnerId: string | null } | undefined>;
 }
 
 /** No configuration: every endpoint is unknown. */
