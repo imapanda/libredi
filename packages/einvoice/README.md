@@ -54,11 +54,11 @@ All amounts are written with two decimals; prices and quantities as given.
   (any characters, control characters included) is escaped in both syntaxes.
 - `scripts/en16931-validate.sh` (and the CI job `EN 16931 invoices`, when this package or the
   canonical contract changes) writes the UBL and the CII of every fixture and of the contract's
-  example, and checks them against the **official EN 16931 validation artefacts** 1.3.17 of the
+  example, and checks them against their **XML Schemas** (UBL 2.1 of OASIS, CII D16B as published
+  with the artefacts, with the validator of the JDK) and against the **official EN 16931
+  validation artefacts** 1.3.17 of the
   European Commission ([eInvoicing-EN16931](https://github.com/ConnectingEurope/eInvoicing-EN16931),
   EUPL-1.2): their Schematron compiled to XSLT, run with Saxon-HE 12.9 in a pinned JDK image,
   without network. The artefacts and the jars are downloaded, checked against their SHA-256 and
   cached; none is committed. All 18 invoices pass, with no warning.
 
-The XML schemas (XSD) of UBL and CII are not checked yet; the Schematron checks the business rules,
-the code lists and the structure it reads.
