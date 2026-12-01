@@ -155,15 +155,17 @@ describe.each(["thread", "process"] as const)("createMappingPool, isolation %s",
 });
 
 describe("a pool of processes", () => {
-  // Fills the heap of several processes one after the other, which a slow runner takes seconds over.
+  // Fills the heap of several processes one after the other. Near its heap limit, V8 collects
+  // garbage again and again before it gives up, and a loaded CI runner took more than 5 s over
+  // one document: the time limit stays far above that, so the document fails for its memory.
   it("survives documents that exhaust their memory, one after the other", {
-    timeout: 15_000,
+    timeout: 200_000,
   }, async () => {
     const pool = createMappingPool({
       size: 2,
       memoryMb: 32,
       isolation: "process",
-      limits: { timeoutMs: 5000 },
+      limits: { timeoutMs: 60_000 },
     });
     try {
       const exhausting = [
