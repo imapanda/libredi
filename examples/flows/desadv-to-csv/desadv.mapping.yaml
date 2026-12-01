@@ -27,7 +27,7 @@ fields:
   schemaVersion:
     expression: "1"
   documentNumber:
-    expression: BGM.e2.c1
+    expression: BGM.e2
   issueDate:
     expression: >-
       ($d := DTM[e1.c1 = "137"].e1.c2;
@@ -37,8 +37,11 @@ fields:
       canonical document needs an offset for a time, so only the date is kept.
   despatchDate:
     expression: >-
-      ($d := DTM[e1.c1 = "11"].e1.c2;
+      ($d := DTM[e1.c1 = "124"].e1.c2;
       $d ? $substring($d, 0, 4) & "-" & $substring($d, 4, 2) & "-" & $substring($d, 6, 2))
+    note: >-
+      124, the date of the despatch note: D.96A has no code for the despatch date itself (11 came
+      with later directories, and EANCOM adds it to D.96A).
   estimatedDeliveryDate:
     expression: >-
       ($d := DTM[e1.c1 = "132"].e1.c2;
@@ -84,7 +87,7 @@ fields:
           $lookup($lookups.packageTypes, SG11[0].PAC.e3.c1)
           ?? $error("unknown package type " & SG11[0].PAC.e3.c1)
       sscc:
-        expression: 'SG11[0].SG13.GIN[e1 = "BJ"].e2.c1'
+        expression: 'SG11[0].SG13.SG14.GIN[e1 = "BJ"].e2.c1'
       contents:
         forEach: SG15
         fields:
@@ -96,10 +99,10 @@ fields:
 fixtures:
   - name: one pallet of two lines
     input:
-      BGM: { e1: { c1: "351" }, e2: { c1: DES-0001 }, e3: "9" }
+      BGM: { e1: { c1: "351" }, e2: DES-0001, e3: "9" }
       DTM:
         - { e1: { c1: "137", c2: "203010200900", c3: "203" } }
-        - { e1: { c1: "11", c2: "20301020", c3: "102" } }
+        - { e1: { c1: "124", c2: "20301020", c3: "102" } }
       SG1:
         - RFF: { e1: { c1: ON, c2: PO-0001 } }
       SG2:
@@ -110,8 +113,8 @@ fixtures:
           SG11:
             - PAC: { e1: "1", e3: { c1: PX } }
               SG13:
-                - PCI: { e1: 33E }
-                  GIN: [{ e1: BJ, e2: { c1: "395200000000000012" } }]
+                - PCI: { e1: "30" }
+                  SG14: [{ GIN: { e1: BJ, e2: { c1: "395200000000000012" } } }]
           SG15:
             - LIN: { e1: "1", e3: { c1: "9520000010010", c2: EN } }
               QTY: [{ e1: { c1: "12", c2: "48", c3: PCE } }]
