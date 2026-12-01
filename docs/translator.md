@@ -50,7 +50,7 @@ sent a valid one; the answer never says more than the table does.
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `PORT` | `8080` | Port to listen on |
-| `ARCHIVE_DIR` | none | Directory of the archive. Without it, `/healthz` answers and mappings are 503 |
+| `ARCHIVE_DIR` | none | Directory of the archive, opened at the first mapping. Without it, or while it cannot be opened, `/healthz` answers and mappings are 503 |
 | `TRANSLATOR_POOL_SIZE` | cores of the container | Worker threads: documents mapped at the same time |
 | `TRANSLATOR_TIMEOUT_MS` | `1000` | Most time for one document; a worker that does not end is stopped |
 | `TRANSLATOR_MEMORY_MB` | `128` | Most heap of one worker |
@@ -73,11 +73,14 @@ the work of the scaling and failure tests of milestone 3 and of the per-service 
 
 ## What this is not yet
 
-- The archive is a directory with a provisional driver in the service
-  (`services/translator/src/archive.ts`: `<root>/objects/<digits 1-2>/<digits 3-4>/<sha256>`, written
-  through `<root>/tmp/` and published atomically, checked when read), which lays files out as
-  `@libredi/archive` and the Go connectors do, so that one volume serves all three. The shared
-  drivers of the archive (filesystem and S3) replace it, and Compose gets its volume, with that work.
+- The archive is a directory, read and written with the `FilesystemArchive` of
+  [`@libredi/archive`](../packages/archive/README.md) (`services/translator/src/archive.ts`
+  opens it at the first call), so that one volume serves the translator, the api, the worker and the
+  connectors. The S3 backend of the package cannot be chosen here yet, and Compose does not give
+  the translator its volume yet.
+- The mapping workers are threads. Running them in processes of their own, which a memory
+  exhaustion cannot take down with the replica, waits for the isolation of the mapping pool to
+  be merged; the translator does not use it yet.
 - Only mappings run here. Parsing, validating and serializing EDIFACT are not exposed yet.
 - A mapping that exhausts the memory of a worker can still abort the whole replica
   ([#233](https://github.com/imapanda/libredi/issues/233)); the caller then sees a connection

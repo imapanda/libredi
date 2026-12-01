@@ -77,6 +77,8 @@ services:
       dockerfile: services/api/Dockerfile
     environment:
       LIBREDI_ADMIN_TOKEN: ${LIBREDI_ADMIN_TOKEN:-}
+      # Shared with the connectors, which the api calls for connection tests (empty: tests off).
+      CONNECTORS_API_SECRET: ${CONNECTORS_API_SECRET:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -112,6 +114,9 @@ services:
     build:
       context: .
       dockerfile: services/mcp/Dockerfile
+    environment:
+      # The api, reached directly on the edge network; the token of each MCP client is passed on.
+      LIBREDI_API_URL: http://api:8080
     depends_on:
       api:
         condition: service_healthy
@@ -132,6 +137,9 @@ services:
     cpus: 1
     networks: [db, egress]
     build: ./services/connectors
+    environment:
+      # The api's calls carry it (contracts/openapi/connectors.yaml); empty, every call is refused.
+      CONNECTORS_API_SECRET: ${CONNECTORS_API_SECRET:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -194,6 +202,7 @@ services:
       - "127.0.0.1:${LIBREDI_PORT:-8080}:80"
     volumes:
       - ./infra/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./infra/caddy/routes.caddy:/etc/caddy/routes.caddy:ro
     depends_on:
       api:
         condition: service_healthy
@@ -208,7 +217,60 @@ services:
       retries: 3
       start_period: 5s
 
+  # HTTPS in front of the stack, for a machine that partners reach: a certificate from Let's Encrypt
+  # for LIBREDI_DOMAIN, renewed by Caddy, HTTP redirected to HTTPS. It is behind a profile, so the
+  # stack publishes nothing but the proxy on 127.0.0.1 unless it is asked for:
+  #   LIBREDI_DOMAIN=edi.example.org LIBREDI_TLS_BIND=0.0.0.0 docker compose --profile tls up --wait
+  # It publishes the TCP ports 80 and 443 on LIBREDI_TLS_BIND, which is 127.0.0.1 until you set it:
+  # Let's Encrypt must reach port 80 to give a certificate, so a real domain needs 0.0.0.0. There is
+  # no login yet: do not do that before there is one. Without LIBREDI_DOMAIN it answers to
+  # `localhost` with a certificate of its own authority, to try it. See docs/install.md.
+  proxy-tls:
+    profiles: [tls]
+    # The same image as the plain proxy: Caddy built from its sources (infra/caddy/Dockerfile).
+    build: ./infra/caddy
+    restart: unless-stopped
+    networks: [edge]
+    command: ["caddy", "run", "--config", "/etc/caddy/Caddyfile.tls", "--adapter", "caddyfile"]
+    environment:
+      LIBREDI_DOMAIN: ${LIBREDI_DOMAIN:-localhost}
+      # The only host name it answers to, as for the plain proxy (DNS rebinding).
+      LIBREDI_HOSTS: ${LIBREDI_DOMAIN:-localhost}
+    read_only: true
+    tmpfs: [/config]
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    memswap_limit: 128m
+    cpus: 0.5
+    pids_limit: 128
+    ports:
+      - "${LIBREDI_TLS_BIND:-127.0.0.1}:80:80"
+      - "${LIBREDI_TLS_BIND:-127.0.0.1}:443:443"
+    volumes:
+      # The certificates and the account with the authority are kept: asking again at every start
+      # would reach the limits of Let's Encrypt.
+      - caddy-data:/data
+      - ./infra/caddy/Caddyfile.tls:/etc/caddy/Caddyfile.tls:ro
+      - ./infra/caddy/routes.caddy:/etc/caddy/routes.caddy:ro
+      - ${LIBREDI_TLS_EXTRA:-./infra/caddy/tls-extra.default.caddy}:/etc/caddy/tls-extra.caddy:ro
+    depends_on:
+      api:
+        condition: service_healthy
+      mcp:
+        condition: service_healthy
+      web:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--spider", "http://127.0.0.1:8081/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+
 volumes:
   postgres-data:
+  caddy-data:
   sftpgo-keys:
   sftpgo-data:
