@@ -1,0 +1,375 @@
+import { describe, expect, it, onTestFinished } from "vitest";
+import { buildApp } from "../app.ts";
+import { InMemoryTokenRepository } from "../auth/repository.ts";
+import { TokenService } from "../auth/service.ts";
+import { IntakeService } from "../messages/intake.ts";
+import { MemoryIntakeArchive, MemoryProcessingQueue } from "../messages/ports.ts";
+import {
+  canonicalJson,
+  checkMappingDocument,
+  documentSha256,
+  FixturesBusy,
+  PooledFixtureRunner,
+} from "./mappings.ts";
+import { ConfigurationService, PromotionRefused } from "./service.ts";
+
+/** A small mapping (contracts/mapping): an order number and its lines, with one fixture. */
+function mappingDocument(options: { expectedNumber?: string; confidence?: "high" | "low" } = {}) {
+  return {
+    formatVersion: 1,
+    name: "Order to ERP",
+    version: 1,
+    flow: {
+      direction: "inbound",
+      message: { syntax: "edifact", type: "ORDERS", version: "D.96A" },
+      canonical: { documentType: "order", schemaVersion: 1 },
+    },
+    fields: {
+      number: { expression: "documentNumber", confidence: options.confidence ?? "high" },
+      lines: { forEach: "lines", fields: { quantity: { expression: "quantity" } } },
+    },
+    fixtures: [
+      {
+        name: "one line",
+        input: { documentNumber: "PO-1", lines: [{ quantity: 2 }] },
+        expected: { number: options.expectedNumber ?? "PO-1", lines: [{ quantity: 2 }] },
+      },
+    ],
+  };
+}
+
+describe("mapping documents", () => {
+  it("are checked against the schema and compiled", () => {
+    expect(() => checkMappingDocument(mappingDocument())).not.toThrow();
+    expect(() => checkMappingDocument({ ...mappingDocument(), fixtures: [] })).toThrow(
+      /contracts\/mapping/,
+    );
+    const evil = mappingDocument();
+    evil.fields.number.expression = "$eval('1')";
+    expect(() => checkMappingDocument(evil)).toThrow(/compile/);
+  });
+
+  it("have a SHA-256 that does not depend on the order of the keys", () => {
+    expect(canonicalJson({ b: 1, a: [{ d: 2, c: 3 }] })).toBe('{"a":[{"c":3,"d":2}],"b":1}');
+    expect(documentSha256({ a: 1, b: 2 })).toBe(documentSha256({ b: 2, a: 1 }));
+  });
+
+  it("run their fixtures and say how the output differs", async () => {
+    const runner = new PooledFixtureRunner();
+    onTestFinished(() => runner.close());
+    expect(await runner.run(mappingDocument())).toEqual([
+      { name: "one line", passed: true, differences: [], error: null },
+    ]);
+    const [failed] = await runner.run(mappingDocument({ expectedNumber: "PO-2" }));
+    expect(failed?.passed).toBe(false);
+    expect(failed?.differences).toEqual(['number: expected "PO-2", got "PO-1"']);
+  });
+});
+
+/** A test flow with one mapping and two endpoints, ready to promote. */
+async function testFlow(service: ConfigurationService, document = mappingDocument()) {
+  const partner = await service.createPartner({
+    name: "Retailer",
+    identifiers: [{ scheme: "gln", qualifier: "14", value: "3012345678901" }],
+  });
+  const mapping = await service.createMapping({ name: "orders in" });
+  const version = await service.createVersion(mapping.id, document);
+  const endpoints = [];
+  for (const environment of ["test", "production"]) {
+    endpoints.push(
+      await service.createEndpoint(environment, {
+        partnerId: partner.id,
+        name: "retailer sftp",
+        kind: "sftp-remote",
+      }),
+    );
+  }
+  const flow = await service.createFlow("test", {
+    partnerId: partner.id,
+    name: "Orders from the retailer",
+    direction: "inbound",
+    messageType: "ORDERS",
+    messageVersion: "D96A",
+    sourceEndpointId: endpoints[0]?.id ?? null,
+    mappings: [{ mappingId: mapping.id, version: version.version }],
+  });
+  return { partner, mapping, version, flow, productionEndpoint: endpoints[1] };
+}
+
+describe("ConfigurationService", () => {
+  it("numbers the versions of a mapping", async () => {
+    const service = new ConfigurationService();
+    const mapping = await service.createMapping({ name: "m" });
+    expect((await service.createVersion(mapping.id, mappingDocument())).version).toBe(1);
+    expect((await service.createVersion(mapping.id, mappingDocument())).version).toBe(2);
+    expect(await service.latestVersion(mapping.id)).toBe(2);
+  });
+
+  it("refuses an identifier that already names another partner", async () => {
+    const service = new ConfigurationService();
+    const identifiers = [{ scheme: "gln" as const, qualifier: "14", value: "3012345678901" }];
+    await service.createPartner({ name: "A", identifiers });
+    await expect(service.createPartner({ name: "B", identifiers })).rejects.toMatchObject({
+      statusCode: 409,
+    });
+  });
+
+  it("refuses to create or change a flow in production", async () => {
+    const service = new ConfigurationService();
+    const { flow, partner } = await testFlow(service);
+    const input = { ...flow, partnerId: partner.id };
+    await expect(service.createFlow("production", input)).rejects.toMatchObject({
+      statusCode: 409,
+    });
+    await expect(
+      service.updateFlow("production", flow.id, { enabled: false }),
+    ).rejects.toMatchObject({
+      statusCode: 409,
+    });
+  });
+
+  it("refuses a second flow for the same message in one environment", async () => {
+    const service = new ConfigurationService();
+    const { flow } = await testFlow(service);
+    await expect(service.createFlow("test", { ...flow, name: "again" })).rejects.toMatchObject({
+      statusCode: 409,
+    });
+  });
+
+  it("promotes a flow whose fixtures pass: versions frozen, flow copied with production endpoints", async () => {
+    const service = new ConfigurationService();
+    const { flow, mapping, productionEndpoint } = await testFlow(service);
+    const { flow: promoted, report } = await service.promoteFlow("test", flow.id);
+    expect(report.passed).toBe(true);
+    expect(promoted).toMatchObject({
+      environment: "production",
+      name: flow.name,
+      sourceEndpointId: productionEndpoint?.id,
+      mappings: flow.mappings,
+    });
+    expect((await service.getVersion(mapping.id, 1)).status).toBe("promoted");
+    expect(await service.listFlows("production")).toEqual([promoted]);
+
+    // Promoting again replaces the production flow instead of adding one.
+    await service.updateFlow("test", flow.id, { validation: "lenient" });
+    const again = await service.promoteFlow("test", flow.id);
+    expect(again.flow.id).toBe(promoted.id);
+    expect((await service.listFlows("production"))[0]?.validation).toBe("lenient");
+  });
+
+  it.each([
+    ["a fixture fails", { expectedNumber: "PO-2" }],
+    ["a field has low confidence", { confidence: "low" as const }],
+  ])("refuses the promotion when %s, and changes nothing", async (_label, options) => {
+    const service = new ConfigurationService();
+    const { flow, mapping } = await testFlow(service, mappingDocument(options));
+    const refusal = await service.promoteFlow("test", flow.id).catch((error: unknown) => error);
+    expect(refusal).toBeInstanceOf(PromotionRefused);
+    const report = (refusal as PromotionRefused).report;
+    expect(report.passed).toBe(false);
+    expect(report.mappings[0]?.name).toBe("orders in");
+    expect((await service.getVersion(mapping.id, 1)).status).toBe("draft");
+    expect(await service.listFlows("production")).toEqual([]);
+  });
+
+  it("refuses the promotion when production lacks an endpoint of the flow", async () => {
+    const service = new ConfigurationService();
+    const { flow, productionEndpoint } = await testFlow(service);
+    if (productionEndpoint === undefined) throw new Error("no endpoint");
+    await service.updateEndpoint("production", productionEndpoint.id, { name: "renamed" });
+    const refusal = (await service
+      .promoteFlow("test", flow.id)
+      .catch((error: unknown) => error)) as PromotionRefused;
+    expect(refusal.report.problems).toEqual([
+      'Production has no endpoint named "retailer sftp": create it there first.',
+    ]);
+  });
+});
+
+describe("configuration over HTTP", () => {
+  async function setup() {
+    const tokens = new TokenService(new InMemoryTokenRepository());
+    const admin = (await tokens.create({ name: "admin", role: "admin" })).secret;
+    const viewer = (await tokens.create({ name: "viewer", role: "viewer" })).secret;
+    const configuration = new ConfigurationService();
+    const app = buildApp({ tokens, configuration });
+    const call = (method: "GET" | "POST" | "PATCH", url: string, payload?: object, token = admin) =>
+      app.inject({
+        method,
+        url,
+        headers: { authorization: `Bearer ${token}` },
+        ...(payload === undefined ? {} : { payload }),
+      });
+    return { app, call, viewer, configuration };
+  }
+
+  it("lets a viewer read the configuration but not change it", async () => {
+    const { call, viewer } = await setup();
+    expect(
+      (await call("GET", "/environments", undefined, viewer))
+        .json()
+        .items.map((e: { key: string }) => e.key),
+    ).toEqual(["test", "production"]);
+    expect((await call("GET", "/partners", undefined, viewer)).statusCode).toBe(200);
+    expect((await call("POST", "/partners", { name: "X" }, viewer)).statusCode).toBe(403);
+  });
+
+  it("creates a partner, an endpoint, a mapping version and a flow, then promotes it", async () => {
+    const { call } = await setup();
+    const partner = (await call("POST", "/partners", { name: "Retailer" })).json();
+    for (const environment of ["test", "production"]) {
+      const created = await call("POST", `/environments/${environment}/endpoints`, {
+        partnerId: partner.id,
+        name: "drop",
+        kind: "sftp-folder",
+        settings: { folder: "/in" },
+      });
+      expect(created.statusCode).toBe(201);
+    }
+    const [endpoint] = (await call("GET", "/environments/test/endpoints")).json().items;
+    const mapping = (await call("POST", "/mappings", { name: "orders" })).json();
+    const version = await call("POST", `/mappings/${mapping.id}/versions`, {
+      document: mappingDocument(),
+    });
+    expect(version.statusCode).toBe(201);
+    expect(version.json()).toMatchObject({ version: 1, status: "draft" });
+    expect((await call("GET", "/mappings")).json().items[0].latestVersion).toBe(1);
+
+    const flow = await call("POST", "/environments/test/flows", {
+      partnerId: partner.id,
+      name: "Orders",
+      direction: "inbound",
+      messageType: "ORDERS",
+      messageVersion: "D96A",
+      sourceEndpointId: endpoint.id,
+      mappings: [{ mappingId: mapping.id, version: 1 }],
+    });
+    expect(flow.statusCode).toBe(201);
+    const promoted = await call("POST", `/environments/test/flows/${flow.json().id}/promotion`);
+    expect(promoted.statusCode).toBe(200);
+    expect(promoted.json().flow.environment).toBe("production");
+    expect((await call("GET", `/mappings/${mapping.id}/versions/1`)).json().status).toBe(
+      "promoted",
+    );
+  });
+
+  it("refuses a promotion whose fixtures fail with 422 and the report", async () => {
+    const { call, configuration } = await setup();
+    const { flow } = await testFlow(configuration, mappingDocument({ expectedNumber: "other" }));
+    const response = await call("POST", `/environments/test/flows/${flow.id}/promotion`);
+    expect(response.statusCode).toBe(422);
+    expect(response.headers["content-type"]).toMatch(/^application\/problem\+json/);
+    const fixture = response.json().promotion.mappings[0].fixtures[0];
+    expect(fixture).toMatchObject({ name: "one line", passed: false });
+  });
+
+  it("answers 400 for a mapping document that does not follow the contract", async () => {
+    const { call } = await setup();
+    const mapping = (await call("POST", "/mappings", { name: "bad" })).json();
+    const response = await call("POST", `/mappings/${mapping.id}/versions`, {
+      document: { name: "x" },
+    });
+    expect(response.statusCode).toBe(400);
+    expect(response.json().detail).toMatch(/contracts\/mapping/);
+  });
+
+  it("answers 404 for an unknown environment or partner, and 409 for flows in production", async () => {
+    const { call } = await setup();
+    expect((await call("GET", "/environments/staging/flows")).statusCode).toBe(404);
+    expect((await call("PATCH", "/partners/999", { active: false })).statusCode).toBe(404);
+    const response = await call("POST", "/environments/production/flows", {
+      partnerId: "1",
+      name: "x",
+      direction: "inbound",
+      messageType: "ORDERS",
+      messageVersion: "D96A",
+      mappings: [],
+    });
+    expect(response.statusCode).toBe(409);
+  });
+});
+
+describe("fixtures that would harm the api", () => {
+  /** A mapping whose fixture makes a regular expression backtrack without end. */
+  function runaway() {
+    const document = mappingDocument();
+    document.fields.number.expression = "$match(documentNumber, /(a+)+$/) ? 'x' : 'y'";
+    document.fixtures[0] = {
+      name: "backtracking",
+      input: { documentNumber: `${"a".repeat(40)}!`, lines: [] },
+      expected: { number: "y", lines: [] },
+    };
+    return document;
+  }
+
+  it("stop a runaway expression in its worker (TIMEOUT) while the api keeps answering", async () => {
+    const fixtures = new PooledFixtureRunner({ timeoutMs: 300 });
+    const service = new ConfigurationService({ fixtures });
+    const app = buildApp({ configuration: service });
+    onTestFinished(() => app.close());
+    const { flow } = await testFlow(service, runaway());
+
+    const promotion = service.promoteFlow("test", flow.id).catch((error: unknown) => error);
+    const started = Date.now();
+    const health = await app.inject("/healthz");
+    expect(health.statusCode).toBe(200);
+    expect(Date.now() - started).toBeLessThan(250);
+
+    const refusal = (await promotion) as PromotionRefused;
+    expect(refusal).toBeInstanceOf(PromotionRefused);
+    expect(refusal.report.mappings[0]?.fixtures[0]?.error).toMatch(/^TIMEOUT/);
+  }, 15_000);
+
+  it("refuse more promotions than the runner takes at once with 503", async () => {
+    const fixtures = new PooledFixtureRunner({ timeoutMs: 300, maxPending: 1 });
+    onTestFinished(() => fixtures.close());
+    const slow = fixtures.run(runaway());
+    await expect(fixtures.run(mappingDocument())).rejects.toBeInstanceOf(FixturesBusy);
+    expect((await slow)[0]?.error).toMatch(/^TIMEOUT/);
+    expect(new FixturesBusy().statusCode).toBe(503);
+  }, 15_000);
+});
+
+describe("the direction of an archived file, from the configured endpoints", () => {
+  it("is outbound for an endpoint of the ERP, inbound for a partner's, and sends the parse job", async () => {
+    const configuration = new ConfigurationService();
+    const partner = await configuration.createPartner({ name: "Retailer" });
+    const erp = await configuration.createEndpoint("test", {
+      name: "erp out",
+      kind: "local-folder",
+    });
+    const sftp = await configuration.createEndpoint("test", {
+      partnerId: partner.id,
+      name: "retailer sftp",
+      kind: "sftp-remote",
+    });
+    const archive = new MemoryIntakeArchive();
+    const queue = new MemoryProcessingQueue();
+    const intake = new IntakeService({ archive, queue, endpoints: configuration });
+    const bytes = new TextEncoder().encode("order;1");
+    const { sha256, size } = await archive.put(bytes);
+    const at = new Date("2026-12-01T02:00:00Z");
+    const fromErp = await intake.receiveArchived({
+      environment: "test",
+      sha256,
+      size,
+      receivedAt: at,
+      idempotencyKey: "erp-1",
+      endpointId: erp.id,
+    });
+    expect(fromErp.message).toMatchObject({ direction: "outbound", partnerId: null });
+    const fromPartner = await intake.receiveArchived({
+      environment: "test",
+      sha256,
+      size,
+      receivedAt: at,
+      idempotencyKey: "sftp-1",
+      endpointId: sftp.id,
+    });
+    expect(fromPartner.message).toMatchObject({ direction: "inbound", partnerId: partner.id });
+    expect(queue.sent.map((sent) => sent.job.type)).toEqual(["message.parse", "message.parse"]);
+    // An endpoint of production is not one of test.
+    expect(await configuration.endpoint("production", erp.id)).toBeUndefined();
+    expect(await configuration.endpoint("staging", erp.id)).toBeUndefined();
+  });
+});

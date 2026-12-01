@@ -6,20 +6,26 @@
   "license": "AGPL-3.0-only",
   "type": "module",
   "scripts": {
-    "build": "esbuild src/main.ts --bundle --platform=node --format=esm --target=node26 --sourcemap --outfile=dist/main.js",
+    "build": "esbuild src/main.ts ../../packages/mapping/src/worker.ts --bundle --platform=node --format=esm --target=node26 --sourcemap --outdir=dist --entry-names=[name] \"--banner:js=import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\" && mv dist/worker.js dist/mapping-worker.js && mv dist/worker.js.map dist/mapping-worker.js.map",
     "dev": "node --watch src/main.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
   "dependencies": {
-    "@libredi/service-kit": "workspace:*"
+    "@fastify/rate-limit": "catalog:",
+    "@libredi/contracts": "workspace:*",
+    "@libredi/mapping": "workspace:*",
+    "@libredi/service-kit": "workspace:*",
+    "ajv": "catalog:",
+    "ajv-formats": "catalog:",
+    "fastify": "catalog:",
+    "zod": "catalog:"
   },
   "devDependencies": {
+    "@libredi/api-client": "workspace:*",
     "@types/node": "catalog:",
-    "ajv": "catalog:",
     "esbuild": "catalog:",
     "typescript": "catalog:",
-    "vitest": "catalog:",
-    "yaml": "catalog:"
+    "vitest": "catalog:"
   }
 }
