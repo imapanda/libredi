@@ -37,11 +37,26 @@ func (p *Postgres) Create(ctx context.Context, queue string) error {
 		return err
 	}
 	for _, name := range []string{queue, queue + DeadLetterSuffix} {
-		if _, err := p.Pool.Exec(ctx, "select pgmq.create($1)", name); err != nil {
+		if err := p.createUnlessExists(ctx, name); err != nil {
 			return fmt.Errorf("jobs: create %s: %w", name, err)
 		}
 	}
 	return nil
+}
+
+// createUnlessExists creates a queue only when pgmq does not list it: the migrations of the
+// schema create the queues as their owner (packages/db, 0010_queues.sql), and a service role may
+// not create one (ADR 10).
+func (p *Postgres) createUnlessExists(ctx context.Context, queue string) error {
+	var exists bool
+	if err := p.Pool.QueryRow(ctx, "select exists (select 1 from pgmq.meta where queue_name = $1)", queue).Scan(&exists); err != nil {
+		return err
+	}
+	if exists {
+		return nil
+	}
+	_, err := p.Pool.Exec(ctx, "select pgmq.create($1)", queue)
+	return err
 }
 
 // Send implements Queue.
@@ -186,8 +201,7 @@ func (p *Postgres) Ensure(ctx context.Context, queue string) error {
 	if err := CheckQueue(queue); err != nil {
 		return err
 	}
-	_, err := p.Pool.Exec(ctx, "select pgmq.create($1)", queue)
-	return err
+	return p.createUnlessExists(ctx, queue)
 }
 
 // DeadLetter implements Queue: in one transaction, the job is archived and a DeadLetter
