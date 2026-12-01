@@ -235,12 +235,12 @@ async function fencedDelete(client: SqlClient, queue: string, row: Row): Promise
 async function fencedArchive(client: SqlClient, queue: string, row: Row): Promise<boolean> {
   const { rows } = await client.query(
     `WITH moved AS (
-       DELETE FROM ${queueTable(queue)} WHERE msg_id = $1 AND read_ct = $2
-       RETURNING msg_id, vt, read_ct, enqueued_at, last_read_at, message, headers
-     )
-     INSERT INTO ${archiveTable(queue)} (msg_id, vt, read_ct, enqueued_at, last_read_at, message, headers)
-     SELECT msg_id, vt, read_ct, enqueued_at, last_read_at, message, headers FROM moved
-     RETURNING msg_id`,
+        DELETE FROM ${queueTable(queue)} WHERE msg_id = $1 AND read_ct = $2
+        RETURNING msg_id, vt, read_ct, enqueued_at, last_read_at, message, headers
+      )
+      INSERT INTO ${archiveTable(queue)} (msg_id, vt, read_ct, enqueued_at, last_read_at, message, headers)
+      SELECT msg_id, vt, read_ct, enqueued_at, last_read_at, message, headers FROM moved
+      RETURNING msg_id`,
     [row.msg_id, row.read_ct],
   );
   return rows.length === 1;
@@ -255,7 +255,7 @@ async function fencedDelay(
 ): Promise<boolean> {
   const { rows } = await client.query(
     `UPDATE ${queueTable(queue)} SET vt = clock_timestamp() + make_interval(secs => $3)
-     WHERE msg_id = $1 AND read_ct = $2 RETURNING msg_id`,
+      WHERE msg_id = $1 AND read_ct = $2 RETURNING msg_id`,
     [row.msg_id, row.read_ct, seconds],
   );
   return rows.length === 1;
