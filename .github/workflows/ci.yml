@@ -218,6 +218,7 @@ jobs:
               - 'scripts/scan-image.sh'
               - '.grype.yaml'
               - 'services/connectors/**'
+              - 'infra/postgres/**'
               - 'tools/codegen/**'
             workspace:
               - *ts-shared
@@ -466,7 +467,26 @@ jobs:
             exit 1
           fi
       - run: go vet ./...
+      # Tests that need PostgreSQL (leases, pgmq jobs) run against the stack's own image:
+      # same PostgreSQL pin, same pgmq SQL checked by its SHA-256. Skipped when
+      # LIBREDI_TEST_DATABASE_URL is unset, as on a laptop without Docker.
+      - name: Start PostgreSQL with pgmq for the tests
+        working-directory: .
+        run: |
+          docker build --quiet --tag libredi-postgres-test infra/postgres
+          docker run --detach --name libredi-postgres-test --env POSTGRES_PASSWORD=test \
+            --publish 127.0.0.1:5432:5432 libredi-postgres-test
+          # Over TCP: during its first start the image runs a socket-only server for the init
+          # scripts, then restarts; TCP only answers once that is done.
+          for _ in $(seq 1 60); do
+            pg_isready --host=127.0.0.1 --port=5432 --username=postgres --quiet && exit 0
+            sleep 1
+          done
+          docker logs libredi-postgres-test
+          exit 1
       - run: go test -race -count=1 ./...
+        env:
+          LIBREDI_TEST_DATABASE_URL: postgres://postgres:test@127.0.0.1:5432/postgres?sslmode=disable
       - name: Build the image, run it, check health, user and clean shutdown
         working-directory: .
         run: scripts/smoke-image.sh connectors
