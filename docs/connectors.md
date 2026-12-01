@@ -55,8 +55,9 @@ drop-folder file moved to `done/`, or the mail flagged.
 The api or the worker enqueues a `transport.deliver` job
 ([schema](../contracts/jobs/transport-deliver.schema.json)) on `connectors_deliver`, with
 the endpoint, the file name and the archive reference. The consumer
-([docs/jobs.md](jobs.md) semantics) sends the file and completes the job; a transport
-failure is retried with backoff, then dead-lettered to `connectors_deliver_dlq`. A job for
+(`services/connectors/internal/jobs`: leases, fencing, retries, dead-lettering) sends the
+file and completes the job; a transport failure is retried with backoff, then
+dead-lettered to `connectors_deliver_dlq`. A job for
 an unknown endpoint, of another type or version, or with an invalid payload is
 dead-lettered at once. Retries do not duplicate: the SFTP and FTP pushes and the drop
 folder find the same bytes already there; webhooks carry the message id as
