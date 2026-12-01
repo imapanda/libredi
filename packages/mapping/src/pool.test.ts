@@ -1,5 +1,8 @@
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import type { Mapping } from "./evaluate.ts";
@@ -8,9 +11,26 @@ import { example, exampleNames } from "./testing.ts";
 
 const one = (expression: string): Mapping => ({ fields: { a: { expression } } });
 
-describe("createMappingPool", () => {
-  const pool = createMappingPool({ size: 2, limits: { timeoutMs: 300 }, memoryMb: 32 });
+/** A real mapping of the reference flows, as JSON, to parse again for each document. */
+const ordersMapping = JSON.stringify(
+  parse(
+    readFileSync(
+      new URL("../../../examples/flows/orders-to-csv/orders.mapping.yaml", import.meta.url),
+      "utf8",
+    ),
+  ),
+);
+
+describe.each(["thread", "process"] as const)("createMappingPool, isolation %s", (isolation) => {
+  const pool = createMappingPool({ size: 2, limits: { timeoutMs: 300 }, memoryMb: 32, isolation });
   afterAll(() => pool.close());
+
+  it("reports the heap each running worker uses", async () => {
+    await pool.run(one("1 + 1"), {});
+    const heaps = await pool.heapUsed();
+    expect(heaps.length).toBeGreaterThan(0);
+    for (const heap of heaps) expect(heap).toBeGreaterThan(1024 * 1024);
+  });
 
   it("runs the fixtures of the examples", async () => {
     for (const name of exampleNames) {
@@ -79,6 +99,7 @@ describe("createMappingPool", () => {
     const sized = createMappingPool({
       size: 1,
       limits: { timeoutMs: 10_000, maxOutputSize: 100_000 },
+      isolation,
     });
     try {
       const tree = '$reduce([1..22], function($a, $i){ {"l": $a, "r": $a} }, 1)';
@@ -91,7 +112,13 @@ describe("createMappingPool", () => {
 
   // Fills 16 MiB, which a slow runner can take a few seconds over.
   it("stops a document that needs more memory than the limit", { timeout: 15_000 }, async () => {
-    const big = createMappingPool({ size: 1, memoryMb: 16 });
+    // A long time limit: this test is about memory, and a slow runner fills 16 MiB slowly.
+    const big = createMappingPool({
+      size: 1,
+      memoryMb: 16,
+      isolation,
+      limits: { timeoutMs: 10_000 },
+    });
     try {
       await expect(
         big.run(one("$count($keys($merge([1..999999].{$string($): 1})))"), {}),
@@ -111,19 +138,91 @@ describe("createMappingPool", () => {
 
   it("fails an input that cannot be copied, and the documents after it run", async () => {
     await expect(pool.run(one("1"), { f: () => 1 })).rejects.toMatchObject({
-      code: "WORKER_FAILED",
+      code: "INVALID_INPUT",
     });
     expect(await pool.run(one("1"), {})).toEqual({ a: 1 });
   });
 
+  it("refuses an input that is not JSON data, as the browser preview would never see it", async () => {
+    const cycle: Record<string, unknown> = { a: 1 };
+    cycle["self"] = cycle;
+    const holes = new Array<number>(2);
+    const cases: [unknown, string][] = [
+      [cycle, "the input.self contains itself"],
+      [{ when: new Date(0) }, "the input.when is a Date"],
+      [{ codes: new Map() }, "the input.codes is a Map"],
+      [{ n: 10n }, "the input.n is a bigint"],
+      [{ n: Number.NaN }, "the input.n is NaN"],
+      [{ list: holes }, "the input.list[1] is missing"],
+      [() => 1, "the input is a function"],
+    ];
+    for (const [input, message] of cases) {
+      await expect(pool.run(one("1"), input)).rejects.toMatchObject({
+        code: "INVALID_INPUT",
+        message: `The input is not JSON data: ${message}.`,
+      });
+    }
+    const shared = { x: 1 };
+    expect(
+      await pool.run(one("$count(list)"), { list: [shared, shared], skipped: undefined }),
+    ).toEqual({
+      a: 2,
+    });
+  });
+
+  it("refuses a document at once when too many are waiting", async () => {
+    const busy = createMappingPool({ size: 1, maxQueue: 1, limits: { timeoutMs: 300 } });
+    try {
+      const slow = one("($f := function($n){ $f($n) }; $f(1))");
+      const first = busy.run(slow, {});
+      const second = busy.run(one("1"), {});
+      await expect(busy.run(one("2"), {})).rejects.toMatchObject({ code: "BUSY" });
+      await expect(first).rejects.toMatchObject({ code: "TIMEOUT" });
+      expect(await second).toEqual({ a: 1 });
+    } finally {
+      await busy.close();
+    }
+  });
+
   it("refuses work once closed", async () => {
-    const closing = createMappingPool({ size: 1 });
+    const closing = createMappingPool({ size: 1, isolation });
     const queued = expect(closing.run(one("1"), {})).rejects.toMatchObject({
       code: "WORKER_FAILED",
     });
     await closing.close();
     await queued;
     await expect(closing.run(one("1"), {})).rejects.toMatchObject({ code: "WORKER_FAILED" });
+  });
+});
+
+describe("a pool of processes", () => {
+  // Fills the heap of several processes one after the other. Near its heap limit, V8 collects
+  // garbage again and again before it gives up, and a loaded CI runner took more than 5 s over
+  // one document: the time limit stays far above that, so the document fails for its memory.
+  it("survives documents that exhaust their memory, one after the other", {
+    timeout: 200_000,
+  }, async () => {
+    const pool = createMappingPool({
+      size: 2,
+      memoryMb: 32,
+      isolation: "process",
+      limits: { timeoutMs: 60_000 },
+    });
+    try {
+      const exhausting = [
+        "$count($sort([1..1000000], function($a, $b){ $a < $b }))",
+        "$count($keys($merge([1..999999].{$string($): 1})))",
+      ];
+      for (let round = 0; round < 3; round++) {
+        const results = await Promise.allSettled(exhausting.map((e) => pool.run(one(e), {})));
+        for (const result of results) {
+          expect(result).toMatchObject({ status: "rejected", reason: { code: "OUT_OF_MEMORY" } });
+        }
+      }
+      expect(await pool.run(one("1 + 1"), {})).toEqual({ a: 2 });
+    } finally {
+      await pool.close();
+    }
   });
 });
 
@@ -148,17 +247,6 @@ describe("the key of a mapping", () => {
       parentPort.postMessage("ready");
     `)}`,
   );
-  const ordersMapping = JSON.stringify(
-    parse(
-      readFileSync(
-        new URL("../../../examples/flows/orders-to-csv/orders.mapping.yaml", import.meta.url),
-        "utf8",
-      ),
-    ),
-  );
-  // The heap of a worker goes up and down between collections (about 30 to 65 MiB here); the bound
-  // is under the 128 MiB of resourceLimits, which copies kept per request reached by the 179th.
-  const MiB = 1024 * 1024;
 
   it("is the SHA-256 of the canonical JSON, the same for a mapping parsed again or with its keys in another order", async () => {
     const pool = createMappingPool({ size: 1, workerUrl: keyWorker });
@@ -190,41 +278,86 @@ describe("the key of a mapping", () => {
       '{"a":{"c":null,"d":[2,{"x":2,"y":1}]},"b":1}',
     );
   });
+});
 
-  it("keeps a worker within its memory over 400 requests of the same mapping, each parsed again", {
-    timeout: 60_000,
-  }, async () => {
-    // Before the key named the content, the 179th copy of this mapping ran out of 128 MiB.
-    const pool = createMappingPool({ size: 1 });
-    try {
-      const heaps: number[] = [];
-      for (let n = 1; n <= 400; n++) {
-        await pool.run(JSON.parse(ordersMapping) as Mapping, {});
-        if (n % 50 === 0) heaps.push(...(await pool.heapUsed()));
+// What a worker keeps compiled is counted, not its heap: the heap depends on when the garbage
+// collector runs and on the load of the machine (#339), the count does not. Threads and processes
+// keep the same cache (serve.ts), and answer the same request.
+describe.each(["thread", "process"] as const)(
+  "the cache of a worker, isolation %s",
+  (isolation) => {
+    it("keeps a worker within its memory over 400 requests of the same mapping, each parsed again", {
+      timeout: 60_000,
+    }, async () => {
+      // Before the key named the content, each copy was compiled and kept, and the 179th ran out of
+      // the 128 MiB of the worker: the run below then failed with OUT_OF_MEMORY.
+      const pool = createMappingPool({ size: 1, isolation });
+      try {
+        for (let n = 1; n <= 400; n++) {
+          await pool.run(JSON.parse(ordersMapping) as Mapping, {});
+          if (n % 50 === 0) expect(await pool.compiledMappings()).toEqual([1]);
+        }
+      } finally {
+        await pool.close();
       }
-      expect(heaps).toHaveLength(8); // one worker throughout: none was stopped
-      expect(Math.max(...heaps)).toBeLessThan(96 * MiB);
+    });
+
+    it("forgets the compilation of the least recently used mappings beyond a few dozen", {
+      timeout: 60_000,
+    }, async () => {
+      const pool = createMappingPool({ size: 1, isolation });
+      try {
+        const base = JSON.parse(ordersMapping) as Mapping & { name: string };
+        const kept: number[] = [];
+        for (let n = 1; n <= 300; n++) {
+          // A distinct mapping each time: the name is part of the content.
+          await pool.run({ ...base, name: `orders ${n}` } as Mapping, {});
+          if (n % 50 === 0) kept.push(...(await pool.compiledMappings()));
+        }
+        // One worker throughout, which keeps the 32 it used last and no more (serve.ts).
+        expect(kept).toEqual([32, 32, 32, 32, 32, 32]);
+        // The one used again is kept, the least recently used is compiled again.
+        await pool.run({ ...base, name: "orders 300" } as Mapping, {});
+        expect(await pool.compiledMappings()).toEqual([32]);
+      } finally {
+        await pool.close();
+      }
+    });
+  },
+);
+
+describe("a worker process that runs out of heap", () => {
+  // V8 writes its message, then a native trace that can be longer than any window kept of the
+  // end of the output (it holds the path of node). The message must still be found.
+  it("is reported as OUT_OF_MEMORY however long the trace after the message", {
+    timeout: 15_000,
+  }, async () => {
+    const folder = mkdtempSync(join(tmpdir(), "libredi-oom-"));
+    const script = join(folder, "oom-worker.mjs");
+    writeFileSync(
+      script,
+      `process.on("message", () => {
+        const trace = "    at native frame /a/very/long/path/to/node/" + "x".repeat(200) + "\\n";
+        process.stderr.write(
+          "FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory\\n" +
+            trace.repeat(100),
+          () => process.exit(134),
+        );
+      });
+      process.send("ready");`,
+    );
+    const pool = createMappingPool({
+      size: 1,
+      isolation: "process",
+      processUrl: pathToFileURL(script),
+    });
+    try {
+      for (let n = 0; n < 3; n++) {
+        await expect(pool.run(one("1"), {})).rejects.toMatchObject({ code: "OUT_OF_MEMORY" });
+      }
     } finally {
       await pool.close();
-    }
-  });
-
-  it("forgets the compilation of the least recently used mappings beyond a few dozen", {
-    timeout: 60_000,
-  }, async () => {
-    const pool = createMappingPool({ size: 1 });
-    try {
-      const base = JSON.parse(ordersMapping) as Mapping & { name: string };
-      const heaps: number[] = [];
-      for (let n = 1; n <= 300; n++) {
-        // A distinct mapping each time: the name is part of the content.
-        await pool.run({ ...base, name: `orders ${n}` } as Mapping, {});
-        if (n % 50 === 0) heaps.push(...(await pool.heapUsed()));
-      }
-      expect(heaps).toHaveLength(6);
-      expect(Math.max(...heaps)).toBeLessThan(96 * MiB);
-    } finally {
-      await pool.close();
+      rmSync(folder, { recursive: true, force: true });
     }
   });
 });

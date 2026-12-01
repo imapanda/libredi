@@ -195,17 +195,20 @@ func TestStopGivesRunningJobsBack(t *testing.T) {
 }
 
 func TestQueueNamesAndRoomForTheDeadLetterQueue(t *testing.T) {
-	longest := "q" + strings.Repeat("x", 42) // 43 + len("_dlq") = 47, pgmq's limit
+	longest := "q" + strings.Repeat("x", 40) // 41, as @libredi/queue allows: 45 with "_dlq"
 	if err := checkWithDeadLetter(longest); err != nil {
 		t.Fatal(err)
 	}
 	if err := CheckQueue(longest + DeadLetterSuffix); err != nil {
 		t.Fatalf("its dead-letter queue cannot be read: %v", err)
 	}
-	if err := checkWithDeadLetter(longest + "x"); err == nil {
-		t.Fatal("a queue with no room for its dead-letter queue accepted")
+	if CheckQueue(longest+"x") == nil || checkWithDeadLetter(longest+"x") == nil {
+		t.Fatal("a queue name longer than @libredi/queue allows accepted")
 	}
-	for _, bad := range []string{"", "Upper", "1st", "a-b", `a";drop`, strings.Repeat("x", 48)} {
+	if checkWithDeadLetter("deliver"+DeadLetterSuffix) == nil {
+		t.Fatal("a dead-letter queue accepted as a queue whose jobs may be dead-lettered")
+	}
+	for _, bad := range []string{"", "Upper", "1st", "a-b", `a";drop`, strings.Repeat("x", 48), "_dlq"} {
 		if CheckQueue(bad) == nil {
 			t.Errorf("%q accepted", bad)
 		}
