@@ -22,6 +22,23 @@ export interface IntakeRequest {
   readonly bytes: Uint8Array;
 }
 
+export interface ArchivedIntakeRequest {
+  readonly environment: string;
+  readonly sha256: string;
+  readonly size: number;
+  readonly receivedAt: Date;
+  readonly idempotencyKey: string;
+  readonly endpointId?: string | undefined;
+  readonly partnerId?: string | undefined;
+  readonly fileName?: string | undefined;
+}
+
+/** A reference to the archive that does not match what it holds. */
+export class ArchiveMismatch extends Error {
+  override readonly name = "ArchiveMismatch";
+  readonly statusCode = 422;
+}
+
 export interface IntakeResult {
   readonly message: StoredMessage;
   /** True when the request repeats an intake already recorded (same idempotency key). */
@@ -64,49 +81,96 @@ export class IntakeService {
     this.#now = dependencies.now ?? (() => new Date());
   }
 
+  /** Receives the bytes of a file: archives them, then records the message. */
   async receive(request: IntakeRequest): Promise<IntakeResult> {
     const sha256 = sha256Of(request.bytes);
-    const key = request.idempotencyKey;
-    if (key !== undefined) {
-      const earlier = await this.#messages.findByIdempotencyKey(request.environment, key);
-      if (earlier !== undefined) return this.#replay(earlier, sha256);
-    }
-
+    const earlier = await this.#earlier(request.environment, request.idempotencyKey, sha256);
+    if (earlier !== undefined) return earlier;
     // 1. The bytes, before anything refers to them.
     const stored = await this.#archive.put(request.bytes, { expectedSha256: sha256 });
+    // 2. The record.
+    return this.#record({
+      ...request,
+      sha256: stored.sha256,
+      size: stored.size,
+      receivedAt: this.#now(),
+    });
+  }
 
-    // 2. The record, as an original or as a duplicate of one.
-    const receivedAt = this.#now();
-    const id = uuidv7(receivedAt.getTime());
-    const partnerId = request.partnerId ?? null;
+  /**
+   * Records a file that a connector has already written to the archive (ADR 10: the bytes do
+   * not travel twice). The archive must hold it with the size given.
+   */
+  async receiveArchived(request: ArchivedIntakeRequest): Promise<IntakeResult> {
+    const earlier = await this.#earlier(
+      request.environment,
+      request.idempotencyKey,
+      request.sha256,
+    );
+    if (earlier !== undefined) return earlier;
+    const stat = await this.#archive.stat(request.sha256);
+    if (stat === undefined) {
+      throw new ArchiveMismatch(
+        `The archive holds no object ${request.sha256}: write the file first.`,
+      );
+    }
+    if (stat.size !== request.size) {
+      throw new ArchiveMismatch(
+        `The archive object ${request.sha256} has ${stat.size} bytes, not ${request.size}.`,
+      );
+    }
+    return this.#record({ ...request, receivedAt: request.receivedAt });
+  }
+
+  /** The message an idempotency key already recorded, if any; 409 when its bytes differ. */
+  async #earlier(environment: string, key: string | undefined, sha256: string) {
+    if (key === undefined) return undefined;
+    const earlier = await this.#messages.findByIdempotencyKey(environment, key);
+    return earlier === undefined ? undefined : this.#replay(earlier, sha256);
+  }
+
+  /** Records the message of archived bytes, as an original or as a duplicate of one. */
+  async #record(file: {
+    environment: string;
+    partnerId?: string | undefined;
+    endpointId?: string | undefined;
+    fileName?: string | undefined;
+    idempotencyKey?: string | undefined;
+    sha256: string;
+    size: number;
+    receivedAt: Date;
+  }): Promise<IntakeResult> {
+    const id = uuidv7(this.#now().getTime());
+    const partnerId = file.partnerId ?? null;
     const verdict = await this.#duplicates.check({
       messageId: id,
-      environment: request.environment,
+      environment: file.environment,
       direction: "inbound",
       partnerId,
-      contentSha256: sha256,
+      contentSha256: file.sha256,
       interchanges: [],
     });
     const message: StoredMessage = {
       id,
-      environment: request.environment,
+      environment: file.environment,
       direction: "inbound",
       partnerId,
-      fileSha256: stored.sha256,
-      fileName: request.fileName ?? null,
-      size: stored.size,
+      endpointId: file.endpointId ?? null,
+      fileSha256: file.sha256,
+      fileName: file.fileName ?? null,
+      size: file.size,
       state: verdict.duplicate ? "duplicate" : "received",
       duplicateOf: verdict.duplicate ? verdict.duplicateOf : null,
-      receivedAt,
+      receivedAt: file.receivedAt,
     };
     try {
-      await this.#messages.insert(message, key);
+      await this.#messages.insert(message, file.idempotencyKey);
     } catch (error) {
       // Two requests with the same key at the same moment: the other one recorded first.
       if (!(error instanceof IdempotencyKeyTaken)) throw error;
       const earlier = await this.#messages.findById(error.existingId);
       if (earlier === undefined) throw error;
-      return this.#replay(earlier, sha256);
+      return this.#replay(earlier, file.sha256);
     }
     return { message, replayed: false };
   }

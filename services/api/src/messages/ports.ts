@@ -21,6 +21,8 @@ export interface IntakeArchive {
   ): Promise<{ sha256: Sha256; size: number; created: boolean }>;
   /** The bytes stored under this SHA-256; throws when they are missing or damaged. */
   get(sha256: Sha256): Promise<Uint8Array>;
+  /** The size of the object, or undefined when the archive does not hold it. */
+  stat(sha256: Sha256): Promise<{ size: number } | undefined>;
 }
 
 export class MemoryIntakeArchive implements IntakeArchive {
@@ -34,6 +36,11 @@ export class MemoryIntakeArchive implements IntakeArchive {
     const created = !this.objects.has(sha256);
     if (created) this.objects.set(sha256, new Uint8Array(content));
     return { sha256, size: content.byteLength, created };
+  }
+
+  async stat(sha256: Sha256): Promise<{ size: number } | undefined> {
+    const bytes = this.objects.get(sha256);
+    return bytes === undefined ? undefined : { size: bytes.byteLength };
   }
 
   async get(sha256: Sha256): Promise<Uint8Array> {

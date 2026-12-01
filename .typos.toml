@@ -9,6 +9,7 @@ extend-exclude = [
   "*.edifact",
   "*.x12",
   "services/web/src/i18n/fr.ts", # French messages of the console
+  "examples/flows/*/fixtures/*",
 ]
 
 [default.extend-words]

@@ -116,6 +116,7 @@ describe("IntakeService", () => {
         throw new Error("disk full");
       },
       get: async () => new Uint8Array(),
+      stat: async () => undefined,
     };
     const intake = new IntakeService({ archive: failing, messages });
     await expect(
@@ -343,5 +344,78 @@ describe("GET /messages", () => {
   ])("refuses the query %j", async (query) => {
     const { list } = await setup();
     expect((await list(query)).statusCode).toBe(400);
+  });
+});
+
+describe("POST /messages/archived", () => {
+  async function setup() {
+    const tokens = new TokenService(new InMemoryTokenRepository());
+    const operator = (await tokens.create({ name: "connectors", role: "operator" })).secret;
+    const viewer = (await tokens.create({ name: "reader", role: "viewer" })).secret;
+    const archive = new MemoryIntakeArchive();
+    const intake = new IntakeService({ archive });
+    const app = buildApp({ tokens, intake });
+    const record = (payload: object, token = operator) =>
+      app.inject({
+        method: "POST",
+        url: "/messages/archived",
+        headers: { authorization: `Bearer ${token}` },
+        payload,
+      });
+    return { app, archive, intake, record, viewer };
+  }
+  const reference = (overrides: object = {}) => ({
+    environment: "test",
+    archiveSha256: sha256Of(FILE),
+    size: FILE.byteLength,
+    receivedAt: "2026-12-01T01:00:00.000Z",
+    idempotencyKey: "sftp-retailer:orders-42.edi:2026-12-01T01:00:00Z",
+    endpointId: "7",
+    remoteName: "orders-42.edi",
+    ...overrides,
+  });
+
+  it("records a file the connector archived, with its endpoint, name and reception time", async () => {
+    const { archive, record } = await setup();
+    await archive.put(FILE);
+    const created = await record(reference());
+    expect(created.statusCode).toBe(201);
+    expect(created.json()).toMatchObject({
+      state: "received",
+      endpointId: "7",
+      fileName: "orders-42.edi",
+      fileSha256: sha256Of(FILE),
+      size: FILE.byteLength,
+      receivedAt: "2026-12-01T01:00:00.000Z",
+    });
+  });
+
+  it("answers a retry with the same message, and records a second file with the same bytes as a duplicate", async () => {
+    const { archive, record } = await setup();
+    await archive.put(FILE);
+    const first = (await record(reference())).json();
+    const retry = await record(reference());
+    expect(retry.statusCode).toBe(200);
+    expect(retry.json().id).toBe(first.id);
+    const again = await record(reference({ idempotencyKey: "sftp-retailer:orders-43.edi" }));
+    expect(again.json()).toMatchObject({ state: "duplicate", duplicateOf: first.id });
+  });
+
+  it("refuses a reference the archive does not hold, or with another size, with 422", async () => {
+    const { archive, record } = await setup();
+    const missing = await record(reference());
+    expect(missing.statusCode).toBe(422);
+    expect(missing.json().detail).toMatch(/holds no object/);
+    await archive.put(FILE);
+    const wrongSize = await record(reference({ size: FILE.byteLength + 1 }));
+    expect(wrongSize.statusCode).toBe(422);
+    expect(wrongSize.json().detail).toMatch(/bytes, not/);
+  });
+
+  it("needs the operator role and a valid reference", async () => {
+    const { record, viewer } = await setup();
+    expect((await record(reference(), viewer)).statusCode).toBe(403);
+    expect((await record(reference({ archiveSha256: "not-a-sha" }))).statusCode).toBe(400);
+    expect((await record(reference({ idempotencyKey: undefined }))).statusCode).toBe(400);
   });
 });
