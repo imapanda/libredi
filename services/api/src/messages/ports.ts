@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { JobEnvelope } from "@libredi/contracts/jobs";
+import type { MessageRepository } from "./repository.ts";
 
 /**
  * What the intake needs from the archive and from duplicate detection. The shapes are those of
@@ -101,6 +102,77 @@ export class MemoryDuplicateCheck implements DuplicateCheck {
   async release(messageId: string): Promise<void> {
     for (const [key, owner] of this.#owners) {
       if (owner === messageId) this.#owners.delete(key);
+    }
+  }
+}
+
+/** The ports one unit of work of the intake writes through. */
+export interface IntakePorts {
+  readonly duplicates: DuplicateCheck;
+  readonly messages: MessageRepository;
+  readonly queue: ProcessingQueue;
+}
+
+/**
+ * The claim of the duplicate keys, the record of the message and its `message.parse` job, together
+ * or not at all (ADR 10: a job leaves with the state change that triggers it). On PostgreSQL, one
+ * transaction on one connection; in memory, what was done is undone when `work` fails.
+ */
+export interface IntakeUnitOfWork {
+  run<T>(work: (ports: IntakePorts) => Promise<T>): Promise<T>;
+}
+
+/**
+ * The unit of work in memory: the ports as they are, and on failure the claims given back, the
+ * message removed and its job taken off the queue. One request at a time touches them, as the
+ * event loop runs it to the end of each await.
+ */
+export class MemoryIntakeUnitOfWork implements IntakeUnitOfWork {
+  readonly #ports: IntakePorts;
+
+  constructor(ports: IntakePorts) {
+    this.#ports = ports;
+  }
+
+  async run<T>(work: (ports: IntakePorts) => Promise<T>): Promise<T> {
+    const claimed: string[] = [];
+    const inserted: string[] = [];
+    const queued: number[] = [];
+    const ports: IntakePorts = {
+      duplicates: {
+        check: async (intake) => {
+          claimed.push(intake.messageId);
+          return this.#ports.duplicates.check(intake);
+        },
+        release: (id) => this.#ports.duplicates.release(id),
+      },
+      messages: {
+        insert: async (message, key) => {
+          await this.#ports.messages.insert(message, key);
+          inserted.push(message.id);
+        },
+        findById: (id) => this.#ports.messages.findById(id),
+        findByIdempotencyKey: (environment, key) =>
+          this.#ports.messages.findByIdempotencyKey(environment, key),
+        list: (filter) => this.#ports.messages.list(filter),
+      },
+      queue: {
+        send: async (queue, job) => {
+          await this.#ports.queue.send(queue, job);
+          const sent = (this.#ports.queue as Partial<MemoryProcessingQueue>).sent;
+          if (sent !== undefined) queued.push(sent.length - 1);
+        },
+      },
+    };
+    try {
+      return await work(ports);
+    } catch (error) {
+      const sent = (this.#ports.queue as Partial<MemoryProcessingQueue>).sent;
+      for (const index of queued.reverse()) sent?.splice(index, 1);
+      const messages = this.#ports.messages as { remove?: (id: string) => void };
+      for (const id of inserted) messages.remove?.(id);
+      for (const id of claimed) await this.#ports.duplicates.release(id);
+      throw error;
     }
   }
 }
