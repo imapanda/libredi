@@ -110,6 +110,7 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
   const tokens = options.tokens ?? new TokenService(new InMemoryTokenRepository());
   const intake = options.intake ?? new IntakeService();
   const configuration = options.configuration ?? new ConfigurationService();
+  app.addHook("onClose", () => configuration.close());
   void app.register(
     v1Routes(shutdown, tokens, (scope) => {
       registerMessageRoutes(scope, intake);

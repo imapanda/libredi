@@ -103,8 +103,10 @@ versions, `/environments/{environment}/flows`) is read by any token and changed 
 mapping version is checked against `contracts/mapping` and compiled when it is added, and never
 changes. Flows are edited in `test` only: `POST /environments/test/flows/{id}/promotion` runs the
 fixtures of every mapping of the flow and copies it to `production` (its endpoints found there by
-name), or answers 422 with the report when a fixture fails or a field has low confidence. All of
-it is in memory until the M3 schema lands.
+name), or answers 422 with the report when a fixture fails or a field has low confidence. Fixtures run
+in the worker threads of `@libredi/mapping/pool` (one worker, 1 s per fixture, 128 MiB), so a
+mapping that loops or fills its heap fails its fixture and the api keeps answering. All of it is
+in memory until the M3 schema lands.
 The other services are stubs that answer `GET /healthz` only. Business logic comes with the
 milestones of the [roadmap](roadmap.md).
 

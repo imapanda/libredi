@@ -108,3 +108,15 @@ describe("createMappingPool", () => {
     await expect(closing.run(one("1"), {})).rejects.toMatchObject({ code: "WORKER_FAILED" });
   });
 });
+
+describe("workerUrl", () => {
+  it("runs the worker script it is given, as a bundled service places it", async () => {
+    const pool = createMappingPool({ size: 1, workerUrl: new URL("./worker.ts", import.meta.url) });
+    try {
+      const mapping: Mapping = { fields: { id: { expression: "number" } } };
+      expect(await pool.run(mapping, { number: "42" })).toEqual({ id: "42" });
+    } finally {
+      await pool.close();
+    }
+  });
+});
