@@ -1,0 +1,26 @@
+# HTTPS in front of the stack, behind the Compose profile `tls` (docs/install.md): Caddy gets a
+# certificate for LIBREDI_DOMAIN from Let's Encrypt and renews it, redirects HTTP to HTTPS, and routes
+# as the plain proxy does (routes.caddy). For `localhost`, the default, it uses its own local
+# authority, to try the profile on a machine.
+{
+	admin off
+	# Over HTTP/1.1 and HTTP/2 only: that is the TCP ports 80 and 443 and nothing else published.
+	servers {
+		protocols h1 h2
+	}
+	# The global options of the operator: the file named by LIBREDI_TLS_EXTRA (an e-mail address for
+	# Let's Encrypt, its staging authority...). Empty unless the operator writes some.
+	import tls-extra.caddy
+}
+
+import routes.caddy
+
+{$LIBREDI_DOMAIN:localhost} {
+	import libredi
+}
+
+# The health check of the container: on the loopback of the container, not published.
+http://127.0.0.1:8081 {
+	bind 127.0.0.1
+	respond /healthz "ok" 200
+}

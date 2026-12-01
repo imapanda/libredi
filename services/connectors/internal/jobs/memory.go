@@ -52,7 +52,7 @@ func (m *Memory) named(q string) *memQueue {
 func (m *Memory) held(c Claim) (*memQueue, *memEntry) {
 	q := m.named(c.Queue)
 	for _, e := range q.entries {
-		if e.id == c.ID && e.attempts == c.Attempt && e.visibleAt.After(m.now()) {
+		if e.id == c.ID && e.attempts == c.Attempt { // the attempt alone fences, as read_ct does
 			return q, e
 		}
 	}

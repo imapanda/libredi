@@ -13,6 +13,7 @@ import { MessagePage } from "./routes/MessagePage.tsx";
 import { MessagesPage } from "./routes/MessagesPage.tsx";
 import { NotFoundPage } from "./routes/NotFoundPage.tsx";
 import { PartnersPage } from "./routes/PartnersPage.tsx";
+import { PromotionPage } from "./routes/PromotionPage.tsx";
 import { TokensPage } from "./routes/TokensPage.tsx";
 
 const rootRoute = createRootRoute({ component: Layout, notFoundComponent: NotFoundPage });
@@ -46,6 +47,11 @@ const flowsRoute = createRoute({
   path: "/flows",
   component: FlowsPage,
 });
+const promotionRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/flows/$id/promotion",
+  component: PromotionPage,
+});
 const tokensRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/tokens",
@@ -69,6 +75,7 @@ const routeTree = rootRoute.addChildren([
   partnersRoute,
   endpointsRoute,
   flowsRoute,
+  promotionRoute,
   mappingsRoute,
   tokensRoute,
 ]);

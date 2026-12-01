@@ -68,4 +68,8 @@ export const mappingsFr: MappingsMessages = {
   "mappings.diff.unexpected": "Non attendu",
   "mappings.diff.lowConfidence": "confiance faible",
   "mappings.diff.nothing": "rien",
+  "mappings.complete.label": "Noms de l’entrée",
+  "mappings.complete.keys":
+    "Les noms de l’entrée de la première fixture sont proposés pendant la saisie d’un chemin, ou avec Ctrl+Espace : flèches pour choisir, Entrée ou Tab pour insérer, Échap pour fermer.",
+  "mappings.complete.count": "Noms proposés : {count}.",
 };
