@@ -89,7 +89,8 @@ password is needed to reach the data.
 What runs:
 
 - The reverse proxy (Caddy) is the only container with a port on the host, on `127.0.0.1`. It
-  routes `/api/*` to `api` and `/mcp/*` to `mcp`.
+  routes `/api/*` to `api` and `/mcp/*` to `mcp`. Its image is built on your machine from the
+  sources of Caddy (a minute or two the first time), with the fixes of its libraries.
 - PostgreSQL keeps its data in the Compose volume `libredi_postgres-data`. The `translator` cannot
   reach the database, and only `connectors` can reach the Internet; `scripts/smoke-compose.sh`
   checks these rules.
