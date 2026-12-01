@@ -137,8 +137,8 @@ describe("alert settings", () => {
     expect(new Set(outbox.sent.map((alert) => alert.id)).size).toBe(1);
   });
 
-  it("answer 400 for an unknown environment", async () => {
+  it("refuse an environment the token does not have, known or not (#274: fail closed)", async () => {
     const { call } = await setup();
-    expect((await call("GET", "/environments/staging/alert-settings")).statusCode).toBe(400);
+    expect((await call("GET", "/environments/staging/alert-settings")).statusCode).toBe(403);
   });
 });

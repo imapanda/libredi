@@ -1,13 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { sendProblem } from "../problem.ts";
 import type { StoredToken } from "./repository.ts";
-import {
-  ROLES,
-  type Role,
-  roleAllows,
-  TOKEN_ENVIRONMENTS,
-  type TokenEnvironment,
-} from "./roles.ts";
+import { ROLES, type Role, roleAllows, type TokenEnvironment } from "./roles.ts";
 import type { TokenService } from "./service.ts";
 
 declare module "fastify" {
@@ -94,14 +88,14 @@ export function registerAuth(app: FastifyInstance, tokens: TokenService): void {
     // here, before the body is read, so that no validation error hides the refusal.
     const config = request.routeOptions.config;
     if (config.anyEnvironment === true) return;
-    const needed = new Set<TokenEnvironment>(config.environments ?? []);
+    const needed = new Set<string>(config.environments ?? []);
     for (const part of [request.params, request.query]) {
       const named = environmentIn(part);
       if (named !== undefined) needed.add(named);
     }
-    const missing = [...needed].filter(
-      (environment) => !result.token.environments.includes(environment),
-    );
+    // Fail closed: an environment the token does not list, known or not, is refused.
+    const granted: readonly string[] = result.token.environments;
+    const missing = [...needed].filter((environment) => !granted.includes(environment));
     if (missing.length > 0) {
       return refuseEnvironment(request, reply, missing, result.token.environments);
     }
@@ -112,20 +106,17 @@ export function registerAuth(app: FastifyInstance, tokens: TokenService): void {
     const token = request.token;
     if (token === null || request.routeOptions.config.anyEnvironment === true) return;
     const named = environmentIn(request.body);
-    if (named !== undefined && !token.environments.includes(named)) {
+    if (named !== undefined && !(token.environments as readonly string[]).includes(named)) {
       return refuseEnvironment(request, reply, [named], token.environments);
     }
   });
 }
 
-const isEnvironment = (value: unknown): value is TokenEnvironment =>
-  typeof value === "string" && (TOKEN_ENVIRONMENTS as readonly string[]).includes(value);
-
-/** The environment a part of the request (path, query, body) names, when the instance has it. */
-function environmentIn(part: unknown): TokenEnvironment | undefined {
+/** The environment a part of the request (path, query, body) names, whatever it is. */
+function environmentIn(part: unknown): string | undefined {
   if (part === null || typeof part !== "object" || !("environment" in part)) return undefined;
   const value = (part as { environment: unknown }).environment;
-  return isEnvironment(value) ? value : undefined;
+  return typeof value === "string" ? value : undefined;
 }
 
 function refuseEnvironment(

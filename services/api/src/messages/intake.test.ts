@@ -217,7 +217,8 @@ describe("POST /messages and GET /messages/{id}", () => {
   it.each([
     ["an empty body", "", {}, "environment=test", 400],
     ["no environment", FILE, {}, "", 400],
-    ["an invalid environment", FILE, {}, "environment=Prod!", 400],
+    // Refused before validation: no token has it (#274: fail closed).
+    ["an invalid environment", FILE, {}, "environment=Prod!", 403],
     [
       "an invalid idempotency key",
       FILE,
