@@ -12,6 +12,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@fastify/rate-limit": "catalog:",
     "@libredi/contracts": "workspace:*",
     "@libredi/mapping": "workspace:*",
     "@libredi/service-kit": "workspace:*",

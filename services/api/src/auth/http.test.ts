@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildApp } from "../app.ts";
+import { buildApp, LIMITS } from "../app.ts";
 import type { ZodTypeProvider } from "../zod.ts";
 import { InMemoryTokenRepository } from "./repository.ts";
 import { ROLES, type Role } from "./roles.ts";
@@ -72,6 +72,29 @@ describe("authentication", () => {
     });
     expect(response.statusCode).toBe(200);
   });
+});
+
+describe("rate limit", () => {
+  it("counts failed attempts per client address and answers 429, but never limits health", async () => {
+    const app = buildApp();
+    const attempt = (ip: string) =>
+      app.inject({
+        url: "/auth/me",
+        remoteAddress: ip,
+        headers: { authorization: "Bearer wrong" },
+      });
+    for (let n = 0; n < LIMITS.requestsPerMinute; n++) {
+      expect((await attempt("192.0.2.1")).statusCode).toBe(401);
+    }
+    const limited = await attempt("192.0.2.1");
+    expect(limited.statusCode).toBe(429);
+    expect(limited.headers["content-type"]).toMatch(/^application\/problem\+json/);
+    expect(limited.headers["retry-after"]).toBeDefined();
+    expect((await attempt("192.0.2.2")).statusCode).toBe(401);
+    expect((await app.inject({ url: "/healthz", remoteAddress: "192.0.2.1" })).statusCode).toBe(
+      200,
+    );
+  }, 30_000);
 });
 
 describe("roles", () => {
