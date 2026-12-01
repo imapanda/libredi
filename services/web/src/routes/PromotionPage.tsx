@@ -14,7 +14,10 @@ type Report = Components["schemas"]["PromotionReport"];
 export function PromotionPage() {
   const { t } = useI18n();
   const { api } = useSession();
-  const admin = roleAllows(useMe().role, "admin");
+  const me = useMe();
+  const admin = roleAllows(me.role, "admin");
+  // A promotion changes production: the api refuses it to a token without production (#274).
+  const hasProduction = me.environments.includes("production");
   const { id } = useParams({ from: "/flows/$id/promotion" });
   const queryClient = useQueryClient();
   const testFlows = useQuery({
@@ -24,6 +27,7 @@ export function PromotionPage() {
   const productionFlows = useQuery({
     queryKey: ["flows", "production"],
     queryFn: () => api.listFlows({ params: { environment: "production" } }),
+    enabled: hasProduction,
   });
   const testEndpoints = useQuery({
     queryKey: ["endpoints", "test"],
@@ -32,6 +36,7 @@ export function PromotionPage() {
   const productionEndpoints = useQuery({
     queryKey: ["endpoints", "production"],
     queryFn: () => api.listEndpoints({ params: { environment: "production" } }),
+    enabled: hasProduction,
   });
   const mappings = useQuery({ queryKey: ["mappings"], queryFn: () => api.listMappings() });
   // The gate of the promotion, run by the api without promoting: admins see it at once.
@@ -72,6 +77,16 @@ export function PromotionPage() {
 
   const all = [testFlows, productionFlows, testEndpoints, productionEndpoints, mappings];
   const failed = all.find((result) => result.isError);
+  // Without production, nothing can be compared or promoted: say why rather than fail.
+  if (!hasProduction) {
+    return (
+      <section>
+        <PageHeading title="promotion.title" />
+        <p role="alert">{t("promotion.needsProduction")}</p>
+        <Link to="/flows">{t("promotion.back")}</Link>
+      </section>
+    );
+  }
   if (failed !== undefined)
     return <ProblemMessage error={failed.error} message="promotion.error" />;
   if (all.some((result) => result.isPending)) return <p role="status">{t("promotion.loading")}</p>;
