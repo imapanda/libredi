@@ -1,16 +1,19 @@
 package jobs
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/imapanda/libredi/services/connectors/internal/obs"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
 
@@ -221,3 +224,61 @@ func TestNewConsumerValidates(t *testing.T) {
 		}
 	}
 }
+
+func TestConsumerFollowsTheJobAndCountsIt(t *testing.T) {
+	q := &Memory{}
+	if _, err := q.Send(t.Context(), "deliver", json.RawMessage(`{"type":"transport.deliver","messageId":"0b0a5f5e-5d0c-4f43-9d52-4a3f0d9d7a11",`+
+		`"traceparent":"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa1c3d02e7-01"}`), 0); err != nil {
+		t.Fatal(err)
+	}
+	var buf safeBuffer
+	reg := obs.NewRegistry()
+	var calls atomic.Int32
+	c := consumer(t, q, func(ctx context.Context, _ ClaimedJob, _ JobContext) error {
+		tr, ok := obs.TraceFrom(ctx)
+		if !ok || tr.TraceID != "4bf92f3577b34da6a3ce929d0e0e4736" {
+			t.Errorf("trace %+v", tr)
+		}
+		if calls.Add(1) == 1 {
+			return errors.New("partner answered: price 12.50 refused")
+		}
+		return nil
+	}, func(o *Options) { o.Logger = obs.NewLogger("connectors", &buf, slog.LevelInfo); o.Metrics = reg })
+	c.Start()
+	eventually(t, "two runs", func() bool {
+		s, _ := q.Stats(t.Context(), "deliver")
+		return calls.Load() == 2 && s.Depth == 0 && s.InFlight == 0
+	})
+	c.Stop(time.Second)
+	logs := buf.String()
+	if strings.Contains(logs, "12.50") {
+		t.Fatalf("an error's text reached the logs: %s", logs)
+	}
+	if !strings.Contains(logs, `"traceId":"4bf92f3577b34da6a3ce929d0e0e4736"`) || !strings.Contains(logs, `"messageId":"0b0a5f5e-5d0c-4f43-9d52-4a3f0d9d7a11"`) {
+		t.Fatalf("job logs without the job's ids: %s", logs)
+	}
+	m := reg.Render()
+	for _, want := range []string{
+		`libredi_jobs_total{queue="deliver",type="transport.deliver",outcome="retried"} 1`,
+		`libredi_jobs_total{queue="deliver",type="transport.deliver",outcome="succeeded"} 1`,
+		`libredi_job_duration_seconds_count{queue="deliver",type="transport.deliver"} 2`,
+		`libredi_job_wait_seconds_count{queue="deliver",type="transport.deliver"} 2`,
+	} {
+		if !strings.Contains(m, want) {
+			t.Errorf("metrics miss %q", want)
+		}
+	}
+}
+
+// safeBuffer is a bytes.Buffer safe for the goroutines of the consumer.
+type safeBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *safeBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+func (s *safeBuffer) String() string { s.mu.Lock(); defer s.mu.Unlock(); return s.b.String() }
