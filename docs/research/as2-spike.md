@@ -67,6 +67,15 @@ Drummond's AS2 test suites are not public. Instead:
 
 ## Risks
 
+- **The gateway's security would rest on a small PKCS#7 library.** State on 2026-12-01:
+  `go.mozilla.org/pkcs7` (repository `mozilla-services/pkcs7`, MIT, not archived) released
+  v0.10.0 on 2026-07-21 after v0.9.0 on 2024-09-04: slow, irregular releases, a few
+  maintainers, 3 open issues. The fork `github.com/smallstep/pkcs7` (MIT, not archived)
+  released v0.2.3 on 2026-07-29, has commits in November 2026, and is used by step-ca;
+  13 open issues. Neither has had an independent security audit that we know of. The
+  standard library has no CMS package. Before a production gateway: pin the version,
+  follow both projects' security advisories, and decide whether to switch to the more
+  active fork or vendor the small part used (sign, verify, envelope, decrypt) under test.
 - **The pkcs7 library keeps the content cipher in a global variable**, DES by default; the
   prototype sets AES-256-CBC under a lock before each encryption. A library with an
   explicit option, or a small wrapper of our own, would be safer in a service.
