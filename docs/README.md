@@ -22,6 +22,7 @@
 | [Accessibility](accessibility.md) | What the automatic audit of the console checks on every change, and what a person checks before a release |
 | [Registry generator](registry-generator.md) | How the EDIFACT definition registry is built from the official UN/ECE directories: download, checksums, offline mode, what is read |
 | [Translator service](translator.md) | The stateless REST interface that runs mappings: one call, archive references, answers, settings, scaling |
+| [Observability](observability.md) | Structured logs, metrics and traces of the services, and how to follow a message across them |
 | [Local MCP server](mcp-local.md) | Using Libredi's read-only tools from Claude Code or Claude Desktop: setup, the four tools, privacy notes on partner data |
 | [Connectors service](connectors.md) | What the connectors service does with its configuration: endpoints, files in through the intake, files out through `transport.deliver` jobs, replicas and shutdown |
 | [Remote MCP server](mcp-remote.md) | Connecting an assistant to a running instance over HTTP with an API token: the five read tools, roles, untrusted content |
