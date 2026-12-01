@@ -76,9 +76,25 @@ describe.each(["thread", "process"] as const)("createMappingPool, isolation %s",
   });
 
   it("refuses an output too large as JSON instead of aborting the process", async () => {
-    const tree = '$reduce([1..22], function($a, $i){ {"l": $a, "r": $a} }, 1)';
-    await expect(pool.run(one(tree), {})).rejects.toMatchObject({ code: "TOO_LONG" });
-    expect(await pool.run(one("3"), {})).toEqual({ a: 3 });
+    // A tree of 2^22 leaves whose halves are shared: small in memory, gigabytes as JSON. The size
+    // is counted by walking the tree until the budget is spent, synchronously, so the walk is
+    // bounded by maxOutputSize, not by the tree. With the default 10 MB, it visits about a million
+    // nodes: some 40 ms here, but more than the 300 ms (+100 ms of grace) of the shared pool on a
+    // loaded CI runner, which then killed the worker and reported TIMEOUT. This test is about size,
+    // not time: its own pool has a budget of 100 kB, spent in a few thousand nodes (about 1 ms),
+    // and a time limit far above it, so that only TOO_LONG can end the document.
+    const sized = createMappingPool({
+      size: 1,
+      limits: { timeoutMs: 10_000, maxOutputSize: 100_000 },
+      isolation,
+    });
+    try {
+      const tree = '$reduce([1..22], function($a, $i){ {"l": $a, "r": $a} }, 1)';
+      await expect(sized.run(one(tree), {})).rejects.toMatchObject({ code: "TOO_LONG" });
+      expect(await sized.run(one("3"), {})).toEqual({ a: 3 });
+    } finally {
+      await sized.close();
+    }
   });
 
   // Fills 16 MiB, which a slow runner can take a few seconds over.
