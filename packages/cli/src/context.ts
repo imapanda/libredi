@@ -8,6 +8,11 @@ export interface CliContext {
    */
   readonly stdout: (text: string) => void | Promise<void>;
   readonly stderr: (text: string) => void;
+  /**
+   * Writes bytes as they are, for a file in a character set other than UTF-8 (`convert`); waited
+   * for like `stdout`. Without it, the commands that write bytes need an output file.
+   */
+  readonly stdoutBytes?: (bytes: Uint8Array) => void | Promise<void>;
   /** Reads standard input to its end, for `inspect -`. */
   readonly stdin?: () => Promise<Uint8Array>;
   /** The folder relative paths are relative to. Default: the working directory. */
@@ -18,7 +23,10 @@ export interface CliContext {
 export const EXIT = {
   /** Done, and for `inspect` the file has no error (warnings do not count). */
   ok: 0,
-  /** `inspect`: the file has errors, or holds no interchange. `test`: a fixture fails. */
+  /**
+   * `inspect`: the file has errors, or holds no interchange. `test`: a fixture fails. `convert`:
+   * the file is not valid, the mapping fails, or what it gives is not valid.
+   */
   invalid: 1,
   /** The command line is wrong. */
   usage: 2,
