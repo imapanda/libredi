@@ -183,6 +183,24 @@ func (r *run) network(host string, port int) net.Conn {
 	return conn
 }
 
+// kindLabel is the kind for the logs: one of the kinds tested, never a value of the
+// request copied as it came.
+func kindLabel(kind string) string {
+	switch kind {
+	case "sftp-remote":
+		return "sftp-remote"
+	case "ftp-remote":
+		return "ftp-remote"
+	case "local-folder":
+		return "local-folder"
+	case "http-webhook":
+		return "http-webhook"
+	case "mailbox":
+		return "mailbox"
+	}
+	return "other"
+}
+
 // connectFailure is the code of a failed connection: refused by the destination guard,
 // timed out, or not accepted.
 func connectFailure(ctx context.Context, err error) string {
@@ -339,7 +357,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if log == nil {
 		log = slog.Default()
 	}
-	log.Info("endpoint tested", "kind", req.Kind, "ok", res.OK, "failed", failed, "durationMs", res.DurationMs)
+	log.Info("endpoint tested", "kind", kindLabel(req.Kind), "ok", res.OK, "failed", failed, "durationMs", res.DurationMs)
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	_ = json.NewEncoder(w).Encode(res)
