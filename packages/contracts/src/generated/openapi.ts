@@ -927,6 +927,80 @@ export const openapi: { readonly [key: string]: unknown } = {
         }
       }
     },
+    "/environments/{environment}/messages/{id}/replay": {
+      "post": {
+        "operationId": "replayMessage",
+        "tags": [
+          "messages"
+        ],
+        "summary": "Replay a failed message, as a new message",
+        "description": "Records a new message from the same archived file, linked to the original by `replayOf`,\nand starts its processing with the mapping versions chosen. The original stays as it is,\nwith its history. Only a `failed` message is replayed, and in a test environment only\n(409 otherwise) until the founder decides how replay works in production (#98). An\n`Idempotency-Key` makes a repeated request return the same replay.\n",
+        "x-libredi-role": "operator",
+        "parameters": [
+          {
+            "name": "environment",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,31}$"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Chosen by the caller, the same for every retry of one replay.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._:-]{1,255}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MessageReplay"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "A repeated request with the same Idempotency-Key, and the replay it made.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "The new message, `received`, its processing started.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
     "/messages": {
       "get": {
         "operationId": "listMessages",
@@ -2261,6 +2335,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "size",
           "state",
           "duplicateOf",
+          "replayOf",
           "receivedAt"
         ],
         "additionalProperties": false,
@@ -2329,9 +2404,40 @@ export const openapi: { readonly [key: string]: unknown } = {
             ],
             "description": "The original message, when this one is a duplicate."
           },
+          "replayOf": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The message this one replays, when a person replayed it (POST .../replay)."
+          },
           "receivedAt": {
             "type": "string",
             "format": "date-time"
+          }
+        }
+      },
+      "MessageReplay": {
+        "type": "object",
+        "description": "How a failed message is replayed.",
+        "required": [
+          "mappings"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "mappings": {
+            "type": "array",
+            "description": "The mapping versions to run, in the order they run; each must exist.",
+            "minItems": 1,
+            "maxItems": 10,
+            "items": {
+              "$ref": "#/components/schemas/FlowMapping"
+            }
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 500,
+            "description": "Why it is replayed, for the people who read its history."
           }
         }
       },

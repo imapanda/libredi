@@ -1,14 +1,20 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { sendProblem } from "../problem.ts";
-import { ArchivedFile, Message, MessageList } from "../schemas.ts";
+import { ArchivedFile, Message, MessageList, MessageReplay } from "../schemas.ts";
 import { traceparentOf } from "../tracing.ts";
 import type { ZodTypeProvider } from "../zod.ts";
-import type { IntakeService } from "./intake.ts";
+import type { IntakeService, ReplayPolicy } from "./intake.ts";
 import type { StoredMessage } from "./repository.ts";
 
 /** Largest file the intake accepts. EDI files are small; a larger file is most likely an error. */
 export const INTAKE_LIMIT_BYTES = 50 * 1024 * 1024;
+
+/** Without a configuration, a service refuses every replay as an unknown version. */
+const NO_REPLAY: ReplayPolicy = {
+  isProduction: () => true,
+  versionExists: async () => false,
+};
 
 export function messageView(message: StoredMessage): z.input<typeof Message> {
   return { ...message, receivedAt: message.receivedAt.toISOString() };
@@ -43,7 +49,11 @@ const IntakeHeaders = z.looseObject({
     .optional(),
 });
 
-export function registerMessageRoutes(app: FastifyInstance, intake: IntakeService): void {
+export function registerMessageRoutes(
+  app: FastifyInstance,
+  intake: IntakeService,
+  replayPolicy: ReplayPolicy = NO_REPLAY,
+): void {
   // Its own scope: the body of an intake is the file, whatever its content type, read as bytes.
   // Loaded with the application (app.ready or the first request), like any Fastify plugin.
   void app.register((scope, _options, done) => {
@@ -167,6 +177,48 @@ export function registerMessageRoutes(app: FastifyInstance, intake: IntakeServic
         .header("content-disposition", `attachment; filename*=UTF-8''${encodeURIComponent(name)}`)
         .header("cache-control", "private, no-store")
         .send(Buffer.from(found.bytes));
+    },
+  );
+
+  app.withTypeProvider<ZodTypeProvider>().post(
+    "/environments/:environment/messages/:id/replay",
+    {
+      config: { access: "operator" },
+      schema: {
+        params: z.strictObject({
+          environment: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/),
+          id: z.string(),
+        }),
+        headers: IntakeHeaders,
+        body: MessageReplay,
+        response: { 200: Message, 201: Message },
+      },
+    },
+    async (request, reply) => {
+      const { message, replayed } = await intake.replay(
+        {
+          environment: request.params.environment,
+          messageId: request.params.id,
+          mappings: request.body.mappings,
+          reason: request.body.reason,
+          idempotencyKey: request.headers["idempotency-key"],
+          traceparent: traceparentOf(request.traceContext),
+        },
+        replayPolicy,
+      );
+      // The audit log (#344) records it once merged; until then, a line naming who replayed what.
+      request.log.info(
+        {
+          messageId: message.id,
+          replayOf: message.replayOf,
+          tokenId: request.token?.id,
+          mappings: request.body.mappings,
+          replayed,
+        },
+        "message replayed",
+      );
+      reply.code(replayed ? 200 : 201);
+      return messageView(message);
     },
   );
 

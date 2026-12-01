@@ -5,6 +5,7 @@ import { PageHeading } from "../PageHeading.tsx";
 import { ProblemMessage } from "../ProblemMessage.tsx";
 import { decodeFile, splitSegments } from "../segments.ts";
 import { useSession } from "../session.tsx";
+import { ReplayPanel } from "./ReplayPanel.tsx";
 
 /** Segments shown at most: a larger file is downloaded rather than displayed. */
 const SHOWN = 2000;
@@ -79,6 +80,16 @@ export function MessagePage() {
             </dd>
           </>
         )}
+        {m.replayOf !== null && (
+          <>
+            <dt>{t("message.replayOf")}</dt>
+            <dd>
+              <Link to="/messages/$id" params={{ id: m.replayOf }}>
+                <code>{m.replayOf}</code>
+              </Link>
+            </dd>
+          </>
+        )}
         <dt>{t("messages.column.size")}</dt>
         <dd>{sizes.format(m.size)}</dd>
         <dt>{t("message.sha256")}</dt>
@@ -95,6 +106,8 @@ export function MessagePage() {
         </li>
       </ol>
       <p className="hint">{t("message.timelineHint")}</p>
+
+      <ReplayPanel message={m} />
 
       <h2>{t("message.raw")}</h2>
       {content.isPending ? (

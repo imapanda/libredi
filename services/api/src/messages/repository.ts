@@ -19,6 +19,8 @@ export interface StoredMessage {
   readonly size: number;
   readonly state: MessageState;
   readonly duplicateOf: string | null;
+  /** The message this one replays, when a person replayed it. */
+  readonly replayOf: string | null;
   readonly receivedAt: Date;
 }
 

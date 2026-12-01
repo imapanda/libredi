@@ -61,7 +61,17 @@ export const Message = z.strictObject({
     "failed",
   ]),
   duplicateOf: z.string().nullable(),
+  replayOf: z.string().nullable(),
   receivedAt: DateTime,
+});
+
+/** How a failed message is replayed: the mapping versions to run, and why. */
+export const MessageReplay = z.strictObject({
+  mappings: z
+    .array(z.strictObject({ mappingId: z.string(), version: z.int().min(1) }))
+    .min(1)
+    .max(10),
+  reason: z.string().max(500).optional(),
 });
 
 export const ArchivedFile = z.strictObject({

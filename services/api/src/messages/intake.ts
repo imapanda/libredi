@@ -58,6 +58,31 @@ export interface IntakeResult {
   readonly replayed: boolean;
 }
 
+/** A replay that cannot be made: no such message (404), not now (409), or a wrong version (422). */
+export class ReplayRefused extends Error {
+  override readonly name = "ReplayRefused";
+  readonly statusCode: 404 | 409 | 422;
+  constructor(statusCode: 404 | 409 | 422, message: string) {
+    super(message);
+    this.statusCode = statusCode;
+  }
+}
+
+export interface ReplayRequest {
+  readonly environment: string;
+  readonly messageId: string;
+  readonly mappings: readonly { readonly mappingId: string; readonly version: number }[];
+  readonly reason?: string | undefined;
+  readonly idempotencyKey?: string | undefined;
+  readonly traceparent?: string | undefined;
+}
+
+/** What a replay needs from the configuration. */
+export interface ReplayPolicy {
+  isProduction(environment: string): boolean;
+  versionExists(mappingId: string, version: number): Promise<boolean>;
+}
+
 /** The same idempotency key was sent with other bytes: a caller bug, never silently accepted. */
 export class IdempotencyConflict extends Error {
   override readonly name = "IdempotencyConflict";
@@ -211,6 +236,7 @@ export class IntakeService {
       size: file.size,
       state: verdict.duplicate ? "duplicate" : "received",
       duplicateOf: verdict.duplicate ? verdict.duplicateOf : null,
+      replayOf: null,
       receivedAt: file.receivedAt,
     };
     try {
@@ -235,6 +261,87 @@ export class IntakeService {
         enqueuedAt: this.#now().toISOString(),
         ...(file.traceparent === undefined ? {} : { traceparent: file.traceparent }),
         payload: { fileSha256: message.fileSha256 },
+      });
+    }
+    return { message, replayed: false };
+  }
+
+  /**
+   * Replays a failed message as a new one (#124; ADR 12's recommendation for #98): the same
+   * archived file, a new message linked to the original by `replayOf`, and its processing started
+   * with the mapping versions chosen. The original keeps its state and history. Refused in
+   * production until the founder decides #98, and for any state but `failed`. The duplicate check
+   * is skipped: a replay is a deliberate resend. An idempotency key makes a repeated request
+   * return the same replay.
+   */
+  async replay(request: ReplayRequest, policy: ReplayPolicy): Promise<IntakeResult> {
+    if (request.idempotencyKey !== undefined) {
+      const earlier = await this.#messages.findByIdempotencyKey(
+        request.environment,
+        request.idempotencyKey,
+      );
+      if (earlier !== undefined) {
+        if (earlier.replayOf !== request.messageId) {
+          throw new ReplayRefused(
+            409,
+            `This Idempotency-Key was used for message ${earlier.id}. Use a new key for a new replay.`,
+          );
+        }
+        return { message: earlier, replayed: true };
+      }
+    }
+    const original = await this.#messages.findById(request.messageId);
+    if (original === undefined || original.environment !== request.environment) {
+      throw new ReplayRefused(404, "There is no message with this id in this environment.");
+    }
+    if (policy.isProduction(request.environment)) {
+      throw new ReplayRefused(
+        409,
+        "Messages are replayed in a test environment only, until replay in production is decided (#98).",
+      );
+    }
+    if (original.state !== "failed") {
+      throw new ReplayRefused(
+        409,
+        `Only a failed message is replayed; this one is ${original.state}.`,
+      );
+    }
+    for (const step of request.mappings) {
+      if (!(await policy.versionExists(step.mappingId, step.version))) {
+        throw new ReplayRefused(422, `Mapping ${step.mappingId} has no version ${step.version}.`);
+      }
+    }
+    const now = this.#now();
+    const message: StoredMessage = {
+      ...original,
+      id: uuidv7(now.getTime()),
+      state: "received",
+      duplicateOf: null,
+      replayOf: original.id,
+      receivedAt: now,
+    };
+    try {
+      await this.#messages.insert(message, request.idempotencyKey);
+    } catch (error) {
+      if (!(error instanceof IdempotencyKeyTaken)) throw error;
+      const earlier = await this.#messages.findById(error.existingId);
+      if (earlier === undefined || earlier.replayOf !== request.messageId) throw error;
+      return { message: earlier, replayed: true };
+    }
+    if (isJobEnvironment(message.environment)) {
+      await this.#queue.send(MESSAGES_QUEUE, {
+        type: "message.parse",
+        version: 1,
+        messageId: message.id,
+        environment: message.environment,
+        enqueuedAt: now.toISOString(),
+        ...(request.traceparent === undefined ? {} : { traceparent: request.traceparent }),
+        payload: {
+          fileSha256: message.fileSha256,
+          replayOf: original.id,
+          mappings: request.mappings.map(({ mappingId, version }) => ({ mappingId, version })),
+          ...(request.reason === undefined ? {} : { reason: request.reason }),
+        },
       });
     }
     return { message, replayed: false };

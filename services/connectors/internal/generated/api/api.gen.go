@@ -681,7 +681,10 @@ type Message struct {
 	Id         string    `json:"id"`
 	PartnerId  *string   `json:"partnerId"`
 	ReceivedAt time.Time `json:"receivedAt"`
-	Size       int       `json:"size"`
+
+	// ReplayOf The message this one replays, when a person replayed it (POST .../replay).
+	ReplayOf *string `json:"replayOf"`
+	Size     int     `json:"size"`
 
 	// State Where the message is in its processing (docs/architecture.md). The intake records `received` or `duplicate`.
 	State MessageState `json:"state"`
@@ -699,6 +702,15 @@ type MessageList struct {
 
 	// NextCursor Where the next page starts, or null on the last page.
 	NextCursor *string `json:"nextCursor"`
+}
+
+// MessageReplay How a failed message is replayed.
+type MessageReplay struct {
+	// Mappings The mapping versions to run, in the order they run; each must exist.
+	Mappings []FlowMapping `json:"mappings"`
+
+	// Reason Why it is replayed, for the people who read its history.
+	Reason *string `json:"reason,omitempty"`
 }
 
 // NewApiToken defines model for NewApiToken.

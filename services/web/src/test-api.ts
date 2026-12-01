@@ -12,6 +12,8 @@ export function fakeApi() {
   const tokens = new Map<string, ApiToken>();
   const calls: string[] = [];
   const messages: Message[] = [];
+  /** The replays asked, with their idempotency key and body. */
+  const replays: { id: string; key: string | null; body: unknown }[] = [];
   const contents = new Map<string, Uint8Array<ArrayBuffer>>();
   const config = {
     partners: [] as Schemas["Partner"][],
@@ -90,6 +92,28 @@ export function fakeApi() {
     if (me === undefined || me.revokedAt !== null) return problem(401, "Unauthorized");
     if (path === "/auth/me") return json(200, me);
     if (failing !== undefined) return problem(failing, "Failing on purpose");
+    const replayRoute = /^\/environments\/(\w+)\/messages\/([\w-]+)\/replay$/.exec(path);
+    if (replayRoute !== null && method === "POST") {
+      if (me.role === "viewer") return problem(403, "Forbidden");
+      const original = messages.find((m) => m.id === replayRoute[2]);
+      if (original === undefined) return problem(404, "Not Found");
+      if (original.state !== "failed") return problem(409, "Conflict");
+      const n = String(messages.length + 1).padStart(12, "0");
+      const replay: Message = {
+        ...original,
+        id: `01900000-0000-7000-8000-${n}`,
+        state: "received",
+        replayOf: original.id,
+        receivedAt: "2026-11-02T10:00:00.000Z",
+      };
+      messages.push(replay);
+      replays.push({
+        id: original.id,
+        key: new Headers(init?.headers).get("idempotency-key"),
+        body: JSON.parse(String(init?.body ?? "{}")),
+      });
+      return json(201, replay);
+    }
     const messageRoute = /^\/messages\/([\w-]+)(\/content)?$/.exec(path);
     if (messageRoute !== null && method === "GET") {
       const found = messages.find((m) => m.id === messageRoute[1]);
@@ -245,6 +269,7 @@ export function fakeApi() {
       size: 1234,
       state: "received",
       duplicateOf: null,
+      replayOf: null,
       receivedAt: "2026-11-01T10:00:00.000Z",
       ...fields,
     });
@@ -254,6 +279,7 @@ export function fakeApi() {
   return {
     fetch,
     calls,
+    replays,
     config,
     add,
     addMessage,

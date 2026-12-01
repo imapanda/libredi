@@ -114,7 +114,17 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
   app.addHook("onClose", () => configuration.close());
   void app.register(
     v1Routes(shutdown, tokens, (scope) => {
-      registerMessageRoutes(scope, intake);
+      registerMessageRoutes(scope, intake, {
+        isProduction: (environment) => configuration.environment(environment).isProduction,
+        versionExists: async (mappingId, version) => {
+          try {
+            await configuration.getVersion(mappingId, version);
+            return true;
+          } catch {
+            return false;
+          }
+        },
+      });
       registerConfigurationRoutes(scope, configuration);
       options.v1Routes?.(scope);
     }),
