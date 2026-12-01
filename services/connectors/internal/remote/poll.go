@@ -1,0 +1,228 @@
+package remote
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/imapanda/libredi/services/connectors/internal/archive"
+	"github.com/imapanda/libredi/services/connectors/internal/lease"
+	"github.com/imapanda/libredi/services/connectors/internal/retry"
+)
+
+// Received is one file downloaded into the archive. The job that follows carries Ref,
+// never the bytes.
+type Received struct {
+	Endpoint   string
+	RemotePath string
+	Ref        archive.Ref
+	Size       int64
+	ModTime    time.Time
+}
+
+// Poller downloads the files of one remote directory into the archive.
+//
+// A remote file is removed (or moved) only after all of this held: the transfer ended
+// cleanly, the bytes received match the size listed, the file did not change between the
+// listing and the end of the download, Deliver succeeded, and this replica still holds the
+// endpoint's lease. Otherwise the file stays for a later poll.
+type Poller struct {
+	Endpoint string // stable name of the remote endpoint; also the lease key
+	Dial     Dialer
+	Dir      string // remote directory to poll
+	Pattern  string // path.Match pattern on file names; empty means every file
+	// MoveTo is the remote directory a file moves to once delivered, under a name that
+	// starts with the time and the archive reference, so a name the partner reuses every
+	// day never collides. Empty means the file is deleted.
+	MoveTo  string
+	Archive archive.Archive
+	// Deliver hands a received file over, for example by enqueuing a job. It must be
+	// idempotent on Ref: a crash between Deliver and the removal of the remote file
+	// downloads that file again on the next poll.
+	Deliver func(ctx context.Context, r Received) error
+
+	// TakeUnstable turns off the stability check. By default a file is taken only once
+	// two polls in a row listed it with the same size and modification time, so a partner
+	// that writes under the final name is not read half-way. Set it for partners that
+	// upload under a temporary name and rename at the end.
+	TakeUnstable bool
+	// MaxSize skips larger files without downloading them; zero means no limit here
+	// (the archive may still refuse a file).
+	MaxSize int64
+
+	Leases      lease.Leaser
+	Owner       string        // this replica's identity, for the lease
+	LeaseTTL    time.Duration // one minute when zero
+	PollTimeout time.Duration // bounds one poll, connection included; ten minutes when zero
+
+	mu   sync.Mutex
+	seen map[string]Entry // previous listing, for the stability check
+}
+
+// PollOnce takes the endpoint's lease, then downloads, delivers and removes (or moves)
+// every matching file. It returns lease.ErrHeld when another replica holds the lease.
+// A failing file does not stop the others; the errors come back joined.
+func (p *Poller) PollOnce(ctx context.Context) ([]Received, error) {
+	if p.Dial == nil || p.Archive == nil || p.Deliver == nil || p.Leases == nil || p.Owner == "" {
+		return nil, errors.New("poller: Dial, Archive, Deliver, Leases and Owner are required")
+	}
+	if p.Pattern != "" {
+		if _, err := path.Match(p.Pattern, ""); err != nil {
+			return nil, fmt.Errorf("pattern %q: %w", p.Pattern, err)
+		}
+	}
+	ttl := p.LeaseTTL
+	if ttl <= 0 {
+		ttl = time.Minute
+	}
+	timeout := p.PollTimeout
+	if timeout <= 0 {
+		timeout = 10 * time.Minute
+	}
+	var received []Received
+	err := lease.Hold(ctx, p.Leases, "remote:"+p.Endpoint, p.Owner, ttl, func(ctx context.Context, h *lease.Held) error {
+		ctx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		var err error
+		received, err = p.poll(ctx, h)
+		return err
+	})
+	return received, err
+}
+
+func (p *Poller) poll(ctx context.Context, h *lease.Held) ([]Received, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	s, closeSession, err := open(ctx, p.Dial)
+	if err != nil {
+		return nil, err
+	}
+	defer closeSession()
+	entries, err := s.List(p.Dir)
+	if err != nil {
+		return nil, fmt.Errorf("list %s: %w", p.Dir, err)
+	}
+	slices.SortFunc(entries, func(a, b Entry) int { return strings.Compare(a.Name, b.Name) })
+
+	previous := p.seen
+	p.seen = make(map[string]Entry, len(entries))
+	var received []Received
+	var errs []error
+	for _, e := range entries {
+		if ctx.Err() != nil {
+			errs = append(errs, ctx.Err())
+			break
+		}
+		if e.Dir || checkName(e.Name) != nil || strings.HasPrefix(e.Name, ".") {
+			continue // directories, odd names and hidden or in-progress uploads
+		}
+		if ok, _ := path.Match(p.Pattern, e.Name); p.Pattern != "" && !ok {
+			continue
+		}
+		p.seen[e.Name] = e
+		if before, ok := previous[e.Name]; !p.TakeUnstable && (!ok || !sameFile(before, e)) {
+			continue // new or still changing: look again next poll
+		}
+		if p.MaxSize > 0 && e.Size > p.MaxSize {
+			errs = append(errs, fmt.Errorf("%s: %d bytes, over the %d limit: left in place", path.Join(p.Dir, e.Name), e.Size, p.MaxSize))
+			continue
+		}
+		r, err := p.fetch(ctx, s, h, e)
+		if r.Ref != "" {
+			received = append(received, r)
+			delete(p.seen, e.Name)
+		}
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return received, errors.Join(errs...)
+}
+
+func sameFile(a, b Entry) bool { return a.Size == b.Size && a.ModTime.Equal(b.ModTime) }
+
+func (p *Poller) fetch(ctx context.Context, s Session, h *lease.Held, e Entry) (Received, error) {
+	remotePath := path.Join(p.Dir, e.Name)
+	r, err := s.Open(remotePath)
+	if err != nil {
+		return Received{}, fmt.Errorf("open %s: %w", remotePath, err)
+	}
+	ref, size, err := p.Archive.Put(ctx, r)
+	// Only Close tells a complete transfer from a cut one (FTP 226 against 426).
+	if closeErr := r.Close(); err == nil && closeErr != nil {
+		err = fmt.Errorf("transfer not confirmed: %w", closeErr)
+	}
+	if err != nil {
+		return Received{}, fmt.Errorf("download %s: %w", remotePath, err)
+	}
+	if size != e.Size {
+		return Received{}, fmt.Errorf("download %s: got %d bytes, listed %d: left for the next poll", remotePath, size, e.Size)
+	}
+	if err := checkUnchanged(s, remotePath, e); err != nil {
+		return Received{}, err
+	}
+	got := Received{Endpoint: p.Endpoint, RemotePath: remotePath, Ref: ref, Size: size, ModTime: e.ModTime}
+	if err := p.Deliver(ctx, got); err != nil {
+		return Received{}, fmt.Errorf("deliver %s: %w", remotePath, err)
+	}
+	// Irreversible step: check the file again, and that this replica still holds the lease.
+	if err := checkUnchanged(s, remotePath, e); err != nil {
+		return got, err
+	}
+	if err := h.Confirm(ctx); err != nil {
+		return got, fmt.Errorf("%s left in place: %w", remotePath, err)
+	}
+	if p.MoveTo != "" {
+		moved := time.Now().UTC().Format("20060102T150405.000000000Z") + "-" + string(ref[:12]) + "-" + e.Name
+		err = s.Rename(remotePath, path.Join(p.MoveTo, moved))
+	} else {
+		err = s.Remove(remotePath)
+	}
+	if err != nil {
+		return got, fmt.Errorf("clean up %s after delivery: %w", remotePath, err)
+	}
+	return got, nil
+}
+
+// checkUnchanged fails when the remote file's size or modification time moved since the
+// listing: the partner is still writing it, and it stays for a later poll.
+func checkUnchanged(s Session, remotePath string, listed Entry) error {
+	now, err := s.Stat(remotePath)
+	if err != nil {
+		return fmt.Errorf("stat %s: %w", remotePath, err)
+	}
+	if !sameFile(now, listed) {
+		return fmt.Errorf("%s changed while being read: left for the next poll", remotePath)
+	}
+	return nil
+}
+
+// Run polls every interval until ctx is done. Polls skipped because another replica holds
+// the lease are silent; other errors go to onError, which may be nil. A permanent
+// connection failure (wrong password, host key mismatch, missing folder) stops Run after
+// reporting it: polling again with a wrong password could lock the partner's account.
+func (p *Poller) Run(ctx context.Context, interval time.Duration, onError func(error)) error {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		_, err := p.PollOnce(ctx)
+		if err != nil && !errors.Is(err, lease.ErrHeld) && ctx.Err() == nil {
+			if onError != nil {
+				onError(err)
+			}
+			if retry.IsPermanent(err) {
+				return err
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+		}
+	}
+}

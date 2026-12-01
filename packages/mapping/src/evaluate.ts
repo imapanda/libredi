@@ -238,6 +238,49 @@ function compileExpression(source: string, field: string, limits: Limits): Expre
   return expression;
 }
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/**
+ * The shape the runner relies on, so that a mapping that skipped its schema fails with a message
+ * instead of a TypeError. The schema of contracts/mapping says more: validate against it first.
+ */
+function checkShape(mapping: unknown): void {
+  const fail = (field: string | null, message: string) =>
+    new MappingError({ code: "INVALID_MAPPING", message, field, position: null });
+  if (!isRecord(mapping)) throw fail(null, "A mapping is an object.");
+  const lookups = mapping["lookups"];
+  if (lookups !== undefined) {
+    const tables = isRecord(lookups) ? Object.values(lookups) : [null];
+    const strings = (table: unknown) =>
+      isRecord(table) && Object.values(table).every((value) => typeof value === "string");
+    if (!tables.every(strings)) {
+      throw fail(null, "lookups holds tables of string keys to string values.");
+    }
+  }
+  const visit = (fields: unknown, path: string): void => {
+    if (!isRecord(fields) || Object.keys(fields).length === 0) {
+      throw fail(path || null, "fields is an object of at least one field.");
+    }
+    for (const [name, node] of Object.entries(fields)) {
+      const field = path === "" ? name : `${path}.${name}`;
+      if (!isRecord(node)) throw fail(field, "A field is an object.");
+      const { expression, forEach, fields: children } = node;
+      if ((expression === undefined) === (children === undefined)) {
+        throw fail(field, "A field has either an expression or fields.");
+      }
+      if (expression !== undefined && typeof expression !== "string") {
+        throw fail(field, "An expression is text.");
+      }
+      if (forEach !== undefined && (typeof forEach !== "string" || children === undefined)) {
+        throw fail(field, "forEach is text, in a field that has fields.");
+      }
+      if (children !== undefined) visit(children, field);
+    }
+  };
+  visit(mapping["fields"], "");
+}
+
 function compileFields(
   fields: Readonly<Record<string, FieldNode>>,
   path: string,
@@ -312,6 +355,7 @@ function measure(value: unknown, field: string, budget: Budget, limit: number): 
  * by the worker pool of `@libredi/mapping/pool`.
  */
 export function compileMapping(mapping: Mapping, limits: Limits = DEFAULT_LIMITS): CompiledMapping {
+  checkShape(mapping);
   const root = compileFields(mapping.fields, "", limits);
   const lookups = mapping.lookups ?? {};
 

@@ -13,7 +13,7 @@ async function readStdin(): Promise<Uint8Array> {
 }
 
 /** Writes to standard output, and resolves when the reader has taken what is queued. */
-function write(text: string): Promise<void> {
+function write(text: string | Uint8Array): Promise<void> {
   return new Promise((resolve, reject) => {
     const stdout = process.stdout;
     const failed = (error: Error): void => reject(error);
@@ -37,6 +37,7 @@ try {
   process.exitCode = await run(process.argv.slice(2), {
     env: process.env,
     stdout: write,
+    stdoutBytes: write,
     stderr: (text) => process.stderr.write(text),
     stdin: readStdin,
     // pnpm runs a script in the folder of its package; the paths are the ones typed where pnpm was run.
