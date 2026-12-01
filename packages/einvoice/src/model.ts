@@ -27,12 +27,19 @@ export class EInvoiceError extends Error {
   }
 }
 
+/** `text` without the zeros at its end, without a regular expression that could backtrack. */
+function trimZeros(text: string): string {
+  let end = text.length;
+  while (end > 0 && text[end - 1] === "0") end--;
+  return text.slice(0, end);
+}
+
 /** An amount in cents, from a canonical decimal with at most two decimals (BR-DEC). */
 export function cents(value: string, path: string): bigint {
   const match = /^(-?)(\d+)(?:\.(\d+))?$/.exec(value);
   if (match === null)
     throw new EInvoiceError("AMOUNT_PRECISION", path, `${value} is not a decimal`);
-  const fraction = (match[3] ?? "").replace(/0+$/, "");
+  const fraction = trimZeros(match[3] ?? "");
   if (fraction.length > 2) {
     throw new EInvoiceError(
       "AMOUNT_PRECISION",
@@ -55,7 +62,9 @@ export function amount(value: bigint): string {
 
 /** A rate or a price as given, without trailing zeros after the point (5.50 is 5.5). */
 export function number(value: string): string {
-  return value.includes(".") ? value.replace(/0+$/, "").replace(/\.$/, "") : value;
+  if (!value.includes(".")) return value;
+  const trimmed = trimZeros(value);
+  return trimmed.endsWith(".") ? trimmed.slice(0, -1) : trimmed;
 }
 
 /** The VAT category code of EN 16931 (UNCL 5305). */

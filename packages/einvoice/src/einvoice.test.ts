@@ -96,18 +96,27 @@ describe("CII", () => {
   });
 });
 
+/** The start of a tag this package writes: a prefixed element, the root, or the XML declaration. */
+const OUR_MARKUP =
+  /^(<\/?(cbc|cac|ram|rsm|udt|qdt):[A-Za-z]+[ >]|<\/?(Invoice|CreditNote)[ >]|<\?xml )/;
+
 describe("text from partners", () => {
   it("is escaped, and control characters XML cannot carry are replaced, whatever it holds", () => {
     fc.assert(
       fc.property(fc.string({ unit: "binary", minLength: 1, maxLength: 60 }), (name) => {
         const invoice = clone();
         invoice.parties.supplier.name = name;
-        invoice.notes = [name];
+        invoice.notes = [name, `<script>${name}</script>`];
         for (const xml of [toUbl(invoice), toCii(invoice)]) {
-          // Every < and & of the output starts a tag, an end tag, the declaration or an entity.
-          expect(
-            xml.replace(/<\/?[a-zA-Z:]+[^<>]*>|<\?xml[^>]*\?>|&(amp|lt|gt|quot);/g, ""),
-          ).not.toMatch(/[<&]/);
+          // Every < of the output starts one of our elements or the declaration, every & an entity.
+          for (let at = xml.indexOf("<"); at !== -1; at = xml.indexOf("<", at + 1)) {
+            expect(xml.slice(at, at + 80)).toMatch(OUR_MARKUP);
+          }
+          for (let at = xml.indexOf("&"); at !== -1; at = xml.indexOf("&", at + 1)) {
+            expect(
+              ["&amp;", "&lt;", "&gt;", "&quot;"].some((entity) => xml.startsWith(entity, at)),
+            ).toBe(true);
+          }
           // biome-ignore lint/suspicious/noControlCharactersInRegex: none may reach the XML
           expect(xml).not.toMatch(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/);
         }
