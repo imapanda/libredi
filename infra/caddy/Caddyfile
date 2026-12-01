@@ -56,7 +56,7 @@
 		}
 
 		# worker, translator and connectors are internal: they are not routed.
-		# Everything else is the console.
+		# Everything else is the console, whose own server answers unknown paths with its page.
 		handle {
 			reverse_proxy {
 				dynamic a {

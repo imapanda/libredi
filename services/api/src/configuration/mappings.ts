@@ -2,13 +2,13 @@ import { createHash } from "node:crypto";
 import { mappingSchema } from "@libredi/contracts/mapping-schema";
 import {
   compileMapping,
-  DEFAULT_LIMITS,
   type Difference,
   diffJson,
   type FieldNode,
   type Mapping,
   MappingError,
 } from "@libredi/mapping";
+import { createMappingPool, type MappingPool } from "@libredi/mapping/pool";
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
 
@@ -89,6 +89,8 @@ export interface FixtureResult {
 /** Runs the fixtures of a mapping document. */
 export interface FixtureRunner {
   run(document: Readonly<Record<string, unknown>>): Promise<FixtureResult[]>;
+  /** Releases what the runner holds, such as worker threads. */
+  close?(): Promise<void>;
 }
 
 /** One line per difference, as `libredi test` shows them. */
@@ -106,35 +108,89 @@ function describe(difference: Difference): string {
   }
 }
 
+/** Too many promotions are running: the caller should try again in a moment (HTTP 503). */
+export class FixturesBusy extends Error {
+  override readonly name = "FixturesBusy";
+  readonly statusCode = 503;
+  constructor() {
+    super("Too many promotions are running their fixtures: try again in a moment.");
+  }
+}
+
+export interface PooledFixtureRunnerOptions {
+  /** Worker threads; promotions are rare, so one is enough. */
+  readonly size?: number;
+  /** Time for one fixture, in milliseconds. */
+  readonly timeoutMs?: number;
+  /** Heap of a worker, in MiB. */
+  readonly memoryMb?: number;
+  /** Mapping documents whose fixtures may run or wait at once; more get FixturesBusy. */
+  readonly maxPending?: number;
+  /** Where the worker's script is, for a bundled service (see @libredi/mapping/pool). */
+  readonly workerUrl?: URL;
+}
+
 /**
- * Runs fixtures in this process, with the limits of @libredi/mapping (time, depth, sequence and
- * output size). The worker pool of @libredi/mapping cannot run from the api's bundle (it loads
- * its worker file from its own folder); once the translator serves mappings over REST (#92), the
- * promotion gate can call it instead, behind this same interface.
+ * Runs fixtures in the worker threads of `@libredi/mapping/pool`: a mapping that loops, backtracks
+ * in a regular expression or fills its heap is stopped there (TIMEOUT, OUT_OF_MEMORY), and the api
+ * keeps answering. The pool is started on first use and stopped by `close`. Once the translator
+ * serves mappings over REST, the gate can call it instead, behind the same interface.
  */
-export class InProcessFixtureRunner implements FixtureRunner {
+export class PooledFixtureRunner implements FixtureRunner {
+  readonly #options: PooledFixtureRunnerOptions;
+  #pool: MappingPool | undefined;
+  #pending = 0;
+
+  constructor(options: PooledFixtureRunnerOptions = {}) {
+    this.#options = options;
+  }
+
+  #started(): MappingPool {
+    this.#pool ??= createMappingPool({
+      size: this.#options.size ?? 1,
+      limits: { timeoutMs: this.#options.timeoutMs ?? 1_000 },
+      memoryMb: this.#options.memoryMb ?? 128,
+      ...(this.#options.workerUrl === undefined ? {} : { workerUrl: this.#options.workerUrl }),
+    });
+    return this.#pool;
+  }
+
   async run(document: Readonly<Record<string, unknown>>): Promise<FixtureResult[]> {
-    const compiled = compileMapping(document as unknown as Mapping, DEFAULT_LIMITS);
-    const fixtures = (document["fixtures"] ?? []) as readonly Fixture[];
-    const results: FixtureResult[] = [];
-    for (const fixture of fixtures) {
-      try {
-        const output = await compiled.run(fixture.input);
-        const differences = diffJson(fixture.expected, output).slice(0, 20).map(describe);
-        results.push({
-          name: fixture.name,
-          passed: differences.length === 0,
-          differences,
-          error: null,
-        });
-      } catch (error) {
-        const message =
-          error instanceof MappingError
-            ? `${error.code}${error.field === null ? "" : ` in ${error.field}`}: ${error.message}`
-            : String(error);
-        results.push({ name: fixture.name, passed: false, differences: [], error: message });
+    if (this.#pending >= (this.#options.maxPending ?? 4)) throw new FixturesBusy();
+    this.#pending += 1;
+    try {
+      const pool = this.#started();
+      const mapping = document as unknown as Mapping;
+      const fixtures = (document["fixtures"] ?? []) as readonly Fixture[];
+      const results: FixtureResult[] = [];
+      for (const fixture of fixtures) {
+        try {
+          const output = await pool.run(mapping, fixture.input);
+          const differences = diffJson(fixture.expected, output).slice(0, 20).map(describe);
+          results.push({
+            name: fixture.name,
+            passed: differences.length === 0,
+            differences,
+            error: null,
+          });
+        } catch (error) {
+          const message =
+            error instanceof MappingError
+              ? `${error.code}${error.field === null ? "" : ` in ${error.field}`}: ${error.message}`
+              : String(error);
+          results.push({ name: fixture.name, passed: false, differences: [], error: message });
+        }
       }
+      return results;
+    } finally {
+      this.#pending -= 1;
     }
-    return results;
+  }
+
+  /** Stops the workers; a later run starts them again. */
+  async close(): Promise<void> {
+    const pool = this.#pool;
+    this.#pool = undefined;
+    await pool?.close();
   }
 }

@@ -3,8 +3,8 @@ import {
   documentSha256,
   type FixtureResult,
   type FixtureRunner,
-  InProcessFixtureRunner,
   lowConfidenceFields,
+  PooledFixtureRunner,
 } from "./mappings.ts";
 import {
   DEFAULT_ENVIRONMENTS,
@@ -116,9 +116,14 @@ export class ConfigurationService {
     } = {},
   ) {
     this.#repository = options.repository ?? new InMemoryConfigurationRepository();
-    this.#fixtures = options.fixtures ?? new InProcessFixtureRunner();
+    this.#fixtures = options.fixtures ?? new PooledFixtureRunner();
     this.#environments = options.environments ?? DEFAULT_ENVIRONMENTS;
     this.#now = options.now ?? (() => new Date());
+  }
+
+  /** Stops the workers that run fixtures; the app calls it when it closes. */
+  async close(): Promise<void> {
+    await this.#fixtures.close?.();
   }
 
   environments(): readonly Environment[] {
