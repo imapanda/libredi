@@ -66,10 +66,11 @@ func (c SFTPConfig) Validate() error {
 	return nil
 }
 
-// Dialer validates the configuration, reads its secrets once and returns a Dialer.
-func (c SFTPConfig) Dialer(getenv func(string) string) (Dialer, error) {
+// ClientConfig validates the configuration, reads its secrets and returns the SSH client
+// configuration, host key verification included, and the address to dial.
+func (c SFTPConfig) ClientConfig(getenv func(string) string) (*ssh.ClientConfig, string, error) {
 	if err := c.Validate(); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	sshConfig := &ssh.ClientConfig{User: c.User, Timeout: c.Timeout, HostKeyAlgorithms: c.HostKeyAlgorithms}
 	if sshConfig.Timeout == 0 {
@@ -78,25 +79,25 @@ func (c SFTPConfig) Dialer(getenv func(string) string) (Dialer, error) {
 	if !c.PrivateKey.IsZero() {
 		pem, err := c.PrivateKey.Resolve(getenv)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		signer, err := ssh.ParsePrivateKey(pem)
 		if err != nil {
-			return nil, fmt.Errorf("sftp %s: private key: %w", c.Host, err)
+			return nil, "", fmt.Errorf("sftp %s: private key: %w", c.Host, err)
 		}
 		sshConfig.Auth = append(sshConfig.Auth, ssh.PublicKeys(signer))
 	}
 	if !c.Password.IsZero() {
 		password, err := c.Password.Resolve(getenv)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		sshConfig.Auth = append(sshConfig.Auth, ssh.Password(string(password)))
 	}
 	if c.KnownHostsFile != "" {
 		callback, err := knownhosts.New(c.KnownHostsFile)
 		if err != nil {
-			return nil, fmt.Errorf("sftp %s: known hosts: %w", c.Host, err)
+			return nil, "", fmt.Errorf("sftp %s: known hosts: %w", c.Host, err)
 		}
 		sshConfig.HostKeyCallback = callback
 	} else {
@@ -107,6 +108,15 @@ func (c SFTPConfig) Dialer(getenv func(string) string) (Dialer, error) {
 		port = 22
 	}
 	addr := net.JoinHostPort(c.Host, strconv.Itoa(port))
+	return sshConfig, addr, nil
+}
+
+// Dialer validates the configuration, reads its secrets once and returns a Dialer.
+func (c SFTPConfig) Dialer(getenv func(string) string) (Dialer, error) {
+	sshConfig, addr, err := c.ClientConfig(getenv)
+	if err != nil {
+		return nil, err
+	}
 	timeout := sshConfig.Timeout
 	return func(ctx context.Context) (Session, error) {
 		conn, err := dialIdle(ctx, addr, timeout)

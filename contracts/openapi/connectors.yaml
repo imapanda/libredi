@@ -1,0 +1,170 @@
+openapi: 3.1.1
+info:
+  title: Libredi connectors
+  version: 0.0.0
+  summary: Internal REST interface of the connectors service.
+  description: |
+    Called by the `api` only, on the internal network; nothing routes it from outside. Every call
+    carries the shared service secret of the deployment as a bearer token
+    (`Authorization: Bearer <secret>`), which the connectors read from `CONNECTORS_API_SECRET` or the
+    file named by `CONNECTORS_API_SECRET_FILE`, and compare in constant time. The secret never
+    appears in a log or an answer.
+
+    **The connection test** checks an endpoint step by step, the way a transfer would reach it, and
+    says which step failed: name resolution, TCP, TLS (certificate and its expiry) or the SSH host
+    key (against the pinned one), authentication, listing the folder (a number of files, never their
+    names), and, on request, the right to write (a temporary file created then removed). The whole
+    test takes at most 10 seconds. The request names secrets by reference, as endpoint settings do
+    (`{"env": "NAME"}` or `{"file": "/run/secrets/name"}`), and the connectors resolve them in their
+    own environment: no secret travels, and none is ever in an answer. Errors are a code and a
+    generic message, never what a server answered.
+  license:
+    name: AGPL-3.0-only
+    identifier: AGPL-3.0-only
+servers:
+  - url: http://connectors:8080
+tags:
+  - name: endpoints
+    description: Checks of the endpoints the connectors reach.
+security:
+  - serviceSecret: []
+paths:
+  /v1/endpoints/test:
+    post:
+      operationId: testEndpoint
+      tags: [endpoints]
+      summary: Test the connection to an endpoint
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EndpointTest"
+      responses:
+        "200":
+          description: >-
+            The test ran. `ok` says whether every step passed; the steps say which failed. A failed
+            test is a 200: the call worked, the endpoint did not.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EndpointTestResult"
+        "400":
+          description: The request is not a valid endpoint test (unknown kind, settings that do not fit it).
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: Missing or wrong service secret.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+components:
+  securitySchemes:
+    serviceSecret:
+      type: http
+      scheme: bearer
+      description: The shared secret of the deployment's services.
+  schemas:
+    SecretRef:
+      type: object
+      description: Where the connectors find a secret, in their own environment.
+      additionalProperties: false
+      properties:
+        env:
+          type: string
+          description: An environment variable of the connectors service.
+        file:
+          type: string
+          description: A file the connectors service can read, such as a mounted Docker secret.
+    EndpointTest:
+      type: object
+      additionalProperties: false
+      required: [kind, settings]
+      properties:
+        kind:
+          description: >-
+            The kind of endpoint, as the api names it. `sftp-folder` (the SFTP gateway) and `as2`
+            cannot be tested from the connectors.
+          enum: [sftp-remote, ftp-remote, local-folder, http-webhook, mailbox]
+        settings:
+          description: >-
+            The settings of the endpoint, as the connectors configuration has them for that kind,
+            secrets by reference: `sftp-remote` takes `host`, `port`, `user`, `password` or
+            `privateKey` (SecretRef), `hostKeyFingerprint` or `knownHostsFile`, `dir`; `ftp-remote`
+            takes `host`, `port`, `user`, `password` (SecretRef), `tls` (`explicit`, `implicit` or
+            `none`), `caFile`, `dir`; `local-folder` takes `dir`; `http-webhook` takes `url`;
+            `mailbox` takes `host`, `port`, `user`, `password` (SecretRef), `tls` (`implicit`,
+            `starttls` or `none`), `caFile`, `mailbox`.
+          type: object
+        write:
+          description: >-
+            Also check the right to write, by creating a temporary file (named `.libredi-test-*`) in
+            the folder and removing it. Off by default. Not available for `http-webhook` and `mailbox`.
+          type: boolean
+          default: false
+    EndpointTestResult:
+      type: object
+      additionalProperties: false
+      required: [ok, durationMs, steps]
+      properties:
+        ok:
+          type: boolean
+          description: Every step passed.
+        durationMs:
+          type: integer
+          minimum: 0
+        steps:
+          type: array
+          description: The steps run, in order; the test stops at the first that fails.
+          items:
+            $ref: "#/components/schemas/EndpointTestStep"
+    EndpointTestStep:
+      type: object
+      additionalProperties: false
+      required: [step, ok, durationMs]
+      properties:
+        step:
+          enum: [dns, tcp, tls, ssh-host-key, authentication, list, write]
+        ok:
+          type: boolean
+        durationMs:
+          type: integer
+          minimum: 0
+        code:
+          description: Why the step failed, for a failed step.
+          type: string
+          pattern: "^[A-Z][A-Z0-9_]{0,63}$"
+        message:
+          description: "The failure in plain language, generic: never what a server answered."
+          type: string
+          maxLength: 300
+        certificateNotAfter:
+          description: For the tls step, when the server's certificate expires.
+          type: string
+          format: date-time
+        daysLeft:
+          description: For the tls step, whole days before the certificate expires.
+          type: integer
+        hostKeyFingerprint:
+          description: For the ssh-host-key step, the SHA-256 fingerprint the server presented.
+          type: string
+        fileCount:
+          description: For the list step, how many files the folder holds (never their names).
+          type: integer
+          minimum: 0
+    Problem:
+      type: object
+      description: RFC 9457 problem details.
+      required: [type, title, status]
+      properties:
+        type:
+          type: string
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
