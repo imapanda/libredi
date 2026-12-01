@@ -47,6 +47,21 @@ An expression that does not parse is `INVALID_EXPRESSION`, one that fails (`$err
 is not one, or a function given as a value, such as `$string` without parentheses)
 `EXPRESSION_FAILED`, and a worker that stops for another reason `WORKER_FAILED`.
 
+What the runner is given is checked too, so that a mistake of the caller gets a message rather than
+a `TypeError`:
+
+- a mapping that is not shaped as [`contracts/mapping`](../../contracts/mapping/README.md) says
+  (no `fields`, a field with both an expression and fields, an expression that is not text, a lookup
+  table of something else than strings) is `INVALID_MAPPING`, naming the field. The check covers
+  what the runner relies on; validate a mapping against its schema first, as `libredi test` does;
+- an input that is not JSON data (a cycle, a `Date`, a `Map`, a big integer, `NaN`, a function, a
+  hole in an array) is refused by the pool with `INVALID_INPUT`, before it reaches a worker: a
+  worker receives its input by structured clone, which would accept them, while the browser
+  preview, which reads JSON, never sees them;
+- `maxQueue` bounds the documents waiting for a worker: one more is refused at once with `BUSY`.
+  The default is no limit; the translator should set one, since each hostile document can hold a
+  worker for the time limit plus the grace period.
+
 The time limit of the pure layer is checked between two steps: a single step that never ends, such
 as a regular expression that backtracks (`$match(s, /(a+)+$/)`), is stopped only by the pool. Use
 the pool for anything that is not a preview.
@@ -85,7 +100,9 @@ Use it wherever mappings may be hostile, as in the translator; threads stay the 
 - **The time of a document is counted from the moment its worker has loaded its code**, so that
   starting a worker does not eat into the limit of the first document.
 - **A field named `__proto__`** is a field like another (the output is built with
-  `Object.fromEntries`).
+  `Object.fromEntries`). An output can therefore have own properties named `__proto__`,
+  `constructor` or `prototype`: code that copies one into another object must define properties
+  (`Object.fromEntries`, `Object.defineProperty`, `structuredClone`), never assign them in a loop.
 
 ## Equivalence with the reference evaluator
 

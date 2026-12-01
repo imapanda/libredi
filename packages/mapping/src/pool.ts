@@ -21,6 +21,11 @@ export interface PoolOptions {
    */
   readonly graceMs?: number;
   /**
+   * Most documents waiting for a worker; one more is refused with `BUSY` at once, so that a flood
+   * of slow documents cannot hold the memory of the caller. Default: no limit.
+   */
+  readonly maxQueue?: number;
+  /**
    * Where each worker runs. `thread` (the default): a worker thread, light (about 16 MiB) and
    * quick to start, but a document that exhausts its heap can now and then abort the whole
    * process instead of the worker alone. `process`: a child process of its own (about 40 MiB),
@@ -104,6 +109,49 @@ interface Slot {
   ready: boolean;
 }
 
+/**
+ * Why a value is not JSON data, or undefined when it is. A worker receives the input by structured
+ * clone, which also accepts cycles, Maps, Dates and big integers that the browser preview, which
+ * reads JSON, never sees: both must see the same document.
+ */
+function notJson(value: unknown): string | undefined {
+  const stack: [unknown, string][] = [[value, "the input"]];
+  const ancestors = new Set<object>();
+  const leaving = Symbol("leaving");
+  while (stack.length > 0) {
+    const [item, path] = stack.pop() as [unknown, string];
+    if (item === leaving) {
+      ancestors.delete(stack.pop()?.[0] as object);
+      continue;
+    }
+    if (item === null || typeof item === "string" || typeof item === "boolean") continue;
+    if (typeof item === "number") {
+      if (!Number.isFinite(item)) return `${path} is ${item}`;
+      continue;
+    }
+    if (typeof item !== "object")
+      return `${path} is ${typeof item === "undefined" ? "undefined" : `a ${typeof item}`}`;
+    if (ancestors.has(item)) return `${path} contains itself`;
+    const prototype = Object.getPrototypeOf(item);
+    if (!Array.isArray(item) && prototype !== Object.prototype && prototype !== null) {
+      return `${path} is a ${prototype?.constructor?.name ?? "special object"}`;
+    }
+    ancestors.add(item);
+    stack.push([item, path], [leaving, path]);
+    if (Array.isArray(item)) {
+      for (let i = item.length - 1; i >= 0; i--) {
+        if (!(i in item)) return `${path}[${i}] is missing`;
+        stack.push([item[i], `${path}[${i}]`]);
+      }
+    } else {
+      for (const [key, child] of Object.entries(item)) {
+        if (child !== undefined) stack.push([child, `${path}.${key}`]);
+      }
+    }
+  }
+  return undefined;
+}
+
 const failure = (code: MappingErrorCode, message: string): MappingError =>
   new MappingError({ code, message, field: null, position: null });
 
@@ -112,6 +160,7 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
   const limits: Limits = { ...DEFAULT_LIMITS, ...options.limits };
   const memoryMb = options.memoryMb ?? 128;
   const graceMs = options.graceMs ?? 100;
+  const maxQueue = options.maxQueue ?? Number.POSITIVE_INFINITY;
   const isolation = options.isolation ?? "thread";
   const workerUrl = options.workerUrl ?? new URL("./worker.ts", import.meta.url);
   const processUrl = options.processUrl ?? new URL("./worker-process.ts", import.meta.url);
@@ -329,6 +378,13 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
   return {
     run(mapping, input) {
       if (closed) return Promise.reject(failure("WORKER_FAILED", "The pool is closed."));
+      if (queue.length >= maxQueue) {
+        return Promise.reject(failure("BUSY", `${queue.length} documents are already waiting.`));
+      }
+      const problem = notJson(input);
+      if (problem !== undefined) {
+        return Promise.reject(failure("INVALID_INPUT", `The input is not JSON data: ${problem}.`));
+      }
       let known = sources.get(mapping);
       if (known === undefined) {
         const source = canonicalJson(mapping);
