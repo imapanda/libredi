@@ -84,7 +84,7 @@ containers have them.
 | `infra/postgres`, `infra/caddy` | Image of PostgreSQL with pgmq; image (Caddy built from its sources) and configuration of the reverse proxy. |
 | `compose.yaml`, `.env.example` | The stack on one machine. |
 | `tools/codegen` | Go module that pins the generators of the Go code (`oapi-codegen`, `go-jsonschema`). |
-| `scripts/` | `init-env.sh`, `new-admin-token.sh`, `check-pins.sh`, `check-derived-data.sh`, `generate-go.sh`, `smoke-image.sh`, `scan-image.sh`, `smoke-compose.sh`, `backup.sh`, `restore.sh`, `install.sh`. |
+| `scripts/` | `init-env.sh`, `new-admin-token.sh`, `check-pins.sh`, `check-derived-data.sh`, `generate-go.sh`, `smoke-image.sh`, `scan-image.sh`, `smoke-compose.sh`, `backup.sh`, `restore.sh`, `install.sh`, `smoke-postgres-image.sh`. |
 
 The `api` service runs Fastify with Zod schemas: it answers `GET /healthz` (liveness),
 `GET /readyz` (readiness, 503 while the database is unreachable) and `GET /openapi.json` (its
@@ -161,6 +161,7 @@ only. Business logic comes with the milestones of the [roadmap](roadmap.md).
 | `scripts/scan-image.sh api` | Scan that image for vulnerabilities with Grype (needs `docker`, `jq`, `curl`). |
 | `scripts/smoke-compose.sh` | The acceptance test: whole stack, three workers, routes, network isolation, pgmq, a backup restored. |
 | `scripts/backup.sh`, `scripts/restore.sh` | Back up and restore the database of the stack and a filesystem archive ([Backup and restore](backup.md)). |
+| `scripts/smoke-postgres-image.sh` | Build the PostgreSQL image, start it, check that a message goes through a pgmq queue. |
 
 Go, from `services/connectors`:
 
