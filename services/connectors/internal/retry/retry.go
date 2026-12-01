@@ -1,0 +1,89 @@
+// Package retry runs an operation again after transient failures, with exponential backoff
+// and full jitter, and stops at once when the context is cancelled.
+package retry
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"time"
+)
+
+// Policy says how many times to try and how long to wait between tries.
+type Policy struct {
+	MaxAttempts int           // total tries, at least 1
+	Initial     time.Duration // upper bound of the first wait
+	Max         time.Duration // upper bound of any wait
+}
+
+// Default suits network transfers: 5 tries over about half a minute at most.
+var Default = Policy{MaxAttempts: 5, Initial: 500 * time.Millisecond, Max: 15 * time.Second}
+
+// Validate rejects a policy that would never try or never wait.
+func (p Policy) Validate() error {
+	if p.MaxAttempts < 1 {
+		return errors.New("retry: MaxAttempts must be at least 1")
+	}
+	if p.Initial <= 0 || p.Max < p.Initial {
+		return errors.New("retry: need 0 < Initial <= Max")
+	}
+	return nil
+}
+
+type permanent struct{ err error }
+
+func (p permanent) Error() string { return p.err.Error() }
+func (p permanent) Unwrap() error { return p.err }
+
+// Permanent marks err as not worth retrying: Do returns it at once.
+func Permanent(err error) error {
+	if err == nil {
+		return nil
+	}
+	return permanent{err}
+}
+
+// IsPermanent reports whether err, or an error it wraps, was marked with Permanent.
+func IsPermanent(err error) bool {
+	var p permanent
+	return errors.As(err, &p)
+}
+
+// Do calls op until it succeeds, returns a permanent error, the attempts run out or ctx is
+// done. op receives the attempt number, from 1. Do returns the number of attempts made.
+// The wait before attempt n+1 is drawn uniformly in [0, min(Max, Initial*2^(n-1))].
+func Do(ctx context.Context, p Policy, op func(ctx context.Context, attempt int) error) (int, error) {
+	if err := p.Validate(); err != nil {
+		return 0, err
+	}
+	var err error
+	for attempt := 1; ; attempt++ {
+		if err = ctx.Err(); err != nil {
+			return attempt - 1, err
+		}
+		if err = op(ctx, attempt); err == nil || IsPermanent(err) {
+			return attempt, err
+		}
+		if attempt >= p.MaxAttempts {
+			return attempt, fmt.Errorf("after %d attempts: %w", attempt, err)
+		}
+		timer := time.NewTimer(Backoff(p, attempt))
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return attempt, errors.Join(ctx.Err(), err)
+		case <-timer.C:
+		}
+	}
+}
+
+// Backoff returns the jittered wait after the given failed attempt.
+func Backoff(p Policy, attempt int) time.Duration {
+	ceiling := p.Initial
+	for i := 1; i < attempt && ceiling < p.Max; i++ {
+		ceiling *= 2
+	}
+	ceiling = min(ceiling, p.Max)
+	return rand.N(ceiling + 1)
+}

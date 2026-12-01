@@ -1,0 +1,362 @@
+package remote
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net"
+	"net/textproto"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/pkg/sftp"
+
+	"github.com/imapanda/libredi/services/connectors/internal/archive"
+	"github.com/imapanda/libredi/services/connectors/internal/lease"
+	"github.com/imapanda/libredi/services/connectors/internal/retry"
+	"github.com/imapanda/libredi/services/connectors/internal/secret"
+)
+
+// fake is an in-memory Session with hooks, for failures a real server cannot be made to
+// produce on demand.
+type fake struct {
+	mu    sync.Mutex
+	files map[string]string
+	mtime map[string]time.Time
+	// cut serves only the first n bytes of every download and fails its Close, like an
+	// FTP data connection closed early (426).
+	cut int
+	// lie makes List report this size for every file, with a clean transfer.
+	lie int64
+	// onStat runs before every Stat, to change a file between the listing and the end.
+	onStat func(f *fake, p string)
+	// consumeOnRename deletes the target right after a rename, as a fast partner would.
+	consumeOnRename bool
+}
+
+func newFake(files map[string]string) *fake {
+	f := &fake{files: map[string]string{}, mtime: map[string]time.Time{}}
+	for p, c := range files {
+		f.files[p], f.mtime[p] = c, time.Unix(1_700_000_000, 0)
+	}
+	return f
+}
+
+func (f *fake) dial(context.Context) (Session, error) { return f, nil }
+
+func (f *fake) List(dir string) ([]Entry, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []Entry
+	for p, c := range f.files {
+		if strings.HasPrefix(p, dir+"/") && !strings.Contains(p[len(dir)+1:], "/") {
+			size := int64(len(c))
+			if f.lie != 0 {
+				size = f.lie
+			}
+			out = append(out, Entry{Name: p[len(dir)+1:], Size: size, ModTime: f.mtime[p]})
+		}
+	}
+	return out, nil
+}
+
+func (f *fake) Stat(p string) (Entry, error) {
+	if f.onStat != nil {
+		f.onStat(f, p)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c, ok := f.files[p]
+	if !ok {
+		return Entry{}, fs.ErrNotExist
+	}
+	size := int64(len(c))
+	if f.lie != 0 {
+		size = f.lie
+	}
+	return Entry{Name: p, Size: size, ModTime: f.mtime[p]}, nil
+}
+
+type cutReader struct {
+	io.Reader
+	err error
+}
+
+func (c cutReader) Close() error { return c.err }
+
+func (f *fake) Open(p string) (io.ReadCloser, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c, ok := f.files[p]
+	if !ok {
+		return nil, fs.ErrNotExist
+	}
+	if f.cut > 0 && f.cut < len(c) {
+		return cutReader{strings.NewReader(c[:f.cut]), errors.New("426 connection closed; transfer aborted")}, nil
+	}
+	return cutReader{strings.NewReader(c), nil}, nil
+}
+
+type fakeWriter struct {
+	f *fake
+	p string
+	b strings.Builder
+}
+
+func (w *fakeWriter) Write(b []byte) (int, error) { return w.b.Write(b) }
+func (w *fakeWriter) Close() error {
+	w.f.mu.Lock()
+	defer w.f.mu.Unlock()
+	w.f.files[w.p], w.f.mtime[w.p] = w.b.String(), time.Now()
+	return nil
+}
+
+func (f *fake) Create(p string) (io.WriteCloser, error) { return &fakeWriter{f: f, p: p}, nil }
+
+func (f *fake) Rename(from, to string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c, ok := f.files[from]
+	if !ok {
+		return fs.ErrNotExist
+	}
+	delete(f.files, from)
+	if !f.consumeOnRename {
+		f.files[to], f.mtime[to] = c, f.mtime[from]
+	}
+	return nil
+}
+
+func (f *fake) Remove(p string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.files[p]; !ok {
+		return fs.ErrNotExist
+	}
+	delete(f.files, p)
+	return nil
+}
+
+func (f *fake) Close() error { return nil }
+
+func (f *fake) has(p string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	_, ok := f.files[p]
+	return ok
+}
+
+func fakePoller(f *fake, delivered *[]Received) *Poller {
+	return &Poller{
+		Endpoint: "partner", Dial: f.dial, Dir: "/out", Archive: &archive.Memory{}, Leases: &lease.Memory{}, Owner: "r1",
+		Deliver: func(_ context.Context, r Received) error { *delivered = append(*delivered, r); return nil },
+	}
+}
+
+// Review finding 1: a cut FTP transfer ends with EOF; only Close reports it. The file must
+// not be delivered nor removed.
+func TestPollRefusesATruncatedTransfer(t *testing.T) {
+	for name, f := range map[string]*fake{
+		"close reports the cut":   func() *fake { f := newFake(map[string]string{"/out/a.edi": "0123456789"}); f.cut = 4; return f }(),
+		"fewer bytes than listed": func() *fake { f := newFake(map[string]string{"/out/a.edi": "0123"}); f.lie = 10; return f }(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			var delivered []Received
+			p := fakePoller(f, &delivered)
+			p.TakeUnstable = true
+			if _, err := p.PollOnce(t.Context()); err == nil {
+				t.Fatal("no error for a truncated download")
+			}
+			if len(delivered) != 0 || !f.has("/out/a.edi") {
+				t.Fatalf("delivered %v, file kept: %v", delivered, f.has("/out/a.edi"))
+			}
+		})
+	}
+}
+
+// Review finding 2: a file written under its final name is only taken once stable, and is
+// left alone if it changes while being read.
+func TestPollWaitsForAStableFile(t *testing.T) {
+	f := newFake(map[string]string{"/out/a.edi": "part"})
+	var delivered []Received
+	p := fakePoller(f, &delivered)
+	poll := func() {
+		t.Helper()
+		if _, err := p.PollOnce(t.Context()); err != nil && !strings.Contains(err.Error(), "changed while being read") {
+			t.Fatal(err)
+		}
+	}
+	poll() // first sighting
+	f.mu.Lock()
+	f.files["/out/a.edi"], f.mtime["/out/a.edi"] = "partial", time.Unix(1_700_000_060, 0)
+	f.mu.Unlock()
+	poll() // grew since: still not stable
+	if len(delivered) != 0 {
+		t.Fatalf("took a growing file: %v", delivered)
+	}
+	// Stable across two polls, but the partner appends again during the download.
+	grow := true
+	f.onStat = func(f *fake, p string) {
+		if grow {
+			grow = false
+			f.mu.Lock()
+			f.files[p], f.mtime[p] = "partial and more", time.Unix(1_700_000_120, 0)
+			f.mu.Unlock()
+		}
+	}
+	poll()
+	if len(delivered) != 0 || !f.has("/out/a.edi") {
+		t.Fatalf("took a file that changed during the download: %v", delivered)
+	}
+	f.onStat = nil
+	poll() // new size seen once
+	poll() // stable: taken
+	if len(delivered) != 1 || delivered[0].Size != int64(len("partial and more")) || f.has("/out/a.edi") {
+		t.Fatalf("delivered %v", delivered)
+	}
+}
+
+// Review finding 3: once the rename succeeded, the push is delivered, even if the partner
+// takes the file before the confirmation.
+func TestPushCountsASuccessfulRenameAsDelivered(t *testing.T) {
+	f := newFake(nil)
+	f.consumeOnRename = true
+	a := &archive.Memory{}
+	p := &Pusher{Dial: f.dial, Dir: "/in", Archive: a, Retry: fastRetry}
+	d, err := p.Push(t.Context(), "orders.edi", put(t, a, "content"))
+	if err != nil || d.Attempts != 1 {
+		t.Fatalf("got %+v, %v; want one delivered attempt", d, err)
+	}
+}
+
+// Review finding 4: temporary names are unique and created exclusively, so concurrent or
+// retried uploads never truncate each other, and failures leave no temporary file.
+func TestSFTPConcurrentPushesAndFailuresLeaveOneCleanFile(t *testing.T) {
+	cfg, f := startSFTP(t)
+	dial := dialer(t, cfg)
+	a := &archive.Memory{}
+	ref := put(t, a, strings.Repeat("UNH+1+ORDERS'", 1000))
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			p := &Pusher{Dial: dial, Dir: "/", Archive: a, Retry: fastRetry}
+			if _, err := p.Push(t.Context(), "orders.edi", ref); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	f.failRenames.Store(10)
+	p := &Pusher{Dial: dial, Dir: "/", Archive: a, Retry: fastRetry}
+	if _, err := p.Push(t.Context(), "other.edi", ref); err == nil {
+		t.Fatal("rename failures not reported")
+	}
+	files := remoteFiles(t, dial, "/")
+	if len(files) != 1 || len(files["orders.edi"]) != 13000 {
+		names := make([]string, 0, len(files))
+		for n := range files {
+			names = append(names, n)
+		}
+		t.Fatalf("remote holds %v, want only orders.edi", names)
+	}
+
+	s, closeSession, err := open(t.Context(), dial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeSession()
+	if _, err := s.Create("/orders.edi"); err == nil {
+		t.Fatal("Create replaced an existing file")
+	}
+}
+
+// Review finding 7: a wrong password is not retried (it could lock the account).
+func TestSFTPAuthenticationFailureIsPermanent(t *testing.T) {
+	cfg, _ := startSFTP(t)
+	d, err := cfg.Dialer(func(string) string { return "wrong" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &archive.Memory{}
+	res, err := (&Pusher{Dial: d, Dir: "/", Archive: a, Retry: fastRetry}).Push(t.Context(), "x.edi", put(t, a, "x"))
+	if err == nil || res.Attempts != 1 || !retry.IsPermanent(err) {
+		t.Fatalf("got %+v, %v; want one permanent failure", res, err)
+	}
+}
+
+// Review finding 6: a server that accepts the connection and never answers does not block
+// the dial beyond the timeout.
+func TestSFTPHandshakeIsBounded(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			defer func() { _ = c.Close() }()
+		}
+	}()
+	cfg := SFTPConfig{Host: "127.0.0.1", Port: ln.Addr().(*net.TCPAddr).Port, User: "u", Password: secret.Ref{Env: "TEST_PASSWORD"},
+		HostKeyFingerprint: "SHA256:x", Timeout: 200 * time.Millisecond}
+	d := dialer(t, cfg)
+	start := time.Now()
+	if _, err := d(t.Context()); err == nil {
+		t.Fatal("handshake with a silent server succeeded")
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("handshake took %v", elapsed)
+	}
+}
+
+func TestClassifyMarksUnfixableErrorsPermanent(t *testing.T) {
+	permanent := []error{
+		&textproto.Error{Code: 530, Msg: "Login incorrect"},
+		notExist(&textproto.Error{Code: 550, Msg: "No such file"}),
+		&sftp.StatusError{Code: uint32(sftp.ErrSSHFxPermissionDenied)},
+		fmt.Errorf("ssh: handshake failed: %w", ErrHostKey),
+		fs.ErrNotExist,
+	}
+	for _, err := range permanent {
+		if !retry.IsPermanent(classify(err)) {
+			t.Errorf("%v: not permanent", err)
+		}
+	}
+	for _, err := range []error{&textproto.Error{Code: 421, Msg: "busy"}, io.ErrUnexpectedEOF, context.DeadlineExceeded} {
+		if retry.IsPermanent(classify(err)) {
+			t.Errorf("%v: permanent", err)
+		}
+	}
+	if !errors.Is(notExist(&textproto.Error{Code: 550}), fs.ErrNotExist) {
+		t.Error("550 is not fs.ErrNotExist")
+	}
+}
+
+func TestRunStopsOnAPermanentConnectionFailure(t *testing.T) {
+	cfg, _ := startSFTP(t)
+	d, err := cfg.Dialer(func(string) string { return "wrong" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &Poller{Endpoint: "e", Dial: d, Dir: "/", Archive: &archive.Memory{}, Leases: &lease.Memory{}, Owner: "r1",
+		Deliver: func(context.Context, Received) error { return nil }}
+	var reported int
+	done := make(chan error, 1)
+	go func() { done <- p.Run(t.Context(), time.Millisecond, func(error) { reported++ }) }()
+	select {
+	case err := <-done:
+		if !retry.IsPermanent(err) || reported != 1 {
+			t.Fatalf("got %v after %d reports", err, reported)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run kept polling with a wrong password")
+	}
+}
