@@ -506,9 +506,18 @@ importers:
       '@libredi/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
+      '@libredi/mapping':
+        specifier: workspace:*
+        version: link:../../packages/mapping
       '@libredi/service-kit':
         specifier: workspace:*
         version: link:../../packages/service-kit
+      ajv:
+        specifier: 'catalog:'
+        version: 8.20.0
+      ajv-formats:
+        specifier: 'catalog:'
+        version: 3.0.1(ajv@8.20.0)
       fastify:
         specifier: 'catalog:'
         version: 5.12.8
@@ -522,12 +531,6 @@ importers:
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.5
-      ajv:
-        specifier: 'catalog:'
-        version: 8.20.0
-      ajv-formats:
-        specifier: 'catalog:'
-        version: 3.0.1(ajv@8.20.0)
       esbuild:
         specifier: 'catalog:'
         version: 0.28.2

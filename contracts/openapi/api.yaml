@@ -32,6 +32,8 @@ tags:
     description: API tokens and the identity of the caller.
   - name: messages
     description: Files received from partners or the ERP, and their processing.
+  - name: configuration
+    description: Partners, endpoints, mappings and flows, configured in test and promoted to production.
 security:
   - bearerToken: []
 paths:
@@ -166,6 +168,406 @@ paths:
       responses:
         "204":
           description: The token is revoked.
+        default:
+          $ref: "#/components/responses/Problem"
+  /environments:
+    get:
+      operationId: listEnvironments
+      tags: [configuration]
+      summary: List the environments
+      x-libredi-role: viewer
+      responses:
+        "200":
+          description: The environments, test first.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnvironmentList"
+        default:
+          $ref: "#/components/responses/Problem"
+  /partners:
+    get:
+      operationId: listPartners
+      tags: [configuration]
+      summary: List the partners
+      x-libredi-role: viewer
+      responses:
+        "200":
+          description: Every partner, by name.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PartnerList"
+        default:
+          $ref: "#/components/responses/Problem"
+    post:
+      operationId: createPartner
+      tags: [configuration]
+      summary: Create a partner
+      description: |
+        A partner is the same in every environment. An identifier names one partner only (409 otherwise).
+      x-libredi-role: admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NewPartner"
+      responses:
+        "201":
+          description: The partner.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Partner"
+        default:
+          $ref: "#/components/responses/Problem"
+  /partners/{id}:
+    patch:
+      operationId: updatePartner
+      tags: [configuration]
+      summary: Change a partner
+      description: |
+        Identifiers, when given, replace the current ones. A partner is deactivated, never deleted:
+        messages refer to it.
+      x-libredi-role: admin
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PartnerUpdate"
+      responses:
+        "200":
+          description: The partner as changed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Partner"
+        default:
+          $ref: "#/components/responses/Problem"
+  /environments/{environment}/endpoints:
+    get:
+      operationId: listEndpoints
+      tags: [configuration]
+      summary: List the endpoints of an environment
+      x-libredi-role: viewer
+      parameters:
+        - name: environment
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^[a-z][a-z0-9-]{0,31}$"
+      responses:
+        "200":
+          description: The endpoints, by name.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EndpointList"
+        default:
+          $ref: "#/components/responses/Problem"
+    post:
+      operationId: createEndpoint
+      tags: [configuration]
+      summary: Create an endpoint
+      description: |
+        Settings never hold a secret: name it, and let the deployment provide it. Endpoints are
+        configured in each environment, production included: promotion finds them by name.
+      x-libredi-role: admin
+      parameters:
+        - name: environment
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^[a-z][a-z0-9-]{0,31}$"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NewEndpoint"
+      responses:
+        "201":
+          description: The endpoint.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Endpoint"
+        default:
+          $ref: "#/components/responses/Problem"
+  /environments/{environment}/endpoints/{id}:
+    patch:
+      operationId: updateEndpoint
+      tags: [configuration]
+      summary: Change an endpoint
+      x-libredi-role: admin
+      parameters:
+        - name: environment
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^[a-z][a-z0-9-]{0,31}$"
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EndpointUpdate"
+      responses:
+        "200":
+          description: The endpoint as changed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Endpoint"
+        default:
+          $ref: "#/components/responses/Problem"
+  /mappings:
+    get:
+      operationId: listMappings
+      tags: [configuration]
+      summary: List the mappings
+      x-libredi-role: viewer
+      responses:
+        "200":
+          description: Every mapping, by name.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MappingList"
+        default:
+          $ref: "#/components/responses/Problem"
+    post:
+      operationId: createMapping
+      tags: [configuration]
+      summary: Create a mapping
+      x-libredi-role: admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NewMapping"
+      responses:
+        "201":
+          description: The mapping, without any version yet.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Mapping"
+        default:
+          $ref: "#/components/responses/Problem"
+  /mappings/{id}/versions:
+    get:
+      operationId: listMappingVersions
+      tags: [configuration]
+      summary: List the versions of a mapping
+      x-libredi-role: viewer
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The versions, newest first.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MappingVersionList"
+        default:
+          $ref: "#/components/responses/Problem"
+    post:
+      operationId: createMappingVersion
+      tags: [configuration]
+      summary: Add a version to a mapping
+      description: |
+        The document must follow contracts/mapping/mapping.schema.json and its expressions must
+        compile (400 otherwise). Versions are numbered by the service and never change: a change is
+        a new version.
+      x-libredi-role: admin
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NewMappingVersion"
+      responses:
+        "201":
+          description: The new version, a draft.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MappingVersion"
+        default:
+          $ref: "#/components/responses/Problem"
+  /mappings/{id}/versions/{version}:
+    get:
+      operationId: getMappingVersion
+      tags: [configuration]
+      summary: Read a version of a mapping
+      x-libredi-role: viewer
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: version
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^[1-9][0-9]{0,8}$"
+      responses:
+        "200":
+          description: The version, with its document.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MappingVersion"
+        default:
+          $ref: "#/components/responses/Problem"
+  /environments/{environment}/flows:
+    get:
+      operationId: listFlows
+      tags: [configuration]
+      summary: List the flows of an environment
+      x-libredi-role: viewer
+      parameters:
+        - name: environment
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^[a-z][a-z0-9-]{0,31}$"
+      responses:
+        "200":
+          description: The flows, by name.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FlowList"
+        default:
+          $ref: "#/components/responses/Problem"
+    post:
+      operationId: createFlow
+      tags: [configuration]
+      summary: Create a flow
+      description: |
+        Flows are created and changed in a test environment; production receives them by promotion
+        only (409 otherwise).
+      x-libredi-role: admin
+      parameters:
+        - name: environment
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^[a-z][a-z0-9-]{0,31}$"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NewFlow"
+      responses:
+        "201":
+          description: The flow.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Flow"
+        default:
+          $ref: "#/components/responses/Problem"
+  /environments/{environment}/flows/{id}:
+    patch:
+      operationId: updateFlow
+      tags: [configuration]
+      summary: Change a flow
+      description: |
+        Refused in production (409): change the test flow, then promote it.
+      x-libredi-role: admin
+      parameters:
+        - name: environment
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^[a-z][a-z0-9-]{0,31}$"
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FlowUpdate"
+      responses:
+        "200":
+          description: The flow as changed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Flow"
+        default:
+          $ref: "#/components/responses/Problem"
+  /environments/{environment}/flows/{id}/promotion:
+    post:
+      operationId: promoteFlow
+      tags: [configuration]
+      summary: Promote a flow to production
+      description: |
+        Runs the fixtures of every mapping version of the flow. If one fails, or a field has low
+        confidence, nothing changes and the answer is 422 with the report in `promotion`.
+        Otherwise the versions are frozen (promoted) and the flow is copied to production, its
+        endpoints found by name there: the production flow with the same partner, direction and
+        message is replaced, or created.
+      x-libredi-role: admin
+      parameters:
+        - name: environment
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^[a-z][a-z0-9-]{0,31}$"
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The production flow, and the fixtures that passed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PromotionResult"
         default:
           $ref: "#/components/responses/Problem"
   /messages:
@@ -485,6 +887,453 @@ components:
         secret:
           type: string
           description: The full token, to send as a bearer token. Shown once.
+    Environment:
+      type: object
+      required: [key, name, isProduction]
+      additionalProperties: false
+      properties:
+        key:
+          type: string
+          pattern: "^[a-z][a-z0-9-]{0,31}$"
+        name:
+          type: string
+        isProduction:
+          type: boolean
+    EnvironmentList:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Environment"
+    PartnerIdentifier:
+      type: object
+      description: How a partner is named in messages, such as a GLN or an EDIFACT identifier with its qualifier.
+      required: [scheme, qualifier, value]
+      additionalProperties: false
+      properties:
+        scheme:
+          type: string
+          enum: [gln, siret, duns, edifact, x12, other]
+        qualifier:
+          type: string
+          maxLength: 4
+          description: The EDIFACT qualifier (14 for a GLN, ZZ...), empty when the scheme has none.
+        value:
+          type: string
+          minLength: 1
+          maxLength: 35
+    Partner:
+      type: object
+      required: [id, name, active, identifiers, createdAt, updatedAt]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        active:
+          type: boolean
+        identifiers:
+          type: array
+          items:
+            $ref: "#/components/schemas/PartnerIdentifier"
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    PartnerList:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Partner"
+    NewPartner:
+      type: object
+      required: [name]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        identifiers:
+          type: array
+          maxItems: 50
+          items:
+            $ref: "#/components/schemas/PartnerIdentifier"
+    PartnerUpdate:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        active:
+          type: boolean
+        identifiers:
+          type: array
+          maxItems: 50
+          items:
+            $ref: "#/components/schemas/PartnerIdentifier"
+    EndpointKind:
+      type: string
+      enum: [sftp-folder, sftp-remote, ftp-remote, as2, http-webhook, mailbox, local-folder]
+    Endpoint:
+      type: object
+      required: [id, environment, partnerId, name, kind, settings, enabled, createdAt, updatedAt]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        environment:
+          type: string
+        partnerId:
+          type: [string, "null"]
+          description: Null for an endpoint of the ERP.
+        name:
+          type: string
+        kind:
+          $ref: "#/components/schemas/EndpointKind"
+        settings:
+          type: object
+        enabled:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    EndpointList:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Endpoint"
+    NewEndpoint:
+      type: object
+      required: [name, kind]
+      additionalProperties: false
+      properties:
+        partnerId:
+          type: [string, "null"]
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        kind:
+          $ref: "#/components/schemas/EndpointKind"
+        settings:
+          type: object
+        enabled:
+          type: boolean
+    EndpointUpdate:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        settings:
+          type: object
+        enabled:
+          type: boolean
+    Mapping:
+      type: object
+      required: [id, name, latestVersion, createdAt]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        latestVersion:
+          type: [integer, "null"]
+        createdAt:
+          type: string
+          format: date-time
+    MappingList:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Mapping"
+    NewMapping:
+      type: object
+      required: [name]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+    MappingVersion:
+      type: object
+      required: [mappingId, version, status, sha256, document, createdAt, promotedAt]
+      additionalProperties: false
+      properties:
+        mappingId:
+          type: string
+        version:
+          type: integer
+          minimum: 1
+        status:
+          type: string
+          description: draft can be used in test; promoted is frozen and usable in production; retired is kept for replays.
+          enum: [draft, promoted, retired]
+        sha256:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+          description: SHA-256 of the canonical JSON text of the document.
+        document:
+          type: object
+          description: The mapping (contracts/mapping).
+        createdAt:
+          type: string
+          format: date-time
+        promotedAt:
+          type: [string, "null"]
+          format: date-time
+    MappingVersionList:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/MappingVersion"
+    NewMappingVersion:
+      type: object
+      required: [document]
+      additionalProperties: false
+      properties:
+        document:
+          type: object
+    FlowMapping:
+      type: object
+      description: A mapping version of a flow's chain, in the order they run.
+      required: [mappingId, version]
+      additionalProperties: false
+      properties:
+        mappingId:
+          type: string
+        version:
+          type: integer
+          minimum: 1
+    Flow:
+      type: object
+      required:
+        [id, environment, partnerId, name, direction, syntax, messageType, messageVersion, associationCode, sourceEndpointId, destinationEndpointId, validation, acknowledgement, settings, enabled, mappings, createdAt, updatedAt]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        environment:
+          type: string
+        partnerId:
+          type: string
+        name:
+          type: string
+        direction:
+          type: string
+          enum: [inbound, outbound]
+        syntax:
+          type: string
+          enum: [edifact, x12]
+        messageType:
+          type: string
+          pattern: "^[A-Z0-9]{1,6}$"
+        messageVersion:
+          type: string
+          minLength: 1
+          maxLength: 17
+        associationCode:
+          type: string
+        sourceEndpointId:
+          type: [string, "null"]
+        destinationEndpointId:
+          type: [string, "null"]
+        validation:
+          type: string
+          enum: [strict, lenient]
+        acknowledgement:
+          type: string
+          enum: [none, contrl]
+        settings:
+          type: object
+        enabled:
+          type: boolean
+        mappings:
+          type: array
+          items:
+            $ref: "#/components/schemas/FlowMapping"
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    FlowList:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Flow"
+    NewFlow:
+      type: object
+      required: [partnerId, name, direction, messageType, messageVersion, mappings]
+      additionalProperties: false
+      properties:
+        partnerId:
+          type: string
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        direction:
+          type: string
+          enum: [inbound, outbound]
+        syntax:
+          type: string
+          enum: [edifact, x12]
+        messageType:
+          type: string
+          pattern: "^[A-Z0-9]{1,6}$"
+        messageVersion:
+          type: string
+          minLength: 1
+          maxLength: 17
+        associationCode:
+          type: string
+          maxLength: 35
+        sourceEndpointId:
+          type: [string, "null"]
+        destinationEndpointId:
+          type: [string, "null"]
+        validation:
+          type: string
+          enum: [strict, lenient]
+        acknowledgement:
+          type: string
+          enum: [none, contrl]
+        settings:
+          type: object
+        enabled:
+          type: boolean
+        mappings:
+          type: array
+          maxItems: 10
+          items:
+            $ref: "#/components/schemas/FlowMapping"
+    FlowUpdate:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        sourceEndpointId:
+          type: [string, "null"]
+        destinationEndpointId:
+          type: [string, "null"]
+        validation:
+          type: string
+          enum: [strict, lenient]
+        acknowledgement:
+          type: string
+          enum: [none, contrl]
+        settings:
+          type: object
+        enabled:
+          type: boolean
+        mappings:
+          type: array
+          maxItems: 10
+          items:
+            $ref: "#/components/schemas/FlowMapping"
+    FixtureResult:
+      type: object
+      required: [name, passed, differences, error]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+        passed:
+          type: boolean
+        differences:
+          type: array
+          description: How the output differs from what the fixture expects, one line each.
+          items:
+            type: string
+        error:
+          type: [string, "null"]
+          description: The error of the mapping on this fixture, if it failed.
+    MappingCheck:
+      type: object
+      required: [mappingId, name, version, fixtures, lowConfidence]
+      additionalProperties: false
+      properties:
+        mappingId:
+          type: string
+        name:
+          type: string
+        version:
+          type: integer
+        fixtures:
+          type: array
+          items:
+            $ref: "#/components/schemas/FixtureResult"
+        lowConfidence:
+          type: array
+          description: Fields of low confidence, which block promotion until reviewed.
+          items:
+            type: string
+    PromotionReport:
+      type: object
+      required: [passed, mappings, problems]
+      additionalProperties: false
+      properties:
+        passed:
+          type: boolean
+        mappings:
+          type: array
+          items:
+            $ref: "#/components/schemas/MappingCheck"
+        problems:
+          type: array
+          description: What else stops the promotion, such as an endpoint missing in production.
+          items:
+            type: string
+    PromotionResult:
+      type: object
+      required: [flow, report]
+      additionalProperties: false
+      properties:
+        flow:
+          $ref: "#/components/schemas/Flow"
+        report:
+          $ref: "#/components/schemas/PromotionReport"
     Message:
       type: object
       required:
@@ -595,6 +1444,9 @@ components:
         requestId:
           type: string
           description: Identifier of the request, as in the X-Request-Id header.
+        promotion:
+          $ref: "#/components/schemas/PromotionReport"
+          description: Why a promotion was refused (status 422).
         errors:
           type: array
           description: Each part of the request that does not match the schema (status 400).
