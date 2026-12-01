@@ -17,7 +17,10 @@ import (
 // Claims go through pgmq.read; read_ct is the attempt. Extend, Complete, Release and
 // DeadLetter are statements on pgmq's own tables with read_ct in the WHERE, because
 // pgmq's functions take the message id only and would not fence a holder that lost its
-// lease. Leases have pgmq's one-second granularity on claim; extensions are exact.
+// lease. read_ct alone is the fence, as in @libredi/queue: every pgmq.read increments
+// it under a row lock, so a holder whose lease ran out still holds the job as long as
+// nobody claimed it again, and may finish it. Leases have pgmq's one-second granularity
+// on claim; extensions are exact.
 type Postgres struct {
 	Pool *pgxpool.Pool
 }
@@ -107,7 +110,7 @@ func (p *Postgres) setVT(ctx context.Context, c Claim, d time.Duration) (bool, e
 		return false, err
 	}
 	tag, err := p.Pool.Exec(ctx, "update "+q+` set vt = clock_timestamp() + make_interval(secs => $3)
-		where msg_id = $1 and read_ct = $2 and vt > clock_timestamp()`, id, c.Attempt, seconds(d))
+		where msg_id = $1 and read_ct = $2`, id, c.Attempt, seconds(d))
 	if err != nil {
 		return false, err
 	}
@@ -136,7 +139,7 @@ func archive(ctx context.Context, tx pgx.Tx, c Claim) (json.RawMessage, bool, er
 	}
 	var msg []byte
 	err = tx.QueryRow(ctx, `with moved as (
-		delete from `+q+` where msg_id = $1 and read_ct = $2 and vt > clock_timestamp()
+		delete from `+q+` where msg_id = $1 and read_ct = $2
 		returning msg_id, read_ct, enqueued_at, last_read_at, vt, message, headers)
 	insert into `+a+` (msg_id, read_ct, enqueued_at, last_read_at, vt, message, headers)
 	select msg_id, read_ct, enqueued_at, last_read_at, vt, message, headers from moved
@@ -147,7 +150,25 @@ func archive(ctx context.Context, tx pgx.Tx, c Claim) (json.RawMessage, bool, er
 	return msg, err == nil, err
 }
 
-// Complete implements Queue: the job moves to pgmq's archive table.
+// remove deletes a held claim, inside tx.
+func remove(ctx context.Context, tx pgx.Tx, c Claim) (bool, error) {
+	q, _, err := tables(c.Queue)
+	if err != nil {
+		return false, err
+	}
+	id, err := msgID(c)
+	if err != nil {
+		return false, err
+	}
+	tag, err := tx.Exec(ctx, "delete from "+q+" where msg_id = $1 and read_ct = $2", id, c.Attempt)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+// Complete implements Queue: the job is deleted, as @libredi/queue does by default, and
+// the outgoing messages (the transport.result) are sent in the same transaction.
 func (p *Postgres) Complete(ctx context.Context, c Claim, then ...Outgoing) (bool, error) {
 	if err := checkOutgoing(then); err != nil {
 		return false, err
@@ -155,7 +176,7 @@ func (p *Postgres) Complete(ctx context.Context, c Claim, then ...Outgoing) (boo
 	var done bool
 	err := pgx.BeginFunc(ctx, p.Pool, func(tx pgx.Tx) error {
 		var err error
-		if _, done, err = archive(ctx, tx, c); err != nil || !done {
+		if done, err = remove(ctx, tx, c); err != nil || !done {
 			return err
 		}
 		return sendAll(ctx, tx, then)
