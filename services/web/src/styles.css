@@ -211,3 +211,45 @@ h1:focus-visible,
 h2:focus-visible {
   outline: 3px solid var(--color-focus);
 }
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: end;
+}
+
+.row label {
+  display: grid;
+  gap: var(--space-1);
+}
+
+fieldset {
+  display: grid;
+  gap: var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+}
+
+ul.plain,
+ol.plain {
+  margin: 0;
+  padding-inline-start: 1.25rem;
+}
+
+.settings-list {
+  margin: 0;
+}
+
+.settings-list div {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.settings-list dt {
+  font-weight: 600;
+}
+
+.settings-list dd {
+  margin: 0;
+}
