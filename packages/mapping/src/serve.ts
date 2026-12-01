@@ -23,6 +23,15 @@ export interface HeapReply {
   readonly heap: number;
 }
 
+/** Asks a worker, thread or process, how many mappings it keeps compiled, for tests and metrics. */
+export interface StatsRequest {
+  readonly stats: true;
+}
+
+export interface StatsReply {
+  readonly stats: { readonly compiled: number };
+}
+
 /**
  * Compiled mappings kept by a worker, the least recently used dropped first, and its compilation
  * with it. A few dozen: a flow uses one or two mappings, and a compiled mapping weighs hundreds of
@@ -30,8 +39,18 @@ export interface HeapReply {
  */
 const CACHE_SIZE = 32;
 
+/** What a worker does with each message, a thread or a process alike. */
+export interface Handler {
+  run(job: Job): Promise<Reply>;
+  /** The answer to a {@link StatsRequest}. */
+  stats(): StatsReply;
+}
+
+export const isStatsRequest = (message: unknown): message is StatsRequest =>
+  typeof message === "object" && message !== null && "stats" in message;
+
 /** What a worker does with each job, a thread or a process alike. */
-export function createHandler(limits: Limits): (job: Job) => Promise<Reply> {
+export function createHandler(limits: Limits): Handler {
   const cache = new Map<string, CompiledMapping>();
   const compiled = (job: Job): CompiledMapping => {
     let mapping = cache.get(job.key);
@@ -46,11 +65,14 @@ export function createHandler(limits: Limits): (job: Job) => Promise<Reply> {
     cache.set(job.key, mapping);
     return mapping;
   };
-  return async (job) => {
-    try {
-      return { id: job.id, ok: true, output: await compiled(job).run(job.input) };
-    } catch (thrown) {
-      return { id: job.id, ok: false, error: toMappingError(thrown, null).toData() };
-    }
+  return {
+    async run(job) {
+      try {
+        return { id: job.id, ok: true, output: await compiled(job).run(job.input) };
+      } catch (thrown) {
+        return { id: job.id, ok: false, error: toMappingError(thrown, null).toData() };
+      }
+    },
+    stats: () => ({ stats: { compiled: cache.size } }),
   };
 }

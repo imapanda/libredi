@@ -8,6 +8,16 @@ import { example, exampleNames } from "./testing.ts";
 
 const one = (expression: string): Mapping => ({ fields: { a: { expression } } });
 
+/** A real mapping of the reference flows, as JSON, to parse again for each document. */
+const ordersMapping = JSON.stringify(
+  parse(
+    readFileSync(
+      new URL("../../../examples/flows/orders-to-csv/orders.mapping.yaml", import.meta.url),
+      "utf8",
+    ),
+  ),
+);
+
 describe.each(["thread", "process"] as const)("createMappingPool, isolation %s", (isolation) => {
   const pool = createMappingPool({ size: 2, limits: { timeoutMs: 300 }, memoryMb: 32, isolation });
   afterAll(() => pool.close());
@@ -191,17 +201,6 @@ describe("the key of a mapping", () => {
       parentPort.postMessage("ready");
     `)}`,
   );
-  const ordersMapping = JSON.stringify(
-    parse(
-      readFileSync(
-        new URL("../../../examples/flows/orders-to-csv/orders.mapping.yaml", import.meta.url),
-        "utf8",
-      ),
-    ),
-  );
-  // The heap of a worker goes up and down between collections (about 30 to 65 MiB here); the bound
-  // is under the 128 MiB of resourceLimits, which copies kept per request reached by the 179th.
-  const MiB = 1024 * 1024;
 
   it("is the SHA-256 of the canonical JSON, the same for a mapping parsed again or with its keys in another order", async () => {
     const pool = createMappingPool({ size: 1, workerUrl: keyWorker });
@@ -233,41 +232,50 @@ describe("the key of a mapping", () => {
       '{"a":{"c":null,"d":[2,{"x":2,"y":1}]},"b":1}',
     );
   });
-
-  it("keeps a worker within its memory over 400 requests of the same mapping, each parsed again", {
-    timeout: 60_000,
-  }, async () => {
-    // Before the key named the content, the 179th copy of this mapping ran out of 128 MiB.
-    const pool = createMappingPool({ size: 1 });
-    try {
-      const heaps: number[] = [];
-      for (let n = 1; n <= 400; n++) {
-        await pool.run(JSON.parse(ordersMapping) as Mapping, {});
-        if (n % 50 === 0) heaps.push(...(await pool.heapUsed()));
-      }
-      expect(heaps).toHaveLength(8); // one worker throughout: none was stopped
-      expect(Math.max(...heaps)).toBeLessThan(96 * MiB);
-    } finally {
-      await pool.close();
-    }
-  });
-
-  it("forgets the compilation of the least recently used mappings beyond a few dozen", {
-    timeout: 60_000,
-  }, async () => {
-    const pool = createMappingPool({ size: 1 });
-    try {
-      const base = JSON.parse(ordersMapping) as Mapping & { name: string };
-      const heaps: number[] = [];
-      for (let n = 1; n <= 300; n++) {
-        // A distinct mapping each time: the name is part of the content.
-        await pool.run({ ...base, name: `orders ${n}` } as Mapping, {});
-        if (n % 50 === 0) heaps.push(...(await pool.heapUsed()));
-      }
-      expect(heaps).toHaveLength(6);
-      expect(Math.max(...heaps)).toBeLessThan(96 * MiB);
-    } finally {
-      await pool.close();
-    }
-  });
 });
+
+// What a worker keeps compiled is counted, not its heap: the heap depends on when the garbage
+// collector runs and on the load of the machine (#339), the count does not. Threads and processes
+// keep the same cache (serve.ts), and answer the same request.
+describe.each(["thread", "process"] as const)(
+  "the cache of a worker, isolation %s",
+  (isolation) => {
+    it("keeps a worker within its memory over 400 requests of the same mapping, each parsed again", {
+      timeout: 60_000,
+    }, async () => {
+      // Before the key named the content, each copy was compiled and kept, and the 179th ran out of
+      // the 128 MiB of the worker: the run below then failed with OUT_OF_MEMORY.
+      const pool = createMappingPool({ size: 1, isolation });
+      try {
+        for (let n = 1; n <= 400; n++) {
+          await pool.run(JSON.parse(ordersMapping) as Mapping, {});
+          if (n % 50 === 0) expect(await pool.compiledMappings()).toEqual([1]);
+        }
+      } finally {
+        await pool.close();
+      }
+    });
+
+    it("forgets the compilation of the least recently used mappings beyond a few dozen", {
+      timeout: 60_000,
+    }, async () => {
+      const pool = createMappingPool({ size: 1, isolation });
+      try {
+        const base = JSON.parse(ordersMapping) as Mapping & { name: string };
+        const kept: number[] = [];
+        for (let n = 1; n <= 300; n++) {
+          // A distinct mapping each time: the name is part of the content.
+          await pool.run({ ...base, name: `orders ${n}` } as Mapping, {});
+          if (n % 50 === 0) kept.push(...(await pool.compiledMappings()));
+        }
+        // One worker throughout, which keeps the 32 it used last and no more (serve.ts).
+        expect(kept).toEqual([32, 32, 32, 32, 32, 32]);
+        // The one used again is kept, the least recently used is compiled again.
+        await pool.run({ ...base, name: "orders 300" } as Mapping, {});
+        expect(await pool.compiledMappings()).toEqual([32]);
+      } finally {
+        await pool.close();
+      }
+    });
+  },
+);

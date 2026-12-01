@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
 import { MappingError, type MappingErrorCode } from "./errors.ts";
 import { DEFAULT_LIMITS, type Limits, type Mapping } from "./evaluate.ts";
-import type { HeapReply, HeapRequest, Job, Reply } from "./serve.ts";
+import type { HeapReply, HeapRequest, Job, Reply, StatsReply, StatsRequest } from "./serve.ts";
 
 export interface PoolOptions {
   /** Most worker threads. Default: one per core the process may use. */
@@ -47,6 +47,8 @@ export interface MappingPool {
   close(): Promise<void>;
   /** The heap each running worker uses, in bytes: for metrics and tests. */
   heapUsed(): Promise<number[]>;
+  /** How many mappings each running worker keeps compiled: for metrics and tests. */
+  compiledMappings(): Promise<number[]>;
 }
 
 /** JSON with the keys of every object sorted: equal mappings give the same text. */
@@ -78,7 +80,12 @@ interface Runner {
   unref(): void;
   /** The heap the worker uses, in bytes. */
   heapUsed(): Promise<number>;
+  /** How many mappings the worker keeps compiled. */
+  compiledMappings(): Promise<number>;
 }
+
+const isStatsReply = (message: unknown): message is StatsReply =>
+  typeof message === "object" && message !== null && "stats" in message;
 
 interface Events {
   message(reply: Reply | "ready"): void;
@@ -144,7 +151,12 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
       workerData: limits,
       resourceLimits: { maxOldGenerationSizeMb: memoryMb },
     });
-    worker.on("message", events.message);
+    // Answers to stats requests come in the order they were asked, between the replies to jobs.
+    const statsAsked: ((compiled: number) => void)[] = [];
+    worker.on("message", (message: Reply | "ready" | StatsReply) => {
+      if (isStatsReply(message)) statsAsked.shift()?.(message.stats.compiled);
+      else events.message(message);
+    });
     worker.on("error", (error: NodeJS.ErrnoException) => {
       events.failure(
         error.code === "ERR_WORKER_OUT_OF_MEMORY"
@@ -163,6 +175,11 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
       ref: () => worker.ref(),
       unref: () => worker.unref(),
       heapUsed: async () => (await worker.getHeapStatistics()).used_heap_size,
+      compiledMappings: () =>
+        new Promise((resolve) => {
+          statsAsked.push(resolve);
+          worker.postMessage({ stats: true } satisfies StatsRequest);
+        }),
     };
   };
 
@@ -181,10 +198,23 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
     });
     // The heap is asked over the same channel as the jobs; its answers are told apart by their shape.
     const heapAsked: ((bytes: number) => void)[] = [];
-    child.on("message", (message: Reply | "ready" | HeapReply) => {
+    const statsAsked: ((compiled: number) => void)[] = [];
+    child.on("message", (message: Reply | "ready" | HeapReply | StatsReply) => {
       if (typeof message === "object" && "heap" in message) heapAsked.shift()?.(message.heap);
+      else if (isStatsReply(message)) statsAsked.shift()?.(message.stats.compiled);
       else events.message(message);
     });
+    /** Sends a request over the channel; the answer reaches the first of `asked`. */
+    const ask = <T>(asked: ((value: T) => void)[], request: HeapRequest | StatsRequest) =>
+      new Promise<T>((resolve, reject) => {
+        asked.push(resolve);
+        child.send(request, (error) => {
+          if (error) {
+            asked.splice(asked.indexOf(resolve), 1);
+            reject(error);
+          }
+        });
+      });
     child.on("error", (error) => {
       events.failure(failure("WORKER_FAILED", `The worker process failed: ${error.message}`));
     });
@@ -219,16 +249,8 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
         child.unref();
         child.channel?.unref();
       },
-      heapUsed: () =>
-        new Promise((resolve, reject) => {
-          heapAsked.push(resolve);
-          child.send("heap" satisfies HeapRequest, (error) => {
-            if (error) {
-              heapAsked.splice(heapAsked.indexOf(resolve), 1);
-              reject(error);
-            }
-          });
-        }),
+      heapUsed: () => ask(heapAsked, "heap"),
+      compiledMappings: () => ask(statsAsked, { stats: true }),
     };
   };
 
@@ -317,6 +339,20 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
           slot.worker.ref();
           try {
             return await slot.worker.heapUsed();
+          } finally {
+            if (slot.current === undefined) slot.worker.unref();
+          }
+        }),
+      );
+    },
+
+    async compiledMappings() {
+      return Promise.all(
+        [...slots].map(async (slot) => {
+          // An idle worker is unref'd: keep the process up until it answers.
+          slot.worker.ref();
+          try {
+            return await slot.worker.compiledMappings();
           } finally {
             if (slot.current === undefined) slot.worker.unref();
           }
