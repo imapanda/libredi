@@ -1,0 +1,82 @@
+# AS2 spike: a Go prototype
+
+Status: **prototype**, for the interoperability spike of M8 (#167). It prepares a decision
+that belongs to the founder: ADR 3 keeps Libredi's own `as2-gateway` only if it passes the
+interoperability gate against OpenAS2 (and phase2 and mendelson, #167); otherwise Libredi
+runs OpenAS2 (GPL-3.0) as an unmodified container. Nothing here wires AS2 into a service.
+
+ADR 3 speaks of "our own TypeScript service"; ADR 10 leaves the language open ("our own
+(TypeScript or Go) or OpenAS2"). This prototype is in Go, next to the other transports of
+`services/connectors`, because its S/MIME and HTTP pieces are the same kind of code. If the
+gate passes, where the gateway lives is part of the decision.
+
+## What the prototype does
+
+`services/connectors/internal/as2`, about 950 lines with its tests:
+
+| RFC 4130 feature | Done |
+| --- | --- |
+| Sending over HTTP with the AS2 headers (`AS2-Version: 1.2`, `AS2-From`, `AS2-To` quoted when they contain spaces, `Message-ID`, `Disposition-Notification-To`, `-Options`) | yes |
+| Content as a MIME entity, signed (`multipart/signed`, detached PKCS#7, SHA-256), then encrypted (`application/pkcs7-mime`, enveloped data, AES-256-CBC), binary over HTTP | yes |
+| Receiving: decryption, signature checked against the partner's **pinned** certificate, content and file name extracted (binary or base64 transfer encoding) | yes |
+| MIC (`Received-Content-MIC`): SHA-256 of the signed entity, headers and body, as received | yes |
+| Synchronous MDN (`multipart/report`, `message/disposition-notification`), signed when the sender asks for it; the sender checks its signature, its `Original-Message-ID`, its disposition and its MIC | yes |
+| Dispositions: `processed`, `processed/warning: duplicate-document`, `processed/error:` `decryption-failed`, `authentication-failed`, `integrity-check-failed`, `insufficient-message-security`, `unexpected-processing-error` | yes |
+| Duplicates by `Message-ID` per partner: delivered once, acknowledged again | yes, in memory |
+| Unknown `AS2-From` or `AS2-To`: refused with 403 and no MDN | yes |
+
+Cryptography: `go.mozilla.org/pkcs7` v0.10.0 (MIT), the PKCS#7/CMS library most Go S/MIME
+code uses, maintained by Mozilla, with SHA-256 signatures and AES-CBC and AES-GCM
+enveloped data. The alternative fork `github.com/smallstep/pkcs7` (MIT) has the same API.
+
+## How it was tested
+
+No Docker tonight, so not against OpenAS2 yet. RFC 4130 publishes no test vectors, and
+Drummond's AS2 test suites are not public. Instead:
+
+- **Itself**, over HTTP: a message sent and acknowledged with a signed MDN whose MIC
+  matches; a duplicate delivered once and acknowledged as `duplicate-document`; a
+  signature made with another key (`authentication-failed`); damaged ciphertext
+  (`decryption-failed` or `integrity-check-failed`, depending on what breaks); a message
+  not encrypted (`insufficient-message-security`); an unknown partner (403); an MDN with
+  the wrong MIC refused by the sender.
+- **OpenSSL, an independent S/MIME implementation**, both ways (the tests run where
+  `openssl` is installed, which includes the CI runners): `openssl smime -decrypt` and
+  `-verify` read what the prototype sends; the prototype receives, verifies and
+  acknowledges a message that `openssl smime -sign -binary -md sha256` then
+  `-encrypt -aes256` produced.
+
+## What is left before the interop test
+
+- **Compression** (RFC 5402, `application/pkcs7-mime; smime-type=compressed-data`), which
+  the matrix of #167 includes.
+- **Asynchronous MDN** (`Receipt-Delivery-Option`): the receiver posts the MDN later to a
+  URL of the sender, with retries; the sender matches it to the message.
+- **Algorithm choice per partner**: SHA-1 and 3DES for old stations, SHA-384/512, and the
+  `micalg` the sender asks for; the prototype signs SHA-256 and encrypts AES-256-CBC only.
+- **Unsigned or unencrypted messages** when a partner agreement allows them; the
+  prototype requires both.
+- **Content-Transfer-Encoding** of the signed entity: some stations base64 the content;
+  receiving handles it, sending always uses binary.
+- **Certificates**: chains to a CA rather than pinned self-signed certificates, rollover
+  with two certificates per partner, and keys in the database (#168).
+- **State**: duplicates and MDNs in PostgreSQL so that receivers stay stateless, with N
+  replicas behind a load balancer.
+- **The interop matrix itself**: OpenAS2, phase2 and mendelson in Compose, both
+  directions, each feature above, automated in CI (#167).
+
+## Risks
+
+- **The pkcs7 library keeps the content cipher in a global variable**, DES by default; the
+  prototype sets AES-256-CBC under a lock before each encryption. A library with an
+  explicit option, or a small wrapper of our own, would be safer in a service.
+- **S/MIME canonicalisation**: signatures are over exact bytes. Stations differ on line
+  endings, header folding and transfer encodings; the OpenSSL tests cover the common
+  binary case only. This is where interop usually fails, and what the matrix must test.
+- **MIC rules** differ between implementations when a message is not signed (MIC over the
+  content only) or uses another `micalg`.
+- **Old algorithms**: partners on SHA-1 or 3DES need them accepted per partner without
+  weakening the default.
+- **Maintenance**: AS2 is security-sensitive and partner-facing; owning it means owning its
+  interop bugs. OpenAS2 has years of field use. This weighs on the founder's decision as
+  much as the test result.
