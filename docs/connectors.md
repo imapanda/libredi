@@ -137,30 +137,6 @@ endpoint in the console) and the kinds
 the alerts of the platform take endpoint incidents. `libredi_connector_certificate_days_left`
 gives the days left per endpoint.
 
-## Certificates and host keys
-
-Every 12 hours (`certificateCheck.interval`; `certificateCheck.off` turns it off), under a
-lease so that one replica checks, the service connects to each endpoint without logging
-in and reads:
-
-- the TLS certificate of FTPS servers (explicit or implicit), webhook receivers (HTTPS)
-  and mail servers (SMTP and IMAP, STARTTLS or implicit TLS), verified as a real
-  connection verifies it: it alerts **30, 7 and 1 days** before the certificate expires
-  (once per certificate and threshold), when it has expired, and when it is not trusted
-  (unknown authority, wrong name);
-- the SSH host key of SFTP servers, compared with the pinned one: a different key alerts
-  once, since the transfers already refuse it.
-
-An endpoint that cannot be reached is logged, not alerted: its polls and deliveries
-already fail. The alerts use the envelope of `contracts/alerts` (`type: libredi.alert`,
-`version`, a stable `id`, `kind`, `environment`, `since`, `summary`) with an endpoint as
-subject (`endpointId`, `notAfter`, `daysLeft`, `hostKeyFingerprint`, a `link` to the
-endpoint in the console) and the kinds
-`certificate-expiring`, `certificate-expired`, `certificate-untrusted` and
-`host-key-changed`; they are written as error log lines until
-the alerts of the platform take endpoint incidents. `libredi_connector_certificate_days_left`
-gives the days left per endpoint.
-
 ## Observability
 
 The connectors follow the conventions of the TypeScript services (`docs/observability.md`):
