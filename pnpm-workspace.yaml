@@ -13,12 +13,14 @@ catalog:
   "@modelcontextprotocol/server": 2.4.0
   "@seriousme/openapi-schema-validator": 2.11.0
   "@types/node": 26.6.5
+  "@types/pg": 8.23.1
   ajv: 8.20.0
   ajv-formats: 3.0.1
   esbuild: 0.28.2
   fast-check: 4.10.2
   json-schema-to-typescript: 16.0.0
   jsonata: 2.2.2
+  pg: 8.23.1
   typescript: 7.0.2
   vitest: 4.1.12
   yaml: 2.9.1
