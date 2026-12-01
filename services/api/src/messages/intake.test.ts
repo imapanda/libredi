@@ -361,7 +361,12 @@ describe("POST /messages/archived", () => {
     const operator = (await tokens.create({ name: "connectors", role: "operator" })).secret;
     const viewer = (await tokens.create({ name: "reader", role: "viewer" })).secret;
     const archive = new MemoryIntakeArchive();
-    const intake = new IntakeService({ archive });
+    // Endpoint 7 is a partner's (p1), endpoint 8 the ERP's.
+    const endpoints = {
+      endpoint: async (_environment: string, id: string) =>
+        id === "7" ? { partnerId: "p1" } : id === "8" ? { partnerId: null } : undefined,
+    };
+    const intake = new IntakeService({ archive, endpoints });
     const app = buildApp({ tokens, intake });
     const record = (payload: object, token = operator) =>
       app.inject({
@@ -418,6 +423,43 @@ describe("POST /messages/archived", () => {
     const wrongSize = await record(reference({ size: FILE.byteLength + 1 }));
     expect(wrongSize.statusCode).toBe(422);
     expect(wrongSize.json().detail).toMatch(/bytes, not/);
+  });
+
+  it("takes the direction from the endpoint: a partner's is inbound, the ERP's outbound", async () => {
+    const { archive, record } = await setup();
+    await archive.put(FILE);
+    const fromPartner = (await record(reference({ idempotencyKey: "a" }))).json();
+    expect(fromPartner).toMatchObject({ direction: "inbound", partnerId: "p1", endpointId: "7" });
+    const fromErp = (await record(reference({ idempotencyKey: "b", endpointId: "8" }))).json();
+    expect(fromErp).toMatchObject({ direction: "outbound", partnerId: null, endpointId: "8" });
+    // The same bytes in the other direction are not a duplicate: directions are kept apart.
+    expect(fromErp.state).toBe("received");
+    const noEndpoint = (
+      await record(reference({ idempotencyKey: "c", endpointId: undefined }))
+    ).json();
+    expect(noEndpoint).toMatchObject({ direction: "inbound", endpointId: null });
+  });
+
+  it("refuses a partner other than the one of the endpoint, and keeps the one named for the ERP", async () => {
+    const { archive, record } = await setup();
+    await archive.put(FILE);
+    const wrong = await record(reference({ idempotencyKey: "w", partnerId: "p2" }));
+    expect(wrong.statusCode).toBe(422);
+    expect(wrong.json().detail).toBe("Endpoint 7 belongs to partner p1, not p2.");
+    const same = await record(reference({ idempotencyKey: "s", partnerId: "p1" }));
+    expect(same.json()).toMatchObject({ direction: "inbound", partnerId: "p1" });
+    const forPartner = await record(
+      reference({ idempotencyKey: "e", endpointId: "8", partnerId: "p2" }),
+    );
+    expect(forPartner.json()).toMatchObject({ direction: "outbound", partnerId: "p2" });
+  });
+
+  it("refuses an endpoint the environment does not have, with 422", async () => {
+    const { archive, record } = await setup();
+    await archive.put(FILE);
+    const response = await record(reference({ endpointId: "99" }));
+    expect(response.statusCode).toBe(422);
+    expect(response.json().detail).toMatch(/no endpoint 99/);
   });
 
   it("needs the operator role and a valid reference", async () => {

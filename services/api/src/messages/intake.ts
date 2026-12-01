@@ -1,10 +1,12 @@
 import {
   type DuplicateCheck,
+  type EndpointDirectory,
   type IntakeArchive,
   MESSAGES_QUEUE,
   MemoryDuplicateCheck,
   MemoryIntakeArchive,
   MemoryProcessingQueue,
+  NO_ENDPOINTS,
   type ProcessingQueue,
   sha256Of,
 } from "./ports.ts";
@@ -44,7 +46,7 @@ function isJobEnvironment(environment: string): environment is "test" | "product
   return environment === "test" || environment === "production";
 }
 
-/** A reference to the archive that does not match what it holds. */
+/** A reference that does not match what the archive or the configuration holds. */
 export class ArchiveMismatch extends Error {
   override readonly name = "ArchiveMismatch";
   readonly statusCode = 422;
@@ -72,6 +74,8 @@ export interface IntakeDependencies {
   readonly duplicates?: DuplicateCheck;
   readonly messages?: MessageRepository;
   readonly queue?: ProcessingQueue;
+  /** Where the direction of a file comes from: the endpoint it came through. */
+  readonly endpoints?: EndpointDirectory;
   readonly now?: () => Date;
 }
 
@@ -85,6 +89,7 @@ export class IntakeService {
   readonly #duplicates: DuplicateCheck;
   readonly #messages: MessageRepository;
   readonly #queue: ProcessingQueue;
+  readonly #endpoints: EndpointDirectory;
   readonly #now: () => Date;
 
   constructor(dependencies: IntakeDependencies = {}) {
@@ -92,6 +97,7 @@ export class IntakeService {
     this.#duplicates = dependencies.duplicates ?? new MemoryDuplicateCheck();
     this.#messages = dependencies.messages ?? new MemoryMessageRepository();
     this.#queue = dependencies.queue ?? new MemoryProcessingQueue();
+    this.#endpoints = dependencies.endpoints ?? NO_ENDPOINTS;
     this.#now = dependencies.now ?? (() => new Date());
   }
 
@@ -102,9 +108,10 @@ export class IntakeService {
     if (earlier !== undefined) return earlier;
     // 1. The bytes, before anything refers to them.
     const stored = await this.#archive.put(request.bytes, { expectedSha256: sha256 });
-    // 2. The record.
+    // 2. The record. Without an endpoint, a file sent to the api is a partner's: inbound.
     return this.#record({
       ...request,
+      direction: "inbound",
       sha256: stored.sha256,
       size: stored.size,
       receivedAt: this.#now(),
@@ -133,7 +140,34 @@ export class IntakeService {
         `The archive object ${request.sha256} has ${stat.size} bytes, not ${request.size}.`,
       );
     }
-    return this.#record({ ...request, receivedAt: request.receivedAt });
+    return this.#record({ ...request, ...(await this.#origin(request)) });
+  }
+
+  /**
+   * The direction of a file and its partner, from the endpoint it came through: an endpoint of a
+   * partner receives inbound messages, one of the ERP (no partner) outbound ones. Without an
+   * endpoint, inbound.
+   */
+  async #origin(request: ArchivedIntakeRequest): Promise<{
+    direction: "inbound" | "outbound";
+    partnerId?: string | undefined;
+  }> {
+    if (request.endpointId === undefined) return { direction: "inbound" };
+    const endpoint = await this.#endpoints.endpoint(request.environment, request.endpointId);
+    if (endpoint === undefined) {
+      throw new ArchiveMismatch(
+        `There is no endpoint ${request.endpointId} in ${request.environment}: its direction is unknown.`,
+      );
+    }
+    // The ERP's endpoint: outbound, for the partner the caller names, if any.
+    if (endpoint.partnerId === null) return { direction: "outbound" };
+    // A partner's endpoint: the file is that partner's, whatever the caller says.
+    if (request.partnerId !== undefined && request.partnerId !== endpoint.partnerId) {
+      throw new ArchiveMismatch(
+        `Endpoint ${request.endpointId} belongs to partner ${endpoint.partnerId}, not ${request.partnerId}.`,
+      );
+    }
+    return { direction: "inbound", partnerId: endpoint.partnerId };
   }
 
   /** The message an idempotency key already recorded, if any; 409 when its bytes differ. */
@@ -146,6 +180,7 @@ export class IntakeService {
   /** Records the message of archived bytes, as an original or as a duplicate of one. */
   async #record(file: {
     environment: string;
+    direction: "inbound" | "outbound";
     partnerId?: string | undefined;
     endpointId?: string | undefined;
     fileName?: string | undefined;
@@ -160,7 +195,7 @@ export class IntakeService {
     const verdict = await this.#duplicates.check({
       messageId: id,
       environment: file.environment,
-      direction: "inbound",
+      direction: file.direction,
       partnerId,
       contentSha256: file.sha256,
       interchanges: [],
@@ -168,7 +203,7 @@ export class IntakeService {
     const message: StoredMessage = {
       id,
       environment: file.environment,
-      direction: "inbound",
+      direction: file.direction,
       partnerId,
       endpointId: file.endpointId ?? null,
       fileSha256: file.sha256,

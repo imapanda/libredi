@@ -124,3 +124,18 @@ export class MemoryProcessingQueue implements ProcessingQueue {
     this.sent.push({ queue, job });
   }
 }
+
+/**
+ * The endpoints of the configuration, as the intake needs them: a file that came through an
+ * endpoint of a partner is inbound; through an endpoint of the ERP (no partner), outbound.
+ */
+export interface EndpointDirectory {
+  /** The partner of the endpoint (null for the ERP), or undefined when it does not exist there. */
+  endpoint(
+    environment: string,
+    endpointId: string,
+  ): Promise<{ partnerId: string | null } | undefined>;
+}
+
+/** No configuration: every endpoint is unknown. */
+export const NO_ENDPOINTS: EndpointDirectory = { endpoint: async () => undefined };
