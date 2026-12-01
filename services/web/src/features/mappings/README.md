@@ -22,7 +22,7 @@ Choices:
 - **No code editor library.** CodeMirror or Monaco would bring hundreds of kilobytes, their own
   keyboard handling and their own accessibility. A native text area keeps the keyboard, undo,
   selection and screen readers as everywhere else; colouring and the error mark are drawn behind
-  it, and completion is a combobox (the ARIA pattern) on the same text area.
+  it, and completion is a list of suggestions (`aria-autocomplete`) on the same text area.
 - **Completion from the data.** The names offered are those the input of the first fixture has
   where the path is, inside the `forEach` around the field, through predicates: segments, groups,
   elements and components of an EDIFACT message as much as the keys of a canonical document. A
