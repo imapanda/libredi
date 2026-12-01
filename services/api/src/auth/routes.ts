@@ -1,0 +1,71 @@
+import type { FastifyInstance } from "fastify";
+import { z } from "zod";
+import { sendProblem } from "../problem.ts";
+import { ApiToken, ApiTokenList, CreatedApiToken, NewApiToken } from "../schemas.ts";
+import type { ZodTypeProvider } from "../zod.ts";
+import type { StoredToken } from "./repository.ts";
+import type { TokenService } from "./service.ts";
+
+/** The public view of a token: everything but the hash of its secret. */
+export function tokenView(token: StoredToken): z.input<typeof ApiToken> {
+  return {
+    id: token.id,
+    name: token.name,
+    role: token.role,
+    createdAt: token.createdAt.toISOString(),
+    expiresAt: token.expiresAt?.toISOString() ?? null,
+    revokedAt: token.revokedAt?.toISOString() ?? null,
+  };
+}
+
+export function registerAuthRoutes(app: FastifyInstance, tokens: TokenService): void {
+  const api = app.withTypeProvider<ZodTypeProvider>();
+
+  api.get(
+    "/auth/me",
+    { config: { access: "viewer" }, schema: { response: { 200: ApiToken } } },
+    (request) => {
+      if (request.token === null) throw new Error("authenticated route without a token");
+      return tokenView(request.token);
+    },
+  );
+
+  api.get(
+    "/tokens",
+    { config: { access: "admin" }, schema: { response: { 200: ApiTokenList } } },
+    async () => ({ items: (await tokens.list()).map(tokenView) }),
+  );
+
+  api.post(
+    "/tokens",
+    {
+      config: { access: "admin" },
+      schema: { body: NewApiToken, response: { 201: CreatedApiToken } },
+    },
+    async (request, reply) => {
+      const created = await tokens.create(request.body, request.token ?? undefined);
+      request.log.info(
+        { createdTokenId: created.token.id, role: created.token.role },
+        "token created",
+      );
+      reply.code(201).header("cache-control", "no-store");
+      return { token: tokenView(created.token), secret: created.secret };
+    },
+  );
+
+  api.delete(
+    "/tokens/:id",
+    {
+      config: { access: "admin" },
+      schema: { params: z.strictObject({ id: z.string() }), response: { 204: z.null() } },
+    },
+    async (request, reply) => {
+      const revoked = await tokens.revoke(request.params.id);
+      if (revoked === undefined) {
+        return sendProblem(request, reply, 404, { detail: "There is no token with this id." });
+      }
+      request.log.info({ revokedTokenId: revoked.id }, "token revoked");
+      return reply.code(204).send(null);
+    },
+  );
+}

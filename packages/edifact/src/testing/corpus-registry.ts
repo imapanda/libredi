@@ -10,7 +10,12 @@ import type { DataElementView, NodeView, PositionView, RegistryView } from "../r
  * gives (see registry.real.test.ts).
  *
  * The tags of data elements, composites and segments are the identifiers that ISO 9735 and the
- * corpus use, because the positions of an error are given in them.
+ * corpus use, because the positions of an error are given in them. So are, for each directory,
+ * the group numbers of the messages and whether a position is a simple element or a composite:
+ * a mapping names them in its paths (`SG25.LIN.e1`, `BGM.e2`), so a reference flow tested against
+ * this registry must also run against the real directory. They differ between D.96A and D.01B
+ * (the line group of ORDERS is SG25 in one and SG28 in the other; BGM holds the document number
+ * as 1004 in one and as C106 in the other), and are given as each directory has them.
  */
 
 const element = (
@@ -163,14 +168,18 @@ const composites: RegistryView["composites"] = {
   C243: { name: "Test tax rate", components: [C("0000"), C("0000"), C("0000"), C("5278")] },
   C509: { name: "Test price information", components: [M("5125"), C("5118"), C("5375")] },
   C516: { name: "Test monetary amount", components: [M("5025"), C("5004")] },
+  C272: { name: "Test item characteristic", components: [C("7081")] },
   C819: { name: "Test country subdivision", components: [C("3229")] },
   C829: { name: "Test sub-line", components: [C("1082")] },
 };
 
-const segments = (repeatedText: number): RegistryView["segments"] => ({
+type Release = "96A" | "01B";
+
+const segments = (release: Release): RegistryView["segments"] => ({
   BGM: {
     name: "Test beginning of message",
-    elements: [C("C002"), C("C106"), C("1225"), C("4343")],
+    // The document number: a simple element in D.96A, a composite from D.97A on.
+    elements: [C("C002"), C(release === "96A" ? "1004" : "C106"), C("1225"), C("4343")],
   },
   CNT: { name: "Test control total", elements: [M("C270")] },
   CPS: { name: "Test hierarchy", elements: [M("7164"), C("7166")] },
@@ -178,10 +187,14 @@ const segments = (repeatedText: number): RegistryView["segments"] => ({
   DTM: { name: "Test date", elements: [M("C507")] },
   FTX: {
     name: "Test free text",
-    elements: [M("4451"), C("4453"), C("C107"), C("C108", repeatedText), C("3453")],
+    // D.01B is given a more generous FTX for the sample that repeats its text element.
+    elements: [M("4451"), C("4453"), C("C107"), C("C108", release === "01B" ? 5 : 1), C("3453")],
   },
   GIN: { name: "Test identity", elements: [M("7405"), M("C208"), C("C208")] },
-  IMD: { name: "Test item description", elements: [C("7077"), C("7081"), C("C273")] },
+  IMD: {
+    name: "Test item description",
+    elements: [C("7077"), C(release === "96A" ? "7081" : "C272"), C("C273")],
+  },
   MOA: { name: "Test monetary amount", elements: [M("C516")] },
   LIN: { name: "Test line", elements: [C("1082"), C("1229"), C("C212"), C("C829")] },
   NAD: {
@@ -193,7 +206,7 @@ const segments = (repeatedText: number): RegistryView["segments"] => ({
       C("C080"),
       C("C059"),
       C("3164"),
-      C("C819"),
+      C(release === "96A" ? "3229" : "C819"),
       C("3251"),
       C("3207"),
     ],
@@ -226,80 +239,86 @@ const codeLists: RegistryView["codeLists"] = {
 };
 
 const header = [seg("BGM", "M"), seg("DTM", "C", 35)];
-const parties = [group("SG2", "NAD", 99, [group("SG3", "RFF", 9)])];
+const parties = (nad: string, rff: string) => [group(nad, "NAD", 99, [group(rff, "RFF", 9)])];
 const trailer = [seg("UNS", "M"), seg("CNT", "C", 10)];
 
-const messages: RegistryView["messages"] = {
-  ORDERS: {
-    nodes: [
-      ...header,
-      seg("FTX", "C", 99),
-      group("SG1", "RFF", 10, [seg("DTM", "C", 5)]),
-      ...parties,
-      group("SG7", "CUX", 5, [seg("DTM", "C", 5)]),
-      group("SG28", "LIN", 9999, [
-        seg("PIA", "C", 25),
-        seg("IMD", "C", 99),
-        seg("QTY", "C", 99),
-        seg("PRI", "C", 25),
-      ]),
-      ...trailer,
-    ],
-  },
-  ORDRSP: {
-    nodes: [
-      ...header,
-      group("SG1", "RFF", 10, [seg("DTM", "C", 5)]),
-      ...parties,
-      group("SG27", "LIN", 9999, [seg("QTY", "C", 99), seg("PRI", "C", 25)]),
-      ...trailer,
-    ],
-  },
-  // The repetitions of INVOIC are invented: 9 for what the fixture repeats, 999 lines.
-  INVOIC: {
-    nodes: [
-      ...header,
-      group("SG1", "RFF", 9, [seg("DTM", "C", 9)]),
-      ...parties,
-      group("SG7", "CUX", 9, [seg("DTM", "C", 9)]),
-      group("SG25", "LIN", 999, [
-        seg("PIA", "C", 9),
-        seg("IMD", "C", 9),
-        seg("QTY", "C", 9),
-        seg("MOA", "C", 9),
-        seg("PRI", "C", 9),
-        group("SG33", "TAX", 9, [seg("MOA", "C", 9)]),
-      ]),
-      ...trailer,
-      group("SG48", "MOA", 9),
-      group("SG50", "TAX", 9, [seg("MOA", "C", 9)]),
-    ],
-  },
-  DESADV: {
-    nodes: [
-      seg("BGM", "M"),
-      seg("DTM", "C", 10),
-      seg("FTX", "C", 99),
-      group("SG1", "RFF", 9),
-      ...parties,
-      group("SG10", "CPS", 9999, [
-        group("SG11", "PAC", 99, [group("SG13", "PCI", 99, [seg("GIN", "C", 99)])]),
-        group("SG15", "LIN", 9999, [seg("QTY", "C", 99), seg("GIN", "C", 99)]),
-      ]),
-      seg("CNT", "C", 10),
-    ],
-  },
+// The group numbers are those of each directory: SG25 and SG28 for the line and its price in the
+// ORDERS of D.96A, SG28 and SG32 in that of D.01B, and so on.
+const messages = (release: Release): RegistryView["messages"] => {
+  const d96a = release === "96A";
+  return {
+    ORDERS: {
+      nodes: [
+        ...header,
+        seg("FTX", "C", 99),
+        group("SG1", "RFF", 10, [seg("DTM", "C", 5)]),
+        ...parties("SG2", "SG3"),
+        group("SG7", "CUX", 5, [seg("DTM", "C", 5)]),
+        group(d96a ? "SG25" : "SG28", "LIN", 9999, [
+          seg("PIA", "C", 25),
+          seg("IMD", "C", 99),
+          seg("QTY", "C", 99),
+          group(d96a ? "SG28" : "SG32", "PRI", 25),
+        ]),
+        ...trailer,
+      ],
+    },
+    ORDRSP: {
+      nodes: [
+        ...header,
+        group("SG1", "RFF", 10, [seg("DTM", "C", 5)]),
+        ...parties("SG3", "SG4"),
+        group("SG26", "LIN", 9999, [seg("QTY", "C", 99), group("SG30", "PRI", 25)]),
+        ...trailer,
+      ],
+    },
+    // The repetitions of INVOIC are invented: 9 for what the fixture repeats, 999 lines.
+    INVOIC: {
+      nodes: [
+        ...header,
+        group("SG1", "RFF", 9, [seg("DTM", "C", 9)]),
+        ...parties("SG2", "SG3"),
+        group("SG7", "CUX", 9, [seg("DTM", "C", 9)]),
+        group(d96a ? "SG25" : "SG26", "LIN", 999, [
+          seg("PIA", "C", 9),
+          seg("IMD", "C", 9),
+          seg("QTY", "C", 9),
+          group(d96a ? "SG26" : "SG27", "MOA", 9),
+          group(d96a ? "SG28" : "SG29", "PRI", 9),
+          group(d96a ? "SG33" : "SG34", "TAX", 9, [seg("MOA", "C", 9)]),
+        ]),
+        ...trailer,
+        group(d96a ? "SG48" : "SG50", "MOA", 9),
+        group(d96a ? "SG50" : "SG52", "TAX", 9, [seg("MOA", "C", 9)]),
+      ],
+    },
+    DESADV: {
+      nodes: [
+        seg("BGM", "M"),
+        seg("DTM", "C", 10),
+        seg("FTX", "C", 99),
+        group("SG1", "RFF", 9),
+        ...parties("SG2", "SG3"),
+        group("SG10", "CPS", 9999, [
+          group("SG11", "PAC", 99, [
+            group("SG13", "PCI", 99, [group(d96a ? "SG14" : "SG15", "GIN", 99)]),
+          ]),
+          group(d96a ? "SG15" : "SG17", "LIN", 9999, [seg("QTY", "C", 99), seg("GIN", "C", 99)]),
+        ]),
+        seg("CNT", "C", 10),
+      ],
+    },
+  };
 };
 
-function registry(release: "96A" | "01B"): RegistryView {
+function registry(release: Release): RegistryView {
   return {
     directory: { agency: "UN", version: "D", release },
     dataElements,
     composites,
-    // D.01B is given a more generous FTX for the sample that repeats its text element.
-    segments: segments(release === "01B" ? 5 : 1),
+    segments: segments(release),
     codeLists,
-    messages,
+    messages: messages(release),
   };
 }
 
