@@ -2,7 +2,7 @@ import type { MessageKey } from "./i18n/en.ts";
 import { type Role, roleAllows } from "./session.tsx";
 
 export interface NavItem {
-  readonly to: "/" | "/tokens";
+  readonly to: "/" | "/tokens" | "/mappings";
   readonly label: MessageKey;
   /** Least role that sees the entry; the api enforces the same role on what the page calls. */
   readonly role: Role;
@@ -10,6 +10,7 @@ export interface NavItem {
 
 export const NAVIGATION: readonly NavItem[] = [
   { to: "/", label: "nav.dashboard", role: "viewer" },
+  { to: "/mappings", label: "nav.mappings", role: "viewer" },
   { to: "/tokens", label: "nav.tokens", role: "admin" },
 ];
 

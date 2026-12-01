@@ -13,6 +13,7 @@ RUN npm install --global pnpm@12.15.0
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY packages/contracts/package.json packages/contracts/
 COPY packages/api-client/package.json packages/api-client/
+COPY packages/mapping/package.json packages/mapping/
 COPY services/web/package.json services/web/
 RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
     pnpm install --frozen-lockfile --filter @libredi/web...
@@ -20,6 +21,7 @@ RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
 COPY tsconfig.base.json ./
 COPY packages/contracts packages/contracts
 COPY packages/api-client packages/api-client
+COPY packages/mapping packages/mapping
 COPY services/web services/web
 RUN pnpm --filter @libredi/web build
 

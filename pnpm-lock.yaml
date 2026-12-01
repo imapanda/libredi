@@ -547,18 +547,33 @@ importers:
       '@libredi/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
+      '@libredi/mapping':
+        specifier: workspace:*
+        version: link:../../packages/mapping
       '@tanstack/react-query':
         specifier: 'catalog:'
         version: 5.108.2(@types/react@19.3.0)(react@19.1.10)
       '@tanstack/react-router':
         specifier: 'catalog:'
         version: 1.170.46(@types/react@19.3.0)(react-dom@19.1.10(react@19.1.10))(react@19.1.10)
+      ajv:
+        specifier: 'catalog:'
+        version: 8.20.0
+      ajv-formats:
+        specifier: 'catalog:'
+        version: 3.0.1(ajv@8.20.0)
+      jsonata:
+        specifier: 'catalog:'
+        version: 2.2.2
       react:
         specifier: 'catalog:'
         version: 19.1.10
       react-dom:
         specifier: 'catalog:'
         version: 19.1.10(react@19.1.10)
+      yaml:
+        specifier: 'catalog:'
+        version: 2.9.1
     devDependencies:
       '@testing-library/dom':
         specifier: 'catalog:'
@@ -581,6 +596,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: 'catalog:'
         version: 6.3.0(vite@8.3.8(@types/node@26.6.5)(esbuild@0.28.2)(yaml@2.9.1))
+      fast-check:
+        specifier: 'catalog:'
+        version: 4.10.2
       jsdom:
         specifier: 'catalog:'
         version: 31.0.1

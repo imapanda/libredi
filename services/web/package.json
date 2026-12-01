@@ -9,15 +9,21 @@
     "build": "vite build",
     "dev": "vite",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "generate": "node src/features/mappings/generate-validator.ts"
   },
   "dependencies": {
     "@libredi/api-client": "workspace:*",
     "@libredi/contracts": "workspace:*",
+    "@libredi/mapping": "workspace:*",
     "@tanstack/react-query": "catalog:",
     "@tanstack/react-router": "catalog:",
+    "ajv": "catalog:",
+    "ajv-formats": "catalog:",
+    "jsonata": "catalog:",
     "react": "catalog:",
-    "react-dom": "catalog:"
+    "react-dom": "catalog:",
+    "yaml": "catalog:"
   },
   "devDependencies": {
     "@testing-library/dom": "catalog:",
@@ -27,6 +33,7 @@
     "@types/react": "catalog:",
     "@types/react-dom": "catalog:",
     "@vitejs/plugin-react": "catalog:",
+    "fast-check": "catalog:",
     "jsdom": "catalog:",
     "typescript": "catalog:",
     "vite": "catalog:",

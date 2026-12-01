@@ -9,6 +9,7 @@ export const fr: Messages = {
   "session.retry": "Réessayer",
   "nav.label": "Principale",
   "nav.dashboard": "Tableau de bord",
+  "nav.mappings": "Mappings",
   "nav.tokens": "Jetons d’API",
   "nav.signOut": "Se déconnecter",
   "settings.language": "Langue",

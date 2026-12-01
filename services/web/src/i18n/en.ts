@@ -7,6 +7,7 @@ export const en = {
   "session.retry": "Try again",
   "nav.label": "Main",
   "nav.dashboard": "Dashboard",
+  "nav.mappings": "Mappings",
   "nav.tokens": "API tokens",
   "nav.signOut": "Sign out",
   "settings.language": "Language",
