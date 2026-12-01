@@ -11,6 +11,7 @@ extend-exclude = [
   "services/web/src/i18n/fr.ts", # French messages of the console
   "services/web/src/features/*/messages.fr.ts", # French messages of a feature of the console
   "examples/flows/*/fixtures/*",
+  "contracts/secrets/vectors.json", # base64url ciphertext
 ]
 
 [default.extend-words]

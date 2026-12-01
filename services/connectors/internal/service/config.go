@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/imapanda/libredi/services/connectors/internal/dropfolder"
+	"github.com/imapanda/libredi/services/connectors/internal/egress"
 	"github.com/imapanda/libredi/services/connectors/internal/email"
 	"github.com/imapanda/libredi/services/connectors/internal/remote"
 	"github.com/imapanda/libredi/services/connectors/internal/secret"
@@ -58,6 +59,24 @@ type Config struct {
 	// SFTPGateway serves the hook of SFTPGo's upload action at /hooks/sftpgo/upload
 	// (docs/sftp-gateway.md); it needs Intake.
 	SFTPGateway *SFTPGatewayConfig `json:"sftpGateway,omitempty"`
+	// Egress opens exceptions to the destination guard (internal/egress): connections to
+	// endpoints never reach loopback, private, link-local, metadata or reserved addresses
+	// unless a CIDR, an address or a host name of Allow covers them.
+	Egress *EgressConfig `json:"egress,omitempty"`
+}
+
+// EgressConfig lists the internal destinations endpoints may reach, such as an ERP on
+// the private network: CIDRs ("10.20.0.0/16"), addresses or host names ("erp.internal").
+type EgressConfig struct {
+	Allow []string `json:"allow"`
+}
+
+// EgressPolicy is the destination guard for the endpoints of this configuration.
+func (c *Config) EgressPolicy() (egress.Policy, error) {
+	if c.Egress == nil {
+		return egress.Policy{}, nil
+	}
+	return egress.ParseAllow(c.Egress.Allow)
 }
 
 // SFTPGatewayConfig holds the HTTP basic credentials SFTPGo's upload action sends, and
@@ -180,6 +199,9 @@ func (c *Config) Validate() error {
 			errs = append(errs, errors.New("sftpGateway needs username"))
 		}
 		errs = append(errs, g.Password.Validate())
+	}
+	if _, err := c.EgressPolicy(); err != nil {
+		errs = append(errs, err)
 	}
 	if c.Intake != nil {
 		if c.Intake.URL == "" || c.Intake.Environment == "" {

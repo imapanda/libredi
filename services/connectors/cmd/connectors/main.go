@@ -19,6 +19,7 @@ import (
 
 	"github.com/imapanda/libredi/services/connectors/internal/config"
 	"github.com/imapanda/libredi/services/connectors/internal/conntest"
+	"github.com/imapanda/libredi/services/connectors/internal/egress"
 	"github.com/imapanda/libredi/services/connectors/internal/obs"
 	"github.com/imapanda/libredi/services/connectors/internal/server"
 	"github.com/imapanda/libredi/services/connectors/internal/service"
@@ -111,6 +112,11 @@ func run(args []string, getenv func(string) string, stdout io.Writer) int {
 			logger.Error("invalid configuration", "error", err)
 			return 2
 		}
+		// Every outbound connection of the endpoints goes through the destination guard:
+		// no loopback, private, link-local or metadata address unless the configuration
+		// allows it (validated by Load).
+		policy, _ := cfg.EgressPolicy()
+		egress.SetDefault(policy)
 		if svc, err = service.New(ctx, cfg, getenv, logger, service.Options{Metrics: registry}); err != nil {
 			_ = listener.Close()
 			logger.Error("cannot start the connectors", "error", err)
