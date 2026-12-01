@@ -18,7 +18,7 @@ import {
   throwIfAny,
   validateSchema,
 } from "./layout.ts";
-import { FileAssembler, joinFiles, renderRecords } from "./records.ts";
+import { FileAssembler, joinFiles, type ReadRecord, renderRecords } from "./records.ts";
 import type { DecimalMark, JsonObject } from "./values.ts";
 
 /** A column of a fixed-width record, with its defaults filled in. */
@@ -244,6 +244,96 @@ function readValue(column: FixedColumn, raw: string, where: Position): string {
 }
 
 /**
+ * Reads one file of a fixed-width format into its records, in the order of the file, without
+ * making documents of them: each record has its type and the value of each of its columns, out
+ * of its padding (and with its decimal mark, for implied decimals). Stops at the first thing the
+ * format does not allow, with a FormatError and its position.
+ */
+export function* readFixedWidthRecords(
+  format: FixedWidthFormat,
+  file: RecordFile<FixedColumn>,
+  bytes: Uint8Array,
+): Generator<ReadRecord<FixedColumn>> {
+  const { text, offsetOf } = decode(bytes, format.encoding, file.name);
+  const layouts = file.records.map((record) => ({
+    record,
+    starts: starts(record),
+    length: lengthOf(record),
+  }));
+  let lineStart = 0;
+  for (let line = 1; lineStart < text.length; line++) {
+    const newline = text.indexOf("\n", lineStart);
+    const lineEnd = newline < 0 ? text.length : newline;
+    const content = text.slice(lineStart, text[lineEnd - 1] === "\r" ? lineEnd - 1 : lineEnd);
+    const chars = [...content];
+    // UTF-16 index of each character, for the byte offset of a column.
+    const units: number[] = [];
+    let unit = lineStart;
+    for (const char of chars) {
+      units.push(unit);
+      unit += char.length;
+    }
+    units.push(unit);
+    const at = (character: number): Position => ({
+      file: file.name,
+      line,
+      character: character + 1,
+      offset: offsetOf(units[character] ?? unit),
+    });
+    const carriageReturn = content.indexOf("\r");
+    if (carriageReturn >= 0) {
+      throw new FormatError(
+        "a carriage return not followed by a line feed",
+        at([...content.slice(0, carriageReturn)].length),
+      );
+    }
+    if (chars.length === 0) throw new FormatError("is empty", at(0));
+    const slice = (start: number, width: number) => chars.slice(start, start + width).join("");
+
+    const found =
+      layouts.length === 1
+        ? layouts[0]
+        : layouts.find(({ record, starts: from }) =>
+            record.columns.every(
+              (column, index) =>
+                column.value === undefined ||
+                readValue(column, slice(from[index] ?? 0, column.width), {}) === column.value,
+            ),
+          );
+    if (!found) {
+      const expected = layouts.map(({ record, starts: from }) => {
+        const codes = record.columns.flatMap((column, index) =>
+          column.value === undefined || column.value === ""
+            ? []
+            : [`"${column.value}" at character ${(from[index] ?? 0) + 1}`],
+        );
+        return `${codes.join(" and ")} for ${record.name}`;
+      });
+      throw new FormatError(`matches no record type: expected ${expected.join(", or ")}`, at(0));
+    }
+    const { record, starts: from, length } = found;
+    if (chars.length !== length) {
+      throw new FormatError(
+        `is ${chars.length} characters long, record type ${record.name} is ${length}`,
+        { ...at(Math.min(chars.length, length)), record: record.name },
+      );
+    }
+    const cells = record.columns.map((column, index) => slice(from[index] ?? 0, column.width));
+    const cellWhere = (index: number): Position => ({
+      ...at(from[index] ?? 0),
+      record: record.name,
+      column: record.columns[index]?.name ?? "",
+    });
+    // The values come out of their padding here; the assembler parses them as for CSV.
+    const values = cells.map((cell, index) =>
+      readValue(record.columns[index] as FixedColumn, cell, cellWhere(index)),
+    );
+    yield { record, cells: values, where: { ...at(0), record: record.name }, cellWhere };
+    lineStart = newline < 0 ? text.length : newline + 1;
+  }
+}
+
+/**
  * Reads the files of a fixed-width format back into documents, one per document they hold, in
  * the order of the first file. Every line must have the exact length of its record type.
  */
@@ -259,84 +349,8 @@ export function readFixedWidth(
   const assemblers = format.files.map((file) => {
     const bytes = Object.hasOwn(files, file.name) ? files[file.name] : undefined;
     if (!bytes) throw new FormatError("is missing", { file: file.name });
-    const { text, offsetOf } = decode(bytes, format.encoding, file.name);
-    const layouts = file.records.map((record) => ({
-      record,
-      starts: starts(record),
-      length: lengthOf(record),
-    }));
     const assembler = new FileAssembler<FixedColumn>(file);
-    let lineStart = 0;
-    for (let line = 1; lineStart < text.length; line++) {
-      const newline = text.indexOf("\n", lineStart);
-      const lineEnd = newline < 0 ? text.length : newline;
-      const content = text.slice(lineStart, text[lineEnd - 1] === "\r" ? lineEnd - 1 : lineEnd);
-      const chars = [...content];
-      // UTF-16 index of each character, for the byte offset of a column.
-      const units: number[] = [];
-      let unit = lineStart;
-      for (const char of chars) {
-        units.push(unit);
-        unit += char.length;
-      }
-      units.push(unit);
-      const at = (character: number): Position => ({
-        file: file.name,
-        line,
-        character: character + 1,
-        offset: offsetOf(units[character] ?? unit),
-      });
-      const carriageReturn = content.indexOf("\r");
-      if (carriageReturn >= 0) {
-        throw new FormatError(
-          "a carriage return not followed by a line feed",
-          at([...content.slice(0, carriageReturn)].length),
-        );
-      }
-      if (chars.length === 0) throw new FormatError("is empty", at(0));
-      const slice = (start: number, width: number) => chars.slice(start, start + width).join("");
-
-      const found =
-        layouts.length === 1
-          ? layouts[0]
-          : layouts.find(({ record, starts: from }) =>
-              record.columns.every(
-                (column, index) =>
-                  column.value === undefined ||
-                  readValue(column, slice(from[index] ?? 0, column.width), {}) === column.value,
-              ),
-            );
-      if (!found) {
-        const expected = layouts.map(({ record, starts: from }) => {
-          const codes = record.columns.flatMap((column, index) =>
-            column.value === undefined || column.value === ""
-              ? []
-              : [`"${column.value}" at character ${(from[index] ?? 0) + 1}`],
-          );
-          return `${codes.join(" and ")} for ${record.name}`;
-        });
-        throw new FormatError(`matches no record type: expected ${expected.join(", or ")}`, at(0));
-      }
-      const { record, starts: from, length } = found;
-      if (chars.length !== length) {
-        throw new FormatError(
-          `is ${chars.length} characters long, record type ${record.name} is ${length}`,
-          { ...at(Math.min(chars.length, length)), record: record.name },
-        );
-      }
-      const cells = record.columns.map((column, index) => slice(from[index] ?? 0, column.width));
-      const cellWhere = (index: number): Position => ({
-        ...at(from[index] ?? 0),
-        record: record.name,
-        column: record.columns[index]?.name ?? "",
-      });
-      // The values come out of their padding here; the assembler parses them as for CSV.
-      const values = cells.map((cell, index) =>
-        readValue(record.columns[index] as FixedColumn, cell, cellWhere(index)),
-      );
-      assembler.add({ record, cells: values, where: { ...at(0), record: record.name }, cellWhere });
-      lineStart = newline < 0 ? text.length : newline + 1;
-    }
+    for (const read of readFixedWidthRecords(format, file, bytes)) assembler.add(read);
     return assembler;
   });
   return joinFiles(assemblers);
