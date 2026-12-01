@@ -122,6 +122,10 @@ later. 72 replicas killed in all (16, then 56).
 | Applied twice (in the folder more than once, a state entered twice) | **0** | **0** |
 | Jobs left in the queues | 0 | 0 |
 
+Run again with the steps chained in one job and the worker woken by notifications (both below):
+500 orders, 56 replicas killed, 450 delivered, 50 `CONFLICT` on the fixed ERP file name, **none
+lost, none applied twice**, no job left in the queues.
+
 `e2e/chaos.sh` checks each order by its number: one message per file dropped, a final state for
 each, each delivered order in the ERP's folder exactly once, none in the folder whose message
 failed, no state entered twice, and empty queues.
