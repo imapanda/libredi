@@ -88,6 +88,27 @@ At low load, an order now goes from receipt to delivery in 0.3 s, about a quarte
 before. What remains is the work itself (parse, validation, the translator over HTTP, the CSV) and
 the delivery by the connectors, which still poll their queue every second.
 
+### One notification per 100 ms instead of one per job
+
+Each notification wakes every listening worker, so with one notification per job, 3 workers all
+woke for each job, and two of them read an empty queue. pgmq can throttle its notifications per
+queue (`enable_notify_insert(queue, 100)`), but a job sent within the throttle interval is then
+not notified at all. So a worker woken by a notification reads its queue once more 100 ms after
+finding it empty: such a job waits 100 ms at most. Measured with #319 at 5fe4460 (600 orders at
+20 orders/s, then 60 at 2 orders/s):
+
+| | One per job | One per 100 ms |
+| --- | --- | --- |
+| 20 orders/s, 3 workers: transactions per order | 16.8 | **12.8** |
+| 20 orders/s, 3 workers: rows per order (all tables) | 26.3 | **22.9** |
+| 20 orders/s, 3 workers: notification rows (`notify_insert_throttle`, 600 orders) | 1,776 | **244** |
+| 20 orders/s, 3 workers: latency p50 / p95 | 0.31 s / 0.53 s | 0.37 s / 0.66 s |
+| 2 orders/s, 1 worker: latency p50 / p95 | 0.29 s / 0.47 s | 0.35 s / 0.56 s |
+
+It costs about 60 ms of median latency, the catch-up read, and saves a quarter of the commits under
+load with several workers. Waking a single worker per job is not possible with pgmq's
+notifications, which go to every listener: that would take a dispatcher of our own.
+
 ## With the fix of #330
 
 The same measurement with #330 merged (`E2E_MEASURE=300 E2E_WORKERS="1 5"`):
