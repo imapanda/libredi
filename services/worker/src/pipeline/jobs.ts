@@ -1,4 +1,7 @@
 import { JobTypes } from "@libredi/queue";
+import transportResult from "../../../../contracts/jobs/transport-result.schema.json" with {
+  type: "json",
+};
 
 /*
  * The jobs of the pipeline. Each names the message by the `messageId` of its envelope and carries
@@ -11,6 +14,8 @@ import { JobTypes } from "@libredi/queue";
 export const MESSAGES_QUEUE = "messages";
 /** The queue the connectors read their deliveries from (#311). */
 export const DELIVER_QUEUE = "connectors_deliver";
+/** The queue the worker reads what others tell it: the results of deliveries. */
+export const EVENTS_QUEUE = "worker_events";
 
 const sha256 = { type: "string", pattern: "^[0-9a-f]{64}$" } as const;
 
@@ -78,5 +83,14 @@ export const deliverJobs = new JobTypes([
       },
       additionalProperties: false,
     },
+  },
+]);
+
+/** What the connectors say of a delivery (contracts/jobs/transport-result.schema.json). */
+export const eventJobs = new JobTypes([
+  {
+    type: "transport.result",
+    version: 1,
+    payloadSchema: transportResult as Record<string, unknown>,
   },
 ]);

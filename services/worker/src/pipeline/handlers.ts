@@ -532,3 +532,49 @@ export function createPipeline(dependencies: PipelineDependencies) {
     await step(job, client);
   };
 }
+
+/**
+ * The handler of the worker_events queue: what the connectors say of a delivery (#311). The
+ * connectors never change the state of a message (ADR 10): the worker does, here.
+ *
+ * - delivered: the file is marked; once every file of the message is, `mapped` → `delivered`;
+ * - failed: `mapped` → `failed` with the connectors' error;
+ * - a result for a file that is not an output of the message (the CONTRL sent back), or for a
+ *   message already past `mapped`, changes no state; a result given twice is applied once.
+ */
+export function createEventHandler(
+  dependencies: Pick<PipelineDependencies, "store" | "component">,
+) {
+  const { store } = dependencies;
+  const component = dependencies.component ?? "worker";
+  return async (job: Job, client: SqlClient, _delivery: Delivery): Promise<void> => {
+    if (job.type !== "transport.result")
+      throw new PermanentError(`the worker has no handler for ${job.type}`);
+    const message = await store.get(client, job.messageId);
+    if (message === undefined) throw new PermanentError(`message ${job.messageId} is not known`);
+    const result = job.payload as {
+      archiveSha256: string;
+      outcome: "delivered" | "failed";
+      at: string;
+      error?: { code: string; message: string };
+    };
+    const at = new Date(result.at);
+    if (result.outcome === "failed") {
+      if (
+        message.state !== "mapped" ||
+        !message.outputs?.some((file) => file.sha256 === result.archiveSha256)
+      )
+        return;
+      const error = result.error ?? {
+        code: "DELIVERY_FAILED",
+        message: "The connectors could not deliver the file.",
+      };
+      await store.record(client, message.id, move("mapped", "failed", { component, at, error }));
+      return;
+    }
+    const marked = await store.markDelivered(client, message.id, result.archiveSha256);
+    if (marked === "all" && message.state === "mapped") {
+      await store.record(client, message.id, move("mapped", "delivered", { component, at }));
+    }
+  };
+}

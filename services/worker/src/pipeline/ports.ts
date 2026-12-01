@@ -38,6 +38,8 @@ export interface StoredMessage {
 export interface OutputFile {
   readonly name: string;
   readonly sha256: string;
+  /** The connectors delivered it (transport.result). */
+  readonly delivered?: boolean;
 }
 
 export interface MessageStore {
@@ -49,6 +51,15 @@ export interface MessageStore {
   record(client: SqlClient, id: string, transition: Transition): Promise<boolean>;
   /** Records the ERP files of a mapped message, once: false when it has them already. */
   setOutputs(client: SqlClient, id: string, outputs: readonly OutputFile[]): Promise<boolean>;
+  /**
+   * Marks a file of the message delivered: `unknown` when it is not one of its outputs (a CONTRL
+   * sent back, for example), `already` when it was marked, else whether every output is delivered.
+   */
+  markDelivered(
+    client: SqlClient,
+    id: string,
+    sha256: string,
+  ): Promise<"unknown" | "already" | "some" | "all">;
   /** Records what an outbound message sent, for the acknowledgement to come. */
   setSent(client: SqlClient, id: string, sent: SentInterchange): Promise<void>;
   /** The delivered messages of an environment that wait for an acknowledgement. */

@@ -53,6 +53,18 @@ export class MemoryMessageStore implements MessageStore {
     return true;
   }
 
+  async markDelivered(_client: unknown, id: string, sha256: string) {
+    const message = this.messages.get(id);
+    const output = message?.outputs?.find((file) => file.sha256 === sha256);
+    if (message === undefined || output === undefined) return "unknown" as const;
+    if (output.delivered === true) return "already" as const;
+    const outputs = (message.outputs ?? []).map((file) =>
+      file.sha256 === sha256 ? { ...file, delivered: true } : file,
+    );
+    this.messages.set(id, { ...message, outputs });
+    return outputs.every((file) => file.delivered === true) ? ("all" as const) : ("some" as const);
+  }
+
   async setSent(_client: unknown, id: string, sent: SentInterchange): Promise<void> {
     const message = this.messages.get(id);
     if (message !== undefined) this.messages.set(id, { ...message, sent });

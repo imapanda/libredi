@@ -46,6 +46,21 @@ The same jobs, for a flow whose `direction` is `outbound` (ERP files to the part
 - **Nothing invalid leaves.** An interchange that the registries refuse, or that the mapping
   cannot make, fails the message at `mapped` with the reason.
 
+## Results of deliveries
+
+The connectors never change the state of a message (ADR 10): after each `transport.deliver`, they
+send a `transport.result` job on the `worker_events` queue
+([`contracts/jobs/transport-result.schema.json`](../../contracts/jobs/transport-result.schema.json)),
+in the transaction that ends the delivery job. `createEventHandler` applies it:
+
+- `delivered`: the file is marked delivered; once every output of the message is, `mapped` →
+  `delivered`, at the time the connectors give;
+- `failed`: `mapped` → `failed`, with the connectors' error;
+- a result for a file that is not an output of the message (the CONTRL sent back), a result given
+  twice, or one for a message already past `mapped`, changes no state;
+- a result that does not follow the contract, or for a message the worker does not know, goes to
+  the dead-letter queue.
+
 ## Acknowledgements (CONTRL)
 
 What the render step sends is recorded on the message (`SentInterchange`: reference, parties,
@@ -104,6 +119,10 @@ rejected and the message fails with "the control count does not match what was r
 29)"; a CONTRL for an interchange never sent fails and touches nothing; a file without CONTRL
 fails; a delivered message without CONTRL raises the `missing-acknowledgement` alert after 4 hours,
 not before, and no more once the CONTRL comes.
+
+`src/pipeline/results.test.ts`: a delivered file moves its message to `delivered`, once; a failed
+one to `failed` with the connectors' error; a result for another file or after the message moved
+on changes nothing; a result off contract or for an unknown message is dead-lettered.
 
 `src/pipeline/contrl-out.test.ts`: an interchange that asks gets an accepting CONTRL numbered
 `CT000001` for its reference, to the flow's endpoint; one with a wrong UNT count fails at

@@ -1,6 +1,13 @@
 export { acknowledgementSnapshots, refusal } from "./acknowledgements.ts";
-export { createPipeline, type PipelineDependencies } from "./handlers.ts";
-export { DELIVER_QUEUE, deliverJobs, MESSAGES_QUEUE, pipelineJobs } from "./jobs.ts";
+export { createEventHandler, createPipeline, type PipelineDependencies } from "./handlers.ts";
+export {
+  DELIVER_QUEUE,
+  deliverJobs,
+  EVENTS_QUEUE,
+  eventJobs,
+  MESSAGES_QUEUE,
+  pipelineJobs,
+} from "./jobs.ts";
 export {
   LocalTranslator,
   MemoryArchive,
