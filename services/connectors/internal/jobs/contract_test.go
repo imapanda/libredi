@@ -1,0 +1,178 @@
+package jobs
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// clock is a settable clock for the memory queue.
+type clock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *clock) Now() time.Time { c.mu.Lock(); defer c.mu.Unlock(); return c.now }
+func (c *clock) Add(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+}
+
+// harness is one Queue under test: pass runs a lease of one second out.
+type harness struct {
+	q     Queue
+	pass  func()
+	queue string
+	dead  func(t *testing.T) []DeadLetter
+}
+
+func memoryHarness(t *testing.T) harness {
+	c := &clock{now: time.Unix(1_700_000_000, 0)}
+	m := &Memory{Now: c.Now}
+	name := "contract"
+	return harness{q: m, pass: func() { c.Add(1100 * time.Millisecond) }, queue: name,
+		dead: func(*testing.T) []DeadLetter { return m.Dead(name) }}
+}
+
+func postgresHarness(t *testing.T) harness {
+	url := os.Getenv("LIBREDI_TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("LIBREDI_TEST_DATABASE_URL is not set")
+	}
+	pool, err := pgxpool.New(t.Context(), url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	p := &Postgres{Pool: pool}
+	name := "t_" + strings.ToLower(strings.NewReplacer("/", "_", "-", "_").Replace(t.Name()))
+	if len(name) > 40 {
+		name = name[:40]
+	}
+	for _, q := range []string{name, name + DeadLetterSuffix} {
+		_, _ = pool.Exec(t.Context(), "select pgmq.drop_queue($1)", q)
+	}
+	if err := p.Create(t.Context(), name); err != nil {
+		t.Fatal(err)
+	}
+	return harness{q: p, pass: func() { time.Sleep(1100 * time.Millisecond) }, queue: name,
+		dead: func(t *testing.T) []DeadLetter {
+			jobs, err := p.Claim(t.Context(), name+DeadLetterSuffix, 10, time.Minute)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out []DeadLetter
+			for _, j := range jobs {
+				var d DeadLetter
+				if err := json.Unmarshal(j.Message, &d); err != nil {
+					t.Fatal(err)
+				}
+				out = append(out, d)
+			}
+			return out
+		}}
+}
+
+func TestQueueContract(t *testing.T) {
+	for name, h := range map[string]func(*testing.T) harness{"memory": memoryHarness, "postgres": postgresHarness} {
+		t.Run(name, func(t *testing.T) {
+			t.Run("claim and complete", func(t *testing.T) { contractComplete(t, h(t)) })
+			t.Run("fencing after the lease runs out", func(t *testing.T) { contractFencing(t, h(t)) })
+			t.Run("release and dead-letter", func(t *testing.T) { contractRelease(t, h(t)) })
+		})
+	}
+}
+
+func claimOne(t *testing.T, h harness) ClaimedJob {
+	t.Helper()
+	jobs, err := h.q.Claim(context.Background(), h.queue, 5, time.Second)
+	if err != nil || len(jobs) != 1 {
+		t.Fatalf("claim: %v, %v", jobs, err)
+	}
+	return jobs[0]
+}
+
+func contractComplete(t *testing.T, h harness) {
+	ctx := t.Context()
+	if _, err := h.q.Send(ctx, h.queue, json.RawMessage(`{"type":"transport.push","n":1}`), 0); err != nil {
+		t.Fatal(err)
+	}
+	j := claimOne(t, h)
+	var m map[string]any
+	if err := json.Unmarshal(j.Message, &m); err != nil || m["n"] != float64(1) || j.Attempt != 1 || !j.LeaseEndsAt.After(j.EnqueuedAt) {
+		t.Fatalf("claimed %+v (%s)", j, j.Message)
+	}
+	if more, _ := h.q.Claim(ctx, h.queue, 5, time.Second); len(more) != 0 {
+		t.Fatalf("a held job was claimed twice: %v", more)
+	}
+	if s, err := h.q.Stats(ctx, h.queue); err != nil || s.Depth != 0 || s.InFlight != 1 {
+		t.Fatalf("stats while held: %+v, %v", s, err)
+	}
+	if ok, err := h.q.Complete(ctx, j.Claim); err != nil || !ok {
+		t.Fatalf("complete: %v, %v", ok, err)
+	}
+	if ok, _ := h.q.Complete(ctx, j.Claim); ok {
+		t.Fatal("completed twice")
+	}
+}
+
+func contractFencing(t *testing.T, h harness) {
+	ctx := t.Context()
+	if _, err := h.q.Send(ctx, h.queue, json.RawMessage(`{}`), 0); err != nil {
+		t.Fatal(err)
+	}
+	first := claimOne(t, h)
+	h.pass() // the lease runs out: the job is ready again
+	second := claimOne(t, h)
+	if second.Attempt != 2 || second.ID != first.ID {
+		t.Fatalf("second claim %+v", second.Claim)
+	}
+	for name, op := range map[string]func() (bool, error){
+		"extend":      func() (bool, error) { return h.q.Extend(ctx, first.Claim, time.Second) },
+		"complete":    func() (bool, error) { return h.q.Complete(ctx, first.Claim) },
+		"release":     func() (bool, error) { return h.q.Release(ctx, first.Claim, 0) },
+		"dead-letter": func() (bool, error) { return h.q.DeadLetter(ctx, first.Claim, "x") },
+	} {
+		if ok, err := op(); ok || err != nil {
+			t.Errorf("%s by the fenced holder: %v, %v", name, ok, err)
+		}
+	}
+	if ok, err := h.q.Extend(ctx, second.Claim, time.Second); !ok || err != nil {
+		t.Fatalf("extend by the current holder: %v, %v", ok, err)
+	}
+	if ok, _ := h.q.Complete(ctx, second.Claim); !ok {
+		t.Fatal("the current holder could not complete")
+	}
+}
+
+func contractRelease(t *testing.T, h harness) {
+	ctx := t.Context()
+	if _, err := h.q.Send(ctx, h.queue, json.RawMessage(`{"n":2}`), 0); err != nil {
+		t.Fatal(err)
+	}
+	j := claimOne(t, h)
+	if ok, _ := h.q.Release(ctx, j.Claim, 0); !ok {
+		t.Fatal("release")
+	}
+	again := claimOne(t, h)
+	if again.Attempt != 2 {
+		t.Fatalf("attempt after release: %d", again.Attempt)
+	}
+	if ok, err := h.q.DeadLetter(ctx, again.Claim, "invalid message"); !ok || err != nil {
+		t.Fatalf("dead-letter: %v, %v", ok, err)
+	}
+	if s, _ := h.q.Stats(ctx, h.queue); s.Depth != 0 || s.InFlight != 0 || s.DeadLettered != 1 {
+		t.Fatalf("stats after dead-letter: %+v", s)
+	}
+	dead := h.dead(t)
+	if len(dead) != 1 || dead[0].Reason != "invalid message" || dead[0].Attempts != 2 || !strings.Contains(string(dead[0].Message), `"n"`) {
+		t.Fatalf("dead letters %+v", dead)
+	}
+}
