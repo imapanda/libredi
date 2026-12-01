@@ -30,11 +30,16 @@ export interface Route {
   readonly path: string;
   /** Statuses whose JSON body is the result; any other status is an error. */
   readonly statuses: readonly number[];
+  /** "binary": the body is bytes, sent as application/octet-stream. JSON otherwise. */
+  readonly body?: "binary";
+  /** "binary": the result is the bytes of the response. Parsed JSON otherwise. */
+  readonly result?: "binary";
 }
 
 export interface CallInput {
   readonly params?: { readonly [name: string]: string | number };
   readonly query?: { readonly [name: string]: string | number | boolean | undefined };
+  readonly headers?: { readonly [name: string]: string | undefined };
   readonly body?: unknown;
 }
 
@@ -113,9 +118,10 @@ export function createTransport(options: ClientOptions): Transport {
   return {
     async call<Result>(route: Route, input: CallInput | undefined, call: CallOptions = {}) {
       const where = `${route.method} ${route.path}`;
+      const binary = route.body === "binary";
       const hasBody = input?.body !== undefined;
       let response: Response;
-      let text: string;
+      let bytes: Uint8Array<ArrayBuffer>;
       try {
         // Inside the try: an invalid header value or token is reported as an ApiError too.
         const headers = new Headers({ accept: "application/json, application/problem+json" });
@@ -123,8 +129,12 @@ export function createTransport(options: ClientOptions): Transport {
         if (token !== undefined && token !== "") headers.set("authorization", `Bearer ${token}`);
         if (call.requestId !== undefined) headers.set("x-request-id", call.requestId);
         if (call.traceparent !== undefined) headers.set("traceparent", call.traceparent);
-        for (const [name, value] of Object.entries(call.headers ?? {})) headers.set(name, value);
-        if (hasBody) headers.set("content-type", "application/json");
+        for (const [name, value] of Object.entries({ ...input?.headers, ...call.headers })) {
+          if (value !== undefined) headers.set(name, value);
+        }
+        if (hasBody) {
+          headers.set("content-type", binary ? "application/octet-stream" : "application/json");
+        }
 
         const timeout = AbortSignal.timeout(
           call.timeoutMs ?? options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
@@ -135,9 +145,15 @@ export function createTransport(options: ClientOptions): Transport {
           method: route.method,
           headers,
           signal,
-          ...(hasBody ? { body: JSON.stringify(input.body) } : {}),
+          ...(hasBody
+            ? {
+                body: binary
+                  ? (input.body as NonNullable<RequestInit["body"]>)
+                  : JSON.stringify(input.body),
+              }
+            : {}),
         });
-        text = await response.text();
+        bytes = new Uint8Array(await response.arrayBuffer());
       } catch (error) {
         throw new ApiError(
           `${where} failed: ${String(error)}`,
@@ -148,7 +164,10 @@ export function createTransport(options: ClientOptions): Transport {
         );
       }
       const requestId = response.headers.get("x-request-id") ?? call.requestId ?? undefined;
-      const body = parseJson(text);
+      if (route.result === "binary" && route.statuses.includes(response.status)) {
+        return bytes as Result;
+      }
+      const body = parseJson(new TextDecoder().decode(bytes));
 
       if (route.statuses.includes(response.status)) {
         if (NO_CONTENT.has(response.status)) return undefined as Result;
