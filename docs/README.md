@@ -13,11 +13,14 @@
 | [Research: GitHub](research/github-setup.md) | GitHub features used by the project |
 | [Install](install.md) | What Libredi can do today and how to install it on one machine: the command line, the registry, the Compose stack |
 | [Upgrades and migrations](upgrades.md) | Policy: versions, supported upgrade paths, how to run an upgrade, and the rules changes follow (database migrations, contracts, configuration) |
+| [Backup and restore](backup.md) | Back up and restore the database of the stack and the archive, with the checks the scripts make |
 | [Development](development.md) | Build, test and run the repository: tooling, monorepo layout, images, Compose |
 | [Onboarding a partner](partner-onboarding.md) | From a partner's specification to a mapping that passes its tests, by hand or with an AI assistant, with the tools of today |
+| [Release checklist](release-checklist.md) | What a maintainer checks before and after merging a release: CI, alerts, upgrade notes, fresh installs on amd64 and arm64 |
 | [Validation errors](validation-errors.md) | The error model of the EDIFACT validator: what an issue tells you, and the catalogue of codes with what each means and what to do |
 | [Troubleshooting](troubleshooting.md) | What to do when installing, checking a file, testing a mapping, the local MCP server or the Compose stack goes wrong, from what you see |
 | [Registry generator](registry-generator.md) | How the EDIFACT definition registry is built from the official UN/ECE directories: download, checksums, offline mode, what is read |
+| [Translator service](translator.md) | The stateless REST interface that runs mappings: one call, archive references, answers, settings, scaling |
 | [Local MCP server](mcp-local.md) | Using Libredi's read-only tools from Claude Code or Claude Desktop: setup, the four tools, privacy notes on partner data |
 | [Connectors service](connectors.md) | What the connectors service does with its configuration: endpoints, files in through the intake, files out through `transport.deliver` jobs, replicas and shutdown |
 | [SFTP gateway](sftp-gateway.md) | How partners and the ERP exchange files over SFTP/FTPS through SFTPGo: users, storage, replicas, the upload hook, and SFTPGo's attribution terms |

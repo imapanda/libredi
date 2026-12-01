@@ -1,0 +1,298 @@
+openapi: 3.1.1
+info:
+  title: Libredi translator
+  version: 0.0.0
+  summary: Stateless REST interface of the translator service.
+  description: |
+    The translator runs the mappings of `contracts/mapping` on documents. It is pure: no database,
+    no state between requests, so any replica gives the same answer and replicas share the load
+    ([ADR 10](../../docs/adr/0010-service-boundaries-and-communication.md)).
+
+    **Files travel by reference.** A document is never in a request or in an answer: it is in the
+    content-addressed archive and named by its SHA-256. The translator reads the input from the
+    archive, writes the output to the archive, and answers with the reference of the output. A
+    mapping is configuration, not a file, and goes in the request.
+
+    **Calls are idempotent.** The output is named by its content, so repeating a call writes
+    nothing new and answers the same reference: a caller that gets no answer, or a 503, retries.
+    A caller sends a W3C `traceparent` header to follow the call across services.
+
+    Called by the `worker` on the internal network; nothing routes it from outside.
+  license:
+    name: AGPL-3.0-only
+    identifier: AGPL-3.0-only
+servers:
+  - url: http://translator:8080
+    description: The service inside the Compose network.
+tags:
+  - name: health
+    description: Liveness of the service.
+  - name: mappings
+    description: Run a mapping on a document.
+paths:
+  /healthz:
+    get:
+      operationId: getHealth
+      tags: [health]
+      summary: Liveness of the process
+      description: Answers 200 as long as the process is running. It never touches the archive.
+      responses:
+        "200":
+          description: The process is alive.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+        default:
+          $ref: "#/components/responses/Unexpected"
+  /v1/mappings/run:
+    post:
+      operationId: runMapping
+      tags: [mappings]
+      summary: Run a mapping on a document of the archive
+      description: |
+        Reads the JSON document `input` from the archive, runs `mapping` on it in a sandboxed
+        worker thread, writes the resulting JSON document to the archive and answers with its
+        reference. The sandbox limits time and memory, and a mapping cannot reach the network, the
+        clock or the file system.
+
+        A mapping that fails on a document is a 422 with the code, the field and the position of
+        the failure: nothing partial is written. A replica that is busy, or whose worker died, or
+        whose archive does not answer, is a 503 with `Retry-After`: send the call again, to any
+        replica.
+      parameters:
+        - $ref: "#/components/parameters/Traceparent"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RunMappingRequest"
+            examples:
+              uppercaseTheNumber:
+                summary: A mapping with one field
+                value:
+                  mapping:
+                    fields:
+                      number:
+                        expression: $uppercase(order.number)
+                  input:
+                    sha256: 0e1f3d9a5c0f6a4b8a7c2d5e9f1b3a6c4d8e0f2a5b7c9d1e3f5a7b9c1d3e5f70
+      responses:
+        "200":
+          description: The mapping ran. The output is in the archive.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunMappingResponse"
+        "400":
+          description: The request is not valid JSON, or does not match the schema.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: The archive has no object with the SHA-256 of `input`.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "405":
+          description: The method is not POST.
+          headers:
+            Allow:
+              schema:
+                type: string
+                const: POST
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "413":
+          description: The request is larger than the limit (1 MiB).
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "415":
+          description: The request is not `application/json`.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "422":
+          description: |
+            The call is understood and cannot succeed as it is: the input is too large or is not
+            JSON, or the mapping failed on it (an invalid expression, an unavailable function, a
+            limit of time, depth, length or memory, a failure of an expression). Repeating it gives
+            the same answer.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "503":
+          description: |
+            Not now: the replica is busy, a worker stopped, or the archive does not answer or is
+            not configured. `Retry-After` says when to try again.
+          headers:
+            Retry-After:
+              description: Seconds to wait before the next try.
+              schema:
+                type: integer
+                minimum: 0
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        default:
+          $ref: "#/components/responses/Unexpected"
+components:
+  parameters:
+    Traceparent:
+      name: traceparent
+      in: header
+      required: false
+      description: W3C Trace Context of the call, written in the logs of the translator.
+      schema:
+        type: string
+        pattern: "^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$"
+  responses:
+    Unexpected:
+      description: Unexpected error.
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+  schemas:
+    Health:
+      type: object
+      required: [status, service]
+      additionalProperties: false
+      properties:
+        status:
+          type: string
+          const: ok
+        service:
+          type: string
+          description: Name of the service that answered.
+          examples: [translator]
+    ArchiveReference:
+      description: A file of the content-addressed archive, named by the SHA-256 of its bytes.
+      type: object
+      required: [sha256]
+      properties:
+        sha256:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+          description: SHA-256 of the file, in lower-case hexadecimal.
+        size:
+          type: integer
+          minimum: 0
+          description: Size of the file in bytes. Always given in an answer; ignored in a request.
+    Mapping:
+      description: |
+        A mapping document of `contracts/mapping/mapping.schema.json`. The runner reads its
+        `lookups` and its `fields`; the other properties (name, flow, fixtures) are ignored.
+      type: object
+      required: [fields]
+      properties:
+        lookups:
+          type: object
+          additionalProperties:
+            type: object
+            additionalProperties:
+              type: string
+        fields:
+          type: object
+          additionalProperties:
+            $ref: "#/components/schemas/FieldNode"
+    FieldNode:
+      description: A field to produce, from one expression, or a group of fields.
+      type: object
+      properties:
+        expression:
+          type: string
+          description: A JSONata expression.
+        forEach:
+          type: string
+          description: A JSONata expression that gives the items a group is repeated for.
+        fields:
+          type: object
+          additionalProperties:
+            $ref: "#/components/schemas/FieldNode"
+        confidence:
+          enum: [high, medium, low]
+    RunMappingRequest:
+      type: object
+      required: [mapping, input]
+      properties:
+        mapping:
+          $ref: "#/components/schemas/Mapping"
+        input:
+          $ref: "#/components/schemas/ArchiveReference"
+          description: The JSON document to map, a file of the archive.
+    RunMappingResponse:
+      type: object
+      required: [output]
+      properties:
+        output:
+          $ref: "#/components/schemas/ArchiveReference"
+          description: The JSON document that the mapping produced, written to the archive.
+    MappingErrorCode:
+      description: Why a mapping failed, as `@libredi/mapping` names it.
+      enum:
+        - INVALID_EXPRESSION
+        - UNAVAILABLE_FUNCTION
+        - EXPRESSION_FAILED
+        - TOO_DEEP
+        - TOO_LONG
+        - TIMEOUT
+        - OUT_OF_MEMORY
+        - WORKER_FAILED
+    Problem:
+      description: |
+        Problem details for HTTP APIs (RFC 9457). `type` is `urn:libredi:problem:` and one of:
+        `invalid-request`, `method-not-allowed`, `unsupported-media-type`, `payload-too-large`, `archive-object-not-found`,
+        `input-too-large`, `input-not-json`, `mapping-failed`, `overloaded`, `worker-failed`,
+        `archive-unavailable`, `archive-not-configured`, `archive-corrupted`, `internal-error`.
+      type: object
+      required: [type, title, status]
+      properties:
+        type:
+          type: string
+          description: URI reference that identifies the problem type.
+          default: about:blank
+        title:
+          type: string
+        status:
+          type: integer
+          minimum: 400
+          maximum: 599
+        detail:
+          type: string
+        instance:
+          type: string
+        code:
+          $ref: "#/components/schemas/MappingErrorCode"
+        field:
+          type:
+            - string
+            - "null"
+          description: The output field being computed when a mapping failed, such as `lines[2].unit`.
+        position:
+          type:
+            - integer
+            - "null"
+          description: Where in the expression a mapping failed, in characters from its start.
+        errors:
+          type: array
+          description: What is wrong in a request that does not match the schema.
+          items:
+            type: object
+            required: [path, message]
+            properties:
+              path:
+                type: string
+                description: Where in the request, such as `mapping.fields.number`.
+              message:
+                type: string

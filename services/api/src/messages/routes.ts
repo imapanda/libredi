@@ -2,6 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { sendProblem } from "../problem.ts";
 import { ArchivedFile, Message, MessageList } from "../schemas.ts";
+import { traceparentOf } from "../tracing.ts";
 import type { ZodTypeProvider } from "../zod.ts";
 import type { IntakeService } from "./intake.ts";
 import type { StoredMessage } from "./repository.ts";
@@ -77,6 +78,7 @@ export function registerMessageRoutes(app: FastifyInstance, intake: IntakeServic
           partnerId: request.query.partnerId,
           fileName: request.query.fileName,
           idempotencyKey: request.headers["idempotency-key"],
+          traceparent: traceparentOf(request.traceContext),
           bytes,
         });
         request.log.info(
@@ -112,6 +114,7 @@ export function registerMessageRoutes(app: FastifyInstance, intake: IntakeServic
         endpointId: file.endpointId,
         partnerId: file.partnerId,
         fileName: file.remoteName,
+        traceparent: traceparentOf(request.traceContext),
       });
       request.log.info(
         { messageId: result.message.id, state: result.message.state, replayed: result.replayed },
