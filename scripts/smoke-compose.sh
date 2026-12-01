@@ -59,6 +59,20 @@ sftpgo_tables=$(docker compose exec -T postgres psql --username=libredi --dbname
   --tuples-only --no-align --command="select count(*) from information_schema.tables where table_schema = 'public'")
 [ "${sftpgo_tables:-0}" -gt 0 ] || fail "SFTPGo created no table in its sftpgo database"
 
+# The Caddyfile of the profile `tls` is valid, for the default domain and for a real one, with the
+# image of the proxy. Nothing is started: certificates need a domain that points here.
+caddy_image=$(docker compose config --format json | jq -r '.services.proxy.image')
+tls_dir=$(mktemp -d)
+cp infra/caddy/Caddyfile.tls infra/caddy/routes.caddy "$tls_dir/"
+cp infra/caddy/tls-extra.default.caddy "$tls_dir/tls-extra.caddy"
+for domain in localhost edi.example.org; do
+  docker run --rm --env "LIBREDI_DOMAIN=$domain" --env "LIBREDI_HOSTS=$domain" \
+    --volume "$tls_dir:/etc/caddy:ro" "$caddy_image" \
+    caddy validate --config /etc/caddy/Caddyfile.tls --adapter caddyfile >/dev/null 2>&1 ||
+    fail "the Caddyfile of the profile tls is not valid for $domain"
+done
+rm -rf "$tls_dir"
+
 check_route() {
   path=$1
   expected=$2

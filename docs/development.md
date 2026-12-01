@@ -42,6 +42,10 @@ Compose networks enforce the architecture: the `translator` shares a network wit
 only, so it cannot reach PostgreSQL; `postgres`, `worker` and `translator` have no Internet
 access; only `connectors` can reach partners. `scripts/smoke-compose.sh` checks this.
 
+The proxy listens on plain HTTP on `127.0.0.1`. The Compose profile `tls` (`COMPOSE_PROFILES=tls`) adds
+a second proxy with HTTPS and a certificate from Let's Encrypt; it is off by default and publishes
+nothing outside the machine until `LIBREDI_TLS_BIND` says so ([install guide](install.md#https-with-the-tls-profile)).
+
 ## Repository layout
 
 | Path | Content |
