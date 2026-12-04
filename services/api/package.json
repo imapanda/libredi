@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@fastify/rate-limit": "catalog:",
+    "@libredi/alerts": "workspace:*",
     "@libredi/contracts": "workspace:*",
     "@libredi/mapping": "workspace:*",
     "@libredi/service-kit": "workspace:*",

@@ -12,10 +12,11 @@ interface OpenApiDocument {
 const HTTP_METHODS = ["get", "put", "post", "delete", "options", "head", "patch", "trace"];
 
 // Each document, and where it is served: `api` behind the reverse proxy, which strips /api; the
-// translator on the internal network, by the name of its service.
+// translator and the connectors on the internal network, by the name of their service.
 const documents = [
   { path: "openapi/api.yaml", servers: ["/api"] },
   { path: "openapi/translator.yaml", servers: ["http://translator:8080"] },
+  { path: "openapi/connectors.yaml", servers: ["http://connectors:8080"] },
 ];
 
 describe.each(documents)("contracts/$path", ({ path, servers }) => {
