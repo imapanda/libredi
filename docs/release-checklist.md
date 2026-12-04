@@ -28,6 +28,9 @@ the tag cannot be moved or deleted afterwards, so the checks come first.
       the registries (`libredi registry build`), then convert the fixture of each flow with them
       (`libredi convert`, with the `--reference` and `--prepared-at` of its `flow.yaml` for an
       outbound flow): each must give its expected file, byte for byte.
+- [ ] **Accessibility of the console**: the checks by a person of
+      [the accessibility page](accessibility.md) (contrast in both themes, keyboard, screen
+      readers, zoom) on the pages the release changes.
 - [ ] **Documentation**: the install guide, the troubleshooting guide and the READMEs describe
       what the release does; nothing promises what does not exist.
 - [ ] **No real data**: no partner file, registry built from the UN/ECE directories or secret in

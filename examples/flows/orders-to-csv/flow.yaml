@@ -14,3 +14,7 @@ fixtures:
     input: fixtures/po-0100.edi
     expected:
       orders.csv: fixtures/po-0100.orders.csv
+  - name: the same order, from a partner whose UNA declares a comma as decimal mark
+    input: fixtures/po-0101-decimal-comma.edi
+    expected:
+      orders.csv: fixtures/po-0101-decimal-comma.orders.csv

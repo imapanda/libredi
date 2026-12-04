@@ -72,8 +72,11 @@ UNS: { e1: S }
 - Element n of a segment is `en`: text for a simple data element, an object of components `c1`,
   `c2`... for a composite, and an array of those when the element may repeat (syntax version 4).
   An empty element or component is left out, so nothing shifts when a value is missing.
-- Values are text as written in the message: numbers keep the decimal mark of the interchange,
-  and dates their EDIFACT format (`20301015` with format `102`). When writing, a whole number is
+- Values are text as written in the message, release characters removed, with one exception: a
+  number (a data element of type `n` in the registry) has a point as decimal mark, whatever the
+  UNA string declares, so that it goes into a canonical document as it is; when writing, it is
+  written with the decimal mark of the envelope. Dates keep their EDIFACT format (`20301015` with
+  format `102`). When writing, a whole number is
   accepted for text, and an empty text is left out like a missing value.
 - Inbound, `interchange` (what UNB says: `syntax`, `sender`, `recipient`, `date` and `time` as
   written, `reference`, `applicationReference`, `acknowledgementRequest`, `test`) and `message`

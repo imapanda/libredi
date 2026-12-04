@@ -281,11 +281,11 @@ describe("several documents and other directories", () => {
     const past: OverridesView = {
       directory: D96A,
       composites: { C507: { components: { "4": { status: "M" } } } },
-      segments: { BGM: { elements: { "5": { status: "M" } } } },
+      segments: { BGM: { elements: { "4": { status: "M" } } } },
     };
     const applied = applyOverrides(registry96, past);
     expect(applied.composites["C507"]?.components).toHaveLength(3);
-    expect(applied.segments["BGM"]?.elements).toHaveLength(4);
+    expect(applied.segments["BGM"]?.elements).toHaveLength(3);
     // Nor a position before the first: "0" is not a position, whatever the schema says.
     const zero = applyOverrides(registry96, {
       directory: D96A,
