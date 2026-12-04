@@ -8,7 +8,7 @@ import { freshDatabase, TEST_DATABASE_URL, type TestDatabase, withClient } from 
 describe("readMigrations", () => {
   it("reads the migrations of the package in order, with their checksums", async () => {
     const migrations = await readMigrations();
-    expect(migrations.map((m) => m.version)).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(migrations.map((m) => m.version)).toEqual([1, 2, 3, 4, 5, 6, 7]);
     expect(migrations[0]?.name).toBe("roles_and_schemas");
     expect(migrations[0]?.checksum).toMatch(/^[0-9a-f]{64}$/);
   });
@@ -50,7 +50,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("migrate, on PostgreSQL", () => {
   it("applies every migration to an empty database, then nothing", async () => {
     database = await freshDatabase();
     const first = await migrate({ connection: database.url });
-    expect(first).toEqual({ applied: [1, 2, 3, 4, 5, 6], unknown: [] });
+    expect(first).toEqual({ applied: [1, 2, 3, 4, 5, 6, 7], unknown: [] });
     expect(await migrate({ connection: database.url })).toEqual({ applied: [], unknown: [] });
     const tables = await withClient(database.url, async (client) => {
       const { rows } = await client.query<{ name: string }>(
@@ -90,14 +90,14 @@ describe.skipIf(TEST_DATABASE_URL === "")("migrate, on PostgreSQL", () => {
       Array.from({ length: 8 }, () => migrate({ connection: url })),
     );
     const applied = results.flatMap((result) => result.applied).sort((a, b) => a - b);
-    expect(applied).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(applied).toEqual([1, 2, 3, 4, 5, 6, 7]);
     const recorded = await withClient(url, async (client) => {
       const { rows } = await client.query<{ version: number }>(
         "SELECT version FROM libredi_migrations.applied ORDER BY version",
       );
       return rows.map((row) => row.version);
     });
-    expect(recorded).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(recorded).toEqual([1, 2, 3, 4, 5, 6, 7]);
   });
 
   it("rolls a failing migration back whole, and applies it once it is fixed", async () => {
