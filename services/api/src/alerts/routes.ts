@@ -43,8 +43,10 @@ export function registerAlertRoutes(
       config: { access: "admin" },
       schema: { params: Params, body: AlertSettingsUpdate, response: { 200: AlertSettingsView } },
     },
-    async (request) => {
+    async (request, reply) => {
       const saved = await alerts.save(request.params.environment, request.body);
+      // JSON, never HTML: the saved settings echo what was sent.
+      reply.header("content-type", "application/json; charset=utf-8");
       request.log.info(
         { environment: saved.environment, channels: saved.channels.length },
         "alert settings saved",
