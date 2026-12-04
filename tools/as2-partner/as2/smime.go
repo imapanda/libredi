@@ -1,8 +1,9 @@
-// Package as2 is a prototype of AS2 (RFC 4130) for the interoperability spike of M8
-// (#167): sending and receiving over HTTP, S/MIME signed then encrypted, synchronous
-// signed MDN with the MIC checked, and duplicate detection by Message-ID. It is not wired
-// into any service: the founder decides after the interop test against OpenAS2 whether
-// Libredi keeps its own gateway or runs OpenAS2 (ADR 3).
+// Package as2 is the AS2 (RFC 4130) test partner of Libredi: sending and receiving over
+// HTTP, S/MIME signed then encrypted, optional compression, synchronous and asynchronous
+// signed MDNs with the MIC checked, and duplicate detection by Message-ID. It started as the
+// prototype of the M8 spike (#167); ADR 13 chose OpenAS2 as the gateway, and this package
+// is kept as an independent partner for the end-to-end tests of that integration and as
+// the fallback ADR 13 names. It is not wired into any service.
 package as2
 
 import (

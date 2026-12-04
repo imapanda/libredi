@@ -23,8 +23,8 @@ type Received struct {
 	MIC         string
 }
 
-// Seen remembers the Message-IDs already processed, per partner. The production gateway
-// keeps them in its database; MemorySeen is for the prototype and tests.
+// Seen remembers the Message-IDs already processed, per partner. A gateway would
+// keep them in its database; MemorySeen is enough for a test partner.
 type Seen interface {
 	// FirstTime records the message and reports whether it was new.
 	FirstTime(ctx context.Context, from, messageID string) (bool, error)
@@ -73,7 +73,7 @@ type Server struct {
 // Wait waits for the asynchronous MDNs in flight, for a graceful stop.
 func (s *Server) Wait() { s.wg.Wait() }
 
-const reportingUA = "Libredi AS2 prototype"
+const reportingUA = "Libredi AS2 test partner"
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {

@@ -1,9 +1,10 @@
 # AS2 spike: a Go prototype
 
-Status: **prototype**, for the interoperability spike of M8 (#167). It prepares a decision
-that belongs to the founder: ADR 3 keeps Libredi's own `as2-gateway` only if it passes the
-interoperability gate against OpenAS2 (and phase2 and mendelson, #167); otherwise Libredi
-runs OpenAS2 (GPL-3.0) as an unmodified container. Nothing here wires AS2 into a service.
+Status: **decided**. ADR 13 (`docs/adr/0013-as2-gateway.md`) chose OpenAS2 as the AS2 gateway,
+on the measurements of the bench `infra/as2-eval`. The prototype described here moved to
+[`tools/as2-partner`](../../tools/as2-partner/README.md), where it is kept as an independent AS2
+partner for the end-to-end tests of the OpenAS2 integration, and as the fallback ADR 13 names.
+This page keeps the record of the spike as it was written.
 
 ADR 3 speaks of "our own TypeScript service"; ADR 10 leaves the language open ("our own
 (TypeScript or Go) or OpenAS2"). This prototype is in Go, next to the other transports of
@@ -12,7 +13,7 @@ gate passes, where the gateway lives is part of the decision.
 
 ## What the prototype does
 
-`services/connectors/internal/as2`, about 950 lines with its tests:
+`tools/as2-partner/as2` (then `services/connectors/internal/as2`), about 950 lines with its tests:
 
 | RFC 4130 feature | Done |
 | --- | --- |

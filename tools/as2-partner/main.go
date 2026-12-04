@@ -1,4 +1,4 @@
-// Command as2-interop runs the AS2 prototype (internal/as2) as a station for
+// Command as2-partner runs the AS2 test partner of Libredi (package as2) as a station for
 // interoperability tests against another AS2 implementation, such as OpenAS2
 // (infra/as2-eval). It is a test tool, not part of the service.
 //
@@ -30,7 +30,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/imapanda/libredi/services/connectors/internal/as2"
+	"github.com/imapanda/libredi/tools/as2-partner/as2"
 )
 
 type partnerFlags []string
@@ -93,7 +93,7 @@ func main() {
 			emit(map[string]any{"event": "async-mdn-failed", "partner": partner, "messageId": id, "error": err.Error()})
 		},
 	}
-	// Every request, duplicates included, is logged before the prototype handles it.
+	// Every request, duplicates included, is logged before the partner handles it.
 	receiver := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		emit(map[string]any{"event": "request", "from": r.Header.Get("AS2-From"), "messageId": r.Header.Get("Message-ID"),
 			"contentType": r.Header.Get("Content-Type"), "asyncMdn": r.Header.Get("Receipt-Delivery-Option") != "",

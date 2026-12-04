@@ -34,6 +34,8 @@ expect "Go in tools/codegen/go.mod" "$go" \
   "$(sed -n 's/^go \([0-9.]*\)$/\1/p' tools/codegen/go.mod)"
 expect "Go in infra/caddy/go.mod" "$go" \
   "$(sed -n 's/^go \([0-9.]*\)$/\1/p' infra/caddy/go.mod)"
+expect "Go in tools/as2-partner/go.mod" "$go" \
+  "$(sed -n 's/^go \([0-9.]*\)$/\1/p' tools/as2-partner/go.mod)"
 expect "Go in the devcontainer" "$go" \
   "$(sed -n '/features\/go/,/}/s/.*"version": "\([^"]*\)".*/\1/p' .devcontainer/devcontainer.json)"
 expect "pnpm in the devcontainer" "$pnpm" \

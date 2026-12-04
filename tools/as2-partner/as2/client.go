@@ -193,7 +193,7 @@ func checkMDN(rec *Receipt, contentType string, raw []byte, p Partner) error {
 
 // Receipts is the HTTP handler that takes asynchronous MDNs: it checks each against the
 // message it acknowledges (signature of the partner, disposition, MIC) and hands the
-// outcome to Done. The production gateway keeps the pending messages in its database.
+// outcome to Done. A gateway would keep the pending messages in its database.
 type Receipts struct {
 	Partners map[string]Partner // by AS2 name
 	// Done receives each checked receipt; err says why it does not confirm the message.
