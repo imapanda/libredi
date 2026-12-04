@@ -169,7 +169,7 @@ only. Business logic comes with the milestones of the [roadmap](roadmap.md).
 | `scripts/smoke-image.sh api` | Build one image, run it locked down, check health, user and shutdown. |
 | `scripts/scan-image.sh api` | Scan that image for vulnerabilities with Grype (needs `docker`, `jq`, `curl`). |
 | `scripts/smoke-compose.sh` | The acceptance test: whole stack, three workers, routes, network isolation, pgmq, a backup restored. |
-| `scripts/e2e-compose.sh` | End to end with fictitious data (#114 over SFTP, #115 with its CONTRL); `E2E_MEASURE=300` then measures the chain, `E2E_CHAOS=500` kills replicas under load (#101). Needs Docker Compose, Node, pnpm, `curl`, `sftp` and `ssh-keygen`. |
+| `scripts/e2e-compose.sh` | End to end with fictitious data (#114 over SFTP, #115 with its CONTRL); `E2E_MEASURE=300` then measures the chain, `E2E_CHAOS=500` kills replicas under load (#101). It removes its stack, volumes and images at the end, failed or not (`E2E_KEEP=1` keeps them). Needs Docker Compose, Node, pnpm, `curl`, `sftp` and `ssh-keygen`. |
 | `scripts/backup.sh`, `scripts/restore.sh` | Back up and restore the database of the stack and a filesystem archive ([Backup and restore](backup.md)). |
 | `scripts/smoke-postgres-image.sh` | Build the PostgreSQL image, start it, check that a message goes through a pgmq queue. |
 | `scripts/check-observability.sh` | Check the alert rules and the scrape configuration of `infra/observability` with `promtool`, which it downloads at a pinned version; nothing is started ([Health dashboards](health-dashboards.md)). |

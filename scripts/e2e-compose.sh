@@ -8,7 +8,7 @@
 # records it and sends its first job; the worker validates, maps through the translator and
 # renders; the connectors deliver the CSV and report it; the worker moves the message to delivered.
 #
-#   scripts/e2e-compose.sh            # runs, checks, and removes the stack and its volumes
+#   scripts/e2e-compose.sh            # runs, checks, and removes the stack, its volumes and its images
 #   E2E_KEEP=1 scripts/e2e-compose.sh # leaves the stack running to look at it
 #   E2E_MEASURE=200 scripts/e2e-compose.sh # then measures the chain (e2e/measure.sh)
 #   E2E_CHAOS=300 scripts/e2e-compose.sh   # then kills replicas under load (e2e/chaos.sh, #101)
@@ -21,7 +21,10 @@ cd "$(dirname "$0")/.."
 repo=$(pwd)
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/libredi-e2e.XXXXXX")
-project="libredi-e2e-$$"
+# One project name, so that the images of a run killed before its cleanup are those the next run
+# replaces and removes, instead of piling up under a new name each time. Two runs at once need two
+# names: E2E_PROJECT=libredi-e2e-2.
+project="${E2E_PROJECT:-libredi-e2e}"
 compose() {
   docker compose -p "$project" -f compose.yaml -f e2e/compose.e2e.yaml --project-directory "$repo" "$@"
 }
@@ -32,7 +35,9 @@ cleanup() {
     compose logs --no-color --tail 40 api worker translator connectors sftp-gateway >&2 || true
   fi
   if [ "${E2E_KEEP:-}" = "" ]; then
-    compose down --volumes --remove-orphans >/dev/null 2>&1 || true
+    # The images built for this run go too (they are named after the project): only the pulled
+    # base images stay, shared with the other stacks.
+    compose down --volumes --remove-orphans --rmi local >/dev/null 2>&1 || true
     rm -rf "$work"
   else
     echo "Left running as project $project; files in $work"
@@ -40,6 +45,8 @@ cleanup() {
   exit "$status"
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # The secrets of this run only.
 random() { head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
@@ -75,6 +82,10 @@ node --input-type=module -e "
   corpusRegistries.forEach((registry, i) => writeFileSync('$work/registries/' + i + '.json', JSON.stringify(registry)));
 "
 chmod -R a+rwX "$work"
+
+# What a run killed before its cleanup left under this name (the compose file needs the variables
+# above, so this comes after them).
+compose down --volumes --remove-orphans --rmi local >/dev/null 2>&1 || true
 
 echo "Building and starting the stack..."
 compose build --quiet api worker translator connectors
