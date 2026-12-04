@@ -8,6 +8,9 @@ describe("readConfig", () => {
       archiveDir: undefined,
       timeoutMs: 1000,
       memoryMb: 128,
+      // A hostile mapping can exhaust a heap: processes, and none of them kept while idle.
+      isolation: "process",
+      idleMs: 30_000,
       maxInputBytes: 8 * 1024 * 1024,
     });
     expect(config.poolSize).toBeGreaterThanOrEqual(1);
@@ -23,12 +26,16 @@ describe("readConfig", () => {
         TRANSLATOR_MEMORY_MB: "64",
         TRANSLATOR_MAX_IN_FLIGHT: "5",
         TRANSLATOR_MAX_INPUT_BYTES: "1000",
+        TRANSLATOR_ISOLATION: "thread",
+        TRANSLATOR_IDLE_MS: "0",
       }),
     ).toEqual({
       archiveDir: "/archive",
       poolSize: 3,
       timeoutMs: 250,
       memoryMb: 64,
+      isolation: "thread",
+      idleMs: 0,
       maxInFlight: 5,
       maxInputBytes: 1000,
     });
@@ -49,6 +56,8 @@ describe("readConfig", () => {
     ["TRANSLATOR_MEMORY_MB", "8"],
     ["TRANSLATOR_MAX_IN_FLIGHT", "0"],
     ["TRANSLATOR_MAX_INPUT_BYTES", "1e6"],
+    ["TRANSLATOR_IDLE_MS", "-1"],
+    ["TRANSLATOR_ISOLATION", "container"],
   ])("refuses %s=%s at start", (name, value) => {
     expect(() => readConfig({ [name]: value })).toThrow(new RegExp(`^${name} must be`));
   });
