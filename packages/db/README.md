@@ -1,0 +1,278 @@
+# @libredi/db
+
+The PostgreSQL schema of Libredi, as plain SQL migrations, and the runner that applies them. It
+is the data model of milestone 3: configuration (environments, partners, endpoints, mappings,
+flows), messages and their history, gap-free numbering, and the audit log. The services that use
+it (api, worker, connectors) come with their own issues; this package has no service code.
+
+> **Draft for review.** The schema is foundational and is meant to be read and changed before
+> anything depends on it. The questions still open are listed at the end.
+
+## Migrations
+
+```bash
+LIBREDI_DATABASE_URL=postgres://libredi:...@localhost:5432/libredi pnpm --filter @libredi/db migrate
+```
+
+```ts
+import { migrate } from "@libredi/db";
+
+const { applied, unknown } = await migrate({ connection: process.env.LIBREDI_DATABASE_URL });
+```
+
+- **Plain SQL files** in [`migrations/`](migrations), named `NNNN_name.sql` and applied in the
+  order of their number. Plain SQL is what a reviewer, a DBA and a service written in another
+  language (connectors, in Go) all read, and it uses everything PostgreSQL has.
+- **One transaction per file**: a migration that fails leaves nothing behind, and the runner stops
+  there. (A statement that cannot run in a transaction, such as `CREATE INDEX CONCURRENTLY`, would
+  need a file marked as such; none needs it yet.)
+- **Several replicas at once**: the runner holds a PostgreSQL advisory lock while it works. The
+  first replica applies what is missing; the others wait (at most 5 minutes by default), then find
+  nothing left to do. Each migration is applied once, and the database never sees two runners.
+- **A migration never changes once applied**: the runner records the SHA-256 of each file
+  (`libredi_migrations.applied`) and refuses to go on when an applied file has changed, or when a
+  new file is numbered before one already applied. Fix forward, with a new file.
+- **Rolling upgrades**: versions in the database that this code does not have (a newer release
+  ran) are reported, not refused, so that an older replica still starts during an upgrade.
+  Migrations are therefore written expand then contract: add, deploy, then remove in a later
+  release.
+- **Who runs them**: a role that may create schemas and roles, the owner of the database (the
+  `POSTGRES_USER` of [`compose.yaml`](../../compose.yaml)). It can be the api at startup or a
+  one-shot command before the services start; that choice belongs to the api issue.
+
+## Roles and schemas
+
+[ADR 10](../../docs/adr/0010-service-boundaries-and-communication.md) gives each service that uses
+the database its own schema and role, with least privilege, and no service reads the tables of
+another. [`0001`](migrations/0001_roles_and_schemas.sql) creates:
+
+| Role | Schema | May |
+| --- | --- | --- |
+| `libredi_owner` | owns `api`, `worker`, `connectors` | Everything: migrations run as it. Not a service |
+| `libredi_api` | `api` | Read and write configuration and messages, set up counters, add to the audit log |
+| `libredi_worker` | `worker` | Its own tables; in `api`, only `record_transition` and `allocate_reference` |
+| `libredi_connectors` | `connectors` | Its own tables (cursors, files seen on remote servers, to come) |
+
+Queues are created by migrations, as the owner, and each is granted (`api.grant_queue`) only to
+the services that send to it or read it: pgmq functions run with the rights of their caller, so a
+service cannot read or delete the jobs of a queue it was not given.
+
+- **Group roles without a login.** A deployment creates the login roles and makes each a member
+  of its group, so that no password is in a migration and a password can be changed without one:
+
+  ```sql
+  CREATE ROLE libredi_api_login LOGIN PASSWORD '...' IN ROLE libredi_api;
+  ```
+
+- **The worker never reads the tables of the api.** It changes a message through
+  `api.record_transition` and numbers through `api.allocate_reference`. These are `SECURITY
+  DEFINER` functions owned by `libredi_owner` (not a superuser), with a fixed `search_path`. They
+  are the narrow, versioned interface between the two services, in SQL so that the state change
+  and the job it triggers (`pgmq.send`) commit in one transaction (ADR 10, section 3). One call
+  per state change also saves round trips (load-test question 3). The reads the worker needs (a
+  message, its flow) will be functions of the same kind, added with the worker.
+- **No object in `public`**, which every role could otherwise create objects in.
+- Even the api changes a message's state only through the function, so the lifecycle has one
+  gate: it inserts a message only as `received` (or `duplicate` of an original, checked by a
+  trigger) through column privileges, cannot update `state` or `error`, and cannot write
+  `transitions`, which only the function writes. The audit log can only be added to. Counters
+  can be set up, but their next number never moved back.
+
+## Tables
+
+### Configuration ([`0002`](migrations/0002_configuration.sql))
+
+| Table | Is | Why this way |
+| --- | --- | --- |
+| `environments` | `test`, `production` | A key and a production flag; small ids (`smallint`) as every message row carries one |
+| `partners` | a trading partner, in one environment | Per environment, as the rest of the configuration: the test and production partners of one company are two rows, and a partner goes to production by promotion, which finds it by its name (unique per environment). Endpoints, flows, counters and messages point to a partner of their own environment (composite foreign keys) |
+| `partner_identifiers` | GLN, SIRET, EDIFACT id and qualifier | Unique per environment, scheme, qualifier and value, so that an incoming UNB finds one partner of its environment, never two |
+| `endpoints` | how bytes travel (SFTP, AS2, webhook, mailbox, folder) | Per environment; `settings` is JSON per kind and holds **no secret**: a secret is named, and kept by the deployment |
+| `mappings`, `mapping_versions` | a mapping and its revisions | A promoted revision is frozen by a trigger (only `retired` may follow), so a replay with the version used gives the same result; drafts stay editable |
+| `flows` | partner + direction + message type and version | Unique per environment, partner, direction, type, version and association code: one flow decides for a given message |
+| `flow_mappings` | the mapping chain of a flow, in order | As `mappings` in a flow file (`examples/README.md`): partner mapping first inbound, last outbound, ERP mappings around it |
+
+What a flow file says beyond that (the ERP format, the envelope of outbound interchanges) is in
+`flows.settings` for now. Issue #228 turns the flow into a contract; the columns can follow it.
+
+### Messages ([`0003`](migrations/0003_messages.sql))
+
+| Table | Is | Why this way |
+| --- | --- | --- |
+| `archive_objects` | a file of the content-addressed archive | Stored once by SHA-256, whatever refers to it (ADR 5); the bytes are in the archive, the row says they are there |
+| `messages` | a file received or produced, the unit that goes through the states | Recorded before receipt is acknowledged (reliability rule 1); one row updated at each step, on its page (HOT). Its id is a UUID version 7, as `messageId` in the job envelope (`contracts/jobs`): ordered by time like a sequence, and safe to show |
+| `interchanges` | the interchanges (UNB to UNZ) of a message | Sender, recipient and control reference: the second duplicate key, and what outbound numbering writes |
+| `documents` | the documents of a message (UNH to UNT, or ERP documents) | What a mapping reads or writes, with its canonical document in the archive |
+| `message_files` | rendered ERP files, CONTRL sent or received | Links to the archive, by role |
+| `transitions` | every change of state | Insert-only: when, from, to, which component, which flow and mapping versions |
+| `message_states`, `state_moves` | the lifecycle of `docs/architecture.md` | Data, so that the foreign key of `transitions` refuses a move the lifecycle does not have |
+
+- **Duplicates are refused by the database** (#77, ADR 5): a partial unique index allows one
+  original per environment, direction, partner and content hash (two partners may send the same
+  bytes; a message whose partner is not known yet counts as one partner, `NULLS NOT DISTINCT`), and
+  one original interchange per environment, direction, sender, recipient and control reference. A
+  resend is still recorded, with `duplicate_of`, so that it can be seen and explained; a row that is
+  a duplicate is outside the unique indexes. A message is a duplicate if and only if it has an
+  original, never itself; an interchange's `duplicate_of` is set when it is recorded and cannot be
+  changed afterwards. Outbound, the same index is the last guard against a reference used twice.
+- **One environment per message**: composite foreign keys tie a message to the environment of its
+  flow and endpoint, and an interchange to the environment and direction of its message, so that
+  no row can claim another environment to escape a duplicate index or reach another flow.
+- **The lifecycle is enforced by constraints**: a state is a row of `message_states`, a move a row
+  of `state_moves`, and `record_transition` checks that the message is in the state the caller
+  believes. Of two workers that got the same job (delivery is at least once), the second gets a
+  `serialization_failure` and can treat the job as done. The diagram of the architecture has two
+  additions: `delivered → failed` (the partner rejects the interchange in a CONTRL) and the
+  replay `failed → received`, which clears the error.
+- **Text with `CHECK`**, not enum types, for closed lists: adding a value is a migration either
+  way, but a check can be changed without the restrictions of `ALTER TYPE`.
+- **`bigint` identities** for the other rows that grow with traffic: compact, ordered, cheap to
+  index. Messages have UUIDs because jobs and the API name them.
+- **Foreign keys to configuration are not indexed** on the tables that grow (`messages.flow_id`,
+  `endpoint_id`, `transitions.flow_id`...): an index there costs a write per message, and is only
+  needed to delete the parent row, which the services cannot do (configuration is deactivated, not
+  deleted). Foreign keys between growing tables are indexed.
+- **`record_transition` records who**: the component the caller names and the login role it
+  connected as (`session_user`), the flow of the message after the move, and the mapping versions.
+  An error goes only with a move to `failed`, and is at most 16 KB, as is `detail`.
+
+### Numbering ([`0004`](migrations/0004_numbering.sql))
+
+Reliability rule 7: interchange and message control references are allocated per partner and
+environment, in a transaction, with no gap on retries (#78).
+
+- `reference_counters` has one row per environment, partner and kind (`interchange` for UNB 0020,
+  `message` for UNH 0062 when a partner wants it unique across interchanges). It holds the next
+  number, and how a number is written: a prefix and a width (`IC` and 6 give `IC000042`), at most
+  14 characters in all (an..14).
+- `api.allocate_reference(environment, partner, kind)` creates the counter on first use and
+  increments it, **in the caller's transaction**. The row stays locked until that transaction
+  ends: transactions that number for one partner take turns, and one that rolls back gives its
+  number back. Numbers are used in commit order with no gap and no repeat. A sequence would be
+  faster but loses the numbers of rolled-back transactions, which partners see as gaps; the
+  property test shows such a mutant failing at once.
+- The lock is per partner and kind, and lasts as long as the transaction that numbers: keep that
+  transaction short (number, record the interchange, send the job, commit), and build the file
+  before. A number that does not fit is refused, and the counter rolled back, rather than cut.
+
+### Outbox ([`0006`](migrations/0006_outbox.sql))
+
+The transactional outbox (#88, reliability rule 4): a state change and the job it triggers are
+written in one transaction, so that there is never a job without its state change, nor a state
+change without its job.
+
+- `api.enqueuing_moves` lists the moves that must send a job, and the queue it goes to. The
+  migrations that create the queues of the worker fill it.
+- `api.move_and_enqueue(message, from, to, component, job, ...)` makes such a move: it records the
+  transition and sends the job (`pgmq.send`) in one call, in the caller's transaction. The queue
+  is the one the table names, not one the caller chooses; the job must be an envelope about the
+  message moved. One call per step also saves a round trip (load-test question 3).
+- `api.record_transition` refuses a move listed there, and `move_and_enqueue` a move that is not:
+  a move that triggers a job cannot be made without it. The function of `0003` is now internal
+  (`api.apply_transition`), and no service may call it.
+- The job is checked against its JSON Schema by the caller (`packages/queue`) before the call;
+  the database checks what it can without the schemas.
+
+### Schedules ([`0007`](migrations/0007_schedules.sql))
+
+Recurring jobs without a leader (#89): retention cleanup, certificate checks, sweeps of the
+acknowledgements that never came.
+
+- `worker.schedules` has one row per schedule: the queue and the job it sends, and either `every`
+  (an interval of a minute or more) or `daily_at` (a time of day, UTC), with the time it is next
+  due.
+- Every replica of the worker calls `worker.run_due_schedules()` now and then. The call takes the
+  due rows no other replica holds (`FOR UPDATE SKIP LOCKED`), sends each job (with `enqueuedAt`
+  and the `scheduledFor` time in its payload), and moves the row to its next time, in one
+  transaction. A due time gives one job, whatever the number of replicas, and a replica that dies
+  changes nothing: there is no leader.
+- After a stop, a schedule sends one job, not one per missed period, and keeps its grid: a job
+  every hour stays on the hour.
+- The function runs with the rights of its caller: the worker sends only to the queues it was
+  granted.
+- A job due once (an acknowledgement expected by a given time) needs no schedule: it is sent with
+  a delay (`pgmq.send(queue, job, seconds)`, `sendJob(..., { delaySeconds })` in
+  `packages/queue`), and any replica takes it when it is due.
+
+### Audit log ([`0005`](migrations/0005_audit_log.sql))
+
+Who did what: changes of configuration, replays, manual resends. Each entry has an actor (a user,
+a token, an MCP client, a service), an action such as `mapping.promote`, the entity, and the
+change without secrets. The api may add to it and read it, never change or remove an entry.
+
+## What the load test of PR #201 changed
+
+The exploratory load test (`docs/research/pgmq-load-test.md`, draft PR #201) measured a throwaway
+schema with the same write pattern. Its findings shaped these choices:
+
+| Finding | In this schema |
+| --- | --- |
+| `messages` updates were 98 % HOT, because no index is on `state` (finding 6, question 8) | No index has `state` or `updated_at`, even as a predicate (a partial index on `state = 'failed'` made every update non-HOT, as the review measured), and `fillfactor` is 80 so that each page has room. A test measures it: three steps, three HOT updates. Failed and stuck messages are found from `transitions` (BRIN on time) |
+| Commits, not CPU, are the cost: 7 write commits per message (finding 3, questions 1 to 3) | One `record_transition` call per step makes the update, the history row and the check one statement, sent with the job in the caller's transaction. How many steps are durable jobs is the worker's design |
+| The content-hash unique index is probably the costliest of `messages` (question 5) | Kept: ADR 5 asks for it and #77 for constraints. It is partial (originals only) and the hash is stored once in `archive_objects` as `bytea` (32 bytes, not 64 characters of hex). Measuring it is listed below |
+| Foreign keys cost a row lock per child insert, about 0.25 KB of WAL per message (question 6) | Kept: correctness first, at a measured small cost. `transitions` has one foreign key to `messages` and one to the moves table |
+| `transitions` grows by five rows per message (question 4) | Insert-only, with a BRIN index on time for range scans and retention at a few pages per million rows. Not partitioned yet (below) |
+| pgmq archives keep every payload forever (finding 4, question 4) | Not decided here: queues are created by later migrations, which choose `archive` or `delete` and retention |
+| Autovacuum kept the queues bounded with defaults (finding 5, question 9) | No per-table settings yet: none is justified by a measurement on this schema |
+
+Two writes are added compared with the fixture of the load test: an `interchanges` row and a
+`documents` row per message (more for a file of several documents). They hold the duplicate key
+and the numbered reference, which the fixture kept on `messages`; one more statement at parse time.
+
+## Open questions for the founder
+
+1. **What a message is.** Here a message is a file, its interchanges and documents are rows
+   under it, and it goes through the states as one unit (which matches CONTRL at interchange
+   level). The alternative is one message per document, with a file record above: finer replay
+   and errors, more rows and transitions per file.
+2. **Partitioning.** `messages`, `transitions` and `audit_log` grow without end. Partitioning by
+   month makes retention a `DROP` instead of mass deletes, but a partitioned table cannot have a
+   unique index without the partition key, which the duplicate indexes would need. Decide before
+   the first production data: changing later means rewriting the tables.
+3. **Multi-tenancy.** There is no tenant column: an instance is one customer, as the hosted offer
+   (M10) was planned with row-level security later. Adding a tenant to every table later is a
+   large migration; adding it now costs a column on each row.
+4. **Who runs the migrations**: the api at startup (simple, one less container) or a one-shot
+   `migrate` service in Compose that the others wait for (clearer rights: the services' login
+   roles would then not need to create roles).
+5. **Measure before tuning**: re-run the load test on this schema (with `record_transition` and the
+   duplicate indexes) on the target PostgreSQL, then decide fillfactor, autovacuum per table, and
+   whether the content-hash index stays unique.
+6. **Managed PostgreSQL**: creating roles needs `CREATEROLE`, which some managed offers restrict,
+   and pgmq must be installable there (the load test verified it on the image only).
+
+## Tests
+
+`pnpm --filter @libredi/db test` reads the migrations; the tests that need PostgreSQL run when
+`LIBREDI_TEST_DATABASE_URL` names a database whose role may create databases and roles, and are
+skipped otherwise. `scripts/test-database.sh` starts one from the image of `infra/postgres` (with
+pgmq), runs them, and removes it; the CI runs it when the database or the image changes. Each test
+works in a database of its own, copied from a template.
+
+- **Migrations**: an empty database gets all of them, then a second run applies nothing; 8 runners
+  started at once apply each migration once; a failing migration leaves nothing and can be fixed;
+  a changed or misnumbered migration is refused; versions from a newer release are reported.
+- **Constraints and privileges**: one original per content and per interchange reference, with
+  duplicates recorded, the same bytes from two partners, a message without a partner, an interchange
+  that claims another environment; a partner, its name and identifiers per environment, and an
+  identifier, endpoint, flow, counter or message that points to the partner of another environment;
+  a message that would enter beyond `received`; the HOT updates of three steps, measured; the whole
+  lifecycle through `record_transition` as the worker, a move the lifecycle does not have, a message
+  no longer in the expected state, the error kept and cleared on replay; the worker cannot read the
+  tables of the api, the api cannot change a state directly, write a transition, move a counter back
+  or change an audit entry, no service writes in `public` or another service's schema; a queue
+  created by a migration used by the services it was granted to, and refused to the others; a
+  promoted mapping version frozen.
+- **Outbox**: a move and its job in one call; a move that sends a job refused without it, and the
+  reverse; a job about another message refused, with nothing sent; and a fast-check property with
+  several workers at once, faults (stale state, wrong message, rollback): the jobs of the queue
+  are exactly the moves that committed, and a message moves once.
+- **Schedules**: due and not due, one job after a long stop and the grid kept, a daily schedule
+  in UTC, schedules refused (both or neither of `every` and `daily_at`, too frequent), and a
+  fast-check property: 2 to 6 replicas calling at the same moments send exactly the jobs one
+  replica alone would.
+- **Numbering**: a [fast-check](https://fast-check.dev) property runs up to 40 transactions at once
+  on 8 connections, for two partners and both kinds of counter, each allocating as the worker,
+  holding the counter a few milliseconds, then committing or rolling back: the committed references
+  are 1 to n with no gap and no repeat, and the counter says n + 1. Also the prefix and width, and a
+  number that does not fit.

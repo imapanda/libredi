@@ -175,4 +175,5 @@ writing; the [pilot exit criteria](pilot-exit-criteria.md) say when the pilot en
 - **The partner's transport**: SFTP through the gateway, remote servers, mail and webhooks are in
   the connectors; AS2 is a prototype for the interop decision (#342), and the connection test of an
   endpoint is in review (#349).
-- **Drafting from a specification inside Libredi**, for the hosted offer, comes with milestone 6.
+- **Drafting from a specification inside Libredi**, with the onboarding tools of the `mcp` service,
+  comes with milestone 6 ([roadmap](roadmap.md)).
