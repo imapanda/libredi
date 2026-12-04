@@ -33,9 +33,9 @@ the code is a warning. The registries the generator writes mark every list close
 | Make an issue a warning, an error, or ignore it | `severity` |
 
 For example, a retailer that sends orders with a 12-character order number, always dates them, uses
-its own code `AG` for agents, refuses the code `SU` and may repeat a quantity at most twice (the
-group identifier `SG28` is the one of the registry the example was imagined with: look up the
-identifiers in yours):
+its own code `AG` for agents, refuses the code `SU` and may repeat a quantity at most twice (`SG25`
+is the line group of ORDERS in D.96A; group identifiers change from one directory to another,
+so look them up in the registry of yours):
 
 ```json
 {
@@ -44,7 +44,7 @@ identifiers in yours):
   "directory": { "agency": "UN", "version": "D", "release": "96A" },
   "dataElements": { "1004": { "maxLength": 12 } },
   "codeLists": { "3035": { "add": { "AG": { "name": "Agent" } }, "remove": ["SU"] } },
-  "messages": { "ORDERS": { "nodes": { "DTM": { "status": "M" }, "SG28/QTY": { "maxOccurs": 2 } } } }
+  "messages": { "ORDERS": { "nodes": { "DTM": { "status": "M" }, "SG25/QTY": { "maxOccurs": 2 } } } }
 }
 ```
 
