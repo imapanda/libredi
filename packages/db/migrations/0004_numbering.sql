@@ -8,7 +8,7 @@ SET LOCAL ROLE libredi_owner;
 -- gives its number back. Numbers are therefore used in commit order, with no gap and no repeat.
 CREATE TABLE api.reference_counters (
   environment_id smallint NOT NULL REFERENCES api.environments,
-  partner_id bigint NOT NULL REFERENCES api.partners,
+  partner_id bigint NOT NULL,
   -- interchange: UNB 0020. message: UNH 0062, for partners that want it unique across
   -- interchanges (otherwise messages are numbered 1, 2... in each interchange, without a counter).
   kind text NOT NULL CHECK (kind IN ('interchange', 'message')),
@@ -18,6 +18,7 @@ CREATE TABLE api.reference_counters (
   width smallint NOT NULL DEFAULT 0 CHECK (width BETWEEN 0 AND 14),
   updated_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (environment_id, partner_id, kind),
+  FOREIGN KEY (partner_id, environment_id) REFERENCES api.partners (id, environment_id),
   -- A reference is at most 14 characters (an..14 in ISO 9735).
   CHECK (length(prefix) + width <= 14)
 );

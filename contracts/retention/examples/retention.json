@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "environments": {
+    "production": {
+      "default": "P6Y",
+      "documents": { "invoice": "P10Y" }
+    },
+    "test": {
+      "default": "P30D"
+    }
+  }
+}

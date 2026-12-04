@@ -21,6 +21,7 @@ import {
   Partner,
   PartnerList,
   PartnerUpdate,
+  PromotionReport,
   PromotionResult,
 } from "../schemas.ts";
 import type { ZodTypeProvider } from "../zod.ts";
@@ -202,6 +203,17 @@ export function registerConfigurationRoutes(
       flowView(
         await config.updateFlow(request.params.environment, request.params.id, request.body),
       ),
+  );
+  api.post(
+    "/environments/:environment/flows/:id/promotion/check",
+    {
+      config: write,
+      schema: { params: EnvironmentIdParams, response: { 200: PromotionReport } },
+    },
+    async (request) =>
+      structuredClone(
+        await config.checkPromotion(request.params.environment, request.params.id),
+      ) as ReportView,
   );
   api.post(
     "/environments/:environment/flows/:id/promotion",
