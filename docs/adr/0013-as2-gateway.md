@@ -1,14 +1,15 @@
 # 13. AS2 gateway: OpenAS2
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-04
+- Decided by: the founder ("OpenAS2 if it is reliable"), on the measurements below
 
 ## Context
 
 [ADR 3](0003-reuse-before-build.md) reuses OpenAS2 (GPL-3.0) for the `as2-gateway` unless our own
 service passes the interoperability gate; [ADR 10](0010-service-boundaries-and-communication.md)
 leaves the choice to the interoperability spike ([#167](https://github.com/imapanda/libredi/issues/167)).
-A prototype of our own exists in Go, in the connectors (#342, a draft). The founder prefers OpenAS2
+A prototype of our own exists in Go (#342; it becomes the AS2 test partner `tools/as2-partner`). The founder prefers OpenAS2
 to a gateway of our own **if it is reliable**. This ADR records the measurements that answer that
 question, made with the test bench of [`infra/as2-eval`](../../infra/as2-eval/README.md).
 
@@ -130,18 +131,41 @@ Message-ID**, after `resenddelay`, up to `resend_max_retries`: we saw it in the 
 
 ## Decision
 
-**Proposed: OpenAS2 is the AS2 gateway of Libredi**, run as the `as2-gateway` container, with:
+**OpenAS2 is the AS2 gateway of Libredi**, run as the `as2-gateway` container. It is reliable on
+the measurements above, under the rules below; every deployment and every upgrade keeps them.
 
-1. an image built by Libredi from a pinned OpenAS2 release commit, on pinned base images, without
-   `resources/db` (or with its jars updated) and without the web console;
-2. a hardened configuration: unsigned messages refused, AES and SHA-2 only, the REST API and the
-   health check on the internal network only, no example partners;
-3. a link through folders, by the connectors: an outbox per partner, the inbox polled into the
-   intake (which deduplicates), results read from the tracking table and the MDN folder;
-4. supervision of interrupted and failed sends (pending and error folders) as alerts, and a purge
-   of stored copies after the retention of the archive;
-5. the Go prototype of #342 kept as a test tool, to check OpenAS2's behaviour at each upgrade and
-   to reproduce a partner's variant.
+### Rules
+
+1. **Unsigned messages are refused**: `reject_unsigned_messages=true` is mandatory, in the
+   configuration Libredi generates and checked by a test; upstream's default is `false`.
+2. **Libredi's own image**, built from a pinned OpenAS2 release commit on pinned base images,
+   **without `resources/db`** (the optional database tools, with the old libraries that carry the
+   critical and high findings) and without the web console. Its scan runs in CI.
+3. **Supervision and recovery after a hard stop**: a send cut off by SIGKILL is not retried by
+   OpenAS2. Libredi watches its pending and error folders, raises an alert for each such message,
+   and offers to send it again; failed sends with a final error MDN are alerted the same way.
+4. **The intake's deduplication by SHA-256 stays the guarantee** against duplicates: OpenAS2 does
+   not detect a Message-ID received twice.
+5. **A separate container**, never linked into Libredi's code, because of its GPL-3.0 licence;
+   Libredi (AGPL-3.0) talks to it through folders and its REST API only.
+6. **Single-maintainer risk**: OpenAS2 is followed at each release (the bench of
+   `infra/as2-eval` before each upgrade). If it stops being maintained, Libredi forks it
+   (GPL-3.0), or falls back to its own gateway, starting from the AS2 test partner of
+   `tools/as2-partner` (from #342), which the bench keeps working against OpenAS2.
+7. **Hardened configuration**: AES and SHA-2 only, the REST API and the health check on the
+   internal network only (some API errors carry a Java stack trace), no example partners.
+
+### Integration plan (milestone M8, about 8 days)
+
+| Step | Days |
+| --- | --- |
+| Image (rule 2) and hardened configuration (rules 1, 7), with their tests | 2 |
+| Configuration generated from Libredi's partners and certificates (partnerships, PKCS#12 keystore) | 2 |
+| Connectors: an outbox folder per partner, the inbox polled into the intake, results from the tracking table and the MDN folder | 2 |
+| Supervision of interrupted and failed sends (rule 3) and purge of stored copies after the archive's retention | 1 |
+| End-to-end tests in Compose, with `tools/as2-partner` as the partner | 1 |
+
+### Why not a gateway of our own
 
 Scored on five criteria, 0 to 5:
 
@@ -154,7 +178,7 @@ Scored on five criteria, 0 to 5:
 | Project risk | 3: active, but one maintainer; GPL in its own container | 4: our code, our pace |
 | **Total** | **18 / 25** | **15 / 25** |
 
-The estimate of the remaining work points the same way: about **8 days** to integrate OpenAS2
+The estimate of the work points the same way: about **8 days** to integrate OpenAS2
 (image and hardened configuration 2, configuration generated from Libredi's partners 2, folders and
 results in the connectors 2, supervision and purge 1, tests in CI 1), against about **25 days** to
 make the prototype a gateway (persistent duplicate and retry state, asynchronous MDN retries,
@@ -168,5 +192,9 @@ review of the cryptography), without the ten years of partners OpenAS2 has met.
   upgrade, the scans in CI on our image.
 - If the single maintainer stops, we can fork it (GPL-3.0) or fall back to the prototype, which the
   bench keeps working.
+- [ADR 3](0003-reuse-before-build.md) foresaw OpenAS2 "unless our own service passes the
+  interoperability gate": this ADR closes that question in favour of OpenAS2.
 - phase2 and mendelson, also named by #167, are not measured yet: the bench can add them as
-  stations.
+  stations, before or during M8.
+- `infra/as2-eval` stays in the repository as a documented tool. It does not run in the CI of
+  pull requests (it needs Docker, about 2 GB and several minutes).

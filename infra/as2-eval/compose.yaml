@@ -2,8 +2,8 @@
 # the Libredi deployment. Run it with scripts/run-all.sh, under the heavy-work lock.
 #
 # - oas2: OpenAS2 4.15.0, station LIBREDI, built from its tagged commit.
-# - gosync, goasync, gosyncz, goasyncz, goslow: the AS2 prototype of Libredi (#342,
-#   cmd/as2-interop), one station per variant (synchronous or asynchronous MDN, with or
+# - gosync, goasync, gosyncz, goasyncz, goslow: the AS2 test partner of Libredi
+#   (tools/as2-partner), one station per variant (synchronous or asynchronous MDN, with or
 #   without compression); goslow is reached through a proxy at 5 MB/s, for the restart test.
 # - tools: the OpenSSL partner (openssl cms, curl), its capture server, and the slow proxies.
 name: libredi-as2-eval
@@ -11,7 +11,7 @@ name: libredi-as2-eval
 x-go: &go
   image: alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
   volumes:
-    - ./run/bin/as2-interop:/usr/local/bin/as2-interop:ro
+    - ./run/bin/as2-partner:/usr/local/bin/as2-partner:ro
     - ./run/certs:/certs:ro
     - ./run/files:/files:ro
 
@@ -29,31 +29,31 @@ services:
   gosync:
     <<: *go
     command: >-
-      as2-interop -self GOSYNC -cert /certs/gosync.pem -key /certs/gosync.key
+      as2-partner -self GOSYNC -cert /certs/gosync.pem -key /certs/gosync.key
       -partner LIBREDI,http://oas2:10080,/certs/libredi.pem,http://oas2:10081
       -out /data/in
   goasync:
     <<: *go
     command: >-
-      as2-interop -self GOASYNC -cert /certs/goasync.pem -key /certs/goasync.key
+      as2-partner -self GOASYNC -cert /certs/goasync.pem -key /certs/goasync.key
       -partner LIBREDI,http://oas2:10080,/certs/libredi.pem,http://oas2:10081
       -async-url http://goasync:8081/ -out /data/in
   gosyncz:
     <<: *go
     command: >-
-      as2-interop -self GOSYNCZ -cert /certs/gosyncz.pem -key /certs/gosyncz.key
+      as2-partner -self GOSYNCZ -cert /certs/gosyncz.pem -key /certs/gosyncz.key
       -partner LIBREDI,http://oas2:10080,/certs/libredi.pem,http://oas2:10081
       -out /data/in
   goasyncz:
     <<: *go
     command: >-
-      as2-interop -self GOASYNCZ -cert /certs/goasyncz.pem -key /certs/goasyncz.key
+      as2-partner -self GOASYNCZ -cert /certs/goasyncz.pem -key /certs/goasyncz.key
       -partner LIBREDI,http://oas2:10080,/certs/libredi.pem,http://oas2:10081
       -async-url http://goasyncz:8081/ -out /data/in
   goslow:
     <<: *go
     command: >-
-      as2-interop -self GOSLOW -cert /certs/goslow.pem -key /certs/goslow.key
+      as2-partner -self GOSLOW -cert /certs/goslow.pem -key /certs/goslow.key
       -partner LIBREDI,http://tools:9001,/certs/libredi.pem,http://oas2:10081
       -out /data/in
 

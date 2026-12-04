@@ -1,6 +1,6 @@
 #!/bin/sh
 # Runs the whole evaluation of OpenAS2 (docs/adr/0013-as2-gateway.md) and writes its
-# results under results/. Needs Docker, about 2 GB of disk, and run/bin/as2-interop
+# results under results/. Needs Docker, about 2 GB of disk, and run/bin/as2-partner
 # (README.md). On a shared machine, run it under the heavy-work lock:
 #   flock /home/ubuntu/.cache/libredi/heavy.lock sh scripts/run-all.sh
 set -eu
