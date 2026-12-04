@@ -240,18 +240,18 @@ describe("libredi convert", () => {
     ],
     [
       "gives an envelope to an inbound flow",
-      `mappings: [${ORDERS}orders.mapping.yaml]\nformat: ${ORDERS}orders.csv.yaml\nenvelope: {}`,
+      `mappings: [${ORDERS}orders.mapping.yaml]\nformat: ${ORDERS}orders.csv.yaml\nenvelope: { syntax: { identifier: UNOA, version: 3 }, sender: { id: A }, recipient: { id: B } }`,
       "envelope is for an outbound flow",
     ],
     [
       "has a setting it does not know",
       "mappings: [a]\nformat: b\npartner: c",
-      "partner is not a setting of a flow",
+      "not a valid flow: the document must NOT have additional properties (partner)",
     ],
     [
       "has fixtures that are not a list",
       `mappings: [${ORDERS}orders.mapping.yaml]\nformat: ${ORDERS}orders.csv.yaml\nfixtures: 3`,
-      "fixtures must be a list",
+      "not a valid flow: fixtures must be array",
     ],
   ])("refuses a flow that %s (3)", async (_label, body, message) => {
     const path = await write("bad.flow.yaml", `formatVersion: 1\nname: Bad\n${body}\n`);
@@ -259,6 +259,45 @@ describe("libredi convert", () => {
     expect([ran.status, ran.bytes.length]).toEqual([3, 0]);
     expect(ran.err).toContain(message);
     expect(ran.err).toMatch(/^libredi: bad\.flow\.yaml: /);
+  });
+
+  it.each([
+    [
+      "an outbound flow without the ERP mapping its format needs",
+      `mappings: [${ORDRSP}ordrsp.mapping.yaml]\nformat: ${ORDRSP}order-confirmation.csv.yaml`,
+      "order-confirmation.csv.yaml reads rows, which a canonical orderResponse does not have: add an ERP mapping between them",
+    ],
+    [
+      "an ERP mapping that does not give what the format writes",
+      `mappings: [${ORDERS}orders.mapping.yaml, ${root}contracts/mapping/examples/order-to-csv.mapping.yaml]\nformat: ${ORDERS}orders.csv.yaml`,
+      "orders.csv.yaml writes documentType, schemaVersion, documentNumber",
+    ],
+    [
+      "an ERP mapping about another syntax than the format",
+      `mappings: [${ORDERS}orders.mapping.yaml, ${root}contracts/mapping/examples/order-to-csv.mapping.yaml]\nformat: ${root}contracts/erp-formats/v1/examples/order.fixed-width.yaml`,
+      "order-to-csv.mapping.yaml is about a csv file, and",
+    ],
+  ])("refuses when it is loaded %s (3)", async (_label, body, message) => {
+    const path = await write("chain.flow.yaml", `formatVersion: 1\nname: Chain\n${body}\n`);
+    const ran = await convert(`${ORDERS}fixtures/po-0100.edi`, "--flow", path);
+    expect(ran.status).toBe(3);
+    expect(ran.err).toContain(message);
+  });
+
+  it("chains an ERP mapping after the partner mapping, into the rows the format writes", async () => {
+    const path = await write(
+      "rows.flow.yaml",
+      `formatVersion: 1\nname: Rows\nmappings: [${ORDERS}orders.mapping.yaml, ${root}contracts/mapping/examples/order-to-csv.mapping.yaml]\nformat: ${root}contracts/erp-formats/v1/examples/order-lines.csv.yaml\n`,
+    );
+    const ran = await convert(`${ORDERS}fixtures/po-0100.edi`, "--flow", path);
+    expect([ran.status, ran.err]).toEqual([0, ""]);
+    const text = Buffer.from(ran.bytes).toString("latin1");
+    expect(text.split("\r\n")[0]).toBe(
+      "ORDER_NO;ORDER_DATE;BUYER_GLN;SHIP_TO_GLN;LINE;GTIN;SUPPLIER_ITEM;QUANTITY;UNIT;UNIT_PRICE",
+    );
+    expect(text).toContain(
+      "PO-0100;2030-10-15;9520000000011;9520000000028;3;9520000010034;SUP-003;6;ST;12,00",
+    );
   });
 
   it("says when the input cannot be read (3)", async () => {

@@ -39,6 +39,12 @@ export type NodeLayout = SegmentLayout | GroupLayout;
 export interface ElementLayout {
   /** Number of components for a composite; 0 for a simple data element. */
   readonly components: number;
+  /**
+   * For each component (or for the element itself, when it is simple), whether its data element
+   * is a number (`n`): its value is written with the decimal mark of the interchange, and a
+   * document holds it with a point.
+   */
+  readonly numeric: readonly boolean[];
   readonly repeats: boolean;
 }
 
@@ -88,8 +94,13 @@ function elementLayout(registry: RegistryView, position: PositionView): ElementL
   const composite = Object.hasOwn(registry.composites, position.ref)
     ? registry.composites[position.ref]
     : undefined;
+  const isNumber = (ref: string) =>
+    Object.hasOwn(registry.dataElements, ref) && registry.dataElements[ref]?.type === "n";
   return {
     components: composite?.components.length ?? 0,
+    numeric: composite
+      ? composite.components.map((c) => isNumber(c.ref))
+      : [isNumber(position.ref)],
     repeats: (position.maxOccurs ?? 1) > 1,
   };
 }

@@ -89,7 +89,8 @@ password is needed to reach the data.
 What runs:
 
 - The reverse proxy (Caddy) is the only container with a port on the host, on `127.0.0.1`. It
-  routes `/api/*` to `api` and `/mcp/*` to `mcp`.
+  routes `/api/*` to `api` and `/mcp/*` to `mcp`. Its image is built on your machine from the
+  sources of Caddy (a minute or two the first time), with the fixes of its libraries.
 - PostgreSQL keeps its data in the Compose volume `libredi_postgres-data`. The `translator` cannot
   reach the database, and only `connectors` can reach the Internet; `scripts/smoke-compose.sh`
   checks these rules.
@@ -112,6 +113,40 @@ To update: `git pull`, then `docker compose up --build --wait`.
 The proxy listens on `127.0.0.1` on purpose. To reach Libredi from elsewhere, put your own reverse
 proxy or tunnel in front of it, with TLS and access control, and add its host name to
 `LIBREDI_HOSTS`. There is no login yet: do not expose the stack to the Internet.
+
+### HTTPS with the `tls` profile
+
+When there is a login and you want partners to reach the stack, the `tls` profile starts a second
+proxy (Caddy, the same image as the plain proxy) that **gets a certificate from Let's Encrypt, renews
+it, redirects HTTP to HTTPS** and routes as the plain proxy does. It is off unless you ask for it,
+and it publishes nothing to the network until you say where:
+
+```bash
+# 1. In .env: the domain (its DNS record must point to this machine), and where to publish.
+LIBREDI_DOMAIN=edi.example.org
+LIBREDI_TLS_BIND=0.0.0.0        # 127.0.0.1 (default) publishes nothing outside this machine
+# 2. Start it, with the rest of the stack.
+COMPOSE_PROFILES=tls docker compose up --wait
+```
+
+- **What it publishes**: the TCP ports 80 (the challenge of Let's Encrypt, and the redirect) and 443,
+  on `LIBREDI_TLS_BIND`. HTTP/3 is off. The plain proxy keeps listening on `127.0.0.1` only.
+- **Try it first**: without `LIBREDI_DOMAIN`, and with the default bind, it answers
+  `https://localhost` with a certificate of Caddy's own authority (your browser will not trust it:
+  `curl --insecure https://localhost/api/healthz`).
+- **Only that name**: the profile answers to `LIBREDI_DOMAIN` and to nothing else (421), as the plain
+  proxy does for its host names.
+- **Certificates** are kept in the volume `libredi_caddy-data`: delete it and the next start asks
+  Let's Encrypt again, which limits how many certificates a domain gets per week.
+- **E-mail and staging**: Let's Encrypt writes to an address when a certificate is about to expire
+  (Caddy renews them long before). To give one, or to use the staging authority while you test,
+  copy `infra/caddy/tls-extra.default.caddy`, write the options in the copy, and set
+  `LIBREDI_TLS_EXTRA` in `.env` to its path.
+- **HSTS** (`Strict-Transport-Security`) is not sent: a browser keeps it for months, and
+  for `localhost` it would apply to every local server of the same name. Add it with
+  `header Strict-Transport-Security "max-age=31536000"` in a copy of `routes.caddy` once you are sure.
+- **Your own certificate**, or a tunnel that terminates TLS (Cloudflare Tunnel, for example), is
+  still the way when port 80 cannot be reached from the Internet: put it in front of the plain proxy.
 
 ### Backup
 

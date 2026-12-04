@@ -17,7 +17,10 @@ import (
 // Claims go through pgmq.read; read_ct is the attempt. Extend, Complete, Release and
 // DeadLetter are statements on pgmq's own tables with read_ct in the WHERE, because
 // pgmq's functions take the message id only and would not fence a holder that lost its
-// lease. Leases have pgmq's one-second granularity on claim; extensions are exact.
+// lease. read_ct alone is the fence, as in @libredi/queue: every pgmq.read increments
+// it under a row lock, so a holder whose lease ran out still holds the job as long as
+// nobody claimed it again, and may finish it. Leases have pgmq's one-second granularity
+// on claim; extensions are exact.
 type Postgres struct {
 	Pool *pgxpool.Pool
 }
@@ -31,7 +34,9 @@ func tables(queue string) (q, a string, err error) {
 
 func seconds(d time.Duration) float64 { return d.Seconds() }
 
-// Create creates the queue and its dead-letter queue if they do not exist.
+// Create creates the queue and its dead-letter queue if they do not exist. It is for
+// tests and development: in a deployment the database migrations create the queues and
+// grant the services their rights, and a service only checks them (CheckQueues).
 func (p *Postgres) Create(ctx context.Context, queue string) error {
 	if err := checkWithDeadLetter(queue); err != nil {
 		return err
@@ -105,7 +110,7 @@ func (p *Postgres) setVT(ctx context.Context, c Claim, d time.Duration) (bool, e
 		return false, err
 	}
 	tag, err := p.Pool.Exec(ctx, "update "+q+` set vt = clock_timestamp() + make_interval(secs => $3)
-		where msg_id = $1 and read_ct = $2 and vt > clock_timestamp()`, id, c.Attempt, seconds(d))
+		where msg_id = $1 and read_ct = $2`, id, c.Attempt, seconds(d))
 	if err != nil {
 		return false, err
 	}
@@ -122,9 +127,10 @@ func (p *Postgres) Release(ctx context.Context, c Claim, delay time.Duration) (b
 	return p.setVT(ctx, c, delay)
 }
 
-// archive moves a held claim to the archive table, inside tx, and returns its message.
-func archive(ctx context.Context, tx pgx.Tx, c Claim) (json.RawMessage, bool, error) {
-	q, a, err := tables(c.Queue)
+// remove deletes a held claim, inside tx, and returns its message; ok is false when the
+// claim is no longer held (another worker claimed the job since).
+func remove(ctx context.Context, tx pgx.Tx, c Claim) (msg json.RawMessage, ok bool, err error) {
+	q, _, err := tables(c.Queue)
 	if err != nil {
 		return nil, false, err
 	}
@@ -132,39 +138,88 @@ func archive(ctx context.Context, tx pgx.Tx, c Claim) (json.RawMessage, bool, er
 	if err != nil {
 		return nil, false, err
 	}
-	var msg []byte
-	err = tx.QueryRow(ctx, `with moved as (
-		delete from `+q+` where msg_id = $1 and read_ct = $2 and vt > clock_timestamp()
-		returning msg_id, read_ct, enqueued_at, last_read_at, vt, message, headers)
-	insert into `+a+` (msg_id, read_ct, enqueued_at, last_read_at, vt, message, headers)
-	select msg_id, read_ct, enqueued_at, last_read_at, vt, message, headers from moved
-	returning message`, id, c.Attempt).Scan(&msg)
+	err = tx.QueryRow(ctx, "delete from "+q+" where msg_id = $1 and read_ct = $2 returning message", id, c.Attempt).Scan(&msg)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, false, nil
 	}
 	return msg, err == nil, err
 }
 
-// Complete implements Queue: the job moves to pgmq's archive table.
-func (p *Postgres) Complete(ctx context.Context, c Claim) (bool, error) {
-	var done bool
-	err := pgx.BeginFunc(ctx, p.Pool, func(tx pgx.Tx) error {
-		var err error
-		_, done, err = archive(ctx, tx, c)
-		return err
-	})
-	return done, err
-}
-
-// DeadLetter implements Queue: in one transaction, the job is archived and a DeadLetter
-// is sent to "<queue>_dlq".
-func (p *Postgres) DeadLetter(ctx context.Context, c Claim, reason string) (bool, error) {
-	if err := checkWithDeadLetter(c.Queue); err != nil {
+// Complete implements Queue: the job is deleted, as @libredi/queue does by default, and
+// the outgoing messages (the transport.result) are sent in the same transaction.
+func (p *Postgres) Complete(ctx context.Context, c Claim, then ...Outgoing) (bool, error) {
+	if err := checkOutgoing(then); err != nil {
 		return false, err
 	}
 	var done bool
 	err := pgx.BeginFunc(ctx, p.Pool, func(tx pgx.Tx) error {
-		msg, ok, err := archive(ctx, tx, c)
+		var err error
+		if _, done, err = remove(ctx, tx, c); err != nil || !done {
+			return err
+		}
+		return sendAll(ctx, tx, then)
+	})
+	return done, err
+}
+
+func checkOutgoing(out []Outgoing) error {
+	for _, o := range out {
+		if err := CheckQueue(o.Queue); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// sendAll sends the outgoing messages inside tx, so they commit with the end of the job.
+func sendAll(ctx context.Context, tx pgx.Tx, out []Outgoing) error {
+	for _, o := range out {
+		if _, err := tx.Exec(ctx, "select pgmq.send($1::text, $2::jsonb)", o.Queue, string(o.Message)); err != nil {
+			return fmt.Errorf("jobs: send to %s: %w", o.Queue, err)
+		}
+	}
+	return nil
+}
+
+// ErrMissingQueue means a queue the service needs does not exist in the database.
+var ErrMissingQueue = errors.New("jobs: queue missing")
+
+// CheckQueues verifies that the queues exist, without creating them: queues are created
+// by the database migrations, with their privileges, and a service role may not create
+// them. to_regclass needs no privilege on the tables themselves.
+func (p *Postgres) CheckQueues(ctx context.Context, queues ...string) error {
+	var missing []string
+	for _, queue := range queues {
+		q, _, err := tables(queue)
+		if err != nil {
+			return err
+		}
+		var exists bool
+		if err := p.Pool.QueryRow(ctx, "select to_regclass($1) is not null", q).Scan(&exists); err != nil {
+			return fmt.Errorf("jobs: check queue %s: %w", queue, err)
+		}
+		if !exists {
+			missing = append(missing, queue)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("%w: %v; the database migrations create them (pgmq.create), run them first", ErrMissingQueue, missing)
+	}
+	return nil
+}
+
+// DeadLetter implements Queue: in one transaction, the job is deleted and a DeadLetter,
+// which holds the whole message, is sent to "<queue>_dlq", as @libredi/queue does.
+func (p *Postgres) DeadLetter(ctx context.Context, c Claim, reason string, then ...Outgoing) (bool, error) {
+	if err := checkWithDeadLetter(c.Queue); err != nil {
+		return false, err
+	}
+	if err := checkOutgoing(then); err != nil {
+		return false, err
+	}
+	var done bool
+	err := pgx.BeginFunc(ctx, p.Pool, func(tx pgx.Tx) error {
+		msg, ok, err := remove(ctx, tx, c)
 		if err != nil || !ok {
 			return err
 		}
@@ -173,6 +228,9 @@ func (p *Postgres) DeadLetter(ctx context.Context, c Claim, reason string) (bool
 			return err
 		}
 		if _, err := tx.Exec(ctx, "select pgmq.send($1::text, $2::jsonb)", c.Queue+DeadLetterSuffix, string(dead)); err != nil {
+			return err
+		}
+		if err := sendAll(ctx, tx, then); err != nil {
 			return err
 		}
 		done = true
