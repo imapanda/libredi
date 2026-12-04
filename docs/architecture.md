@@ -32,7 +32,7 @@ stateDiagram-v2
     Parsed --> Failed
     Validated --> Failed
     Mapped --> Failed
-    Failed --> Received: replay (same or newer mapping version)
+    Failed --> Delivered: late result of a delivery resent by hand
     Delivered --> [*]
     Acknowledged --> [*]
 ```
@@ -182,7 +182,8 @@ sequenceDiagram
 4. **Jobs with the state change.** A job is sent in the transaction that records the change that
    triggers it, and removed in the transaction of what it did.
 5. **Retries with backoff, then a dead-letter queue and a person.**
-6. **Replay** from the raw bytes with the current or a chosen mapping version (#271, in review).
+6. **Replay** from the raw bytes with the current or a chosen mapping version, as a new message
+   linked to the original (#271, in review).
 7. **Numbering you can trust.** Control references allocated per partner and environment in a
    transaction, without gaps (#237, in review).
 8. **Alerts** by email or signed webhook, once per incident (#281, in review).

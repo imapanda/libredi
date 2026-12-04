@@ -5,8 +5,8 @@ import { migrate } from "./migrate.ts";
 import { freshDatabase, sqlState, TEST_DATABASE_URL, type TestDatabase } from "./testing.ts";
 
 /*
- * Replay and idempotent delivery (#98): a replay gives a new output linked to the one before, with
- * the mapping versions chosen; a delivery retried keeps its idempotency key.
+ * Replay and idempotent delivery (#98): a replay is a new message linked to the original, with the
+ * mapping versions chosen; outputs are numbered and linked; a delivery retried keeps its key.
  */
 
 const sha = (text: string) => createHash("sha256").update(text).digest();
@@ -41,19 +41,24 @@ describe.skipIf(TEST_DATABASE_URL === "")("replay", () => {
 
   /** A failed message of a flow, in an environment. */
   const failedMessage = async (environment: number, flow: number): Promise<string> => {
-    const content = sha(`replay ${made++}`);
-    await pool.query("INSERT INTO api.archive_objects (sha256, size) VALUES ($1, 1)", [content]);
-    const id = (
-      await one(
-        "INSERT INTO api.messages (environment_id, direction, file_sha256) VALUES ($1, 'inbound', $2) RETURNING id",
-        [environment, content],
-      )
-    ).id as string;
+    const id = await receivedMessage(environment);
     await pool.query(
       "SELECT api.record_transition($1, 'received', 'failed', 'worker', NULL, $2, NULL, '{\"code\": \"X\"}')",
       [id, flow],
     );
     return id;
+  };
+
+  /** A message just received, with a file of its own. */
+  const receivedMessage = async (environment: number, direction = "inbound"): Promise<string> => {
+    const content = sha(`replay ${made++}`);
+    await pool.query("INSERT INTO api.archive_objects (sha256, size) VALUES ($1, 1)", [content]);
+    return (
+      await one(
+        "INSERT INTO api.messages (environment_id, direction, file_sha256, file_name) VALUES ($1, $2, $3, 'orders.edi') RETURNING id",
+        [environment, direction, content],
+      )
+    ).id as string;
   };
 
   beforeAll(async () => {
@@ -71,9 +76,16 @@ describe.skipIf(TEST_DATABASE_URL === "")("replay", () => {
         )
       ).id,
     );
-    ids["partner"] = Number(
-      (await one("INSERT INTO api.partners (name) VALUES ('Sample Retail') RETURNING id")).id,
-    );
+    for (const environment of ["test", "prod"]) {
+      ids[`partner-${environment}`] = Number(
+        (
+          await one(
+            "INSERT INTO api.partners (environment_id, name) VALUES ($1, 'Sample Retail') RETURNING id",
+            [ids[environment]],
+          )
+        ).id,
+      );
+    }
     for (const name of ["orders", "erp"]) {
       ids[name] = Number(
         (await one("INSERT INTO api.mappings (name) VALUES ($1) RETURNING id", [name])).id,
@@ -104,7 +116,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("replay", () => {
         (
           await one(
             "INSERT INTO api.flows (environment_id, partner_id, name, direction, message_type, message_version) VALUES ($1, $2, 'orders', 'inbound', 'ORDERS', 'D.96A') RETURNING id",
-            [ids[environment], ids["partner"]],
+            [ids[environment], ids[`partner-${environment}`]],
           )
         ).id,
       );
@@ -194,35 +206,63 @@ describe.skipIf(TEST_DATABASE_URL === "")("replay", () => {
     });
   });
 
-  it("replays a failed message with the versions chosen, and records who asked", async () => {
-    const message = await failedMessage(ids["test"] as number, ids["flow-test"] as number);
-    await as(
-      "libredi_api",
-      "SELECT api.replay_message($1, 'user', 'ana', $2, 'unit fixed in v2')",
-      [message, [ids["orders2"], ids["erp1"]]],
+  const replay = (id: string, versions: unknown[], reason = "try", role = "libredi_api") =>
+    as(role, "SELECT api.replay_message($1, 'user', 'ana', $2, $3) AS id", [id, versions, reason]);
+  const replays = async (id: string) =>
+    Number((await one("SELECT count(*)::int AS n FROM api.messages WHERE replay_of = $1", [id])).n);
+
+  it("replays a message as a new message linked to it, with the versions chosen, and records who asked", async () => {
+    const original = await failedMessage(ids["test"] as number, ids["flow-test"] as number);
+    const [row] = await replay(original, [ids["orders2"], ids["erp1"]], "unit fixed in v2");
+    const id = row?.id as string;
+    expect(id).not.toBe(original);
+    const before = await one(
+      "SELECT environment_id, direction, partner_id, flow_id, endpoint_id, file_sha256, file_name FROM api.messages WHERE id = $1",
+      [original],
     );
-    expect(await one("SELECT state, error FROM api.messages WHERE id = $1", [message])).toEqual({
-      state: "received",
-      error: null,
-    });
     expect(
       await one(
-        "SELECT to_state, mapping_version_ids, detail FROM api.transitions WHERE message_id = $1 ORDER BY id DESC LIMIT 1",
-        [message],
+        "SELECT environment_id, direction, partner_id, flow_id, endpoint_id, file_sha256, file_name FROM api.messages WHERE id = $1",
+        [id],
+      ),
+    ).toEqual(before);
+    expect(
+      await one(
+        "SELECT state, error, replay_of, replay_mapping_version_ids FROM api.messages WHERE id = $1",
+        [id],
       ),
     ).toEqual({
-      to_state: "received",
-      mapping_version_ids: [String(ids["orders2"]), String(ids["erp1"])],
-      detail: { replay: true, reason: "unit fixed in v2" },
+      state: "received",
+      error: null,
+      replay_of: original,
+      replay_mapping_version_ids: [String(ids["orders2"]), String(ids["erp1"])],
+    });
+    // The original keeps its state, its error and its history.
+    expect(await one("SELECT state, error FROM api.messages WHERE id = $1", [original])).toEqual({
+      state: "failed",
+      error: { code: "X" },
     });
     expect(
-      await one("SELECT actor, action, entity_id FROM api.audit_log WHERE entity_id = $1", [
-        message,
-      ]),
+      (
+        await one("SELECT count(*)::int AS n FROM api.transitions WHERE message_id = $1", [
+          original,
+        ])
+      ).n,
+    ).toBe(1);
+    expect(
+      await one(
+        "SELECT actor, action, entity_id, details FROM api.audit_log WHERE entity_id = $1",
+        [original],
+      ),
     ).toEqual({
       actor: "ana",
       action: "message.replay",
-      entity_id: message,
+      entity_id: original,
+      details: {
+        replayId: id,
+        mappingVersionIds: [ids["orders2"], ids["erp1"]],
+        reason: "unit fixed in v2",
+      },
     });
   });
 
@@ -256,74 +296,58 @@ describe.skipIf(TEST_DATABASE_URL === "")("replay", () => {
       ids[environment] as number,
       ids[`flow-${environment}`] as number,
     );
-    await expect(
-      as("libredi_api", "SELECT api.replay_message($1, 'user', 'ana', $2, 'try')", [
-        id,
-        versions(ids),
-      ]),
-    ).rejects.toThrow(message);
-    expect(await one("SELECT state FROM api.messages WHERE id = $1", [id])).toEqual({
-      state: "failed",
-    });
+    await expect(replay(id, versions(ids))).rejects.toThrow(message);
+    expect(await replays(id)).toBe(0);
   });
 
-  it("allows a draft in test, refuses a message that has not failed, and is the api's", async () => {
+  it("allows a draft in test and a second replay, refuses a message in progress, and is the api's", async () => {
     const id = await failedMessage(ids["test"] as number, ids["flow-test"] as number);
     expect(
-      await sqlState(() =>
-        as("libredi_worker", "SELECT api.replay_message($1, 'user', 'ana', $2, 'x')", [
-          id,
-          [ids["orders1"], ids["erp1"]],
-        ]),
-      ),
+      await sqlState(() => replay(id, [ids["orders1"], ids["erp1"]], "x", "libredi_worker")),
     ).toBe("42501");
-    await as("libredi_api", "SELECT api.replay_message($1, 'user', 'ana', $2, 'try the draft')", [
-      id,
-      [ids["orders3"], ids["erp1"]],
-    ]);
-    expect(
-      await sqlState(() =>
-        as("libredi_api", "SELECT api.replay_message($1, 'user', 'ana', $2, 'twice')", [
-          id,
-          [ids["orders1"], ids["erp1"]],
-        ]),
-      ),
-    ).toBe("40001");
+    await replay(id, [ids["orders3"], ids["erp1"]], "try the draft");
+    await replay(id, [ids["orders1"], ids["erp1"]], "and again");
+    expect(await replays(id)).toBe(2);
+    // A message still in progress is not replayed: it has not finished.
+    const inProgress = await receivedMessage(ids["test"] as number);
+    expect(await sqlState(() => replay(inProgress, [ids["orders1"], ids["erp1"]]))).toBe("55000");
   });
 
-  it("sends the job of the replay when that move sends one", async () => {
-    const owner = await pool.connect();
-    try {
-      await owner.query("BEGIN");
-      await owner.query("SET LOCAL ROLE libredi_owner");
-      await owner.query("SELECT pgmq.create('intake')");
-      await owner.query("INSERT INTO api.enqueuing_moves VALUES ('failed', 'received', 'intake')");
-      await owner.query("COMMIT");
-    } finally {
-      owner.release();
+  it("leaves the interchanges of an inbound replay out of the reference key, not those of an outbound one", async () => {
+    const interchange = (message: string, direction: string) =>
+      pool.query(
+        "INSERT INTO api.interchanges (message_id, position, environment_id, direction, sender_id, recipient_id, control_reference) VALUES ($1, 1, $2, $3, 'SENDER', 'RECIPIENT', $4)",
+        [message, ids["test"], direction, `REF${direction}`],
+      );
+    for (const direction of ["inbound", "outbound"]) {
+      const original = await receivedMessage(ids["test"] as number, direction);
+      await interchange(original, direction);
+      await pool.query(
+        "SELECT api.record_transition($1, 'received', 'failed', 'worker', NULL, $2, NULL, '{\"code\": \"X\"}')",
+        [original, ids["flow-test"]],
+      );
+      const [row] = await replay(original, [ids["orders1"], ids["erp1"]]);
+      const result = await sqlState(() => interchange(row?.id as string, direction));
+      // Inbound: the partner's reference again. Outbound: a reference used twice is refused.
+      expect(result).toBe(direction === "inbound" ? null : "23505");
     }
+    // The mark comes from the message, whatever the caller says.
+    expect((await one("SELECT count(*)::int AS n FROM api.interchanges WHERE replay")).n).toBe(1);
+  });
+
+  it("lets the late result of a delivery move a failed message to delivered, and clears its error", async () => {
     const id = await failedMessage(ids["test"] as number, ids["flow-test"] as number);
-    const versions = [ids["orders1"], ids["erp1"]];
-    await expect(
-      as("libredi_api", "SELECT api.replay_message($1, 'user', 'ana', $2, 'no job')", [
-        id,
-        versions,
-      ]),
-    ).rejects.toThrow("a replay sends a job to intake");
-    const job = {
-      type: "message.parse",
-      version: 1,
-      messageId: id,
-      environment: "test",
-      enqueuedAt: "2030-10-15T08:30:00Z",
-      payload: {},
-    };
-    await as("libredi_api", "SELECT api.replay_message($1, 'user', 'ana', $2, 'with job', $3)", [
-      id,
-      versions,
-      job,
-    ]);
-    expect((await one("SELECT count(*)::int AS n FROM pgmq.q_intake")).n).toBe(1);
-    await pool.query("DELETE FROM api.enqueuing_moves WHERE queue = 'intake'");
+    await pool.query("SELECT api.record_transition($1, 'failed', 'delivered', 'worker')", [id]);
+    expect(await one("SELECT state, error FROM api.messages WHERE id = $1", [id])).toEqual({
+      state: "delivered",
+      error: null,
+    });
+    // A failed message no longer goes back to received: it is replayed as a new message.
+    const other = await failedMessage(ids["test"] as number, ids["flow-test"] as number);
+    expect(
+      await sqlState(() =>
+        pool.query("SELECT api.record_transition($1, 'failed', 'received', 'api')", [other]),
+      ),
+    ).toBe("23503");
   });
 });
