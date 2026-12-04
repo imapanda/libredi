@@ -58,6 +58,9 @@ const group = (
 // 0000, which no UN/EDIFACT element has.
 const AN = 35;
 const N = 15;
+// Every repetition is invented and uniform: 9 for a segment, 99 for a group.
+const SEGMENTS = 9;
+const GROUPS = 99;
 
 const dataElements: Record<string, DataElementView> = {
   "0000": element("position left empty", "an", 1, AN),
@@ -77,9 +80,14 @@ const dataElements: Record<string, DataElementView> = {
   "3039": element("party identifier", "an", 1, AN),
   "3042": element("street line", "an", 1, AN),
   "3055": element("responsible agency", "an", 1, AN),
+  "3139": element("contact function", "an", 1, AN),
+  "3148": element("communication number", "an", 1, AN),
+  "3155": element("communication channel", "an", 1, AN),
   "3164": element("city", "an", 1, AN),
   "3207": element("country", "an", 1, AN),
   "3251": element("postal code", "an", 1, AN),
+  "3412": element("contact name", "an", 1, AN),
+  "3413": element("contact code", "an", 1, AN),
   "3453": element("language", "an", 1, AN),
   "4233": element("marking instruction", "an", 1, AN),
   "4347": element("product identification function", "an", 1, AN),
@@ -111,7 +119,9 @@ const dataElements: Record<string, DataElementView> = {
 // Only the components the samples fill, up to the last one they fill.
 const composites: RegistryView["composites"] = {
   C002: { name: "Test document name", components: [C("1001")] },
+  C056: { name: "Test contact", components: [C("3413"), C("3412")] },
   C059: { name: "Test street", components: [M("3042")] },
+  C076: { name: "Test communication contact", components: [M("3148"), M("3155")] },
   C080: { name: "Test party name", components: [M("3036")] },
   C082: { name: "Test party identification", components: [M("3039"), C("0000"), C("3055")] },
   C106: { name: "Test document identification", components: [C("1004")] },
@@ -135,15 +145,18 @@ const composites: RegistryView["composites"] = {
 };
 
 // Only the elements the samples fill, up to the last one they fill.
-const segments = (repeatedText: number): RegistryView["segments"] => ({
+const segments: RegistryView["segments"] = {
   BGM: { name: "Test beginning of message", elements: [C("C002"), C("C106"), C("1225")] },
   CNT: { name: "Test control total", elements: [M("C270")] },
+  // The communication number may repeat, as in D.01B: the syntax 4 sample repeats it.
+  COM: { name: "Test communication", elements: [M("C076", SEGMENTS)] },
   CPS: { name: "Test hierarchy", elements: [M("7164"), C("7166")] },
+  CTA: { name: "Test contact", elements: [C("3139"), C("C056")] },
   CUX: { name: "Test currencies", elements: [C("C504")] },
   DTM: { name: "Test date", elements: [M("C507")] },
   FTX: {
     name: "Test free text",
-    elements: [M("4451"), C("0000"), C("0000"), C("C108", repeatedText), C("3453")],
+    elements: [M("4451"), C("0000"), C("0000"), C("C108"), C("3453")],
   },
   GIN: { name: "Test identity", elements: [M("7405"), M("C208")] },
   IMD: { name: "Test item description", elements: [C("7077"), C("0000"), C("C273")] },
@@ -169,7 +182,7 @@ const segments = (repeatedText: number): RegistryView["segments"] => ({
   QTY: { name: "Test quantity", elements: [M("C186")] },
   RFF: { name: "Test reference", elements: [M("C506")] },
   UNS: { name: "Test section control", elements: [M("0081")] },
-});
+};
 
 const codeLists: RegistryView["codeLists"] = {
   "3035": {
@@ -182,12 +195,16 @@ const codeLists: RegistryView["codeLists"] = {
   },
 };
 
-// Every repetition is invented and uniform: 9 for a segment, 99 for a group.
-const SEGMENTS = 9;
-const GROUPS = 99;
-
 const header = [seg("BGM", "M"), seg("DTM", "C", SEGMENTS)];
 const parties = [group("SG2", "NAD", GROUPS, [group("SG3", "RFF", GROUPS)])];
+// In an ORDERS, a party may give a contact and its communication numbers (CTA, COM), as the
+// directories have them.
+const orderParties = [
+  group("SG2", "NAD", GROUPS, [
+    group("SG3", "RFF", GROUPS),
+    group("SG5", "CTA", GROUPS, [seg("COM", "C", SEGMENTS)]),
+  ]),
+];
 const trailer = [seg("UNS", "M"), seg("CNT", "C", SEGMENTS)];
 
 const messages: RegistryView["messages"] = {
@@ -196,7 +213,7 @@ const messages: RegistryView["messages"] = {
       ...header,
       seg("FTX", "C", SEGMENTS),
       group("SG1", "RFF", GROUPS, [seg("DTM", "C", SEGMENTS)]),
-      ...parties,
+      ...orderParties,
       group("SG7", "CUX", GROUPS, [seg("DTM", "C", SEGMENTS)]),
       group("SG28", "LIN", GROUPS, [
         seg("PIA", "C", SEGMENTS),
@@ -220,10 +237,11 @@ const messages: RegistryView["messages"] = {
     nodes: [
       seg("BGM", "M"),
       seg("DTM", "C", SEGMENTS),
-      seg("FTX", "C", SEGMENTS),
       group("SG1", "RFF", GROUPS),
       ...parties,
+      // The free text of a DESADV is that of a level of the hierarchy, after its CPS.
       group("SG10", "CPS", GROUPS, [
+        seg("FTX", "C", SEGMENTS),
         group("SG11", "PAC", GROUPS, [group("SG13", "PCI", GROUPS, [seg("GIN", "C", SEGMENTS)])]),
         group("SG15", "LIN", GROUPS, [seg("QTY", "C", SEGMENTS), seg("GIN", "C", SEGMENTS)]),
       ]),
@@ -237,8 +255,7 @@ function registry(release: "96A" | "01B"): RegistryView {
     directory: { agency: "UN", version: "D", release },
     dataElements,
     composites,
-    // D.01B is given a more generous FTX for the sample that repeats its text element.
-    segments: segments(release === "01B" ? 5 : 1),
+    segments,
     codeLists,
     messages,
   };
