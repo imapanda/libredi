@@ -202,7 +202,7 @@ file it names (a secret by `file`, a `caFile`, a `knownHostsFile`) and the folde
 links are resolved (`/run/secrets` only, without the setting). Anything else is refused
 with a 400 that is the same whether the path exists or not, so that a request can neither
 read a file elsewhere on the host nor learn that it exists. A link inside an allowed
-folder that points outside is refused too.
+folder that points outside is refused too, and so is a path with ".." anywhere in it.
 
 ## Stopping
 

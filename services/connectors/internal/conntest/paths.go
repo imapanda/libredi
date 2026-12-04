@@ -39,15 +39,26 @@ func (t *Tester) allowedPath(p string) (string, error) {
 		return "", errPath
 	}
 	clean := filepath.Clean(resolved)
+	if strings.Contains(clean, "..") {
+		// A clean absolute path has no ".." element; a name that contains ".." is refused
+		// rather than told apart from one.
+		return "", errPath
+	}
 	for _, dir := range t.allowedDirs() {
 		root, err := filepath.EvalSymlinks(dir)
 		if err != nil || !filepath.IsAbs(root) {
 			continue
 		}
 		root = filepath.Clean(root)
-		if clean == root || strings.HasPrefix(clean, root+string(filepath.Separator)) {
-			return clean, nil
+		if clean != root && !strings.HasPrefix(clean, root+string(filepath.Separator)) {
+			continue
 		}
+		rel, err := filepath.Rel(root, clean)
+		if err != nil || strings.Contains(rel, "..") {
+			continue
+		}
+		// The path opened is built from the allowed folder, not taken from the request.
+		return filepath.Join(root, rel), nil
 	}
 	return "", errPath
 }
