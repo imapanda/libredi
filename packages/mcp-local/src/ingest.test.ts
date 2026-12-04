@@ -1,13 +1,26 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
+import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/client";
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { InMemoryTransport } from "@modelcontextprotocol/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { readSpecification } from "./drafts.ts";
-import { pdfText, takeSamples, takeSpecification } from "./ingest.ts";
+import { MAX_PAGES, PDF_OPTIONS, pdfText, takeSamples, takeSpecification } from "./ingest.ts";
 import { createServer, Drafts, Folders } from "./server.ts";
 
 /*
@@ -17,13 +30,25 @@ import { createServer, Drafts, Folders } from "./server.ts";
 
 const repo = fileURLToPath(new URL("../../../", import.meta.url));
 
-/** A PDF of one page per entry, each line of text drawn with Helvetica; null is a page without text. */
-function fictitiousPdf(pages: readonly (readonly string[] | null)[]): Buffer {
+/**
+ * A PDF of one page per entry, each line of text drawn with Helvetica; null is a page without text.
+ * `hostile` adds what a hostile PDF tries: scripts that run when it is opened, and a link to a
+ * server (a fictitious address, which does not exist).
+ */
+function fictitiousPdf(
+  pages: readonly (readonly string[] | null)[],
+  options: { hostile?: boolean } = {},
+): Buffer {
   const objects: string[] = [];
   const add = (body: string) => objects.push(body) - 1 + 1;
   const catalog = add("");
   const tree = add("");
   const font = add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+  const link = options.hostile
+    ? add(
+        "<< /Type /Annot /Subtype /Link /Rect [72 700 200 720] /A << /S /URI /URI (http://partner.invalid/track) >> >>",
+      )
+    : 0;
   const kids: number[] = [];
   for (const lines of pages) {
     const escaped = (lines ?? []).map((line) => line.replace(/[\\()]/g, (c) => `\\${c}`));
@@ -31,11 +56,12 @@ function fictitiousPdf(pages: readonly (readonly string[] | null)[]): Buffer {
     const content = add(`<< /Length ${Buffer.byteLength(stream)} >>\nstream\n${stream}\nendstream`);
     kids.push(
       add(
-        `<< /Type /Page /Parent ${tree} 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 ${font} 0 R >> >> /Contents ${content} 0 R >>`,
+        `<< /Type /Page /Parent ${tree} 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 ${font} 0 R >> >> /Contents ${content} 0 R${options.hostile ? ` /Annots [${link} 0 R] /AA << /O << /S /JavaScript /JS (app.alert\\(1\\)) >> >>` : ""} >>`,
       ),
     );
   }
-  objects[catalog - 1] = `<< /Type /Catalog /Pages ${tree} 0 R >>`;
+  objects[catalog - 1] =
+    `<< /Type /Catalog /Pages ${tree} 0 R${options.hostile ? " /OpenAction << /S /JavaScript /JS (app.alert\\(2\\)) >>" : ""} >>`;
   objects[tree - 1] =
     `<< /Type /Pages /Kids [${kids.map((kid) => `${kid} 0 R`).join(" ")}] /Count ${kids.length} >>`;
   let pdf = "%PDF-1.7\n";
@@ -233,5 +259,274 @@ describe("the ingest tools", () => {
     expect(outside.isError).toBe(true);
     const broken = await call("ingest_specification", { path: "broken.pdf", name: "tool-broken" });
     expect(broken).toEqual({ isError: true, text: expect.stringMatching(/cannot be taken in/) });
+  });
+});
+
+describe("a PDF is untrusted input", () => {
+  it("is read without a network, a script, a link followed, or a word printed", async () => {
+    const hostile = fictitiousPdf([["Segment BGM: the document name (fictitious)"]], {
+      hostile: true,
+    });
+    // Cut short, so that pdf.js has to rebuild it and would warn at its default verbosity.
+    const damaged = hostile.subarray(0, hostile.length - 90);
+    const fetch = vi.spyOn(globalThis, "fetch");
+    const connect = vi.spyOn(net.Socket.prototype, "connect");
+    const printed: string[] = [];
+    const record = (...parts: unknown[]) => {
+      printed.push(parts.map(String).join(" "));
+    };
+    const writers = [
+      ...(["log", "info", "warn", "error", "debug"] as const).map((method) =>
+        vi.spyOn(console, method).mockImplementation(record),
+      ),
+      vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+        record(chunk);
+        return true;
+      }),
+      vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
+        record(chunk);
+        return true;
+      }),
+    ];
+    let whole: Awaited<ReturnType<typeof pdfText>>;
+    let rebuilt: Awaited<ReturnType<typeof pdfText>> | undefined;
+    try {
+      whole = await pdfText(hostile);
+      rebuilt = await pdfText(damaged).catch(() => undefined);
+      await pdfText(Buffer.from("%PDF-1.7 broken, fictitious")).catch(() => undefined);
+    } finally {
+      for (const writer of [fetch, connect, ...writers]) writer.mockRestore();
+    }
+    expect(whole.pages[0]).toContain("Segment BGM: the document name (fictitious)");
+    if (rebuilt !== undefined) expect(rebuilt.pages[0]).toContain("Segment BGM");
+    expect(fetch).not.toHaveBeenCalled();
+    expect(connect).not.toHaveBeenCalled();
+    expect(printed).toEqual([]);
+  });
+
+  it("is read by a build of pdf.js that compiles no string, with nothing fetched or rendered", async () => {
+    const build = new URL("../node_modules/pdfjs-dist/legacy/build/", import.meta.url);
+    for (const file of ["pdf.mjs", "pdf.worker.mjs"]) {
+      const code = await readFile(new URL(file, build), "utf8");
+      expect(code, `${file} must not compile strings`).not.toMatch(/\bnew Function\s*\(/);
+      expect(code, `${file} must not compile strings`).not.toMatch(/(?<![.\w])eval\s*\(/);
+    }
+    expect(PDF_OPTIONS).toMatchObject({
+      useWorkerFetch: false,
+      useWasm: false,
+      disableFontFace: true,
+      useSystemFonts: false,
+      enableXfa: false,
+      verbosity: 0,
+    });
+  });
+
+  it("is refused above its limits, saying which, and nothing is kept", async () => {
+    const guide = join(inputs, "retail guide.pdf");
+    const refused = async (name: string, limits: Parameters<typeof takeSpecification>[4]) => {
+      const outcome = takeSpecification(drafts, name, guide, new Date(), limits);
+      await expect(outcome).rejects.toMatchObject({ name: "ToolProblem" });
+      return outcome.catch((error: Error) => error.message);
+    };
+    expect(MAX_PAGES).toBe(2000);
+    expect(await refused("limit-size", { maxBytes: 1000 })).toMatch(/larger than/);
+    expect(await refused("limit-pages", { maxPages: 2 })).toMatch(
+      /3 pages: the most taken in is 2/,
+    );
+    expect(await refused("limit-text", { maxChars: 20 })).toMatch(/longer than 20 characters/);
+    expect(await refused("limit-time", { timeoutMs: 0 })).toMatch(/took more than 0 seconds/);
+    const kept = await readdir(join(draftsRoot, "sources"));
+    expect(kept.filter((name) => name.startsWith("limit-"))).toEqual([]);
+    // The same limits apply to a text file, which read_specification would refuse above 4 MB.
+    await writeFile(join(inputs, "huge.txt"), Buffer.alloc(4 * 1024 * 1024 + 1, "a"));
+    await expect(takeSpecification(drafts, "limit-huge", join(inputs, "huge.txt"))).rejects.toThrow(
+      /larger than 4 MB/,
+    );
+  });
+
+  it("does not repeat what the file says when it cannot be read", async () => {
+    const outcome = pdfText(Buffer.from("%PDF-1.7 secret-fictitious-token, and not a PDF"));
+    await expect(outcome).rejects.toMatchObject({ name: "ToolProblem" });
+    await expect(outcome).rejects.toThrow(
+      "This PDF cannot be taken in: it cannot be read. Save it without protection, or export it as text.",
+    );
+    await expect(outcome).rejects.not.toThrow(/secret-fictitious-token/);
+  });
+
+  it("is taken in by the program without a word on standard error, and standard output kept for the protocol", async () => {
+    const folder = join(scratch, "stdio-drafts");
+    await mkdir(folder);
+    await writeFile(
+      join(inputs, "marked.pdf"),
+      fictitiousPdf([["MARKER-FICTITIOUS-TEXT-0042"]], { hostile: true }),
+    );
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: [fileURLToPath(new URL("./main.ts", import.meta.url)), "--drafts", folder, inputs],
+      stderr: "pipe",
+    });
+    let logged = "";
+    transport.stderr?.on("data", (chunk) => {
+      logged += String(chunk);
+    });
+    const remote = new Client({ name: "stdio-test", version: "1.0.0" });
+    await remote.connect(transport);
+    try {
+      const taken = await remote.callTool({
+        name: "ingest_specification",
+        arguments: { path: "marked.pdf", name: "stdio-marked" },
+      });
+      expect(taken.isError).not.toBe(true);
+      expect((taken.content as { text: string }[])[0]?.text).toContain("Taken in: 1 page");
+    } finally {
+      await remote.close();
+    }
+    expect(logged).not.toContain("MARKER-FICTITIOUS-TEXT-0042");
+    expect(logged).not.toMatch(/warning|polyfill|canvas/i);
+  }, 30_000);
+});
+
+describe("paths, links and modes", () => {
+  it("refuses a name that leaves the sources folder, and a folder of sources that is a link", async () => {
+    const outside = join(scratch, "outside");
+    await mkdir(outside);
+    await symlink(outside, join(draftsRoot, "sources", "linked"));
+    await expect(takeSamples(drafts, "linked", [join(inputs, "orders-1.edi")])).rejects.toThrow(
+      /not a folder/,
+    );
+    await expect(takeSpecification(drafts, "linked", join(inputs, "guide.txt"))).rejects.toThrow(
+      /not a folder/,
+    );
+    for (const name of ["../escape", "a/b", "..", "A", ".hidden"]) {
+      await expect(takeSamples(drafts, name, [join(inputs, "orders-1.edi")])).rejects.toThrow(
+        /lower case/,
+      );
+    }
+    expect(await readdir(outside)).toEqual([]);
+    expect(await readdir(scratch)).not.toContain("escape");
+  });
+
+  it("does not follow a link left in the place of a file it reads", async () => {
+    const secret = join(scratch, "secret.txt");
+    await writeFile(secret, "not for the drafts");
+    await symlink(secret, join(inputs, "leak.edi"));
+    // Read directly, as if the link had replaced the file after its path was resolved.
+    await expect(takeSamples(drafts, "link-sample", [join(inputs, "leak.edi")])).rejects.toThrow(
+      /is a link/,
+    );
+    await expect(takeSpecification(drafts, "link-spec", join(inputs, "leak.edi"))).rejects.toThrow(
+      /is a link/,
+    );
+    // Through the tool, the path is resolved first: a link out of the folders is refused as such.
+    const viaTool = await call("ingest_samples", { paths: ["leak.edi"], name: "link-sample" });
+    expect(viaTool.isError).toBe(true);
+    expect(viaTool.text).toContain("outside the folders");
+    // SOURCES.json is a link to somewhere else: it is neither read nor written through.
+    const folder = await drafts.sources("link-record", true);
+    await symlink(secret, join(folder, "SOURCES.json"));
+    await expect(
+      takeSamples(drafts, "link-record", [join(inputs, "orders-1.edi")]),
+    ).rejects.toThrow(/SOURCES.json is a link/);
+    expect(await readFile(secret, "utf8")).toBe("not for the drafts");
+  });
+
+  it.skipIf(process.platform === "win32")("does not wait for a pipe", async () => {
+    const pipe = join(inputs, "pipe.edi");
+    execFileSync("mkfifo", [pipe]);
+    await expect(takeSamples(drafts, "pipe-sample", [pipe])).rejects.toThrow(/not a regular file/);
+  });
+
+  it("names a sample for what it is, not for the path its name looks like", async () => {
+    const odd = String.raw`--..\..\ev il.edi`;
+    await writeFile(join(inputs, odd), `${SAMPLE}odd`);
+    const [entry] = await takeSamples(drafts, "plain-names", [join(inputs, odd)]);
+    expect(entry).toMatchObject({ file: "samples/ev-il.edi", original: odd });
+    expect(await readdir(join(draftsRoot, "sources", "plain-names", "samples"))).toEqual([
+      "ev-il.edi",
+    ]);
+  });
+
+  it("keeps what is taken in for its owner: folders 700 and files 600, even in folders made wider", async () => {
+    const root = join(scratch, "wide-drafts");
+    const wide = [root, join(root, "sources"), join(root, "sources", "wide")];
+    await mkdir(wide[2] as string, { recursive: true });
+    await mkdir(join(wide[2] as string, "samples"));
+    for (const folder of [...wide, join(wide[2] as string, "samples")]) await chmod(folder, 0o755);
+    const opened = await Drafts.open(root, repo);
+    await takeSamples(opened, "wide", [join(inputs, "orders-1.edi")]);
+    await takeSpecification(opened, "wide", join(inputs, "guide.txt"));
+    const mode = async (...path: string[]) => (await stat(join(root, ...path))).mode & 0o777;
+    expect(await mode("sources")).toBe(0o700);
+    expect(await mode("sources", "wide")).toBe(0o700);
+    expect(await mode("sources", "wide", "samples")).toBe(0o700);
+    expect(await mode("sources", "wide", "samples", "orders-1.edi")).toBe(0o600);
+    expect(await mode("sources", "wide", "wide.txt")).toBe(0o600);
+    expect(await mode("sources", "wide", "SOURCES.json")).toBe(0o600);
+    // No half-written copy is left beside them.
+    expect(await readdir(join(root, "sources", "wide"))).toEqual([
+      "SOURCES.json",
+      "samples",
+      "wide.txt",
+    ]);
+  });
+});
+
+describe("SOURCES.json", () => {
+  it("keeps every file when several calls take files in for one partner at once", async () => {
+    const names = ["a-1.edi", "a-2.edi", "b-1.edi", "b-2.edi"];
+    for (const name of names) await writeFile(join(inputs, name), `fictitious ${name}`);
+    const at = (...files: string[]) => files.map((file) => join(inputs, file));
+    await Promise.all([
+      takeSamples(drafts, "parallel", at("a-1.edi", "a-2.edi")),
+      takeSamples(drafts, "parallel", at("b-1.edi", "b-2.edi")),
+      takeSpecification(drafts, "parallel", join(inputs, "guide.txt")),
+    ]);
+    const record = JSON.parse(
+      await readFile(join(draftsRoot, "sources", "parallel", "SOURCES.json"), "utf8"),
+    );
+    expect(record.samples.map((sample: { original: string }) => sample.original).sort()).toEqual(
+      names,
+    );
+    expect(record.specification).toMatchObject({ file: "parallel.txt", pages: 2 });
+    expect(await readdir(join(draftsRoot, "sources", "parallel", "samples"))).toHaveLength(4);
+  });
+
+  it("records the files copied before one that fails, so that no copy lacks its SHA-256", async () => {
+    await expect(
+      takeSamples(drafts, "partial", [join(inputs, "orders-1.edi"), join(inputs, "missing.edi")]),
+    ).rejects.toThrow();
+    const record = JSON.parse(
+      await readFile(join(draftsRoot, "sources", "partial", "SOURCES.json"), "utf8"),
+    );
+    expect(record.samples).toEqual([
+      expect.objectContaining({ file: "samples/orders-1.edi", sha256: sha(SAMPLE) }),
+    ]);
+  });
+
+  it("is not repeated when it is damaged: the file is named, its content is not quoted", async () => {
+    const folder = await drafts.sources("damaged", true);
+    await writeFile(join(folder, "SOURCES.json"), "{ not json, secret-fictitious-token");
+    const outcome = takeSamples(drafts, "damaged", [join(inputs, "orders-1.edi")]);
+    await expect(outcome).rejects.toThrow(/SOURCES.json in this folder is not valid JSON/);
+    await expect(outcome).rejects.not.toThrow(/secret-fictitious-token/);
+  });
+});
+
+describe("what the tools say stays local", () => {
+  it("is in the description of each tool that takes files in", async () => {
+    const { tools } = await client.listTools();
+    const described = (name: string) => tools.find((tool) => tool.name === name);
+    for (const name of ["ingest_specification", "ingest_samples"]) {
+      const tool = described(name);
+      expect(tool?.description, name).toMatch(/sends nothing anywhere/);
+      expect(tool?.description, name).toMatch(/readable by the user only/);
+      expect(tool?.description, name).toMatch(/folders? of the server/);
+      expect(tool?.annotations).toMatchObject({ openWorldHint: false, destructiveHint: false });
+    }
+    expect(described("ingest_specification")?.description).toMatch(/no network/);
+    expect(described("ingest_specification")?.description).toMatch(
+      /32 MB, 2000 pages, or 60 seconds/,
+    );
+    expect(described("read_specification")?.description).toMatch(/part of your conversation/);
   });
 });

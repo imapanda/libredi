@@ -1,4 +1,5 @@
-import { readdir, realpath, stat } from "node:fs/promises";
+import { constants } from "node:fs";
+import { type FileHandle, open, readdir, realpath, stat } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
 /** A problem to report to the assistant as it is: the text says what to do. */
@@ -8,6 +9,45 @@ export class ToolProblem extends Error {
 
 /** The largest file a tool reads, in bytes. */
 export const MAX_FILE_BYTES = 64 * 1024 * 1024;
+
+/**
+ * The bytes of a regular file, read through one handle that is checked once it is open. The path
+ * was resolved a moment ago, but a link or a pipe may have taken its place since: O_NOFOLLOW
+ * refuses a link, O_NONBLOCK keeps a pipe from making the server wait, and the size checked is the
+ * one of the file that is read. `what` starts the messages: "The specification".
+ */
+export async function readRegularFile(
+  path: string,
+  maxBytes: number,
+  what: string,
+): Promise<Buffer> {
+  let handle: FileHandle;
+  try {
+    handle = await open(
+      path,
+      constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
+    );
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ELOOP") {
+      throw new ToolProblem(`${what} is a link, not a file: it is left alone.`);
+    }
+    throw error;
+  }
+  try {
+    const info = await handle.stat();
+    if (!info.isFile()) throw new ToolProblem(`${what} is not a regular file.`);
+    if (info.size > maxBytes) {
+      throw new ToolProblem(`${what} is larger than ${maxBytes / 1024 / 1024} MB.`);
+    }
+    const bytes = await handle.readFile();
+    if (bytes.length > maxBytes) {
+      throw new ToolProblem(`${what} is larger than ${maxBytes / 1024 / 1024} MB.`);
+    }
+    return bytes;
+  } finally {
+    await handle.close();
+  }
+}
 
 /**
  * The folders the server may read, resolved once: a tool can only name a file inside one of them,

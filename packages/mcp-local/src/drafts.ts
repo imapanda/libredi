@@ -1,7 +1,18 @@
-import { lstat, mkdir, open, readFile, realpath, rename, stat, writeFile } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import {
+  chmod,
+  lstat,
+  mkdir,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { parse } from "yaml";
-import { ToolProblem } from "./files.ts";
+import { readRegularFile, ToolProblem } from "./files.ts";
 
 /*
  * Drafts of mappings written by an AI assistant from a partner's specification (#144, #145):
@@ -25,17 +36,7 @@ export interface Specification {
 }
 
 export async function readSpecification(file: string): Promise<Specification> {
-  // One handle for the size and the bytes: the file cannot be swapped between the two.
-  const handle = await open(file, "r");
-  let bytes: Buffer;
-  try {
-    if ((await handle.stat()).size > MAX_SPEC_BYTES) {
-      throw new ToolProblem(`The specification is larger than ${MAX_SPEC_BYTES / 1024 / 1024} MB.`);
-    }
-    bytes = await handle.readFile();
-  } finally {
-    await handle.close();
-  }
+  const bytes = await readRegularFile(file, MAX_SPEC_BYTES, "The specification");
   if (bytes.subarray(0, 5).toString("latin1") === "%PDF-") {
     throw new ToolProblem(
       "This is a PDF. Take it in with ingest_specification, which turns it into text page by page on this machine, and read the text it gives; or convert it yourself with its pages kept, for example `pdftotext -layout guide.pdf guide.txt`.",
@@ -213,24 +214,41 @@ export class Drafts {
   /** The folder of the files taken in under `name`, which must not be a link. */
   async sources(name: string, create: boolean): Promise<string> {
     checkDraftName(name);
-    const folder = join(this.sourcesRoot, name);
-    const info = await lstat(folder).catch(() => undefined);
-    if (info === undefined) {
-      if (!create) throw new ToolProblem(`Nothing was taken in under ${name}.`);
-      await mkdir(folder, { mode: 0o700 });
-    } else if (!info.isDirectory() || info.isSymbolicLink()) {
-      throw new ToolProblem(`${name} in the sources folder is not a folder.`);
+    if (
+      !create &&
+      (await lstat(join(this.sourcesRoot, name)).catch(() => undefined)) === undefined
+    ) {
+      throw new ToolProblem(`Nothing was taken in under ${name}.`);
     }
-    return folder;
+    return this.subfolder(this.sourcesRoot, name);
   }
 
-  /** A private folder in `parent`, created if needed; never a link. */
+  /**
+   * A folder of the files of a partner in `parent`, created if needed; never a link, and for its
+   * owner only (mode 700): one that exists with a wider mode is tightened, or refused.
+   */
   async subfolder(parent: string, name: string): Promise<string> {
     const folder = join(parent, name);
-    const info = await lstat(folder).catch(() => undefined);
-    if (info === undefined) await mkdir(folder, { mode: 0o700 });
-    else if (!info.isDirectory() || info.isSymbolicLink()) {
+    let info = await lstat(folder).catch(() => undefined);
+    if (info === undefined) {
+      try {
+        await mkdir(folder, { mode: 0o700 });
+        return folder;
+      } catch (error) {
+        // A call made at the same time created it first: it is checked like one that was there.
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        info = await lstat(folder);
+      }
+    }
+    if (!info.isDirectory() || info.isSymbolicLink()) {
       throw new ToolProblem(`${name} in ${parent} is not a folder.`);
+    }
+    if ((info.mode & 0o077) !== 0) {
+      await chmod(folder, 0o700).catch(() => {
+        throw new ToolProblem(
+          `${folder} can be read by other users and its mode cannot be changed: make it private (chmod 700) and try again.`,
+        );
+      });
     }
     return folder;
   }
@@ -270,9 +288,15 @@ export class Drafts {
     if (existing?.isSymbolicLink() || (existing !== undefined && !existing.isFile())) {
       throw new ToolProblem(`${file} in the draft is not a plain file: it is left alone.`);
     }
-    const temporary = join(folder, `.${file}.${process.pid}.tmp`);
-    await writeFile(temporary, text, { mode: 0o600, flag: "wx" });
-    await rename(temporary, target);
+    const temporary = join(folder, `.${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`);
+    try {
+      await writeFile(temporary, text, { mode: 0o600, flag: "wx" });
+      await rename(temporary, target);
+    } catch (error) {
+      // No half-written copy of a partner's file is left behind.
+      await rm(temporary, { force: true });
+      throw error;
+    }
   }
 }
 

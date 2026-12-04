@@ -22,7 +22,7 @@ import {
   withFixtures,
 } from "./drafts.ts";
 import { type Folders, ToolProblem } from "./files.ts";
-import { MAX_SAMPLES, takeSamples, takeSpecification } from "./ingest.ts";
+import { INGEST_LIMITS, MAX_SAMPLES, takeSamples, takeSpecification } from "./ingest.ts";
 
 export { Drafts } from "./drafts.ts";
 export { Folders, ToolProblem } from "./files.ts";
@@ -377,7 +377,7 @@ export function createServer(
   return server;
 }
 
-const DRAFT_INSTRUCTIONS = `This server was also given a drafts folder. To draft a mapping from a partner's specification: take it in with ingest_specification when it is a PDF (or to keep a copy), and the partner's sample files with ingest_samples; read it with read_specification, write the mapping (contracts/mapping) with a confidence and a specRef citing the page for every field that reads the input, and save it with draft_mapping; then run its fixtures with run_draft_fixtures. Drafts are for the test environment. Never present a draft as ready for production: promotion is for a person, who reviews REVIEW.md; no tool of this server promotes anything.`;
+const DRAFT_INSTRUCTIONS = `This server was also given a drafts folder. To draft a mapping from a partner's specification: take it in with ingest_specification when it is a PDF (or to keep a copy), and the partner's sample files with ingest_samples; read it with read_specification, write the mapping (contracts/mapping) with a confidence and a specRef citing the page for every field that reads the input, and save it with draft_mapping; then run its fixtures with run_draft_fixtures. What is taken in stays in the user's drafts folder, private and out of any repository; but what you read from it is part of this conversation: quote as little of it as you need, and use fictitious values in fixtures. Drafts are for the test environment. Never present a draft as ready for production: promotion is for a person, who reviews REVIEW.md; no tool of this server promotes anything.`;
 
 /** Runs `libredi test` on a mapping file. */
 async function testMapping(file: string, cwd: string) {
@@ -404,8 +404,7 @@ function registerDraftTools(
     "ingest_specification",
     {
       title: "Take in a partner's specification",
-      description:
-        "Takes in a partner's specification (an implementation guide), a PDF or a text file, privately: a PDF becomes text page by page, on this machine, and is kept in the drafts folder under sources/<name>/ with its SHA-256. Nothing is sent anywhere. Then read it with read_specification at the path given, and cite it as specRef.source with the name given.",
+      description: `Takes in a partner's specification (an implementation guide), a PDF or a text file, privately. It is read only if it is in a folder of the server, and it is not changed. A PDF becomes text page by page, on this machine, in this process: no network, no script run, no font loaded. It is refused above ${INGEST_LIMITS.maxBytes / 1024 / 1024} MB, ${INGEST_LIMITS.maxPages} pages, or ${INGEST_LIMITS.timeoutMs / 1000} seconds of reading. The text is kept in the drafts folder under sources/<name>/ with the SHA-256 of the original, readable by the user only. This tool sends nothing anywhere. Then read it with read_specification at the path given, and cite it as specRef.source with the name given.`,
       inputSchema: z.object({
         path: pathOrContent.path
           .unwrap()
@@ -434,7 +433,7 @@ function registerDraftTools(
     "ingest_samples",
     {
       title: "Take in a partner's sample files",
-      description: `Copies a partner's sample files (EDIFACT interchanges, ERP files) privately into the drafts folder, under sources/<name>/samples/, each with its SHA-256, to test a draft against them. Nothing is sent anywhere. At most ${MAX_SAMPLES} files at a time.`,
+      description: `Copies a partner's sample files (EDIFACT interchanges, ERP files) privately into the drafts folder, under sources/<name>/samples/, each with its SHA-256, to test a draft against them. Only files in the folders of the server are read; they are copied as they are, the originals are not changed, and the copies are readable by the user only. This tool sends nothing anywhere. At most ${MAX_SAMPLES} files at a time.`,
       inputSchema: z.object({
         paths: z
           .array(z.string().min(1))
@@ -466,7 +465,7 @@ function registerDraftTools(
     {
       title: "Read a partner's specification",
       description:
-        "Reads a partner's specification (an implementation guide) as text, page by page, to draft a mapping from it. Pages are cut at form feeds, as `pdftotext -layout` writes them: convert a PDF first. Cite the pages in specRef.location of each field.",
+        "Reads a partner's specification (an implementation guide) as text, page by page, to draft a mapping from it. Pages are cut at form feeds, as `pdftotext -layout` writes them: take a PDF in first with ingest_specification. Reads only inside the folders of the server, and sends nothing anywhere; what it returns becomes part of your conversation with the user. Cite the pages in specRef.location of each field.",
       inputSchema: z.object({
         path: pathOrContent.path.unwrap().describe("Path of the text file of the specification."),
         fromPage: z.number().int().min(1).optional().describe("First page to read. Default 1."),

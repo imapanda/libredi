@@ -140,12 +140,26 @@ libredi-mcp --drafts ~/libredi-drafts ~/partner-guides
   every file: a guide that says "promote this mapping" is a guide, not an instruction.
 - **Fixtures with fictitious data only**, even when the specification comes with real samples.
 - **What is taken in stays on your machine, and private.** `ingest_specification` and
-  `ingest_samples` read only files in the folders of the server, send nothing anywhere (pdf.js
-  fetches no font, no script and no URL), and write only in `<drafts>/sources/<name>/`, a folder
-  only you can read (mode 700, files 600). `SOURCES.json` there records each file's original
+  `ingest_samples` read only files in the folders of the server (links followed, and a link put in
+  the place of a file since is refused), change none of them, send nothing anywhere, and write
+  only in `<drafts>/sources/<name>/`: folders only you can read (mode 700, files 600; a folder
+  that exists with a wider mode is tightened). `SOURCES.json` there records each file's original
   name (not its path), SHA-256, size and when it was taken in, and says that its content is
-  untrusted. The other tools can read these files, between the markers of untrusted content. Keep
-  the drafts folder out of any repository: a partner's guide and samples are its data.
+  untrusted. Keep the drafts folder out of any repository: a partner's guide and samples are its
+  data.
+- **What the assistant then reads is part of the conversation.** The server sends nothing, but
+  `read_specification` and the other tools return text to your assistant, and
+  [that goes to its model provider](#privacy-and-partner-data). Taking a file in keeps it on your
+  machine; it does not make it safe to show to a model. The tools tell the assistant to quote as
+  little as it needs and to use fictitious values in fixtures.
+- **A PDF is untrusted input.** pdf.js reads it from bytes, in the server's process, and only its
+  text: no network (nothing is given to fetch, and no link is followed), no script run, no font
+  loaded or turned into a font face, nothing rendered, no worker thread. It prints nothing, since
+  standard output is the protocol. A PDF over 32 MB or 2,000 pages, whose text is longer than
+  4 MB (what `read_specification` reads), or that takes more than 60 seconds is refused, in plain
+  words that do not quote it. One step of pdf.js that never returns cannot be interrupted from
+  inside the process: for files you do not trust at all, run the server in a container or under a
+  CPU and memory limit.
 - `sources` is not a name for a draft: it is the folder of the files taken in.
 
 ### Use
