@@ -1,0 +1,18 @@
+---
+// Starlight's head, plus Mermaid: the diagrams of the docs are written as ```mermaid blocks, which
+// scripts/sync-docs.ts turns into <pre class="mermaid">, drawn here in the browser.
+// biome-ignore lint/correctness/noUnusedImports: used in the template below, which Biome does not read
+import Default from "@astrojs/starlight/components/Head.astro";
+---
+
+<Default><slot /></Default>
+
+<script>
+  const diagrams = document.querySelectorAll("pre.mermaid");
+  if (diagrams.length > 0) {
+    const { default: mermaid } = await import("mermaid");
+    const dark = document.documentElement.dataset["theme"] === "dark";
+    mermaid.initialize({ startOnLoad: false, theme: dark ? "dark" : "default", securityLevel: "strict" });
+    await mermaid.run({ nodes: [...diagrams] as HTMLElement[] });
+  }
+</script>
