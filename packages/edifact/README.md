@@ -314,7 +314,7 @@ validate(bytes, { registries: [registry] }).valid;
 ## Syntax version 4
 
 Syntax version 4 adds the **repetition separator**: an element can occur several times in a row,
-as in `FTX+AAI+++FIRST NOTE*SECOND:2*THIRD'`, and the seventh character of the UNA string says
+as in `COM+0100000000:TE*orders@example.invalid:EM'`, and the seventh character of the UNA string says
 which character it is (syntax 3 keeps a space there).
 
 - **Reading.** UNA declares the repetition separator, and the tokenizer uses it. Without a UNA
