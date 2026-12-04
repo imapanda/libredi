@@ -48,7 +48,7 @@ CREATE TABLE api.messages (
   environment_id smallint NOT NULL REFERENCES api.environments,
   direction text NOT NULL CHECK (direction IN ('inbound', 'outbound')),
   -- Known at intake from the endpoint, or later from the interchange; the flow once resolved.
-  partner_id bigint REFERENCES api.partners,
+  partner_id bigint,
   flow_id bigint,
   endpoint_id bigint,
   -- The bytes as received (inbound) or as produced (outbound, once mapped).
@@ -64,7 +64,8 @@ CREATE TABLE api.messages (
   idempotency_key text CHECK (idempotency_key ~ '^[A-Za-z0-9._:-]{1,255}$'),
   received_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
-  -- A message and its flow or endpoint are in one environment.
+  -- A message and its partner, flow or endpoint are in one environment.
+  FOREIGN KEY (partner_id, environment_id) REFERENCES api.partners (id, environment_id),
   FOREIGN KEY (flow_id, environment_id) REFERENCES api.flows (id, environment_id),
   FOREIGN KEY (endpoint_id, environment_id) REFERENCES api.endpoints (id, environment_id),
   UNIQUE (id, environment_id, direction),

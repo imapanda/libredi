@@ -85,8 +85,8 @@ service cannot read or delete the jobs of a queue it was not given.
 | Table | Is | Why this way |
 | --- | --- | --- |
 | `environments` | `test`, `production` | A key and a production flag; small ids (`smallint`) as every message row carries one |
-| `partners` | a trading partner | The same in every environment; what differs per environment (endpoints, flows, counters) points to both |
-| `partner_identifiers` | GLN, SIRET, EDIFACT id and qualifier | Unique per scheme, qualifier and value, so that an incoming UNB finds one partner, never two |
+| `partners` | a trading partner, in one environment | Per environment, as the rest of the configuration: the test and production partners of one company are two rows, and a partner goes to production by promotion, which finds it by its name (unique per environment). Endpoints, flows, counters and messages point to a partner of their own environment (composite foreign keys) |
+| `partner_identifiers` | GLN, SIRET, EDIFACT id and qualifier | Unique per environment, scheme, qualifier and value, so that an incoming UNB finds one partner of its environment, never two |
 | `endpoints` | how bytes travel (SFTP, AS2, webhook, mailbox, folder) | Per environment; `settings` is JSON per kind and holds **no secret**: a secret is named, and kept by the deployment |
 | `mappings`, `mapping_versions` | a mapping and its revisions | A promoted revision is frozen by a trigger (only `retired` may follow), so a replay with the version used gives the same result; drafts stay editable |
 | `flows` | partner + direction + message type and version | Unique per environment, partner, direction, type, version and association code: one flow decides for a given message |
@@ -215,13 +215,15 @@ works in a database of its own, copied from a template.
   a changed or misnumbered migration is refused; versions from a newer release are reported.
 - **Constraints and privileges**: one original per content and per interchange reference, with
   duplicates recorded, the same bytes from two partners, a message without a partner, an interchange
-  that claims another environment; a message that would enter beyond `received`; the HOT updates of
-  three steps, measured; the whole lifecycle through `record_transition` as the worker, a move the
-  lifecycle does not have, a message no longer in the expected state, the error kept and cleared on
-  replay; the worker cannot read the tables of the api, the api cannot change a state directly,
-  write a transition, move a counter back or change an audit entry, no service writes in `public` or
-  another service's schema; a queue created by a migration used by the services it was granted to,
-  and refused to the others; a promoted mapping version frozen.
+  that claims another environment; a partner, its name and identifiers per environment, and an
+  identifier, endpoint, flow, counter or message that points to the partner of another environment;
+  a message that would enter beyond `received`; the HOT updates of three steps, measured; the whole
+  lifecycle through `record_transition` as the worker, a move the lifecycle does not have, a message
+  no longer in the expected state, the error kept and cleared on replay; the worker cannot read the
+  tables of the api, the api cannot change a state directly, write a transition, move a counter back
+  or change an audit entry, no service writes in `public` or another service's schema; a queue
+  created by a migration used by the services it was granted to, and refused to the others; a
+  promoted mapping version frozen.
 - **Numbering**: a [fast-check](https://fast-check.dev) property runs up to 40 transactions at once
   on 8 connections, for two partners and both kinds of counter, each allocating as the worker,
   holding the counter a few milliseconds, then committing or rolling back: the committed references
