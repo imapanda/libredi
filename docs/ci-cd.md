@@ -79,7 +79,8 @@ flowchart LR
   `scripts/smoke-image.sh`: build the image, run it read-only without capabilities, wait for
   its health check, check that it is not root and that `SIGTERM` stops it with exit code 0, then
   `scripts/scan-image.sh` on that same image (see "Image scan" below).
-- **Service (connectors)**: the same for the Go service: the generated Go code must be what
+- **Service (connectors)**: the same for the Go service: the generated Go code, which includes the
+  client of the api's intake by reference that the service calls, must be what
   `scripts/generate-go.sh` produces from `contracts/` (the job also runs when `contracts/openapi` or
   `contracts/jobs` changes), then `gofmt`, `go vet`, `go test -race`, then the image smoke test and
   the image scan.

@@ -53,6 +53,12 @@ checks that the archive holds the object with that size. The idempotency key is
 removing it) gives one message. Only then is the remote file removed or moved, the
 drop-folder file moved to `done/`, or the mail flagged.
 
+The pollers and the SFTP gateway hook record files through one client
+(`services/connectors/internal/intake`), built on the Go client generated from
+`contracts/openapi/api.yaml`, so the request, the headers (bearer token, `traceparent`) and the
+reading of the answers are written once: a 4xx other than 408 and 429 is a refusal that retrying
+will not change (422: the object is missing or of another size), anything else is tried again.
+
 ## Files out
 
 The api or the worker enqueues a `transport.deliver` job
