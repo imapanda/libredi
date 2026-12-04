@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import type { Mapping } from "./evaluate.ts";
-import { canonicalJson, createMappingPool } from "./pool.ts";
+import { canonicalJson, createMappingPool, type MappingPool } from "./pool.ts";
 import { example, exampleNames } from "./testing.ts";
 
 const one = (expression: string): Mapping => ({ fields: { a: { expression } } });
@@ -220,6 +220,86 @@ describe("a pool of processes", () => {
         }
       }
       expect(await pool.run(one("1 + 1"), {})).toEqual({ a: 2 });
+    } finally {
+      await pool.close();
+    }
+  });
+});
+
+describe("idle workers", () => {
+  /** The workers alive, counted by asking each for its heap. */
+  const alive = async (pool: MappingPool) => (await pool.heapUsed()).length;
+  const until = async (done: () => Promise<boolean>) => {
+    for (let waited = 0; waited < 8000 && !(await done()); waited += 25) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+  };
+
+  it("starts a process when a document needs one, stops it when it is idle, and starts another for the next", async () => {
+    const pool = createMappingPool({ size: 1, isolation: "process", idleMs: 400 });
+    try {
+      expect(await alive(pool)).toBe(0);
+      expect(await pool.run(one("1"), {})).toEqual({ a: 1 });
+      expect(await alive(pool)).toBe(1);
+      await until(async () => (await alive(pool)) === 0);
+      expect(await alive(pool)).toBe(0);
+      expect(await pool.run(one("2"), {})).toEqual({ a: 2 });
+      expect(await alive(pool)).toBe(1);
+    } finally {
+      await pool.close();
+    }
+  });
+
+  it("does not stop a worker that has work, however short the idle time", async () => {
+    const pool = createMappingPool({ size: 1, isolation: "process", idleMs: 20 });
+    try {
+      // The worker is idle for an instant between two documents, then busy for longer than idleMs.
+      await pool.run(one("1"), {});
+      const slow = one("$count([1..50000].$string($))");
+      expect(await pool.run(slow, {})).toEqual({ a: 50000 });
+      expect(await pool.run(slow, {})).toEqual({ a: 50000 });
+    } finally {
+      await pool.close();
+    }
+  });
+
+  it("does not stop a worker that it is waiting for an answer from", {
+    timeout: 10_000,
+  }, async () => {
+    // A worker that answers the question about its heap slowly, much later than idleMs: if the pool
+    // stopped it meanwhile, the answer would never come and the pool would wait for ever.
+    const folder = mkdtempSync(join(tmpdir(), "libredi-fake-worker-"));
+    const script = join(folder, "worker.mjs");
+    writeFileSync(
+      script,
+      `process.on("message", (message) => {
+  if (message === "heap") setTimeout(() => process.send({ heap: 123 }), 300);
+  else process.send({ id: message.id, ok: true, output: { a: 1 } });
+});
+process.send("ready");
+`,
+    );
+    const pool = createMappingPool({
+      size: 1,
+      isolation: "process",
+      idleMs: 50,
+      processUrl: pathToFileURL(script),
+    });
+    try {
+      expect(await pool.run(one("1"), {})).toEqual({ a: 1 });
+      expect(await pool.heapUsed()).toEqual([123]);
+    } finally {
+      await pool.close();
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps its workers for ever when idleMs is 0", async () => {
+    const pool = createMappingPool({ size: 1, isolation: "process", idleMs: 0 });
+    try {
+      await pool.run(one("1"), {});
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(await alive(pool)).toBe(1);
     } finally {
       await pool.close();
     }
