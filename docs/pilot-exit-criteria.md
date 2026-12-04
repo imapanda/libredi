@@ -1,9 +1,8 @@
 # Pilot exit criteria
 
-> **Draft, for the founder to decide.** Every figure on this page is a proposal, not a decision.
-> Change them, then remove this note. Tracked in
-> [#162](https://github.com/imapanda/libredi/issues/162), part of the shadow pilot
-> [#159](https://github.com/imapanda/libredi/issues/159).
+> **Decided on 2026-12-04**: the founder accepted the figures and the answers of
+> [Decisions](#decisions). Tracked in [#162](https://github.com/imapanda/libredi/issues/162), part
+> of the shadow pilot [#159](https://github.com/imapanda/libredi/issues/159).
 
 The shadow pilot runs Libredi next to the EDI provider it would replace, on the same real
 traffic, while the provider stays the one the business relies on. The pilot ends, and the switch
@@ -21,7 +20,7 @@ taken from a real message.
 
 All of them must hold at the same time, at the end of the pilot.
 
-| # | Criterion | Proposal |
+| # | Criterion | Requirement |
 | --- | --- | --- |
 | 1 | **Duration** | At least **4 consecutive weeks**, which include **one month end** (invoicing peaks, credit notes) and the busiest weekday of the business |
 | 2 | **Volume** | At least **500 messages** in all, and for each message type in scope (orders, order responses, despatch advices, invoices and credit notes), at least **50**, or all of them if there are fewer |
@@ -30,7 +29,7 @@ All of them must hold at the same time, at the end of the pilot.
 | 5 | **Zero unexplained differences** | Every difference that `libredi compare` reported during the pilot is **fixed** or **explained and accepted** (see below), and the last **10 working days** have no difference at all apart from the accepted rules |
 | 6 | **Nothing lost** | Every message the provider received was received by Libredi, and every acknowledgement (CONTRL, APERAK) that Libredi would have sent matches the one sent |
 
-The proposals are sized for a small business with a few partners. For more traffic, the duration
+The figures are sized for a small business with a few partners. For more traffic, the duration
 stays and the volume grows; for less, the duration grows until the volume is reached.
 
 ## Checking with `libredi compare`
@@ -86,11 +85,16 @@ met or not, the number of differences per category) goes in
 [#162](https://github.com/imapanda/libredi/issues/162). The switch itself is decided by the
 founder from it.
 
-## Open questions for the founder
+## Decisions
 
-- The figures: 4 weeks, 500 messages, 50 per type, 10 clean working days.
-- Which message types and which partners are in scope of the pilot.
-- Whether the acknowledgements (criterion 6) are compared in this pilot, or only the ERP files.
-- Who agrees with an explanation, when there is one person: the founder alone, or with the
-  business that uses the files.
-- What happens when the pilot fails a criterion at the end: extend by two weeks, or start again.
+- **The figures**: 4 weeks, 500 messages, 50 per type, 10 clean working days, as in the table.
+- **What is in scope**: every message type Libredi handles when the pilot starts, for the partners
+  the founder names then. Their names stay in the private environment.
+- **The acknowledgements are compared** (criterion 6), CONTRL and APERAK as much as the ERP files:
+  they are what a partner sees of Libredi.
+- **Who agrees with an explanation**: someone other than the person who wrote it. When the founder
+  works alone, the founder agrees; a difference that changes a file the business reads is also
+  agreed by the business that uses it.
+- **When a criterion fails at the end**, the pilot goes on for two more weeks, at the end of which
+  every criterion must hold. A difference of the category "Libredi is wrong" found during the last
+  10 working days starts the count of clean days again.
