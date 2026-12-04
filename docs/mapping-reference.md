@@ -149,8 +149,10 @@ Pitfalls:
   `order-number` is a subtraction and gives nothing.
 - **A function without parentheses** (`$string` instead of `$string(x)`) is refused as output,
   with `EXPRESSION_FAILED`.
-- **Numbers keep the decimal mark of the interchange** when read from EDIFACT: a file whose UNA
-  declares a comma gives `"12,50"` (see [#235](https://github.com/imapanda/libredi/issues/235)).
+- **Numbers come with a point** when read from EDIFACT, whatever decimal mark the UNA string
+  declares: a file whose UNA declares a comma gives `"12.50"` for `12,50`
+  ([#235](https://github.com/imapanda/libredi/issues/235)). They stay text: `$number()` turns
+  them into numbers.
 
 ## What the sandbox refuses
 
