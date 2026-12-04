@@ -12,13 +12,22 @@ generate:
 # The client has the operations connectors call: the health checks and the intake by reference
 # (receiveArchivedMessage). The others are left out because an operation with a path, query or
 # header parameter makes the client import github.com/oapi-codegen/runtime, a dependency
-# connectors does not have: the whole auth, configuration and usage tags, and the operations of
-# the messages tag that take a parameter (the intake by reference takes none, only a JSON body).
-# Their schemas are still generated. Add the dependency when connectors start calling them, and
-# list here any other operation of the messages tag that takes a parameter.
+# connectors does not have: the whole auth, configuration, alerts and usage tags, and the
+# operations of the messages tag that take a parameter (the intake by reference takes none, only a
+# JSON body). Their schemas are still generated. Add the dependency when connectors start calling
+# them, and list here any other operation of the messages tag that takes a parameter.
+#
+# The alert settings schemas are left out too: their channels are a oneOf, whose Go union needs
+# the same runtime. Connectors receive alerts as jobs, not these settings.
 output-options:
   skip-prune: true
-  exclude-tags: [auth, configuration, usage]
+  exclude-tags: [auth, configuration, alerts, usage]
   exclude-operation-ids: [listMessages, receiveMessage, getMessage, getMessageContent]
+  exclude-schemas:
+    - AlertChannelView
+    - AlertChannelInput
+    - AlertSettingsView
+    - AlertSettingsUpdate
+    - AlertTestResult
 compatibility:
   always-prefix-enum-values: true

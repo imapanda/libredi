@@ -6,7 +6,8 @@ import envelopeSchema from "../../../contracts/jobs/job-envelope.schema.json" wi
 export interface Job<P extends Record<string, unknown> = Record<string, unknown>> {
   readonly type: string;
   readonly version: number;
-  readonly messageId: string;
+  /** The message the job works on: present for a job about a message, absent otherwise. */
+  readonly messageId?: string;
   readonly correlationId?: string;
   readonly environment: "test" | "production";
   readonly enqueuedAt: string;
@@ -14,12 +15,27 @@ export interface Job<P extends Record<string, unknown> = Record<string, unknown>
   readonly payload: P;
 }
 
+/** A job about a message: its envelope carries the message's id. */
+export type MessageJob<P extends Record<string, unknown> = Record<string, unknown>> = Job<P> & {
+  readonly messageId: string;
+};
+
 /** A job type: its name and version, and the JSON Schema of its payload (2020-12). */
 export interface JobType {
   readonly type: string;
   readonly version: number;
   readonly payloadSchema: Record<string, unknown>;
+  /**
+   * Whether its envelope carries `messageId`: `required` (the default) for a job about a message,
+   * `none` for a job about no message, such as a scheduled job, which must not carry one.
+   */
+  readonly messageId?: "required" | "none";
 }
+
+/** Whether a job is about a message. */
+export const isMessageJob = <P extends Record<string, unknown>>(
+  job: Job<P>,
+): job is MessageJob<P> => job.messageId !== undefined;
 
 /** A job that does not follow the envelope or the schema of its type. It is never retried. */
 export class InvalidJobError extends Error {
@@ -43,7 +59,7 @@ const describe = (errors: readonly ErrorObject[] | null | undefined): string[] =
 export class JobTypes {
   readonly #ajv: Ajv2020;
   readonly #envelope: ValidateFunction;
-  readonly #payloads = new Map<string, ValidateFunction>();
+  readonly #payloads = new Map<string, { validate: ValidateFunction; messageId: boolean }>();
 
   constructor(types: readonly JobType[] = []) {
     this.#ajv = new Ajv2020({ strict: true, allErrors: true });
@@ -57,7 +73,10 @@ export class JobTypes {
     if (this.#payloads.has(key)) {
       throw new Error(`job type ${type.type} version ${type.version} is registered twice`);
     }
-    this.#payloads.set(key, this.#ajv.compile(type.payloadSchema));
+    this.#payloads.set(key, {
+      validate: this.#ajv.compile(type.payloadSchema),
+      messageId: (type.messageId ?? "required") === "required",
+    });
     return this;
   }
 
@@ -67,14 +86,23 @@ export class JobTypes {
       throw new InvalidJobError("the job envelope is not valid", describe(this.#envelope.errors));
     }
     const job = value as unknown as Job;
-    const payload = this.#payloads.get(`${job.type}@${job.version}`);
-    if (payload === undefined) {
+    const known = this.#payloads.get(`${job.type}@${job.version}`);
+    if (known === undefined) {
       throw new InvalidJobError(`job type ${job.type} version ${job.version} is not known`);
     }
-    if (!payload(job.payload)) {
+    if (known.messageId !== (job.messageId !== undefined)) {
+      throw new InvalidJobError(
+        `job type ${job.type} version ${job.version} ${
+          known.messageId
+            ? "is about a message: it needs a messageId"
+            : "is about no message: it takes no messageId"
+        }`,
+      );
+    }
+    if (!known.validate(job.payload)) {
       throw new InvalidJobError(
         `the payload of ${job.type} version ${job.version} is not valid`,
-        describe(payload.errors),
+        describe(known.validate.errors),
       );
     }
     return job;
