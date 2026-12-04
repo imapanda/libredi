@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 	"time"
 )
 
@@ -71,13 +72,15 @@ type DeadLetter struct {
 	Attempts int             `json:"attempts"`
 }
 
-var queueName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,46}$`)
+// queueName is the rule of @libredi/queue: at most 41 characters, so that "<name>_dlq"
+// fits in pgmq's 47; the dead-letter queue of a queue is a valid name too.
+var queueName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,40}(_dlq)?$`)
 
 // ErrInvalidQueue rejects a queue name that could not safely name pgmq's tables.
 var ErrInvalidQueue = errors.New("jobs: invalid queue name")
 
-// CheckQueue accepts lower-case names of letters, digits and underscores, within pgmq's
-// 47-character limit.
+// CheckQueue accepts lower-case names of letters, digits and underscores of at most 41
+// characters, as @libredi/queue does, and their dead-letter queues.
 func CheckQueue(name string) error {
 	if !queueName.MatchString(name) {
 		return fmt.Errorf("%w: %q", ErrInvalidQueue, name)
@@ -85,14 +88,14 @@ func CheckQueue(name string) error {
 	return nil
 }
 
-// checkWithDeadLetter also requires room for "<name>_dlq": a queue whose jobs may be
-// dead-lettered.
+// checkWithDeadLetter refuses a dead-letter queue as a queue whose jobs may be
+// dead-lettered: "<name>_dlq_dlq" would not fit, and letters are not jobs.
 func checkWithDeadLetter(name string) error {
 	if err := CheckQueue(name); err != nil {
 		return err
 	}
-	if len(name)+len(DeadLetterSuffix) > 47 {
-		return fmt.Errorf("%w: %q leaves no room for %q", ErrInvalidQueue, name, DeadLetterSuffix)
+	if strings.HasSuffix(name, DeadLetterSuffix) {
+		return fmt.Errorf("%w: %q is a dead-letter queue", ErrInvalidQueue, name)
 	}
 	return nil
 }

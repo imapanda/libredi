@@ -1,0 +1,19 @@
+# Scrape configuration for the services of the Compose stack, with METRICS_PORT=9464 set on each.
+# Every replica is found by the DNS of Compose (one A record per replica of a service), and gets a
+# `service` label from the name it was found under, which the dashboards and alerts group by.
+global:
+  scrape_interval: 30s
+
+rule_files:
+  - alerts.yml
+
+scrape_configs:
+  - job_name: libredi
+    dns_sd_configs:
+      - names: [api, worker, translator, mcp, connectors]
+        type: A
+        port: 9464
+        refresh_interval: 30s
+    relabel_configs:
+      - source_labels: [__meta_dns_name]
+        target_label: service

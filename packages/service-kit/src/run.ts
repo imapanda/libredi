@@ -2,6 +2,7 @@ import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { readPort } from "./config.ts";
 import { createHealthServer } from "./health.ts";
+import { instrumentServer, startObservability } from "./observe.ts";
 
 export interface ServiceOptions {
   /** Name reported by /healthz and in logs, for example "api". */
@@ -22,6 +23,11 @@ export interface ServiceOptions {
   readonly port?: number;
   /** Interface to listen on. Defaults to every interface (needed inside a container). */
   readonly host?: string;
+  /**
+   * The paths the server answers, which label its request metrics and name its spans. Any other
+   * path is counted as `other`.
+   */
+  readonly routes?: readonly string[];
 }
 
 export interface RunningService {
@@ -45,6 +51,7 @@ function listeningPort(server: Server): number {
 export async function startService(options: ServiceOptions): Promise<RunningService> {
   const server =
     (await options.createServer?.()) ?? createHealthServer({ service: options.service });
+  instrumentServer(server, { routes: options.routes ?? [] });
   const port = options.port ?? readPort();
   const host = options.host ?? "0.0.0.0";
 
@@ -87,10 +94,6 @@ export async function checkHealth(
   }
 }
 
-function log(fields: Record<string, unknown>): void {
-  console.info(JSON.stringify({ time: new Date().toISOString(), ...fields }));
-}
-
 /**
  * Entry point shared by every TypeScript service.
  *
@@ -106,38 +109,40 @@ export async function runService(
     return;
   }
 
+  // Before the service listens: a wrong OTEL_* or METRICS_PORT setting stops it at start.
+  const observability = await startObservability(options.service);
+  const { logger } = observability;
   const running = await startService(options);
 
   let shuttingDown = false;
   const shutdown = (signal: NodeJS.Signals): void => {
     // A repeated signal is ignored, and said so, instead of killing the drain.
     if (shuttingDown) {
-      log({ level: "info", msg: "already shutting down", service: options.service, signal });
+      logger.info("already shutting down", { signal });
       return;
     }
     shuttingDown = true;
-    log({ level: "info", msg: "shutting down", service: options.service, signal });
+    logger.info("shutting down", { signal });
     setTimeout(() => {
-      log({ level: "error", msg: "shutdown timed out", service: options.service });
+      logger.error("shutdown timed out");
       process.exit(1);
     }, SHUTDOWN_TIMEOUT_MS).unref();
-    running.close().then(
-      () => process.exit(0),
-      (error: unknown) => {
-        log({
-          level: "error",
-          msg: "shutdown failed",
-          service: options.service,
-          error: String(error),
-        });
-        process.exit(1);
-      },
-    );
+    // The spans of the last requests are sent once the last request is answered.
+    running
+      .close()
+      .then(() => observability.stop())
+      .then(
+        () => process.exit(0),
+        (error: unknown) => {
+          logger.error("shutdown failed", { error: String(error) });
+          process.exit(1);
+        },
+      );
   };
   // The handlers come first: "listening" is what an orchestrator, or a test, waits for before it
   // sends SIGTERM, and a process that has said it is listening but has no handler yet is killed by
   // the signal instead of draining (issue #200).
   process.on("SIGTERM", shutdown);
   process.on("SIGINT", shutdown);
-  log({ level: "info", msg: "listening", service: options.service, port: running.port });
+  logger.info("listening", { port: running.port });
 }
