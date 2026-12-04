@@ -1,0 +1,5 @@
+# Written by scripts/sync-docs.ts from docs/ at every build: edit docs/, not these.
+/src/content/docs/
+/dist/
+/.astro/
+/node_modules/

@@ -19,9 +19,9 @@ export interface JobEnvelope {
    */
   version: number;
   /**
-   * The Libredi message this job works on.
+   * The Libredi message this job works on. Each job type says in its schema whether it needs one: a job about a message (transport.deliver, transport.result) always carries it; a job about no message (a scheduled job) carries none.
    */
-  messageId: string;
+  messageId?: string;
   /**
    * Groups the jobs of one flow run, for tracing.
    */

@@ -25,13 +25,21 @@ export interface App {
 }
 
 export function createApp(config: Config, archive?: Archive): App {
-  // Bundled by esbuild, `import.meta.url` is dist/main.js and the worker is dist/worker.js beside it.
+  // Bundled by esbuild, `import.meta.url` is dist/main.js, and the worker thread and the worker
+  // process are dist/worker.js and dist/worker-process.js beside it.
   const bundled = import.meta.url.endsWith(".js");
   const pool = createMappingPool({
     size: config.poolSize,
     limits: { timeoutMs: config.timeoutMs },
     memoryMb: config.memoryMb,
-    ...(bundled ? { workerUrl: new URL("./worker.js", import.meta.url) } : {}),
+    isolation: config.isolation,
+    idleMs: config.idleMs,
+    ...(bundled
+      ? {
+          workerUrl: new URL("./worker.js", import.meta.url),
+          processUrl: new URL("./worker-process.js", import.meta.url),
+        }
+      : {}),
   });
   return {
     archive:

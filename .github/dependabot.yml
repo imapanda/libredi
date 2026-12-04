@@ -36,6 +36,22 @@ updates:
       prefix: build
       include: scope
 
+  # The documentation site (Astro, Starlight, Mermaid): a pnpm project of its own, with its own
+  # lockfile, so that the other jobs do not install it.
+  - package-ecosystem: npm
+    directory: /site
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    groups:
+      site-npm:
+        update-types: [minor, patch]
+    commit-message:
+      prefix: build
+      include: scope
+
   - package-ecosystem: gomod
     directories:
       - /services/connectors
