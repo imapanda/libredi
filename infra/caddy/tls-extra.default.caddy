@@ -1,0 +1,11 @@
+# What the profile `tls` of compose.yaml adds to the global options of its Caddyfile when
+# LIBREDI_TLS_EXTRA is not set: nothing.
+#
+# To add something, copy this file, set LIBREDI_TLS_EXTRA in .env to the copy, and write the options
+# you need there, one per line, with no braces:
+#
+# 	# Let's Encrypt tells this address when a certificate is about to expire.
+# 	email ops@example.org
+# 	# While you try the profile: the staging authority of Let's Encrypt has no rate limit and is not
+# 	# trusted by browsers.
+# 	acme_ca https://acme-staging-v02.api.letsencrypt.org/directory

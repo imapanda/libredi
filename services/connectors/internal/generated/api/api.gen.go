@@ -428,6 +428,24 @@ func (e Role) Valid() bool {
 	}
 }
 
+// Defines values for UsageRowDirection.
+const (
+	UsageRowDirectionInbound  UsageRowDirection = "inbound"
+	UsageRowDirectionOutbound UsageRowDirection = "outbound"
+)
+
+// Valid indicates whether the value is a known member of the UsageRowDirection enum.
+func (e UsageRowDirection) Valid() bool {
+	switch e {
+	case UsageRowDirectionInbound:
+		return true
+	case UsageRowDirectionOutbound:
+		return true
+	default:
+		return false
+	}
+}
+
 // ApiToken defines model for ApiToken.
 type ApiToken struct {
 	CreatedAt time.Time `json:"createdAt"`
@@ -463,8 +481,12 @@ type ArchivedFile struct {
 	Environment string  `json:"environment"`
 
 	// IdempotencyKey The same for every retry of one intake, such as the endpoint, the remote name and its time.
-	IdempotencyKey string  `json:"idempotencyKey"`
-	PartnerId      *string `json:"partnerId,omitempty"`
+	IdempotencyKey string `json:"idempotencyKey"`
+
+	// PartnerId Through an endpoint of a partner, the partner is that endpoint's: another one is 422.
+	// Through an endpoint of the ERP, the partner the outbound file is for, when the caller
+	// knows it (otherwise the worker finds it from the file and its flow).
+	PartnerId *string `json:"partnerId,omitempty"`
 
 	// ReceivedAt When the connector received the file.
 	ReceivedAt time.Time `json:"receivedAt"`
@@ -861,6 +883,67 @@ type ReadinessStatus string
 
 // Role What a token may do. viewer reads, operator also acts on messages, admin also manages configuration and tokens.
 type Role string
+
+// UsageReport defines model for UsageReport.
+type UsageReport struct {
+	From   string     `json:"from"`
+	Rows   []UsageRow `json:"rows"`
+	To     string     `json:"to"`
+	Totals struct {
+		// ArchivedBytes Bytes written to the archive; a duplicate writes none.
+		ArchivedBytes int `json:"archivedBytes"`
+
+		// Delivered Messages delivered.
+		Delivered int `json:"delivered"`
+
+		// Duplicates Files received again, recorded as duplicates and not processed.
+		Duplicates int `json:"duplicates"`
+
+		// Failed Messages that failed.
+		Failed int `json:"failed"`
+
+		// Received Files received (originals).
+		Received int `json:"received"`
+
+		// TranslationMs Time spent translating, in milliseconds.
+		TranslationMs int `json:"translationMs"`
+
+		// Translations Translations that time covers.
+		Translations int `json:"translations"`
+	} `json:"totals"`
+}
+
+// UsageRow defines model for UsageRow.
+type UsageRow struct {
+	// ArchivedBytes Bytes written to the archive; a duplicate writes none.
+	ArchivedBytes int `json:"archivedBytes"`
+
+	// Day The day, UTC, `YYYY-MM-DD`.
+	Day string `json:"day"`
+
+	// Delivered Messages delivered.
+	Delivered int               `json:"delivered"`
+	Direction UsageRowDirection `json:"direction"`
+
+	// Duplicates Files received again, recorded as duplicates and not processed.
+	Duplicates  int    `json:"duplicates"`
+	Environment string `json:"environment"`
+
+	// Failed Messages that failed.
+	Failed int `json:"failed"`
+
+	// Received Files received (originals).
+	Received int `json:"received"`
+
+	// TranslationMs Time spent translating, in milliseconds.
+	TranslationMs int `json:"translationMs"`
+
+	// Translations Translations that time covers.
+	Translations int `json:"translations"`
+}
+
+// UsageRowDirection defines model for UsageRow.Direction.
+type UsageRowDirection string
 
 // RequestEditorFn is the function signature for the RequestEditor callback function
 type RequestEditorFn func(ctx context.Context, req *http.Request) error

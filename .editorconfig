@@ -9,8 +9,8 @@ trim_trailing_whitespace = true
 indent_style = space
 indent_size = 2
 
-# Go code (gofmt) and the Caddyfile (caddy fmt) are indented with tabs.
-[{*.go,Caddyfile}]
+# Go code (gofmt) and the Caddyfiles (caddy fmt) are indented with tabs.
+[{*.go,Caddyfile,Caddyfile.tls,*.caddy}]
 indent_style = tab
 indent_size = unset
 
