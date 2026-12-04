@@ -96,6 +96,11 @@ func verifyDetached(content, sig []byte, pinned *x509.Certificate) error {
 		return fmt.Errorf("%w: %w", ErrFormat, err)
 	}
 	p7.Content = content
+	if len(p7.Certificates) == 0 {
+		// OpenAS2 leaves its certificate out of its signatures: the pinned one is the only
+		// one a signature may have been made with anyway.
+		p7.Certificates = []*x509.Certificate{pinned}
+	}
 	signer := p7.GetOnlySigner()
 	if signer == nil || !signer.Equal(pinned) {
 		return ErrAuthentication
@@ -225,18 +230,51 @@ func signedParts(e entity) ([]byte, []byte, error) {
 	if sigEnd < 0 {
 		return nil, nil, fmt.Errorf("%w: no closing boundary", ErrFormat)
 	}
-	sigPart, err := splitEntity(rest[:sigEnd])
+	raw := rest[:sigEnd]
+	// The line end before the closing delimiter belongs to it: a binary signature must
+	// not keep it.
+	if bytes.HasSuffix(raw, []byte("\r\n")) {
+		raw = raw[:len(raw)-2]
+	} else if bytes.HasSuffix(raw, []byte("\n")) {
+		raw = raw[:len(raw)-1]
+	}
+	sigPart, err := splitEntity(raw)
 	if err != nil {
 		return nil, nil, err
 	}
 	if t := mediaType(sigPart.header["content-type"]); t != "application/pkcs7-signature" && t != "application/x-pkcs7-signature" {
 		return nil, nil, fmt.Errorf("%w: signature part is %s", ErrFormat, t)
 	}
-	sig, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(string(sigPart.body)), ""))
+	sig, err := signatureBytes(sigPart)
 	if err != nil {
-		return nil, nil, fmt.Errorf("%w: signature not base64", ErrFormat)
+		return nil, nil, err
 	}
 	return signed, sig, nil
+}
+
+// signatureBytes decodes the signature part: base64, or binary as OpenAS2 sends it
+// (RFC 4130 allows both). Without a Content-Transfer-Encoding, base64 is tried first.
+func signatureBytes(e entity) ([]byte, error) {
+	b64 := func() ([]byte, error) {
+		return base64.StdEncoding.DecodeString(strings.Join(strings.Fields(string(e.body)), ""))
+	}
+	switch strings.ToLower(e.header["content-transfer-encoding"]) {
+	case "base64":
+		sig, err := b64()
+		if err != nil {
+			return nil, fmt.Errorf("%w: signature not base64", ErrFormat)
+		}
+		return sig, nil
+	case "binary", "8bit":
+		return e.body, nil
+	case "":
+		if sig, err := b64(); err == nil {
+			return sig, nil
+		}
+		return e.body, nil
+	default:
+		return nil, fmt.Errorf("%w: signature transfer encoding %s", ErrFormat, e.header["content-transfer-encoding"])
+	}
 }
 
 // decodeBody returns the body of a MIME entity, decoding base64 if it says so.

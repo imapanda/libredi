@@ -61,7 +61,11 @@ func compressCMS(content []byte) ([]byte, error) {
 		Content: asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 0, IsCompound: true, Bytes: inner}})
 }
 
-func decompressCMS(der []byte) ([]byte, error) {
+func decompressCMS(ber []byte) ([]byte, error) {
+	der, err := berToDER(ber) // OpenAS2 writes indefinite lengths
+	if err != nil {
+		return nil, err
+	}
 	var ci contentInfo
 	if rest, err := asn1.Unmarshal(der, &ci); err != nil || len(rest) != 0 || !ci.ContentType.Equal(oidCompressedData) ||
 		ci.Content.Class != asn1.ClassContextSpecific || ci.Content.Tag != 0 {
