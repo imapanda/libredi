@@ -133,6 +133,19 @@ func (s *Sender) build(ctx context.Context, m Mail) ([]byte, string, error) {
 	id, _ := h.MessageID()
 
 	var buf bytes.Buffer
+	if len(m.Attachments) == 0 {
+		// Text only: one text/plain part, which every client shows as the body.
+		h.SetContentType("text/plain", map[string]string{"charset": "utf-8"})
+		tw, err := gomail.CreateSingleInlineWriter(&buf, h)
+		if err != nil {
+			return nil, "", err
+		}
+		_, _ = io.WriteString(tw, m.Text)
+		if err := tw.Close(); err != nil {
+			return nil, "", err
+		}
+		return buf.Bytes(), id, nil
+	}
 	w, err := gomail.CreateWriter(&buf, h)
 	if err != nil {
 		return nil, "", err
