@@ -1,7 +1,8 @@
 # @libredi/einvoice
 
-Electronic invoices that follow **EN 16931**, the European standard French e-invoicing builds on,
-written from a [canonical invoice](../../contracts/canonical/README.md) in its two syntaxes
+A **format writer**: it turns a [canonical invoice](../../contracts/canonical/README.md) into an
+electronic invoice that follows the syntax and the business rules of **EN 16931**, the European
+standard for the semantic model of an electronic invoice, in its two syntaxes
 ([#171](https://github.com/imapanda/libredi/issues/171)):
 
 ```ts
@@ -12,7 +13,23 @@ const cii = toCii(invoice); // UN/CEFACT Cross Industry Invoice D16B, the XML of
 ```
 
 Both declare the customization `urn:cen.eu:en16931:2017`, EN 16931 without a national profile.
-Factur-X (the CII inside a PDF/A-3) and the profiles of the French platforms are not done yet.
+
+## What this is not
+
+- **Libredi is not a French *plateforme agréée* (PA, formerly PDP)**, and this package does not make
+  it one. It is not registered with, approved by or certified by the French tax administration or
+  any other authority.
+- **It does not transmit invoices**: nothing here sends an invoice to the French e-invoicing
+  network (a *plateforme agréée* or the *portail public de facturation*), to Peppol or to a buyer.
+  It writes XML in memory or to a file, and what happens next is the operator's business.
+- It does not make an invoice legally compliant: the content (tax treatment, mandatory mentions,
+  amounts) is the issuer's responsibility, and an invoice that follows EN 16931 may still be
+  refused by a platform that asks for more.
+- **Not done**: Factur-X (the CII inside a PDF/A-3, with its XMP metadata), the French profiles of
+  the formats (AFNOR XP Z12-012, any national CIUS) and the API of the platforms (XP Z12-013).
+
+See [Vision](../../docs/vision.md#non-goals-for-now) and
+[Research: standards](../../docs/research/standards.md) for the scope of Libredi.
 
 ## What is checked before writing
 
@@ -53,11 +70,45 @@ All amounts are written with two decimals; prices and quantities as given.
   the facts of each syntax; each error with its rule; and a property that text from a partner
   (any characters, control characters included) is escaped in both syntaxes.
 - `scripts/en16931-validate.sh` (and the CI job `EN 16931 invoices`, when this package or the
-  canonical contract changes) writes the UBL and the CII of every fixture and of the contract's
-  example, and checks them against their **XML Schemas** (UBL 2.1 of OASIS, CII D16B as published
-  with the artefacts, with the validator of the JDK) and against the **official EN 16931
-  validation artefacts** 1.3.17 of the
-  European Commission ([eInvoicing-EN16931](https://github.com/ConnectingEurope/eInvoicing-EN16931),
-  EUPL-1.2): their Schematron compiled to XSLT, run with Saxon-HE 12.9 in a pinned JDK image,
-  without network. The artefacts and the jars are downloaded, checked against their SHA-256 and
-  cached; none is committed. All 18 invoices pass, with no warning.
+  canonical contract changes): the official validation, below.
+
+## Check the invoices against the official EN 16931 rules
+
+`scripts/en16931-validate.sh`, from the root of the repository, writes the UBL and the CII of every
+fixture and of the contract's example (9 invoices, 18 files), and checks them:
+
+1. against their **XML Schemas**: UBL 2.1 of OASIS, CII D16B as published with the artefacts, with
+   the validator of the JDK (`scripts/XsdCheck.java`);
+2. against the **official EN 16931 validation artefacts** 1.3.17 of the European Commission
+   ([eInvoicing-EN16931](https://github.com/ConnectingEurope/eInvoicing-EN16931), EUPL-1.2): the
+   UBL and CII Schematron, compiled to XSLT, run with Saxon-HE 12.9. A file where no rule fired
+   fails, and so does any fatal assertion; the table of rules fired goes to the standard output
+   (and to the summary of the CI run).
+
+What it needs: Docker (the JDK runs in an `eclipse-temurin` image pinned by digest, with
+`--network none`), `curl`, `unzip`, `sha256sum` and Node.js 24 or later. On a machine shared with
+other heavy jobs, run it under a lock, for example
+`flock /path/to/lock scripts/en16931-validate.sh`.
+
+The jars, the zips of the artefacts and the XML Schemas are downloaded on the first run into
+`${XDG_CACHE_HOME:-~/.cache}/libredi/en16931`, outside the repository, and checked against the
+SHA-256 pinned in the script; the invoices and the reports go to a temporary folder that the script
+removes. To start again from nothing, delete the cache folder, and `docker image rm` the JDK image
+(about 550 MB) when the disk is short. All 18 files are valid against their schemas, and pass the
+rules with no error and no warning (54 to 149 rules fire per file).
+
+## Licences
+
+- **Nothing of the standard or of its validation material is committed**: no EN 16931 text, no
+  schema, no Schematron, no code list. The schemas and the artefacts are downloaded when the check
+  runs, and none is redistributed (see [ADR 7](../../docs/adr/0007-standards-licensing.md) for the
+  policy and
+  [Research: standards](../../docs/research/standards.md#2-licensing-constraints-critical-for-an-agpl-project)
+  for the licence of each: the EN 16931 validation artefacts are EUPL-1.2, which lists the AGPL-3.0
+  as compatible; UBL 2.1 schemas are not to be modified; the CII schemas are free to copy with
+  their notice). Saxon-HE, which runs the rules, is MPL-2.0.
+- The code names business terms and rules by their identifiers (BT-2, BG-20, BR-CO-13) and
+  explains them in its own words. The few code values it writes (VAT categories, units,
+  identifier schemes) are the codes themselves, from the published lists (UNCL 5305, UN/ECE
+  Recommendations 20 and 21, ISO 6523).
+- The fixtures are fictitious: made-up names, numbers that are mostly zeros, dates in 2030.
