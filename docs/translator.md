@@ -78,9 +78,9 @@ the work of the scaling and failure tests of milestone 3 and of the per-service 
   opens it at the first call), so that one volume serves the translator, the api, the worker and the
   connectors. The S3 backend of the package cannot be chosen here yet, and Compose does not give
   the translator its volume yet.
-- The mapping workers are threads. Running them in processes of their own, which a memory
-  exhaustion cannot take down with the replica, waits for the isolation of the mapping pool to
-  be merged; the translator does not use it yet.
+- The mapping workers are threads. `isolation: "process"` of `@libredi/mapping` (#247) runs them in
+  processes of their own, which a memory exhaustion cannot take down with the replica; the
+  translator does not use it yet.
 - Only mappings run here. Parsing, validating and serializing EDIFACT are not exposed yet.
 - A mapping that exhausts the memory of a worker can still abort the whole replica
   ([#233](https://github.com/imapanda/libredi/issues/233)); the caller then sees a connection

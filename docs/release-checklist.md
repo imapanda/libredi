@@ -15,7 +15,7 @@ the tag cannot be moved or deleted afterwards, so the checks come first.
 - [ ] **Upgrade notes**: when the release needs a step from the operator (a configuration, a
       migration that is not automatic, a PostgreSQL major version), the release notes say it,
       following the upgrade policy
-      (`docs/upgrades.md`, in review in #272).
+      (`docs/upgrades.md`, #272).
 - [ ] **Migrations** follow the rules of that page: none changed once merged, expand before
       contract, no long lock.
 - [ ] **Upgrade from the previous release**, on a scratch machine: install the previous version,
