@@ -58,6 +58,8 @@ export interface Components {
     Message: Message;
     ArchivedFile: ArchivedFile;
     MessageList: MessageList;
+    UsageRow: UsageRow;
+    UsageReport: UsageReport;
     Problem: Problem;
   };
 }
@@ -481,6 +483,12 @@ export interface ArchivedFile {
    *
    */
   endpointId?: string;
+  /**
+   * Through an endpoint of a partner, the partner is that endpoint's: another one is 422.
+   * Through an endpoint of the ERP, the partner the outbound file is for, when the caller
+   * knows it (otherwise the worker finds it from the file and its flow).
+   *
+   */
   partnerId?: string;
   /**
    * The name of the file where the connector found it.
@@ -493,6 +501,77 @@ export interface MessageList {
    * Where the next page starts, or null on the last page.
    */
   nextCursor: string | null;
+}
+export interface UsageRow {
+  /**
+   * The day, UTC, `YYYY-MM-DD`.
+   */
+  day: string;
+  environment: string;
+  direction: "inbound" | "outbound";
+  /**
+   * Files received (originals).
+   */
+  received: number;
+  /**
+   * Files received again, recorded as duplicates and not processed.
+   */
+  duplicates: number;
+  /**
+   * Messages delivered.
+   */
+  delivered: number;
+  /**
+   * Messages that failed.
+   */
+  failed: number;
+  /**
+   * Bytes written to the archive; a duplicate writes none.
+   */
+  archivedBytes: number;
+  /**
+   * Time spent translating, in milliseconds.
+   */
+  translationMs: number;
+  /**
+   * Translations that time covers.
+   */
+  translations: number;
+}
+export interface UsageReport {
+  from: string;
+  to: string;
+  rows: UsageRow[];
+  totals: {
+    /**
+     * Files received (originals).
+     */
+    received: number;
+    /**
+     * Files received again, recorded as duplicates and not processed.
+     */
+    duplicates: number;
+    /**
+     * Messages delivered.
+     */
+    delivered: number;
+    /**
+     * Messages that failed.
+     */
+    failed: number;
+    /**
+     * Bytes written to the archive; a duplicate writes none.
+     */
+    archivedBytes: number;
+    /**
+     * Time spent translating, in milliseconds.
+     */
+    translationMs: number;
+    /**
+     * Translations that time covers.
+     */
+    translations: number;
+  };
 }
 /**
  * Problem details for HTTP APIs (RFC 9457).

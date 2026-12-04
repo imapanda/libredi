@@ -1,0 +1,307 @@
+// Package service assembles the connectors service from its configuration: the pollers
+// that bring files in, the consumer of transport.deliver jobs that sends files out, and
+// the leases that let N replicas share the work.
+package service
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"regexp"
+	"time"
+
+	"github.com/imapanda/libredi/services/connectors/internal/dropfolder"
+	"github.com/imapanda/libredi/services/connectors/internal/egress"
+	"github.com/imapanda/libredi/services/connectors/internal/email"
+	"github.com/imapanda/libredi/services/connectors/internal/remote"
+	"github.com/imapanda/libredi/services/connectors/internal/secret"
+	"github.com/imapanda/libredi/services/connectors/internal/webhook"
+)
+
+// Duration is a time.Duration written as in Go ("30s", "5m") in the configuration file.
+type Duration time.Duration
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (d *Duration) UnmarshalJSON(b []byte) error {
+	var s string
+	if err := json.Unmarshal(b, &s); err != nil {
+		return fmt.Errorf("duration must be a string such as \"30s\": %w", err)
+	}
+	v, err := time.ParseDuration(s)
+	if err != nil {
+		return err
+	}
+	*d = Duration(v)
+	return nil
+}
+
+// Config is the file CONNECTORS_CONFIG names. Secrets are never in it: they are
+// secret.Ref values, read from environment variables or mounted files.
+type Config struct {
+	// ReplicaID names this replica in leases; the host name when empty.
+	ReplicaID string `json:"replicaId,omitempty"`
+	// Database is the PostgreSQL URL (with pgmq), for leases shared by replicas and the
+	// transport.deliver queue. Without it, leases hold within this process only and no
+	// job is taken: fine for one replica that only polls.
+	Database secret.Ref `json:"database,omitzero"`
+	// ArchiveDir is the shared archive volume (the layout of @libredi/archive).
+	ArchiveDir string `json:"archiveDir"`
+	// Intake is where received files go: the api's message intake.
+	Intake *IntakeConfig `json:"intake,omitempty"`
+	// Deliver configures the consumer of transport.deliver jobs; it needs Database.
+	Deliver *DeliverConfig `json:"deliver,omitempty"`
+	// CertificateCheck sets the checks of TLS certificates and SSH host keys.
+	CertificateCheck *CertCheckConfig `json:"certificateCheck,omitempty"`
+	Endpoints        []Endpoint       `json:"endpoints"`
+	// SFTPGateway serves the hook of SFTPGo's upload action at /hooks/sftpgo/upload
+	// (docs/sftp-gateway.md); it needs Intake.
+	SFTPGateway *SFTPGatewayConfig `json:"sftpGateway,omitempty"`
+	// Egress opens exceptions to the destination guard (internal/egress): connections to
+	// endpoints never reach loopback, private, link-local, metadata or reserved addresses
+	// unless a CIDR, an address or a host name of Allow covers them.
+	Egress *EgressConfig `json:"egress,omitempty"`
+}
+
+// EgressConfig lists the internal destinations endpoints may reach, such as an ERP on
+// the private network: CIDRs ("10.20.0.0/16"), addresses or host names ("erp.internal").
+type EgressConfig struct {
+	Allow []string `json:"allow"`
+}
+
+// EgressPolicy is the destination guard for the endpoints of this configuration.
+func (c *Config) EgressPolicy() (egress.Policy, error) {
+	if c.Egress == nil {
+		return egress.Policy{}, nil
+	}
+	return egress.ParseAllow(c.Egress.Allow)
+}
+
+// SFTPGatewayConfig holds the HTTP basic credentials SFTPGo's upload action sends, and
+// the partner of each SFTPGo user.
+type SFTPGatewayConfig struct {
+	Username string            `json:"username"`
+	Password secret.Ref        `json:"password"`
+	Partners map[string]string `json:"partners,omitempty"` // SFTPGo user -> partner id
+}
+
+// IntakeConfig points at the api's POST /messages.
+type IntakeConfig struct {
+	URL         string     `json:"url"`
+	Token       secret.Ref `json:"token"`
+	Environment string     `json:"environment"`
+}
+
+// DeliverConfig configures the consumer of the transport.deliver queue.
+type DeliverConfig struct {
+	Queue       string `json:"queue,omitempty"` // connectors_deliver when empty
+	Concurrency int    `json:"concurrency,omitempty"`
+}
+
+// Endpoint kinds.
+const (
+	KindSFTP    = "sftp"
+	KindFTP     = "ftp"
+	KindFolder  = "folder"
+	KindIMAP    = "imap"
+	KindSMTP    = "smtp"
+	KindWebhook = "webhook"
+)
+
+// Endpoint is one place files come from or go to. Kind says which of the transport
+// sections is set. Poll makes it a source (sftp, ftp, folder, imap); Push makes an sftp
+// or ftp endpoint a destination; folder, smtp and webhook endpoints are destinations too.
+type Endpoint struct {
+	Name    string             `json:"name"`
+	Kind    string             `json:"kind"`
+	Partner string             `json:"partner,omitempty"` // partner id given to the intake
+	SFTP    *remote.SFTPConfig `json:"sftp,omitempty"`
+	FTP     *remote.FTPConfig  `json:"ftp,omitempty"`
+	Folder  *dropfolder.Config `json:"folder,omitempty"`
+	IMAP    *email.IMAPConfig  `json:"imap,omitempty"`
+	SMTP    *SMTPEndpoint      `json:"smtp,omitempty"`
+	Webhook *webhook.Config    `json:"webhook,omitempty"`
+	Poll    *PollConfig        `json:"poll,omitempty"`
+	Push    *PushConfig        `json:"push,omitempty"`
+}
+
+// PollConfig makes an endpoint a source.
+type PollConfig struct {
+	Interval Duration `json:"interval"`
+	Dir      string   `json:"dir,omitempty"`     // remote directory (sftp, ftp)
+	Pattern  string   `json:"pattern,omitempty"` // remote file names (sftp, ftp)
+	MoveTo   string   `json:"moveTo,omitempty"`  // remote directory for delivered files (sftp, ftp)
+}
+
+// PushConfig makes an sftp or ftp endpoint a destination.
+type PushConfig struct {
+	Dir string `json:"dir"`
+}
+
+// SMTPEndpoint is an email destination: a server and the recipients.
+type SMTPEndpoint struct {
+	email.SMTPConfig
+	To      []string `json:"to"`
+	Subject string   `json:"subject,omitempty"`
+	// Body is how the delivered file travels: BodyAttachment (the default, for EDI
+	// files) or BodyInlineText, where the file is the text/plain body of the mail.
+	Body string `json:"body,omitempty"`
+}
+
+// The ways an smtp endpoint sends the delivered file.
+const (
+	BodyAttachment = "attachment"
+	BodyInlineText = "inline-text"
+)
+
+var endpointName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
+
+// Load reads and validates the file at path.
+func Load(path string) (*Config, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var c Config
+	dec := json.NewDecoder(bytesReader(b))
+	dec.DisallowUnknownFields() // a typo in a key must not silently drop a setting
+	if err := dec.Decode(&c); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if err := c.Validate(); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return &c, nil
+}
+
+// Validate checks the whole configuration, every endpoint included, without reading any
+// secret, and reports every problem at once.
+func (c *Config) Validate() error {
+	var errs []error
+	if c.ArchiveDir == "" {
+		errs = append(errs, errors.New("archiveDir is required"))
+	}
+	if cc := c.CertificateCheck; cc != nil && !cc.Off {
+		if cc.Interval != 0 && cc.Interval < Duration(time.Minute) {
+			errs = append(errs, errors.New("certificateCheck.interval must be at least 1m"))
+		}
+		if cc.Environment != "" && cc.Environment != "test" && cc.Environment != "production" {
+			errs = append(errs, errors.New("certificateCheck.environment must be test or production"))
+		}
+		if u, err := url.Parse(cc.ConsoleURL); cc.ConsoleURL != "" && (err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "") {
+			errs = append(errs, errors.New("certificateCheck.consoleUrl must be an http or https URL"))
+		}
+	}
+	if c.Deliver != nil && c.Database.IsZero() {
+		errs = append(errs, errors.New("deliver needs database"))
+	}
+	if !c.Database.IsZero() {
+		errs = append(errs, c.Database.Validate())
+	}
+	if g := c.SFTPGateway; g != nil {
+		if c.Intake == nil {
+			errs = append(errs, errors.New("sftpGateway needs intake"))
+		}
+		if g.Username == "" {
+			errs = append(errs, errors.New("sftpGateway needs username"))
+		}
+		errs = append(errs, g.Password.Validate())
+	}
+	if _, err := c.EgressPolicy(); err != nil {
+		errs = append(errs, err)
+	}
+	if c.Intake != nil {
+		if c.Intake.URL == "" || c.Intake.Environment == "" {
+			errs = append(errs, errors.New("intake needs url and environment"))
+		}
+		errs = append(errs, c.Intake.Token.Validate())
+	}
+	sources := 0
+	seen := map[string]bool{}
+	for i := range c.Endpoints {
+		e := &c.Endpoints[i]
+		if err := e.validate(); err != nil {
+			errs = append(errs, fmt.Errorf("endpoint %q: %w", e.Name, err))
+		}
+		if seen[e.Name] {
+			errs = append(errs, fmt.Errorf("endpoint %q is defined twice", e.Name))
+		}
+		seen[e.Name] = true
+		if e.Poll != nil {
+			sources++
+		}
+	}
+	if sources > 0 && c.Intake == nil {
+		errs = append(errs, errors.New("endpoints that poll need intake: received files must go somewhere"))
+	}
+	return errors.Join(errs...)
+}
+
+func (e *Endpoint) validate() error {
+	if !endpointName.MatchString(e.Name) {
+		return errors.New("name must be lower case letters, digits, '.', '_' or '-'")
+	}
+	set := 0
+	for _, p := range []bool{e.SFTP != nil, e.FTP != nil, e.Folder != nil, e.IMAP != nil, e.SMTP != nil, e.Webhook != nil} {
+		if p {
+			set++
+		}
+	}
+	if set != 1 {
+		return errors.New("set exactly one of sftp, ftp, folder, imap, smtp or webhook")
+	}
+	var err error
+	switch e.Kind {
+	case KindSFTP:
+		if e.SFTP == nil {
+			return errors.New("kind sftp needs an sftp section")
+		}
+		err = e.SFTP.Validate()
+	case KindFTP:
+		if e.FTP == nil {
+			return errors.New("kind ftp needs an ftp section")
+		}
+		err = e.FTP.Validate()
+	case KindFolder:
+		if e.Folder == nil {
+			return errors.New("kind folder needs a folder section")
+		}
+		err = e.Folder.Validate()
+	case KindIMAP:
+		if e.IMAP == nil || e.Poll == nil {
+			return errors.New("kind imap needs an imap section and poll")
+		}
+		err = e.IMAP.Validate()
+	case KindSMTP:
+		if e.SMTP == nil || len(e.SMTP.To) == 0 {
+			return errors.New("kind smtp needs an smtp section with recipients")
+		}
+		err = e.SMTP.Validate()
+		if b := e.SMTP.Body; b != "" && b != BodyAttachment && b != BodyInlineText {
+			err = errors.Join(err, fmt.Errorf("smtp body must be %q or %q, got %q", BodyAttachment, BodyInlineText, b))
+		}
+	case KindWebhook:
+		if e.Webhook == nil {
+			return errors.New("kind webhook needs a webhook section")
+		}
+		err = e.Webhook.Validate()
+	default:
+		return fmt.Errorf("unknown kind %q", e.Kind)
+	}
+	if e.Poll != nil {
+		if e.Kind == KindSMTP || e.Kind == KindWebhook {
+			err = errors.Join(err, errors.New("only sftp, ftp, folder and imap endpoints poll"))
+		}
+		if e.Poll.Interval < Duration(time.Second) {
+			err = errors.Join(err, errors.New("poll.interval must be at least 1s"))
+		}
+	}
+	if e.Push != nil && e.Kind != KindSFTP && e.Kind != KindFTP {
+		err = errors.Join(err, errors.New("push is for sftp and ftp endpoints"))
+	}
+	return err
+}
+
+func bytesReader(b []byte) *bytes.Reader { return bytes.NewReader(b) }

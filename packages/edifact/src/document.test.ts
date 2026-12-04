@@ -277,6 +277,44 @@ describe("buildInterchange", () => {
     expect(written).toContain("COM+ONE?+TWO:TE*THREE??:EM'");
   });
 
+  it("writes numbers with the decimal mark of the envelope, and reads them back with a point", () => {
+    const document = {
+      BGM: { e1: { c1: "220" }, e2: { c1: "PO-0042" } },
+      SG28: [
+        {
+          LIN: { e1: "1" },
+          IMD: [{ e1: "F", e3: { c4: "BISCUITS, 200G" } }],
+          QTY: [{ e1: { c1: "21", c2: "12.5", c3: "KGM" } }],
+          PRI: [{ e1: { c1: "AAA", c2: "-1.25" } }],
+        },
+      ],
+      UNS: { e1: "S" },
+    };
+    const comma = {
+      component: 0x3a,
+      element: 0x2b,
+      decimalMark: 0x2c,
+      release: 0x3f,
+      repetition: null,
+      terminator: 0x27,
+    };
+    const written = built([message("ORDERS", document)], { ...ENVELOPE, separators: comma });
+    expect(written).toContain("UNA:+,? '");
+    expect(written).toContain("PRI+AAA:-1,25'");
+    // Only data elements of type n change: a quantity of type an in this registry, and text, stay.
+    expect(written).toContain("QTY+21:12.5:KGM'");
+    expect(written).toContain("IMD+F++:::BISCUITS, 200G'");
+
+    const [read] = messagesOf(encode(written));
+    const back = readMessage(read as Message, corpusRegistries) as Record<string, unknown>;
+    const line = (back["SG28"] as Record<string, unknown>[])[0] as Record<string, unknown>;
+    expect(line["QTY"]).toEqual([{ e1: { c1: "21", c2: "12.5", c3: "KGM" } }]);
+    expect(line["PRI"]).toEqual([{ e1: { c1: "AAA", c2: "-1.25" } }]);
+    expect(line["IMD"]).toEqual([{ e1: "F", e3: { c4: "BISCUITS, 200G" } }]);
+    // With a point as decimal mark, nothing changes.
+    expect(built([message("ORDERS", document)])).toContain("PRI+AAA:-1.25'");
+  });
+
   it("names the second place of a tag in one group TAG_2", () => {
     const registry: RegistryView = {
       ...(corpusRegistries[0] as RegistryView),

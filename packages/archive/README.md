@@ -1,0 +1,137 @@
+# @libredi/archive
+
+The content-addressed archive of Libredi: raw files as received and files as rendered, each stored
+once under the SHA-256 of its bytes and never changed ([architecture](../../docs/architecture.md#reliability-model),
+[ADR 5](../../docs/adr/0005-postgresql-as-the-only-stateful-backbone.md)). Requests and jobs carry
+these addresses instead of the files ([ADR 10](../../docs/adr/0010-service-boundaries-and-communication.md)).
+
+The package is a library: it knows nothing of messages, tenants, the database or retention. The
+`api` and the `worker` record which message refers to which address.
+
+## Use
+
+```ts
+import { ArchiveError, FilesystemArchive } from "@libredi/archive";
+
+const archive = await FilesystemArchive.open("/var/lib/libredi/archive");
+const { sha256, size, created } = await archive.put(bytes); // or a stream of chunks
+const again = await archive.get(sha256); // checked against its address
+for await (const chunk of archive.read(sha256)) {
+  // a large file, chunk by chunk; checked at the end
+}
+```
+
+| Method | Does |
+| --- | --- |
+| `put(content, { expectedSha256? })` | Stores bytes (a `Uint8Array`, or any async iterable of them, such as a Node.js stream) and returns `{ sha256, size, created }`. `created` is false when the same bytes were already there. With `expectedSha256`, bytes that hash to something else are refused (`HASH_MISMATCH`) and nothing is stored |
+| `get(sha256)` | The bytes, after checking that they still hash to their address |
+| `read(sha256)` | The bytes as a stream of chunks of 1 MiB, for a large file. The check is made before the last chunk: a damaged object throws instead of finishing, so act on what you read only once the stream ends |
+| `stat(sha256)`, `has(sha256)` | The size of an object, or whether it exists, without reading it |
+
+Every failure is an `ArchiveError` with a `code`:
+
+| Code | Meaning |
+| --- | --- |
+| `INVALID_ADDRESS` | The address is not 64 lowercase hexadecimal characters. Checked before any file is touched, so an address can never name a path such as `../..` |
+| `NOT_FOUND` | No object has this address |
+| `CORRUPTED` | The stored bytes no longer hash to their address: a disk fault, or a change made behind the archive's back. The message names the address and the hash found; restore the object from a backup or from its source |
+| `HASH_MISMATCH` | `put` was given bytes that do not hash to `expectedSha256` |
+
+Other errors (a full disk, no permission) are the system's own and are thrown as they are.
+
+## The filesystem backend
+
+`FilesystemArchive.open(root)` keeps each object in its own file,
+`objects/<first 2 hex>/<next 2 hex>/<64 hex>`, read-only (mode `0440`).
+
+- **Atomic and write-once.** A write goes to a temporary file in `tmp/`, hashed as it is written
+  and flushed to disk. It is then published with a hard link to its address. The link either
+  creates the whole object or fails because the object exists, so a reader never sees half a
+  file, two writers of the same bytes store them once, and an object is never replaced by other
+  bytes. The folder of the new name is flushed too. A failed write removes its temporary file.
+- **Repair.** When `put` finds that the stored copy of the same bytes is damaged, it replaces it
+  with the good copy it has just written (an atomic rename) and returns `created: false`.
+- **Leftovers.** A process killed in the middle of a write leaves a `tmp/*.part` file. Call
+  `removeLeftovers(olderThanMs)` at startup or on a schedule to remove those older than an hour by
+  default; objects are never touched.
+- **Requirements.** `root` must be on one filesystem that supports hard links and `fsync`: any
+  local filesystem, or a shared volume that does (not every network share). Several processes and
+  machines may share it.
+
+## The S3 backend
+
+`new S3Archive(client, { bucket, prefix? })` keeps each object under the key
+`<prefix>objects/<2 hex>/<2 hex>/<64 hex>` of a bucket. `client` is the `S3` client of
+`@aws-sdk/client-s3` version 3, passed as it is: the package does not depend on the AWS SDK and
+calls only `putObject`, `getObject` and `headObject`. Any S3-compatible store works if it
+supports conditional writes (`If-None-Match: *`) and SHA-256 checksums.
+
+```ts
+import { S3 } from "@aws-sdk/client-s3";
+import { S3Archive } from "@libredi/archive";
+
+const archive = new S3Archive(new S3({ region: "eu-west-3" }), { bucket: "libredi-archive", prefix: "production/" });
+```
+
+- **Write-once.** A write sends `If-None-Match: *`, so the store refuses to replace an existing
+  key (412); two writers of the same bytes store them once. S3 makes an object visible whole or
+  not at all, so a write is atomic.
+- **Integrity on the way.** A write sends the SHA-256 of the body (`ChecksumSHA256`), and the store
+  refuses a body damaged in transit. Every read is checked against the address, as on the
+  filesystem, and a damaged object is repaired by a new `put` of the right bytes.
+- **Size.** The content is held in memory to be hashed before it is sent, so an object is at most
+  what one PUT takes (5 GiB on AWS) and what the process can hold. Larger files would need a
+  multipart upload, not done yet.
+- **Errors.** A missing key (404) is `NOT_FOUND`; any other error of the store (no permission, a
+  network failure) is thrown as the client gives it.
+
+It passes the same conformance suite as the other backends twice:
+
+- with `FakeS3`, an in-process bucket that answers as AWS does for these calls (404, 412,
+  `BadDigest`), in every test run;
+- through the `S3` client of the AWS SDK v3, as production uses it, against a real S3-compatible
+  server: `scripts/test-archive-s3.sh` starts [versitygw](https://github.com/versity/versitygw)
+  (Apache-2.0, pinned by digest) in a container and runs `src/s3-server.test.ts`, which is
+  skipped otherwise. CI runs it when this package or the script changes. versitygw was chosen
+  because it honours `If-None-Match: *` (412, one winner among twelve concurrent writers) and
+  `x-amz-checksum-sha256` as AWS does; S3Mock ignores the condition, and MinIO no longer
+  publishes images.
+
+It has not run against an AWS account: no credentials in the tests.
+
+## Retention
+
+Files are kept until a [retention policy](../../contracts/retention/README.md) lets them go.
+The database knows which message refers to which file; the job gives those records to
+`planRetention`, reads the report, then applies the plan.
+
+```ts
+import { applyRetention, formatRetentionPlan, loadRetentionPolicy, planRetention } from "@libredi/archive";
+
+const policy = loadRetentionPolicy(JSON.parse(text)); // defaults filled in, RetentionPolicyError otherwise
+const plan = planRetention(policy, records, new Date()); // records: { sha256, environment, documentType, archivedAt, legalHold }
+console.info(formatRetentionPlan(plan));
+await applyRetention(plan, archive); // dry run: removes nothing
+await applyRetention(plan, archive, { dryRun: false });
+```
+
+- `planRetention` touches nothing. A file is in `removals` when every record that refers to it is
+  past its retention and none is on legal hold; records of an environment with no policy keep
+  their files, with a warning, and so does a policy shorter than the defaults.
+- `applyRetention` is a dry run unless `dryRun: false` is given. It goes on when one file cannot be
+  removed and lists it in `failed`; a file already gone counts as `missing`, so a plan can be
+  applied twice.
+- Removing is the only change an archive allows after a write: the backends implement
+  `RemovableArchive.remove`, and nothing but retention calls it.
+
+## Other backends
+
+`Archive` is the interface every backend implements; `MemoryArchive` keeps objects in memory for
+the tests of other packages.
+
+`@libredi/archive/testing` exports `FakeS3` and `archiveConformance(name, subject)`, the Vitest
+suite that every backend must pass: random bytes cut into random chunks come back under their
+SHA-256; twelve concurrent writers store one object; a write that fails at a random point leaves
+nothing; a wrong `expectedSha256` stores nothing; a damaged object is detected by `get` and `read`
+and repaired by a new `put`; a missing object or a bad address gives the right code. The
+filesystem, memory and S3 backends all pass it.
