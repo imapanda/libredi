@@ -24,6 +24,7 @@ the file: each is `{"env": "NAME"}` or `{"file": "/run/secrets/name"}`.
 | `certificateCheck` | `interval` (12 h by default) or `off`, and the `environment` (`test` or `production`) and `consoleUrl` every alert names: the checks of certificates and host keys, below |
 | `sftpGateway` | The hook SFTPGo's upload action calls, served at `/hooks/sftpgo/upload`: `username` and `password` (a secret reference) of the action's HTTP basic credentials, and `partners`, the partner id of each SFTPGo user. Needs `intake` ([SFTP gateway](sftp-gateway.md)) |
 | `deliver` | Takes `transport.deliver` jobs from `queue` (`connectors_deliver` by default) with `concurrency` workers. Needs `database`. The queues (`connectors_deliver`, its `_dlq`, and `worker_events` for the results) are created by the database migrations; the service checks they exist at start-up and stops with their names if not |
+| `connectionTest` | `allowedDirs`: the folders the connection test may read files from (secrets, CA bundles, known hosts) and test as drop folders; `/run/secrets` only when absent ([testing an endpoint](#testing-an-endpoint)) |
 | `egress` | `allow`: the internal destinations endpoints may reach, as CIDRs, addresses or host names ([outbound destinations](#outbound-destinations)) |
 | `endpoints` | The endpoints, below |
 
@@ -185,6 +186,14 @@ left) or `ssh-host-key` (the fingerprint presented, against the pinned one),
 fails, a code and a generic message; the whole test takes at most 10 seconds. Webhook
 endpoints are only checked up to TLS: a test request would reach the ERP as a delivery.
 The SFTP gateway's folders and AS2 cannot be tested from the connectors.
+
+The request comes from the api, but the connectors do not trust the paths in it: every
+file it names (a secret by `file`, a `caFile`, a `knownHostsFile`) and the folder of a
+`local-folder` test must lie under one of `connectionTest.allowedDirs`, once the symbolic
+links are resolved (`/run/secrets` only, without the setting). Anything else is refused
+with a 400 that is the same whether the path exists or not, so that a request can neither
+read a file elsewhere on the host nor learn that it exists. A link inside an allowed
+folder that points outside is refused too.
 
 ## Stopping
 

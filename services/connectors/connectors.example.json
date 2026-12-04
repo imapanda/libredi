@@ -3,6 +3,9 @@
     "env": "LIBREDI_DATABASE_URL"
   },
   "archiveDir": "/var/lib/libredi/archive",
+  "connectionTest": {
+    "allowedDirs": ["/run/secrets", "/srv/erp"]
+  },
   "egress": {
     "allow": ["10.20.0.0/16"]
   },

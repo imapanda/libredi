@@ -44,7 +44,10 @@ func env(name string) string {
 	return ""
 }
 
-func tester() *Tester { return &Tester{Getenv: env, Timeout: 5 * time.Second} }
+// tester allows the temporary folder, where the tests keep their files.
+func tester() *Tester {
+	return &Tester{Getenv: env, Timeout: 5 * time.Second, AllowedDirs: []string{os.TempDir()}}
+}
 
 func settings(t *testing.T, v any) json.RawMessage {
 	t.Helper()
@@ -149,7 +152,8 @@ func TestSFTP(t *testing.T) {
 		t.Fatalf("wrong key: %s", steps(res))
 	}
 	t.Setenv("WRONG_PW", "nope")
-	wrong := &Tester{Getenv: func(k string) string { return map[string]string{"WRONG_PW": "nope"}[k] }, Timeout: 5 * time.Second}
+	wrong := &Tester{Getenv: func(k string) string { return map[string]string{"WRONG_PW": "nope"}[k] }, Timeout: 5 * time.Second,
+		AllowedDirs: []string{os.TempDir()}}
 	res, _ = wrong.Run(ctx, Request{Kind: "sftp-remote", Settings: settings(t, sftpSettings(p, fp, "WRONG_PW"))})
 	if steps(res) != "dns:ok tcp:ok ssh-host-key:ok authentication:AUTHENTICATION_FAILED" {
 		t.Fatalf("wrong password: %s", steps(res))
@@ -271,7 +275,7 @@ func TestMailbox(t *testing.T) {
 	if err != nil || steps(res) != "dns:ok tcp:ok tls:ok authentication:ok list:ok" || *res.Steps[4].FileCount != 0 {
 		t.Fatalf("%s, %v", steps(res), err)
 	}
-	wrong := &Tester{Getenv: func(string) string { return "nope" }, Timeout: 5 * time.Second}
+	wrong := &Tester{Getenv: func(string) string { return "nope" }, Timeout: 5 * time.Second, AllowedDirs: []string{os.TempDir()}}
 	res, _ = wrong.Run(t.Context(), Request{Kind: "mailbox", Settings: settings(t, base)})
 	if steps(res) != "dns:ok tcp:ok tls:ok authentication:AUTHENTICATION_FAILED" {
 		t.Fatalf("wrong password: %s", steps(res))
@@ -349,5 +353,76 @@ func TestTheDestinationGuardRefusesInternalAddresses(t *testing.T) {
 	}
 	if n := accepted.Load(); n != 0 {
 		t.Fatalf("%d connections reached the listener", n)
+	}
+}
+
+// Every file or folder a request names must lie, symbolic links resolved, in an allowed
+// folder; anything else is a bad request, the same whether it exists or not.
+func TestPathsOutsideTheAllowedFoldersAreRefused(t *testing.T) {
+	allowed, elsewhere := t.TempDir(), t.TempDir()
+	inside := filepath.Join(allowed, "password")
+	outside := filepath.Join(elsewhere, "password")
+	for _, f := range []string{inside, outside} {
+		if err := os.WriteFile(f, []byte("PW"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(elsewhere, filepath.Join(allowed, "link-out")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(inside, filepath.Join(allowed, "link-in")); err != nil {
+		t.Fatal(err)
+	}
+	tt := &Tester{Getenv: env, Timeout: 2 * time.Second, AllowedDirs: []string{allowed}}
+
+	folder := func(dir string) error {
+		_, err := tt.Run(t.Context(), Request{Kind: "local-folder", Settings: settings(t, map[string]string{"dir": dir})})
+		return err
+	}
+	for _, dir := range []string{elsewhere, filepath.Join(allowed, "link-out"), allowed + "/../" + filepath.Base(elsewhere),
+		"/etc", filepath.Join(elsewhere, "missing"), "/nonexistent/dir"} {
+		if err := folder(dir); !errors.Is(err, ErrBadRequest) || !strings.Contains(err.Error(), "allowed for connection tests") {
+			t.Errorf("folder %s: %v, want a refusal", dir, err)
+		}
+	}
+	if err := folder(allowed); err != nil {
+		t.Errorf("the allowed folder itself: %v", err)
+	}
+	res, err := tt.Run(t.Context(), Request{Kind: "local-folder", Settings: settings(t, map[string]string{"dir": filepath.Join(allowed, "missing")})})
+	if err != nil || steps(res) != "list:FOLDER_MISSING" {
+		t.Errorf("a missing folder inside an allowed one: %s, %v", steps(res), err)
+	}
+
+	ftp := func(password map[string]string, caFile string) error {
+		_, err := tt.Run(t.Context(), Request{Kind: "ftp-remote", Settings: settings(t, map[string]any{
+			"host": "127.0.0.1", "port": 1, "user": "u", "password": password, "tls": "explicit", "caFile": caFile})})
+		return err
+	}
+	for name, err := range map[string]error{
+		"secret file elsewhere":    ftp(map[string]string{"file": outside}, ""),
+		"secret through a link":    ftp(map[string]string{"file": filepath.Join(allowed, "link-out", "password")}, ""),
+		"relative secret file":     ftp(map[string]string{"file": "password"}, ""),
+		"system file as CA bundle": ftp(map[string]string{"file": inside}, "/etc/passwd"),
+	} {
+		if !errors.Is(err, ErrBadRequest) {
+			t.Errorf("%s: %v, want a refusal", name, err)
+		}
+	}
+	if err := ftp(map[string]string{"file": filepath.Join(allowed, "link-in")}, ""); err != nil {
+		t.Errorf("a link inside the allowed folder to a file in it: %v", err)
+	}
+
+	sftp := func(knownHosts string) error {
+		_, err := tt.Run(t.Context(), Request{Kind: "sftp-remote", Settings: settings(t, map[string]any{
+			"host": "127.0.0.1", "port": 1, "user": "u", "password": map[string]string{"file": inside}, "knownHostsFile": knownHosts})})
+		return err
+	}
+	if err := sftp("/etc/ssh/ssh_known_hosts"); !errors.Is(err, ErrBadRequest) {
+		t.Errorf("known hosts elsewhere: %v", err)
+	}
+
+	if _, err := (&Tester{Getenv: env}).Run(t.Context(), Request{Kind: "local-folder",
+		Settings: settings(t, map[string]string{"dir": allowed})}); !errors.Is(err, ErrBadRequest) {
+		t.Errorf("by default only /run/secrets is allowed: %v", err)
 	}
 }

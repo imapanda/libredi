@@ -369,3 +369,14 @@ func TestEgressAllowListIsCheckedAndForbiddenDestinationsHaveTheirCode(t *testin
 		t.Fatalf("classify = %+v", r)
 	}
 }
+
+func TestConnectionTestFoldersMustBeAbsolute(t *testing.T) {
+	cfg := Config{ArchiveDir: t.TempDir(), ConnectionTest: &ConnectionTestConfig{AllowedDirs: []string{"/run/secrets", "relative/dir"}}}
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "relative/dir") {
+		t.Fatalf("Validate() = %v, want the relative folder named", err)
+	}
+	cfg.ConnectionTest.AllowedDirs = cfg.ConnectionTest.AllowedDirs[:1]
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+}

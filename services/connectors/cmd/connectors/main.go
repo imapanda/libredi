@@ -105,7 +105,8 @@ func run(args []string, getenv func(string) string, stdout io.Writer) int {
 	// guard: a request cannot make the connectors reach the internal network.
 	egress.SetDefault(egress.Policy{})
 	mux := http.NewServeMux()
-	mux.Handle("/v1/endpoints/test", &conntest.Handler{Tester: &conntest.Tester{Getenv: getenv}, Secret: secret, Log: logger})
+	tester := &conntest.Tester{Getenv: getenv}
+	mux.Handle("/v1/endpoints/test", &conntest.Handler{Tester: tester, Secret: secret, Log: logger})
 
 	var svc *service.Service
 	if path := getenv("CONNECTORS_CONFIG"); path != "" {
@@ -118,6 +119,9 @@ func run(args []string, getenv func(string) string, stdout io.Writer) int {
 		// Every outbound connection of the endpoints goes through the destination guard:
 		// no loopback, private, link-local or metadata address unless the configuration
 		// allows it (validated by Load).
+		if cfg.ConnectionTest != nil {
+			tester.AllowedDirs = cfg.ConnectionTest.AllowedDirs
+		}
 		policy, _ := cfg.EgressPolicy()
 		egress.SetDefault(policy)
 		if svc, err = service.New(ctx, cfg, getenv, logger, service.Options{Metrics: registry}); err != nil {

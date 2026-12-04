@@ -81,6 +81,9 @@ type Tester struct {
 	// Timeout bounds the whole test; 9 s when zero, so that the answer leaves within the
 	// 10 s of the contract and of the server's write timeout.
 	Timeout time.Duration
+	// AllowedDirs are the folders a test may read files from (secrets, CA bundles, known
+	// hosts) and test as drop folders, symbolic links resolved; DefaultAllowedDirs when nil.
+	AllowedDirs []string
 }
 
 // run collects the steps of one test.
@@ -248,6 +251,9 @@ func (t *Tester) folder(r *run, req Request) error {
 	}
 	if !strings.HasPrefix(s.Dir, "/") {
 		return fmt.Errorf("%w: dir must be an absolute path", ErrBadRequest)
+	}
+	if err := t.allowFile(&s.Dir); err != nil {
+		return err
 	}
 	var root *os.Root
 	ok := r.step("list", func(st *Step) string {

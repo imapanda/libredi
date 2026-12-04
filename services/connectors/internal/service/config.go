@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"time"
 
@@ -63,6 +64,15 @@ type Config struct {
 	// endpoints never reach loopback, private, link-local, metadata or reserved addresses
 	// unless a CIDR, an address or a host name of Allow covers them.
 	Egress *EgressConfig `json:"egress,omitempty"`
+	// ConnectionTest sets what POST /v1/endpoints/test may read on this host.
+	ConnectionTest *ConnectionTestConfig `json:"connectionTest,omitempty"`
+}
+
+// ConnectionTestConfig lists the folders a connection test may read files from (the
+// secrets, CA bundles and known hosts files its request names) and test as drop
+// folders. Without it, only /run/secrets.
+type ConnectionTestConfig struct {
+	AllowedDirs []string `json:"allowedDirs"`
 }
 
 // EgressConfig lists the internal destinations endpoints may reach, such as an ERP on
@@ -199,6 +209,13 @@ func (c *Config) Validate() error {
 			errs = append(errs, errors.New("sftpGateway needs username"))
 		}
 		errs = append(errs, g.Password.Validate())
+	}
+	if t := c.ConnectionTest; t != nil {
+		for _, d := range t.AllowedDirs {
+			if !filepath.IsAbs(d) {
+				errs = append(errs, fmt.Errorf("connectionTest.allowedDirs: %q is not an absolute path", d))
+			}
+		}
 	}
 	if _, err := c.EgressPolicy(); err != nil {
 		errs = append(errs, err)

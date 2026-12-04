@@ -75,6 +75,12 @@ func (t *Tester) sftp(r *run, req Request) error {
 	if err := decode(req.Settings, &s); err != nil {
 		return err
 	}
+	if err := t.allowSecrets(&s.Password, &s.PrivateKey); err != nil {
+		return err
+	}
+	if err := t.allowFile(&s.KnownHostsFile); err != nil {
+		return err
+	}
 	if err := s.Validate(); err != nil {
 		return fmt.Errorf("%w: %v", ErrBadRequest, err)
 	}
@@ -183,6 +189,12 @@ func (t *Tester) ftp(r *run, req Request) error {
 		Dir string `json:"dir"`
 	}
 	if err := decode(req.Settings, &s); err != nil {
+		return err
+	}
+	if err := t.allowSecrets(&s.Password); err != nil {
+		return err
+	}
+	if err := t.allowFile(&s.CAFile); err != nil {
 		return err
 	}
 	if err := s.Validate(); err != nil {
@@ -307,6 +319,12 @@ func (t *Tester) mailbox(r *run, req Request) error {
 		Mailbox string `json:"mailbox"`
 	}
 	if err := decode(req.Settings, &s); err != nil {
+		return err
+	}
+	if err := t.allowSecrets(&s.Password); err != nil {
+		return err
+	}
+	if err := t.allowFile(&s.CAFile); err != nil {
 		return err
 	}
 	if s.Host == "" || s.User == "" || s.Password.Validate() != nil {
