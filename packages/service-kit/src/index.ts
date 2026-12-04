@@ -1,5 +1,55 @@
 export { DEFAULT_PORT, readPort } from "./config.ts";
+export {
+  currentContext,
+  formatTraceparent,
+  isSafeId,
+  parseBaggage,
+  parseTraceparent,
+  propagationHeaders,
+  type RemoteParent,
+  runWithContext,
+  type TraceContext,
+  traceFields,
+} from "./context.ts";
+export { describeError, type ErrorInfo, errorSummary } from "./error-info.ts";
 export { createHealthServer, type HealthServerOptions } from "./health.ts";
+export {
+  createJobTracker,
+  type JobInfo,
+  type JobTracker,
+  type JobTrackerOptions,
+} from "./jobs.ts";
+export {
+  createLogger,
+  errorDetails,
+  errorFields,
+  type Logger,
+  type LoggerOptions,
+  type LogLevel,
+  readLogLevel,
+} from "./log.ts";
+export {
+  Counter,
+  DEFAULT_BUCKETS,
+  defaultRegistry,
+  Gauge,
+  Histogram,
+  type Labels,
+  METRICS_CONTENT_TYPE,
+  Registry,
+  registerProcessMetrics,
+} from "./metrics.ts";
+export {
+  createMetricsServer,
+  type HttpObservation,
+  instrumentServer,
+  type Observability,
+  observeRequest,
+  readMetricsPort,
+  startObservability,
+  tracerFromEnv,
+} from "./observe.ts";
+export { createOtlpHttpExporter, type OtlpExporterOptions, otlpTracesBody } from "./otlp.ts";
 export {
   checkHealth,
   type RunningService,
@@ -7,3 +57,15 @@ export {
   type ServiceOptions,
   startService,
 } from "./run.ts";
+export {
+  type AttributeValue,
+  getTracer,
+  type Span,
+  type SpanData,
+  type SpanExporter,
+  type SpanKind,
+  type StartSpanOptions,
+  setTracer,
+  Tracer,
+  type TracerOptions,
+} from "./tracing.ts";

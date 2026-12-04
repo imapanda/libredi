@@ -26,7 +26,7 @@ supported, how to run one, and the rules a change must follow to keep them safe.
 | Any patch of a minor version | Any later patch of it | Rolling: one service at a time, no downtime |
 | The last patch of a minor version | The next minor version | Rolling, if the release notes do not say otherwise |
 | An older minor version | A later one, skipping some | Stop the services, upgrade, start: the migrations of every skipped release run in order. No rolling upgrade across more than one minor version |
-| A later version | An earlier one (rollback) | Not by running migrations backwards: restore the backup taken before the upgrade, with the earlier version (`scripts/restore.sh`, in review in #270) |
+| A later version | An earlier one (rollback) | Not by running migrations backwards: restore the backup taken before the upgrade, with the earlier version ([`scripts/restore.sh`](backup.md#restore)) |
 
 A release can end a supported path only in a major version (or a minor one before 1.0), and its
 notes say which version to upgrade through first.
@@ -34,7 +34,7 @@ notes say which version to upgrade through first.
 ## Running an upgrade
 
 1. **Read the release notes** of every version between yours and the new one.
-2. **Back up**: `scripts/backup.sh` (database and archive, in review in #270), and keep `.env`
+2. **Back up**: `scripts/backup.sh` (database and archive, [backup](backup.md)), and keep `.env`
    aside. Do not delete the backup before the new version has run for a while.
 3. **Upgrade the code**: `git fetch --tags && git checkout v<version>` (the images will come from
    the registry once releases publish them).

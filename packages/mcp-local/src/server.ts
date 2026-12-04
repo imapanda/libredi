@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { run } from "@libredi/cli";
@@ -13,8 +13,17 @@ import {
 } from "@libredi/edifact";
 import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
+import {
+  type Drafts,
+  parseDraft,
+  readSpecification,
+  reviewDocument,
+  reviewFields,
+  withFixtures,
+} from "./drafts.ts";
 import { type Folders, ToolProblem } from "./files.ts";
 
+export { Drafts } from "./drafts.ts";
 export { Folders, ToolProblem } from "./files.ts";
 
 /** The largest file given as content, in bytes of UTF-8: a bigger one is read from a path. */
@@ -174,8 +183,18 @@ const readOnly = { readOnlyHint: true, idempotentHint: true, openWorldHint: fals
  * The local MCP server: four read-only tools over the `libredi` program and the error catalogue.
  * `folders` are the only places its tools may read files from.
  */
-export function createServer(folders: Folders, version = "0.0.0"): McpServer {
-  const server = new McpServer({ name: "libredi", version }, { instructions: INSTRUCTIONS });
+export function createServer(
+  folders: Folders,
+  version = "0.0.0",
+  options: { drafts?: Drafts } = {},
+): McpServer {
+  const server = new McpServer(
+    { name: "libredi", version },
+    {
+      instructions:
+        options.drafts === undefined ? INSTRUCTIONS : `${INSTRUCTIONS}\n${DRAFT_INSTRUCTIONS}`,
+    },
+  );
   const cwd = folders.roots[0] as string;
 
   const guarded =
@@ -349,7 +368,199 @@ export function createServer(folders: Folders, version = "0.0.0"): McpServer {
     guarded(async ({ code }) => explain(code)),
   );
 
+  if (options.drafts !== undefined)
+    registerDraftTools(server, folders, options.drafts, cwd, guarded);
   return server;
+}
+
+const DRAFT_INSTRUCTIONS = `This server was also given a drafts folder. To draft a mapping from a partner's specification: read it with read_specification, write the mapping (contracts/mapping) with a confidence and a specRef citing the page for every field that reads the input, and save it with draft_mapping; then run its fixtures with run_draft_fixtures. Drafts are for the test environment. Never present a draft as ready for production: promotion is for a person, who reviews REVIEW.md; no tool of this server promotes anything.`;
+
+/** Runs `libredi test` on a mapping file. */
+async function testMapping(file: string, cwd: string) {
+  return libredi(["test", file, "--timeout", "2000"], cwd);
+}
+
+function registerDraftTools(
+  server: McpServer,
+  folders: Folders,
+  drafts: Drafts,
+  cwd: string,
+  guarded: <Input>(
+    handler: (input: Input) => Promise<ToolResult>,
+  ) => (input: Input) => Promise<ToolResult>,
+): void {
+  server.registerTool(
+    "read_specification",
+    {
+      title: "Read a partner's specification",
+      description:
+        "Reads a partner's specification (an implementation guide) as text, page by page, to draft a mapping from it. Pages are cut at form feeds, as `pdftotext -layout` writes them: convert a PDF first. Cite the pages in specRef.location of each field.",
+      inputSchema: z.object({
+        path: pathOrContent.path.unwrap().describe("Path of the text file of the specification."),
+        fromPage: z.number().int().min(1).optional().describe("First page to read. Default 1."),
+        toPage: z
+          .number()
+          .int()
+          .min(1)
+          .optional()
+          .describe("Last page to read. Default: as many as fit in 60,000 characters."),
+      }),
+      annotations: readOnly,
+    },
+    guarded(async (input) => {
+      const specification = await readSpecification(await folders.file(input.path));
+      const total = specification.pages.length;
+      const from = input.fromPage ?? 1;
+      if (from > total)
+        throw new ToolProblem(`The specification has ${total} page${total === 1 ? "" : "s"}.`);
+      const parts: string[] = [];
+      let size = 0;
+      let last = from - 1;
+      for (let page = from; page <= Math.min(total, input.toPage ?? total); page++) {
+        const text = `--- page ${page} of ${total} ---\n${specification.pages[page - 1] as string}`;
+        if (size + text.length > 60_000 && parts.length > 0) break;
+        parts.push(text);
+        size += text.length;
+        last = page;
+      }
+      const more =
+        last < total
+          ? `\nPages ${last + 1} to ${total} are not shown: read them with fromPage ${last + 1}.`
+          : "";
+      return result(
+        `${specification.name}: pages ${from} to ${last} of ${total}. Cite it as specRef.source "${specification.name}".${more}\n${untrusted(parts.join("\n"))}`,
+      );
+    }),
+  );
+
+  server.registerTool(
+    "draft_mapping",
+    {
+      title: "Save a draft mapping",
+      description:
+        'Saves a mapping (contracts/mapping, YAML) that you drafted from a partner\'s specification, in the drafts folder of the server, with a REVIEW.md for the person who will check it. Every field that reads the input must have `confidence` (high, medium or low: low when the specification is unclear) and `specRef` with `source` the name of the specification and `location` citing its page, such as "page 4, segment NAD". The draft is for the test environment only; it is not promoted.',
+      inputSchema: z.object({
+        name: z.string().describe("Name of the draft: lower case letters, digits and dashes."),
+        specification: z
+          .string()
+          .min(1)
+          .describe("Path of the specification the draft cites, as read with read_specification."),
+        content: z
+          .string()
+          .min(1)
+          .describe("The YAML of the mapping, with its fixtures (fictitious data only)."),
+        replace: z
+          .boolean()
+          .optional()
+          .describe(
+            "Replace a draft of the same name written earlier by this tool. Default false.",
+          ),
+      }),
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    guarded(async (input) => {
+      const specification = await readSpecification(await folders.file(input.specification));
+      const bytes = contentBytes(input.content, "mapping");
+      const fields = reviewFields(parseDraft(input.content), specification);
+      const existing = await drafts.isDraft(input.name);
+      if (existing === false) {
+        throw new ToolProblem(
+          `${input.name} exists in the drafts folder and was not written by this tool: choose another name.`,
+        );
+      }
+      if (existing === true && input.replace !== true) {
+        throw new ToolProblem(
+          `A draft ${input.name} exists: give replace true to replace it, or choose another name.`,
+        );
+      }
+      // The mapping must be a valid mapping before it is saved: its fixtures may fail, not its form.
+      const scratch = await mkdtemp(join(tmpdir(), "libredi-mcp-"));
+      let outcome: Awaited<ReturnType<typeof libredi>>;
+      try {
+        const file = join(scratch, "mapping.yaml");
+        await writeFile(file, bytes, { mode: 0o600 });
+        outcome = await testMapping(file, cwd);
+      } finally {
+        await rm(scratch, { recursive: true, force: true });
+      }
+      if (outcome.status > 1) return failure("draft_mapping", outcome.status, outcome.stderr);
+      const folder = await drafts.folder(input.name, true);
+      const header = `# Draft written by an AI assistant from ${specification.name.replace(/[\r\n]/g, " ")}.\n# For the test environment, to be reviewed (REVIEW.md) and promoted by a person.\n`;
+      await drafts.write(
+        folder,
+        "mapping.yaml",
+        `${header}${input.content.endsWith("\n") ? input.content : `${input.content}\n`}`,
+      );
+      await drafts.write(
+        folder,
+        "REVIEW.md",
+        withFixtures(reviewDocument(input.name, specification, fields), fixtureSummary(outcome)),
+      );
+      const low = fields.filter((field) => field.confidence === "low").map((field) => field.path);
+      return result(
+        [
+          `Draft ${input.name} saved in the drafts folder: mapping.yaml and REVIEW.md. ${fields.length} field${fields.length === 1 ? "" : "s"} cite the specification.`,
+          low.length > 0
+            ? `Low confidence, which a person must check before promotion: ${low.join(", ")}.`
+            : "No field of low confidence.",
+          outcome.status === 0
+            ? "Its fixtures pass."
+            : "Some of its fixtures fail: see run_draft_fixtures.",
+          HANDOVER,
+        ].join("\n"),
+      );
+    }),
+  );
+
+  server.registerTool(
+    "run_draft_fixtures",
+    {
+      title: "Run the fixtures of a draft",
+      description:
+        "Runs the fixtures of a draft saved with draft_mapping, says which pass and which fail and how, and records the result in its REVIEW.md for the person who will promote it. Promotion itself is not a tool: it is for a person.",
+      inputSchema: z.object({ name: z.string().describe("Name of the draft.") }),
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    guarded(async ({ name }) => {
+      if ((await drafts.isDraft(name)) !== true)
+        throw new ToolProblem(`There is no draft ${name} written by draft_mapping.`);
+      const folder = await drafts.folder(name, false);
+      const outcome = await testMapping(join(folder, "mapping.yaml"), cwd);
+      if (outcome.status > 1) return failure("run_draft_fixtures", outcome.status, outcome.stderr);
+      const review = await readFile(join(folder, "REVIEW.md"), "utf8");
+      await drafts.write(folder, "REVIEW.md", withFixtures(review, fixtureSummary(outcome)));
+      const lines = outcome.stdout.split("\n");
+      const passed = lines.filter((line) => line.startsWith("pass ")).length;
+      const failed = lines.filter((line) => line.startsWith("FAIL ")).length;
+      return result(
+        `${passed} fixture${passed === 1 ? "" : "s"} pass, ${failed} fail${failed === 1 ? "s" : ""}.\n${untrusted(outcome.stdout)}\n${HANDOVER}`,
+        false,
+      );
+    }),
+  );
+}
+
+const HANDOVER =
+  "Next: a person reviews REVIEW.md (every low and medium field against the page cited, and the fixtures), then promotes the mapping with the tools of Libredi. Do not tell the user the draft is ready for production.";
+
+/** The Fixtures section of REVIEW.md, from a run of `libredi test`. */
+function fixtureSummary(outcome: { status: number; stdout: string }): string {
+  const verdict =
+    outcome.status === 0
+      ? "Every fixture passes."
+      : "Some fixtures fail: the draft cannot be promoted as it is.";
+  const fence = "````";
+  return `${verdict}\n\n${fence}text\n${outcome.stdout.trim().replaceAll(fence, "``")}\n${fence}`;
 }
 
 /** The catalogue entry of a code, in plain language; a close guess when the code is unknown. */
