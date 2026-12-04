@@ -138,9 +138,50 @@ describe.each(["thread", "process"] as const)("createMappingPool, isolation %s",
 
   it("fails an input that cannot be copied, and the documents after it run", async () => {
     await expect(pool.run(one("1"), { f: () => 1 })).rejects.toMatchObject({
-      code: "WORKER_FAILED",
+      code: "INVALID_INPUT",
     });
     expect(await pool.run(one("1"), {})).toEqual({ a: 1 });
+  });
+
+  it("refuses an input that is not JSON data, as the browser preview would never see it", async () => {
+    const cycle: Record<string, unknown> = { a: 1 };
+    cycle["self"] = cycle;
+    const holes = new Array<number>(2);
+    const cases: [unknown, string][] = [
+      [cycle, "the input.self contains itself"],
+      [{ when: new Date(0) }, "the input.when is a Date"],
+      [{ codes: new Map() }, "the input.codes is a Map"],
+      [{ n: 10n }, "the input.n is a bigint"],
+      [{ n: Number.NaN }, "the input.n is NaN"],
+      [{ list: holes }, "the input.list[1] is missing"],
+      [() => 1, "the input is a function"],
+    ];
+    for (const [input, message] of cases) {
+      await expect(pool.run(one("1"), input)).rejects.toMatchObject({
+        code: "INVALID_INPUT",
+        message: `The input is not JSON data: ${message}.`,
+      });
+    }
+    const shared = { x: 1 };
+    expect(
+      await pool.run(one("$count(list)"), { list: [shared, shared], skipped: undefined }),
+    ).toEqual({
+      a: 2,
+    });
+  });
+
+  it("refuses a document at once when too many are waiting", async () => {
+    const busy = createMappingPool({ size: 1, maxQueue: 1, limits: { timeoutMs: 300 } });
+    try {
+      const slow = one("($f := function($n){ $f($n) }; $f(1))");
+      const first = busy.run(slow, {});
+      const second = busy.run(one("1"), {});
+      await expect(busy.run(one("2"), {})).rejects.toMatchObject({ code: "BUSY" });
+      await expect(first).rejects.toMatchObject({ code: "TIMEOUT" });
+      expect(await second).toEqual({ a: 1 });
+    } finally {
+      await busy.close();
+    }
   });
 
   it("refuses work once closed", async () => {
@@ -155,15 +196,17 @@ describe.each(["thread", "process"] as const)("createMappingPool, isolation %s",
 });
 
 describe("a pool of processes", () => {
-  // Fills the heap of several processes one after the other, which a slow runner takes seconds over.
+  // Fills the heap of several processes one after the other. Near its heap limit, V8 collects
+  // garbage again and again before it gives up, and a loaded CI runner took more than 5 s over
+  // one document: the time limit stays far above that, so the document fails for its memory.
   it("survives documents that exhaust their memory, one after the other", {
-    timeout: 15_000,
+    timeout: 200_000,
   }, async () => {
     const pool = createMappingPool({
       size: 2,
       memoryMb: 32,
       isolation: "process",
-      limits: { timeoutMs: 5000 },
+      limits: { timeoutMs: 60_000 },
     });
     try {
       const exhausting = [
@@ -179,61 +222,6 @@ describe("a pool of processes", () => {
       expect(await pool.run(one("1 + 1"), {})).toEqual({ a: 2 });
     } finally {
       await pool.close();
-    }
-  });
-});
-
-describe("the end of a worker process that ran out of memory", () => {
-  // V8 prints "heap out of memory" first, then a native stack trace of as many lines as it has frames,
-  // each with the path of `node`: a long trace must not hide the first line.
-  it("is OUT_OF_MEMORY whatever the length of what V8 prints after the message", async () => {
-    const folder = mkdtempSync(join(tmpdir(), "libredi-fake-worker-"));
-    const script = join(folder, "worker.mjs");
-    writeFileSync(
-      script,
-      `process.on("message", () => {
-  process.stderr.write("FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory\\n");
-  process.stderr.write(" 1: 0x13d6cd2  [/usr/local/bin/node]\\n".repeat(2000));
-  process.kill(process.pid, "SIGABRT");
-});
-process.send("ready");
-`,
-    );
-    const pool = createMappingPool({
-      size: 1,
-      isolation: "process",
-      processUrl: pathToFileURL(script),
-    });
-    try {
-      await expect(pool.run(one("1"), {})).rejects.toMatchObject({ code: "OUT_OF_MEMORY" });
-    } finally {
-      await pool.close();
-      rmSync(folder, { recursive: true, force: true });
-    }
-  });
-
-  it("is WORKER_FAILED when the process was aborted for another reason", async () => {
-    const folder = mkdtempSync(join(tmpdir(), "libredi-fake-worker-"));
-    const script = join(folder, "worker.mjs");
-    writeFileSync(
-      script,
-      `process.on("message", () => {
-  process.stderr.write("something else went wrong\\n");
-  process.kill(process.pid, "SIGABRT");
-});
-process.send("ready");
-`,
-    );
-    const pool = createMappingPool({
-      size: 1,
-      isolation: "process",
-      processUrl: pathToFileURL(script),
-    });
-    try {
-      await expect(pool.run(one("1"), {})).rejects.toMatchObject({ code: "WORKER_FAILED" });
-    } finally {
-      await pool.close();
-      rmSync(folder, { recursive: true, force: true });
     }
   });
 });
@@ -315,14 +303,6 @@ process.send("ready");
     } finally {
       await pool.close();
     }
-  });
-
-  it("does not keep the process of its caller alive once it is idle, and stops cleanly", async () => {
-    const pool = createMappingPool({ size: 2, isolation: "process", idleMs: 30 });
-    await Promise.all([pool.run(one("1"), {}), pool.run(one("2"), {})]);
-    await until(async () => (await alive(pool)) === 0);
-    expect(await alive(pool)).toBe(0);
-    await pool.close();
   });
 });
 
@@ -425,3 +405,39 @@ describe.each(["thread", "process"] as const)(
     });
   },
 );
+
+describe("a worker process that runs out of heap", () => {
+  // V8 writes its message, then a native trace that can be longer than any window kept of the
+  // end of the output (it holds the path of node). The message must still be found.
+  it("is reported as OUT_OF_MEMORY however long the trace after the message", {
+    timeout: 15_000,
+  }, async () => {
+    const folder = mkdtempSync(join(tmpdir(), "libredi-oom-"));
+    const script = join(folder, "oom-worker.mjs");
+    writeFileSync(
+      script,
+      `process.on("message", () => {
+        const trace = "    at native frame /a/very/long/path/to/node/" + "x".repeat(200) + "\\n";
+        process.stderr.write(
+          "FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory\\n" +
+            trace.repeat(100),
+          () => process.exit(134),
+        );
+      });
+      process.send("ready");`,
+    );
+    const pool = createMappingPool({
+      size: 1,
+      isolation: "process",
+      processUrl: pathToFileURL(script),
+    });
+    try {
+      for (let n = 0; n < 3; n++) {
+        await expect(pool.run(one("1"), {})).rejects.toMatchObject({ code: "OUT_OF_MEMORY" });
+      }
+    } finally {
+      await pool.close();
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+});

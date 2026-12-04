@@ -85,9 +85,44 @@ const archive = new S3Archive(new S3({ region: "eu-west-3" }), { bucket: "libred
 - **Errors.** A missing key (404) is `NOT_FOUND`; any other error of the store (no permission, a
   network failure) is thrown as the client gives it.
 
-It is tested with `FakeS3`, an in-process bucket that answers as AWS does for these calls (404,
-412, `BadDigest`), against the same conformance suite as the other backends. It has not run
-against a real account yet: no network, no credentials in the tests.
+It passes the same conformance suite as the other backends twice:
+
+- with `FakeS3`, an in-process bucket that answers as AWS does for these calls (404, 412,
+  `BadDigest`), in every test run;
+- through the `S3` client of the AWS SDK v3, as production uses it, against a real S3-compatible
+  server: `scripts/test-archive-s3.sh` starts [versitygw](https://github.com/versity/versitygw)
+  (Apache-2.0, pinned by digest) in a container and runs `src/s3-server.test.ts`, which is
+  skipped otherwise. CI runs it when this package or the script changes. versitygw was chosen
+  because it honours `If-None-Match: *` (412, one winner among twelve concurrent writers) and
+  `x-amz-checksum-sha256` as AWS does; S3Mock ignores the condition, and MinIO no longer
+  publishes images.
+
+It has not run against an AWS account: no credentials in the tests.
+
+## Retention
+
+Files are kept until a [retention policy](../../contracts/retention/README.md) lets them go.
+The database knows which message refers to which file; the job gives those records to
+`planRetention`, reads the report, then applies the plan.
+
+```ts
+import { applyRetention, formatRetentionPlan, loadRetentionPolicy, planRetention } from "@libredi/archive";
+
+const policy = loadRetentionPolicy(JSON.parse(text)); // defaults filled in, RetentionPolicyError otherwise
+const plan = planRetention(policy, records, new Date()); // records: { sha256, environment, documentType, archivedAt, legalHold }
+console.info(formatRetentionPlan(plan));
+await applyRetention(plan, archive); // dry run: removes nothing
+await applyRetention(plan, archive, { dryRun: false });
+```
+
+- `planRetention` touches nothing. A file is in `removals` when every record that refers to it is
+  past its retention and none is on legal hold; records of an environment with no policy keep
+  their files, with a warning, and so does a policy shorter than the defaults.
+- `applyRetention` is a dry run unless `dryRun: false` is given. It goes on when one file cannot be
+  removed and lists it in `failed`; a file already gone counts as `missing`, so a plan can be
+  applied twice.
+- Removing is the only change an archive allows after a write: the backends implement
+  `RemovableArchive.remove`, and nothing but retention calls it.
 
 ## Other backends
 

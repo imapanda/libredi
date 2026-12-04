@@ -15,6 +15,7 @@
   "dependencies": {
     "@libredi/api-client": "workspace:*",
     "@libredi/contracts": "workspace:*",
+    "@libredi/edifact": "workspace:*",
     "@libredi/mapping": "workspace:*",
     "@libredi/service-kit": "workspace:*",
     "@tanstack/react-query": "catalog:",
