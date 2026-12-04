@@ -112,8 +112,10 @@ means here:
 | Latency p50 / p95 / highest | 2.1 s / **2.6 s** / 2.9 s | 1.3 s / **2.1 s** / 2.3 s |
 | Mean CPU: worker / translator / PostgreSQL | 19 % / 4 % / 11 % | 5 to 9 % each / 2 % / 9 % |
 
-(41 and 26 of the 600 orders ended `CONFLICT`: the ERP format writes every file as `orders.csv`, and
-the connectors never replace a file. That is a decision to take, not a performance figure.)
+(41 and 26 of the 600 orders ended `CONFLICT`: the ERP format wrote every file as `orders.csv`, and
+the connectors never replace a file. Since the decision of 2026-12-04 in
+[ADR 12](adr/0012-message-flow-between-services.md), each message gets its own ERP file name by
+default.)
 
 What limits the throughput, from the CPU of each container:
 
