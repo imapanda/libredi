@@ -1,0 +1,14 @@
+{
+  "type": "transport.deliver",
+  "version": 1,
+  "messageId": "0b0a5f5e-5d0c-4f43-9d52-4a3f0d9d7a11",
+  "correlationId": "7c1d3a52-93f6-4a7b-8d19-2f6a1b0c5e34",
+  "environment": "test",
+  "enqueuedAt": "2026-01-15T09:35:00Z",
+  "payload": {
+    "endpoint": "acme-sftp",
+    "fileName": "orders-000123.edi",
+    "archiveSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "contentType": "application/edifact"
+  }
+}

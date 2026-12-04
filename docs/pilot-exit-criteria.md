@@ -1,0 +1,96 @@
+# Pilot exit criteria
+
+> **Draft, for the founder to decide.** Every figure on this page is a proposal, not a decision.
+> Change them, then remove this note. Tracked in
+> [#162](https://github.com/imapanda/libredi/issues/162), part of the shadow pilot
+> [#159](https://github.com/imapanda/libredi/issues/159).
+
+The shadow pilot runs Libredi next to the EDI provider it would replace, on the same real
+traffic, while the provider stays the one the business relies on. The pilot ends, and the switch
+can be decided, when Libredi has given the same results as the provider long enough, on enough
+messages, with every difference understood. This page says what "long enough", "enough" and
+"understood" mean, how [`libredi compare`](../packages/cli/README.md#libredi-compare) checks it,
+and what is done with a difference.
+
+The real messages, the files of both sides and the reports stay in the private pilot environment
+([#160](https://github.com/imapanda/libredi/issues/160)): never on GitHub, never on a shared
+server. What reaches GitHub is counts and decisions, without a partner name, a number or a value
+taken from a real message.
+
+## The criteria
+
+All of them must hold at the same time, at the end of the pilot.
+
+| # | Criterion | Proposal |
+| --- | --- | --- |
+| 1 | **Duration** | At least **4 consecutive weeks**, which include **one month end** (invoicing peaks, credit notes) and the busiest weekday of the business |
+| 2 | **Volume** | At least **500 messages** in all, and for each message type in scope (orders, order responses, despatch advices, invoices and credit notes), at least **50**, or all of them if there are fewer |
+| 3 | **Partners** | Every partner active during the pilot has sent or received at least **one message of each type** it exchanges; a partner with fewer than **10 messages** is listed by name in the private log |
+| 4 | **Same files** | Every file the provider delivered to the ERP has its counterpart from Libredi, and the other way round: no file in one folder only |
+| 5 | **Zero unexplained differences** | Every difference that `libredi compare` reported during the pilot is **fixed** or **explained and accepted** (see below), and the last **10 working days** have no difference at all apart from the accepted rules |
+| 6 | **Nothing lost** | Every message the provider received was received by Libredi, and every acknowledgement (CONTRL, APERAK) that Libredi would have sent matches the one sent |
+
+The proposals are sized for a small business with a few partners. For more traffic, the duration
+stays and the volume grows; for less, the duration grows until the volume is reached.
+
+## Checking with `libredi compare`
+
+Each day, the ERP files of the day from both sides go in two folders of the private environment,
+one per flow, and are compared:
+
+```bash
+libredi compare libredi/2030-10-15/ provider/2030-10-15/ \
+  --flow flows/supplier-invoices/flow.yaml --pair-by header.INVOICE_NO \
+  --sort line=LINE --json > reports/supplier-invoices/2030-10-15.json
+echo $?   # 0: identical; 1: differences; 2, 3 or 4: the check itself did not run
+```
+
+- **Pairing.** By a reference the files hold (`--pair-by`), since the provider names its files its
+  own way: the order, invoice or despatch number. A file with no reference, or with the reference
+  of another, is reported as not readable and counts as a difference.
+- **Normalization.** The byte order mark, the line endings, the padding, the decimal mark and the
+  zeros that do not count are never differences. Anything else is.
+- **`--sort` and `--ignore` are rules of the pilot**, written once per flow in the private log with
+  their reason ("the provider numbers lines from 0", "the creation time differs by nature"), and
+  reviewed at the end. A column ignored without a written reason fails criterion 5.
+- **The JSON reports are kept** for the whole pilot: they are the evidence. Criterion 4 is the
+  `onlyOurs` and `onlyTheirs` counts of the summary; criterion 5 is every `different` and
+  `unreadable` file being in the log of differences.
+- The exit status only says whether the day is clean. Running the comparison every day, and
+  collecting the reports, is part of operating the pilot, not of the command.
+
+## What is done with a difference
+
+Each difference goes in the log of differences of the private environment, the day it appears,
+with: the date, the flow, the reference of the file, the record, the column, the two values, the
+category below, the decision, and who decided.
+
+| Category | What it means | Decision |
+| --- | --- | --- |
+| **Libredi is wrong** | A mapping, a format or the engine gives a wrong value | Fixed in Libredi, with a regression fixture made of **fictitious** data that shows the case; the day is compared again after the fix |
+| **The provider is wrong** | The provider's value is the wrong one (a rounding, a truncated name) | Explained and accepted, with the evidence (the EDIFACT value); the business is told if it matters |
+| **A convention** | Both values are right, written differently (a code list, an empty column against a zero) | Either Libredi follows the provider's convention, or an `--ignore` or `--sort` rule is written with its reason |
+| **Timing** | The two sides did not process the same messages that day (a late file) | The day is compared again once both sides have the message; not a difference if it then matches |
+| **Not understood** | None of the above, yet | Stays open: the pilot cannot end while one is open |
+
+A difference is **explained** when its category and decision are written and someone other than
+the person who wrote them agreed. "Explained" is not "accepted" for the category "Libredi is
+wrong": that one is fixed.
+
+## Recording the end of the pilot
+
+At the end, a short record goes in the private environment: the dates, the counts per message type
+and per partner, the list of rules (`--sort`, `--ignore`, conventions), the differences by
+category, and whether each criterion holds. A summary without any real data (counts, criteria
+met or not, the number of differences per category) goes in
+[#162](https://github.com/imapanda/libredi/issues/162). The switch itself is decided by the
+founder from it.
+
+## Open questions for the founder
+
+- The figures: 4 weeks, 500 messages, 50 per type, 10 clean working days.
+- Which message types and which partners are in scope of the pilot.
+- Whether the acknowledgements (criterion 6) are compared in this pilot, or only the ERP files.
+- Who agrees with an explanation, when there is one person: the founder alone, or with the
+  business that uses the files.
+- What happens when the pilot fails a criterion at the end: extend by two weeks, or start again.

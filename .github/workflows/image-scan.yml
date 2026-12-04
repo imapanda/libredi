@@ -26,7 +26,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [api, worker, translator, mcp, connectors, postgres]
+        image: [api, worker, translator, mcp, web, connectors, postgres, proxy]
     env:
       IMAGE: ${{ matrix.image }}
     steps:
