@@ -1,0 +1,308 @@
+import type { Adjustment, Party, Tax } from "@libredi/contracts/canonical/v1";
+import {
+  amount,
+  CATEGORY,
+  cents,
+  checkInvoice,
+  dateOf,
+  exemptionReason,
+  ICD,
+  type Invoice,
+  legalIdOf,
+  number,
+  rate,
+  unit,
+  vatOf,
+} from "./model.ts";
+import { EN16931 } from "./ubl.ts";
+import { el, text } from "./xml.ts";
+
+const NS = {
+  rsm: "urn:un:unece:uncefact:data:standard:CrossIndustryInvoice:100",
+  ram: "urn:un:unece:uncefact:data:standard:ReusableAggregateBusinessInformationEntity:100",
+  udt: "urn:un:unece:uncefact:data:standard:UnqualifiedDataType:100",
+  qdt: "urn:un:unece:uncefact:data:standard:QualifiedDataType:100",
+};
+
+/** A date as CII writes it: format 102, YYYYMMDD. */
+const date = (tag: string, value: string | undefined) =>
+  value === undefined
+    ? ""
+    : el(tag, {}, text("udt:DateTimeString", dateOf(value).replaceAll("-", ""), { format: "102" }));
+
+function tradeParty(tag: string, p: Party | undefined, fallbackName: string): string {
+  if (p === undefined) return "";
+  const vat = vatOf(p);
+  const legal = legalIdOf(p);
+  return el(
+    tag,
+    {},
+    p.gln === undefined ? "" : text("ram:GlobalID", p.gln, { schemeID: ICD["gln"] }),
+    text("ram:Name", p.name ?? p.gln ?? vat ?? fallbackName),
+    legal === undefined
+      ? ""
+      : el(
+          "ram:SpecifiedLegalOrganization",
+          {},
+          text("ram:ID", legal.id, { schemeID: legal.scheme }),
+        ),
+    p.address === undefined
+      ? ""
+      : el(
+          "ram:PostalTradeAddress",
+          {},
+          text("ram:PostcodeCode", p.address.postalCode),
+          text("ram:LineOne", p.address.street),
+          text("ram:CityName", p.address.city),
+          text("ram:CountryID", p.address.country),
+        ),
+    vat === undefined
+      ? ""
+      : el("ram:SpecifiedTaxRegistration", {}, text("ram:ID", vat, { schemeID: "VA" })),
+  );
+}
+
+function tradeTax(
+  tax: Tax,
+  extra: { calculated?: string; basis?: string; reason?: string } = {},
+): string {
+  return el(
+    "ram:ApplicableTradeTax",
+    {},
+    text("ram:CalculatedAmount", extra.calculated),
+    text("ram:TypeCode", "VAT"),
+    text("ram:ExemptionReason", extra.reason),
+    text("ram:BasisAmount", extra.basis),
+    text("ram:CategoryCode", CATEGORY[tax.category]),
+    text("ram:RateApplicablePercent", rate(tax)),
+  );
+}
+
+function allowanceCharge(a: Adjustment, withTax: boolean): string {
+  return el(
+    "ram:SpecifiedTradeAllowanceCharge",
+    {},
+    el("ram:ChargeIndicator", {}, text("udt:Indicator", a.kind === "charge" ? "true" : "false")),
+    text("ram:ActualAmount", amount(cents(a.amount, "amount"))),
+    text("ram:Reason", a.reason ?? (a.kind === "charge" ? "Charge" : "Discount")),
+    withTax && a.tax !== undefined
+      ? el(
+          "ram:CategoryTradeTax",
+          {},
+          text("ram:TypeCode", "VAT"),
+          text("ram:CategoryCode", CATEGORY[a.tax.category]),
+          text("ram:RateApplicablePercent", rate(a.tax)),
+        )
+      : "",
+  );
+}
+
+/**
+ * The invoice as UN/CEFACT Cross Industry Invoice (D16B), following EN 16931: the syntax of
+ * Factur-X and ZUGFeRD (without the PDF). Checks the invoice first ({@link checkInvoice}).
+ */
+export function toCii(invoice: Invoice): string {
+  const totals = checkInvoice(invoice);
+  const credit = invoice.invoiceKind === "creditNote";
+  const currency = invoice.currency;
+  const refs = invoice.references ?? [];
+  const ref = (type: string) => refs.find((r) => r.type === type);
+  const order = ref("order");
+  const despatch = ref("despatchAdvice");
+  const contract = ref("contract");
+  const corrected = refs.filter((r) => r.type === "invoice");
+  const { supplier, buyer, shipTo } = invoice.parties;
+  const adjustments = invoice.adjustments ?? [];
+
+  const lines = invoice.lines.map((line, i) =>
+    el(
+      "ram:IncludedSupplyChainTradeLineItem",
+      {},
+      el(
+        "ram:AssociatedDocumentLineDocument",
+        {},
+        text("ram:LineID", String(line.lineNumber)),
+        (line.notes ?? []).map((note) => el("ram:IncludedNote", {}, text("ram:Content", note))),
+      ),
+      el(
+        "ram:SpecifiedTradeProduct",
+        {},
+        line.product.gtin === undefined
+          ? ""
+          : text("ram:GlobalID", line.product.gtin, { schemeID: "0160" }),
+        text("ram:SellerAssignedID", line.product.supplierItemId),
+        text("ram:BuyerAssignedID", line.product.buyerItemId),
+        text(
+          "ram:Name",
+          line.product.description ??
+            line.product.supplierItemId ??
+            line.product.buyerItemId ??
+            line.product.gtin,
+        ),
+      ),
+      el(
+        "ram:SpecifiedLineTradeAgreement",
+        {},
+        el(
+          "ram:NetPriceProductTradePrice",
+          {},
+          text("ram:ChargeAmount", number(line.unitPrice.amount)),
+          line.unitPrice.basisQuantity === undefined
+            ? ""
+            : text("ram:BasisQuantity", number(line.unitPrice.basisQuantity), {
+                unitCode: unit(line.quantity.unit),
+              }),
+        ),
+      ),
+      el(
+        "ram:SpecifiedLineTradeDelivery",
+        {},
+        text("ram:BilledQuantity", number(line.quantity.value), {
+          unitCode: unit(line.quantity.unit),
+        }),
+      ),
+      el(
+        "ram:SpecifiedLineTradeSettlement",
+        {},
+        tradeTax(line.tax),
+        (line.adjustments ?? []).map((a) => allowanceCharge(a, false)),
+        el(
+          "ram:SpecifiedTradeSettlementLineMonetarySummation",
+          {},
+          text("ram:LineTotalAmount", amount(cents(line.lineAmount, `lines[${i}].lineAmount`))),
+        ),
+      ),
+    ),
+  );
+
+  const xml = el(
+    "rsm:CrossIndustryInvoice",
+    { "xmlns:rsm": NS.rsm, "xmlns:ram": NS.ram, "xmlns:udt": NS.udt, "xmlns:qdt": NS.qdt },
+    el(
+      "rsm:ExchangedDocumentContext",
+      {},
+      el("ram:GuidelineSpecifiedDocumentContextParameter", {}, text("ram:ID", EN16931)),
+    ),
+    el(
+      "rsm:ExchangedDocument",
+      {},
+      text("ram:ID", invoice.documentNumber),
+      text("ram:TypeCode", credit ? "381" : "380"),
+      date("ram:IssueDateTime", invoice.issueDate),
+      (invoice.notes ?? []).map((note) => el("ram:IncludedNote", {}, text("ram:Content", note))),
+    ),
+    el(
+      "rsm:SupplyChainTradeTransaction",
+      {},
+      lines,
+      el(
+        "ram:ApplicableHeaderTradeAgreement",
+        {},
+        tradeParty("ram:SellerTradeParty", supplier, "Seller"),
+        tradeParty("ram:BuyerTradeParty", buyer, "Buyer"),
+        order === undefined
+          ? ""
+          : el("ram:BuyerOrderReferencedDocument", {}, text("ram:IssuerAssignedID", order.value)),
+        contract === undefined
+          ? ""
+          : el("ram:ContractReferencedDocument", {}, text("ram:IssuerAssignedID", contract.value)),
+      ),
+      // The delivery is required by the schema, even empty.
+      `<ram:ApplicableHeaderTradeDelivery>${[
+        tradeParty("ram:ShipToTradeParty", shipTo, "Delivery"),
+        invoice.deliveryDate === undefined
+          ? ""
+          : el(
+              "ram:ActualDeliverySupplyChainEvent",
+              {},
+              date("ram:OccurrenceDateTime", invoice.deliveryDate),
+            ),
+        despatch === undefined
+          ? ""
+          : el(
+              "ram:DespatchAdviceReferencedDocument",
+              {},
+              text("ram:IssuerAssignedID", despatch.value),
+            ),
+      ].join("")}</ram:ApplicableHeaderTradeDelivery>`,
+      el(
+        "ram:ApplicableHeaderTradeSettlement",
+        {},
+        text("ram:InvoiceCurrencyCode", currency),
+        invoice.payment?.iban === undefined
+          ? ""
+          : el(
+              "ram:SpecifiedTradeSettlementPaymentMeans",
+              {},
+              text("ram:TypeCode", "58"),
+              el(
+                "ram:PayeePartyCreditorFinancialAccount",
+                {},
+                text("ram:IBANID", invoice.payment.iban),
+              ),
+            ),
+        invoice.taxSubtotals.map((subtotal, i) =>
+          tradeTax(
+            subtotal.rate === undefined
+              ? { category: subtotal.category }
+              : { category: subtotal.category, rate: subtotal.rate },
+            {
+              calculated: amount(cents(subtotal.taxAmount, `taxSubtotals[${i}].taxAmount`)),
+              basis: amount(cents(subtotal.taxableAmount, `taxSubtotals[${i}].taxableAmount`)),
+              ...(() => {
+                const reason = exemptionReason(
+                  subtotal.category,
+                  subtotal.exemptionReason,
+                  `taxSubtotals[${i}].exemptionReason`,
+                );
+                return reason === undefined ? {} : { reason };
+              })(),
+            },
+          ),
+        ),
+        adjustments.map((a) => allowanceCharge(a, true)),
+        invoice.payment?.terms === undefined && invoice.payment?.dueDate === undefined
+          ? ""
+          : el(
+              "ram:SpecifiedTradePaymentTerms",
+              {},
+              text("ram:Description", invoice.payment?.terms),
+              date("ram:DueDateDateTime", invoice.payment?.dueDate),
+            ),
+        el(
+          "ram:SpecifiedTradeSettlementHeaderMonetarySummation",
+          {},
+          text("ram:LineTotalAmount", amount(totals.lines)),
+          adjustments.some((a) => a.kind === "charge")
+            ? text("ram:ChargeTotalAmount", amount(totals.charges))
+            : "",
+          adjustments.some((a) => a.kind === "allowance")
+            ? text("ram:AllowanceTotalAmount", amount(totals.allowances))
+            : "",
+          text("ram:TaxBasisTotalAmount", amount(totals.net)),
+          text("ram:TaxTotalAmount", amount(totals.tax), { currencyID: currency }),
+          text("ram:GrandTotalAmount", amount(totals.gross)),
+          invoice.totals.prepaidAmount === undefined
+            ? ""
+            : text("ram:TotalPrepaidAmount", amount(totals.prepaid)),
+          text("ram:DuePayableAmount", amount(totals.payable)),
+        ),
+        corrected.map((r) =>
+          el(
+            "ram:InvoiceReferencedDocument",
+            {},
+            text("ram:IssuerAssignedID", r.value),
+            r.date === undefined
+              ? ""
+              : el(
+                  "ram:FormattedIssueDateTime",
+                  {},
+                  text("qdt:DateTimeString", r.date.replaceAll("-", ""), { format: "102" }),
+                ),
+          ),
+        ),
+      ),
+    ),
+  );
+  return `<?xml version="1.0" encoding="UTF-8"?>\n${xml}\n`;
+}
