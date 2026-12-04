@@ -20,11 +20,13 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
+	"github.com/imapanda/libredi/services/connectors/internal/certcheck"
 	"github.com/imapanda/libredi/services/connectors/internal/dropfolder"
 	"github.com/imapanda/libredi/services/connectors/internal/email"
 	genjobs "github.com/imapanda/libredi/services/connectors/internal/generated/jobs"
 	"github.com/imapanda/libredi/services/connectors/internal/jobs"
 	"github.com/imapanda/libredi/services/connectors/internal/lease"
+	"github.com/imapanda/libredi/services/connectors/internal/obs"
 	"github.com/imapanda/libredi/services/connectors/internal/remote"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 	"github.com/imapanda/libredi/services/connectors/internal/sftpgateway"
@@ -49,6 +51,7 @@ type Service struct {
 	archive  archive.Archive
 	closers  []func()
 	now      func() time.Time
+	metrics  *serviceMetrics
 	hook     http.Handler // SFTPGo's upload action, when configured
 }
 
@@ -66,13 +69,40 @@ type Delivery struct {
 
 // Options lets tests replace the parts that need the outside world.
 type Options struct {
-	Queue jobs.Queue // instead of pgmq on Config.Database
+	Queue   jobs.Queue    // instead of pgmq on Config.Database
+	Metrics *obs.Registry // where to count jobs, files and queues; nil counts nothing
+}
+
+type serviceMetrics struct {
+	received, delivered, pollErrors, depth, oldest, certDays *obs.Metric
+}
+
+func newServiceMetrics(r *obs.Registry) *serviceMetrics {
+	if r == nil {
+		return nil
+	}
+	// The endpoint label is the name from the configuration, a bounded set.
+	return &serviceMetrics{
+		received:   r.Counter("libredi_connector_files_received_total", "Files received from an endpoint and recorded by the intake", "endpoint"),
+		delivered:  r.Counter("libredi_connector_files_delivered_total", "Files delivered to an endpoint", "endpoint"),
+		pollErrors: r.Counter("libredi_connector_poll_errors_total", "Polls or scans of an endpoint that failed", "endpoint"),
+		depth:      r.Gauge("libredi_queue_depth", "Messages waiting in a queue", "queue"),
+		oldest:     r.Gauge("libredi_queue_oldest_message_age_seconds", "Age of the oldest message waiting in a queue", "queue"),
+		certDays:   r.Gauge("libredi_connector_certificate_days_left", "Days before the TLS certificate of an endpoint expires", "endpoint"),
+	}
+}
+
+func (m *serviceMetrics) inc(c func(*serviceMetrics) *obs.Metric, label string) {
+	if m != nil {
+		c(m).Inc(label)
+	}
 }
 
 // New builds the service: it reads every secret and checks every endpoint now, so a
 // configuration mistake stops the start-up instead of failing hours later.
 func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog.Logger, opt Options) (*Service, error) {
-	s := &Service{log: log, senders: map[string]sender{}, archive: &archive.Filesystem{Root: cfg.ArchiveDir}, now: time.Now}
+	s := &Service{log: log, senders: map[string]sender{}, archive: &archive.Filesystem{Root: cfg.ArchiveDir}, now: time.Now,
+		metrics: newServiceMetrics(opt.Metrics)}
 	owner := cfg.ReplicaID
 	if owner == "" {
 		host, err := os.Hostname()
@@ -139,6 +169,33 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 		return nil, err
 	}
 
+	if cc := cfg.CertificateCheck; cc == nil || !cc.Off {
+		targets, err := certTargets(cfg.Endpoints)
+		if err != nil {
+			s.Close()
+			return nil, err
+		}
+		if len(targets) > 0 {
+			interval := 12 * time.Hour
+			if cc != nil && cc.Interval != 0 {
+				interval = time.Duration(cc.Interval)
+			}
+			env, console := "production", "http://localhost:8080"
+			if cc != nil && cc.Environment != "" {
+				env = cc.Environment
+			}
+			if cc != nil && cc.ConsoleURL != "" {
+				console = cc.ConsoleURL
+			}
+			checker := &certcheck.Checker{Targets: targets, Alerts: certcheck.LogAlerts{Log: log}, Environment: env,
+				ConsoleURL: console, Leases: leaser, Owner: owner, Log: log}
+			if s.metrics != nil {
+				checker.Expiry = s.metrics.certDays
+			}
+			s.pollers = append(s.pollers, func(ctx context.Context) { checker.Run(ctx, interval) })
+		}
+	}
+
 	if cfg.Deliver != nil {
 		s.queueNm = cfg.Deliver.Queue
 		if s.queueNm == "" {
@@ -154,7 +211,7 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 		}
 		s.queue = queue
 		c, err := jobs.NewConsumer(jobs.Options{Queue: queue, Queues: []string{s.queueNm},
-			Handler: s.handle, Concurrency: cfg.Deliver.Concurrency, Logger: log, Result: s.result})
+			Handler: s.handle, Concurrency: cfg.Deliver.Concurrency, Logger: log, Result: s.result, Metrics: opt.Metrics})
 		if err != nil {
 			s.Close()
 			return nil, err
@@ -166,9 +223,22 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 
 func (s *Service) addEndpoint(e Endpoint, getenv func(string) string, in *intake, leaser lease.Leaser, owner string) error {
 	received := func(ctx context.Context, remoteName string, ref archive.Ref, size int64) error {
-		return in.receive(ctx, e.Name, e.Partner, remoteName, ref, size)
+		// A file found on a partner's server starts a trace, which the intake continues.
+		trace := obs.NewTrace()
+		log := s.log.With(obs.WorkFields(trace, "", "")...).With("endpoint", e.Name)
+		if err := in.receive(obs.WithTrace(ctx, trace), e.Name, e.Partner, remoteName, ref, size); err != nil {
+			obs.LogWarn(ctx, log, "the intake did not record the file: it stays for the next poll", err)
+			return err
+		}
+		s.metrics.inc(func(m *serviceMetrics) *obs.Metric { return m.received }, e.Name)
+		log.Info("file received", "size", size)
+		log.Debug("file received", "remoteName", remoteName, "archiveSha256", string(ref))
+		return nil
 	}
-	onError := func(err error) { s.log.Error("poll failed", "endpoint", e.Name, "error", err) }
+	onError := func(err error) {
+		s.metrics.inc(func(m *serviceMetrics) *obs.Metric { return m.pollErrors }, e.Name)
+		obs.LogError(context.Background(), s.log, "poll failed", err, "endpoint", e.Name)
+	}
 	switch e.Kind {
 	case KindSFTP, KindFTP:
 		var dial remote.Dialer
@@ -189,7 +259,7 @@ func (s *Service) addEndpoint(e Endpoint, getenv func(string) string, in *intake
 				}}
 			s.pollers = append(s.pollers, func(ctx context.Context) {
 				if err := poller.Run(ctx, time.Duration(p.Interval), onError); err != nil {
-					s.log.Error("polling stopped: fix the endpoint's configuration and restart", "endpoint", e.Name, "error", err)
+					obs.LogError(ctx, s.log, "polling stopped: fix the endpoint's configuration and restart", err, "endpoint", e.Name)
 				}
 			})
 		}
@@ -219,11 +289,14 @@ func (s *Service) addEndpoint(e Endpoint, getenv func(string) string, in *intake
 		}
 		p.Archive, p.Leases, p.Owner = s.archive, leaser, owner
 		p.Deliver = func(ctx context.Context, r email.Received) error { return received(ctx, r.Filename, r.Ref, r.Size) }
-		p.Rejected = func(from, id string) { s.log.Warn("mail refused", "endpoint", e.Name, "from", from, "messageId", id) }
+		p.Rejected = func(from, id string) {
+			s.log.Warn("mail refused: sender not allowed", "endpoint", e.Name)
+			s.log.Debug("mail refused: sender not allowed", "endpoint", e.Name, "from", from, "mailMessageId", id)
+		}
 		interval := time.Duration(e.Poll.Interval)
 		s.pollers = append(s.pollers, func(ctx context.Context) {
 			if err := p.Run(ctx, interval, onError); err != nil {
-				s.log.Error("polling stopped: fix the endpoint's configuration and restart", "endpoint", e.Name, "error", err)
+				obs.LogError(ctx, s.log, "polling stopped: fix the endpoint's configuration and restart", err, "endpoint", e.Name)
 			}
 		})
 	case KindSMTP:
@@ -231,15 +304,13 @@ func (s *Service) addEndpoint(e Endpoint, getenv func(string) string, in *intake
 		if err != nil {
 			return err
 		}
-		to, subject := e.SMTP.To, e.SMTP.Subject
+		smtpEndpoint := *e.SMTP
 		s.senders[e.Name] = func(ctx context.Context, d Delivery) error {
-			subj := subject
-			if subj == "" {
-				subj = d.FileName
+			m, err := s.mail(ctx, smtpEndpoint, d)
+			if err != nil {
+				return err
 			}
-			_, err := snd.Send(ctx, email.Mail{To: to, Subject: subj, Text: "File attached: " + d.FileName,
-				Attachments: []email.Attachment{{Filename: d.FileName, ContentType: d.ContentType, Ref: archive.Ref(d.Ref)}},
-				MessageID:   d.MessageID + "@connectors.libredi"})
+			_, err = snd.Send(ctx, m)
 			return err
 		}
 	case KindWebhook:
@@ -269,7 +340,8 @@ func (s *Service) every(ctx context.Context, interval time.Duration, name string
 	defer ticker.Stop()
 	for {
 		if _, err := scan(ctx); err != nil && !errors.Is(err, lease.ErrHeld) && ctx.Err() == nil {
-			s.log.Error("scan failed", "endpoint", name, "error", err)
+			s.metrics.inc(func(m *serviceMetrics) *obs.Metric { return m.pollErrors }, name)
+			obs.LogError(ctx, s.log, "scan failed", err, "endpoint", name)
 		}
 		select {
 		case <-ctx.Done():
@@ -289,6 +361,37 @@ func (s *Service) read(ctx context.Context, ref string) ([]byte, error) {
 	}
 	defer func() { _ = r.Close() }()
 	return io.ReadAll(r)
+}
+
+// mail is the mail that delivers d through an smtp endpoint. The subject is the
+// endpoint's, or else comes from the file name. With the inline-text body, the file is
+// the body of the mail (an alert, whose text the worker archived under the subject's
+// name); a file that is not text is refused, without a retry.
+func (s *Service) mail(ctx context.Context, e SMTPEndpoint, d Delivery) (email.Mail, error) {
+	m := email.Mail{To: e.To, Subject: e.Subject, MessageID: d.MessageID + "@connectors.libredi"}
+	if e.Body != BodyInlineText {
+		if m.Subject == "" {
+			m.Subject = d.FileName
+		}
+		m.Text = "File attached: " + d.FileName
+		m.Attachments = []email.Attachment{{Filename: d.FileName, ContentType: d.ContentType, Ref: archive.Ref(d.Ref)}}
+		return m, nil
+	}
+	if m.Subject == "" {
+		m.Subject = email.SubjectFromFileName(d.FileName)
+	}
+	r, err := s.archive.Get(ctx, archive.Ref(d.Ref))
+	if err != nil {
+		if errors.Is(err, archive.ErrNotFound) {
+			return m, retry.Permanent(err)
+		}
+		return m, err
+	}
+	defer func() { _ = r.Close() }()
+	if m.Text, err = email.InlineText(r); errors.Is(err, email.ErrNotText) {
+		return m, retry.Permanent(err)
+	}
+	return m, err
 }
 
 // writeFolder writes into an ERP drop folder. A retry that finds the same bytes already
@@ -344,7 +447,8 @@ func (s *Service) handle(ctx context.Context, job jobs.ClaimedJob, _ jobs.JobCon
 	if err := send(ctx, d); err != nil {
 		return err
 	}
-	s.log.Info("delivered", "endpoint", d.Endpoint, "deliveryId", job.ID, "messageId", d.MessageID, "attempt", job.Attempt)
+	s.metrics.inc(func(m *serviceMetrics) *obs.Metric { return m.delivered }, d.Endpoint)
+	obs.Logger(ctx, s.log).Info("delivered", "endpoint", d.Endpoint, "deliveryId", job.ID, "attempt", job.Attempt)
 	return nil
 }
 
@@ -359,6 +463,9 @@ func (s *Service) Run(ctx context.Context, grace time.Duration) {
 	if s.consumer != nil {
 		s.consumer.Start()
 	}
+	if s.metrics != nil && s.queue != nil {
+		wg.Go(func() { s.watchQueue(ctx, 15*time.Second) })
+	}
 	s.log.Info("connectors running", "pollers", len(s.pollers), "destinations", len(s.senders), "queue", s.queueNm)
 	<-ctx.Done()
 	if s.consumer != nil {
@@ -367,6 +474,25 @@ func (s *Service) Run(ctx context.Context, grace time.Duration) {
 	}
 	wg.Wait()
 	s.Close()
+}
+
+// watchQueue reads the depth and the oldest message of the deliver queue for the gauges.
+func (s *Service) watchQueue(ctx context.Context, every time.Duration) {
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+	for {
+		if st, err := s.queue.Stats(ctx, s.queueNm); err == nil {
+			s.metrics.depth.Set(float64(st.Depth), s.queueNm)
+			s.metrics.oldest.Set(float64(st.OldestAgeSeconds), s.queueNm)
+		} else if ctx.Err() == nil {
+			obs.LogWarn(ctx, s.log, "could not read the queue", err, "queue", s.queueNm)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
 }
 
 // Close releases the database pool.

@@ -248,6 +248,28 @@ export const PromotionReport = z.strictObject({
 });
 export const PromotionResult = z.strictObject({ flow: Flow, report: PromotionReport });
 
+const UsageCounters = {
+  received: z.int().min(0),
+  duplicates: z.int().min(0),
+  delivered: z.int().min(0),
+  failed: z.int().min(0),
+  archivedBytes: z.int().min(0),
+  translationMs: z.int().min(0),
+  translations: z.int().min(0),
+};
+export const UsageRow = z.strictObject({
+  day: z.string(),
+  environment: z.string(),
+  direction: z.enum(["inbound", "outbound"]),
+  ...UsageCounters,
+});
+export const UsageReport = z.strictObject({
+  from: z.string(),
+  to: z.string(),
+  rows: z.array(UsageRow),
+  totals: z.strictObject(UsageCounters),
+});
+
 export const ValidationIssue = z.strictObject({
   location: z.enum(["body", "querystring", "params", "headers"]),
   path: z.string().optional(),
@@ -308,4 +330,6 @@ export const COMPONENTS = {
   MappingCheck,
   PromotionReport,
   PromotionResult,
+  UsageRow,
+  UsageReport,
 } as const;
