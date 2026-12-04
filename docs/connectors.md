@@ -21,6 +21,7 @@ the file: each is `{"env": "NAME"}` or `{"file": "/run/secrets/name"}`.
 | `database` | PostgreSQL with pgmq: leases shared by the replicas, and the `transport.deliver` queue. Without it, leases hold in one process only: run a single replica |
 | `archiveDir` | The shared archive volume, with the layout of `@libredi/archive` |
 | `intake` | `url`, `token` (an operator API token) and `environment` of the api, whose `POST /messages/archived` records received files. Required when an endpoint polls |
+| `certificateCheck` | `interval` (12 h by default) or `off`, and the `environment` (`test` or `production`) and `consoleUrl` every alert names: the checks of certificates and host keys, below |
 | `sftpGateway` | The hook SFTPGo's upload action calls, served at `/hooks/sftpgo/upload`: `username` and `password` (a secret reference) of the action's HTTP basic credentials, and `partners`, the partner id of each SFTPGo user. Needs `intake` ([SFTP gateway](sftp-gateway.md)) |
 | `deliver` | Takes `transport.deliver` jobs from `queue` (`connectors_deliver` by default) with `concurrency` workers. Needs `database`. The queues (`connectors_deliver`, its `_dlq`, and `worker_events` for the results) are created by the database migrations; the service checks they exist at start-up and stops with their names if not |
 | `egress` | `allow`: the internal destinations endpoints may reach, as CIDRs, addresses or host names ([outbound destinations](#outbound-destinations)) |
@@ -36,7 +37,7 @@ optionally a `partner` id passed to the intake.
 | `sftp`, `ftp` | `poll`: `interval`, `dir`, `pattern`, `moveTo` | with `push`: `dir` |
 | `folder` | `poll`: `interval` (the folder's own `pattern`, pickup mode, done and error folders) | when it has no `poll` |
 | `imap` | `poll`: `interval` (allowed senders, mailboxes) | no |
-| `smtp` | no | to `to`, with `subject` |
+| `smtp` | no | to `to`, with `subject`, as an attachment or as the body (`body`, below) |
 | `webhook` | no (inbound webhooks go through the api) | signed POST |
 
 Durations are strings such as `"30s"` or `"2m"`.
@@ -64,6 +65,15 @@ an unknown endpoint, of another type or version, or with an invalid payload is
 dead-lettered at once. Retries do not duplicate: the SFTP and FTP pushes and the drop
 folder find the same bytes already there; webhooks carry the message id as
 `Idempotency-Key`; mails carry a Message-ID derived from it.
+
+An `smtp` endpoint sends the file as an attachment by default (`"body": "attachment"`),
+which suits EDI files: the subject is the endpoint's `subject`, or else the file name.
+With `"body": "inline-text"` the file **is** the mail, a single `text/plain` part in
+UTF-8: that is how alerts reach a mailbox, the worker archiving the text of the alert
+under its subject followed by `.txt`. The subject is the endpoint's `subject`, or else the
+file name without `.txt`. The file must be UTF-8 text of at most 256 KiB, with no control
+character but tab, line feed, carriage return and form feed; any other file fails at once,
+without a retry, with the code `NOT_TEXT`.
 
 ## Outbound destinations
 
@@ -106,9 +116,33 @@ that lost the job's lease sends none. The envelope names the message; the payloa
 the `deliveryId` (the id of the `transport.deliver` job in its queue), the file delivered
 (`archiveSha256`), the outcome (`delivered` or `failed`), the time and the attempt. A
 failure has a code (`UNKNOWN_ENDPOINT`, `INVALID_JOB`, `FILE_UNAVAILABLE`, `CONFLICT`,
-`DESTINATION_FORBIDDEN`, `REJECTED`, `UNREACHABLE`, `WORKER_STOPPED`) and a generic text:
-no data from the file or the partner's answer, which stays in the debug logs. A job given
-back for a retry has no result yet.
+`DESTINATION_FORBIDDEN`, `NOT_TEXT`, `REJECTED`, `UNREACHABLE`, `WORKER_STOPPED`) and a
+generic text: no data from the file or the partner's answer, which stays in the debug logs.
+A job given back for a retry has no result yet.
+
+## Certificates and host keys
+
+Every 12 hours (`certificateCheck.interval`; `certificateCheck.off` turns it off), under a
+lease so that one replica checks, the service connects to each endpoint without logging
+in and reads:
+
+- the TLS certificate of FTPS servers (explicit or implicit), webhook receivers (HTTPS)
+  and mail servers (SMTP and IMAP, STARTTLS or implicit TLS), verified as a real
+  connection verifies it: it alerts **30, 7 and 1 days** before the certificate expires
+  (once per certificate and threshold), when it has expired, and when it is not trusted
+  (unknown authority, wrong name);
+- the SSH host key of SFTP servers, compared with the pinned one: a different key alerts
+  once, since the transfers already refuse it.
+
+An endpoint that cannot be reached is logged, not alerted: its polls and deliveries
+already fail. The alerts use the envelope of `contracts/alerts` (`type: libredi.alert`,
+`version`, a stable `id`, `kind`, `environment`, `since`, `summary`) with an endpoint as
+subject (`endpointId`, `notAfter`, `daysLeft`, `hostKeyFingerprint`, a `link` to the
+endpoint in the console) and the kinds
+`certificate-expiring`, `certificate-expired`, `certificate-untrusted` and
+`host-key-changed`; they are written as error log lines until
+the alerts of the platform take endpoint incidents. `libredi_connector_certificate_days_left`
+gives the days left per endpoint.
 
 ## Observability
 

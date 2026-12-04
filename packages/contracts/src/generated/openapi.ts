@@ -42,6 +42,10 @@ export const openapi: { readonly [key: string]: unknown } = {
       "description": "Files received from partners or the ERP, and their processing."
     },
     {
+      "name": "usage",
+      "description": "Counters of what the instance did."
+    },
+    {
       "name": "configuration",
       "description": "Partners, endpoints, mappings and flows, configured in test and promoted to production."
     }
@@ -1240,6 +1244,50 @@ export const openapi: { readonly [key: string]: unknown } = {
           }
         }
       }
+    },
+    "/usage": {
+      "get": {
+        "operationId": "getUsage",
+        "tags": [
+          "usage"
+        ],
+        "summary": "Usage counters per day, environment and direction",
+        "description": "What the instance did, counted per day (UTC), environment and direction: files received,\nduplicates, messages delivered and failed, bytes archived, translation time. Counters\nonly: nothing about partners or files. For the cost of 1,000 messages (ADR 10, section 7);\nit measures, and billing is not its business. `from` and `to` are days (`YYYY-MM-DD`),\nthe last 30 days by default, 366 at most. In memory until the M3 schema has a table.\nDelivered, failed and translation time are counted once the api records the results of\nprocessing; until then they stay at 0.\n",
+        "x-libredi-role": "admin",
+        "parameters": [
+          {
+            "name": "from",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The counters of the period.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsageReport"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2410,6 +2458,147 @@ export const openapi: { readonly [key: string]: unknown } = {
               "null"
             ],
             "description": "Where the next page starts, or null on the last page."
+          }
+        }
+      },
+      "UsageRow": {
+        "type": "object",
+        "required": [
+          "day",
+          "environment",
+          "direction",
+          "received",
+          "duplicates",
+          "delivered",
+          "failed",
+          "archivedBytes",
+          "translationMs",
+          "translations"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "day": {
+            "type": "string",
+            "description": "The day, UTC, `YYYY-MM-DD`."
+          },
+          "environment": {
+            "type": "string"
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "inbound",
+              "outbound"
+            ]
+          },
+          "received": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Files received (originals)."
+          },
+          "duplicates": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Files received again, recorded as duplicates and not processed."
+          },
+          "delivered": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Messages delivered."
+          },
+          "failed": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Messages that failed."
+          },
+          "archivedBytes": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Bytes written to the archive; a duplicate writes none."
+          },
+          "translationMs": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Time spent translating, in milliseconds."
+          },
+          "translations": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Translations that time covers."
+          }
+        }
+      },
+      "UsageReport": {
+        "type": "object",
+        "required": [
+          "from",
+          "to",
+          "rows",
+          "totals"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "from": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UsageRow"
+            }
+          },
+          "totals": {
+            "type": "object",
+            "required": [
+              "received",
+              "duplicates",
+              "delivered",
+              "failed",
+              "archivedBytes",
+              "translationMs",
+              "translations"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "received": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Files received (originals)."
+              },
+              "duplicates": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Files received again, recorded as duplicates and not processed."
+              },
+              "delivered": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Messages delivered."
+              },
+              "failed": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Messages that failed."
+              },
+              "archivedBytes": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Bytes written to the archive; a duplicate writes none."
+              },
+              "translationMs": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Time spent translating, in milliseconds."
+              },
+              "translations": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Translations that time covers."
+              }
+            }
           }
         }
       },

@@ -63,6 +63,17 @@ describe("sealing secrets", () => {
     );
   });
 
+  it("refuses a non-canonical encoding of the same bytes", () => {
+    const sealed = seal(ring, CONTEXT, "s3cr3t");
+    const last = sealed.length - 1;
+    // Changing the unused low bits of the last character keeps the decoded bytes the same.
+    const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    const index = alphabet.indexOf(sealed[last] as string);
+    const sibling = alphabet[index ^ 1] as string;
+    const changed = sealed.slice(0, last) + sibling;
+    expect(code(() => openBytes(ring, CONTEXT, changed))).toBe("MALFORMED");
+  });
+
   it("refuses a sealed value changed anywhere", () => {
     const sealed = seal(ring, CONTEXT, "s3cr3t");
     fc.assert(

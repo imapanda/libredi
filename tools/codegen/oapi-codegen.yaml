@@ -15,6 +15,6 @@ generate:
 # have. Their schemas are still generated. Add the dependency when connectors start calling them.
 output-options:
   skip-prune: true
-  exclude-tags: [auth, messages, configuration]
+  exclude-tags: [auth, messages, configuration, usage]
 compatibility:
   always-prefix-enum-values: true
