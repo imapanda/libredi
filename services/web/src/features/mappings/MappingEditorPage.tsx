@@ -1,0 +1,217 @@
+import { useEffect, useId, useMemo, useState } from "react";
+import type { Document } from "yaml";
+import { PageHeading } from "../../PageHeading.tsx";
+import { contextValues, forEachChain, type PathTree, pathTree, suggest } from "./completion.ts";
+import {
+  changeField,
+  changeFixture,
+  type FieldChange,
+  fieldRows,
+  fixtures,
+  mappingData,
+  parseMapping,
+  runnable,
+  serializeMapping,
+  validateMapping,
+} from "./document.ts";
+// A copy of contracts/mapping/examples/order-to-csv.mapping.yaml: the image is built without contracts/.
+import example from "./example.mapping.yaml?raw";
+import { FieldPanel, FieldTable } from "./FieldTable.tsx";
+import { useMappingsText } from "./messages.ts";
+import { PreviewPanel } from "./PreviewPanel.tsx";
+import { createPreviewRunner, type PreviewRunner } from "./preview.ts";
+import { localFileStore, type MappingStore } from "./store.ts";
+import "./mappings.css";
+
+interface Open {
+  readonly name: string;
+  readonly document: Document;
+  readonly changed: boolean;
+}
+
+/**
+ * The mapping editor: open a mapping, review and change its fields, see the fixtures run as it
+ * changes, and keep the result. `store` and `runner` are given by the tests; the page uses a local
+ * file and a Web Worker otherwise.
+ */
+export function MappingEditorPage({
+  store: givenStore,
+  runner: givenRunner,
+}: {
+  store?: MappingStore;
+  runner?: PreviewRunner;
+}) {
+  const mt = useMappingsText();
+  const id = useId();
+  const store = useMemo(() => givenStore ?? localFileStore(), [givenStore]);
+  const runner = useMemo(() => givenRunner ?? createPreviewRunner(), [givenRunner]);
+  useEffect(() => () => runner.close(), [runner]);
+
+  const [open, setOpen] = useState<Open | undefined>();
+  const [fileError, setFileError] = useState<string | undefined>();
+  const [selected, setSelected] = useState<string | undefined>();
+
+  const data = useMemo(() => (open ? mappingData(open.document) : undefined), [open]);
+  const problems = useMemo(() => (data ? validateMapping(data) : []), [data]);
+  const rows = useMemo(() => (data ? fieldRows(data) : []), [data]);
+  const cases = useMemo(() => (data ? fixtures(data) : []), [data]);
+  const mapping = useMemo(() => (data ? runnable(data) : undefined), [data]);
+  const low = useMemo(
+    () => new Set(rows.filter((row) => row.confidence === "low").map((row) => row.key)),
+    [rows],
+  );
+  const row = rows.find((candidate) => candidate.key === selected);
+
+  // Completion of the input paths: the names of the input of the first fixture, from where the
+  // field being edited reads it (inside the forEach around it).
+  const input = cases[0]?.input;
+  const root = useMemo(() => pathTree(input === undefined ? [] : [input]), [input]);
+  const chain = useMemo(() => (row ? forEachChain(rows, row.path) : []), [rows, row]);
+  const [inside, setInside] = useState<PathTree>();
+  useEffect(() => {
+    if (input === undefined || chain.length === 0) return;
+    let current = true;
+    void contextValues(input, chain).then((values) => {
+      if (current) setInside(pathTree(values));
+    });
+    return () => {
+      current = false;
+    };
+  }, [input, chain]);
+  const here = chain.length === 0 ? root : inside;
+  const complete =
+    input === undefined || here === undefined
+      ? undefined
+      : (text: string, caret: number, explicit: boolean) =>
+          suggest(text, caret, here, root, explicit);
+
+  const load = (name: string, text: string) => {
+    const parsed = parseMapping(text);
+    if (!parsed.ok) {
+      setFileError(mt("mappings.file.notYaml", { message: parsed.message }));
+      return;
+    }
+    setFileError(undefined);
+    setSelected(undefined);
+    setOpen({ name, document: parsed.document, changed: false });
+  };
+  const change = (next: (document: Document) => Document) =>
+    setOpen((current) =>
+      current === undefined
+        ? current
+        : { ...current, document: next(current.document), changed: true },
+    );
+
+  return (
+    <section className="mapping-editor">
+      <PageHeading title="nav.mappings" />
+      <p>{mt("mappings.intro")}</p>
+      <p className="hint">{mt("mappings.file.storage")}</p>
+      <div className="toolbar">
+        <button
+          type="button"
+          onClick={() => {
+            store.open().then(
+              (file) => file && load(file.name, file.text),
+              () => setFileError(mt("mappings.file.unreadable")),
+            );
+          }}
+        >
+          {mt("mappings.file.open")}
+        </button>
+        <button type="button" onClick={() => load("order-to-csv.mapping.yaml", example)}>
+          {mt("mappings.file.example")}
+        </button>
+        {open && (
+          <button
+            type="button"
+            onClick={() => {
+              void store
+                .save({ name: open.name, text: serializeMapping(open.document) })
+                .then(() => setOpen((current) => current && { ...current, changed: false }));
+            }}
+          >
+            {mt("mappings.file.download")}
+          </button>
+        )}
+      </div>
+      {fileError !== undefined && (
+        <p role="alert" className="field-error">
+          {fileError}
+        </p>
+      )}
+      {open === undefined || data === undefined || mapping === undefined ? (
+        <p>{mt("mappings.empty")}</p>
+      ) : (
+        <>
+          <p>
+            {mt("mappings.file.name", { name: open.name })}
+            {open.changed && (
+              <>
+                {" "}
+                <span className="badge">{mt("mappings.file.unsaved")}</span>
+              </>
+            )}
+          </p>
+          <p>
+            {mt("mappings.summary", {
+              name: typeof data["name"] === "string" ? data["name"] : open.name,
+              version: String(data["version"] ?? "?"),
+              fields: String(rows.length),
+              low: String(low.size),
+            })}
+          </p>
+          <div role="status" aria-labelledby={`${id}-contract`}>
+            {problems.length === 0 ? (
+              <p id={`${id}-contract`} className="preview-pass">
+                {mt("mappings.valid")}
+              </p>
+            ) : (
+              <>
+                <p id={`${id}-contract`} className="field-error">
+                  {mt("mappings.invalid")}
+                </p>
+                <ul>
+                  {problems.map((problem) => (
+                    <li key={`${problem.where}:${problem.message}`}>
+                      {mt("mappings.problem", {
+                        where:
+                          problem.where === "" ? mt("mappings.problem.document") : problem.where,
+                        message: problem.message,
+                      })}
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
+          </div>
+          <div className="mapping-columns">
+            <div>
+              <FieldTable rows={rows} selected={selected} onSelect={setSelected} />
+              {row && (
+                <FieldPanel
+                  key={row.key}
+                  row={row}
+                  onChange={(fieldChange: FieldChange) =>
+                    change((document) => changeField(document, row.path, fieldChange))
+                  }
+                  onClose={() => setSelected(undefined)}
+                  {...(complete === undefined ? {} : { complete })}
+                />
+              )}
+            </div>
+            <PreviewPanel
+              mapping={mapping}
+              fixtures={cases}
+              lowConfidence={low}
+              runner={runner}
+              onChangeFixture={(index, part, value) =>
+                change((document) => changeFixture(document, index, part, value))
+              }
+            />
+          </div>
+        </>
+      )}
+    </section>
+  );
+}

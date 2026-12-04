@@ -1,11 +1,13 @@
-import { readdirSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { validate } from "@libredi/edifact";
+import { parseInterchanges, readMessage, validate } from "@libredi/edifact";
 import { corpusRegistries } from "@libredi/edifact/testing/corpus-registry";
 import { compileMapping, diffJson } from "@libredi/mapping";
 import { createMappingPool } from "@libredi/mapping/pool";
+import Ajv2020 from "ajv/dist/2020.js";
+import addFormats from "ajv-formats";
 import { afterAll, describe, expect, it } from "vitest";
 import { loadFlow } from "./flow.ts";
 import { convertInbound, convertOutbound } from "./pipeline.ts";
@@ -17,6 +19,24 @@ import { convertInbound, convertOutbound } from "./pipeline.ts";
  */
 
 const flows = fileURLToPath(new URL("../../../examples/flows/", import.meta.url));
+
+/** The canonical schemas of contracts/canonical/v1, by document type. */
+const canonical = (() => {
+  const folder = fileURLToPath(new URL("../../../contracts/canonical/v1/", import.meta.url));
+  const load = (file: string) => JSON.parse(readFileSync(`${folder}${file}.schema.json`, "utf8"));
+  const ajv = new Ajv2020({ strict: true, allErrors: true });
+  addFormats(ajv);
+  ajv.addSchema(load("common"));
+  const files = {
+    order: "order",
+    orderResponse: "order-response",
+    despatchAdvice: "despatch-advice",
+    invoice: "invoice",
+  };
+  return Object.fromEntries(
+    Object.entries(files).map(([type, file]) => [type, ajv.compile(load(file))]),
+  );
+})();
 const names = readdirSync(flows, { withFileTypes: true })
   .filter((entry) => entry.isDirectory())
   .map((entry) => entry.name);
@@ -25,8 +45,15 @@ describe("the reference flows", () => {
   const pool = createMappingPool({ size: 2 });
   afterAll(() => pool.close());
 
-  it("are the three of the roadmap", () => {
-    expect(names.sort()).toEqual(["csv-to-desadv", "csv-to-ordrsp", "orders-to-csv"]);
+  it("are the six of the examples", () => {
+    expect(names.sort()).toEqual([
+      "csv-to-desadv",
+      "csv-to-ordrsp",
+      "desadv-to-csv",
+      "invoic-to-csv",
+      "orders-to-csv",
+      "ordrsp-to-csv",
+    ]);
   });
 
   describe.each(names)("%s", (name) => {
@@ -41,6 +68,25 @@ describe("the reference flows", () => {
           expect(diffJson(fixture.expected, output), `${mapping.name}: ${fixture.name}`).toEqual(
             [],
           );
+        }
+      }
+    });
+
+    it("gives a valid canonical document for each inbound fixture", async () => {
+      const flow = await loadFlow(path);
+      if (flow.direction !== "inbound") return;
+      const partner = compileMapping(flow.mappings[0] as Parameters<typeof compileMapping>[0]);
+      for (const fixture of flow.fixtures) {
+        const bytes = await readFile(resolve(flow.folder, fixture.input as string));
+        for (const interchange of parseInterchanges(bytes).interchanges) {
+          for (const item of interchange.items) {
+            if (item.kind !== "message") continue;
+            const document = await partner.run(readMessage(item, corpusRegistries));
+            const check = canonical[document["documentType"] as string];
+            expect(check, fixture.name).toBeDefined();
+            check?.(document);
+            expect(check?.errors ?? [], fixture.name).toEqual([]);
+          }
         }
       }
     });

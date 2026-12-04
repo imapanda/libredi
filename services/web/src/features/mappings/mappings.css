@@ -1,0 +1,256 @@
+/* The mapping editor. Colours of tokens and marks meet WCAG AA on the surface in both themes;
+ * nothing is told by colour alone (a low confidence also has its word). */
+.mapping-editor {
+  --token-string: #1d6b2f;
+  --token-number: #8a4b00;
+  --token-variable: #7b2ea8;
+  --token-function: #0b5cad;
+  --token-keyword: #a4161a;
+  --token-comment: #4d5560;
+  --low-bg: #fff3cd;
+  --low-border: #8a6100;
+  --error-mark: #f8c9c9;
+}
+
+:root[data-theme="dark"] .mapping-editor {
+  --token-string: #8ddb9b;
+  --token-number: #f5b971;
+  --token-variable: #d6a7f5;
+  --token-function: #6cb4ff;
+  --token-keyword: #ff8a8a;
+  --token-comment: #a9b1bc;
+  --low-bg: #3d3210;
+  --low-border: #e0b84c;
+  --error-mark: #6b2020;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .mapping-editor {
+    --token-string: #8ddb9b;
+    --token-number: #f5b971;
+    --token-variable: #d6a7f5;
+    --token-function: #6cb4ff;
+    --token-keyword: #ff8a8a;
+    --token-comment: #a9b1bc;
+    --low-bg: #3d3210;
+    --low-border: #e0b84c;
+    --error-mark: #6b2020;
+  }
+}
+
+.mapping-editor .toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.mapping-columns {
+  display: grid;
+  gap: var(--space-4);
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+}
+
+@media (max-width: 70rem) {
+  .mapping-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.table-scroll {
+  overflow-x: auto;
+}
+
+.field-table .depth-1 {
+  padding-inline-start: calc(var(--space-2) + 1rem);
+}
+.field-table .depth-2 {
+  padding-inline-start: calc(var(--space-2) + 2rem);
+}
+.field-table .depth-3,
+.field-table .depth-4 {
+  padding-inline-start: calc(var(--space-2) + 3rem);
+}
+
+.field-table tr.selected {
+  background: var(--color-surface);
+}
+
+tr.confidence-low {
+  background: var(--low-bg);
+  box-shadow: inset 4px 0 0 var(--low-border);
+}
+
+.confidence {
+  display: inline-block;
+  padding: 0 var(--space-1);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  font-size: 0.875rem;
+}
+
+.confidence-low {
+  border-color: var(--low-border);
+  font-weight: 600;
+}
+
+.badge {
+  padding: 0 var(--space-1);
+  border: 1px solid var(--color-accent);
+  border-radius: var(--radius);
+  font-size: 0.875rem;
+}
+
+.link-button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--color-accent);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.expression-code,
+.preview-output,
+.diff-table code {
+  font-family: var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.token-string {
+  color: var(--token-string);
+}
+.token-number {
+  color: var(--token-number);
+}
+.token-variable {
+  color: var(--token-variable);
+}
+.token-function {
+  color: var(--token-function);
+}
+.token-keyword {
+  color: var(--token-keyword);
+  font-weight: 600;
+}
+.token-comment {
+  color: var(--token-comment);
+  font-style: italic;
+}
+
+/* The text area is transparent over its coloured copy: both must lay out the text the same way. */
+.expression-editor {
+  position: relative;
+}
+
+.expression-layer,
+.expression-input {
+  margin: 0;
+  padding: var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  font-family: var(--font-mono);
+  font-size: 0.9375rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 2;
+}
+
+.expression-layer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  background: var(--color-bg);
+  color: var(--color-text);
+  pointer-events: none;
+}
+
+.expression-input {
+  position: relative;
+  display: block;
+  width: 100%;
+  resize: vertical;
+  background: transparent;
+  color: transparent;
+  caret-color: var(--color-text);
+}
+
+.expression-input::selection {
+  background: var(--color-accent);
+  color: var(--color-accent-text);
+}
+
+.expression-error {
+  background: var(--error-mark);
+  color: inherit;
+  text-decoration: underline wavy var(--color-danger);
+}
+
+.field-error {
+  color: var(--color-danger);
+}
+
+.preview-pass {
+  font-weight: 600;
+}
+
+.field-panel {
+  margin-block: var(--space-3);
+  padding: var(--space-3);
+  border: 2px solid var(--color-accent);
+  border-radius: var(--radius);
+}
+
+.field-panel input,
+.field-panel select,
+.json-field textarea {
+  width: 100%;
+}
+
+.field-panel label,
+.json-field label {
+  display: block;
+}
+
+.json-field textarea {
+  font-family: var(--font-mono);
+}
+
+.preview-columns {
+  display: grid;
+  gap: var(--space-3);
+  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+}
+
+.preview-output {
+  max-height: 24rem;
+  overflow: auto;
+  padding: var(--space-2);
+  background: var(--color-surface);
+  border-radius: var(--radius);
+}
+
+/* The names offered under an expression: a list the arrows move in, the chosen one outlined. */
+.completion {
+  max-height: 12rem;
+  margin: var(--space-1) 0 0;
+  padding: var(--space-1) 0;
+  overflow-y: auto;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  background: var(--color-bg);
+  font-family: var(--font-mono);
+}
+
+.completion [role="option"] {
+  padding: 0 var(--space-2);
+  cursor: pointer;
+}
+
+.completion [role="option"][aria-selected="true"] {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+  background: var(--color-surface);
+}
