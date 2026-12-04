@@ -167,6 +167,7 @@ jobs:
     outputs:
       workspace: ${{ steps.plan.outputs.workspace }}
       compose: ${{ steps.plan.outputs.compose }}
+      database: ${{ steps.plan.outputs.database }}
       chaos: ${{ steps.plan.outputs.chaos }}
       ts-services: ${{ steps.plan.outputs.ts-services }}
       connectors: ${{ steps.plan.outputs.connectors }}
@@ -202,6 +203,7 @@ jobs:
               - 'packages/api-client/**'
               - 'packages/contracts/**'
               - 'packages/mapping/**'
+              - 'packages/alerts/**'
               - 'services/api/**'
             worker:
               - *ts-shared
@@ -267,6 +269,11 @@ jobs:
               - 'pnpm-workspace.yaml'
               - 'packages/archive/**'
               - 'scripts/test-archive-s3.sh'
+            database:
+              - *ts-shared
+              - 'infra/postgres/**'
+              - 'packages/db/**'
+              - 'scripts/test-database.sh'
             # What the engine's fuzzing reads or runs on: the engine, its samples and registries.
             fuzz:
               - '.github/workflows/ci.yml'
@@ -308,11 +315,12 @@ jobs:
         run: |
           # A manual run has no base to compare with: check everything.
           if [ "$EVENT" = workflow_dispatch ]; then
-            CHANGES='["workspace","compose","api","worker","translator","mcp","web","connectors","chaos","fuzz","einvoice","performance","archive-s3","observability"]'
+            CHANGES='["workspace","compose","database","api","worker","translator","mcp","web","connectors","chaos","fuzz","einvoice","performance","archive-s3","observability"]'
           fi
           {
             echo "workspace=$(jq 'any(.[]; . == "workspace")' <<< "$CHANGES")"
             echo "compose=$(jq 'any(.[]; . == "compose")' <<< "$CHANGES")"
+            echo "database=$(jq 'any(.[]; . == "database")' <<< "$CHANGES")"
             echo "chaos=$(jq 'any(.[]; . == "chaos")' <<< "$CHANGES")"
             echo "connectors=$(jq 'any(.[]; . == "connectors")' <<< "$CHANGES")"
             echo "archive-s3=$(jq 'any(.[]; . == "archive-s3")' <<< "$CHANGES")"
@@ -596,6 +604,27 @@ jobs:
       - name: The conformance suite through the AWS SDK against versitygw
         run: scripts/test-archive-s3.sh
 
+  database:
+    name: Database (migrations on PostgreSQL)
+    needs: changes
+    if: needs.changes.outputs.database == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --filter "@libredi/db..."
+      - name: Migrations, constraints and numbering on the image of infra/postgres
+        run: scripts/test-database.sh
+
   compose:
     name: Compose (3 workers)
     needs: changes
@@ -652,6 +681,7 @@ jobs:
       - performance
       - typescript-service
       - connectors
+      - database
       - chaos
       - archive-s3
       - compose
