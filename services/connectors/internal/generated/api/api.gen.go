@@ -1074,8 +1074,11 @@ type NewPartner struct {
 
 // Partner defines model for Partner.
 type Partner struct {
-	Active      bool                `json:"active"`
-	CreatedAt   time.Time           `json:"createdAt"`
+	Active    bool      `json:"active"`
+	CreatedAt time.Time `json:"createdAt"`
+
+	// Environment The environment the partner belongs to.
+	Environment string              `json:"environment"`
 	Id          string              `json:"id"`
 	Identifiers []PartnerIdentifier `json:"identifiers"`
 	Name        string              `json:"name"`

@@ -129,13 +129,16 @@ records it the same way. Its `endpointId` gives the direction: a file from an en
 is inbound, from an endpoint of the ERP (no partner) outbound, such as a shipping CSV that becomes a
 DESADV; without an endpoint, inbound. Archive, duplicate keys and
 records are in memory until `@libredi/archive`, `@libredi/duplicates` and the M3 schema plug in.
-Configuration (`/partners`, `/environments/{environment}/endpoints`, `/mappings` and their
-versions, `/environments/{environment}/flows`) is read by any token and changed by an admin. A
+Configuration (`/environments/{environment}/partners`, `/environments/{environment}/endpoints`,
+`/mappings` and their versions, `/environments/{environment}/flows`) is read by any token and
+changed by an admin, each in the environments of the token. Partners belong to one environment, so
+an admin of test never sees nor changes the identifiers that attribute production's files. A
 mapping version is checked against `contracts/mapping` and compiled when it is added, and never
 changes. Flows are edited in `test` only: `POST /environments/test/flows/{id}/promotion` runs the
-fixtures of every mapping of the flow and copies it to `production` (its endpoints found there by
-name), or answers 422 with the report when a fixture fails or a field has low confidence. Fixtures run
-in the worker threads of `@libredi/mapping/pool` (one worker, 1 s per fixture, 128 MiB), so a
+fixtures of every mapping of the flow and copies it to `production` (its endpoints and partner
+found there by name, the partner copied there when production has none of that name), or
+answers 422 with the report when a fixture fails or a field has low confidence. Fixtures run in the
+worker threads of `@libredi/mapping/pool` (one worker, 1 s per fixture, 128 MiB), so a
 mapping that loops or fills its heap fails its fixture and the api keeps answering. All of it is
 in memory until the M3 schema lands.
 `POST /environments/{environment}/endpoints/{id}/test` (operator role) tests the connection to an
