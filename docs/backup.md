@@ -2,7 +2,7 @@
 
 How to back up and restore what Libredi keeps today on one machine: the PostgreSQL database of the
 [Compose stack](install.md#the-stack-with-docker-compose), and the folder of a filesystem archive
-when you have one (`@libredi/archive`, in review in #229). Two scripts do it; the
+when you have one (`@libredi/archive`). Two scripts do it; the
 acceptance test of the stack (`scripts/smoke-compose.sh`) runs a backup and a restore in CI.
 
 ## Back up
