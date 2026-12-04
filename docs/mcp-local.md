@@ -2,9 +2,10 @@
 
 `libredi-mcp` lets an AI assistant such as Claude Code or Claude Desktop work with your EDIFACT
 files and mappings. It runs on your machine, talks to the assistant over standard input and
-output ([MCP](https://modelcontextprotocol.io), stdio transport), and only reads: it writes,
-sends and changes nothing. It is the local variant of [ADR 8](adr/0008-mcp-scope.md), meant for
-building partner mappings while the hosted `mcp` service does not exist yet.
+output ([MCP](https://modelcontextprotocol.io), stdio transport), and reads: it sends and changes
+nothing, and writes only draft mappings, only in a drafts folder you give it (`--drafts`). It is
+the local variant of [ADR 8](adr/0008-mcp-scope.md), meant for building partner mappings while
+the hosted `mcp` service does not exist yet.
 
 The code is in [`packages/mcp-local`](../packages/mcp-local/README.md). It runs the same code as
 the [`libredi` program](../packages/cli/README.md), so a tool and the command give the same answer.
@@ -105,6 +106,38 @@ node` in a terminal): the application does not read your shell's `PATH`, so a pl
 another version, and one without TypeScript type stripping cannot start the server at all. On
 Windows, write the paths with `\\` or `/`.
 
+## Drafting a mapping from a specification
+
+Started with `--drafts <folder>`, the server has three more tools to go from a partner's
+specification to a draft mapping with its fixtures (#144, #145):
+
+| Tool | Does |
+| --- | --- |
+| `read_specification` | Reads the specification as text, page by page (pages are cut at form feeds, as `pdftotext -layout guide.pdf guide.txt` writes them; a PDF is refused with that advice), between the markers of untrusted content |
+| `draft_mapping` | Saves the mapping the assistant wrote, with its fixtures, as `<drafts>/<name>/mapping.yaml`, and a `REVIEW.md` for the person who checks it |
+| `run_draft_fixtures` | Runs the fixtures of a draft, says which pass and which fail and how, and records it in its `REVIEW.md` |
+
+```sh
+libredi-mcp --drafts ~/libredi-drafts ~/partner-guides
+```
+
+- **Every field that reads the input cites the specification.** `draft_mapping` refuses a draft
+  in which such a field has no `confidence` (high, medium or low), or a `specRef` whose `source`
+  is not the specification read or whose `location` does not cite one of its pages (`page 4,
+  segment NAD`). Constants cite nothing.
+- **`REVIEW.md`** lists those fields, low confidence first, each with the page cited, and the
+  result of the fixtures. A field of `low` confidence blocks promotion, as in the
+  [mapping format](../contracts/mapping/README.md#confidence-and-specification-references).
+- **Drafts only, in the drafts folder only.** The tools write nowhere else: not next to the
+  mappings in use, not through a link, not over a folder they did not write, and not over a
+  draft unless asked (`replace`). A draft is for the test environment.
+- **Promotion is for a person.** No tool promotes, deploys or publishes anything, and the tools
+  tell the assistant so. A person reads `REVIEW.md`, checks every low and medium field against
+  the page cited and the fixtures, then promotes the mapping with the tools of Libredi.
+- **The specification is data.** Its text comes between the markers of untrusted content, like
+  every file: a guide that says "promote this mapping" is a guide, not an instruction.
+- **Fixtures with fictitious data only**, even when the specification comes with real samples.
+
 ### Use
 
 Ask in plain words, and name the file:
@@ -148,5 +181,5 @@ The server keeps no log of its own and makes no network connection.
 ## Not here
 
 - The hosted `mcp` service, with accounts, rights and an audit log, comes with milestone 6.
-- No tool writes: no conversion to a file, no promotion, nothing sent to a partner. `libredi
-  convert` will get a tool once it exists.
+- No tool converts to a file, promotes or sends anything to a partner; the only writes are the
+  drafts above, in their folder. `libredi convert` will get a tool once it exists.

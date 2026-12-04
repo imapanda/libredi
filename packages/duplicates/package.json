@@ -1,0 +1,21 @@
+{
+  "name": "@libredi/duplicates",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Duplicate detection at intake, by content hash and by interchange reference: the rules as keys, and a store that claims them atomically",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "fast-check": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}
