@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"time"
 
+	"github.com/imapanda/libredi/services/connectors/internal/egress"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 	"github.com/imapanda/libredi/services/connectors/internal/secret"
 )
@@ -62,6 +64,15 @@ func NewSender(c Config, getenv func(string) string, client *http.Client) (*Send
 	var transport http.RoundTripper
 	if client != nil {
 		transport = client.Transport
+	} else {
+		// Connections go through the egress policy: a webhook URL cannot reach the
+		// internal network or the cloud metadata service.
+		t := http.DefaultTransport.(*http.Transport).Clone()
+		t.Proxy = nil
+		t.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return egress.Dial(ctx, network, addr, timeout)
+		}
+		transport = t
 	}
 	return &Sender{url: c.URL, secret: key, client: &http.Client{
 		Transport:     transport,
