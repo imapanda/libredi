@@ -1,0 +1,74 @@
+# Test bench for the evaluation of OpenAS2 (docs/adr/0013-as2-gateway.md). Not part of
+# the Libredi deployment. Run it with scripts/run-all.sh, under the heavy-work lock.
+#
+# - oas2: OpenAS2 4.15.0, station LIBREDI, built from its tagged commit.
+# - gosync, goasync, gosyncz, goasyncz, goslow: the AS2 prototype of Libredi (#342,
+#   cmd/as2-interop), one station per variant (synchronous or asynchronous MDN, with or
+#   without compression); goslow is reached through a proxy at 5 MB/s, for the restart test.
+# - tools: the OpenSSL partner (openssl cms, curl), its capture server, and the slow proxies.
+name: libredi-as2-eval
+
+x-go: &go
+  image: alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
+  volumes:
+    - ./run/bin/as2-interop:/usr/local/bin/as2-interop:ro
+    - ./run/certs:/certs:ro
+    - ./run/files:/files:ro
+
+services:
+  oas2:
+    build: ./openas2
+    image: libredi-as2-eval/openas2:4.15.0
+    environment:
+      OPENAS2_PROPERTIES_FILE: /opt/openas2/config/openas2.properties
+    volumes:
+      - ./run/oas2-config:/opt/openas2/config
+      - ./run/oas2-data:/opt/openas2/data
+    stop_grace_period: 30s
+
+  gosync:
+    <<: *go
+    command: >-
+      as2-interop -self GOSYNC -cert /certs/gosync.pem -key /certs/gosync.key
+      -partner LIBREDI,http://oas2:10080,/certs/libredi.pem,http://oas2:10081
+      -out /data/in
+  goasync:
+    <<: *go
+    command: >-
+      as2-interop -self GOASYNC -cert /certs/goasync.pem -key /certs/goasync.key
+      -partner LIBREDI,http://oas2:10080,/certs/libredi.pem,http://oas2:10081
+      -async-url http://goasync:8081/ -out /data/in
+  gosyncz:
+    <<: *go
+    command: >-
+      as2-interop -self GOSYNCZ -cert /certs/gosyncz.pem -key /certs/gosyncz.key
+      -partner LIBREDI,http://oas2:10080,/certs/libredi.pem,http://oas2:10081
+      -out /data/in
+  goasyncz:
+    <<: *go
+    command: >-
+      as2-interop -self GOASYNCZ -cert /certs/goasyncz.pem -key /certs/goasyncz.key
+      -partner LIBREDI,http://oas2:10080,/certs/libredi.pem,http://oas2:10081
+      -async-url http://goasyncz:8081/ -out /data/in
+  goslow:
+    <<: *go
+    command: >-
+      as2-interop -self GOSLOW -cert /certs/goslow.pem -key /certs/goslow.key
+      -partner LIBREDI,http://tools:9001,/certs/libredi.pem,http://oas2:10081
+      -out /data/in
+
+  tools:
+    build: ./tools
+    image: libredi-as2-eval/tools:1
+    command:
+      - sh
+      - -c
+      - >-
+        slowproxy.py 9000 goslow 8080 5000000 &
+        slowproxy.py 9001 oas2 10080 5000000 &
+        exec capture.py 8080
+    volumes:
+      - ./run/certs:/certs:ro
+      - ./run/files:/files:ro
+      - ./run/capture:/capture
+      - ./scripts:/scripts:ro
