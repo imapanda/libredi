@@ -1,7 +1,7 @@
 // Reads EDIFACT files with StAEDI (https://github.com/xlate/staedi, Apache-2.0), an independent
 // Java implementation, and prints what it saw as one JSON line per file: the segments with their
 // elements, the errors it reported, and the exception that stopped it, if any. Libredi's engine is
-// then compared with it (packages/edifact/oracle/compare.ts). StAEDI is given no message schema
+// then compared with it (packages/edifact/oracle/oracle.ts). StAEDI is given no message schema
 // (those would come from the UN directories, which the repository does not hold: ADR 7), so it
 // checks the syntax and the envelopes: UNA, characters, UNB/UNH/UNT/UNZ counts and references.
 //
