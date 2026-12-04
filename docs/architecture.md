@@ -2,7 +2,8 @@
 
 > Status: **as built on 1 December 2026**, with what is in review marked by its pull request.
 > Decisions are recorded in [`docs/adr`](adr/); the decisions taken during the night of
-> 30 November are gathered in ADR 12 (in review), which this page does not repeat.
+> 30 November are gathered in [ADR 12](adr/0012-message-flow-between-services.md), which this
+> page does not repeat.
 
 ## Core concepts
 

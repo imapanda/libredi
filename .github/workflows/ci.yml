@@ -202,6 +202,7 @@ jobs:
               - 'packages/api-client/**'
               - 'packages/contracts/**'
               - 'packages/mapping/**'
+              - 'packages/alerts/**'
               - 'services/api/**'
             worker:
               - *ts-shared
