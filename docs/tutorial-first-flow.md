@@ -4,13 +4,18 @@ From a clean machine to an EDIFACT order turned into the CSV file of an ERP, wit
 and one of the reference flows, then how to read and check the mapping that does the work. About
 twenty minutes. Everything here is fictitious: the parties, the products and the ERP.
 
+Every command and every output below was checked on `main` on 4 December 2026, against the real
+D.96A directory. Nothing here needs Docker or a database: the command line works on files, and the
+console runs from the clone with an api in memory.
+
 You will:
 
 1. install the command line;
 2. build the definitions of the UN/EDIFACT directory D.96A;
 3. check an ORDERS message;
 4. convert it to the order file of the ERP;
-5. read the mapping, run its fixtures, and see what a mistake looks like.
+5. read the mapping, run its fixtures, and see what a mistake looks like;
+6. open the same mapping in the console's editor, and watch its fixture as you change it.
 
 The [install guide](install.md) and the [CLI README](../packages/cli/README.md) have every option;
 this page takes one path through them.
@@ -187,8 +192,44 @@ FAIL an order of one line, with a contract reference
 Result: 1 of 1 fixture fails.
 ```
 
-The exit status is 1, and the difference names the field and what was expected. Put `AAA` back
+The exit status is 1 (pnpm adds a few lines of its own to say that the command failed), and the
+difference names the field and what was expected. Put `AAA` back
 (`git checkout examples/flows/orders-to-csv/orders.mapping.yaml`) and remove `orders.csv`.
+
+## 6. Review the mapping in the console
+
+The console has a mapping editor made for reviewing a mapping, often one drafted by an AI
+assistant: every field with its expression and how sure its author was, and the fixtures run in
+the browser, with the code of the translator, as you change it. It needs the api only to sign in.
+
+Create the `.env` file of the installation, with a first admin token, then start the api and the
+console, each in its own terminal:
+
+```bash
+scripts/init-env.sh
+LIBREDI_ADMIN_TOKEN=$(grep '^LIBREDI_ADMIN_TOKEN=' .env | cut -d= -f2) PORT=8080 \
+  pnpm --filter @libredi/api dev
+```
+
+```bash
+pnpm --filter @libredi/web dev
+```
+
+Open <http://localhost:5173>, paste the token (the value of `LIBREDI_ADMIN_TOKEN` in `.env`) and
+sign in. Then, in **Mappings**:
+
+1. *Open a mapping file*: `examples/flows/orders-to-csv/orders.mapping.yaml`. The page says
+   *45 fields, 0 with low confidence* and *The mapping follows the contract*, and the preview says
+   *The output is what the fixture expects*.
+2. Click the field `amount`, under `lines` and `unitPrice`. Its expression is checked as you type;
+   Ctrl+Space offers the names of the fixture's input at that place.
+3. Change `AAA` to `AAB`, as in step 5. The preview now shows *1 difference with what the fixture
+   expects*: `lines[0].unitPrice`, missing from the output.
+4. Put `AAA` back. *Download* saves the reviewed file; the console does not store mappings yet.
+
+The api keeps its tokens in memory: they are lost when it stops, and the bootstrap token of `.env`
+works for 24 hours. Stop both with Ctrl+C. The [console guide](console.md#mappings) describes the
+rest of the editor.
 
 ## Where next
 
