@@ -702,8 +702,8 @@ position in the terms of the registry (segment, tag, element, component counted 
 
 ## StAEDI as an oracle
 
-`scripts/staedi-oracle.sh` (and the CI job `EDIFACT oracle (StAEDI)`, when the engine, the samples,
-the reference flows or the oracle change) has [StAEDI](https://github.com/xlate/staedi) 1.26.7
+`scripts/staedi-oracle.sh` (and the workflow `StAEDI oracle`, every night and on demand, never as
+part of the checks of a pull request) has [StAEDI](https://github.com/xlate/staedi) 1.26.7
 (Apache-2.0), an EDIFACT reader written in Java by others, read the same files as the engine:
 
 - the sample corpus, valid and invalid;
@@ -719,12 +719,19 @@ and references of UNT, UNE and UNZ. `oracle/oracle.ts compare` puts both verdict
 segment and element (trailing empty components and elements aside). It reads each file in the
 encoding its UNB names (UNOC as ISO 8859-1, UNOW as UTF-8), as a receiver would configure it.
 
-Today 58 of the 64 files agree in full; the 6 others are the UNOW files, and each difference is
-listed with its reason in [`oracle/known-differences.json`](oracle/known-differences.json): all three
-are limits of StAEDI (no UNOW in its syntax 4 control schema, no character outside the Basic
-Multilingual Plane, and malformed UTF-8 replaced without a word). A difference that is not listed,
+When this was written, 59 of the 65 files agreed in full; the 6 others are the UNOW files, and
+each difference is listed with its reason in
+[`oracle/known-differences.json`](oracle/known-differences.json): all three are limits of StAEDI
+(no UNOW in its syntax 4 control schema, no character outside the Basic Multilingual Plane, and
+malformed UTF-8 replaced without a word). A difference that is not listed,
 or a listed one that no longer happens, fails the job. The jar is checked against its SHA-256 and
 runs in a JDK image pinned by digest, without network.
+
+StAEDI is under the Apache License 2.0, which the AGPL-3.0 of Libredi can use (the licence is in
+the jar, in `META-INF/maven/io.xlate/staedi/pom.xml`). It is a tool of the tests only: the jar is
+downloaded from Maven Central when the script runs, into `${XDG_CACHE_HOME:-~/.cache}/libredi`, and
+is neither committed nor shipped in a release or an image. `tools/staedi-oracle/Oracle.java` is
+Libredi's own code and only calls its public API.
 
 ## Benchmark
 
