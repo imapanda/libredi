@@ -80,7 +80,12 @@ describe.skipIf(TEST_DATABASE_URL === "")("the stores of the services", () => {
         .id,
     );
     partner = Number(
-      (await one("INSERT INTO api.partners (name) VALUES ('Sample Retail') RETURNING id")).id,
+      (
+        await one(
+          "INSERT INTO api.partners (environment_id, name) VALUES ($1, 'Sample Retail') RETURNING id",
+          [environment],
+        )
+      ).id,
     );
     flow = Number(
       (
@@ -149,6 +154,40 @@ describe.skipIf(TEST_DATABASE_URL === "")("the stores of the services", () => {
       expect(
         (await one("SELECT state, error FROM api.messages WHERE id = $1", [id])).error,
       ).toEqual({ code: "X", message: "No." });
+    });
+
+    it("reads a replay with the message it repeats and the mapping versions chosen for it", async () => {
+      const original = await message();
+      const replay = String(
+        (
+          await one(
+            "INSERT INTO api.messages (environment_id, direction, partner_id, flow_id, file_sha256, file_name, replay_of, replay_mapping_version_ids) SELECT environment_id, direction, partner_id, flow_id, file_sha256, file_name, id, '{7,9}' FROM api.messages WHERE id = $1 RETURNING id",
+            [original],
+          )
+        ).id,
+      );
+      expect(await as("libredi_worker", (client) => store.get(client, replay))).toMatchObject({
+        id: replay,
+        state: "received",
+        replayOf: original,
+        mappingVersionIds: ["7", "9"],
+      });
+      const seen = await as("libredi_worker", (client) => store.get(client, original));
+      expect(seen).not.toHaveProperty("replayOf");
+      expect(seen).not.toHaveProperty("mappingVersionIds");
+    });
+
+    it("moves a failed message to delivered when the late result of a resent delivery comes", async () => {
+      const id = await message();
+      const error = { code: "DELIVERY_FAILED", message: "The server refused the file." };
+      await as("libredi_worker", async (client) => {
+        await store.record(client, id, move("received", "failed", { error }));
+        expect(await store.record(client, id, move("failed", "delivered"))).toBe(true);
+      });
+      expect(await one("SELECT state, error FROM api.messages WHERE id = $1", [id])).toEqual({
+        state: "delivered",
+        error: null,
+      });
     });
 
     it("records the output of a run once, marks its files delivered, and says when all are", async () => {

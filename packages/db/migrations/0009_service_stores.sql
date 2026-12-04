@@ -29,13 +29,13 @@ GRANT UPDATE (revoked_at) ON api.tokens TO libredi_api;
 -- since an output can have several, each sent on its own.
 ALTER TABLE api.output_files ADD COLUMN delivered_at timestamptz;
 
--- The message as the worker sees it. `since` is when it entered its state; `run_started` when its
--- current run began (its intake, or its last replay), which tells this run's output from an
--- earlier one.
+-- The message as the worker sees it. `since` is when it entered its state. A replay is a message
+-- of its own (0008): `replay_of` is the message it repeats, and `mapping_version_ids` the versions
+-- chosen for it, which the worker runs instead of those of the flow.
 CREATE FUNCTION api.worker_message(p_message_id uuid)
 RETURNS TABLE (
   id uuid, environment text, direction text, flow_id bigint, partner_id bigint, state text,
-  file_sha256 text, file_name text, since timestamptz, run_started timestamptz
+  file_sha256 text, file_name text, since timestamptz, replay_of uuid, mapping_version_ids text[]
 )
 LANGUAGE sql STABLE
 SECURITY DEFINER
@@ -44,12 +44,12 @@ AS $$
   SELECT m.id, e.key, m.direction, m.flow_id, m.partner_id, m.state,
     encode(m.file_sha256, 'hex'), m.file_name,
     coalesce((SELECT max(t.at) FROM api.transitions t WHERE t.message_id = m.id), m.received_at),
-    coalesce((SELECT max(t.at) FROM api.transitions t WHERE t.message_id = m.id AND t.to_state = 'received'), m.received_at)
+    m.replay_of, m.replay_mapping_version_ids::text[]
   FROM api.messages m JOIN api.environments e ON e.id = m.environment_id
   WHERE m.id = p_message_id
 $$;
 
--- The files of the output of the current run of a message, if it has one.
+-- The files of the output of a message, if it has one: its latest output.
 CREATE FUNCTION api.worker_output_files(p_message_id uuid)
 RETURNS TABLE (sha256 text, file_name text, delivered boolean)
 LANGUAGE sql STABLE
@@ -59,8 +59,7 @@ AS $$
   SELECT encode(f.sha256, 'hex'), f.file_name, f.delivered_at IS NOT NULL
   FROM api.outputs o
   JOIN api.output_files f ON f.output_id = o.id
-  CROSS JOIN api.worker_message(p_message_id) w
-  WHERE o.message_id = p_message_id AND o.created_at >= w.run_started
+  WHERE o.message_id = p_message_id
     AND o.version = (SELECT max(o2.version) FROM api.outputs o2 WHERE o2.message_id = p_message_id)
   ORDER BY f.file_name
 $$;
@@ -93,7 +92,8 @@ BEGIN
 END
 $$;
 
--- The output of the current run, once: false when this run has one already. The files are
+-- The output of a message, once: false when it has one already (a replay is a new message, with
+-- outputs of its own). The files are
 -- archived objects ({"sha256": hex, "size": n, "fileName": name}).
 CREATE FUNCTION api.worker_record_output(p_message_id uuid, p_mapping_version_ids bigint[], p_files jsonb)
 RETURNS boolean
