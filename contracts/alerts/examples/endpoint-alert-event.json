@@ -1,0 +1,13 @@
+{
+  "type": "libredi.alert",
+  "version": 1,
+  "id": "9d1b6f3a2c4e5d7f8a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f",
+  "kind": "certificate-expiring",
+  "environment": "production",
+  "endpointId": "retail-ftps",
+  "since": "2026-12-01T03:00:00Z",
+  "notAfter": "2026-12-08T00:00:00Z",
+  "daysLeft": 7,
+  "link": "https://libredi.example.com/endpoints/retail-ftps",
+  "summary": "Production: the certificate of endpoint retail-ftps expires in 7 days, on 2026-12-08."
+}

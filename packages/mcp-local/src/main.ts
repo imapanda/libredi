@@ -3,20 +3,33 @@
 // tools may read files from; without one, the working directory. Standard output carries the
 // protocol, so messages for people go to standard error.
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
-import { createServer, Folders, ToolProblem } from "./server.ts";
+import { createServer, Drafts, Folders, ToolProblem } from "./server.ts";
 
-const args = process.argv.slice(2);
+const argv = process.argv.slice(2);
+// --drafts <folder>: where the draft tools may write. Without it, the server only reads.
+const at = argv.indexOf("--drafts");
+const draftsFolder = at === -1 ? undefined : argv[at + 1];
+const args = at === -1 ? argv : [...argv.slice(0, at), ...argv.slice(at + 2)];
 if (args.includes("--help") || args.includes("-h")) {
   console.error(
-    "Usage: libredi-mcp [folder...]\n\nA read-only MCP server over stdio for EDIFACT files and mappings. Its tools read files\nonly inside the folders given (default: the working directory). See docs/mcp-local.md.",
+    "Usage: libredi-mcp [--drafts <folder>] [folder...]\n\nAn MCP server over stdio for EDIFACT files and mappings. Its tools read files only inside the\nfolders given (default: the working directory). With --drafts, it may also save draft mappings in\nthat folder, and only there. See docs/mcp-local.md.",
   );
   process.exit(0);
 }
 
 try {
+  if (at !== -1 && (draftsFolder === undefined || draftsFolder.startsWith("--"))) {
+    throw new ToolProblem("--drafts needs the folder where drafts may be written.");
+  }
   const folders = await Folders.open(args.length > 0 ? args : ["."], process.cwd());
-  await createServer(folders).connect(new StdioServerTransport());
-  console.error(`libredi-mcp: reading files in ${folders.roots.join(", ")}`);
+  const drafts =
+    draftsFolder === undefined ? undefined : await Drafts.open(draftsFolder, process.cwd());
+  await createServer(folders, undefined, drafts === undefined ? {} : { drafts }).connect(
+    new StdioServerTransport(),
+  );
+  console.error(
+    `libredi-mcp: reading files in ${folders.roots.join(", ")}${drafts === undefined ? "" : `; writing drafts in ${drafts.root} only`}`,
+  );
 } catch (error) {
   console.error(`libredi-mcp: ${error instanceof ToolProblem ? error.message : String(error)}`);
   process.exit(2);
