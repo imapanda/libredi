@@ -1,11 +1,11 @@
 # 12. How a message flows between the services
 
-- Status: proposed
-- Date: 2026-12-01
+- Status: accepted
+- Date: 2026-12-04 (proposed on 2026-12-01)
 
-The founder accepts this ADR, amends it, or rejects it. Until then it records proposals. Each
-decision below is implemented in pull requests, some already merged into `main` and others in
-review, as the table says, and each can still be changed.
+The founder accepted this ADR on 2026-12-04, with the recommendations made in #325. Each decision
+below is implemented in the pull requests of the table, some merged into `main` when this was
+written and others still in review.
 
 | # | Decision | On `main` | In review |
 | --- | --- | --- | --- |
@@ -220,12 +220,18 @@ them, with the reasons and the figures, so that they can be reviewed together.
   together under load and under chaos.
 - The figures of ADR 10's objectives are in `docs/research/measurements-2026-12.md` (#348):
   95 % of orders delivered within 5 s at a steady 20 orders/s, met with one worker.
-- Open, outside this ADR:
-  - **the api's intake under a crash.** It records the message and sends its job in two
-    transactions, so a crash in between leaves a message without a job (#369). No chaos test kills
-    the api yet (decision 1);
-  - **`failed → delivered`** after a redriven delivery (decision 3), for the founder;
-  - **the ERP file names question**: one fixed name for every file gives `CONFLICT` (in the
-    decisions of #325);
-  - running several jobs at a time per worker;
-  - worker processes rather than threads for mappings (#247, decision 9).
+- Decided with this ADR, on 2026-12-04:
+  - **`failed → delivered`** after a redriven delivery (decision 3): a later `transport.result`
+    that reports the delivery moves the message from `failed` to `delivered`, and the audit log
+    records it. Replaying it would otherwise deliver the file twice;
+  - **a replay is a new message**, linked to the one it replays, never the same message moved
+    back to `received` (#98, #370);
+  - **one ERP file name per message** by default: one fixed name for every file gives
+    `CONFLICT`;
+  - **four jobs at a time per worker**;
+  - **`messageId` is optional in the job envelope**: each job type's schema says whether it needs
+    one, and the scheduled jobs (#263) have none;
+  - worker processes for mappings, on request (#247, decision 9).
+- Still open, outside this ADR: **the api's intake under a crash.** #376 records the message and
+  sends its job in one unit of work, and #379 does it in one PostgreSQL transaction; no chaos test
+  kills the api yet (decision 1).
