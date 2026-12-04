@@ -80,6 +80,8 @@ export interface LibrediApi {
   createToken(input: { body: Schemas["NewApiToken"] }, options?: CallOptions): Promise<Schemas["CreatedApiToken"]>;
   /** Revoke an API token. */
   revokeToken(input: { params: { id: string } }, options?: CallOptions): Promise<void>;
+  /** Usage counters per day, environment and direction. */
+  getUsage(input?: { query?: { from?: string; to?: string } }, options?: CallOptions): Promise<Schemas["UsageReport"]>;
 }
 
 export function bindOperations(transport: Transport): LibrediApi {
@@ -118,5 +120,6 @@ export function bindOperations(transport: Transport): LibrediApi {
     listTokens: (options) => transport.call({ method: "GET", path: "/tokens", statuses: [200] }, undefined, options),
     createToken: (input, options) => transport.call({ method: "POST", path: "/tokens", statuses: [201] }, input, options),
     revokeToken: (input, options) => transport.call({ method: "DELETE", path: "/tokens/{id}", statuses: [204] }, input, options),
+    getUsage: (input, options) => transport.call({ method: "GET", path: "/usage", statuses: [200] }, input, options),
   };
 }

@@ -42,6 +42,10 @@ Compose networks enforce the architecture: the `translator` shares a network wit
 only, so it cannot reach PostgreSQL; `postgres`, `worker` and `translator` have no Internet
 access; only `connectors` can reach partners. `scripts/smoke-compose.sh` checks this.
 
+The proxy listens on plain HTTP on `127.0.0.1`. The Compose profile `tls` (`COMPOSE_PROFILES=tls`) adds
+a second proxy with HTTPS and a certificate from Let's Encrypt; it is off by default and publishes
+nothing outside the machine until `LIBREDI_TLS_BIND` says so ([install guide](install.md#https-with-the-tls-profile)).
+
 Every container has a limit on memory (swap included), on CPU and on processes, so that one service
 cannot take the whole machine: 512 MiB and one CPU for `api`, `worker`, `mcp`, `web` and
 `sftp-gateway` (the budget at rest of the first three is 150 MiB,
@@ -62,11 +66,15 @@ containers have them.
 | `services/web` | The console: a React single-page app (Vite, TanStack Router and Query, the generated API client, English and French), built into static files that a small Node.js server on the service kit serves (`server/`: `/healthz`, the files, the page for every other path, security headers). The proxy sends it every path but `/api` and `/mcp`. |
 | `services/connectors` | Go service, with its own `go.mod` and `Dockerfile`. |
 | `packages/service-kit` | Shared runtime of the TypeScript services: `/healthz`, port handling, graceful shutdown. |
+| `packages/contracts` | Tests that check that the files in `contracts/` are valid, and the TypeScript types generated from them (`@libredi/contracts/canonical/v1`, `/api`, `/jobs`). Each service tests its own responses against the contracts. |
+| `packages/duplicates` | Duplicate detection at intake by content hash and by interchange reference: the rules as keys, claimed all or nothing in a store. See its [README](../packages/duplicates/README.md). |
 | `packages/contracts` | Tests that check that the files in `contracts/` are valid, and the TypeScript types generated from them (`@libredi/contracts/canonical/v1`, `/api`, `/jobs`), plus the OpenAPI document as data (`/openapi`). Each service tests its own responses against the contracts. |
 | `packages/api-client` | The TypeScript client of the REST API, generated from the OpenAPI contract: one typed method per operation, bearer token, request id, `traceparent`, timeouts, and an `ApiError` that carries the problem document. For the web console and the MCP server. |
 | `packages/edifact` | The UN/EDIFACT engine. Today: the tokenizer (bytes in, flat tokens out), the character sets UNOA, UNOB, UNOC and UNOW, the splitter that finds the messages of a file in constant memory, the tree of messages with positions and a memory budget, and the serializer (a parsed tree byte for byte, or built data with the service characters and character set it is given), with syntax version 4 (the repetition separator), the CONTRL acknowledgement (written from a validation, read and matched with what was sent), messages read as and built from the JSON documents of mappings (envelopes, counts and references from the settings of a flow), and the validator (the file, its envelopes and, against a registry, the structure and data of its messages, with plain-language errors, see [Validation errors](validation-errors.md)); tested against `samples/edifact`, with a benchmark. See its [README](../packages/edifact/README.md). |
+| `packages/archive` | The content-addressed archive: SHA-256 addresses, atomic write-once storage, a check on every read; filesystem and S3 backends, an in-memory one for tests, and the conformance suite every backend passes. See its [README](../packages/archive/README.md). |
 | `packages/cli` | The `libredi` program: `libredi inspect <file>` shows an EDIFACT file and what is wrong with it, as text or JSON, with documented exit codes; `libredi test <mapping>` runs the fixtures of a mapping in the sandbox; `libredi convert` converts a file through a flow; `libredi registry build` runs the registry generator. See its [README](../packages/cli/README.md). |
 | `packages/erp-formats` | The files ERPs import and export: CSV and fixed width written and read, JSON and XML written, from a format configuration (see [`contracts/erp-formats`](../contracts/erp-formats/README.md)), with positioned errors. See its [README](../packages/erp-formats/README.md). |
+| `packages/lifecycle` | The lifecycle of a message: its states and moves as types and data, refused at compile time and at run time. See its [README](../packages/lifecycle/README.md). |
 | `examples/flows` | The reference flows (ORDERS to CSV, CSV to ORDRSP, CSV to DESADV): mappings, ERP formats and fixtures that the CI runs end to end. See its [README](../examples/README.md). |
 | `packages/mapping` | The mapping runner: a pure evaluator of the mappings of `contracts/mapping` (also for the browser preview), and a pool of worker threads that sandboxes it with time, depth, sequence and memory limits. See its [README](../packages/mapping/README.md). |
 | `packages/mcp-local` | The local MCP server over stdio: read-only tools to inspect and validate EDIFACT files, test mappings and explain errors, over the `libredi` commands. See [Local MCP server](mcp-local.md). |
@@ -74,10 +82,10 @@ containers have them.
 | `packages/registry` | The registry generator ([docs](registry-generator.md)): downloads the UN/ECE directories, parses them into the EDIFACT definition registry of `contracts/registry/`, and checks the result. Tests use fictitious files only. |
 | `samples/edifact` | Fictitious EDIFACT interchanges with expected results, for the tokenizer, parser and validator. See its [README](../samples/edifact/README.md). |
 | `contracts/` | OpenAPI (`openapi/`), job JSON Schemas (`jobs/`), canonical documents (`canonical/`), the mapping format (`mapping/`), the ERP file formats (`erp-formats/`), the EDIFACT registry schema (`registry/`) and the partner overrides schema (`overrides/`), written before the code. See its [README](../contracts/README.md). |
-| `infra/postgres`, `infra/caddy` | Image of PostgreSQL with pgmq; configuration of the reverse proxy. |
+| `infra/postgres`, `infra/caddy` | Image of PostgreSQL with pgmq; image (Caddy built from its sources) and configuration of the reverse proxy. |
 | `compose.yaml`, `.env.example` | The stack on one machine. |
 | `tools/codegen` | Go module that pins the generators of the Go code (`oapi-codegen`, `go-jsonschema`). |
-| `scripts/` | `init-env.sh`, `new-admin-token.sh`, `check-pins.sh`, `check-derived-data.sh`, `generate-go.sh`, `smoke-image.sh`, `scan-image.sh`, `smoke-compose.sh`, `backup.sh`, `restore.sh`, `install.sh`. |
+| `scripts/` | `init-env.sh`, `new-admin-token.sh`, `check-pins.sh`, `check-derived-data.sh`, `generate-go.sh`, `smoke-image.sh`, `scan-image.sh`, `smoke-compose.sh`, `backup.sh`, `restore.sh`, `install.sh`, `smoke-postgres-image.sh`. |
 
 The `api` service runs Fastify with Zod schemas: it answers `GET /healthz` (liveness),
 `GET /readyz` (readiness, 503 while the database is unreachable) and `GET /openapi.json` (its
@@ -128,8 +136,13 @@ diagnosis as is, step by step, within 12 seconds, and records the test in the au
 reaches them at `LIBREDI_CONNECTORS_URL` (`http://connectors:8080` by default) with the shared
 service secret of the deployment, from `CONNECTORS_API_SECRET` or the file named by
 `CONNECTORS_API_SECRET_FILE`, the same as the connectors'. Without it, tests answer 503.
-The other services are stubs that answer `GET /healthz` only. Business logic comes with the
-milestones of the [roadmap](roadmap.md).
+`GET /usage?from=YYYY-MM-DD&to=YYYY-MM-DD` (admin) gives usage counters per UTC day, environment
+and direction (files received and duplicates, bytes archived, and later messages delivered and
+failed and translation time), with their totals, for the cost of 1,000 messages of ADR 10: counters
+only, in memory until the M3 schema has a table.
+The `mcp` service is the remote MCP server: read-only tools over the api, behind an API token
+([Remote MCP server](mcp-remote.md)). The other services are stubs that answer `GET /healthz`
+only. Business logic comes with the milestones of the [roadmap](roadmap.md).
 
 ## Commands
 
@@ -159,6 +172,7 @@ milestones of the [roadmap](roadmap.md).
 | `scripts/scan-image.sh api` | Scan that image for vulnerabilities with Grype (needs `docker`, `jq`, `curl`). |
 | `scripts/smoke-compose.sh` | The acceptance test: whole stack, three workers, routes, network isolation, pgmq, a backup restored. |
 | `scripts/backup.sh`, `scripts/restore.sh` | Back up and restore the database of the stack and a filesystem archive ([Backup and restore](backup.md)). |
+| `scripts/smoke-postgres-image.sh` | Build the PostgreSQL image, start it, check that a message goes through a pgmq queue. |
 
 Go, from `services/connectors`:
 
@@ -256,13 +270,39 @@ release and verified against a SHA-256 checksum. To upgrade, change the tag and 
 in [`infra/postgres/Dockerfile`](../infra/postgres/Dockerfile) and follow pgmq's
 `UPDATING.md`: the unversioned SQL install only supports a fresh database.
 
+## The reverse proxy image
+
+The `proxy` is Caddy built from its sources, not the image of Docker Hub: that one holds the binary
+of a release, whose compiled-in libraries (`golang.org/x/net`, ...) and Alpine packages are often
+fixed later, and the proxy is the one container that faces the network.
+[`infra/caddy/Dockerfile`](../infra/caddy/Dockerfile) builds the `main.go` and `go.mod` next to it
+(Caddy with the modules of its standard distribution, at the versions of `go.mod`), then copies the
+binary onto an Alpine that runs `apk upgrade`; `caddy version` runs during the build, and the
+binary keeps the one capability it needs, `cap_net_bind_service`, as a permitted capability, so it
+starts with `cap_drop: [ALL]`, `cap_add: [NET_BIND_SERVICE]` and `no-new-privileges`. To update
+Caddy, change its version in `go.mod` and run `go mod tidy` in `infra/caddy`; to take the fix of a
+library before Caddy does, `go get <module>@<version>` there. Dependabot proposes both, and the base
+images of the Dockerfile. `scripts/scan-image.sh proxy` fails on a high or critical vulnerability
+that has a fix, in the Compose job of the CI and every week.
+
+One exception is written down: `github.com/go-jose/go-jose/v3` is compiled in through Caddy's
+internal certificate authority (`smallstep/certificates`), and three advisories name it
+(GHSA-mgcc-cww5-fp2q, GHSA-4w3g-jfj2-cw2q, GHSA-vvm8-gf78-28g4: a denial of service or a panic on
+a crafted JWK, JWS or JWE) with no fixed version of v3: the fix is in v4, which smallstep does not
+use yet (`go.step.sm/crypto` 0.92 moves to it, but needs a `smallstep/certificates` newer than the
+0.30.2 that Caddy 2.11.9 requires, and the proxy no longer builds with it). The proxy never parses
+JOSE data from outside: it has no `acme_server`, its admin endpoint is off and its Caddyfile is
+ours; the internal authority of the `tls` profile only signs. So `allow-ghsas` of the dependency
+review in `ci.yml` lists these three advisories, and nothing else. Look at it again at each Caddy
+update, and remove the line when Caddy's go-jose is v4 only.
+
 ## Versions to bump together
 
 | Pin | Where |
 | --- | --- |
 | Node.js | `.nvmrc`, `engines.node` in `package.json`, the two `FROM` lines of each TypeScript `Dockerfile`, `--target=node26` in each service's `build` script, the major of `@types/node` in `pnpm-workspace.yaml`, `.devcontainer/devcontainer.json`, this page |
 | pnpm | `packageManager` and `engines.pnpm` in `package.json`, the `npm install` line of each TypeScript `Dockerfile`, `.devcontainer/devcontainer.json`, this page |
-| Go | `go.mod` of `services/connectors` and of `tools/codegen`, the build `FROM` line of `services/connectors/Dockerfile`, `.devcontainer/devcontainer.json`, this page |
+| Go | `go.mod` of `services/connectors`, `tools/codegen` and `infra/caddy`, the build `FROM` line of `services/connectors/Dockerfile` and of `infra/caddy/Dockerfile`, `.devcontainer/devcontainer.json`, this page |
 | Biome | the `catalog:` of `pnpm-workspace.yaml` and the `$schema` URL of `biome.json` |
 
 Dependabot proposes the Docker and npm updates and leaves the other places alone, so

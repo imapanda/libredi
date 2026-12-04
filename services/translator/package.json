@@ -12,6 +12,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@libredi/archive": "workspace:*",
     "@libredi/mapping": "workspace:*",
     "@libredi/service-kit": "workspace:*",
     "zod": "catalog:"

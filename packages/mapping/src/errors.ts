@@ -15,7 +15,13 @@ export type MappingErrorCode =
   /** The worker running the document went over its memory limit. */
   | "OUT_OF_MEMORY"
   /** The worker running the document stopped for another reason, or the pool was closed. */
-  | "WORKER_FAILED";
+  | "WORKER_FAILED"
+  /** The mapping is not shaped as contracts/mapping says: validate it against its schema first. */
+  | "INVALID_MAPPING"
+  /** The input is not JSON data: a function, a Map, a Date, a cycle, a number JSON cannot hold. */
+  | "INVALID_INPUT"
+  /** The pool has as many documents waiting as `maxQueue` allows. */
+  | "BUSY";
 
 /** What a {@link MappingError} carries, as plain data that can cross a worker boundary. */
 export interface MappingErrorData {

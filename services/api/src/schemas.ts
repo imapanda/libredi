@@ -278,6 +278,27 @@ export const AlertSettingsUpdate = z.strictObject({
   channels: z.array(AlertChannelInput).max(10),
 });
 export const AlertTestResult = z.strictObject({ id: z.string(), channels: z.int().min(1) });
+const UsageCounters = {
+  received: z.int().min(0),
+  duplicates: z.int().min(0),
+  delivered: z.int().min(0),
+  failed: z.int().min(0),
+  archivedBytes: z.int().min(0),
+  translationMs: z.int().min(0),
+  translations: z.int().min(0),
+};
+export const UsageRow = z.strictObject({
+  day: z.string(),
+  environment: z.string(),
+  direction: z.enum(["inbound", "outbound"]),
+  ...UsageCounters,
+});
+export const UsageReport = z.strictObject({
+  from: z.string(),
+  to: z.string(),
+  rows: z.array(UsageRow),
+  totals: z.strictObject(UsageCounters),
+});
 
 export const EndpointTestStep = z.strictObject({
   step: z.enum(["dns", "tcp", "tls", "ssh-host-key", "authentication", "list", "write"]),
@@ -407,4 +428,6 @@ export const COMPONENTS = {
   AuditVia,
   AuditEntry,
   AuditList,
+  UsageRow,
+  UsageReport,
 } as const;
