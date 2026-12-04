@@ -65,8 +65,14 @@ Everyone sees it.
 
 ## Partners
 
-The trading partners and their identifiers (GLN, SIRET, DUNS, EDIFACT or X12 identifiers, with
-their qualifier). Everyone sees them; an administrator creates and changes them.
+The trading partners of one environment and their identifiers (GLN, SIRET, DUNS, EDIFACT or X12
+identifiers, with their qualifier). Everyone sees those of their token's environments; an
+administrator creates and changes them there.
+
+Each environment has its own partners, because their identifiers decide which partner a file
+comes from: an administrator of test never sees nor changes the partners of production. The same
+partner in test and production is two partners with the same name. A partner reaches production
+with the promotion of its first flow, which copies it there with its identifiers.
 
 - *New partner*: a name, then *Add an identifier* for each one. A GLN has 13 digits, a SIRET 14:
   the form says so before saving.
