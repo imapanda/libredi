@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"reflect"
+	"sort"
 	"strings"
 )
 
@@ -49,4 +51,46 @@ func (r Ref) Resolve(getenv func(string) string) ([]byte, error) {
 		return nil, fmt.Errorf("secret: file %s is empty", r.File)
 	}
 	return value, nil
+}
+
+// EnvNames lists the environment variables the references in v name, at any depth of
+// its structs, pointers, slices and maps: the variables a configuration already uses.
+func EnvNames(v any) []string {
+	seen := map[string]bool{}
+	var walk func(reflect.Value)
+	walk = func(x reflect.Value) {
+		switch x.Kind() {
+		case reflect.Pointer, reflect.Interface:
+			if !x.IsNil() {
+				walk(x.Elem())
+			}
+		case reflect.Struct:
+			if r, ok := x.Interface().(Ref); ok {
+				if r.Env != "" {
+					seen[r.Env] = true
+				}
+				return
+			}
+			for i := range x.NumField() {
+				if x.Type().Field(i).IsExported() {
+					walk(x.Field(i))
+				}
+			}
+		case reflect.Slice, reflect.Array:
+			for i := range x.Len() {
+				walk(x.Index(i))
+			}
+		case reflect.Map:
+			for _, k := range x.MapKeys() {
+				walk(x.MapIndex(k))
+			}
+		}
+	}
+	walk(reflect.ValueOf(v))
+	names := make([]string, 0, len(seen))
+	for n := range seen {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	return names
 }
