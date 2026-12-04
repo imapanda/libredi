@@ -1,0 +1,166 @@
+import type { IssueCode } from "@libredi/edifact";
+import type { Guide, MappingErrorCode } from "./catalogue.ts";
+
+/*
+ * The catalogue in French: a translation of the English of @libredi/edifact (validation) and of
+ * catalogue.ts (mappings). Same rules as the other French texts of the console: a non-breaking
+ * space before : ; ? ! and inside « », and wording that does not assume a gender.
+ */
+
+export const VALIDATION_GUIDE_FR: Record<IssueCode, Guide> = {
+  INVALID_UNA: {
+    title: "La chaîne de service UNA n’est pas valide",
+    hint: "Écrire UNA suivi de six signes de ponctuation différents : séparateur de composants, séparateur d’éléments, marque décimale (. ou ,), caractère d’échappement, séparateur de répétitions (une espace avant la version 4 de la syntaxe) et terminateur de segment. La chaîne habituelle est UNA:+.? '.",
+  },
+  UNEXPECTED_END_OF_FILE: {
+    title: "Le fichier se termine trop tôt",
+    hint: "Le fichier a probablement été coupé. Vérifier qu’il a été reçu ou copié en entier, et que chaque segment se termine par son terminateur.",
+  },
+  INVALID_SEGMENT_TAG: {
+    title: "Un segment ne commence pas par une étiquette valide",
+    hint: "Un segment commence par une étiquette de trois caractères, comme BGM ou NAD, puis le séparateur d’éléments ou le terminateur. Chercher, avant cet endroit, un caractère en trop, une étiquette en minuscules ou un terminateur manquant.",
+  },
+  INVALID_CHARACTER: {
+    title: "Un caractère n’est pas permis par le jeu de caractères",
+    hint: "Réencoder le fichier dans le jeu de caractères que déclare UNB, ou en déclarer un plus large dans UNB : UNOB pour les minuscules, UNOC pour les accents d’Europe de l’Ouest, UNOW (UTF-8) pour tout caractère.",
+  },
+  UNSUPPORTED_CHARSET: {
+    title: "Le jeu de caractères n’est pas pris en charge",
+    hint: "Déclarer UNOA, UNOB, UNOC ou UNOW dans le premier composant du premier élément de UNB, et écrire le fichier dans ce jeu.",
+  },
+  MESSAGE_TOO_LARGE: {
+    title: "Un message dépasse la mémoire permise",
+    hint: "Augmenter memoryBudget si le message est vraiment aussi grand. Sinon, il manque probablement un UNT, ce qui fait du reste du fichier un seul message.",
+  },
+  TOO_MANY_ELEMENT_REPETITIONS: {
+    title: "Un élément est répété trop de fois",
+    hint: "Chercher un séparateur de répétitions employé comme texte ordinaire (le faire précéder du caractère d’échappement), ou un terminateur de segment manquant.",
+  },
+  UNSUPPORTED_SYNTAX_VERSION: {
+    title: "La version de la syntaxe n’est pas prise en charge",
+    hint: "Employer la version 3 ou 4 de la syntaxe, en deuxième composant du premier élément de UNB (par exemple UNOC:3).",
+  },
+  MISSING_ENVELOPE_SEGMENT: {
+    title: "Un segment d’enveloppe manque",
+    hint: "Chaque UNB est fermé par un UNZ, chaque UNG par un UNE et chaque UNH par un UNT. Ajouter le segment manquant, ou vérifier que le fichier n’a pas été coupé.",
+  },
+  UNEXPECTED_SEGMENT: {
+    title: "Un segment se trouve là où aucun segment ne peut être",
+    hint: "Les segments autres que ceux de l’enveloppe se placent entre un UNH et son UNT. Déplacer le segment dans son message, ou le retirer.",
+  },
+  UNT_COUNT_MISMATCH: {
+    title: "UNT ne compte pas le bon nombre de segments",
+    hint: "Compter les segments de UNH à UNT inclus et écrire ce nombre dans le premier élément de UNT. Un message modifié à la main doit être recompté.",
+  },
+  UNT_REFERENCE_MISMATCH: {
+    title: "UNT ferme un autre message que celui ouvert par UNH",
+    hint: "Écrire la référence du message de UNH (son premier élément) comme deuxième élément de UNT.",
+  },
+  UNE_COUNT_MISMATCH: {
+    title: "UNE ne compte pas le bon nombre de messages",
+    hint: "Écrire le nombre de messages entre UNG et UNE dans le premier élément de UNE.",
+  },
+  UNE_REFERENCE_MISMATCH: {
+    title: "UNE ferme un autre groupe que celui ouvert par UNG",
+    hint: "Écrire la référence du groupe de UNG (son cinquième élément) comme deuxième élément de UNE.",
+  },
+  UNZ_COUNT_MISMATCH: {
+    title: "UNZ ne compte pas le bon nombre de messages ou de groupes",
+    hint: "Écrire le nombre de messages (ou de groupes, si l’échange en contient) entre UNB et UNZ dans le premier élément de UNZ.",
+  },
+  UNZ_REFERENCE_MISMATCH: {
+    title: "UNZ ferme un autre échange que celui ouvert par UNB",
+    hint: "Écrire la référence de contrôle de l’échange de UNB (son cinquième élément) comme deuxième élément de UNZ.",
+  },
+  MISSING_MANDATORY_ELEMENT: {
+    title: "Un élément ou un composant obligatoire est vide",
+    hint: "Donner une valeur à l’élément, même sans rien de particulier à transmettre : un élément obligatoire ne peut pas être omis.",
+  },
+  INVALID_DATA_TYPE: {
+    title: "Une valeur n’est pas du bon type",
+    hint: "Comparer la valeur au type de l’élément : un élément numérique contient des chiffres (avec un signe moins et la marque décimale de la chaîne UNA), un élément alphabétique des lettres.",
+  },
+  MESSAGE_NOT_CHECKED: {
+    title: "Un message n’a pas de définition et n’a donc pas été vérifié",
+    hint: "Charger le registre de ce répertoire (celui tiré des fichiers de l’UN/ECE pour la version indiquée dans UNH), ou ignorer cet avertissement si le message n’a pas à être vérifié.",
+  },
+  MISSING_MANDATORY_SEGMENT: {
+    title: "Un segment obligatoire manque",
+    hint: "Ajouter le segment à la place que lui donne la structure du message. L’ordre des segments compte : un segment mal placé peut sembler manquer.",
+  },
+  TOO_MANY_REPETITIONS: {
+    title: "Un segment ou un groupe revient trop souvent",
+    hint: "Retirer les occurrences en trop, ou vérifier qu’il ne manque pas entre elles un segment qui ouvre un nouveau groupe.",
+  },
+  SEGMENT_OUT_OF_ORDER: {
+    title: "Un segment n’est pas à sa place",
+    hint: "Déplacer le segment à sa place dans la structure du message. Les segments d’un groupe suivent le segment qui ouvre le groupe.",
+  },
+  UNKNOWN_SEGMENT: {
+    title: "Un segment ne fait pas partie du message",
+    hint: "Retirer le segment, ou vérifier le type et la version du message dans UNH : ce segment appartient peut-être à un autre message.",
+  },
+  UNEXPECTED_ELEMENT: {
+    title: "Un segment a plus d’éléments que sa définition",
+    hint: "Retirer les éléments en trop, ou chercher dans une valeur un séparateur qui aurait dû être précédé du caractère d’échappement.",
+  },
+  UNEXPECTED_COMPONENT: {
+    title: "Un élément a plus de composants que sa définition",
+    hint: "Retirer les composants en trop, ou faire précéder du caractère d’échappement un séparateur de composants qui fait partie d’une valeur.",
+  },
+  REPETITION_NOT_ALLOWED: {
+    title: "Un élément est répété en version 3 de la syntaxe",
+    hint: "Employer la version 4 de la syntaxe dans UNB, ou ne déclarer aucun séparateur de répétitions dans la chaîne UNA (une espace en septième position) et envoyer les valeurs dans des segments distincts.",
+  },
+  ELEMENT_REPEATED_TOO_OFTEN: {
+    title: "Un élément est répété plus souvent que permis",
+    hint: "Retirer les répétitions en trop.",
+  },
+  VALUE_TOO_LONG: {
+    title: "Une valeur est plus longue que son élément ne le permet",
+    hint: "Raccourcir la valeur à la longueur de l’élément de données, ou l’envoyer dans un élément plus long si le message en a un.",
+  },
+  VALUE_TOO_SHORT: {
+    title: "Une valeur est plus courte que son élément ne l’exige",
+    hint: "Écrire la valeur en entier : les éléments de longueur fixe ne sont pas complétés automatiquement.",
+  },
+  UNKNOWN_CODE: {
+    title: "Une valeur codée n’est pas dans sa liste de codes",
+    hint: "Employer l’un des codes de la liste. Le guide de mise en œuvre du message chez le ou la partenaire indique ceux qui sont utilisés.",
+  },
+};
+
+export const MAPPING_GUIDE_FR: Record<MappingErrorCode, Guide> = {
+  INVALID_EXPRESSION: {
+    title: "Une expression du mapping n’est pas du JSONata valide",
+    hint: "Ouvrir le mapping dans l’éditeur : le champ y est signalé, avec la ligne et la colonne où l’expression cesse d’avoir un sens. La corriger, puis relancer les fixtures.",
+  },
+  UNAVAILABLE_FUNCTION: {
+    title: "Une expression appelle une fonction interdite dans un mapping",
+    hint: "Un mapping ne peut pas appeler de fonction qui lit l’horloge, tire un nombre au hasard ou évalue du texte comme du code, comme $now(), $random() ou $eval() : un même message doit toujours donner le même résultat. Prendre la valeur dans le message, ou dans une table de correspondance.",
+  },
+  EXPRESSION_FAILED: {
+    title: "Une expression a échoué sur ce message",
+    hint: "L’expression est valide, mais ce message lui donne une valeur qu’elle ne sait pas traiter : un texte au lieu d’un nombre, un segment absent, ou un $error() du mapping lui-même. Ajouter ce message aux fixtures du mapping et ajuster le champ pour qu’il le traite.",
+  },
+  TOO_DEEP: {
+    title: "Une expression s’est appelée elle-même trop profondément",
+    hint: "Une fonction du mapping s’appelle elle-même trop de fois. Chercher une récursion qui ne s’arrête pas, ou l’écrire comme une boucle sur les valeurs.",
+  },
+  TOO_LONG: {
+    title: "Une expression a produit une suite trop longue",
+    hint: "Un intervalle ou une boucle du mapping produit plus de valeurs que la limite. Vérifier les bornes des intervalles comme [1..n] avec ce message.",
+  },
+  TIMEOUT: {
+    title: "Le mapping a pris trop de temps sur ce message",
+    hint: "Le message est peut-être très grand, ou une expression parcourt les mêmes valeurs de nombreuses fois. Essayer le mapping sur ce message dans l’éditeur pour trouver le champ lent.",
+  },
+  OUT_OF_MEMORY: {
+    title: "Le mapping a demandé plus de mémoire que permis",
+    hint: "Le message est peut-être très grand, ou une expression le copie de nombreuses fois. Découper le fichier en messages s’il en contient beaucoup, ou simplifier l’expression qui construit de grandes valeurs.",
+  },
+  WORKER_FAILED: {
+    title: "Le traducteur s’est arrêté pendant le mapping",
+    hint: "Ce n’est pas un problème du message. Le rejouer ; s’il échoue encore, les journaux du traducteur en donnent la raison.",
+  },
+};

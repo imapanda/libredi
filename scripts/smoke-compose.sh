@@ -59,6 +59,22 @@ sftpgo_tables=$(docker compose exec -T postgres psql --username=libredi --dbname
   --tuples-only --no-align --command="select count(*) from information_schema.tables where table_schema = 'public'")
 [ "${sftpgo_tables:-0}" -gt 0 ] || fail "SFTPGo created no table in its sftpgo database"
 
+# The Caddyfile of the profile `tls` is valid, for the default domain and for a real one, with the
+# proxy image that the stack builds and with the files that the service mounts. Nothing is started:
+# certificates need a domain that points here.
+for domain in localhost edi.example.org; do
+  docker compose --profile tls run --rm --no-deps -T --entrypoint caddy \
+    --env "LIBREDI_DOMAIN=$domain" --env "LIBREDI_HOSTS=$domain" proxy-tls \
+    validate --config /etc/caddy/Caddyfile.tls --adapter caddyfile >/dev/null 2>&1 ||
+    fail "the Caddyfile of the profile tls is not valid for $domain"
+done
+
+# Every container has a limit on memory, on CPU and on processes (compose.yaml).
+unlimited=$(docker compose ps --quiet | xargs docker inspect --format \
+  '{{index .Config.Labels "com.docker.compose.service"}} {{.HostConfig.Memory}} {{.HostConfig.NanoCpus}} {{.HostConfig.PidsLimit}}' |
+  awk '$2 + 0 <= 0 || $3 + 0 <= 0 || $4 == "<nil>" || $4 + 0 <= 0 { print $1 }' | sort -u | tr '\n' ' ')
+[ -z "$unlimited" ] || fail "containers without a limit on memory, CPU or processes: $unlimited"
+
 check_route() {
   path=$1
   expected=$2
