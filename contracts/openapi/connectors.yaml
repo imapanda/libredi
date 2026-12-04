@@ -16,7 +16,9 @@ info:
     names), and, on request, the right to write (a temporary file created then removed). The whole
     test takes at most 10 seconds. The request names secrets by reference, as endpoint settings do
     (`{"env": "NAME"}` or `{"file": "/run/secrets/name"}`), and the connectors resolve them in their
-    own environment: no secret travels, and none is ever in an answer. Errors are a code and a
+    own environment: no secret travels, and none is ever in an answer. A variable must be one the
+    endpoints of the connectors' configuration use, or match one of its allowed prefixes, and is
+    never one of the service's own (database, service secret); a file must lie in an allowed folder. Errors are a code and a
     generic message, never what a server answered.
   license:
     name: AGPL-3.0-only
@@ -50,7 +52,10 @@ paths:
               schema:
                 $ref: "#/components/schemas/EndpointTestResult"
         "400":
-          description: The request is not a valid endpoint test (unknown kind, settings that do not fit it).
+          description: >-
+            The request is not a valid endpoint test: unknown kind, settings that do not fit it, or a
+            secret or file the connectors may not read for a test. The answer is the same whether
+            the variable or file exists or not.
           content:
             application/problem+json:
               schema:
@@ -75,7 +80,9 @@ components:
       properties:
         env:
           type: string
-          description: An environment variable of the connectors service.
+          description: >-
+            An environment variable of the connectors service: one its endpoints use, or with an
+            allowed prefix (`connectionTest.allowedEnvPrefixes`).
         file:
           type: string
           description: A file the connectors service can read, such as a mounted Docker secret.

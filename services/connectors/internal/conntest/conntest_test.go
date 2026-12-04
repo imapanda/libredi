@@ -44,9 +44,12 @@ func env(name string) string {
 	return ""
 }
 
+// testEnvs are the variables the tests name in their secrets.
+var testEnvs = []string{"PW", "WRONG_PW", "UNSET"}
+
 // tester allows the temporary folder, where the tests keep their files.
 func tester() *Tester {
-	return &Tester{Getenv: env, Timeout: 5 * time.Second, AllowedDirs: []string{os.TempDir()}}
+	return &Tester{Getenv: env, Timeout: 5 * time.Second, AllowedDirs: []string{os.TempDir()}, AllowedEnvs: testEnvs}
 }
 
 func settings(t *testing.T, v any) json.RawMessage {
@@ -153,7 +156,7 @@ func TestSFTP(t *testing.T) {
 	}
 	t.Setenv("WRONG_PW", "nope")
 	wrong := &Tester{Getenv: func(k string) string { return map[string]string{"WRONG_PW": "nope"}[k] }, Timeout: 5 * time.Second,
-		AllowedDirs: []string{os.TempDir()}}
+		AllowedDirs: []string{os.TempDir()}, AllowedEnvs: testEnvs}
 	res, _ = wrong.Run(ctx, Request{Kind: "sftp-remote", Settings: settings(t, sftpSettings(p, fp, "WRONG_PW"))})
 	if steps(res) != "dns:ok tcp:ok ssh-host-key:ok authentication:AUTHENTICATION_FAILED" {
 		t.Fatalf("wrong password: %s", steps(res))
@@ -275,7 +278,7 @@ func TestMailbox(t *testing.T) {
 	if err != nil || steps(res) != "dns:ok tcp:ok tls:ok authentication:ok list:ok" || *res.Steps[4].FileCount != 0 {
 		t.Fatalf("%s, %v", steps(res), err)
 	}
-	wrong := &Tester{Getenv: func(string) string { return "nope" }, Timeout: 5 * time.Second, AllowedDirs: []string{os.TempDir()}}
+	wrong := &Tester{Getenv: func(string) string { return "nope" }, Timeout: 5 * time.Second, AllowedDirs: []string{os.TempDir()}, AllowedEnvs: testEnvs}
 	res, _ = wrong.Run(t.Context(), Request{Kind: "mailbox", Settings: settings(t, base)})
 	if steps(res) != "dns:ok tcp:ok tls:ok authentication:AUTHENTICATION_FAILED" {
 		t.Fatalf("wrong password: %s", steps(res))
@@ -424,5 +427,64 @@ func TestPathsOutsideTheAllowedFoldersAreRefused(t *testing.T) {
 	if _, err := (&Tester{Getenv: env}).Run(t.Context(), Request{Kind: "local-folder",
 		Settings: settings(t, map[string]string{"dir": allowed})}); !errors.Is(err, ErrBadRequest) {
 		t.Errorf("by default only /run/secrets is allowed: %v", err)
+	}
+}
+
+// A secret by environment variable is read only if the configuration's endpoints use that
+// variable or it has an allowed prefix, and never if it is one of the service's own: a
+// test request cannot send the database URL or the service secret to a server it names.
+// A refused variable is never read, and the refusal is the same whether it is set or not.
+func TestEnvironmentSecretsAreLimited(t *testing.T) {
+	var read []string
+	getenv := func(name string) string {
+		read = append(read, name)
+		if name == "UNSET_VARIABLE" {
+			return ""
+		}
+		return "value-of-" + name
+	}
+	tt := &Tester{Getenv: getenv, Timeout: 2 * time.Second, AllowedEnvs: []string{"PW", "LIBREDI_DATABASE_URL"},
+		AllowedEnvPrefixes: []string{"LIBREDI_ENDPOINT_", "PG"}}
+	ftp := func(name string) error {
+		_, err := tt.Run(t.Context(), Request{Kind: "ftp-remote", Settings: settings(t, map[string]any{
+			"host": "127.0.0.1", "port": 1, "user": "u", "password": map[string]string{"env": name}, "tls": "none"})})
+		return err
+	}
+	var refusals []string
+	for _, name := range []string{"LIBREDI_DATABASE_URL", "DATABASE_URL", "CONNECTORS_API_SECRET",
+		"CONNECTORS_API_SECRET_FILE", "PGPASSWORD", "HOME", "UNSET_VARIABLE"} {
+		err := ftp(name)
+		if !errors.Is(err, ErrBadRequest) || !strings.Contains(err.Error(), "environment variable") {
+			t.Errorf("%s: %v, want a refusal", name, err)
+			continue
+		}
+		refusals = append(refusals, err.Error())
+	}
+	for _, r := range refusals[1:] {
+		if r != refusals[0] {
+			t.Errorf("refusals differ: %q and %q", r, refusals[0])
+		}
+	}
+	if len(read) != 0 {
+		t.Fatalf("refused variables were read: %v", read)
+	}
+	for _, name := range []string{"PW", "LIBREDI_ENDPOINT_ACME_PASSWORD"} {
+		if err := ftp(name); err != nil {
+			t.Errorf("%s: %v, want the test to run", name, err)
+		}
+	}
+
+	sftp := map[string]any{"host": "127.0.0.1", "port": 1, "user": "u", "hostKeyFingerprint": "SHA256:" + strings.Repeat("A", 43),
+		"privateKey": map[string]string{"env": "CONNECTORS_API_SECRET"}}
+	if _, err := tt.Run(t.Context(), Request{Kind: "sftp-remote", Settings: settings(t, sftp)}); !errors.Is(err, ErrBadRequest) {
+		t.Errorf("sftp private key from the service secret: %v", err)
+	}
+	mailbox := map[string]any{"host": "127.0.0.1", "port": 1, "user": "u", "password": map[string]string{"env": "PGPASSWORD"}}
+	if _, err := tt.Run(t.Context(), Request{Kind: "mailbox", Settings: settings(t, mailbox)}); !errors.Is(err, ErrBadRequest) {
+		t.Errorf("mailbox password from PGPASSWORD: %v", err)
+	}
+	if _, err := (&Tester{Getenv: getenv}).Run(t.Context(), Request{Kind: "ftp-remote", Settings: settings(t, map[string]any{
+		"host": "127.0.0.1", "port": 1, "user": "u", "password": map[string]string{"env": "PW"}, "tls": "none"})}); !errors.Is(err, ErrBadRequest) {
+		t.Errorf("without a configuration, no variable is allowed: %v", err)
 	}
 }

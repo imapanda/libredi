@@ -84,6 +84,11 @@ type Tester struct {
 	// AllowedDirs are the folders a test may read files from (secrets, CA bundles, known
 	// hosts) and test as drop folders, symbolic links resolved; DefaultAllowedDirs when nil.
 	AllowedDirs []string
+	// AllowedEnvs are the environment variables a test may read a secret from: those the
+	// configuration uses for its endpoints. AllowedEnvPrefixes opens more, for endpoints
+	// not configured yet. The service's own variables are always refused (forbiddenEnv).
+	AllowedEnvs        []string
+	AllowedEnvPrefixes []string
 }
 
 // run collects the steps of one test.

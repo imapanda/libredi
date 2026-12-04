@@ -4,7 +4,8 @@
   },
   "archiveDir": "/var/lib/libredi/archive",
   "connectionTest": {
-    "allowedDirs": ["/run/secrets", "/srv/erp"]
+    "allowedDirs": ["/run/secrets", "/srv/erp"],
+    "allowedEnvPrefixes": ["LIBREDI_ENDPOINT_"]
   },
   "egress": {
     "allow": ["10.20.0.0/16"]

@@ -72,8 +72,14 @@ type Config struct {
 // secrets, CA bundles and known hosts files its request names) and test as drop
 // folders. Without it, only /run/secrets.
 type ConnectionTestConfig struct {
-	AllowedDirs []string `json:"allowedDirs"`
+	AllowedDirs []string `json:"allowedDirs,omitempty"`
+	// AllowedEnvPrefixes lets a test read environment variables with these prefixes, for
+	// an endpoint not configured yet; those the endpoints use are always allowed.
+	AllowedEnvPrefixes []string `json:"allowedEnvPrefixes,omitempty"`
 }
+
+// EndpointEnvs lists the environment variables the endpoints' secrets name.
+func (c *Config) EndpointEnvs() []string { return secret.EnvNames(c.Endpoints) }
 
 // EgressConfig lists the internal destinations endpoints may reach, such as an ERP on
 // the private network: CIDRs ("10.20.0.0/16"), addresses or host names ("erp.internal").
@@ -223,6 +229,11 @@ func (c *Config) Validate() error {
 		for _, d := range t.AllowedDirs {
 			if !filepath.IsAbs(d) {
 				errs = append(errs, fmt.Errorf("connectionTest.allowedDirs: %q is not an absolute path", d))
+			}
+		}
+		for _, p := range t.AllowedEnvPrefixes {
+			if p == "" {
+				errs = append(errs, errors.New("connectionTest.allowedEnvPrefixes: an empty prefix would allow every variable"))
 			}
 		}
 	}

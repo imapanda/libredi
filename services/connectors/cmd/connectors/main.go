@@ -119,8 +119,10 @@ func run(args []string, getenv func(string) string, stdout io.Writer) int {
 		// Every outbound connection of the endpoints goes through the destination guard:
 		// no loopback, private, link-local or metadata address unless the configuration
 		// allows it (validated by Load).
+		tester.AllowedEnvs = cfg.EndpointEnvs()
 		if cfg.ConnectionTest != nil {
 			tester.AllowedDirs = cfg.ConnectionTest.AllowedDirs
+			tester.AllowedEnvPrefixes = cfg.ConnectionTest.AllowedEnvPrefixes
 		}
 		policy, _ := cfg.EgressPolicy()
 		egress.SetDefault(policy)

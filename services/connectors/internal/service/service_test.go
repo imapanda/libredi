@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -416,5 +417,24 @@ func TestConnectionTestFoldersMustBeAbsolute(t *testing.T) {
 	cfg.ConnectionTest.AllowedDirs = cfg.ConnectionTest.AllowedDirs[:1]
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestEndpointEnvsAreTheVariablesOfTheEndpoints(t *testing.T) {
+	cfg, err := Load(filepath.Join("..", "..", "connectors.example.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	envs := cfg.EndpointEnvs()
+	if len(envs) == 0 {
+		t.Fatal("no variable found in the example's endpoints")
+	}
+	for _, e := range envs {
+		if e == "LIBREDI_DATABASE_URL" || strings.HasPrefix(e, "LIBREDI_CONNECTORS_API_TOKEN") {
+			t.Errorf("%s is not an endpoint's secret", e)
+		}
+	}
+	if !slices.Contains(envs, "LIBREDI_ERP_WEBHOOK_SECRET") {
+		t.Errorf("the webhook's secret is missing: %v", envs)
 	}
 }

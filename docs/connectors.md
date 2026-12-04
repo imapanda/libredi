@@ -24,7 +24,7 @@ the file: each is `{"env": "NAME"}` or `{"file": "/run/secrets/name"}`.
 | `certificateCheck` | `interval` (12 h by default) or `off`, and the `environment` (`test` or `production`) and `consoleUrl` every alert names: the checks of certificates and host keys, below |
 | `sftpGateway` | The hook SFTPGo's upload action calls, served at `/hooks/sftpgo/upload`: `username` and `password` (a secret reference) of the action's HTTP basic credentials, and `partners`, the partner id of each SFTPGo user. Needs `intake` ([SFTP gateway](sftp-gateway.md)) |
 | `deliver` | Takes `transport.deliver` jobs from `queue` (`connectors_deliver` by default) with `concurrency` workers. Needs `database`. The queues (`connectors_deliver`, its `_dlq`, and `worker_events` for the results) are created by the database migrations; the service checks they exist at start-up and stops with their names if not |
-| `connectionTest` | `allowedDirs`: the folders the connection test may read files from (secrets, CA bundles, known hosts) and test as drop folders; `/run/secrets` only when absent ([testing an endpoint](#testing-an-endpoint)) |
+| `connectionTest` | `allowedDirs`: the folders the connection test may read files from (secrets, CA bundles, known hosts) and test as drop folders, `/run/secrets` only when absent; `allowedEnvPrefixes`: prefixes of the environment variables it may read besides those the endpoints use ([testing an endpoint](#testing-an-endpoint)) |
 | `egress` | `allow`: the internal destinations endpoints may reach, as CIDRs, addresses or host names ([outbound destinations](#outbound-destinations)) |
 | `endpoints` | The endpoints, below |
 
@@ -203,6 +203,16 @@ links are resolved (`/run/secrets` only, without the setting). Anything else is 
 with a 400 that is the same whether the path exists or not, so that a request can neither
 read a file elsewhere on the host nor learn that it exists. A link inside an allowed
 folder that points outside is refused too, and so is a path with ".." anywhere in it.
+
+A secret by environment variable (`{"env": "NAME"}`) is read only if an endpoint of the
+loaded configuration already uses that variable, so that testing an existing endpoint
+needs no setting, or if it starts with one of `connectionTest.allowedEnvPrefixes` (none by
+default), to test an endpoint before it is configured, for example `["LIBREDI_ENDPOINT_"]`.
+The variables of the service itself are always refused, whatever the lists say:
+`LIBREDI_DATABASE_URL`, `DATABASE_URL`, `PG*` and `CONNECTORS_API_SECRET*`. Without this, a
+request could send the database URL or the service secret, as a password, to a server it
+names. A refused variable is never read; the 400 is the same whether it is set or not, and
+no value is ever logged.
 
 ## Stopping
 

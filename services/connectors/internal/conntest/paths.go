@@ -27,6 +27,36 @@ func (t *Tester) allowedDirs() []string {
 	return t.AllowedDirs
 }
 
+// errEnv refuses an environment variable a test may not read. Like errPath, it is the
+// same whether the variable is set or not, and never shows a value.
+var errEnv = fmt.Errorf("%w: a secret of the test names an environment variable that connection tests may not read", ErrBadRequest)
+
+// envAllowed reports whether a test may read the environment variable: one the loaded
+// configuration already uses for an endpoint, or one with an allowed prefix; never the
+// variables of the service itself (its database, its service secret).
+func (t *Tester) envAllowed(name string) bool {
+	if forbiddenEnv(name) {
+		return false
+	}
+	for _, n := range t.AllowedEnvs {
+		if n == name {
+			return true
+		}
+	}
+	for _, p := range t.AllowedEnvPrefixes {
+		if p != "" && strings.HasPrefix(name, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// forbiddenEnv names the variables no connection test may read, whatever the lists say.
+func forbiddenEnv(name string) bool {
+	return name == "LIBREDI_DATABASE_URL" || name == "DATABASE_URL" ||
+		strings.HasPrefix(name, "CONNECTORS_API_SECRET") || strings.HasPrefix(name, "PG")
+}
+
 // allowedPath returns p with its symbolic links resolved when the result lies in one of
 // the allowed folders (resolved too), and errPath otherwise. The resolved path is the
 // one to open: a link inside an allowed folder that points elsewhere is refused.
@@ -108,6 +138,9 @@ func (t *Tester) optionalPath(p string) (string, error) {
 // allowRef returns a copy of r whose file, if any, is allowed and resolved. The copy is
 // what the test reads: never the reference as the request gave it.
 func (t *Tester) allowRef(r secret.Ref) (secret.Ref, error) {
+	if r.Env != "" && !t.envAllowed(r.Env) {
+		return secret.Ref{}, errEnv
+	}
 	file, err := t.optionalPath(r.File)
 	if err != nil {
 		return secret.Ref{}, err
