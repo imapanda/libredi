@@ -75,16 +75,14 @@ func (t *Tester) sftp(r *run, req Request) error {
 	if err := decode(req.Settings, &s); err != nil {
 		return err
 	}
-	if err := t.allowSecrets(&s.Password, &s.PrivateKey); err != nil {
-		return err
-	}
-	if err := t.allowFile(&s.KnownHostsFile); err != nil {
-		return err
-	}
 	if err := s.Validate(); err != nil {
 		return fmt.Errorf("%w: %v", ErrBadRequest, err)
 	}
-	cfg, _, err := s.ClientConfig(t.Getenv)
+	checked, err := t.sftpConfig(s.SFTPConfig)
+	if err != nil {
+		return err
+	}
+	cfg, _, err := checked.ClientConfig(t.Getenv)
 	if err != nil {
 		r.secretStep(err)
 		return nil
@@ -191,16 +189,13 @@ func (t *Tester) ftp(r *run, req Request) error {
 	if err := decode(req.Settings, &s); err != nil {
 		return err
 	}
-	if err := t.allowSecrets(&s.Password); err != nil {
-		return err
-	}
-	if err := t.allowFile(&s.CAFile); err != nil {
-		return err
-	}
 	if err := s.Validate(); err != nil {
 		return fmt.Errorf("%w: %v", ErrBadRequest, err)
 	}
-	cfg := s.FTPConfig
+	cfg, err := t.ftpConfig(s.FTPConfig)
+	if err != nil {
+		return err
+	}
 	if d, ok := r.ctx.Deadline(); ok {
 		cfg.Timeout = time.Until(d)
 	}
@@ -222,7 +217,7 @@ func (t *Tester) ftp(r *run, req Request) error {
 	}
 	_ = conn.Close()
 	if s.TLS != remote.FTPPlaintext {
-		pool, err := rootCAs(s.CAFile)
+		pool, err := rootCAs(cfg.CAFile)
 		if err != nil {
 			return fmt.Errorf("%w: caFile: %v", ErrBadRequest, err)
 		}
@@ -321,16 +316,18 @@ func (t *Tester) mailbox(r *run, req Request) error {
 	if err := decode(req.Settings, &s); err != nil {
 		return err
 	}
-	if err := t.allowSecrets(&s.Password); err != nil {
-		return err
-	}
-	if err := t.allowFile(&s.CAFile); err != nil {
-		return err
-	}
 	if s.Host == "" || s.User == "" || s.Password.Validate() != nil {
 		return fmt.Errorf("%w: mailbox needs host, user and password", ErrBadRequest)
 	}
-	password, err := s.Password.Resolve(t.Getenv)
+	ref, err := t.allowRef(s.Password)
+	if err != nil {
+		return err
+	}
+	caFile, err := t.optionalPath(s.CAFile)
+	if err != nil {
+		return err
+	}
+	password, err := ref.Resolve(t.Getenv)
 	if err != nil {
 		r.secretStep(err)
 		return nil
@@ -345,7 +342,7 @@ func (t *Tester) mailbox(r *run, req Request) error {
 		return nil
 	}
 	_ = conn.Close()
-	pool, err := rootCAs(s.CAFile)
+	pool, err := rootCAs(caFile)
 	if err != nil {
 		return fmt.Errorf("%w: caFile: %v", ErrBadRequest, err)
 	}

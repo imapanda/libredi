@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/imapanda/libredi/services/connectors/internal/remote"
 	"github.com/imapanda/libredi/services/connectors/internal/secret"
 )
 
@@ -37,13 +38,15 @@ func (t *Tester) allowedPath(p string) (string, error) {
 	if err != nil {
 		return "", errPath
 	}
+	clean := filepath.Clean(resolved)
 	for _, dir := range t.allowedDirs() {
 		root, err := filepath.EvalSymlinks(dir)
 		if err != nil || !filepath.IsAbs(root) {
 			continue
 		}
-		if resolved == root || strings.HasPrefix(resolved, root+string(filepath.Separator)) {
-			return resolved, nil
+		root = filepath.Clean(root)
+		if clean == root || strings.HasPrefix(clean, root+string(filepath.Separator)) {
+			return clean, nil
 		}
 	}
 	return "", errPath
@@ -83,12 +86,53 @@ func (t *Tester) allowFile(p *string) error {
 	return nil
 }
 
-// allowSecrets checks the files the secret references of a request name.
-func (t *Tester) allowSecrets(refs ...*secret.Ref) error {
-	for _, r := range refs {
-		if err := t.allowFile(&r.File); err != nil {
-			return err
-		}
+// optionalPath is allowedPath for a setting that may be empty.
+func (t *Tester) optionalPath(p string) (string, error) {
+	if p == "" {
+		return "", nil
 	}
-	return nil
+	return t.allowedPath(p)
+}
+
+// allowRef returns a copy of r whose file, if any, is allowed and resolved. The copy is
+// what the test reads: never the reference as the request gave it.
+func (t *Tester) allowRef(r secret.Ref) (secret.Ref, error) {
+	file, err := t.optionalPath(r.File)
+	if err != nil {
+		return secret.Ref{}, err
+	}
+	return secret.Ref{Env: r.Env, File: file}, nil
+}
+
+// sftpConfig rebuilds c with its files allowed and resolved.
+func (t *Tester) sftpConfig(c remote.SFTPConfig) (remote.SFTPConfig, error) {
+	password, err := t.allowRef(c.Password)
+	if err != nil {
+		return remote.SFTPConfig{}, err
+	}
+	key, err := t.allowRef(c.PrivateKey)
+	if err != nil {
+		return remote.SFTPConfig{}, err
+	}
+	knownHosts, err := t.optionalPath(c.KnownHostsFile)
+	if err != nil {
+		return remote.SFTPConfig{}, err
+	}
+	return remote.SFTPConfig{Host: c.Host, Port: c.Port, User: c.User, Password: password, PrivateKey: key,
+		HostKeyFingerprint: c.HostKeyFingerprint, KnownHostsFile: knownHosts,
+		HostKeyAlgorithms: c.HostKeyAlgorithms, Timeout: c.Timeout}, nil
+}
+
+// ftpConfig rebuilds c with its files allowed and resolved.
+func (t *Tester) ftpConfig(c remote.FTPConfig) (remote.FTPConfig, error) {
+	password, err := t.allowRef(c.Password)
+	if err != nil {
+		return remote.FTPConfig{}, err
+	}
+	caFile, err := t.optionalPath(c.CAFile)
+	if err != nil {
+		return remote.FTPConfig{}, err
+	}
+	return remote.FTPConfig{Host: c.Host, Port: c.Port, User: c.User, Password: password, TLS: c.TLS,
+		CAFile: caFile, Timeout: c.Timeout}, nil
 }
