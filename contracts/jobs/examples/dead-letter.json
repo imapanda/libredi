@@ -1,0 +1,17 @@
+{
+  "id": "3",
+  "message": {
+    "type": "transport.deliver",
+    "version": 1,
+    "messageId": "01a22fc0-3329-7399-8508-bee04d67e34a",
+    "environment": "test",
+    "enqueuedAt": "2026-12-01T03:57:34.925Z",
+    "payload": {
+      "endpoint": "erp-orders",
+      "fileName": "orders.csv",
+      "archiveSha256": "f7688ff35d2de7acd319ad9075a9b9aff102d9b22850e107c13adfcc5976db99"
+    }
+  },
+  "reason": "dropfolder: a file already exists under that name: orders.csv",
+  "attempts": 1
+}

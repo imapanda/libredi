@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:libredi:schema:job:transport.deliver:1",
+  "title": "Transport deliver job payload",
+  "description": "Payload of the transport.deliver job, version 1: send one archived file to one endpoint of the connectors service (a partner's SFTP or FTP server, an ERP drop folder, a webhook, an email address). The job travels in the envelope of job-envelope.schema.json, on the connectors_deliver queue. The file is in the archive; the payload only names it. Sending is idempotent per message: the connectors service uses the envelope's messageId as idempotency key where the transport has one.",
+  "type": "object",
+  "required": ["endpoint", "fileName", "archiveSha256"],
+  "properties": {
+    "endpoint": {
+      "description": "Name of the outbound endpoint in the configuration of the connectors service.",
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$"
+    },
+    "fileName": {
+      "description": "Name the file gets at the destination: a plain name, without any directory.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "pattern": "^[^/\\\\\\u0000-\\u001f\\u007f]+$",
+      "not": {
+        "enum": [".", ".."]
+      }
+    },
+    "archiveSha256": {
+      "description": "SHA-256 of the file in the archive, lower-case hexadecimal.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "contentType": {
+      "description": "Media type of the file, for transports that carry one (webhook, email). application/octet-stream when absent.",
+      "type": "string"
+    }
+  }
+}
