@@ -18,9 +18,10 @@ on:
 
 permissions: {}
 
+# A newer push to a pull request replaces its run; a publication on main is never cut short.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
@@ -43,20 +44,21 @@ jobs:
         working-directory: site
       - run: pnpm build
         working-directory: site
+      # Only main publishes: a pull request, or a manual run on another branch, just builds.
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
-        if: github.event_name != 'pull_request'
+        if: github.ref == 'refs/heads/main'
         with:
           path: site/dist
 
   deploy:
     name: Publish on GitHub Pages
-    if: github.event_name != 'pull_request'
+    if: github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      pages: write
-      id-token: write
+      pages: write # publish the artifact of the build job on GitHub Pages
+      id-token: write # prove to Pages that the publication comes from this workflow (OIDC)
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
