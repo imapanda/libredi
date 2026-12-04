@@ -1,15 +1,10 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { fileURLToPath } from "node:url";
+import { ArchiveError, sha256Of } from "@libredi/archive";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { parse } from "yaml";
-import {
-  type Archive,
-  ArchiveCorruptedError,
-  ArchiveUnavailableError,
-  sha256Of,
-} from "./archive.ts";
-import { json, memoryArchive, post, type Replica, startReplica } from "./testing.ts";
+import { archiveWith, json, memoryArchive, post, type Replica, startReplica } from "./testing.ts";
 
 const examples = fileURLToPath(new URL("../../../contracts/mapping/examples/", import.meta.url));
 
@@ -285,10 +280,15 @@ describe("a replica that cannot do the work", () => {
 
   it("answers 503 with Retry-After while its archive does not answer", async () => {
     const errors = quiet();
-    const failing: Archive = {
-      get: () => Promise.reject(new ArchiveUnavailableError("the volume is gone")),
-      put: () => Promise.reject(new ArchiveUnavailableError("the volume is gone")),
-    };
+    const gone = () =>
+      Promise.reject(Object.assign(new Error("the volume is gone"), { code: "EIO" }));
+    const failing = archiveWith({
+      // biome-ignore lint/correctness/useYield: it fails before it gives a byte
+      read: async function* () {
+        throw Object.assign(new Error("the volume is gone"), { code: "EIO" });
+      },
+      put: gone,
+    });
     const replica = await startReplica(failing);
     try {
       const response = await post(replica, body("0".repeat(64)), {
@@ -316,10 +316,10 @@ describe("a replica that cannot do the work", () => {
   it("answers 503 when it cannot write the output", async () => {
     quiet();
     const working = memoryArchive();
-    const archive: Archive = {
-      get: working.get,
-      put: () => Promise.reject(new ArchiveUnavailableError("disk full")),
-    };
+    const archive = archiveWith(
+      { put: () => Promise.reject(Object.assign(new Error("disk full"), { code: "ENOSPC" })) },
+      working,
+    );
     const replica = await startReplica(archive);
     try {
       const { sha256 } = await working.put(encode({}));
@@ -332,10 +332,13 @@ describe("a replica that cannot do the work", () => {
 
   it("answers 500 when a file of the archive is damaged", async () => {
     quiet();
-    const archive: Archive = {
-      get: (sha256) => Promise.reject(new ArchiveCorruptedError(sha256)),
-      put: memoryArchive().put,
-    };
+    const archive = archiveWith({
+      // The service reads a stream: the archive checks the address when the stream ends.
+      // biome-ignore lint/correctness/useYield: it fails as a damaged object does, before the end
+      read: async function* (sha256) {
+        throw new ArchiveError("CORRUPTED", `Object ${sha256} is damaged`, sha256);
+      },
+    });
     const replica = await startReplica(archive);
     try {
       const response = await post(replica, body("0".repeat(64)));
@@ -350,13 +353,13 @@ describe("a replica that cannot do the work", () => {
 
   it("answers 500 for a failure it did not expect, without telling what it was", async () => {
     const errors = quiet();
-    const archive: Archive = {
-      get: () => Promise.reject(new TypeError("secret detail")),
-      put: memoryArchive().put,
-    };
+    const archive = memoryArchive();
     const replica = await startReplica(archive);
     try {
-      const response = await post(replica, body("0".repeat(64)), { traceparent: "not a trace" });
+      // Not the archive, whose failures are 503: something in the service itself.
+      vi.spyOn(replica.app.pool, "run").mockRejectedValue(new TypeError("secret detail"));
+      const { sha256 } = await archive.put(encode({}));
+      const response = await post(replica, body(sha256), { traceparent: "not a trace" });
       expect(response.status).toBe(500);
       const problem = (await response.json()) as Record<string, unknown>;
       expect(problem).toEqual({
@@ -410,14 +413,16 @@ describe("a replica that cannot do the work", () => {
       release = resolve;
     });
     // The first call waits in the archive, so it is certainly in the replica when the second comes.
-    const archive: Archive = {
-      async get(sha256, maxBytes) {
-        entered();
-        await gate;
-        return working.get(sha256, maxBytes);
+    const archive = archiveWith(
+      {
+        async *read(sha256) {
+          entered();
+          await gate;
+          yield* working.read(sha256);
+        },
       },
-      put: working.put,
-    };
+      working,
+    );
     const replica = await startReplica(archive, { maxInFlight: 1 });
     try {
       const { sha256 } = await working.put(encode({}));

@@ -10,6 +10,7 @@ RUN npm install --global pnpm@12.15.0
 
 # Dependencies first, so that a source change does not reinstall them.
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY packages/archive/package.json packages/archive/
 COPY packages/mapping/package.json packages/mapping/
 COPY packages/service-kit/package.json packages/service-kit/
 COPY services/translator/package.json services/translator/
@@ -17,6 +18,7 @@ RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
     pnpm install --frozen-lockfile --filter @libredi/translator...
 
 COPY tsconfig.base.json ./
+COPY packages/archive packages/archive
 COPY packages/mapping packages/mapping
 COPY packages/service-kit packages/service-kit
 COPY services/translator services/translator

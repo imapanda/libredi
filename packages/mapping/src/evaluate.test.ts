@@ -159,7 +159,9 @@ describe("compileMapping", () => {
       if (!("error" in (theirs as object))) expect(ours).toEqual(theirs);
     });
 
-    it("on random inputs to the examples", async () => {
+    // 200 inputs through every example, twice each: under 3 s on CI, but more than the default 5 s
+    // in a quarter of the runs of main, while the pool tests fill the heaps of processes next to it.
+    it("on random inputs to the examples", { timeout: 60_000 }, async () => {
       const value = fc.oneof(fc.string({ maxLength: 4 }), fc.integer(), fc.constant(null));
       const row = fc.dictionary(
         fc.constantFrom(
@@ -208,6 +210,39 @@ describe("compileMapping", () => {
     expect(Object.keys(output)).toEqual(["__proto__"]);
   });
 
+  describe("refuses a mapping of the wrong shape with a message", () => {
+    it("instead of a TypeError", () => {
+      const cases: [unknown, string, string | null][] = [
+        [null, "A mapping is an object.", null],
+        [{}, "fields is an object of at least one field.", null],
+        [{ fields: null }, "fields is an object of at least one field.", null],
+        [{ fields: { a: 5 } }, "A field is an object.", "a"],
+        [{ fields: { a: { expression: 5 } } }, "An expression is text.", "a"],
+        [{ fields: { a: {} } }, "A field has either an expression or fields.", "a"],
+        [
+          { fields: { a: { forEach: "x", expression: "1" } } },
+          "forEach is text, in a field that has fields.",
+          "a",
+        ],
+        [
+          { fields: { a: { fields: { b: { fields: {} } } } } },
+          "fields is an object of at least one field.",
+          "a.b",
+        ],
+        [
+          { lookups: { units: { PCE: 1 } }, fields: { a: { expression: "1" } } },
+          "lookups holds tables of string keys to string values.",
+          null,
+        ],
+      ];
+      for (const [mapping, message, field] of cases) {
+        expect(() => compileMapping(mapping as never), JSON.stringify(mapping)).toThrow(
+          expect.objectContaining({ code: "INVALID_MAPPING", message, field }),
+        );
+      }
+    });
+  });
+
   describe("refuses the unavailable functions", () => {
     it.each(UNAVAILABLE_FUNCTIONS)("$%s, when the mapping is compiled", (name) => {
       const compile = () =>
@@ -226,12 +261,35 @@ describe("compileMapping", () => {
       }
     });
 
-    it("$now bound in one place and called in another, when it is reached", async () => {
-      const mapping = { fields: { a: { expression: "(function($now){ $now }(1); $now())" } } };
-      await expect(compileMapping(mapping).run({})).rejects.toMatchObject({
-        code: "UNAVAILABLE_FUNCTION",
-        field: "a",
-      });
+    it("$now bound in one place and called in another, when it is written", () => {
+      for (const expression of [
+        "(function($now){ $now }(1); $now())",
+        "($now := 1; 0) & $now()",
+        "false ? $now() : ($now := 1)",
+        "($x := $now(); $now := 1; $x)",
+        "(rows@$now.v; $now())",
+      ]) {
+        expect(() => compileMapping({ fields: { a: { expression } } }), expression).toThrow(
+          expect.objectContaining({ code: "UNAVAILABLE_FUNCTION", field: "a" }),
+        );
+      }
+    });
+
+    it("follows the scopes of names it may bind: blocks, parameters, paths, recursion", async () => {
+      const allowed: [string, unknown][] = [
+        ["($shuffle := 1; $shuffle + 1)", 2],
+        ["function($now){ $now + 1 }(1)", 2],
+        ["($f := function($n){ $n = 0 ? 0 : $f($n - 1) + 1 }; $f(3))", 3],
+        ["rows@$random.($random.v)", [1, 2]],
+      ];
+      for (const [expression, value] of allowed) {
+        expect(
+          await compileMapping({ fields: { a: { expression } } }).run({
+            rows: [{ v: 1 }, { v: 2 }],
+          }),
+          expression,
+        ).toEqual({ a: value });
+      }
     });
 
     it("$eval given another name, and in a forEach", () => {
@@ -261,6 +319,45 @@ describe("compileMapping", () => {
     expect(() => compileMapping({ fields: { a: { expression: "(" } } })).toThrow(
       expect.objectContaining({ code: "INVALID_EXPRESSION", field: "a" }),
     );
+  });
+
+  describe("depends on the input alone", () => {
+    it("reads a timestamp without an offset as UTC, whatever the time zone of the machine", async () => {
+      const mapping = {
+        fields: {
+          a: { expression: '$toMillis("2020-01-01T00:00:00")' },
+          b: { expression: '$toMillis("2020-06-01T12:00:00.000")' },
+          c: { expression: '$toMillis("2020-01-01")' },
+          d: { expression: '$toMillis("2020-01-01T02:00:00+02:00")' },
+          e: { expression: '$toMillis("2020-01-01 10:30", "[Y0001]-[M01]-[D01] [H01]:[m01]")' },
+          f: { expression: "$fromMillis($toMillis(timestamp))" },
+        },
+      };
+      const zone = process.env["TZ"];
+      const outputs: unknown[] = [];
+      try {
+        for (const tz of ["UTC", "Asia/Tokyo", "America/New_York"]) {
+          process.env["TZ"] = tz;
+          outputs.push(await compileMapping(mapping).run({ timestamp: "2030-10-15T08:30:00" }));
+        }
+      } finally {
+        if (zone === undefined) delete process.env["TZ"];
+        else process.env["TZ"] = zone;
+      }
+      expect(outputs[0]).toEqual({
+        a: 1577836800000,
+        b: 1591012800000,
+        c: 1577836800000,
+        d: 1577836800000,
+        e: 1577874600000,
+        f: "2030-10-15T08:30:00.000Z",
+      });
+      expect(outputs[1]).toEqual(outputs[0]);
+      expect(outputs[2]).toEqual(outputs[0]);
+      await expect(
+        compileMapping({ fields: { a: { expression: '$toMillis("15/10/2030")' } } }).run({}),
+      ).rejects.toMatchObject({ code: "EXPRESSION_FAILED", field: "a" });
+    });
   });
 
   describe("limits", () => {
