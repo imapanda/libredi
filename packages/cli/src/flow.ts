@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
-import type { EnvelopeSettings, InterchangeParty } from "@libredi/edifact";
+import type { EnvelopeSettings } from "@libredi/edifact";
 import {
   type CsvFormat,
   type FixedWidthFormat,
@@ -13,13 +13,15 @@ import {
   type XmlFormat,
 } from "@libredi/erp-formats";
 import { parse } from "yaml";
+import { contractProblem } from "./contract.ts";
 import { type MappingDocument, readMapping } from "./mapping-file.ts";
 import { reason } from "./plain.ts";
 
 /*
- * A flow file: which mappings and which ERP format a conversion chains, the settings of the EDIFACT
- * envelope it writes, and fixtures that run the whole chain. It is a local file for the command
- * line and the reference flows of examples/; flows will be stored by the api service in M3.
+ * A flow file (contracts/flow): which mappings and which ERP format a conversion chains, the
+ * settings of the EDIFACT envelope it writes, and fixtures that run the whole chain. The file is
+ * checked against its schema, then the mappings and the format against each other, so that a flow
+ * that cannot work is refused when it is loaded, not on the first file it converts.
  */
 
 /** A flow file, or a file it names, that cannot be used: the message says which and why. */
@@ -69,116 +71,14 @@ export interface Flow {
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-/** Reads the value at `key` of `object`, checked by `check`; `where` names it in an error. */
-function field<T>(
-  object: Record<string, unknown>,
-  key: string,
-  where: string,
-  check: (value: unknown) => value is T,
-  expected: string,
-  optional = false,
-): T | undefined {
-  const value = object[key];
-  if (value === undefined && optional) return undefined;
-  if (!check(value)) throw new FlowError(`${where}${key} must be ${expected}`);
-  return value;
-}
-
-const isText = (value: unknown): value is string => typeof value === "string" && value !== "";
-const isBoolean = (value: unknown): value is boolean => typeof value === "boolean";
-const isFiles = (value: unknown): value is Record<string, string> =>
-  isObject(value) && Object.keys(value).length > 0 && Object.values(value).every(isText);
-const text = (o: Record<string, unknown>, key: string, where: string, optional = false) =>
-  field(o, key, where, isText, "text", optional);
-
-function only(object: Record<string, unknown>, keys: readonly string[], where: string): void {
-  for (const key of Object.keys(object)) {
-    if (!keys.includes(key)) throw new FlowError(`${where}${key} is not a setting of a flow`);
-  }
-}
-
-function party(value: unknown, where: string): InterchangeParty {
-  if (!isObject(value)) throw new FlowError(`${where} must be an object with an id`);
-  only(value, ["id", "qualifier", "routingAddress"], `${where}.`);
-  const qualifier = text(value, "qualifier", `${where}.`, true);
-  const routingAddress = text(value, "routingAddress", `${where}.`, true);
-  return {
-    id: text(value, "id", `${where}.`) as string,
-    ...(qualifier === undefined ? {} : { qualifier }),
-    ...(routingAddress === undefined ? {} : { routingAddress }),
-  };
-}
-
-function envelopeOf(value: unknown): FlowEnvelope {
-  if (!isObject(value)) throw new FlowError("envelope must be an object");
-  only(
-    value,
-    [
-      "syntax",
-      "sender",
-      "recipient",
-      "applicationReference",
-      "acknowledgementRequest",
-      "test",
-      "una",
-      "lineBreak",
-    ],
-    "envelope.",
-  );
-  const syntax = value["syntax"];
-  if (
-    !isObject(syntax) ||
-    !["UNOA", "UNOB", "UNOC", "UNOW"].includes(syntax["identifier"] as string) ||
-    (syntax["version"] !== 3 && syntax["version"] !== 4)
-  ) {
-    throw new FlowError(
-      "envelope.syntax must have an identifier (UNOA, UNOB, UNOC or UNOW) and a version (3 or 4)",
-    );
-  }
-  const lineBreak = value["lineBreak"];
-  if (lineBreak !== undefined && lineBreak !== "lf" && lineBreak !== "crlf") {
-    throw new FlowError("envelope.lineBreak must be lf or crlf");
-  }
-  const optional = {
-    applicationReference: text(value, "applicationReference", "envelope.", true),
-    acknowledgementRequest: field(
-      value,
-      "acknowledgementRequest",
-      "envelope.",
-      isBoolean,
-      "true or false",
-      true,
-    ),
-    test: field(value, "test", "envelope.", isBoolean, "true or false", true),
-    una: field(value, "una", "envelope.", isBoolean, "true or false", true),
-    lineBreak: lineBreak === undefined ? undefined : lineBreak === "lf" ? "\n" : "\r\n",
-  };
-  return {
-    syntax: { identifier: syntax["identifier"] as string, version: syntax["version"] as 3 | 4 },
-    sender: party(value["sender"], "envelope.sender"),
-    recipient: party(value["recipient"], "envelope.recipient"),
-    ...Object.fromEntries(Object.entries(optional).filter(([, v]) => v !== undefined)),
-  };
-}
-
-function fixtureOf(value: unknown, i: number, direction: Flow["direction"]): FlowFixture {
-  const where = `fixtures[${i}].`;
-  if (!isObject(value)) throw new FlowError(`fixtures[${i}] must be an object`);
-  only(value, ["name", "input", "expected", "reference", "preparedAt"], where);
-  const edifact = (key: string) => field(value, key, where, isText, "the path of the EDIFACT file");
-  const erp = (key: string) =>
-    field(value, key, where, isFiles, "the files of the ERP format, by name: their paths");
-  const reference = text(value, "reference", where, direction === "inbound");
-  const preparedAt = text(value, "preparedAt", where, direction === "inbound");
-  return {
-    name: text(value, "name", where) as string,
-    input: (direction === "inbound" ? edifact("input") : erp("input")) as FlowFixture["input"],
-    expected: (direction === "inbound"
-      ? erp("expected")
-      : edifact("expected")) as FlowFixture["expected"],
-    ...(reference === undefined ? {} : { reference }),
-    ...(preparedAt === undefined ? {} : { preparedAt }),
-  };
+/** A flow file as contracts/flow/flow.schema.json describes it. */
+interface FlowFile {
+  readonly name: string;
+  readonly mappings: readonly string[];
+  readonly format: string;
+  readonly message?: { readonly agency?: string; readonly associationCode?: string };
+  readonly envelope?: Omit<FlowEnvelope, "lineBreak"> & { readonly lineBreak?: "lf" | "crlf" };
+  readonly fixtures?: readonly FlowFixture[];
 }
 
 async function readText(path: string, what: string): Promise<string> {
@@ -254,6 +154,92 @@ function checkChain(mappings: readonly MappingDocument[], files: readonly string
   return partner;
 }
 
+/** The file of each canonical document type in contracts/canonical/v1. */
+const CANONICAL_FILES: Readonly<Record<string, string>> = {
+  order: "order",
+  orderResponse: "order-response",
+  despatchAdvice: "despatch-advice",
+  invoice: "invoice",
+};
+
+/** The top-level properties of a canonical document type. */
+async function canonicalProperties(documentType: string): Promise<Set<string>> {
+  const file = CANONICAL_FILES[documentType];
+  if (file === undefined) return new Set();
+  const schema = JSON.parse(
+    await readFile(
+      new URL(`../../../contracts/canonical/v1/${file}.schema.json`, import.meta.url),
+      "utf8",
+    ),
+  ) as { properties?: Record<string, unknown> };
+  return new Set(Object.keys(schema.properties ?? {}));
+}
+
+/**
+ * The top-level properties of the documents a format reads or writes: the first name of each
+ * path of a record type without source, of each `documentField`, and the source of a record type
+ * with one (`lines`, `rows`). JSON and XML write whole documents: they say nothing of their shape.
+ */
+function formatProperties(format: ErpFormat): Set<string> | null {
+  if (!("files" in format)) return null;
+  const names = new Set<string>();
+  const first = (path: string) => path.split(/[.[]/)[0] as string;
+  for (const file of format.files) {
+    for (const record of file.records) {
+      if (record.source !== undefined) names.add(first(record.source));
+      for (const column of record.columns) {
+        if (record.source === undefined && column.field !== undefined)
+          names.add(first(column.field));
+        if (column.documentField !== undefined) names.add(first(column.documentField));
+      }
+    }
+  }
+  return names;
+}
+
+/**
+ * Checks that the format and the mapping next to it fit. The ERP mapping next to the format must
+ * be about the syntax of the format (csv, fixed-width...), and when it writes, the format must
+ * read only what it gives. With no ERP mapping, the format must read or write the canonical
+ * document itself: every top-level property it names is one of that document.
+ */
+async function checkFormat(
+  format: ErpFormat,
+  formatFile: string,
+  mappings: readonly MappingDocument[],
+  files: readonly string[],
+  direction: "inbound" | "outbound",
+): Promise<void> {
+  const properties = formatProperties(format);
+  const next = direction === "inbound" ? mappings.length - 1 : 0;
+  const erp = mappings.length > 1 ? (mappings[next] as MappingDocument) : undefined;
+  if (erp === undefined) {
+    const documentType = (mappings[0] as MappingDocument).flow.canonical.documentType;
+    const canonical = await canonicalProperties(documentType);
+    const unknown = [...(properties ?? [])].filter((name) => !canonical.has(name));
+    if (unknown.length > 0) {
+      throw new FlowError(
+        `${formatFile} ${direction === "inbound" ? "writes" : "reads"} ${unknown.join(", ")}, which a canonical ${documentType} does not have: add an ERP mapping between them, or use the paths of the canonical document`,
+      );
+    }
+    return;
+  }
+  if (erp.flow.message.syntax !== format.format) {
+    throw new FlowError(
+      `${files[next]} is about a ${erp.flow.message.syntax} file, and ${formatFile} is a ${format.format} format`,
+    );
+  }
+  if (direction === "inbound" && properties !== null) {
+    const given = new Set(Object.keys(erp.fields));
+    const missing = [...properties].filter((name) => !given.has(name));
+    if (missing.length > 0) {
+      throw new FlowError(
+        `${formatFile} writes ${missing.join(", ")}, which ${files[next]} does not give (it gives ${[...given].join(", ")})`,
+      );
+    }
+  }
+}
+
 /** Reads a flow file and the mappings and format it names, and checks that they fit together. */
 export async function loadFlow(path: string): Promise<Flow> {
   const folder = dirname(path);
@@ -264,32 +250,12 @@ export async function loadFlow(path: string): Promise<Flow> {
     if (error instanceof FlowError) throw error;
     throw new FlowError(`${basename(path)} is not valid YAML: ${reason(error)}`);
   }
-  if (!isObject(document)) throw new FlowError(`${basename(path)} is not a flow`);
-  only(
-    document,
-    [
-      "formatVersion",
-      "name",
-      "description",
-      "mappings",
-      "format",
-      "message",
-      "envelope",
-      "fixtures",
-    ],
-    "",
-  );
-  if (document["formatVersion"] !== 1) throw new FlowError("formatVersion must be 1");
-  const mappingFiles = field(
-    document,
-    "mappings",
-    "",
-    (value): value is string[] => Array.isArray(value) && value.length > 0 && value.every(isText),
-    "a list of the paths of the mapping files",
-  ) as string[];
-  const formatFile = text(document, "format", "") as string;
+  const problem = await contractProblem("flow/flow.schema.json", document);
+  if (problem !== null) throw new FlowError(`not a valid flow: ${problem}`);
+  const flow = document as FlowFile;
+
   const mappings: MappingDocument[] = [];
-  for (const file of mappingFiles) {
+  for (const file of flow.mappings) {
     try {
       mappings.push(await readMapping(await readText(resolve(folder, file), "mapping")));
     } catch (error) {
@@ -297,17 +263,17 @@ export async function loadFlow(path: string): Promise<Flow> {
       throw new FlowError(`${file}: ${reason(error)}`);
     }
   }
-  const partner = checkChain(mappings, mappingFiles);
+  const partner = checkChain(mappings, flow.mappings);
   const mapping = mappings[partner] as MappingDocument;
-  const mappingFile = mappingFiles[partner] as string;
+  const mappingFile = flow.mappings[partner] as string;
   let formatConfig: unknown;
   try {
-    formatConfig = parse(await readText(resolve(folder, formatFile), "format"));
+    formatConfig = parse(await readText(resolve(folder, flow.format), "format"));
   } catch (error) {
     if (error instanceof FlowError) throw error;
-    throw new FlowError(`${formatFile} is not valid YAML: ${reason(error)}`);
+    throw new FlowError(`${flow.format} is not valid YAML: ${reason(error)}`);
   }
-  const format = loadFormat(formatConfig, formatFile);
+  const format = loadFormat(formatConfig, flow.format);
   const direction = mapping.flow.direction;
   const { syntax, type, version } = mapping.flow.message;
   const [, directory, release] = /^([A-Z])\.?([0-9]{2}[A-Z])$/.exec(version) ?? [];
@@ -316,37 +282,79 @@ export async function loadFlow(path: string): Promise<Flow> {
       `${mappingFile}: the message of a flow is an EDIFACT message with a version such as D.96A, not ${syntax} ${version}`,
     );
   }
-  const messageSettings = document["message"] ?? {};
-  if (!isObject(messageSettings)) throw new FlowError("message must be an object");
-  only(messageSettings, ["agency", "associationCode"], "message.");
-  const associationCode = text(messageSettings, "associationCode", "message.", true);
-  if (direction === "inbound" && document["envelope"] !== undefined) {
+  if (direction === "outbound" && (format.format === "json" || format.format === "xml")) {
+    throw new FlowError(
+      `${flow.format}: an outbound flow reads ERP files, and ${format.format} is written only`,
+    );
+  }
+  await checkFormat(format, flow.format, mappings, flow.mappings, direction);
+
+  // What the schema cannot say: what depends on the direction, which the partner mapping gives.
+  if (direction === "inbound" && flow.envelope !== undefined) {
     throw new FlowError(
       "envelope is for an outbound flow: an inbound flow reads the envelope it gets",
     );
   }
-  if (direction === "outbound" && (format.format === "json" || format.format === "xml")) {
+  if (direction === "outbound" && flow.envelope === undefined) {
     throw new FlowError(
-      `${formatFile}: an outbound flow reads ERP files, and ${format.format} is written only`,
+      "an outbound flow needs its envelope: the syntax, the sender and the recipient",
     );
   }
-  const fixtures = document["fixtures"] ?? [];
-  if (!Array.isArray(fixtures)) throw new FlowError("fixtures must be a list");
+  const fixtures = flow.fixtures ?? [];
+  fixtures.forEach((fixture, i) => {
+    const edifact = direction === "inbound" ? fixture.input : fixture.expected;
+    const erp = direction === "inbound" ? fixture.expected : fixture.input;
+    if (typeof edifact !== "string" || typeof erp === "string") {
+      throw new FlowError(
+        `fixtures[${i}]: in an ${direction} flow, ${direction === "inbound" ? "input" : "expected"} is the EDIFACT file and ${direction === "inbound" ? "expected" : "input"} the files of the format, by name`,
+      );
+    }
+    if (
+      direction === "outbound" &&
+      (fixture.reference === undefined || fixture.preparedAt === undefined)
+    ) {
+      throw new FlowError(
+        `fixtures[${i}]: an outbound fixture gives the reference and preparedAt it was built with`,
+      );
+    }
+  });
+  const { lineBreak, ...envelope } = flow.envelope ?? {};
   return {
-    name: text(document, "name", "") as string,
+    name: flow.name,
     direction,
     mappings,
     format,
-    outputName: basename(formatFile).replace(/\.ya?ml$/, ""),
+    outputName: basename(flow.format).replace(/\.ya?ml$/, ""),
     message: {
       type,
       version: directory,
       release,
-      agency: text(messageSettings, "agency", "message.", true) ?? "UN",
-      ...(associationCode === undefined ? {} : { associationCode }),
+      agency: flow.message?.agency ?? "UN",
+      ...(flow.message?.associationCode === undefined
+        ? {}
+        : { associationCode: flow.message.associationCode }),
     },
-    ...(direction === "outbound" ? { envelope: envelopeOf(document["envelope"]) } : {}),
-    fixtures: fixtures.map((fixture, i) => fixtureOf(fixture, i, direction)),
+    ...(direction === "outbound"
+      ? {
+          envelope: {
+            ...(envelope as FlowEnvelope),
+            ...(lineBreak === undefined ? {} : { lineBreak: lineBreak === "lf" ? "\n" : "\r\n" }),
+          },
+        }
+      : {}),
+    fixtures,
     folder,
   };
+}
+
+/** Reads an ERP format file (contracts/erp-formats) on its own, without a flow. */
+export async function loadFormatFile(path: string): Promise<ErpFormat> {
+  let config: unknown;
+  try {
+    config = parse(await readText(path, "format"));
+  } catch (error) {
+    if (error instanceof FlowError) throw error;
+    throw new FlowError(`${basename(path)} is not valid YAML: ${reason(error)}`);
+  }
+  return loadFormat(config, basename(path));
 }
