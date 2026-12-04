@@ -8,7 +8,8 @@
   "scripts": {
     "sync": "node scripts/sync-docs.ts",
     "dev": "node scripts/sync-docs.ts && astro dev",
-    "build": "node scripts/sync-docs.ts && astro build",
+    "build": "node scripts/sync-docs.ts && astro build && node scripts/check-links.ts",
+    "check-links": "node scripts/check-links.ts",
     "preview": "astro preview"
   },
   "dependencies": {

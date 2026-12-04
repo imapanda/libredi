@@ -7,8 +7,14 @@ The Markdown of [`docs/`](../docs/README.md) and the [README](../README.md) of t
 Write in `docs/`, not here: [`scripts/sync-docs.ts`](scripts/sync-docs.ts) copies the pages into
 `src/content/docs` (ignored by Git) at every build. It takes the title from the first line, adds
 the edit link, turns links to other pages into links of the site and links to code into links to
-GitHub, and turns ```` ```mermaid ```` blocks into diagrams. A new folder of `docs/` needs a
-section in that script and in [`astro.config.mjs`](astro.config.mjs), or the build fails.
+GitHub, and turns mermaid blocks into diagrams. The index of `docs/` is the first page of the
+guide. A new folder of `docs/` needs a section in that script and in
+[`astro.config.mjs`](astro.config.mjs), or the build fails; a new page of an existing folder
+needs nothing, and is last in the guide until [`GUIDE_ORDER`](scripts/sync-docs.ts) places it.
+
+The build ends with [`scripts/check-links.ts`](scripts/check-links.ts): every link and anchor of
+the built pages to the site itself must reach something. Links to other websites are left to the
+weekly link check of the repository.
 
 ```sh
 cd site
