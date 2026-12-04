@@ -8,9 +8,10 @@
 
 [ADR 3](0003-reuse-before-build.md) reuses OpenAS2 (GPL-3.0) for the `as2-gateway` unless our own
 service passes the interoperability gate; [ADR 10](0010-service-boundaries-and-communication.md)
-leaves the choice to the interoperability spike ([#167](https://github.com/imapanda/libredi/issues/167)).
-A prototype of our own exists in Go (#342; it becomes the AS2 test partner `tools/as2-partner`). The founder prefers OpenAS2
-to a gateway of our own **if it is reliable**. This ADR records the measurements that answer that
+leaves the choice to the interoperability spike
+([#167](https://github.com/imapanda/libredi/issues/167)). A prototype of our own exists in Go
+(#342; it becomes the AS2 test partner `tools/as2-partner`). The founder prefers OpenAS2 to a
+gateway of our own **if it is reliable**. This ADR records the measurements that answer that
 question, made with the test bench of [`infra/as2-eval`](../../infra/as2-eval/README.md).
 
 Everything below was measured on 2026-12-04 on one x86-64 cloud machine (16 vCPUs, shared), with
