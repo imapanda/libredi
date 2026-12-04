@@ -136,13 +136,13 @@ export function createReadTools(api: LibrediApi, version = "0.0.0"): McpServer {
     {
       title: "List partners",
       description:
-        "Lists the trading partners, the same in every environment, with their identifiers (GLN, SIRET, EDIFACT identifiers with their qualifiers) and whether they are active.",
-      inputSchema: z.object({}),
+        "Lists the trading partners of one environment, with their identifiers (GLN, SIRET, EDIFACT identifiers with their qualifiers) and whether they are active. Each environment has its own partners: the same partner in test and production is two partners with the same name.",
+      inputSchema: z.object({ environment }),
       annotations: { readOnlyHint: true },
     },
-    guarded(async () => {
-      const { items } = await api.listPartners();
-      return result(`${items.length} partners.\n${untrusted(json(items))}`);
+    guarded(async (input) => {
+      const { items } = await api.listPartners({ params: { environment: input.environment } });
+      return result(`${items.length} partners in ${input.environment}.\n${untrusted(json(items))}`);
     }),
   );
 
