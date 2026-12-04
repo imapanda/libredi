@@ -20,6 +20,7 @@
     "@libredi/cli": "workspace:*",
     "@libredi/edifact": "workspace:*",
     "@modelcontextprotocol/server": "catalog:",
+    "pdfjs-dist": "catalog:",
     "yaml": "catalog:",
     "zod": "catalog:"
   },

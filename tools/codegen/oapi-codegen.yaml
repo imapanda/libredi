@@ -9,12 +9,21 @@ generate:
 # (contract first: schemas are added before the routes), and enumeration constants are prefixed
 # with their type, so that adding an enumeration elsewhere never renames an existing constant.
 #
-# Operations tagged auth (token management), messages and configuration are left out of the
+# Operations tagged auth (token management), messages, configuration and alerts are left out of the
 # client for now: connectors do not call them yet, and their path, query and header parameters
 # would make the client import github.com/oapi-codegen/runtime, a dependency connectors does not
 # have. Their schemas are still generated. Add the dependency when connectors start calling them.
+#
+# The alert settings schemas are left out too: their channels are a oneOf, whose Go union needs
+# the same runtime. Connectors receive alerts as jobs, not these settings.
 output-options:
   skip-prune: true
-  exclude-tags: [auth, messages, configuration, usage]
+  exclude-tags: [auth, messages, configuration, alerts, usage]
+  exclude-schemas:
+    - AlertChannelView
+    - AlertChannelInput
+    - AlertSettingsView
+    - AlertSettingsUpdate
+    - AlertTestResult
 compatibility:
   always-prefix-enum-values: true
