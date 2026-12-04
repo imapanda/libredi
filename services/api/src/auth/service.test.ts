@@ -187,5 +187,45 @@ describe("roles", () => {
         message: /last active admin token of production/,
       });
     });
+
+    it("refuses one of two simultaneous revocations of the last two admins of production", async () => {
+      const { service } = serviceAt("2026-01-01T00:00:00Z");
+      const admin = (name: string) =>
+        service.create({ name, role: "admin", environments: ["test", "production"] });
+      const a = await admin("a");
+      const b = await admin("b");
+      await service.create({ name: "test admin", role: "admin" });
+      const outcomes = await Promise.allSettled([
+        service.revoke(a.token.id),
+        service.revoke(b.token.id),
+      ]);
+      expect(outcomes.map((outcome) => outcome.status).sort()).toEqual(["fulfilled", "rejected"]);
+      const left = (await service.list()).filter((token) => token.revokedAt === null);
+      expect(left.some((token) => token.environments.includes("production"))).toBe(true);
+    });
+
+    it("hides from an admin of test the production tokens it would revoke", async () => {
+      const { service } = serviceAt("2026-01-01T00:00:00Z");
+      const prod = await service.create({
+        name: "prod viewer",
+        role: "viewer",
+        environments: ["production"],
+      });
+      const testAdmin = await service.create({ name: "test admin", role: "admin" });
+      expect(await service.revoke(prod.token.id, testAdmin.token)).toBeUndefined();
+      expect((await service.list()).find((t) => t.id === prod.token.id)?.revokedAt).toBeNull();
+    });
+  });
+
+  it("refuses one of two simultaneous revocations of the last two admin tokens", async () => {
+    const service = new TokenService(new InMemoryTokenRepository());
+    const a = await service.create({ name: "a", role: "admin" });
+    const b = await service.create({ name: "b", role: "admin" });
+    const outcomes = await Promise.allSettled([
+      service.revoke(a.token.id),
+      service.revoke(b.token.id),
+    ]);
+    expect(outcomes.map((outcome) => outcome.status).sort()).toEqual(["fulfilled", "rejected"]);
+    expect(await service.hasActiveAdmin()).toBe(true);
   });
 });

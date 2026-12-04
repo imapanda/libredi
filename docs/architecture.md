@@ -1,6 +1,8 @@
 # Architecture
 
-> Status: proposal (October 2026). Decisions are recorded in [`docs/adr`](adr/).
+> Status: **as built on 1 December 2026**, with what is in review marked by its pull request.
+> Decisions are recorded in [`docs/adr`](adr/); the decisions taken during the night of
+> 30 November are gathered in ADR 12 (in review), which this page does not repeat.
 
 ## Core concepts
 
@@ -9,11 +11,11 @@
 | **Instance** | One Libredi installation (self-hosted) or one customer space (hosted). |
 | **Environment** | `test` or `production` inside an instance. Each has its own partners' endpoints, mapping versions, numbering counters, archive and messages. Configuration is promoted from test to production, never edited live in production. |
 | **Partner** | A trading partner and its identifiers (GLN, SIRET, EDIFACT/X12 interchange IDs and qualifiers). |
-| **Endpoint** | How bytes travel to or from a partner or the ERP: an SFTP folder, a remote SFTP server, an AS2 station, an HTTP webhook, a mailbox, a local drop folder. |
-| **Flow** | Partner + direction + message type + version, e.g. *"Distributor X, inbound ORDERS EANCOM D96A → ERP CSV"*. A flow holds the envelope rules, validation level, acknowledgement policy, mapping version and destination. |
-| **Mapping** | A versioned, declarative file that turns a parsed message into a canonical document (and back), with sample files and expected outputs as tests. The format is in [`contracts/mapping`](../contracts/mapping/README.md). |
-| **Canonical document** | Libredi's neutral model of an order, order response, despatch advice, invoice… Partner mappings target it; ERP exports read it. This avoids writing one mapping per partner *and* per ERP format. Defined as versioned JSON Schemas in [`contracts/canonical`](../contracts/canonical/README.md). |
-| **Message** | One document travelling through Libredi, with its raw bytes, its state history, its errors and its links to related messages (order → despatch advice → invoice). |
+| **Endpoint** | How bytes travel to or from a partner or the ERP: an SFTP folder of the gateway, a remote SFTP or FTP server, an AS2 station, an HTTP webhook, a mailbox, a local drop folder. |
+| **Flow** | Partner + direction + message type + version: the mappings, the ERP format and, outbound, the envelope. Today a file (`flow.yaml`, [`examples/flows`](../examples/flows)); a contract in review (#255). |
+| **Mapping** | A versioned, declarative file that turns a parsed message into a canonical document (and back), with its fixtures as tests ([`contracts/mapping`](../contracts/mapping/README.md)). |
+| **Canonical document** | Libredi's neutral model of an order, order response, despatch advice, invoice ([`contracts/canonical`](../contracts/canonical/README.md)). Partner mappings target it; ERP formats read and write it. |
+| **Message** | One document travelling through Libredi, with its raw bytes in the archive, its state history, its errors and its links to related messages. |
 
 ## Message lifecycle
 
@@ -35,161 +37,178 @@ stateDiagram-v2
     Acknowledged --> [*]
 ```
 
-Every transition is recorded with a timestamp, the component that made it, and the
-configuration version used. A failed message carries a plain-language explanation
-(segment, position, expected vs found) and can be replayed after a fix.
-
-## Reliability model
-
-1. **Archive first.** A transport acknowledges receipt to the partner (SFTP rename, AS2 MDN,
-   HTTP 202) only after the raw bytes are durably stored and a message record exists.
-2. **Content-addressed archive.** Raw files are stored once, by SHA-256, and never modified.
-   Outputs are archived the same way, so any delivered file can be traced back to its input
-   and mapping version.
-3. **Idempotency everywhere.** Duplicate detection on content hash and on partner +
-   interchange control reference. Every job is safe to run twice; delivery uses idempotency
-   keys so a retry never produces a second ERP import.
-4. **Transactional outbox.** State changes and the jobs they trigger are written in the same
-   database transaction; workers pick jobs up with at-least-once semantics.
-5. **Retries with backoff, then a human.** Transient errors (network, partner server down)
-   retry automatically; permanent errors (invalid message, mapping error) stop and alert.
-6. **Replay.** Any message can be reprocessed from its raw bytes with the current or a chosen
-   mapping version, in test or production.
-7. **Numbering you can trust.** Interchange and message control references are allocated per
-   partner and environment inside a transaction, with no gaps on retries.
-8. **Alerts.** Failures, stuck messages, expected acknowledgements that never arrive, and
-   certificates about to expire are reported by email or webhook.
-9. **Tested mappings.** A mapping version cannot be promoted to production unless all its
-   sample tests pass.
-10. **Retention.** Configurable per environment, with defaults that respect legal retention of
-    invoices.
+The states are the `state` of a message in the API (`contracts/openapi/api.yaml`). On `main`,
+the intake records `received` or `duplicate`; the transitions after it are the worker's, in review
+(#248 for the state machine, #316 for the pipeline).
 
 ## Services
 
-The split follows technical responsibilities, so each service can be developed, tested,
-scaled and replaced on its own, and written in the language that suits it best. Business
-rules live in the workers and in the mappings, not spread across services.
-
-Each service is its own Docker image with its own CI pipeline, in one monorepo. Custom
-services are written in TypeScript, except `connectors` in Go; SFTP uses a proven
-third-party container, and AS2 too unless our own service passes its interop tests
+Each service is its own image, in one monorepo, written in TypeScript except `connectors` in Go
 ([ADR 4](adr/0004-language-per-service.md), [ADR 10](adr/0010-service-boundaries-and-communication.md)).
+Business rules live in the worker and in the mappings.
 
-```mermaid
-flowchart LR
-    subgraph Partners
-      P1[Partner SFTP]
-      P2[Partner AS2]
-      P3[Partner API / email]
-    end
-    subgraph Libredi
-      LB[reverse proxy / load balancer]
-      SFTP[sftp-gateway ×N]
-      AS2[as2-gateway ×N]
-      CONN[connectors ×N]
-      API[api ×N]
-      WK[worker ×N]
-      TR[translator ×N]
-      UI[web ×N]
-      MCP[mcp ×N]
-      DB[(PostgreSQL: state + pgmq queues)]
-      ARCH[(archive: filesystem or S3)]
-    end
-    ERP[ERP import / export folders or API]
+| Service | Role | On `main` | In review |
+| --- | --- | --- | --- |
+| `api` | REST API: tokens and roles, configuration (partners, endpoints, mappings, flows, promotion), message intake, queries for the console and the MCP server. | Tokens and roles (#264); intake archive first and idempotent, by body or by archive reference (#273, #326, #331); configuration and promotion (#295); request limits | PostgreSQL storage (#327, #318), audit log (#344), alert settings (#336) |
+| `worker` | The state machine of messages: parse, validate, map (through the translator), render, deliver (through the connectors), acknowledgements, alerts, scheduled jobs. | A stub that answers health checks | The pipeline (#316) on PostgreSQL, the archive and the translator (#319); replay (#271); schedules (#263) |
+| `translator` | Runs mappings: `POST /v1/mappings/run` takes the input by archive reference and returns the output by reference, in a pool of sandboxed workers. | REST interface (#254), the mapping pool (#236, #330) | Workers in processes (#247) |
+| `connectors` | Every transport Libredi starts or polls: push to and poll remote SFTP/FTP servers, local drop folders, IMAP and SMTP, webhooks; the hook of the SFTP gateway; deliveries from the `connectors_deliver` queue. | SFTP and FTP under leases (#239), mail with DKIM or DMARC (#267, #308), the shared archive (#310), the SFTP gateway hook (#292), the delivery queue (#300) | Connection test of an endpoint (#349), certificate and host key alerts (#329), AS2 prototype (#342) |
+| `sftp-gateway` | SFTPGo, for partners and the ERP to drop and pick up files; an upload calls the hook of `connectors`. | In Compose with its own database (#289) | |
+| `as2-gateway` | AS2 send and receive, signatures, encryption, MDN. | Not yet | A Go prototype for the interop decision (#342) |
+| `web` | The console: sign-in, dashboard, messages and their detail, partners, endpoints, flows, tokens, the mapping editor. | #265, #295, #298, #307 | Error panel (#335), completion (#337), differences before promotion (#333), audit log (#344) |
+| `mcp` | MCP server for AI assistants, through the `api` with the caller's token. | Not yet (the local server `libredi-mcp` is, #223) | Read-only tools over Streamable HTTP (#334), calls in the audit log (#345) |
+| `postgres` | State, configuration, queues (pgmq). | With pgmq | The M3 schema (#237, #318), the outbox (#251) |
+| archive | Raw and rendered files, by SHA-256. | A shared folder, written by the api and the connectors (#310) | `@libredi/archive` with filesystem and S3 backends (#229), retention (#241) |
 
-    P1 <--> SFTP
-    P2 <--> LB
-    LB <--> AS2
-    P3 <--> CONN
-    SFTP -->|HTTP| API
-    AS2 -->|HTTP| API
-    CONN <-->|queue| DB
-    API --- DB
-    WK ---|queue| DB
-    WK <-->|HTTP| TR
-    API --- ARCH
-    WK --- ARCH
-    WK <--> ERP
-    LB --> UI
-    LB --> API
-    LB --> MCP
-    UI --> API
-    MCP --> API
-```
+## Communication
 
-| Service | Responsibility | How it scales |
+Decided in [ADR 10](adr/0010-service-boundaries-and-communication.md): synchronous calls are
+REST/JSON with OpenAPI contracts; asynchronous steps are pgmq queues in PostgreSQL, with job
+payloads in JSON Schema; files travel by archive reference; each service owns its schema and role.
+
+### Queues
+
+| Queue | Sent by | Read by | Jobs |
+| --- | --- | --- | --- |
+| `messages` | `api` (the intake, in the transaction that records the message); the `worker` itself, from one step to the next | `worker` (#316, #319) | `message.parse`, then the steps of the pipeline (`message.map`, `message.render`, …) |
+| `connectors_deliver` | `worker`, in the transaction of its render step | `connectors` (#300) | `transport.deliver`: one file to write or send to an endpoint |
+| `worker_events` | `connectors`, in the transaction that ends a delivery | `worker` (#319) | `transport.result`: what became of one delivery |
+
+Each queue has a dead-letter queue, where a job goes after its last attempt or when it cannot be
+read, with the reason and the attempts, for a person to inspect and redrive. **Their names differ
+today**: `<queue>_dlq` in the Go connectors (#300), `<queue>_dead` in `@libredi/queue` on `main`; pull
+request #312 (in review) moves `@libredi/queue` to `_dlq`, and #319 creates `messages_dlq`,
+`worker_events_dlq` and `connectors_deliver_dlq` with the queues, granting each to its producer and
+its consumer.
+
+Every job is an envelope of [`contracts/jobs`](../contracts/jobs) (type, version, message id,
+environment, trace context) around a payload checked against the schema of its type. Consumers
+are idempotent, fenced by the attempt they read (#312), and a job is removed in the transaction of
+what it did.
+
+### Contracts
+
+| Contract | What it fixes | State |
 | --- | --- | --- |
-| `api` | REST API: configuration, message intake from gateways, queries for the console and the MCP server, promotion test → production. | Stateless HTTP behind the load balancer; any number of replicas. |
-| `worker` | Message state machine: routing, calls to the translator, delivery, numbering, retries, acknowledgements, alerts, scheduled jobs. | Competing consumers on pgmq queues (read with a visibility timeout); add replicas to drain the queues faster. Per-partner ordering, when a flow needs it, uses a partition key or an advisory lock. |
-| `translator` | Parse, validate, serialize EDIFACT/X12; run mappings; render outputs. Input bytes + configuration in, result out. | Pure and stateless, CPU-bound; scale with the message volume. |
-| `sftp-gateway` | SFTP/FTPS server for partners and the ERP to drop and pick up files. | Several replicas behind a TCP load balancer, sharing their user store (database) and file storage (S3 or a shared volume). See [ADR 0003](adr/0003-reuse-before-build.md). |
-| `as2-gateway` | AS2 send/receive, signatures, encryption, MDN, certificates. | Our own service: stateless HTTP receivers behind the load balancer, keys and certificates in the database. If it fails the interoperability gate, OpenAS2 runs instead as an active/passive exception ([ADR 4](adr/0004-language-per-service.md)). Milestone 8. |
-| `connectors` | Outbound and polling transports: push to a partner's SFTP, poll a remote server or a mailbox, call webhooks. | Each endpoint is polled under a lease (a row lock with an expiry), so N replicas share the endpoints without polling the same one twice. |
-| `web` | Admin console: messages, errors, replay, partners, flows, mapping tests, promotion. | Static or server-rendered front end; any number of replicas. |
-| `mcp` | MCP server for AI assistants. Talks only to the `api` with the caller's rights; writes only drafts in the test environment. | Stateless Streamable HTTP; any number of replicas. |
-| `postgres` | State, configuration, job queue. | The one stateful core component: one primary, scaled vertically first, then with read replicas or a managed/HA PostgreSQL for the hosted offer. |
-| archive | Raw and rendered files. | Filesystem volume on a single machine; any S3-compatible storage as soon as replicas run on several machines. |
+| [`contracts/openapi`](../contracts/openapi) | `api.yaml` (the REST API of the console, the gateways and the MCP server) and `translator.yaml` (`POST /v1/mappings/run`); TypeScript and Go clients are generated from them, and the CI fails on drift | On `main`; `connectors.yaml` (the connection test) in review (#349) |
+| [`contracts/jobs`](../contracts/jobs) | The job envelope, `transport.deliver` and `transport.result` | On `main` |
+| [`contracts/erp-formats`](../contracts/erp-formats/README.md) | The CSV, fixed-width, JSON and XML files of an ERP, and how a canonical document is written to and read from them | On `main`; the formula guard of CSV in review (#352) |
+| [`contracts/mapping`](../contracts/mapping/README.md), [`contracts/canonical`](../contracts/canonical/README.md) | Mappings, and the canonical documents they produce | On `main` |
+| [`contracts/registry`](../contracts/registry/README.md), [`contracts/overrides`](../contracts/overrides/README.md) | The EDIFACT definition registry built from the UN/ECE files, and the rules a partner changes | On `main` |
+| `contracts/flow` | A flow: its mappings, ERP format, envelope and fixtures, with its mapping chain checked at load | In review (#255) |
+| `contracts/alerts` | Alert rules and their channels (email, signed webhook) | In review (#281, #336) |
 
-### Communication
+## An inbound message
 
-Decided in [ADR 10](adr/0010-service-boundaries-and-communication.md):
-
-- **Synchronous calls use REST/JSON** with OpenAPI contracts in `contracts/openapi/`: clients
-  (`web`, `mcp`, ERPs) and gateways call `api`; `worker` calls `translator`. No gRPC.
-- **Asynchronous steps use pgmq queues** in PostgreSQL, through their SQL API, with job
-  payloads described by JSON Schemas in `contracts/jobs/`; consumers are idempotent.
-- **Files travel by reference**: requests and jobs carry SHA-256 references to the archive.
-- **Each service owns its PostgreSQL schema and role**; `translator`, `web` and `mcp` have
-  no database access.
+A partner sends an ORDERS; the ERP receives its CSV. The steps after the intake are in review
+(#316, #319).
 
 ```mermaid
 sequenceDiagram
     participant P as Partner
-    participant G as sftp-gateway
+    participant G as sftp-gateway (SFTPGo)
+    participant C as connectors
     participant A as api
-    participant Q as pgmq (PostgreSQL)
+    participant AR as archive
+    participant Q as pgmq
     participant W as worker
     participant T as translator
-    participant C as connectors
-    P->>G: upload ORDERS
-    G->>A: HTTP intake (archive reference)
-    A->>Q: message + "translate" job (one transaction)
-    W->>Q: read job
-    W->>T: HTTP translate (archive reference)
-    T-->>W: result (archive reference)
-    W->>Q: "deliver" job
-    C->>Q: read job
-    C->>C: write CSV to the ERP folder
+    P->>G: upload orders.edi
+    G->>C: hook (multipart)
+    C->>AR: write the bytes (SHA-256)
+    C->>A: POST /messages/archived (reference, idempotency key)
+    A->>Q: message received + message.parse on messages (one transaction)
+    A-->>C: 201, then SFTPGo moves the file to in/.processed
+    W->>Q: read message.parse
+    W->>AR: read, validate with the registries, archive the documents
+    W->>T: POST /v1/mappings/run (references)
+    T->>AR: read the input, write the output
+    T-->>W: output reference
+    W->>AR: render and archive the CSV (erp-formats)
+    W->>Q: transport.deliver on connectors_deliver
+    C->>Q: read transport.deliver
+    C->>C: write the CSV to the ERP drop folder
+    C->>Q: transport.result on worker_events
+    W->>Q: read transport.result, message delivered
 ```
 
-### Performance
+A file can also come by mail (IMAP, polled by `connectors`, accepted only with the receiving
+server's DKIM or DMARC pass), from a partner's server polled under a lease, or through
+`POST /messages` with the bytes as the body. The intake is the same: archive first, a message
+recorded once per idempotency key and per content, and a duplicate recorded but never processed.
 
-The service-level objectives (orders per second per core, end-to-end latency, memory per idle
-replica, cost per 1,000 messages), how each is measured and which thresholds the CI enforces are in
-[Performance](performance.md); the check of the language of the `translator` against the rewrite
-triggers of ADR 4 is [ADR 11](adr/0011-translator-language-checkpoint.md).
+## An outbound message
 
-### Scaling rules every service follows
+The ERP writes a despatch file; the partner receives a DESADV. In review (#316, #319, #342 for
+AS2).
 
-1. **No local state.** Nothing that matters lives in a container's memory or filesystem:
-   state goes to PostgreSQL, files go to the archive. A replica can be killed at any time.
-2. **Safe concurrency.** Uniqueness (duplicate detection, numbering) is enforced by database
-   constraints and transactions, never by "only one process runs this".
-3. **No leader.** Scheduled work (retries, acknowledgement timeouts, certificate expiry
-   checks, polling) is stored as dated jobs that any replica can claim.
-4. **Graceful shutdown.** On `SIGTERM` a replica stops taking work, finishes or releases its
-   current jobs, then exits; an abandoned job's lease expires and another replica retries it.
-5. **Health and readiness endpoints** on every service, so the orchestrator only routes
-   traffic to ready replicas.
+```mermaid
+sequenceDiagram
+    participant E as ERP
+    participant C as connectors
+    participant A as api
+    participant AR as archive
+    participant Q as pgmq
+    participant W as worker
+    participant T as translator
+    participant P as Partner
+    E->>C: despatch.csv in a drop folder (polled under a lease)
+    C->>AR: write the bytes
+    C->>A: POST /messages/archived
+    A->>Q: message received + message.parse on messages
+    W->>Q: read message.parse
+    W->>AR: read the CSV as canonical documents (erp-formats)
+    W->>T: POST /v1/mappings/run (canonical to EDIFACT document)
+    T-->>W: output reference
+    W->>W: build the interchange with the flow's envelope and the next control reference, validate it
+    W->>AR: archive the DESADV
+    W->>Q: transport.deliver on connectors_deliver
+    C->>Q: read transport.deliver
+    C->>P: push over SFTP (or AS2, email, webhook)
+    C->>Q: transport.result on worker_events
+    W->>Q: read transport.result, message delivered
+    P-->>C: CONTRL, received as an inbound message and correlated
+```
+
+## Reliability model
+
+1. **Archive first.** A transport acknowledges receipt (SFTP move out of `in/`, AS2 MDN, HTTP
+   2xx) only after the raw bytes are stored and a message recorded (#273, #292).
+2. **Content-addressed archive.** Files are stored once, by SHA-256, and never modified; every read
+   checks the hash (#229, in review).
+3. **Idempotency everywhere.** Duplicates by content hash and idempotency keys at the intake (on
+   `main`), by partner and interchange reference (#249, in review); consumers fenced by the attempt
+   they read (#312, in review).
+4. **Jobs with the state change.** A job is sent in the transaction that records the change that
+   triggers it, and removed in the transaction of what it did.
+5. **Retries with backoff, then a dead-letter queue and a person.**
+6. **Replay** from the raw bytes with the current or a chosen mapping version (#271, in review).
+7. **Numbering you can trust.** Control references allocated per partner and environment in a
+   transaction, without gaps (#237, in review).
+8. **Alerts** by email or signed webhook, once per incident (#281, in review).
+9. **Tested mappings.** A flow reaches production by promotion only, and only when the fixtures of
+   its mappings pass and no field of low confidence is left to review (#295).
+10. **Retention** per environment, with a dry run (#241, in review).
+
+## Scaling rules every service follows
+
+1. **No local state.** State goes to PostgreSQL, files to the archive. A replica can be killed at
+   any time.
+2. **Safe concurrency.** Uniqueness (duplicates, numbering) is enforced by constraints and
+   transactions; endpoints are polled under leases; jobs are fenced by their attempt.
+3. **No leader.** Scheduled work is stored as dated jobs any replica can claim (#263, in review).
+4. **Graceful shutdown.** On `SIGTERM` a replica stops taking work, finishes or releases its jobs,
+   then exits (#284, in review); an abandoned lease expires.
+5. **Health and readiness endpoints** on every service.
 6. **Configuration by environment variables**, the same image for test and production.
 
-### Where it runs
+## Where it runs
 
-- **One machine**: Docker Compose, with `docker compose up --scale worker=5 --scale translator=2`.
-  Services are reached through the reverse proxy, never through fixed host ports, so
-  replicas can be added freely.
-- **Several machines** (hosted offer, large installations): the same images with a Helm chart
-  for Kubernetes (or Docker Swarm), and autoscaling of `worker` and `translator` on queue
-  depth and CPU.
+- **One machine**: Docker Compose ([install guide](install.md)), every container with limits on
+  memory, CPU and processes (#306), only the proxy on a host port, on `127.0.0.1`; a `tls` profile
+  is in review (#309). `docker compose up --scale worker=5 --scale translator=2` adds replicas.
+- **Several machines** (hosted offer, large installations): the same images, with a shared archive
+  (S3) and a managed PostgreSQL; not built yet.
 
-Infrastructure containers (reverse proxy, backups, metrics) are add-ons in the Compose file.
+Performance objectives and how they are measured are in [Performance](performance.md); the
+security model is in the threat model (in review, #244).

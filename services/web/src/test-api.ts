@@ -26,6 +26,8 @@ export function fakeApi() {
     /** What the connection test answers, and the queries it was called with. */
     endpointTest: { ok: true, durationMs: 10, steps: [] } as Schemas["EndpointTestResult"],
     endpointTests: [] as string[],
+    /** The rows GET /usage answers, whatever the period asked. */
+    usage: [] as Schemas["UsageRow"][],
     /** Documents of mapping versions, by "mappingId@version". */
     versions: new Map<string, Record<string, unknown>>(),
   };
@@ -229,6 +231,34 @@ export function fakeApi() {
       const channels = alertsOf(environment ?? "").channels.length;
       if (channels === 0) return problem(409, "Conflict");
       return json(202, { id: "test-1", channels });
+    }
+    if (path === "/usage" && method === "GET") {
+      const totals = config.usage.reduce(
+        (sum, row) => ({
+          received: sum.received + row.received,
+          duplicates: sum.duplicates + row.duplicates,
+          delivered: sum.delivered + row.delivered,
+          failed: sum.failed + row.failed,
+          archivedBytes: sum.archivedBytes + row.archivedBytes,
+          translationMs: sum.translationMs + row.translationMs,
+          translations: sum.translations + row.translations,
+        }),
+        {
+          received: 0,
+          duplicates: 0,
+          delivered: 0,
+          failed: 0,
+          archivedBytes: 0,
+          translationMs: 0,
+          translations: 0,
+        },
+      );
+      return json(200, {
+        from: url.searchParams.get("from"),
+        to: url.searchParams.get("to"),
+        rows: config.usage,
+        totals,
+      });
     }
     if (path.endsWith("/promotion/check") && method === "POST") {
       const flow = config.flows.find((f) => path.includes(`/flows/${f.id}/`));

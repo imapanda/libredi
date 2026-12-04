@@ -113,6 +113,7 @@ describe("role-aware navigation", () => {
       "Mappings",
       "Alerts",
       "Audit log",
+      "Usage",
       "API tokens",
     ]);
   });
@@ -763,11 +764,13 @@ describe("message detail", () => {
       screen.getByText("Recorded as a duplicate: not processed.", { exact: false }),
     ).toBeTruthy();
     const table = await screen.findByRole("table", { name: "File as received" });
+    // The UNB of this file lacks its mandatory elements: the error panel marks its row.
+    await screen.findByText(/^Errors: /);
     expect(
       within(table)
         .getAllByRole("row")
         .map((row) => row.textContent),
-    ).toEqual(["SegmentByteText", "10UNB+UNOC:3+A+B'", "215UNZ+0+1'"]);
+    ).toEqual(["SegmentByteText", "1⚠Has a problem0UNB+UNOC:3+A+B'", "215UNZ+0+1'"]);
 
     await user.click(screen.getByRole("link", { name: original }));
     expect(await screen.findByRole("heading", { name: "first.edi", level: 1 })).toBeTruthy();
@@ -997,5 +1000,56 @@ describe("promotion screen", () => {
       await screen.findByRole("table", { name: "Differences between test and production" }),
     ).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Promote to production" })).toBeNull();
+  });
+});
+
+describe("usage (#177)", () => {
+  it("shows the counters of a period, with the cost of 1,000 messages", async () => {
+    const api = fakeApi();
+    const zero = { duplicates: 0, delivered: 0, failed: 0, translations: 0 };
+    api.config.usage = [
+      {
+        ...zero,
+        day: "2026-11-30",
+        environment: "production",
+        direction: "inbound",
+        received: 4,
+        archivedBytes: 2_000_000,
+        translationMs: 800,
+      },
+      {
+        ...zero,
+        day: "2026-12-01",
+        environment: "test",
+        direction: "outbound",
+        received: 1,
+        archivedBytes: 500_000,
+        translationMs: 200,
+      },
+    ];
+    renderApp(api, "/usage");
+    const user = await signIn(api.add("root", "admin"));
+    expect(await screen.findByRole("heading", { name: "Usage", level: 1 })).toBeTruthy();
+    expect(
+      await screen.findByText(
+        "For 1,000 messages received: 500 MB archived, 200 sec of translation.",
+      ),
+    ).toBeTruthy();
+    const table = screen.getByRole("table", { name: "Usage" });
+    const rows = within(table).getAllByRole("row");
+    expect(rows.map((row) => row.textContent)).toEqual([
+      "DayEnvironmentDirectionReceivedDuplicatesDeliveredFailedArchivedTranslation",
+      "2026-11-30ProductionInbound40002 MB0.8 sec",
+      "2026-12-01TestOutbound10000.5 MB0.2 sec",
+      "Total50002.5 MB1 sec",
+    ]);
+    await user.clear(screen.getByLabelText("From"));
+    await user.type(screen.getByLabelText("From"), "2026-11-01");
+    await user.clear(screen.getByLabelText("To (included)"));
+    await user.type(screen.getByLabelText("To (included)"), "2026-11-30");
+    await user.click(screen.getByRole("button", { name: "Show" }));
+    await waitFor(() =>
+      expect(api.calls).toContain("GET /api/usage?from=2026-11-01&to=2026-11-30"),
+    );
   });
 });

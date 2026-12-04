@@ -617,6 +617,24 @@ func (e Role) Valid() bool {
 	}
 }
 
+// Defines values for UsageRowDirection.
+const (
+	UsageRowDirectionInbound  UsageRowDirection = "inbound"
+	UsageRowDirectionOutbound UsageRowDirection = "outbound"
+)
+
+// Valid indicates whether the value is a known member of the UsageRowDirection enum.
+func (e UsageRowDirection) Valid() bool {
+	switch e {
+	case UsageRowDirectionInbound:
+		return true
+	case UsageRowDirectionOutbound:
+		return true
+	default:
+		return false
+	}
+}
+
 // ApiToken defines model for ApiToken.
 type ApiToken struct {
 	CreatedAt time.Time `json:"createdAt"`
@@ -1153,6 +1171,67 @@ type ReadinessStatus string
 
 // Role What a token may do. viewer reads, operator also acts on messages, admin also manages configuration and tokens.
 type Role string
+
+// UsageReport defines model for UsageReport.
+type UsageReport struct {
+	From   string     `json:"from"`
+	Rows   []UsageRow `json:"rows"`
+	To     string     `json:"to"`
+	Totals struct {
+		// ArchivedBytes Bytes written to the archive; a duplicate writes none.
+		ArchivedBytes int `json:"archivedBytes"`
+
+		// Delivered Messages delivered.
+		Delivered int `json:"delivered"`
+
+		// Duplicates Files received again, recorded as duplicates and not processed.
+		Duplicates int `json:"duplicates"`
+
+		// Failed Messages that failed.
+		Failed int `json:"failed"`
+
+		// Received Files received (originals).
+		Received int `json:"received"`
+
+		// TranslationMs Time spent translating, in milliseconds.
+		TranslationMs int `json:"translationMs"`
+
+		// Translations Translations that time covers.
+		Translations int `json:"translations"`
+	} `json:"totals"`
+}
+
+// UsageRow defines model for UsageRow.
+type UsageRow struct {
+	// ArchivedBytes Bytes written to the archive; a duplicate writes none.
+	ArchivedBytes int `json:"archivedBytes"`
+
+	// Day The day, UTC, `YYYY-MM-DD`.
+	Day string `json:"day"`
+
+	// Delivered Messages delivered.
+	Delivered int               `json:"delivered"`
+	Direction UsageRowDirection `json:"direction"`
+
+	// Duplicates Files received again, recorded as duplicates and not processed.
+	Duplicates  int    `json:"duplicates"`
+	Environment string `json:"environment"`
+
+	// Failed Messages that failed.
+	Failed int `json:"failed"`
+
+	// Received Files received (originals).
+	Received int `json:"received"`
+
+	// TranslationMs Time spent translating, in milliseconds.
+	TranslationMs int `json:"translationMs"`
+
+	// Translations Translations that time covers.
+	Translations int `json:"translations"`
+}
+
+// UsageRowDirection defines model for UsageRow.Direction.
+type UsageRowDirection string
 
 // RequestEditorFn is the function signature for the RequestEditor callback function
 type RequestEditorFn func(ctx context.Context, req *http.Request) error

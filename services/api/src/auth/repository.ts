@@ -28,8 +28,20 @@ export interface TokenRepository {
   findById(id: string): Promise<StoredToken | undefined>;
   /** Every token, newest first. */
   list(): Promise<StoredToken[]>;
-  /** Marks the token revoked at `at`, unless it already is. Undefined when it does not exist. */
-  revoke(id: string, at: Date): Promise<StoredToken | undefined>;
+  /**
+   * Marks the token revoked at `at`, unless it already is. Undefined when it does not exist.
+   *
+   * `check`, when given, is called with the token and the admin tokens as they are at that moment,
+   * and may throw to refuse: the check and the revocation are one step, so two revocations at the
+   * same time cannot both pass a check that one alone would pass (the last admin token). On
+   * PostgreSQL: in one transaction, with the admin rows and the target locked (SELECT … FOR
+   * UPDATE) before `check` runs.
+   */
+  revoke(
+    id: string,
+    at: Date,
+    check?: (target: StoredToken, admins: readonly StoredToken[]) => void,
+  ): Promise<StoredToken | undefined>;
 }
 
 export class InMemoryTokenRepository implements TokenRepository {
@@ -50,9 +62,18 @@ export class InMemoryTokenRepository implements TokenRepository {
     );
   }
 
-  async revoke(id: string, at: Date): Promise<StoredToken | undefined> {
+  async revoke(
+    id: string,
+    at: Date,
+    check?: (target: StoredToken, admins: readonly StoredToken[]) => void,
+  ): Promise<StoredToken | undefined> {
     const token = this.#tokens.get(id);
     if (token === undefined || token.revokedAt !== null) return token;
+    // No await between the check and the write: nothing else runs in between.
+    check?.(
+      token,
+      [...this.#tokens.values()].filter((other) => other.role === "admin"),
+    );
     const revoked = { ...token, revokedAt: at };
     this.#tokens.set(id, revoked);
     return revoked;
