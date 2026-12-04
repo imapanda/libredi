@@ -422,12 +422,16 @@ func decode(message []byte) (genjobs.JobEnvelope, Delivery, error) {
 	if env.Type != DeliverJobType || env.Version != DeliverJobVersion {
 		return env, Delivery{}, fmt.Errorf("%w: %s v%d", errInvalidJob, env.Type, env.Version)
 	}
+	// The envelope's messageId is optional in the contract; a delivery is about a message.
+	if env.MessageID == nil || *env.MessageID == "" {
+		return env, Delivery{}, fmt.Errorf("%w: %s is about a message: it needs a messageId", errInvalidJob, env.Type)
+	}
 	raw, _ := json.Marshal(env.Payload)
 	var d Delivery
 	if err := json.Unmarshal(raw, &d); err != nil {
 		return env, d, fmt.Errorf("%w: payload: %w", errInvalidJob, err)
 	}
-	d.MessageID = env.MessageID
+	d.MessageID = *env.MessageID
 	if dropfolder.CheckName(d.FileName) != nil || !archive.Ref(d.Ref).Valid() {
 		return env, d, fmt.Errorf("%w: payload fields", errInvalidJob)
 	}

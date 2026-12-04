@@ -264,9 +264,13 @@ describe("syntax version 4 samples", () => {
         "latin1",
       ),
     );
-    const ftx = [...interchange.segments()].find((segment) => segment.tag === "FTX");
+    const com = [...interchange.segments()].find((segment) => segment.tag === "COM");
     expect(
-      ftx?.element(4)?.repetitions.map((repetition) => repetition.map((c) => c.text())),
-    ).toEqual([["FIRST NOTE"], ["SECOND NOTE", "WITH TWO COMPONENTS"], ["LITERAL * STAR"]]);
+      com?.element(1)?.repetitions.map((repetition) => repetition.map((c) => c.text())),
+    ).toEqual([
+      ["0100000000", "TE"],
+      ["orders@example.invalid", "EM"],
+      ["FAX *1", "FX"],
+    ]);
   });
 });

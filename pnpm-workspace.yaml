@@ -33,6 +33,7 @@ catalog:
   jsdom: 31.0.1
   json-schema-to-typescript: 16.0.0
   jsonata: 2.2.2
+  pdfjs-dist: 6.5.438
   pg: 8.23.1
   react: 19.3.1
   react-dom: 19.3.1
@@ -49,3 +50,7 @@ engineStrict: true
 savePrefix: ""
 allowBuilds:
   esbuild: false
+# pdfjs-dist (packages/mcp-local) only extracts text: its optional native canvas, for rendering
+# pages, is not installed.
+ignoredOptionalDependencies:
+  - "@napi-rs/canvas"

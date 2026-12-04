@@ -18,6 +18,8 @@ import (
 	"github.com/jlaffaye/ftp"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
+
+	"github.com/imapanda/libredi/services/connectors/internal/egress"
 )
 
 // Protocols a Target can be probed with.
@@ -105,13 +107,16 @@ func isVerification(err error) bool {
 
 func handshake(ctx context.Context, t Target, cfg *tls.Config) error {
 	if t.Protocol == ProtoTLS {
-		conn, err := (&tls.Dialer{Config: cfg}).DialContext(ctx, "tcp", t.Addr)
-		if err == nil {
-			_ = conn.Close()
+		raw, err := egress.Dial(ctx, "tcp", t.Addr, 0)
+		if err != nil {
+			return err
 		}
+		conn := tls.Client(raw, cfg)
+		err = conn.HandshakeContext(ctx)
+		_ = conn.Close()
 		return err
 	}
-	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", t.Addr)
+	conn, err := egress.Dial(ctx, "tcp", t.Addr, 0)
 	if err != nil {
 		return err
 	}
@@ -170,7 +175,7 @@ func probeSSH(ctx context.Context, t Target) (Finding, error) {
 		f.HostKeyChanged = check(host, remote, key) != nil
 		return errStop // never authenticate: the key is all this check needs
 	}}
-	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", t.Addr)
+	conn, err := egress.Dial(ctx, "tcp", t.Addr, 0)
 	if err != nil {
 		return Finding{}, err
 	}
