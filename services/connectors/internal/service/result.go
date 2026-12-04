@@ -79,7 +79,7 @@ func classify(err error) *resultError {
 // result builds the transport.result job that ends a transport.deliver job.
 func (s *Service) result(job jobs.ClaimedJob, err error) []jobs.Outgoing {
 	env, d, _ := decode(job.Message)
-	if env.MessageID == "" || !archive.Ref(d.Ref).Valid() {
+	if env.MessageID == nil || *env.MessageID == "" || !archive.Ref(d.Ref).Valid() {
 		// Without the message or the file there is nothing the worker could apply.
 		s.log.Warn("no result for a job that names no message or file", "queue", job.Queue, "id", job.ID)
 		return nil
@@ -101,7 +101,7 @@ func (s *Service) result(job jobs.ClaimedJob, err error) []jobs.Outgoing {
 		}
 	}
 	msg, marshalErr := json.Marshal(map[string]any{
-		"type": ResultJobType, "version": ResultJobVersion, "messageId": env.MessageID,
+		"type": ResultJobType, "version": ResultJobVersion, "messageId": *env.MessageID,
 		"correlationId": env.CorrelationID, "environment": env.Environment, "traceparent": trace.Traceparent(),
 		"enqueuedAt": p.At, "payload": payload,
 	})
