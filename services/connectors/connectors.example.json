@@ -1,0 +1,114 @@
+{
+  "database": {
+    "env": "LIBREDI_DATABASE_URL"
+  },
+  "archiveDir": "/var/lib/libredi/archive",
+  "egress": {
+    "allow": ["10.20.0.0/16"]
+  },
+  "intake": {
+    "url": "http://api:8080",
+    "token": {
+      "env": "LIBREDI_CONNECTORS_API_TOKEN"
+    },
+    "environment": "test"
+  },
+  "sftpGateway": {
+    "username": "sftpgo",
+    "password": {
+      "env": "LIBREDI_SFTPGO_HOOK_PASSWORD"
+    },
+    "partners": {
+      "acme": "00000000-0000-7000-8000-000000000001"
+    }
+  },
+  "deliver": {
+    "queue": "connectors_deliver",
+    "concurrency": 4
+  },
+  "certificateCheck": {
+    "interval": "12h",
+    "environment": "test",
+    "consoleUrl": "https://libredi.example.com"
+  },
+  "endpoints": [
+    {
+      "name": "acme-sftp",
+      "kind": "sftp",
+      "partner": "00000000-0000-7000-8000-000000000001",
+      "sftp": {
+        "host": "sftp.acme.example",
+        "user": "libredi",
+        "privateKey": {
+          "file": "/run/secrets/acme_sftp_key"
+        },
+        "hostKeyFingerprint": "SHA256:REPLACE_WITH_THE_PARTNER_HOST_KEY_FINGERPRINT"
+      },
+      "poll": {
+        "interval": "1m",
+        "dir": "/out",
+        "pattern": "*.edi"
+      },
+      "push": {
+        "dir": "/in"
+      }
+    },
+    {
+      "name": "erp-out",
+      "kind": "folder",
+      "folder": {
+        "dir": "/srv/erp/out",
+        "pattern": "*.csv"
+      },
+      "poll": {
+        "interval": "30s"
+      }
+    },
+    {
+      "name": "erp-in",
+      "kind": "folder",
+      "folder": {
+        "dir": "/srv/erp/in"
+      }
+    },
+    {
+      "name": "acme-mail",
+      "kind": "imap",
+      "imap": {
+        "host": "imap.mail.example",
+        "user": "edi@mail.example",
+        "password": {
+          "env": "LIBREDI_ACME_IMAP_PASSWORD"
+        },
+        "allowedSenders": ["@acme.example"]
+      },
+      "poll": {
+        "interval": "2m"
+      }
+    },
+    {
+      "name": "ops-alerts",
+      "kind": "smtp",
+      "smtp": {
+        "host": "smtp.mail.example",
+        "user": "alerts@mail.example",
+        "password": {
+          "env": "LIBREDI_ALERTS_SMTP_PASSWORD"
+        },
+        "from": "Libredi <alerts@mail.example>",
+        "to": ["ops@mail.example"],
+        "body": "inline-text"
+      }
+    },
+    {
+      "name": "erp-webhook",
+      "kind": "webhook",
+      "webhook": {
+        "url": "https://erp.example/hooks/libredi",
+        "secret": {
+          "env": "LIBREDI_ERP_WEBHOOK_SECRET"
+        }
+      }
+    }
+  ]
+}

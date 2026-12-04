@@ -1,0 +1,178 @@
+# Onboarding a partner
+
+How to go from a partner's specification to a flow in production, with the tools that exist today,
+by hand or with an AI assistant: check the samples, write the overrides and the mapping, review the
+mapping in the console, put it in test, promote it, and compare with the provider during the pilot.
+What is in review is marked with its pull request.
+
+You need the [command line](install.md#command-line), the console (an administrator
+token for steps 6 and 7) and, for the assistant, the [local MCP server](mcp-local.md).
+
+## 1. Gather the specification and samples
+
+Ask the partner for its message implementation guide (which messages, which directory such as
+EANCOM D.96A, which segments and codes it uses), and for a few real files of each message: a
+simple one, one with many lines, and the unusual cases the guide mentions.
+
+- **Keep them private.** Specifications are often under a confidentiality agreement, and samples
+  hold business data. Keep them in a folder outside the repository, never in Git.
+- **Anonymize what you share.** Fixtures, issues and conversations with an assistant work as well
+  with fictitious names, identifiers and amounts; keep the structure, which is what a mapping
+  needs.
+- **Take them in privately**, in review (#343): with `--drafts`, the local MCP server's
+  `ingest_specification` turns a PDF into text page by page on your machine (nothing is sent
+  anywhere, pages without text are named so that nobody guesses them), and `ingest_samples` copies
+  the samples, each with its SHA-256, into a folder only you can read.
+
+## 2. Check the samples
+
+Build the registry of the partner's directory once, then check each sample against it:
+
+```bash
+pnpm --filter @libredi/cli libredi registry build --out ~/.local/share/libredi/registry
+pnpm --filter @libredi/cli libredi inspect samples/po-0042.edi --registry ~/.local/share/libredi/registry
+```
+
+Every issue says where it is and how to fix it ([validation errors](validation-errors.md)). Sort
+them:
+
+- **The file is wrong** (a count, a cut file, a wrong character set): tell the partner; Libredi will
+  refuse such files.
+- **The partner differs from the directory on purpose** (a code of its own, a shorter document
+  number, a segment it requires): write it in the partner's overrides, next step.
+
+## 3. Write the partner's overrides
+
+A [partner override](partner-overrides.md) is a small JSON document of what this partner changes:
+lengths, required elements, codes added or removed, severities. Check the samples again with it:
+
+```bash
+pnpm --filter @libredi/cli libredi inspect samples/po-0042.edi \
+  --registry ~/.local/share/libredi/registry --overrides partners/retailer.overrides.json
+```
+
+Stop when every sample is valid and every remaining warning is understood. Each rule of the
+overrides should point to a line of the guide.
+
+## 4. Write the mapping
+
+A [mapping](../contracts/mapping/README.md) turns the partner's message into a canonical document
+(inbound), or a canonical document into the partner's message (outbound). The
+[mapping reference](mapping-reference.md) has the format on one page and a cheat sheet.
+
+- **Fixtures first.** For each sample, write a fixture: the message as the parser reads it
+  (`libredi inspect --json` shows its segments) and the canonical document it must give. One
+  fixture per case of the guide: a missing optional segment, several repetitions, an unknown code.
+- **One field at a time.** Run `libredi test` after each change; it shows every difference with its
+  path.
+- **Say where each field comes from.** `specRef` points at the section of the guide, `note` explains
+  a choice, and `confidence` says how sure you are.
+
+```bash
+pnpm --filter @libredi/cli libredi test mappings/retailer-orders.mapping.yaml
+```
+
+### With an AI assistant
+
+With the local MCP server, the assistant can inspect and validate the samples, run the mapping's
+fixtures and explain any error, and edits the files with its own tools. In review (#314), the
+server started with `--drafts <folder>` also lets it draft the mapping itself:
+
+| Tool | What it does |
+| --- | --- |
+| `read_specification` | Reads the specification as text, page by page, marked as untrusted data |
+| `draft_mapping` | Saves the draft with its fixtures as `<drafts>/<name>/mapping.yaml`, and a `REVIEW.md`. It refuses a draft where a field that reads the input has no `confidence`, or a `specRef` that does not cite a page of the specification |
+| `run_draft_fixtures` | Runs the draft's fixtures and records the results in `REVIEW.md` |
+
+No tool promotes or publishes: `REVIEW.md` lists the fields of low confidence first, each with the
+page it cites, then the fixtures, for the person who reviews it (next step). A way to work:
+
+1. Give it the guide (or the sections that matter) and an anonymized sample, and ask for the
+   overrides first: "Validate `samples/po-0042.edi` against the D.96A registry and draft the
+   overrides that make it valid, each rule with the section of the guide it comes from."
+2. Ask for the mapping with fixtures: "Draft `mappings/retailer-orders.mapping.yaml` from the guide,
+   with a fixture for each sample, a `specRef` on every field and `confidence: low` where the
+   guide is unclear, then run its fixtures until they pass."
+3. Review what it drafted: every field of `low` or `medium` confidence, every `specRef` against the
+   guide, and the fixtures against the samples. A field of `low` confidence blocks promotion until
+   a person raises or removes it.
+
+The assistant reads only what the server's folders hold, and everything taken from a file reaches
+it marked as data, not instructions. What it reads still goes to its model provider: read the
+[privacy notes](mcp-local.md#privacy-and-partner-data) before giving it real files.
+
+## 5. Review the mapping in the console
+
+The mapping editor of the console (*Mappings*) is made for this
+review: *Open a mapping file*, the draft or your own.
+
+- **Show only the fields with low confidence**: each one must be checked against the page its
+  `specRef` cites, then raised to `medium` or `high`, or corrected. A field of `low` confidence
+  blocks the promotion.
+- *Edit* a field: its expression is checked as you type, with the place of an error; its
+  confidence, its specification and its note are changed in the same panel. Completion of the
+  input paths comes with #337 (in review).
+- **The preview** runs every fixture in the browser with the code of the translator, and lists the
+  differences path by path, those on a field of low confidence marked.
+- *Download* the reviewed file. The console does not store mappings yet: the next step puts it in
+  the test environment.
+
+## 6. Choose the ERP side
+
+The mapping produces a canonical document; the ERP reads a file. Describe that file once as an
+[ERP format](../contracts/erp-formats/README.md) (CSV, fixed width, JSON or XML), with a mapping
+from the canonical document to its rows when the ERP needs another shape. One ERP format serves
+every partner whose mappings produce the same canonical document.
+
+Then run the whole chain on the samples: a flow file names the mappings, the ERP format and the
+envelope of outbound interchanges, and [`libredi convert`](../packages/cli/README.md#libredi-convert)
+turns a sample into the files of the ERP, or the files of the ERP into an interchange, checked by
+the validator on the EDIFACT side. The reference flows of `examples/flows` show three of them.
+
+## 7. Put it in test, and promote it
+
+An administrator adds the mapping to the api, as a new mapping or a new version of one. The api
+takes the document as JSON, checks it against the mapping contract and compiles its expressions:
+
+```bash
+curl -s -H "Authorization: Bearer $ADMIN_TOKEN" -H 'content-type: application/json' \
+  -d '{"name":"retailer orders"}' http://127.0.0.1:8080/api/mappings          # once: its id
+pnpm --silent --filter @libredi/cli exec node --input-type=module -e "import {readFileSync} from 'node:fs'; import {parse} from 'yaml'; process.stdout.write(JSON.stringify({document: parse(readFileSync(process.argv[1], 'utf8'))}))" "$PWD/mappings/retailer-orders.mapping.yaml" > version.json
+curl -s -H "Authorization: Bearer $ADMIN_TOKEN" -H 'content-type: application/json' \
+  -d @version.json http://127.0.0.1:8080/api/mappings/<id>/versions         # a draft version
+```
+
+Then, in the console:
+
+1. **Partners**: the partner and its identifiers.
+2. **Endpoints**, in test: how its files come and go, secrets by name only.
+3. **Flows**, in test: *New flow*, with the partner, the message, the endpoints and the mapping at
+   its new version. Run test files through it.
+4. **Promote**: *Review and promote* shows the differences with production, field by field, and
+   runs the checks. The promotion is refused, and nothing changes, while a fixture fails or a field
+   has low confidence; once it passes, production uses the flow and its mapping versions are
+   frozen.
+
+The worker that processes messages through the flow is in review (#316, #319): until it is merged,
+the files of the flow are received and archived, and the chain runs with `libredi convert`.
+
+## 8. Compare with the provider during the pilot
+
+When Libredi runs next to the provider it replaces, compare their ERP files every day with
+[`libredi compare`](../packages/cli/README.md#libredi-compare), one comparison per flow, and keep
+the JSON reports:
+
+```bash
+pnpm --filter @libredi/cli libredi compare libredi/2030-10-15/ provider/2030-10-15/ \
+  --flow flows/retailer-orders/flow.yaml --pair-by header.ORDER_NO --json > reports/2030-10-15.json
+```
+
+Each difference is fixed (the mapping, the overrides, the ERP format) or explained and accepted, in
+writing; the [pilot exit criteria](pilot-exit-criteria.md) say when the pilot ends.
+
+## Next
+
+- **The partner's transport**: SFTP through the gateway, remote servers, mail and webhooks are in
+  the connectors; AS2 is a prototype for the interop decision (#342), and the connection test of an
+  endpoint is in review (#349).
+- **Drafting from a specification inside Libredi**, for the hosted offer, comes with milestone 6.
