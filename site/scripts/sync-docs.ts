@@ -4,7 +4,9 @@
  * well on GitHub; this adds what the site needs:
  *
  * - the title, from the first line (`# Title`), into the front matter, and the edit link;
- * - the place: the pages at the top of docs/ under guide/, adr/ and research/ as they are;
+ * - the place: the pages at the top of docs/ under guide/ (docs/README.md, the index with a line
+ *   per page, is guide/ itself), those of docs/adr/ under adr/, those of docs/research/ under
+ *   research/;
  * - links: to another page of docs/, the page of the site; to anything else of the repository
  *   (code, contracts, samples), the file on GitHub;
  * - ```mermaid blocks as <pre class="mermaid">, which the head of the site draws.
@@ -24,19 +26,38 @@ const base = `${(process.env["LIBREDI_SITE_BASE"] ?? "/libredi").replace(/\/+$/,
 
 /** The folders of docs/ and where their pages go on the site. The top of docs/ is the guide. */
 const SECTIONS: Record<string, string> = { "": "guide", adr: "adr", research: "research" };
-/** Order of the guide in the sidebar, as in docs/README.md; others follow, by title. */
+/**
+ * Order of the guide in the sidebar: what Libredi is, how to install and build it, how to write
+ * a mapping, how the services work, how to run it, then the checklists. A page that is not here
+ * follows, by title, so a new page appears without a change here.
+ */
 const GUIDE_ORDER = [
+  "README", // the index of docs/, the landing page of the guide
   "vision",
   "architecture",
   "roadmap",
   "install",
   "development",
+  "partner-onboarding",
   "mapping-reference",
   "partner-overrides",
   "validation-errors",
   "registry-generator",
-  "mcp-local",
+  "translator",
+  "connectors",
   "sftp-gateway",
+  "mcp-local",
+  "mcp-remote",
+  "console",
+  "operations",
+  "troubleshooting",
+  "observability",
+  "health-dashboards",
+  "backup",
+  "upgrades",
+  "release-checklist",
+  "pilot-exit-criteria",
+  "accessibility",
   "performance",
   "ci-cd",
 ];
@@ -54,7 +75,7 @@ function pageOf(fromRoot: string): string | undefined {
   if (fromRoot === "README.md") return "";
   if (!fromRoot.startsWith("docs/") || !fromRoot.endsWith(".md")) return undefined;
   const inDocs = fromRoot.slice("docs/".length, -".md".length);
-  if (inDocs === "README") return "";
+  if (inDocs === "README") return "guide/";
   const folder = posix.dirname(inDocs) === "." ? "" : posix.dirname(inDocs);
   const section = SECTIONS[folder];
   if (section === undefined) return undefined;
@@ -118,10 +139,12 @@ function body(markdown: string, fileFromRoot: string): string {
       else result.push(line);
       continue;
     }
-    // Inline links and images, [text](target) and ![alt](target), outside code.
+    // The `](target)` of inline links and images, [text](target) and ![alt](target), outside
+    // fenced code. Matching the end of the text only also finds the link around a badge,
+    // [![alt](image)](target), where the text itself holds a `]`.
     result.push(
-      line.replace(/(!?\[[^\]]*\])\(([^)\s]+)(\s+"[^"]*")?\)/g, (_all, text, target, title) => {
-        return `${text}(${rewrite(target, fileFromRoot)}${title ?? ""})`;
+      line.replace(/\]\(([^)\s]+)(\s+"[^"]*")?\)/g, (_all, target, title) => {
+        return `](${rewrite(target, fileFromRoot)}${title ?? ""})`;
       }),
     );
   }
@@ -149,7 +172,7 @@ function page(fromRoot: string, order: number | undefined): { path: string; text
     "",
   ];
   return {
-    path: where === "" ? "index.md" : `${where.slice(0, -1)}.md`,
+    path: where === "" || where === "guide/" ? `${where}index.md` : `${where.slice(0, -1)}.md`,
     text: `${front.join("\n")}${body(rest.join("\n"), fromRoot).replace(/^\n+/, "")}`,
   };
 }
@@ -157,9 +180,7 @@ function page(fromRoot: string, order: number | undefined): { path: string; text
 rmSync(out, { recursive: true, force: true });
 const files = [
   "README.md",
-  ...markdownFiles(docs)
-    .map((file) => relative(root, file).split("\\").join("/"))
-    .filter((file) => file !== "docs/README.md"),
+  ...markdownFiles(docs).map((file) => relative(root, file).split("\\").join("/")),
 ];
 for (const file of files) {
   const name = posix.basename(file, ".md");
