@@ -20,6 +20,30 @@ SET LOCAL ROLE libredi_owner;
 DELETE FROM api.state_moves WHERE from_state = 'failed' AND to_state = 'received';
 INSERT INTO api.state_moves VALUES ('failed', 'delivered');
 
+-- A failed message that turns out delivered is unusual enough for the audit log, which a person
+-- reads (the coordinator's decision): an entry per such move, written with the move whoever makes
+-- it, so that no service can leave it out.
+CREATE FUNCTION api.audit_late_delivery() RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  INSERT INTO api.audit_log (environment_id, actor_kind, actor, action, entity_type, entity_id, details)
+  SELECT m.environment_id, 'service', NEW.component, 'message.late-delivery', 'message', NEW.message_id::text,
+    jsonb_build_object('transitionId', NEW.id, 'failedAt', (
+      SELECT max(t.at) FROM api.transitions t WHERE t.message_id = NEW.message_id AND t.to_state = 'failed'
+    ))
+  FROM api.messages m
+  WHERE m.id = NEW.message_id;
+  RETURN NULL;
+END
+$$;
+REVOKE ALL ON FUNCTION api.audit_late_delivery() FROM PUBLIC;
+CREATE TRIGGER audit_late_delivery AFTER INSERT ON api.transitions
+  FOR EACH ROW WHEN (NEW.from_state = 'failed' AND NEW.to_state = 'delivered')
+  EXECUTE FUNCTION api.audit_late_delivery();
+
 -- The message a replay repeats, in the same environment and direction, and the mapping versions
 -- chosen for it (null: those of its flow). Removing an original keeps its replays.
 ALTER TABLE api.messages
