@@ -1,4 +1,5 @@
 import { describe, expect, it, onTestFinished } from "vitest";
+import { memoryArchive, startReplica } from "../../../translator/src/testing.ts";
 import { buildApp } from "../app.ts";
 import { InMemoryTokenRepository } from "../auth/repository.ts";
 import { TokenService } from "../auth/service.ts";
@@ -12,6 +13,7 @@ import {
   PooledFixtureRunner,
 } from "./mappings.ts";
 import { ConfigurationService, PromotionRefused } from "./service.ts";
+import { TranslatorFixtureRunner } from "./translator.ts";
 
 /** A small mapping (contracts/mapping): an order number and its lines, with one fixture. */
 function mappingDocument(options: { expectedNumber?: string; confidence?: "high" | "low" } = {}) {
@@ -416,5 +418,84 @@ describe("the direction of an archived file, from the configured endpoints", () 
     // An endpoint of production is not one of test.
     expect(await configuration.endpoint("production", erp.id)).toBeUndefined();
     expect(await configuration.endpoint("staging", erp.id)).toBeUndefined();
+  });
+});
+
+/*
+ * The same gate with the fixtures run by the real translator (services/translator), through its REST
+ * interface and an archive that the two share: the api runs no mapping itself.
+ */
+describe("fixtures run in the translator", () => {
+  async function translator() {
+    const archive = memoryArchive();
+    const replica = await startReplica(archive);
+    onTestFinished(() => replica.stop());
+    const runner = new TranslatorFixtureRunner({ url: replica.base, archive, retryDelayMs: 1 });
+    return { archive, replica, runner };
+  }
+
+  it("give the results of the local pool, a failed expectation included", async () => {
+    const { runner } = await translator();
+    expect(await runner.run(mappingDocument())).toEqual([
+      { name: "one line", passed: true, differences: [], error: null },
+    ]);
+    const [failed] = await runner.run(mappingDocument({ expectedNumber: "PO-2" }));
+    expect(failed?.passed).toBe(false);
+    expect(failed?.differences).toEqual(['number: expected "PO-2", got "PO-1"']);
+  });
+
+  it("report a runaway expression as the translator stops it (TIMEOUT), as the local pool does", async () => {
+    const { runner } = await translator();
+    const document = mappingDocument();
+    document.fields.number.expression = "$match(documentNumber, /(a+)+$/) ? 'x' : 'y'";
+    document.fixtures[0] = {
+      name: "backtracking",
+      input: { documentNumber: `${"a".repeat(40)}!`, lines: [] },
+      expected: { number: "y", lines: [] },
+    };
+    const [result] = await runner.run(document);
+    expect(result?.passed).toBe(false);
+    expect(result?.error).toMatch(/^TIMEOUT/);
+  }, 15_000);
+
+  it("promote a flow: the translator wrote the output of the fixture, the api mapped nothing", async () => {
+    const { archive, runner } = await translator();
+    const service = new ConfigurationService({ fixtures: runner });
+    const { flow } = await testFlow(service);
+    const promoted = await service.promoteFlow("test", flow.id);
+    expect(promoted.flow.environment).toBe("production");
+    // The output of the mapping is a file of the archive, written by the translator.
+    const outputs = [...archive.files.values()].map((bytes) =>
+      JSON.parse(new TextDecoder().decode(bytes)),
+    );
+    expect(outputs).toContainEqual({ number: "PO-1", lines: [{ quantity: 2 }] });
+  });
+
+  it("answer 503, with the reason, when the translator is down, and promote nothing", async () => {
+    const down = new TranslatorFixtureRunner({
+      url: "http://127.0.0.1:1",
+      archive: memoryArchive(),
+      attempts: 1,
+    });
+    const tokens = new TokenService(new InMemoryTokenRepository());
+    const admin = (await tokens.create({ name: "admin", role: "admin" })).secret;
+    const configuration = new ConfigurationService({ fixtures: down });
+    const app = buildApp({ tokens, configuration });
+    onTestFinished(() => app.close());
+    const { flow } = await testFlow(configuration);
+    const headers = { authorization: `Bearer ${admin}` };
+
+    for (const url of [
+      `/environments/test/flows/${flow.id}/promotion`,
+      `/environments/test/flows/${flow.id}/promotion/check`,
+    ]) {
+      const response = await app.inject({ method: "POST", url, headers });
+      expect(response.statusCode, url).toBe(503);
+      expect(response.headers["content-type"]).toMatch(/^application\/problem\+json/);
+      expect(response.json().detail).toMatch(
+        /The translator cannot run the fixtures, so nothing is promoted: it cannot be reached/,
+      );
+    }
+    expect(await configuration.listFlows("production")).toEqual([]);
   });
 });

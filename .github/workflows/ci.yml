@@ -199,9 +199,12 @@ jobs:
               - *ts-shared
               - 'contracts/openapi/**'
               - 'packages/api-client/**'
+              - 'packages/archive/**'
               - 'packages/contracts/**'
               - 'packages/mapping/**'
               - 'services/api/**'
+              # Its tests run the real translator against the fixtures runner of the api.
+              - 'services/translator/**'
             worker:
               - *ts-shared
               - 'services/worker/**'

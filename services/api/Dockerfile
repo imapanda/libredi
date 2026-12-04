@@ -11,6 +11,7 @@ RUN npm install --global pnpm@12.15.0
 # Dependencies first, so that a source change does not reinstall them.
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY packages/service-kit/package.json packages/service-kit/
+COPY packages/archive/package.json packages/archive/
 COPY packages/contracts/package.json packages/contracts/
 COPY packages/api-client/package.json packages/api-client/
 COPY packages/mapping/package.json packages/mapping/
@@ -22,6 +23,7 @@ COPY tsconfig.base.json ./
 COPY packages/service-kit packages/service-kit
 # The OpenAPI contract is bundled from its generated module: contracts/ itself is not needed.
 COPY packages/contracts packages/contracts
+COPY packages/archive packages/archive
 COPY packages/mapping packages/mapping
 COPY services/api services/api
 RUN pnpm --filter @libredi/api build

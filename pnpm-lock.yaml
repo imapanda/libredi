@@ -611,6 +611,9 @@ importers:
       '@fastify/rate-limit':
         specifier: 'catalog:'
         version: 11.3.0
+      '@libredi/archive':
+        specifier: workspace:*
+        version: link:../../packages/archive
       '@libredi/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
