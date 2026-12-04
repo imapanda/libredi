@@ -12,6 +12,7 @@ import (
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/generated/api"
+	"github.com/imapanda/libredi/services/connectors/internal/obs"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
 
@@ -45,6 +46,9 @@ func (in *intake) receive(ctx context.Context, endpoint, partner, remoteName str
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+in.token)
+	if trace, ok := obs.TraceFrom(ctx); ok {
+		req.Header.Set("traceparent", trace.Traceparent())
+	}
 	resp, err := in.client.Do(req)
 	if err != nil {
 		return err

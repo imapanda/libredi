@@ -66,8 +66,12 @@ describe.skipIf(TEST_DATABASE_URL === "")("the schema", () => {
       ).rows[0]?.id,
     );
     partner = Number(
-      (await client.query("INSERT INTO api.partners (name) VALUES ('Sample Retail') RETURNING id"))
-        .rows[0]?.id,
+      (
+        await client.query(
+          "INSERT INTO api.partners (environment_id, name) VALUES ($1, 'Sample Retail') RETURNING id",
+          [environment],
+        )
+      ).rows[0]?.id,
     );
   });
   afterAll(async () => {
@@ -92,8 +96,12 @@ describe.skipIf(TEST_DATABASE_URL === "")("the schema", () => {
 
     it("tells partners apart: the same bytes from two partners are two originals", async () => {
       const other = Number(
-        (await client.query("INSERT INTO api.partners (name) VALUES ('Other') RETURNING id"))
-          .rows[0]?.id,
+        (
+          await client.query(
+            "INSERT INTO api.partners (environment_id, name) VALUES ($1, 'Other') RETURNING id",
+            [environment],
+          )
+        ).rows[0]?.id,
       );
       await message("price list");
       await client.query(
@@ -228,8 +236,10 @@ describe.skipIf(TEST_DATABASE_URL === "")("the schema", () => {
       const flow = Number(
         (
           await client.query(
-            "INSERT INTO api.flows (environment_id, partner_id, name, direction, message_type, message_version) VALUES ($1, $2, 'f', 'inbound', 'ORDERS', 'D.96A') RETURNING id",
-            [other, partner],
+            `WITH partner AS (INSERT INTO api.partners (environment_id, name) VALUES ($1, 'Sample Retail') RETURNING id)
+              INSERT INTO api.flows (environment_id, partner_id, name, direction, message_type, message_version)
+              SELECT $1, id, 'f', 'inbound', 'ORDERS', 'D.96A' FROM partner RETURNING id`,
+            [other],
           )
         ).rows[0]?.id,
       );
@@ -406,6 +416,94 @@ describe.skipIf(TEST_DATABASE_URL === "")("the schema", () => {
       await client.query("SELECT pgmq.archive('translate', $1::bigint)", [read.rows[0]?.msg_id]);
       await client.query("RESET ROLE");
     });
+  });
+
+  it("keeps a partner in one environment, with what refers to it", async () => {
+    const production = Number(
+      (
+        await client.query(
+          "INSERT INTO api.environments (key, name, is_production) VALUES ('promoted', 'Promoted', true) RETURNING id",
+        )
+      ).rows[0]?.id,
+    );
+    // The test and production partners of one company: two rows, the same name and identifier.
+    const promoted = Number(
+      (
+        await client.query(
+          "INSERT INTO api.partners (environment_id, name) VALUES ($1, 'Sample Retail') RETURNING id",
+          [production],
+        )
+      ).rows[0]?.id,
+    );
+    const identify = (environmentId: number, partnerId: number, gln = "3010000000017") =>
+      client.query(
+        "INSERT INTO api.partner_identifiers (environment_id, partner_id, scheme, qualifier, value) VALUES ($1, $2, 'gln', '14', $3)",
+        [environmentId, partnerId, gln],
+      );
+    await identify(environment, partner);
+    await identify(production, promoted);
+    // One name and one identifier per environment.
+    expect(
+      await sqlState(() =>
+        client.query(
+          "INSERT INTO api.partners (environment_id, name) VALUES ($1, 'Sample Retail')",
+          [production],
+        ),
+      ),
+    ).toBe("23505");
+    const twin = Number(
+      (
+        await client.query(
+          "INSERT INTO api.partners (environment_id, name) VALUES ($1, 'Sample Retail 2') RETURNING id",
+          [production],
+        )
+      ).rows[0]?.id,
+    );
+    expect(await sqlState(() => identify(production, twin))).toBe("23505");
+    // An identifier, an endpoint, a flow, a counter or a message never points to the partner of
+    // another environment.
+    expect(await sqlState(() => identify(environment, promoted, "3010000000024"))).toBe("23503");
+    expect(
+      await sqlState(() =>
+        client.query(
+          "INSERT INTO api.endpoints (environment_id, partner_id, name, kind) VALUES ($1, $2, 'retail-sftp', 'sftp-remote')",
+          [environment, promoted],
+        ),
+      ),
+    ).toBe("23503");
+    expect(
+      await sqlState(() =>
+        client.query(
+          "INSERT INTO api.flows (environment_id, partner_id, name, direction, message_type, message_version) VALUES ($1, $2, 'orders', 'inbound', 'ORDERS', 'D96A')",
+          [environment, promoted],
+        ),
+      ),
+    ).toBe("23503");
+    expect(
+      await sqlState(() =>
+        client.query("SELECT api.allocate_reference($1::smallint, $2, 'interchange')", [
+          environment,
+          promoted,
+        ]),
+      ),
+    ).toBe("23503");
+    expect(
+      await sqlState(() =>
+        client.query(
+          "INSERT INTO api.messages (environment_id, direction, partner_id) VALUES ($1, 'inbound', $2)",
+          [environment, promoted],
+        ),
+      ),
+    ).toBe("23503");
+    // An endpoint of the ERP has no partner.
+    expect(
+      await sqlState(() =>
+        client.query(
+          "INSERT INTO api.endpoints (environment_id, name, kind) VALUES ($1, 'erp-out', 'local-folder')",
+          [environment],
+        ),
+      ),
+    ).toBeNull();
   });
 
   it("freezes a promoted mapping version", async () => {

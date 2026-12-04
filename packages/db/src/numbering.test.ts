@@ -17,6 +17,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("api.allocate_reference", () => {
   let database: TestDatabase;
   let pool: pg.Pool;
   let environment: number;
+  let run = 0;
 
   beforeAll(async () => {
     database = await freshDatabase();
@@ -83,8 +84,10 @@ describe.skipIf(TEST_DATABASE_URL === "")("api.allocate_reference", () => {
         ),
         async (operations) => {
           // New partners for each run, so that each run starts its counters at 1.
+          run += 1;
           const { rows: created } = await pool.query<{ id: string }>(
-            "INSERT INTO api.partners (name) VALUES ('Run A'), ('Run B') RETURNING id",
+            "INSERT INTO api.partners (environment_id, name) VALUES ($1, $2), ($1, $3) RETURNING id",
+            [environment, `Run ${run} A`, `Run ${run} B`],
           );
           const partners = created.map((row) => Number(row.id));
           await Promise.all(
@@ -118,8 +121,12 @@ describe.skipIf(TEST_DATABASE_URL === "")("api.allocate_reference", () => {
 
   it("writes the prefix and the width of the counter, and refuses a number that does not fit", async () => {
     const partner = Number(
-      (await pool.query("INSERT INTO api.partners (name) VALUES ('Padded') RETURNING id")).rows[0]
-        ?.id,
+      (
+        await pool.query(
+          "INSERT INTO api.partners (environment_id, name) VALUES ($1, 'Padded') RETURNING id",
+          [environment],
+        )
+      ).rows[0]?.id,
     );
     await pool.query(
       "INSERT INTO api.reference_counters (environment_id, partner_id, kind, next_value, prefix, width) VALUES ($1, $2, 'interchange', 98, 'IC', 2)",
@@ -147,8 +154,12 @@ describe.skipIf(TEST_DATABASE_URL === "")("api.allocate_reference", () => {
 
   it("refuses a counter that would write more than 14 characters", async () => {
     const partner = Number(
-      (await pool.query("INSERT INTO api.partners (name) VALUES ('Long') RETURNING id")).rows[0]
-        ?.id,
+      (
+        await pool.query(
+          "INSERT INTO api.partners (environment_id, name) VALUES ($1, 'Long') RETURNING id",
+          [environment],
+        )
+      ).rows[0]?.id,
     );
     expect(
       await sqlState(() =>

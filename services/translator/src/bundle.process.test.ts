@@ -4,9 +4,9 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { FilesystemArchive } from "@libredi/archive";
 import { build } from "esbuild";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createFileArchive } from "./archive.ts";
 
 /*
  * The service as the Docker image runs it: the bundle that `pnpm build` makes, and its worker file,
@@ -75,7 +75,7 @@ afterAll(() => {
 
 describe("the bundled translator", () => {
   it("runs a mapping in a worker of its bundle, through the archive, and stops on SIGTERM", async () => {
-    const archive = createFileArchive(archiveDir);
+    const archive = await FilesystemArchive.open(archiveDir);
     const input = await archive.put(
       new TextEncoder().encode(JSON.stringify({ order: { n: "a-7" } })),
     );
@@ -89,7 +89,7 @@ describe("the bundled translator", () => {
     });
     expect(response.status).toBe(200);
     const { output } = (await response.json()) as { output: { sha256: string } };
-    const stored = await archive.get(output.sha256, 1000);
+    const stored = await archive.get(output.sha256);
     expect(JSON.parse(new TextDecoder().decode(stored))).toEqual({ number: "A-7" });
     expect(readdirSync(join(folder, "dist")).sort()).toEqual(
       expect.arrayContaining(["main.js", "worker.js"]),
