@@ -87,7 +87,7 @@ containers have them.
 | `infra/postgres`, `infra/caddy` | Image of PostgreSQL with pgmq; image (Caddy built from its sources) and configuration of the reverse proxy. |
 | `compose.yaml`, `.env.example` | The stack on one machine. |
 | `tools/codegen` | Go module that pins the generators of the Go code (`oapi-codegen`, `go-jsonschema`). |
-| `scripts/` | `init-env.sh`, `new-admin-token.sh`, `check-pins.sh`, `check-derived-data.sh`, `generate-go.sh`, `smoke-image.sh`, `scan-image.sh`, `smoke-compose.sh`, `backup.sh`, `restore.sh`, `install.sh`, `smoke-postgres-image.sh`, `bench-gate.sh`, `chaos-queue.sh`, `check-observability.sh`, `test-archive-s3.sh`, `en16931-validate.sh`, `test-database.sh`. |
+| `scripts/` | `init-env.sh`, `new-admin-token.sh`, `check-pins.sh`, `check-derived-data.sh`, `generate-go.sh`, `smoke-image.sh`, `scan-image.sh`, `smoke-compose.sh`, `backup.sh`, `restore.sh`, `install.sh`, `smoke-postgres-image.sh`, `staedi-oracle.sh`, `bench-gate.sh`, `chaos-queue.sh`, `check-observability.sh`, `test-archive-s3.sh`, `en16931-validate.sh`, `test-database.sh`. |
 
 The `api` service runs Fastify with Zod schemas: it answers `GET /healthz` (liveness),
 `GET /readyz` (readiness, 503 while the database is unreachable) and `GET /openapi.json` (its
@@ -151,6 +151,7 @@ only. Business logic comes with the milestones of the [roadmap](roadmap.md).
 | `pnpm --filter @libredi/edifact bench` | Benchmark the EDIFACT tokenizer, parser and serializer on a generated 10 MB interchange: throughput and memory. Never part of `verify`. |
 | `pnpm --filter @libredi/edifact fuzz` | Fuzz the EDIFACT engine (`LIBREDI_FUZZ_RUNS`, `LIBREDI_FUZZ_SEED`); the tests run 300 seeded runs of each property, the CI 20,000. See [Performance](performance.md). |
 | `scripts/bench-gate.sh <base> <checkout> <folder>` | The performance gate of the CI, by hand: the engine of two checkouts, measured alternately and compared ([Performance](performance.md#the-gate)). |
+| `scripts/staedi-oracle.sh` | Compare the EDIFACT engine with StAEDI on the corpus, the flow fixtures and the interchanges the engine builds (needs Docker; [details](../packages/edifact/README.md#staedi-as-an-oracle)). |
 | `scripts/en16931-validate.sh` | Check the UBL and CII invoices of `packages/einvoice` against the official EN 16931 validation artefacts (needs Docker; [details](../packages/einvoice/README.md#check-the-invoices-against-the-official-en-16931-rules)). |
 | `pnpm verify` | `check`, `typecheck` and `test`. Run it before every push. |
 | `pnpm --filter @libredi/contracts generate` | Regenerate the TypeScript types after changing a contract in `contracts/`. The tests fail when they are out of date. |
