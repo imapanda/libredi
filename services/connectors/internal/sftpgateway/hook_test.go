@@ -15,6 +15,7 @@ import (
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/generated/api"
+	"github.com/imapanda/libredi/services/connectors/internal/intake"
 )
 
 // form builds the multipart body SFTPGo's HTTP action sends.
@@ -100,7 +101,7 @@ func TestUploadBecomesOneMessageEvenWhenSentAgain(t *testing.T) {
 	srv := httptest.NewServer(api)
 	defer srv.Close()
 	hook := &Hook{Username: "sftpgo", Password: []byte("hook-secret"), Archive: store,
-		Intake: &APIIntake{BaseURL: srv.URL, Token: "test-token", Environment: "test", Partners: map[string]string{"acme": "p-1"}}}
+		Intake: &APIIntake{Client: newIntakeClient(t, srv.URL, "test-token"), Partners: map[string]string{"acme": "p-1"}}}
 
 	var ids []string
 	for attempt := range 3 { // the first fails (503): SFTPGo keeps the file and sends it again
@@ -181,10 +182,19 @@ func TestHookRejections(t *testing.T) {
 	}
 }
 
+func newIntakeClient(t *testing.T, url, token string) *intake.Client {
+	t.Helper()
+	c, err := intake.New(intake.Options{URL: url, Token: token, Environment: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
 func TestAPIIntakeClassifiesAnswers(t *testing.T) {
 	for status, rejected := range map[int]bool{400: true, 403: true, 409: true, 429: false, 500: false, 503: false} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }))
-		_, err := (&APIIntake{BaseURL: srv.URL, Environment: "test"}).Receive(t.Context(), Upload{FileName: "a", Ref: archive.Ref(strings.Repeat("0", 64)), Size: 1})
+		_, err := (&APIIntake{Client: newIntakeClient(t, srv.URL, "")}).Receive(t.Context(), Upload{FileName: "a", Ref: archive.Ref(strings.Repeat("0", 64)), Size: 1})
 		srv.Close()
 		if err == nil || errors.Is(err, ErrRejected) != rejected {
 			t.Errorf("status %d: got %v, rejected should be %v", status, err, rejected)

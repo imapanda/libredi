@@ -24,6 +24,7 @@ import (
 	"github.com/imapanda/libredi/services/connectors/internal/dropfolder"
 	"github.com/imapanda/libredi/services/connectors/internal/email"
 	genjobs "github.com/imapanda/libredi/services/connectors/internal/generated/jobs"
+	"github.com/imapanda/libredi/services/connectors/internal/intake"
 	"github.com/imapanda/libredi/services/connectors/internal/jobs"
 	"github.com/imapanda/libredi/services/connectors/internal/lease"
 	"github.com/imapanda/libredi/services/connectors/internal/obs"
@@ -136,7 +137,7 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 		log.Warn("no database: leases hold within this replica only; run a single replica")
 	}
 
-	var in *intake
+	var in *intake.Client
 	if cfg.Intake != nil {
 		var err error
 		if in, err = newIntake(cfg.Intake, getenv); err != nil {
@@ -150,8 +151,7 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 			return nil, fmt.Errorf("sftpGateway: %w", err)
 		}
 		s.hook = &sftpgateway.Hook{
-			Intake: &sftpgateway.APIIntake{BaseURL: cfg.Intake.URL, Token: in.token,
-				Environment: cfg.Intake.Environment, Partners: g.Partners},
+			Intake:   &sftpgateway.APIIntake{Client: in, Partners: g.Partners},
 			Archive:  s.archive,
 			Username: g.Username,
 			Password: password,
@@ -221,12 +221,12 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 	return s, nil
 }
 
-func (s *Service) addEndpoint(e Endpoint, getenv func(string) string, in *intake, leaser lease.Leaser, owner string) error {
+func (s *Service) addEndpoint(e Endpoint, getenv func(string) string, in *intake.Client, leaser lease.Leaser, owner string) error {
 	received := func(ctx context.Context, remoteName string, ref archive.Ref, size int64) error {
 		// A file found on a partner's server starts a trace, which the intake continues.
 		trace := obs.NewTrace()
 		log := s.log.With(obs.WorkFields(trace, "", "")...).With("endpoint", e.Name)
-		if err := in.receive(obs.WithTrace(ctx, trace), e.Name, e.Partner, remoteName, ref, size); err != nil {
+		if err := receive(obs.WithTrace(ctx, trace), in, e.Name, e.Partner, remoteName, ref, size); err != nil {
 			obs.LogWarn(ctx, log, "the intake did not record the file: it stays for the next poll", err)
 			return err
 		}
