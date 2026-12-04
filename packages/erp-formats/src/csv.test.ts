@@ -1,5 +1,5 @@
 import fc from "fast-check";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { type CsvFormat, loadCsvFormat, readCsv, renderCsv } from "./csv.ts";
 import { FormatError } from "./errors.ts";
 import { bytes, canonicalExample, formatExample, text } from "./test-support.ts";
@@ -414,15 +414,27 @@ describe("readCsv", () => {
     const [file] = renderCsv(format, documents);
     expect(readCsv(format, { "f.csv": file?.bytes ?? new Uint8Array() })).toEqual(documents);
 
-    // Positions cost nothing until an error needs one: a 60,000-row UTF-8 file reads at once.
+    // Positions cost nothing until an error needs one: byte offsets are counted from the last one
+    // asked, never from the start again. Counted, not timed, so that a loaded machine cannot fail
+    // it: reading a 60,000-row UTF-8 file measures each character at most once.
     const big = {
       documentNumber: "A",
       lines: Array.from({ length: 60_000 }, (_, i) => ({ text: `é${i}`, price: "1" })),
     };
     const [rendered] = renderCsv(simple(), [big]);
-    const started = performance.now();
-    expect(readCsv(simple(), { "lines.csv": rendered?.bytes ?? new Uint8Array() })).toEqual([big]);
-    expect(performance.now() - started).toBeLessThan(3000);
+    const bytes = rendered?.bytes ?? new Uint8Array();
+    let measured = 0;
+    const byteLength = Buffer.byteLength;
+    const spy = vi.spyOn(Buffer, "byteLength").mockImplementation((value, encoding) => {
+      if (typeof value === "string") measured += value.length;
+      return byteLength(value, encoding);
+    });
+    try {
+      expect(readCsv(simple(), { "lines.csv": bytes })).toEqual([big]);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(measured).toBeLessThanOrEqual(bytes.length);
   });
 
   it("refuses the values it could not read back", () => {

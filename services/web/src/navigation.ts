@@ -10,6 +10,7 @@ export interface NavItem {
     | "/flows"
     | "/mappings"
     | "/alerts"
+    | "/usage"
     | "/tokens";
   readonly label: MessageKey;
   /** Least role that sees the entry; the api enforces the same role on what the page calls. */
@@ -24,6 +25,7 @@ export const NAVIGATION: readonly NavItem[] = [
   { to: "/flows", label: "nav.flows", role: "viewer" },
   { to: "/mappings", label: "nav.mappings", role: "viewer" },
   { to: "/alerts", label: "nav.alerts", role: "viewer" },
+  { to: "/usage", label: "nav.usage", role: "admin" },
   { to: "/tokens", label: "nav.tokens", role: "admin" },
 ];
 
