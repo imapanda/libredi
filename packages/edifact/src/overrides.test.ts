@@ -281,11 +281,11 @@ describe("several documents and other directories", () => {
     const past: OverridesView = {
       directory: D96A,
       composites: { C507: { components: { "4": { status: "M" } } } },
-      segments: { BGM: { elements: { "5": { status: "M" } } } },
+      segments: { BGM: { elements: { "4": { status: "M" } } } },
     };
     const applied = applyOverrides(registry96, past);
     expect(applied.composites["C507"]?.components).toHaveLength(3);
-    expect(applied.segments["BGM"]?.elements).toHaveLength(4);
+    expect(applied.segments["BGM"]?.elements).toHaveLength(3);
     // Nor a position before the first: "0" is not a position, whatever the schema says.
     const zero = applyOverrides(registry96, {
       directory: D96A,
@@ -357,7 +357,7 @@ describe("a document that does not fit the registry", () => {
   it("is left alone where it does not fit: no throw, no change", () => {
     const stray: OverridesView = {
       directory: D96A,
-      dataElements: { "0000": { maxLength: 1 } },
+      dataElements: { "9990": { maxLength: 1 } },
       composites: {
         C999: { components: { "1": { status: "M" } } },
         C507: { components: { "9": { status: "M" }, "0": { status: "M" }, x: { status: "M" } } },
