@@ -77,7 +77,7 @@ credit_notes=$(find "$work/out/ubl" -name 'credit-note*.xml' | sort)
 java /scripts/XsdCheck.java "$work/ubl-xsd/xsd/maindoc/UBL-Invoice-2.1.xsd" $invoices
 # shellcheck disable=SC2086
 java /scripts/XsdCheck.java "$work/ubl-xsd/xsd/maindoc/UBL-CreditNote-2.1.xsd" $credit_notes
-# shellcheck disable=SC2086
+# shellcheck disable=SC2046,SC2086
 java /scripts/XsdCheck.java "$cache/CrossIndustryInvoice_100pD16B.xsd" $(find "$work/out/cii" -name '*.xml' | sort)
 
 for syntax in ubl cii; do
