@@ -93,8 +93,8 @@ founder from it.
 - **The acknowledgements are compared** (criterion 6), CONTRL and APERAK as much as the ERP files:
   they are what a partner sees of Libredi.
 - **Who agrees with an explanation**: someone other than the person who wrote it. When the founder
-  works alone, the founder agrees; a difference that changes a file the business reads is also agreed by the
-  business that uses it.
+  works alone, the founder agrees; a difference that changes a file the business reads is also
+  agreed by the business that uses it.
 - **When a criterion fails at the end**, the pilot goes on for two more weeks, at the end of which
   every criterion must hold. A difference of the category "Libredi is wrong" found during the last
   10 working days starts the count of clean days again.
