@@ -19,8 +19,15 @@ export interface PartnerIdentifier {
   readonly value: string;
 }
 
+/**
+ * A partner belongs to one environment (founder decision, 4 December 2026): its identifiers decide
+ * which partner a file comes from, so an admin of test must not be able to change the ones of
+ * production. The same partner in test and production is two rows with the same name, unique in an
+ * environment; promotion carries a partner from test to production (#288).
+ */
 export interface Partner {
   readonly id: string;
+  readonly environment: string;
   readonly name: string;
   readonly active: boolean;
   readonly identifiers: readonly PartnerIdentifier[];

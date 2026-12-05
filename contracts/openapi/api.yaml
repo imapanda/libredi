@@ -198,15 +198,26 @@ paths:
                 $ref: "#/components/schemas/EnvironmentList"
         default:
           $ref: "#/components/responses/Problem"
-  /partners:
+  /environments/{environment}/partners:
     get:
       operationId: listPartners
       tags: [configuration]
-      summary: List the partners
+      summary: List the partners of an environment
+      description: |
+        A partner belongs to one environment: its identifiers decide which partner a file comes
+        from, so test and production never share one. The same partner in both is two partners
+        with the same name.
       x-libredi-role: viewer
+      parameters:
+        - name: environment
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^[a-z][a-z0-9-]{0,31}$"
       responses:
         "200":
-          description: Every partner, by name.
+          description: The partners of the environment, by name.
           content:
             application/json:
               schema:
@@ -216,10 +227,19 @@ paths:
     post:
       operationId: createPartner
       tags: [configuration]
-      summary: Create a partner
+      summary: Create a partner in an environment
       description: |
-        A partner is the same in every environment. An identifier names one partner only (409 otherwise).
+        A name is unique in an environment, and an identifier names one partner of an environment
+        only (409 otherwise); the same identifier may name a partner in test and one in production.
+        A partner usually reaches production by the promotion of a flow, which copies it there.
       x-libredi-role: admin
+      parameters:
+        - name: environment
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^[a-z][a-z0-9-]{0,31}$"
       requestBody:
         required: true
         content:
@@ -235,16 +255,22 @@ paths:
                 $ref: "#/components/schemas/Partner"
         default:
           $ref: "#/components/responses/Problem"
-  /partners/{id}:
+  /environments/{environment}/partners/{id}:
     patch:
       operationId: updatePartner
       tags: [configuration]
-      summary: Change a partner
+      summary: Change a partner of an environment
       description: |
         Identifiers, when given, replace the current ones. A partner is deactivated, never deleted:
-        messages refer to it.
+        messages refer to it. A partner of another environment is not found (404).
       x-libredi-role: admin
       parameters:
+        - name: environment
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^[a-z][a-z0-9-]{0,31}$"
         - name: id
           in: path
           required: true
@@ -605,8 +631,8 @@ paths:
       summary: Check a promotion without promoting
       description: |
         Runs the gate of the promotion (the fixtures of every mapping version of the flow, the
-        fields of low confidence, the endpoints production needs) and answers its report, passed
-        or not. Nothing changes.
+        fields of low confidence, the endpoints production needs, the partner it would copy there)
+        and answers its report, passed or not. Nothing changes.
       x-libredi-role: admin
       x-libredi-environments: [production]
       parameters:
@@ -639,8 +665,10 @@ paths:
         Runs the fixtures of every mapping version of the flow. If one fails, or a field has low
         confidence, nothing changes and the answer is 422 with the report in `promotion`.
         Otherwise the versions are frozen (promoted) and the flow is copied to production, its
-        endpoints found by name there: the production flow with the same partner, direction and
-        message is replaced, or created.
+        endpoints and partner found by name there: the production flow with the same partner,
+        direction and message is replaced, or created. A partner production does not have yet is
+        copied there with its identifiers, unless one of them names another partner of production
+        (422).
       x-libredi-role: admin
       x-libredi-environments: [production]
       parameters:
@@ -1215,11 +1243,14 @@ components:
           maxLength: 35
     Partner:
       type: object
-      required: [id, name, active, identifiers, createdAt, updatedAt]
+      required: [id, environment, name, active, identifiers, createdAt, updatedAt]
       additionalProperties: false
       properties:
         id:
           type: string
+        environment:
+          type: string
+          description: The environment the partner belongs to.
         name:
           type: string
         active:

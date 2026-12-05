@@ -395,6 +395,10 @@ export interface PartnerIdentifier {
 }
 export interface Partner {
   id: string;
+  /**
+   * The environment the partner belongs to.
+   */
+  environment: string;
   name: string;
   active: boolean;
   identifiers: PartnerIdentifier[];

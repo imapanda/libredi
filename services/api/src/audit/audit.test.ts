@@ -134,7 +134,7 @@ describe("the audit log", () => {
     const { call, viewer, entries } = await setup();
     expect((await call("GET", "/audit", undefined, viewer)).statusCode).toBe(403);
     for (const name of ["a", "b", "c"]) {
-      await call("POST", "/partners", { name, identifiers: [] });
+      await call("POST", "/environments/test/partners", { name, identifiers: [] });
     }
     await call("POST", "/environments/production/endpoints", {
       name: "erp",
@@ -206,14 +206,20 @@ describe("the audit log", () => {
     const mcp = { "libredi-client": "mcp" };
     for (let n = 0; n < MCP_CALLS_PER_MINUTE; n++) {
       expect(
-        (await call("GET", "/partners", undefined, viewer, mcp)).statusCode,
+        (await call("GET", "/environments/test/partners", undefined, viewer, mcp)).statusCode,
         `call ${n + 1}`,
       ).toBe(200);
     }
-    expect((await call("GET", "/partners", undefined, viewer, mcp)).statusCode).toBe(429);
-    expect((await call("GET", "/partners", undefined, viewer)).statusCode).toBe(200);
+    expect(
+      (await call("GET", "/environments/test/partners", undefined, viewer, mcp)).statusCode,
+    ).toBe(429);
+    expect((await call("GET", "/environments/test/partners", undefined, viewer)).statusCode).toBe(
+      200,
+    );
     // Another token has its own budget.
-    expect((await call("GET", "/partners", undefined, undefined, mcp)).statusCode).toBe(200);
+    expect(
+      (await call("GET", "/environments/test/partners", undefined, undefined, mcp)).statusCode,
+    ).toBe(200);
     // The refused call is not an entry: the log holds the allowed calls only.
     let count = 0;
     let cursor: string | null = null;
@@ -288,14 +294,19 @@ describe("the audit log", () => {
         settings: {},
       });
     }
-    await as(root, "POST", "/partners", { name: "Retailer", identifiers: [] });
+    await as(root, "POST", "/environments/production/partners", {
+      name: "Retailer",
+      identifiers: [],
+    });
+    // Mappings belong to no environment: every admin sees their entries.
+    await as(root, "POST", "/mappings", { name: "orders" });
     const seen = (await as(testAdmin, "GET", "/audit"))
       .json()
       .items.map(
         (entry: { action: string; environment: string | null }) =>
           `${entry.action} ${entry.environment}`,
       );
-    expect(seen).toEqual(["partner.create null", "endpoint.create test"]);
-    expect((await as(root, "GET", "/audit")).json().items).toHaveLength(3);
+    expect(seen).toEqual(["mapping.create null", "endpoint.create test"]);
+    expect((await as(root, "GET", "/audit")).json().items).toHaveLength(4);
   });
 });
