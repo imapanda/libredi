@@ -1,6 +1,12 @@
 // Settings and messages for the tests, with fictitious data only.
 import fc from "fast-check";
-import type { MessageSnapshot, MessageState } from "./incidents.ts";
+import {
+  type EndpointIncident,
+  type EndpointIncidentKind,
+  endpointIncident,
+  type MessageSnapshot,
+  type MessageState,
+} from "./incidents.ts";
 import type { AlertSettings } from "./settings.ts";
 
 export const SECRET = "a-webhook-secret-of-at-least-32-characters";
@@ -61,3 +67,29 @@ export const messages: fc.Arbitrary<MessageSnapshot> = fc.record(
   },
   { requiredKeys: ["id", "environment", "state", "since"] },
 );
+
+const ENDPOINT_KINDS: readonly EndpointIncidentKind[] = [
+  "certificate-expiring",
+  "certificate-expired",
+  "certificate-untrusted",
+  "host-key-changed",
+];
+
+/** Endpoint incidents as the connectors report them (#329), with names an operator may type. */
+export const endpoints: fc.Arbitrary<EndpointIncident> = fc
+  .record(
+    {
+      kind: fc.constantFrom(...ENDPOINT_KINDS),
+      id: fc.string({ minLength: 1, maxLength: 200 }),
+      since: fc.integer({ min: 0, max: 30 * 24 * 60 }).map(minutesAgo),
+      notAfter: fc.integer({ min: -30 * 24 * 60, max: 60 * 24 * 60 }).map(minutesAgo),
+      daysLeft: fc.constantFrom(30, 7, 1),
+      hostKeyFingerprint: fc
+        .uint8Array({ minLength: 32, maxLength: 32 })
+        .map((bytes) => `SHA256:${Buffer.from(bytes).toString("base64").replace(/=+$/, "")}`),
+    },
+    { requiredKeys: ["kind", "id", "since"] },
+  )
+  .map(({ kind, ...endpoint }) =>
+    endpointIncident(kind, { ...endpoint, environment: "production" }),
+  );

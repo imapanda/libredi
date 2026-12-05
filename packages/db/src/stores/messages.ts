@@ -58,6 +58,10 @@ export interface WorkerMessage {
   readonly since?: Date;
   readonly sent?: SentInterchangeRecord;
   readonly partner?: string;
+  /** For a replay (a message of its own, migration 0008): the message it repeats. */
+  readonly replayOf?: string;
+  /** For a replay: the mapping versions chosen, to run instead of those of the flow. */
+  readonly mappingVersionIds?: readonly string[];
 }
 
 /** The mapping versions of a move: ids of api.mapping_versions, or kept as detail when they are not. */
@@ -89,6 +93,8 @@ export class PgMessageStore {
         file_sha256: string;
         file_name: string | null;
         since: Date;
+        replay_of: string | null;
+        mapping_version_ids: string[] | null;
       }>("SELECT * FROM api.worker_message($1)", [id])
     ).rows;
     if (row === undefined) return undefined;
@@ -107,6 +113,8 @@ export class PgMessageStore {
       since: new Date(row.since),
       ...(row.file_name === null ? {} : { fileName: row.file_name }),
       ...(row.partner_id === null ? {} : { partner: String(row.partner_id) }),
+      ...(row.replay_of === null ? {} : { replayOf: row.replay_of }),
+      ...(row.mapping_version_ids === null ? {} : { mappingVersionIds: row.mapping_version_ids }),
       ...(outputs.length === 0
         ? {}
         : {
@@ -140,7 +148,7 @@ export class PgMessageStore {
     return row?.moved === true;
   }
 
-  /** The output of the current run, once. */
+  /** The output of the message, once. */
   async setOutputs(
     client: SqlClient,
     id: string,

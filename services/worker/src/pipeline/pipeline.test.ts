@@ -129,7 +129,7 @@ describe("the pipeline of the worker", () => {
       type: "transport.deliver",
       messageId: id,
       environment: "test",
-      payload: { endpoint: "erp-orders", fileName: "orders.csv" },
+      payload: { endpoint: "erp-orders", fileName: `orders-${id}.csv` },
     });
     const csv = await archive.get((delivery as Job).payload["archiveSha256"] as string);
     expect(Buffer.from(csv)).toEqual(
@@ -248,7 +248,7 @@ describe("the pipeline of the worker", () => {
       expect(more).toEqual([]);
       expect(delivery).toMatchObject({
         type: "transport.deliver",
-        payload: { endpoint: "erp-orders", fileName: "orders.csv" },
+        payload: { endpoint: "erp-orders", fileName: `orders-${id}.csv` },
       });
       const csv = await archive.get((delivery as Job).payload["archiveSha256"] as string);
       expect(Buffer.from(csv)).toEqual(

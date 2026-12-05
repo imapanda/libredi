@@ -1,5 +1,10 @@
 export { acknowledgementSnapshots, refusal } from "./acknowledgements.ts";
-export { createEventHandler, createPipeline, type PipelineDependencies } from "./handlers.ts";
+export {
+  createEventHandler,
+  createPipeline,
+  type PipelineDependencies,
+  perMessage,
+} from "./handlers.ts";
 export {
   DELIVER_QUEUE,
   deliverJobs,

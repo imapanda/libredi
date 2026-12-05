@@ -1,5 +1,7 @@
+import { memoryArchive, startReplica } from "@libredi/translator/testing";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { buildApp } from "../app.ts";
+import { MemoryAuditLog } from "../audit/log.ts";
 import { InMemoryTokenRepository } from "../auth/repository.ts";
 import { TokenService } from "../auth/service.ts";
 import { IntakeService } from "../messages/intake.ts";
@@ -12,6 +14,7 @@ import {
   PooledFixtureRunner,
 } from "./mappings.ts";
 import { ConfigurationService, PromotionRefused } from "./service.ts";
+import { TranslatorFixtureRunner } from "./translator.ts";
 
 /** A small mapping (contracts/mapping): an order number and its lines, with one fixture. */
 function mappingDocument(options: { expectedNumber?: string; confidence?: "high" | "low" } = {}) {
@@ -189,10 +192,15 @@ describe("ConfigurationService", () => {
 describe("configuration over HTTP", () => {
   async function setup() {
     const tokens = new TokenService(new InMemoryTokenRepository());
-    const admin = (await tokens.create({ name: "admin", role: "admin" })).secret;
-    const viewer = (await tokens.create({ name: "viewer", role: "viewer" })).secret;
+    const admin = (
+      await tokens.create({ name: "admin", role: "admin", environments: ["test", "production"] })
+    ).secret;
+    const viewer = (
+      await tokens.create({ name: "viewer", role: "viewer", environments: ["test", "production"] })
+    ).secret;
     const configuration = new ConfigurationService();
-    const app = buildApp({ tokens, configuration });
+    const audit = new MemoryAuditLog();
+    const app = buildApp({ tokens, configuration, audit });
     const call = (method: "GET" | "POST" | "PATCH", url: string, payload?: object, token = admin) =>
       app.inject({
         method,
@@ -200,7 +208,9 @@ describe("configuration over HTTP", () => {
         headers: { authorization: `Bearer ${token}` },
         ...(payload === undefined ? {} : { payload }),
       });
-    return { app, call, viewer, configuration };
+    const actions = async () =>
+      (await audit.list({ limit: 100 })).items.map((entry) => `${entry.action} ${entry.outcome}`);
+    return { app, call, viewer, configuration, audit, actions };
   }
 
   it("lets a viewer read the configuration but not change it", async () => {
@@ -215,7 +225,7 @@ describe("configuration over HTTP", () => {
   });
 
   it("creates a partner, an endpoint, a mapping version and a flow, then promotes it", async () => {
-    const { call } = await setup();
+    const { call, actions } = await setup();
     const partner = (await call("POST", "/partners", { name: "Retailer" })).json();
     for (const environment of ["test", "production"]) {
       const created = await call("POST", `/environments/${environment}/endpoints`, {
@@ -251,13 +261,30 @@ describe("configuration over HTTP", () => {
     expect((await call("GET", `/mappings/${mapping.id}/versions/1`)).json().status).toBe(
       "promoted",
     );
+    expect(await actions()).toEqual([
+      "flow.promote success",
+      "flow.create success",
+      "mapping-version.create success",
+      "mapping.create success",
+      "endpoint.create success",
+      "endpoint.create success",
+      "partner.create success",
+    ]);
   });
 
   it("refuses a promotion whose fixtures fail with 422 and the report", async () => {
-    const { call, configuration } = await setup();
+    const { call, configuration, audit } = await setup();
     const { flow } = await testFlow(configuration, mappingDocument({ expectedNumber: "other" }));
     const response = await call("POST", `/environments/test/flows/${flow.id}/promotion`);
     expect(response.statusCode).toBe(422);
+    // A refused promotion is in the audit log too, with counts rather than the report.
+    expect((await audit.list({ limit: 1 })).items[0]).toMatchObject({
+      action: "flow.promote",
+      outcome: "refused",
+      environment: "test",
+      targetId: flow.id,
+      details: { problems: 0, failingFixtures: 1, lowConfidenceFields: 0 },
+    });
     expect(response.headers["content-type"]).toMatch(/^application\/problem\+json/);
     const fixture = response.json().promotion.mappings[0].fixtures[0];
     expect(fixture).toMatchObject({ name: "one line", passed: false });
@@ -275,7 +302,8 @@ describe("configuration over HTTP", () => {
 
   it("answers 404 for an unknown environment or partner, and 409 for flows in production", async () => {
     const { call } = await setup();
-    expect((await call("GET", "/environments/staging/flows")).statusCode).toBe(404);
+    // An environment no token has is refused before anything is looked up (#274: fail closed).
+    expect((await call("GET", "/environments/staging/flows")).statusCode).toBe(403);
     expect((await call("PATCH", "/partners/999", { active: false })).statusCode).toBe(404);
     const response = await call("POST", "/environments/production/flows", {
       partnerId: "1",
@@ -355,10 +383,20 @@ describe("checkPromotion", () => {
     });
     const tokens = new TokenService(new InMemoryTokenRepository());
     const viewer = (await tokens.create({ name: "v", role: "viewer" })).secret;
-    const admin = (await tokens.create({ name: "a", role: "admin" })).secret;
+    const admin = (
+      await tokens.create({ name: "a", role: "admin", environments: ["test", "production"] })
+    ).secret;
+    // The check reads production: an admin of test alone is refused (#274).
+    const testAdmin = (await tokens.create({ name: "t", role: "admin" })).secret;
     const app = buildApp({ tokens, configuration: service });
     onTestFinished(() => app.close());
     const url = `/environments/test/flows/${flow.id}/promotion/check`;
+    const asTestAdmin = await app.inject({
+      method: "POST",
+      url,
+      headers: { authorization: `Bearer ${testAdmin}` },
+    });
+    expect(asTestAdmin.statusCode).toBe(403);
     const asViewer = await app.inject({
       method: "POST",
       url,
@@ -416,5 +454,87 @@ describe("the direction of an archived file, from the configured endpoints", () 
     // An endpoint of production is not one of test.
     expect(await configuration.endpoint("production", erp.id)).toBeUndefined();
     expect(await configuration.endpoint("staging", erp.id)).toBeUndefined();
+  });
+});
+
+/*
+ * The same gate with the fixtures run by the real translator (services/translator), through its REST
+ * interface and an archive that the two share: the api runs no mapping itself.
+ */
+describe("fixtures run in the translator", () => {
+  async function translator() {
+    const archive = memoryArchive();
+    const replica = await startReplica(archive);
+    onTestFinished(() => replica.stop());
+    const runner = new TranslatorFixtureRunner({ url: replica.base, archive, retryDelayMs: 1 });
+    return { archive, replica, runner };
+  }
+
+  it("give the results of the local pool, a failed expectation included", async () => {
+    const { runner } = await translator();
+    expect(await runner.run(mappingDocument())).toEqual([
+      { name: "one line", passed: true, differences: [], error: null },
+    ]);
+    const [failed] = await runner.run(mappingDocument({ expectedNumber: "PO-2" }));
+    expect(failed?.passed).toBe(false);
+    expect(failed?.differences).toEqual(['number: expected "PO-2", got "PO-1"']);
+  });
+
+  it("report a runaway expression as the translator stops it (TIMEOUT), as the local pool does", async () => {
+    const { runner } = await translator();
+    const document = mappingDocument();
+    document.fields.number.expression = "$match(documentNumber, /(a+)+$/) ? 'x' : 'y'";
+    document.fixtures[0] = {
+      name: "backtracking",
+      input: { documentNumber: `${"a".repeat(40)}!`, lines: [] },
+      expected: { number: "y", lines: [] },
+    };
+    const [result] = await runner.run(document);
+    expect(result?.passed).toBe(false);
+    expect(result?.error).toMatch(/^TIMEOUT/);
+  }, 15_000);
+
+  it("promote a flow: the translator wrote the output of the fixture, the api mapped nothing", async () => {
+    const { archive, runner } = await translator();
+    const service = new ConfigurationService({ fixtures: runner });
+    const { flow } = await testFlow(service);
+    const promoted = await service.promoteFlow("test", flow.id);
+    expect(promoted.flow.environment).toBe("production");
+    // The output of the mapping is a file of the archive, written by the translator.
+    const outputs = [...archive.files.values()].map((bytes) =>
+      JSON.parse(new TextDecoder().decode(bytes)),
+    );
+    expect(outputs).toContainEqual({ number: "PO-1", lines: [{ quantity: 2 }] });
+  });
+
+  it("answer 503, with the reason, when the translator is down, and promote nothing", async () => {
+    const down = new TranslatorFixtureRunner({
+      url: "http://127.0.0.1:1",
+      archive: memoryArchive(),
+      attempts: 1,
+    });
+    const tokens = new TokenService(new InMemoryTokenRepository());
+    // A promotion writes to production: the token needs both environments (#361).
+    const admin = (
+      await tokens.create({ name: "admin", role: "admin", environments: ["test", "production"] })
+    ).secret;
+    const configuration = new ConfigurationService({ fixtures: down });
+    const app = buildApp({ tokens, configuration });
+    onTestFinished(() => app.close());
+    const { flow } = await testFlow(configuration);
+    const headers = { authorization: `Bearer ${admin}` };
+
+    for (const url of [
+      `/environments/test/flows/${flow.id}/promotion`,
+      `/environments/test/flows/${flow.id}/promotion/check`,
+    ]) {
+      const response = await app.inject({ method: "POST", url, headers });
+      expect(response.statusCode, url).toBe(503);
+      expect(response.headers["content-type"]).toMatch(/^application\/problem\+json/);
+      expect(response.json().detail).toMatch(
+        /The translator cannot run the fixtures, so nothing is promoted: it cannot be reached/,
+      );
+    }
+    expect(await configuration.listFlows("production")).toEqual([]);
   });
 });

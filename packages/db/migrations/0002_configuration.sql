@@ -13,27 +13,37 @@ CREATE TABLE api.environments (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 
--- A trading partner, the same in every environment: its endpoints, flows and numbering are per
--- environment.
+-- A trading partner in one environment. The test and production partners of one company are two
+-- rows: a partner goes from test to production by the promotion of configuration, as endpoints
+-- and flows do, which finds the production partner by its name.
 CREATE TABLE api.partners (
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  environment_id smallint NOT NULL REFERENCES api.environments,
   name text NOT NULL CHECK (length(name) BETWEEN 1 AND 200),
   active boolean NOT NULL DEFAULT true,
   created_at timestamptz NOT NULL DEFAULT now(),
-  updated_at timestamptz NOT NULL DEFAULT now()
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (environment_id, name),
+  -- For the composite foreign keys that keep endpoints, flows, counters and messages in the
+  -- environment of their partner.
+  UNIQUE (id, environment_id)
 );
 
 -- How a partner is named in messages: a GLN, a SIRET, an EDIFACT interchange identifier with
--- its qualifier (UNB S002/S003). One identifier names one partner, so that an incoming
--- interchange finds its partner without ambiguity.
+-- its qualifier (UNB S002/S003). One identifier names one partner per environment, so that an
+-- incoming interchange finds its partner without ambiguity; the test and production partners of
+-- one company usually share their identifiers.
 CREATE TABLE api.partner_identifiers (
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-  partner_id bigint NOT NULL REFERENCES api.partners ON DELETE CASCADE,
+  environment_id smallint NOT NULL,
+  partner_id bigint NOT NULL,
   scheme text NOT NULL CHECK (scheme IN ('gln', 'siret', 'duns', 'edifact', 'x12', 'other')),
   -- The EDIFACT qualifier (14 for a GLN, ZZ...), empty when the scheme has none.
   qualifier text NOT NULL DEFAULT '' CHECK (length(qualifier) <= 4),
   value text NOT NULL CHECK (length(value) BETWEEN 1 AND 35),
-  UNIQUE (scheme, qualifier, value)
+  FOREIGN KEY (partner_id, environment_id) REFERENCES api.partners (id, environment_id)
+    ON DELETE CASCADE,
+  UNIQUE (environment_id, scheme, qualifier, value)
 );
 CREATE INDEX ON api.partner_identifiers (partner_id);
 
@@ -43,8 +53,8 @@ CREATE INDEX ON api.partner_identifiers (partner_id);
 CREATE TABLE api.endpoints (
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   environment_id smallint NOT NULL REFERENCES api.environments,
-  -- Null for an endpoint of the ERP.
-  partner_id bigint REFERENCES api.partners,
+  -- Null for an endpoint of the ERP; else a partner of the same environment.
+  partner_id bigint,
   name text NOT NULL CHECK (length(name) BETWEEN 1 AND 200),
   kind text NOT NULL CHECK (kind IN
     ('sftp-folder', 'sftp-remote', 'ftp-remote', 'as2', 'http-webhook', 'mailbox', 'local-folder')),
@@ -52,6 +62,7 @@ CREATE TABLE api.endpoints (
   enabled boolean NOT NULL DEFAULT true,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
+  FOREIGN KEY (partner_id, environment_id) REFERENCES api.partners (id, environment_id),
   UNIQUE (environment_id, name),
   -- For the composite foreign keys that keep a message in the environment of its endpoint.
   UNIQUE (id, environment_id)
@@ -106,7 +117,7 @@ CREATE TRIGGER freeze_promoted BEFORE UPDATE ON api.mapping_versions
 CREATE TABLE api.flows (
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   environment_id smallint NOT NULL REFERENCES api.environments,
-  partner_id bigint NOT NULL REFERENCES api.partners,
+  partner_id bigint NOT NULL,
   name text NOT NULL CHECK (length(name) BETWEEN 1 AND 200),
   direction text NOT NULL CHECK (direction IN ('inbound', 'outbound')),
   syntax text NOT NULL DEFAULT 'edifact' CHECK (syntax IN ('edifact', 'x12')),
@@ -123,6 +134,7 @@ CREATE TABLE api.flows (
   enabled boolean NOT NULL DEFAULT true,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
+  FOREIGN KEY (partner_id, environment_id) REFERENCES api.partners (id, environment_id),
   FOREIGN KEY (source_endpoint_id, environment_id) REFERENCES api.endpoints (id, environment_id),
   FOREIGN KEY (destination_endpoint_id, environment_id) REFERENCES api.endpoints (id, environment_id),
   -- One flow decides what to do with a given message from or to a partner.

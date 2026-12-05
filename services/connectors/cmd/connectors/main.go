@@ -11,12 +11,15 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
 	"github.com/imapanda/libredi/services/connectors/internal/config"
+	"github.com/imapanda/libredi/services/connectors/internal/conntest"
+	"github.com/imapanda/libredi/services/connectors/internal/egress"
 	"github.com/imapanda/libredi/services/connectors/internal/obs"
 	"github.com/imapanda/libredi/services/connectors/internal/server"
 	"github.com/imapanda/libredi/services/connectors/internal/service"
@@ -90,6 +93,21 @@ func run(args []string, getenv func(string) string, stdout io.Writer) int {
 		go func() { _ = server.Serve(ctx, ml, registry.Handler(), 2*time.Second) }()
 	}
 
+	// The connection test the api calls, behind the shared service secret; without a
+	// secret it refuses every call.
+	secret, err := conntest.SecretFromEnv(getenv)
+	if err != nil {
+		_ = listener.Close()
+		logger.Error("invalid configuration", "error", err)
+		return 2
+	}
+	// Outbound connections, the connection test's included, go through the destination
+	// guard: a request cannot make the connectors reach the internal network.
+	egress.SetDefault(egress.Policy{})
+	mux := http.NewServeMux()
+	tester := &conntest.Tester{Getenv: getenv}
+	mux.Handle("/v1/endpoints/test", &conntest.Handler{Tester: tester, Secret: secret, Log: logger})
+
 	var svc *service.Service
 	if path := getenv("CONNECTORS_CONFIG"); path != "" {
 		cfg, err := service.Load(path)
@@ -98,6 +116,16 @@ func run(args []string, getenv func(string) string, stdout io.Writer) int {
 			logger.Error("invalid configuration", "error", err)
 			return 2
 		}
+		// Every outbound connection of the endpoints goes through the destination guard:
+		// no loopback, private, link-local or metadata address unless the configuration
+		// allows it (validated by Load).
+		tester.AllowedEnvs = cfg.EndpointEnvs()
+		if cfg.ConnectionTest != nil {
+			tester.AllowedDirs = cfg.ConnectionTest.AllowedDirs
+			tester.AllowedEnvPrefixes = cfg.ConnectionTest.AllowedEnvPrefixes
+		}
+		policy, _ := cfg.EgressPolicy()
+		egress.SetDefault(policy)
 		if svc, err = service.New(ctx, cfg, getenv, logger, service.Options{Metrics: registry}); err != nil {
 			_ = listener.Close()
 			logger.Error("cannot start the connectors", "error", err)
@@ -113,7 +141,9 @@ func run(args []string, getenv func(string) string, stdout io.Writer) int {
 	}()
 
 	logger.Info("listening", "service", name, "port", port)
-	err = server.Serve(ctx, listener, svc.Handler(server.New(name)), 10*time.Second)
+	// Everything else: /healthz, and SFTPGo's upload hook when the configuration names it.
+	mux.Handle("/", svc.Handler(server.New(name)))
+	err = server.Serve(ctx, listener, mux, 10*time.Second)
 	<-ran // jobs given back or finished, pollers stopped
 	if err != nil {
 		logger.Error("server stopped with an error", "error", err)

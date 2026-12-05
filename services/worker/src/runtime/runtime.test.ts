@@ -65,7 +65,10 @@ describe.skipIf(TEST_DATABASE_URL === "")("the worker on PostgreSQL", () => {
       )
     ).rows[0].id;
     const partner = (
-      await owner.query("INSERT INTO api.partners (name) VALUES ('Sample Retail') RETURNING id")
+      await owner.query(
+        "INSERT INTO api.partners (environment_id, name) VALUES ($1, 'Sample Retail') RETURNING id",
+        [environment],
+      )
     ).rows[0].id;
     const flow = (
       await owner.query(
@@ -125,7 +128,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the worker on PostgreSQL", () => {
     const [delivery] = await deliveries();
     expect(delivery?.message.payload).toMatchObject({
       endpoint: "erp-orders",
-      fileName: "orders.csv",
+      fileName: `orders-${id}.csv`,
     });
     const csv = await archive.get(delivery?.message.payload["archiveSha256"] as string);
     expect(Buffer.from(csv)).toEqual(

@@ -322,12 +322,14 @@ export class PgTokens implements TokenRepository {
     return this.#repository.insert(token);
   }
 
+  // The database always gives a token's environments (migration 0010): a TokenRecord read back is
+  // a StoredToken.
   async findById(id: string): Promise<StoredToken | undefined> {
-    return this.#repository.findById(id);
+    return (await this.#repository.findById(id)) as StoredToken | undefined;
   }
 
   async list(): Promise<StoredToken[]> {
-    return this.#repository.list();
+    return (await this.#repository.list()) as StoredToken[];
   }
 
   /**
@@ -340,7 +342,8 @@ export class PgTokens implements TokenRepository {
     at: Date,
     check?: (target: StoredToken, admins: readonly StoredToken[]) => void,
   ): Promise<StoredToken | undefined> {
-    if (check === undefined) return this.#repository.revoke(id, at);
+    if (check === undefined)
+      return (await this.#repository.revoke(id, at)) as StoredToken | undefined;
     const client = await this.#pool.connect();
     try {
       await client.query("BEGIN");

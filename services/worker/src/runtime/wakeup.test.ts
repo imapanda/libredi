@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Wakeup } from "./wakeup.ts";
 
 /*
- * The wakeup of a consumer by pgmq's notifications (migration 0012), on PostgreSQL. Skipped without
+ * The wakeup of a consumer by pgmq's notifications (migration 0013), on PostgreSQL. Skipped without
  * LIBREDI_TEST_DATABASE_URL (scripts/test-database.sh sets it).
  */
 

@@ -13,10 +13,16 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY packages/archive/package.json packages/archive/
 COPY packages/db/package.json packages/db/
 COPY packages/service-kit/package.json packages/service-kit/
+COPY packages/archive/package.json packages/archive/
 COPY packages/contracts/package.json packages/contracts/
 COPY packages/api-client/package.json packages/api-client/
 COPY packages/mapping/package.json packages/mapping/
+COPY packages/alerts/package.json packages/alerts/
 COPY services/api/package.json services/api/
+# The tests of the api run the translator, a development dependency: with its manifest in place, the
+# workspace link of the lockfile points at a project that exists. Only the manifest, as the api
+# build does not use its sources.
+COPY services/translator/package.json services/translator/
 RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
     pnpm install --frozen-lockfile --filter @libredi/api...
 
@@ -26,7 +32,9 @@ COPY packages/db packages/db
 COPY packages/service-kit packages/service-kit
 # The OpenAPI contract is bundled from its generated module: contracts/ itself is not needed.
 COPY packages/contracts packages/contracts
+COPY packages/archive packages/archive
 COPY packages/mapping packages/mapping
+COPY packages/alerts packages/alerts
 COPY services/api services/api
 RUN pnpm --filter @libredi/api build
 

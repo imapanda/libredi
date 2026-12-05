@@ -21,8 +21,10 @@ type JobEnvelope struct {
 	// Test and production never share a queue message.
 	Environment JobEnvelopeEnvironment `json:"environment"`
 
-	// The Libredi message this job works on.
-	MessageID string `json:"messageId"`
+	// The Libredi message this job works on. Each job type says in its schema whether
+	// it needs one: a job about a message (transport.deliver, transport.result)
+	// always carries it; a job about no message (a scheduled job) carries none.
+	MessageID *string `json:"messageId,omitempty,omitzero"`
 
 	// Job-specific data, validated against the schema of the job type.
 	Payload JobEnvelopePayload `json:"payload"`
@@ -82,9 +84,6 @@ func (j *JobEnvelope) UnmarshalJSON(value []byte) error {
 	}
 	if _, ok := raw["environment"]; raw != nil && !ok {
 		return fmt.Errorf("field environment in JobEnvelope: required")
-	}
-	if _, ok := raw["messageId"]; raw != nil && !ok {
-		return fmt.Errorf("field messageId in JobEnvelope: required")
 	}
 	if _, ok := raw["payload"]; raw != nil && !ok {
 		return fmt.Errorf("field payload in JobEnvelope: required")

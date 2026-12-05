@@ -1,13 +1,92 @@
 -- Replay and idempotent delivery (#98, reliability rules 3 and 6). Owned by the api service; the
 -- worker records outputs and deliveries, and the api replays, through the functions below.
 --
--- A message gives an output each time its mappings run: version 1, then a new version at each
--- replay, linked to the one before, with the mapping versions it used. Each output has its own
--- idempotency key, sent with every delivery of it: a delivery retried after a timeout carries the
--- same key, so the ERP or the partner can refuse a second import; a replay is a new output, with a
--- new key, delivered on purpose.
+-- A replay is a new message (the founder's decision of 2026-12-04): the same file, linked to the
+-- original by `replay_of`, that goes through the lifecycle from `received` with the mapping
+-- versions chosen. The original keeps its state, its error and its history.
+--
+-- A message gives an output each time its mappings run: version 1, then a new version linked to
+-- the one before, with the mapping versions it used. Each output has its own idempotency key, sent
+-- with every delivery of it: a delivery retried after a timeout carries the same key, so the ERP or
+-- the partner can refuse a second import; a replay is a new message with new outputs and new keys,
+-- delivered on purpose.
 
 SET LOCAL ROLE libredi_owner;
+
+-- The lifecycle of 0003 moves on with that decision. A failed message no longer goes back to
+-- `received`: it is replayed as a new message. And a delivery resent by hand from the dead-letter
+-- queue may still succeed: its late result moves the failed message to `delivered`, recorded in
+-- the history as every move is (packages/lifecycle has the same moves).
+DELETE FROM api.state_moves WHERE from_state = 'failed' AND to_state = 'received';
+INSERT INTO api.state_moves VALUES ('failed', 'delivered');
+
+-- A failed message that turns out delivered is unusual enough for the audit log, which a person
+-- reads (the coordinator's decision): an entry per such move, written with the move whoever makes
+-- it, so that no service can leave it out.
+CREATE FUNCTION api.audit_late_delivery() RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  INSERT INTO api.audit_log (environment_id, actor_kind, actor, action, entity_type, entity_id, details)
+  SELECT m.environment_id, 'service', NEW.component, 'message.late-delivery', 'message', NEW.message_id::text,
+    jsonb_build_object('transitionId', NEW.id, 'failedAt', (
+      SELECT max(t.at) FROM api.transitions t WHERE t.message_id = NEW.message_id AND t.to_state = 'failed'
+    ))
+  FROM api.messages m
+  WHERE m.id = NEW.message_id;
+  RETURN NULL;
+END
+$$;
+REVOKE ALL ON FUNCTION api.audit_late_delivery() FROM PUBLIC;
+CREATE TRIGGER audit_late_delivery AFTER INSERT ON api.transitions
+  FOR EACH ROW WHEN (NEW.from_state = 'failed' AND NEW.to_state = 'delivered')
+  EXECUTE FUNCTION api.audit_late_delivery();
+
+-- The message a replay repeats, in the same environment and direction, and the mapping versions
+-- chosen for it (null: those of its flow). Removing an original keeps its replays.
+ALTER TABLE api.messages
+  ADD COLUMN replay_of uuid,
+  ADD COLUMN replay_mapping_version_ids bigint[],
+  ADD FOREIGN KEY (replay_of, environment_id, direction)
+    REFERENCES api.messages (id, environment_id, direction) ON DELETE SET NULL (replay_of),
+  ADD CHECK (replay_of <> id),
+  ADD CHECK (replay_mapping_version_ids IS NULL OR replay_of IS NOT NULL);
+CREATE INDEX ON api.messages (replay_of) WHERE replay_of IS NOT NULL;
+
+-- A replay has the bytes of its original: it is not a duplicate of it. Duplicate detection on
+-- content (0003) leaves replays out.
+DROP INDEX api.messages_same_content;
+CREATE UNIQUE INDEX messages_same_content ON api.messages (environment_id, direction, partner_id, file_sha256)
+  NULLS NOT DISTINCT
+  WHERE duplicate_of IS NULL AND replay_of IS NULL AND file_sha256 IS NOT NULL;
+
+-- Likewise the inbound interchanges of a replay carry the partner's control references again. They
+-- are marked when recorded, from their message, and left out of the duplicate key of 0003. The
+-- interchanges of an outbound replay are numbered anew, and still guarded against a reference used
+-- twice.
+ALTER TABLE api.interchanges ADD COLUMN replay boolean NOT NULL DEFAULT false;
+CREATE FUNCTION api.mark_replayed_interchange() RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  NEW.replay := EXISTS (
+    SELECT 1 FROM api.messages m
+    WHERE m.id = NEW.message_id AND m.replay_of IS NOT NULL AND m.direction = 'inbound'
+  );
+  RETURN NEW;
+END
+$$;
+REVOKE ALL ON FUNCTION api.mark_replayed_interchange() FROM PUBLIC;
+CREATE TRIGGER mark_replay BEFORE INSERT OR UPDATE ON api.interchanges
+  FOR EACH ROW EXECUTE FUNCTION api.mark_replayed_interchange();
+DROP INDEX api.interchanges_same_reference;
+CREATE UNIQUE INDEX interchanges_same_reference ON api.interchanges
+  (environment_id, direction, sender_id, sender_qualifier, recipient_id, recipient_qualifier, control_reference)
+  WHERE duplicate_of IS NULL AND NOT replay;
 
 CREATE TABLE api.outputs (
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -106,18 +185,19 @@ BEGIN
 END
 $$;
 
--- Replays a failed message with the mapping versions chosen: they must be versions of the mappings
--- of its flow, in the same order, and promoted in a production environment. The message goes back
--- to `received` (the job of that move is sent, as api.move_and_enqueue does when the move sends
--- one), the transition records the versions, and the audit log who asked.
+-- Replays a message with the mapping versions chosen: they must be versions of the mappings of
+-- its flow, in the same order, and promoted in a production environment. Only a message that is
+-- done with its processing is replayed: failed, delivered or acknowledged. The replay is a new
+-- message, `received`, with the file, partner, flow and endpoint of the original, linked to it;
+-- the audit log keeps who asked and why. Returns the id of the new message: the api sends its
+-- first job in the same transaction, as it does at intake. A message may be replayed again.
 CREATE FUNCTION api.replay_message(
   p_message_id uuid,
   p_actor_kind text,
   p_actor text,
   p_mapping_version_ids bigint[],
-  p_reason text,
-  p_job jsonb DEFAULT NULL
-) RETURNS bigint
+  p_reason text
+) RETURNS uuid
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
@@ -127,15 +207,20 @@ DECLARE
   production boolean;
   expected bigint[];
   chosen record;
-  queue_name text;
-  transition_id bigint;
+  replay_id uuid;
 BEGIN
-  SELECT * INTO message FROM api.messages WHERE id = p_message_id FOR UPDATE;
+  -- FOR SHARE: the original may not move or go away while its replay is recorded.
+  SELECT * INTO message FROM api.messages WHERE id = p_message_id FOR SHARE;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'no message %', p_message_id USING ERRCODE = 'foreign_key_violation';
   END IF;
-  IF message.flow_id IS NULL THEN
-    RAISE EXCEPTION 'message % has no flow: there is nothing to replay with', p_message_id
+  IF message.state NOT IN ('failed', 'delivered', 'acknowledged') THEN
+    RAISE EXCEPTION 'message % is %: a message is replayed once failed, delivered or acknowledged',
+      p_message_id, message.state
+      USING ERRCODE = 'object_not_in_prerequisite_state';
+  END IF;
+  IF message.flow_id IS NULL OR message.file_sha256 IS NULL THEN
+    RAISE EXCEPTION 'message % has no flow or no file: there is nothing to replay with', p_message_id
       USING ERRCODE = 'invalid_parameter_value';
   END IF;
   SELECT array_agg(v.mapping_id ORDER BY fm.position) INTO expected
@@ -162,20 +247,16 @@ BEGIN
         USING ERRCODE = 'invalid_parameter_value';
     END IF;
   END LOOP;
-  transition_id := api.apply_transition(p_message_id, 'failed', 'received', 'api',
-    jsonb_build_object('replay', true, 'reason', p_reason), NULL, p_mapping_version_ids);
-  SELECT queue INTO queue_name FROM api.enqueuing_moves WHERE from_state = 'failed' AND to_state = 'received';
-  IF queue_name IS NOT NULL THEN
-    IF jsonb_typeof(p_job) IS DISTINCT FROM 'object' OR p_job ->> 'messageId' IS DISTINCT FROM p_message_id::text THEN
-      RAISE EXCEPTION 'a replay sends a job to %: give its envelope, about message %', queue_name, p_message_id
-        USING ERRCODE = 'invalid_parameter_value';
-    END IF;
-    PERFORM pgmq.send(queue_name, p_job);
-  END IF;
+  INSERT INTO api.messages (environment_id, direction, partner_id, flow_id, endpoint_id,
+    file_sha256, file_name, replay_of, replay_mapping_version_ids)
+  VALUES (message.environment_id, message.direction, message.partner_id, message.flow_id,
+    message.endpoint_id, message.file_sha256, message.file_name, message.id, p_mapping_version_ids)
+  RETURNING id INTO replay_id;
   INSERT INTO api.audit_log (environment_id, actor_kind, actor, action, entity_type, entity_id, details)
   VALUES (message.environment_id, p_actor_kind, p_actor, 'message.replay', 'message', p_message_id::text,
-    jsonb_build_object('mappingVersionIds', to_jsonb(p_mapping_version_ids), 'reason', p_reason));
-  RETURN transition_id;
+    jsonb_build_object('replayId', replay_id, 'mappingVersionIds', to_jsonb(p_mapping_version_ids),
+      'reason', p_reason));
+  RETURN replay_id;
 END
 $$;
 

@@ -4,9 +4,9 @@ import addFormats from "ajv-formats";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { alertEmail } from "./email.ts";
-import { alertEvent, messageLink } from "./event.ts";
-import { message, messages, NOW, settings } from "./fixtures.ts";
-import { findIncidents } from "./incidents.ts";
+import { alertEvent, endpointLink, messageLink } from "./event.ts";
+import { endpoints, message, messages, NOW, settings } from "./fixtures.ts";
+import { type EndpointIncidentKind, endpointIncident, findIncidents } from "./incidents.ts";
 
 const schema = JSON.parse(
   readFileSync(
@@ -75,5 +75,81 @@ describe("the alert event", () => {
         }
       }),
     );
+  });
+
+  it("has a documented example of an endpoint incident that follows the schema", () => {
+    const example = JSON.parse(
+      readFileSync(
+        new URL("../../../contracts/alerts/examples/endpoint-alert-event.json", import.meta.url),
+        "utf8",
+      ),
+    );
+    expect(validate(example), JSON.stringify(validate.errors)).toBe(true);
+  });
+
+  it("follows the schema for an endpoint incident, whatever the connectors found", () => {
+    fc.assert(
+      fc.property(endpoints, (incident) => {
+        const event = alertEvent(incident, settings);
+        expect(validate(event), JSON.stringify(validate.errors)).toBe(true);
+        expect("messageId" in event || "state" in event).toBe(false);
+        const email = alertEmail(event, ["edi-team@example.com"]);
+        // biome-ignore lint/suspicious/noControlCharactersInRegex: none may reach a header
+        expect(email.subject).not.toMatch(/[\u0000-\u001f\u2028\u2029]/);
+        expect(email.text).toContain(`Endpoint:    ${incident.endpoint.id}`);
+        expect(email.text).not.toContain("Message:");
+      }),
+    );
+  });
+
+  it("refuses an event whose subject does not match its kind, or mixes both subjects", () => {
+    const [incident] = findIncidents([message()], settings, NOW);
+    const messageEvent = alertEvent(incident as NonNullable<typeof incident>, settings);
+    const endpointEvent = JSON.parse(
+      readFileSync(
+        new URL("../../../contracts/alerts/examples/endpoint-alert-event.json", import.meta.url),
+        "utf8",
+      ),
+    );
+    const {
+      messageId: _id,
+      state: _state,
+      ...noMessage
+    } = messageEvent as unknown as Record<string, unknown>;
+    expect(validate(noMessage)).toBe(false);
+    expect(validate({ ...messageEvent, kind: "certificate-expired" })).toBe(false);
+    expect(validate({ ...endpointEvent, kind: "failed" })).toBe(false);
+    expect(validate({ ...endpointEvent, messageId: messageEvent.id })).toBe(false);
+    expect(validate({ ...endpointEvent, state: "failed" })).toBe(false);
+    expect(validate({ ...messageEvent, endpointId: "retail-ftps" })).toBe(false);
+  });
+
+  it("says what happened to the endpoint in one line, and links to it", () => {
+    const at = (kind: EndpointIncidentKind) =>
+      alertEvent(
+        endpointIncident(kind, {
+          id: "retail-ftps",
+          environment: "production",
+          since: NOW,
+          notAfter: new Date("2026-01-22T00:00:00Z"),
+          daysLeft: 7,
+          hostKeyFingerprint: `SHA256:${"A".repeat(43)}`,
+        }),
+        settings,
+      );
+    expect(at("certificate-expiring").summary).toBe(
+      "Production: the certificate of endpoint retail-ftps expires in 7 days, on 2026-01-22.",
+    );
+    expect(at("certificate-expired").summary).toBe(
+      "Production: the certificate of endpoint retail-ftps expired on 2026-01-22.",
+    );
+    expect(at("certificate-untrusted").summary).toBe(
+      "Production: the certificate of endpoint retail-ftps is not trusted.",
+    );
+    expect(at("host-key-changed").summary).toBe(
+      "Production: the SFTP server of endpoint retail-ftps presented another host key.",
+    );
+    expect(at("host-key-changed").link).toBe("https://libredi.example.com/endpoints/retail-ftps");
+    expect(endpointLink("https://example.com/", "a/b")).toBe("https://example.com/endpoints/a%2Fb");
   });
 });

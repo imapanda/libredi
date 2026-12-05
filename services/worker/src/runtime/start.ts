@@ -80,15 +80,18 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
   };
   const events = createEventHandler({ store });
   const running = Promise.all([
-    run(MESSAGES_QUEUE, (client, heartbeat) =>
-      consume(client, pipelineJobs, MESSAGES_QUEUE, pipeline, {
-        signal: stop.signal,
-        batch: config.batch,
-        visibilitySeconds: 60,
-        heartbeat,
-        ...waitFor(MESSAGES_QUEUE),
-        onOutcome: onOutcome(MESSAGES_QUEUE),
-      }),
+    // `concurrency` jobs of the pipeline at a time, one per consumer and connection (ADR 12).
+    ...Array.from({ length: config.concurrency }, () =>
+      run(MESSAGES_QUEUE, (client, heartbeat) =>
+        consume(client, pipelineJobs, MESSAGES_QUEUE, pipeline, {
+          signal: stop.signal,
+          batch: config.batch,
+          visibilitySeconds: 60,
+          heartbeat,
+          ...waitFor(MESSAGES_QUEUE),
+          onOutcome: onOutcome(MESSAGES_QUEUE),
+        }),
+      ),
     ),
     run(EVENTS_QUEUE, (client, heartbeat) =>
       consume(client, eventJobs, EVENTS_QUEUE, events, {

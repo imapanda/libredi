@@ -1,22 +1,47 @@
-import type { Incident, IncidentKind } from "./incidents.ts";
+import type {
+  EndpointIncident,
+  EndpointIncidentKind,
+  Incident,
+  MessageIncident,
+  MessageIncidentKind,
+} from "./incidents.ts";
 import type { AlertSettings, Environment } from "./settings.ts";
 
-/** The event of an incident, as `contracts/alerts/alert-event.schema.json` describes it. */
-export interface AlertEvent {
+/** What every event has, whatever its subject. */
+interface Envelope {
   readonly type: "libredi.alert";
   readonly version: 1;
   readonly id: string;
-  readonly kind: IncidentKind;
   readonly environment: Environment;
-  readonly messageId: string;
-  readonly state: string;
   readonly since: string;
-  readonly partner?: string;
-  readonly reference?: string;
-  readonly error?: { readonly code: string; readonly message: string };
   readonly link: string;
   readonly summary: string;
 }
+
+/** The event of a message incident. */
+export interface MessageAlertEvent extends Envelope {
+  readonly kind: MessageIncidentKind;
+  readonly messageId: string;
+  readonly state: string;
+  readonly partner?: string;
+  readonly reference?: string;
+  readonly error?: { readonly code: string; readonly message: string };
+}
+
+/** The event of an endpoint incident: no message, no state. */
+export interface EndpointAlertEvent extends Envelope {
+  readonly kind: EndpointIncidentKind;
+  readonly endpointId: string;
+  readonly notAfter?: string;
+  readonly daysLeft?: number;
+  readonly hostKeyFingerprint?: string;
+}
+
+/**
+ * The event of an incident, as `contracts/alerts/alert-event.schema.json` describes it: a common
+ * envelope, and a message or an endpoint as its subject (`"messageId" in event` tells which).
+ */
+export type AlertEvent = MessageAlertEvent | EndpointAlertEvent;
 
 const ENVIRONMENT: Record<Environment, string> = { test: "Test", production: "Production" };
 
@@ -30,7 +55,7 @@ function oneLine(text: string, max: number): string {
   return flat.length <= max ? flat : `${flat.slice(0, max - 1)}…`;
 }
 
-function summaryOf(incident: Incident): string {
+function summaryOf(incident: MessageIncident): string {
   const { message } = incident;
   const what = [
     `${ENVIRONMENT[message.environment]}: message`,
@@ -55,8 +80,66 @@ export function messageLink(consoleUrl: string, messageId: string): string {
   return new URL(`messages/${encodeURIComponent(messageId)}`, base).href;
 }
 
+const day = (date: Date) => date.toISOString().slice(0, 10);
+
+function endpointSummaryOf(incident: EndpointIncident): string {
+  const { endpoint } = incident;
+  const what = `${ENVIRONMENT[endpoint.environment]}: the`;
+  const name = oneLine(endpoint.id, 80);
+  switch (incident.kind) {
+    case "certificate-expiring": {
+      const days =
+        endpoint.daysLeft === undefined
+          ? "soon"
+          : endpoint.daysLeft === 1
+            ? "in 1 day"
+            : `in ${endpoint.daysLeft} days`;
+      const on = endpoint.notAfter === undefined ? "" : `, on ${day(endpoint.notAfter)}`;
+      return `${what} certificate of endpoint ${name} expires ${days}${on}.`;
+    }
+    case "certificate-expired":
+      return `${what} certificate of endpoint ${name} expired${endpoint.notAfter === undefined ? "" : ` on ${day(endpoint.notAfter)}`}.`;
+    case "certificate-untrusted":
+      return `${what} certificate of endpoint ${name} is not trusted.`;
+    case "host-key-changed":
+      return `${what} SFTP server of endpoint ${name} presented another host key.`;
+  }
+}
+
+/** The link to an endpoint in the console. */
+export function endpointLink(consoleUrl: string, endpointId: string): string {
+  const base = consoleUrl.endsWith("/") ? consoleUrl : `${consoleUrl}/`;
+  return new URL(`endpoints/${encodeURIComponent(endpointId)}`, base).href;
+}
+
 /** The event of an incident, under the settings of its environment. */
 export function alertEvent(incident: Incident, settings: AlertSettings): AlertEvent {
+  return "message" in incident
+    ? messageEvent(incident, settings)
+    : endpointEvent(incident, settings);
+}
+
+function endpointEvent(incident: EndpointIncident, settings: AlertSettings): EndpointAlertEvent {
+  const { endpoint } = incident;
+  return {
+    type: "libredi.alert",
+    version: 1,
+    id: incident.id,
+    kind: incident.kind,
+    environment: endpoint.environment,
+    endpointId: endpoint.id,
+    since: endpoint.since.toISOString(),
+    ...(endpoint.notAfter === undefined ? {} : { notAfter: endpoint.notAfter.toISOString() }),
+    ...(endpoint.daysLeft === undefined ? {} : { daysLeft: endpoint.daysLeft }),
+    ...(endpoint.hostKeyFingerprint === undefined
+      ? {}
+      : { hostKeyFingerprint: endpoint.hostKeyFingerprint }),
+    link: endpointLink(settings.consoleUrl, endpoint.id),
+    summary: oneLine(endpointSummaryOf(incident), 300),
+  };
+}
+
+function messageEvent(incident: MessageIncident, settings: AlertSettings): MessageAlertEvent {
   const { message } = incident;
   return {
     type: "libredi.alert",
