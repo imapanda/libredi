@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -253,7 +254,7 @@ func TestServiceReceivesAndDelivers(t *testing.T) {
 		}
 		if name == "nowhere" {
 			e := env.Payload["error"].(map[string]any)
-			if e["code"] != "UNKNOWN_ENDPOINT" || strings.Contains(e["message"].(string), "nowhere") || env.MessageID != "33333333-3333-4333-8333-333333333333" {
+			if e["code"] != "UNKNOWN_ENDPOINT" || strings.Contains(e["message"].(string), "nowhere") || env.MessageID == nil || *env.MessageID != "33333333-3333-4333-8333-333333333333" {
 				t.Fatalf("failure result %v", e)
 			}
 		}
@@ -352,6 +353,24 @@ func TestServiceServesTheSFTPGoHook(t *testing.T) {
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusTeapot {
 		t.Fatalf("other paths: %d", resp.StatusCode)
+	}
+}
+
+func TestADeliveryWithoutMessageIsRefused(t *testing.T) {
+	// The contract lets a job about no message leave messageId out; transport.deliver is about one.
+	payload := map[string]any{"endpoint": "erp", "fileName": "orders.csv", "archiveSha256": strings.Repeat("a", 64)}
+	var document map[string]any
+	_ = json.Unmarshal(envelope(t, "33333333-3333-4333-8333-333333333333", payload), &document)
+	delete(document, "messageId")
+	message, _ := json.Marshal(document)
+	if _, _, err := decode(message); !errors.Is(err, errInvalidJob) || !strings.Contains(err.Error(), "needs a messageId") {
+		t.Fatalf("decode() error = %v, want an invalid job that needs a messageId", err)
+	}
+	if out := (&Service{log: slog.New(slog.DiscardHandler), now: time.Now}).result(jobs.ClaimedJob{Message: message}, nil); out != nil {
+		t.Fatalf("result() = %v, want no result for a job about no message", out)
+	}
+	if _, d, err := decode(envelope(t, "33333333-3333-4333-8333-333333333333", payload)); err != nil || d.MessageID != "33333333-3333-4333-8333-333333333333" {
+		t.Fatalf("decode() = %+v, %v", d, err)
 	}
 }
 

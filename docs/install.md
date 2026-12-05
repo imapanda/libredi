@@ -15,7 +15,7 @@ local MCP server. This page will grow with each milestone; it promises nothing a
 
 ## Command line
 
-Requirements: Git, [Node.js 26.12.1](https://nodejs.org/) and pnpm 12.15.0
+Requirements: Git, [Node.js 26.13.1](https://nodejs.org/) and pnpm 12.15.0
 (`npm install --global pnpm@12.15.0`), on Linux, macOS or Windows. The versions are pinned:
 pnpm refuses another major version of Node.js.
 
