@@ -16,7 +16,14 @@ info:
     Authentication: every operation needs an API token, sent as `Authorization: Bearer <token>`,
     unless it declares `security: []`. `x-libredi-role` names the least role allowed to call it;
     roles are ordered viewer < operator < admin. A missing, unknown, expired or revoked token gets
-    401; a token whose role is too low gets 403.
+    401; a token whose role is too low gets 403. A token also has environments (`test`,
+    `production` or both): an operation on an environment, named in its path, its query or its
+    body, gets 403 from a token without it, and `x-libredi-environments` names environments an
+    operation needs besides (production, for a promotion and its check). An environment the token
+    does not list, known to the instance or not, is refused: the rule fails closed.
+    `x-libredi-environment-filter` marks an operation whose `environment` only filters what it
+    reads (the audit log, which shows a token the entries of its environments only). Tokens are
+    seen and revoked only by an admin token that has all their environments.
   license:
     name: AGPL-3.0-only
     identifier: AGPL-3.0-only
@@ -601,6 +608,7 @@ paths:
         fields of low confidence, the endpoints production needs) and answers its report, passed
         or not. Nothing changes.
       x-libredi-role: admin
+      x-libredi-environments: [production]
       parameters:
         - name: environment
           in: path
@@ -634,6 +642,7 @@ paths:
         endpoints found by name there: the production flow with the same partner, direction and
         message is replaced, or created.
       x-libredi-role: admin
+      x-libredi-environments: [production]
       parameters:
         - name: environment
           in: path
@@ -874,6 +883,7 @@ paths:
         parameters, the tool, the status). Entries never hold a secret or the content of a file.
         Nothing writes to the log but the api itself.
       x-libredi-role: admin
+      x-libredi-environment-filter: true
       parameters:
         - name: action
           in: query
@@ -1088,7 +1098,7 @@ components:
       enum: [viewer, operator, admin]
     ApiToken:
       type: object
-      required: [id, name, role, createdAt, expiresAt, revokedAt]
+      required: [id, name, role, environments, createdAt, expiresAt, revokedAt]
       additionalProperties: false
       properties:
         id:
@@ -1099,6 +1109,16 @@ components:
           description: What the token is for.
         role:
           $ref: "#/components/schemas/Role"
+        environments:
+          type: array
+          minItems: 1
+          maxItems: 2
+          items:
+            type: string
+            enum: [test, production]
+          description: |
+            The environments the token acts on. A route of another environment (in its path, its
+            query or its body) answers 403, and a message of another environment is not found.
         createdAt:
           type: string
           format: date-time
@@ -1135,6 +1155,16 @@ components:
           maximum: 3650
           default: 90
           description: Lifetime of the token, 90 days unless a longer or shorter one is asked for.
+        environments:
+          type: array
+          minItems: 1
+          maxItems: 2
+          items:
+            type: string
+            enum: [test, production]
+          description: |
+            The environments the token acts on: `test` only when left out, the least access. A
+            token cannot give an environment it does not have itself (403).
     CreatedApiToken:
       type: object
       required: [token, secret]

@@ -379,6 +379,11 @@ export const en = {
   "endpointTest.certificate": "Certificate valid until {date} ({days} days left).",
   "endpointTest.hostKey": "Host key presented: {fingerprint}",
   "endpointTest.fileCount": "Files in the folder: {count}.",
+  "tokens.column.environments": "Environments",
+  "tokens.create.environments": "Environments",
+  "tokens.create.environmentsHint":
+    "What the token may act on. Test only is the safe choice; production is needed to promote a flow. You can only give environments your own token has.",
+  "tokens.create.noEnvironment": "Choose at least one environment.",
   "nav.usage": "Usage",
   "usage.title": "Usage",
   "usage.hint":

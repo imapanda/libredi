@@ -32,13 +32,15 @@ export function registerAuditRoutes(app: FastifyInstance, log: AuditLog): void {
   api.get(
     "/audit",
     {
-      config: { access: "admin" },
+      // Its environment filters the log; reading it is the admin's, whatever the environment.
+      config: { access: "admin", anyEnvironment: true },
       schema: { querystring: ListQuery, response: { 200: AuditList } },
     },
     async (request) => {
       const { limit, ...filters } = request.query;
       const page = await log.list({
         ...filters,
+        visibleEnvironments: request.token?.environments ?? [],
         limit: limit === undefined ? 50 : Number(limit),
       });
       return { items: page.items.map(entryView), nextCursor: page.nextCursor };

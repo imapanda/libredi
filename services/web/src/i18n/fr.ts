@@ -393,6 +393,11 @@ export const fr: Messages = {
   "endpointTest.certificate": "Certificat valable jusqu’au {date} (jours restants\u00A0: {days}).",
   "endpointTest.hostKey": "Clé d’hôte présentée\u00A0: {fingerprint}",
   "endpointTest.fileCount": "Fichiers dans le dossier\u00A0: {count}.",
+  "tokens.column.environments": "Environnements",
+  "tokens.create.environments": "Environnements",
+  "tokens.create.environmentsHint":
+    "Ce sur quoi le jeton peut agir. Le test seul est le choix prudent\u00A0; la production est nécessaire pour promouvoir un flux. Vous ne pouvez donner que les environnements de votre propre jeton.",
+  "tokens.create.noEnvironment": "Choisissez au moins un environnement.",
   "nav.usage": "Usage",
   "usage.title": "Usage",
   "usage.hint":

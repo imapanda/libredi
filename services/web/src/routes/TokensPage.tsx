@@ -4,6 +4,9 @@ import { useI18n } from "../i18n/i18n.tsx";
 import { PageHeading } from "../PageHeading.tsx";
 import { type ApiToken, type Role, roleAllows, useMe, useSession } from "../session.tsx";
 
+type Environment = ApiToken["environments"][number];
+const ALL_ENVIRONMENTS: readonly Environment[] = ["test", "production"];
+
 const ROLES: readonly Role[] = ["viewer", "operator", "admin"];
 
 function status(token: ApiToken, now: number): "active" | "revoked" | "expired" {
@@ -64,6 +67,7 @@ function TokensAdmin() {
             <tr>
               <th scope="col">{t("tokens.column.name")}</th>
               <th scope="col">{t("tokens.column.role")}</th>
+              <th scope="col">{t("tokens.column.environments")}</th>
               <th scope="col">{t("tokens.column.created")}</th>
               <th scope="col">{t("tokens.column.expires")}</th>
               <th scope="col">{t("tokens.column.status")}</th>
@@ -77,6 +81,7 @@ function TokensAdmin() {
                 <tr key={token.id}>
                   <th scope="row">{token.name}</th>
                   <td>{t(`role.${token.role}`)}</td>
+                  <td>{token.environments.map((key) => t(`environment.${key}`)).join(", ")}</td>
                   <td>{dates.format(new Date(token.createdAt))}</td>
                   <td>
                     {token.expiresAt === null
@@ -122,23 +127,33 @@ function CreateTokenForm({
   const [name, setName] = useState("");
   const [role, setRole] = useState<Role>("viewer");
   const [days, setDays] = useState("");
+  // Test only unless production is ticked: the least access. Only what this token has is offered.
+  const mine = useMe().environments;
+  const [environments, setEnvironments] = useState<Environment[]>(["test"]);
 
   const create = useMutation({
     mutationFn: () =>
       api.createToken({
-        body: { name: name.trim(), role, ...(days === "" ? {} : { expiresInDays: Number(days) }) },
+        body: {
+          name: name.trim(),
+          role,
+          // One or both: the form refuses none, and the contract types the pair as a tuple.
+          environments: environments as ApiToken["environments"],
+          ...(days === "" ? {} : { expiresInDays: Number(days) }),
+        },
       }),
     onSuccess: (created) => {
       onCreated({ name: created.token.name, secret: created.secret });
       setName("");
       setDays("");
+      setEnvironments(["test"]);
       return queryClient.invalidateQueries({ queryKey: ["tokens"] });
     },
   });
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    create.mutate();
+    if (environments.length > 0) create.mutate();
   };
 
   return (
@@ -164,6 +179,29 @@ function CreateTokenForm({
           </option>
         ))}
       </select>
+      <fieldset aria-describedby={`${id}-environments-hint`}>
+        <legend>{t("tokens.create.environments")}</legend>
+        {ALL_ENVIRONMENTS.filter((key) => mine.includes(key)).map((key) => (
+          <label key={key}>
+            <input
+              type="checkbox"
+              checked={environments.includes(key)}
+              onChange={(event) =>
+                setEnvironments((current) =>
+                  ALL_ENVIRONMENTS.filter((other) =>
+                    other === key ? event.target.checked : current.includes(other),
+                  ),
+                )
+              }
+            />{" "}
+            {t(`environment.${key}`)}
+          </label>
+        ))}
+        <p className="hint" id={`${id}-environments-hint`}>
+          {t("tokens.create.environmentsHint")}
+        </p>
+        {environments.length === 0 && <p role="alert">{t("tokens.create.noEnvironment")}</p>}
+      </fieldset>
       <label htmlFor={`${id}-days`}>{t("tokens.create.expires")}</label>
       <input
         id={`${id}-days`}
@@ -174,7 +212,7 @@ function CreateTokenForm({
         value={days}
         onChange={(event) => setDays(event.target.value)}
       />
-      <button type="submit" disabled={create.isPending}>
+      <button type="submit" disabled={create.isPending || environments.length === 0}>
         {t("tokens.create.submit")}
       </button>
       {create.isError && <p role="alert">{t("tokens.create.error")}</p>}

@@ -1,7 +1,11 @@
 import type { Components } from "@libredi/contracts/api";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useId, useState } from "react";
-import { type EnvironmentKey, EnvironmentSelect } from "../EnvironmentSelect.tsx";
+import {
+  type EnvironmentKey,
+  EnvironmentSelect,
+  useStartEnvironment,
+} from "../EnvironmentSelect.tsx";
 import { useI18n } from "../i18n/i18n.tsx";
 import { PageHeading } from "../PageHeading.tsx";
 import { ProblemMessage } from "../ProblemMessage.tsx";
@@ -62,7 +66,8 @@ export function toUpdate(form: {
 export function AlertsPage() {
   const { t } = useI18n();
   const { api } = useSession();
-  const [environment, setEnvironment] = useState<EnvironmentKey>("production");
+  const start = useStartEnvironment("production");
+  const [environment, setEnvironment] = useState<EnvironmentKey>(start);
   // Saving starts the form over, so the notice lives here.
   const [saved, setSaved] = useState(false);
   const settings = useQuery({
