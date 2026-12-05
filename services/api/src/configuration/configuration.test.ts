@@ -514,7 +514,10 @@ describe("fixtures run in the translator", () => {
       attempts: 1,
     });
     const tokens = new TokenService(new InMemoryTokenRepository());
-    const admin = (await tokens.create({ name: "admin", role: "admin" })).secret;
+    // A promotion writes to production: the token needs both environments (#361).
+    const admin = (
+      await tokens.create({ name: "admin", role: "admin", environments: ["test", "production"] })
+    ).secret;
     const configuration = new ConfigurationService({ fixtures: down });
     const app = buildApp({ tokens, configuration });
     onTestFinished(() => app.close());
