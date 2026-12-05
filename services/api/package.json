@@ -16,17 +16,20 @@
     "@libredi/alerts": "workspace:*",
     "@libredi/archive": "workspace:*",
     "@libredi/contracts": "workspace:*",
+    "@libredi/db": "workspace:*",
     "@libredi/mapping": "workspace:*",
     "@libredi/service-kit": "workspace:*",
     "ajv": "catalog:",
     "ajv-formats": "catalog:",
     "fastify": "catalog:",
+    "pg": "catalog:",
     "zod": "catalog:"
   },
   "devDependencies": {
     "@libredi/api-client": "workspace:*",
     "@libredi/translator": "workspace:*",
     "@types/node": "catalog:",
+    "@types/pg": "catalog:",
     "esbuild": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"
