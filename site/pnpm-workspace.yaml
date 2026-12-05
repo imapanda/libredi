@@ -1,0 +1,10 @@
+# The documentation site is a project of its own, apart from the workspace of the code, so that
+# installing the code (in every CI job) does not install Astro. Same supply-chain rules as the root.
+packages: []
+
+minimumReleaseAge: 10080
+engineStrict: true
+savePrefix: ""
+allowBuilds:
+  esbuild: false
+  sharp: false
