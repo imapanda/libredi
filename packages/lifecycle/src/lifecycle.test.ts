@@ -25,7 +25,7 @@ const LEGAL = [
   "mapped>failed",
   "delivered>acknowledged",
   "delivered>failed",
-  "failed>received",
+  "failed>delivered",
 ];
 
 const details = (to: State) => ({

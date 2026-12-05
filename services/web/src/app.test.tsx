@@ -112,6 +112,7 @@ describe("role-aware navigation", () => {
       "Flows",
       "Mappings",
       "Alerts",
+      "Audit log",
       "Usage",
       "API tokens",
     ]);
@@ -597,6 +598,91 @@ describe("alerts", () => {
       "dev@example.com",
     );
     expect((screen.getByLabelText("A message failed") as HTMLInputElement).checked).toBe(false);
+  });
+});
+
+describe("audit log", () => {
+  const entry = (n: number, fields: object = {}) => ({
+    id: `01900000-0000-7000-8000-${String(n).padStart(12, "0")}`,
+    at: "2026-12-01T03:00:00.000Z",
+    tokenId: "0000000000000001",
+    tokenName: "root",
+    role: "admin" as const,
+    via: "console" as const,
+    action: "partner.create" as const,
+    environment: null,
+    targetType: "partner",
+    targetId: String(n),
+    outcome: "success" as const,
+    details: { name: `Partner ${n}` },
+    ...fields,
+  });
+
+  it("shows administrators who changed what, with the facts of each entry", async () => {
+    const api = fakeApi();
+    api.config.audit.push(
+      entry(1),
+      entry(2, {
+        action: "flow.promote",
+        environment: "test",
+        targetType: "flow",
+        outcome: "refused",
+        details: { failingFixtures: 1, versions: ["m1@2", "m2@1"] },
+      }),
+      entry(3, {
+        via: "mcp",
+        tokenName: "assistant",
+        role: "viewer",
+        action: "mcp.call",
+        targetType: "route",
+        targetId: "GET /messages",
+        details: {
+          tool: "list_messages",
+          status: 200,
+          query: { environment: "production", limit: "20" },
+        },
+      }),
+    );
+    renderApp(api, "/audit");
+    await signIn(api.add("root", "admin"));
+    expect(await screen.findByRole("heading", { name: "Audit log" })).toBeTruthy();
+    const rows = await screen.findAllByRole("row");
+    // The header row, then the newest entry first.
+    expect(within(rows[1] as HTMLElement).getByText("Call through the MCP server")).toBeTruthy();
+    expect(within(rows[1] as HTMLElement).getByText("MCP server")).toBeTruthy();
+    expect(within(rows[1] as HTMLElement).getByText("query.limit: 20")).toBeTruthy();
+    expect(within(rows[2] as HTMLElement).getByText("Refused")).toBeTruthy();
+    expect(within(rows[2] as HTMLElement).getByText("versions: m1@2, m2@1")).toBeTruthy();
+    expect(within(rows[3] as HTMLElement).getByText("name: Partner 1")).toBeTruthy();
+    // The console says so on every call, for the audit log.
+    expect(api.clients.every((client) => client === "console" || client === null)).toBe(true);
+    expect(api.clients).toContain("console");
+  });
+
+  it("filters by action and loads older entries a page at a time", async () => {
+    const api = fakeApi();
+    for (let n = 1; n <= 60; n++) api.config.audit.push(entry(n));
+    api.config.audit.push(entry(61, { action: "token.revoke", targetType: "token" }));
+    renderApp(api, "/audit");
+    const user = await signIn(api.add("root", "admin"));
+    expect(await screen.findByText("Entries shown: 50.")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Show more" }));
+    expect(await screen.findByText("Entries shown: 61.")).toBeTruthy();
+
+    await user.selectOptions(screen.getByLabelText("Action"), "token.revoke");
+    await user.click(screen.getByRole("button", { name: "Show" }));
+    expect(await screen.findByText("Entries shown: 1.")).toBeTruthy();
+    expect(api.calls.at(-1)).toBe("GET /api/audit?limit=50&action=token.revoke");
+  });
+
+  it("is not offered below administrator, and the api refuses it", async () => {
+    const api = fakeApi();
+    renderApp(api, "/audit");
+    await signIn(api.add("reader", "viewer"));
+    expect((await screen.findByRole("alert")).textContent).toMatch(
+      /The audit log could not be loaded/,
+    );
+    expect(screen.queryByRole("link", { name: "Audit log" })).toBeNull();
   });
 });
 
