@@ -48,7 +48,10 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
     const environment = await one(
       "INSERT INTO api.environments (key, name) VALUES ('test', 'Test') RETURNING id",
     );
-    partner = await one("INSERT INTO api.partners (name) VALUES ('Sample Retail') RETURNING id");
+    partner = await one(
+      "INSERT INTO api.partners (environment_id, name) VALUES ($1, 'Sample Retail') RETURNING id",
+      [environment],
+    );
     const drop = await one(
       "INSERT INTO api.endpoints (environment_id, partner_id, name, kind) VALUES ($1, $2, 'partner-drop', 'local-folder') RETURNING id",
       [environment, partner],
@@ -228,12 +231,17 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
   describe("PgEndpointDirectory", () => {
     it("gives the partner of an endpoint by name or id, null for the ERP's, and nothing for an unknown or disabled one", async () => {
       const endpoints = new PgEndpointDirectory(api);
-      expect(await endpoints.endpoint("test", "partner-drop")).toEqual({ partnerId: partner });
-      expect(await endpoints.endpoint("test", "erp-despatch")).toEqual({ partnerId: null });
-      const id = String(
-        (await owner.query("SELECT id FROM api.endpoints WHERE name = 'partner-drop'")).rows[0].id,
-      );
-      expect(await endpoints.endpoint("test", id)).toEqual({ partnerId: partner });
+      const idOf = async (name: string) =>
+        String(
+          (await owner.query("SELECT id FROM api.endpoints WHERE name = $1", [name])).rows[0].id,
+        );
+      const id = await idOf("partner-drop");
+      expect(await endpoints.endpoint("test", "partner-drop")).toEqual({ id, partnerId: partner });
+      expect(await endpoints.endpoint("test", "erp-despatch")).toEqual({
+        id: await idOf("erp-despatch"),
+        partnerId: null,
+      });
+      expect(await endpoints.endpoint("test", id)).toEqual({ id, partnerId: partner });
       expect(await endpoints.endpoint("test", "nowhere")).toBeUndefined();
       expect(await endpoints.endpoint("other", "partner-drop")).toBeUndefined();
       await owner.query("UPDATE api.endpoints SET enabled = false WHERE name = 'erp-despatch'");
@@ -275,7 +283,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
       insert: (token) => tokens.insert(token),
       findById: async (id) => strip(await tokens.findById(id)),
       list: async () => (await tokens.list()).map(strip),
-      revoke: async (id, at) => strip(await tokens.revoke(id, at)),
+      revoke: async (id, at, check) => strip(await tokens.revoke(id, at, check)),
     };
   });
 

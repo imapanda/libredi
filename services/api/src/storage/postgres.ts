@@ -259,17 +259,17 @@ export class PgEndpointDirectory implements EndpointDirectory {
   async endpoint(
     environment: string,
     endpointId: string,
-  ): Promise<{ partnerId: string | null } | undefined> {
+  ): Promise<{ id: string; partnerId: string | null } | undefined> {
     const [row] = (
-      await this.#pool.query<{ partner_id: string | null }>(
-        `SELECT en.partner_id::text AS partner_id
+      await this.#pool.query<{ id: string; partner_id: string | null }>(
+        `SELECT en.id::text AS id, en.partner_id::text AS partner_id
           FROM api.endpoints en JOIN api.environments e ON e.id = en.environment_id
           WHERE e.key = $1 AND (en.name = $2 OR en.id::text = $2) AND en.enabled
           ORDER BY en.name = $2 DESC LIMIT 1`,
         [environment, endpointId],
       )
     ).rows;
-    return row === undefined ? undefined : { partnerId: row.partner_id };
+    return row === undefined ? undefined : { id: row.id, partnerId: row.partner_id };
   }
 }
 
@@ -288,9 +288,11 @@ export class PgProcessingQueue implements ProcessingQueue {
 
 /** The TokenRepository of the api on api.tokens (packages/db, #318). */
 export class PgTokens implements TokenRepository {
+  readonly #pool: pg.Pool;
   readonly #repository: PgTokenRepository;
 
   constructor(pool: pg.Pool) {
+    this.#pool = pool;
     this.#repository = new PgTokenRepository(pool);
   }
 
@@ -306,8 +308,40 @@ export class PgTokens implements TokenRepository {
     return this.#repository.list();
   }
 
-  async revoke(id: string, at: Date): Promise<StoredToken | undefined> {
-    return this.#repository.revoke(id, at);
+  /**
+   * With a check (#376: the last admin may not be revoked), the target and the admins are locked
+   * in one transaction, so that two revocations at once cannot both pass it.
+   */
+  async revoke(
+    id: string,
+    at: Date,
+    check?: (target: StoredToken, admins: readonly StoredToken[]) => void,
+  ): Promise<StoredToken | undefined> {
+    if (check === undefined) return this.#repository.revoke(id, at);
+    const client = await this.#pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query(
+        "SELECT id FROM api.tokens WHERE role = 'admin' OR id = $1 ORDER BY id FOR UPDATE",
+        [id],
+      );
+      const tokens = new PgTokenRepository(client);
+      const target = (await tokens.findById(id)) as StoredToken | undefined;
+      if (target === undefined || target.revokedAt !== null) {
+        await client.query("COMMIT");
+        return target;
+      }
+      const admins = (await tokens.list()).filter((token) => token.role === "admin");
+      check(target, admins as StoredToken[]);
+      const revoked = await tokens.revoke(id, at);
+      await client.query("COMMIT");
+      return revoked as StoredToken | undefined;
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 }
 
