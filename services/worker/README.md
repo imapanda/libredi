@@ -14,13 +14,15 @@ check and stops cleanly; with a database (below) it runs the pipeline of `src/pi
 | `LIBREDI_FLOWS_DIR` | `/etc/libredi/flows` | One folder per flow, as `libredi convert` reads it (`flow.yaml`, its mappings and format), with a `deliver.yaml`: `endpoint` (the connectors' outbound endpoint) and, inbound, `acknowledgements.endpoint` |
 | `LIBREDI_FLOW_FOLDERS` | none | Database flow ids to flow folders: `1=orders-to-csv,2=csv-to-desadv`, until the api serves flows (#82) |
 | `LIBREDI_REGISTRIES_DIR` | none | The registries (JSON) of the EDIFACT directories the flows read and write |
-| `LIBREDI_WORKER_BATCH` | 5 | Jobs read at once on each queue |
+| `LIBREDI_WORKER_CONCURRENCY` | 4 | Jobs of the pipeline handled at the same time (ADR 12): as many consumers of `messages`, each with its own connection and heartbeat connection |
+| `LIBREDI_WORKER_BATCH` | 1 | Jobs each consumer reads at once; more than one leases jobs that wait behind the one in hand |
 
-With a database, it consumes `messages` (the pipeline) and `worker_events` (results of
-deliveries), each on its own connection with a heartbeat connection for the leases, with the
+With a database, it consumes `messages` (the pipeline, with `LIBREDI_WORKER_CONCURRENCY`
+consumers) and `worker_events` (results of deliveries, one consumer), each consumer on its own
+connection with a heartbeat connection for the leases, with the
 stores of `packages/db` (#318), whose functions are all the worker may call. On SIGTERM each
 consumer finishes the job in hand and hands the others back; a consumer whose database goes away
-stops the process, to be restarted. The queues are created by the migration `0010_queues.sql`.
+stops the process, to be restarted. The queues are created by the migration `0011_queues.sql`.
 
 `src/runtime/runtime.test.ts` runs it on PostgreSQL (`scripts/test-database.sh`), as a login role
 of `libredi_worker`: an ORDERS recorded as the api's intake records it goes to `mapped` with one

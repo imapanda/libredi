@@ -157,7 +157,7 @@ describe("queues on pgmq", () => {
       types,
       QUEUE,
       async (j) => {
-        done.push(j.messageId);
+        done.push(j.messageId ?? "");
       },
       {
         signal: stop.signal,
