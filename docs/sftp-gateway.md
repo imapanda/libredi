@@ -155,11 +155,11 @@ comes first ([architecture](architecture.md), "Archive first"):
    creating a second one: an upload produces one message, even with retries. Re-sending the
    files left in `in/` on a schedule is a follow-up.
 
-Until the api intake is merged, the hook talks to it through the `Intake` interface; the
-HTTP implementation follows the intake's contract. To load the rule into SFTPGo, replace
-the placeholder password with the hook's, then create the three actions and the rule
-through SFTPGo's REST API (`POST /api/v2/eventactions`, then `POST /api/v2/eventrules`)
-with an SFTPGo admin token, from the private network.
+The hook talks to the api's intake through the `Intake` interface; `APIIntake`, its HTTP
+implementation, follows the contract of `POST /messages/archived` (#273, #292). To load the rule
+into SFTPGo, replace the placeholder password with the hook's, then create the three actions and
+the rule through SFTPGo's REST API (`POST /api/v2/eventactions`, then
+`POST /api/v2/eventrules`) with an SFTPGo admin token, from the private network.
 
 Files for a partner or the ERP travel the other way: the `connectors` service writes them
 into the user's `out/` folder through the shared storage, under a temporary name renamed
