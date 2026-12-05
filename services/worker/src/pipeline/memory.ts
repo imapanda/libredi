@@ -1,0 +1,144 @@
+import { createHash } from "node:crypto";
+import type { SentInterchange } from "@libredi/edifact";
+import type { Transition } from "@libredi/lifecycle";
+import { compileMapping, type Mapping, MappingError } from "@libredi/mapping";
+import {
+  type Archive,
+  type Flow,
+  type Flows,
+  MappingFailed,
+  type MessageStore,
+  type OutputFile,
+  type References,
+  type StoredMessage,
+  type Translator,
+} from "./ports.ts";
+
+/* The ports in memory: for the tests, and until the data model, archive and translator are merged. */
+
+export class MemoryArchive implements Archive {
+  readonly objects = new Map<string, Uint8Array>();
+
+  async put(bytes: Uint8Array): Promise<string> {
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    this.objects.set(sha256, bytes.slice());
+    return sha256;
+  }
+
+  async get(sha256: string): Promise<Uint8Array> {
+    const bytes = this.objects.get(sha256);
+    if (bytes === undefined) throw new Error(`the archive has no object ${sha256}`);
+    return bytes;
+  }
+}
+
+export class MemoryMessageStore implements MessageStore {
+  readonly messages = new Map<string, StoredMessage>();
+  readonly transitions = new Map<string, Transition[]>();
+
+  add(message: StoredMessage): void {
+    this.messages.set(message.id, message);
+    this.transitions.set(message.id, []);
+  }
+
+  async get(_client: unknown, id: string): Promise<StoredMessage | undefined> {
+    return this.messages.get(id);
+  }
+
+  async record(_client: unknown, id: string, transition: Transition): Promise<boolean> {
+    const message = this.messages.get(id);
+    if (message === undefined || message.state !== transition.from) return false;
+    this.messages.set(id, { ...message, state: transition.to, since: transition.at });
+    this.transitions.get(id)?.push(transition);
+    return true;
+  }
+
+  async markDelivered(_client: unknown, id: string, sha256: string) {
+    const message = this.messages.get(id);
+    const output = message?.outputs?.find((file) => file.sha256 === sha256);
+    if (message === undefined || output === undefined) return "unknown" as const;
+    if (output.delivered === true) return "already" as const;
+    const outputs = (message.outputs ?? []).map((file) =>
+      file.sha256 === sha256 ? { ...file, delivered: true } : file,
+    );
+    this.messages.set(id, { ...message, outputs });
+    return outputs.every((file) => file.delivered === true) ? ("all" as const) : ("some" as const);
+  }
+
+  async setSent(_client: unknown, id: string, sent: SentInterchange): Promise<void> {
+    const message = this.messages.get(id);
+    if (message !== undefined) this.messages.set(id, { ...message, sent });
+  }
+
+  async awaitingAcknowledgement(_client: unknown, environment: string): Promise<StoredMessage[]> {
+    return [...this.messages.values()].filter(
+      (message) =>
+        message.environment === environment &&
+        message.state === "delivered" &&
+        message.sent !== undefined,
+    );
+  }
+
+  async setOutputs(_client: unknown, id: string, outputs: readonly OutputFile[]): Promise<boolean> {
+    const message = this.messages.get(id);
+    if (message === undefined || message.outputs !== undefined) return false;
+    this.messages.set(id, { ...message, outputs });
+    return true;
+  }
+}
+
+export class MemoryFlows implements Flows {
+  readonly #flows: Map<string, Flow>;
+
+  constructor(flows: readonly Flow[]) {
+    this.#flows = new Map(flows.map((flow) => [flow.id, flow]));
+  }
+
+  async get(id: string): Promise<Flow | undefined> {
+    return this.#flows.get(id);
+  }
+}
+
+/** Counters in memory: `prefix` and the next number, padded to `width`, per flow and environment. */
+export class MemoryReferences implements References {
+  readonly #next = new Map<string, number>();
+  readonly #prefix: string;
+  readonly #width: number;
+  readonly #first: number;
+
+  constructor(options: { prefix?: string; width?: number; first?: number } = {}) {
+    this.#prefix = options.prefix ?? "IC";
+    this.#width = options.width ?? 6;
+    this.#first = options.first ?? 1;
+  }
+
+  async allocate(_client: unknown, flow: Flow, environment: string): Promise<string> {
+    const key = `${flow.id}:${environment}`;
+    const number = this.#next.get(key) ?? this.#first;
+    this.#next.set(key, number + 1);
+    return `${this.#prefix}${String(number).padStart(this.#width, "0")}`;
+  }
+}
+
+/** The translator in the process: the same evaluator the service runs, on the same archive. */
+export class LocalTranslator implements Translator {
+  readonly #archive: Archive;
+  calls = 0;
+
+  constructor(archive: Archive) {
+    this.#archive = archive;
+  }
+
+  async runMapping(mapping: Mapping, inputSha256: string): Promise<string> {
+    this.calls++;
+    const input = JSON.parse(new TextDecoder().decode(await this.#archive.get(inputSha256)));
+    try {
+      const output = await compileMapping(mapping).run(input);
+      return await this.#archive.put(new TextEncoder().encode(JSON.stringify(output)));
+    } catch (error) {
+      if (error instanceof MappingError)
+        throw new MappingFailed(error.code, error.field, error.message);
+      throw error;
+    }
+  }
+}
