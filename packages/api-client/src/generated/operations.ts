@@ -12,6 +12,8 @@ import type { CallOptions, Transport } from "../transport.ts";
 type Schemas = Components["schemas"];
 
 export interface LibrediApi {
+  /** List the audit log. */
+  listAuditEntries(input?: { query?: { action?: Schemas["AuditAction"]; tokenId?: string; environment?: string; via?: Schemas["AuditVia"]; limit?: string; cursor?: string } }, options?: CallOptions): Promise<Schemas["AuditList"]>;
   /** The token of the caller. */
   getCurrentToken(options?: CallOptions): Promise<Schemas["ApiToken"]>;
   /** List the environments. */
@@ -82,6 +84,7 @@ export interface LibrediApi {
 
 export function bindOperations(transport: Transport): LibrediApi {
   return {
+    listAuditEntries: (input, options) => transport.call({ method: "GET", path: "/audit", statuses: [200] }, input, options),
     getCurrentToken: (options) => transport.call({ method: "GET", path: "/auth/me", statuses: [200] }, undefined, options),
     listEnvironments: (options) => transport.call({ method: "GET", path: "/environments", statuses: [200] }, undefined, options),
     getAlertSettings: (input, options) => transport.call({ method: "GET", path: "/environments/{environment}/alert-settings", statuses: [200] }, input, options),

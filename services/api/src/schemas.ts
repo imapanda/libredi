@@ -300,6 +300,42 @@ export const UsageReport = z.strictObject({
   totals: z.strictObject(UsageCounters),
 });
 
+export const AuditAction = z.enum([
+  "token.create",
+  "token.revoke",
+  "partner.create",
+  "partner.update",
+  "endpoint.create",
+  "endpoint.update",
+  "mapping.create",
+  "mapping-version.create",
+  "flow.create",
+  "flow.update",
+  "flow.promote",
+  "alert-settings.save",
+  "alert-settings.test",
+  "mcp.call",
+]);
+export const AuditVia = z.enum(["api", "console", "mcp"]);
+export const AuditEntry = z.strictObject({
+  id: z.string(),
+  at: DateTime,
+  tokenId: z.string(),
+  tokenName: z.string(),
+  role: Role,
+  via: AuditVia,
+  action: AuditAction,
+  environment: z.string().nullable(),
+  targetType: z.string(),
+  targetId: z.string(),
+  outcome: z.enum(["success", "refused", "error"]),
+  details: JsonObject,
+});
+export const AuditList = z.strictObject({
+  items: z.array(AuditEntry),
+  nextCursor: z.string().nullable(),
+});
+
 export const ValidationIssue = z.strictObject({
   location: z.enum(["body", "querystring", "params", "headers"]),
   path: z.string().optional(),
@@ -365,6 +401,10 @@ export const COMPONENTS = {
   AlertSettingsView,
   AlertSettingsUpdate,
   AlertTestResult,
+  AuditAction,
+  AuditVia,
+  AuditEntry,
+  AuditList,
   UsageRow,
   UsageReport,
 } as const;

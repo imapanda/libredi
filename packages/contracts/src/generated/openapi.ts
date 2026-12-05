@@ -42,6 +42,10 @@ export const openapi: { readonly [key: string]: unknown } = {
       "description": "Files received from partners or the ERP, and their processing."
     },
     {
+      "name": "audit",
+      "description": "Who changed what, and when."
+    },
+    {
       "name": "alerts",
       "description": "What alerts, and where, in each environment."
     },
@@ -1239,6 +1243,85 @@ export const openapi: { readonly [key: string]: unknown } = {
                 "schema": {
                   "type": "string",
                   "format": "binary"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/audit": {
+      "get": {
+        "operationId": "listAuditEntries",
+        "tags": [
+          "audit"
+        ],
+        "summary": "List the audit log",
+        "description": "Who changed what, when, newest first, a page at a time: tokens created and revoked,\nconfiguration changed, flows promoted (or refused), alert settings saved and tested, and\nevery call the MCP server made for an assistant (`mcp.call`: the route, its short\nparameters, the tool, the status). Entries never hold a secret or the content of a file.\nNothing writes to the log but the api itself.\n",
+        "x-libredi-role": "admin",
+        "parameters": [
+          {
+            "name": "action",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/AuditAction"
+            }
+          },
+          {
+            "name": "tokenId",
+            "in": "query",
+            "description": "Only what this token did.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "environment",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,31}$"
+            }
+          },
+          {
+            "name": "via",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/AuditVia"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Entries per page, 1 to 100, 50 by default.",
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[1-9][0-9]?|100)$"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "The `nextCursor` of the previous page.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of the audit log.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditList"
                 }
               }
             }
@@ -2590,6 +2673,128 @@ export const openapi: { readonly [key: string]: unknown } = {
               "null"
             ],
             "description": "Where the next page starts, or null on the last page."
+          }
+        }
+      },
+      "AuditAction": {
+        "type": "string",
+        "enum": [
+          "token.create",
+          "token.revoke",
+          "partner.create",
+          "partner.update",
+          "endpoint.create",
+          "endpoint.update",
+          "mapping.create",
+          "mapping-version.create",
+          "flow.create",
+          "flow.update",
+          "flow.promote",
+          "alert-settings.save",
+          "alert-settings.test",
+          "mcp.call"
+        ]
+      },
+      "AuditVia": {
+        "type": "string",
+        "enum": [
+          "api",
+          "console",
+          "mcp"
+        ],
+        "description": "How the action came: the console or the MCP server (which say so in a `Libredi-Client`\nheader, `console` or `mcp`), or the api called directly. Informative: the token is what\nproves who. The api records every call marked `mcp`, under its token, and allows a token\n300 of them a minute (429 beyond).\n"
+      },
+      "AuditEntry": {
+        "type": "object",
+        "required": [
+          "id",
+          "at",
+          "tokenId",
+          "tokenName",
+          "role",
+          "via",
+          "action",
+          "environment",
+          "targetType",
+          "targetId",
+          "outcome",
+          "details"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "tokenId": {
+            "type": "string"
+          },
+          "tokenName": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "viewer",
+              "operator",
+              "admin"
+            ]
+          },
+          "via": {
+            "$ref": "#/components/schemas/AuditVia"
+          },
+          "action": {
+            "$ref": "#/components/schemas/AuditAction"
+          },
+          "environment": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "targetType": {
+            "type": "string",
+            "description": "What the action was on, such as `token`, `flow` or `tool`."
+          },
+          "targetId": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "success",
+              "refused",
+              "error"
+            ]
+          },
+          "details": {
+            "type": "object",
+            "description": "A few facts about the action, such as the names of the fields changed or the version\npromoted. Never a secret, a setting value or the content of a file.\n"
+          }
+        }
+      },
+      "AuditList": {
+        "type": "object",
+        "required": [
+          "items",
+          "nextCursor"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AuditEntry"
+            }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },

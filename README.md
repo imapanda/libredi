@@ -39,12 +39,13 @@ On `main`:
   editor that runs the fixtures in the browser.
 - **Local MCP server**: an AI assistant can inspect and validate files, run a mapping's tests and
   explain errors, on your machine ([local MCP server](docs/mcp-local.md)).
+- **Remote MCP server**: an AI assistant reads the messages, partners and flows of a running
+  instance, read-only, with an API token ([remote MCP server](docs/mcp-remote.md)).
 
 In review:
 
 - **Processing end to end on PostgreSQL**: the worker that takes a received message through
   parsing, validation, mapping and delivery, its queues and its database schema.
-- **The remote MCP server**, read-only, behind an API token.
 
 Start with the [installation](docs/install.md), then read the [architecture](docs/architecture.md)
 and the rest of the [documentation](docs/README.md).

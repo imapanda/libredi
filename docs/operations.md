@@ -5,7 +5,7 @@ something goes wrong, with the exact commands. Every section says what works on 
 what is in review, with its pull request. Commands run from the folder of the Compose stack (the
 clone, or the folder of `scripts/install.sh`).
 
-> **Where the stack stands on `main` (1 December 2026).** Files are received, archived and recorded
+> **Where the stack stands on `main` (4 December 2026).** Files are received, archived and recorded
 > as messages (SFTP gateway, mailboxes, remote servers, `POST /messages`), and the console and the
 > command line work. **Processing is in review**: the worker's pipeline (#316, #319), the queues
 > and the database schema it runs on (#318, #237). Until they are merged, a message stays
@@ -44,14 +44,14 @@ docker compose logs -f worker connectors            # follow several
   docker compose logs --no-log-prefix api connectors | grep 01900000-0000-7000-8000-000000000042
   ```
 
-- With #277 (in review), every line of every service that handles a message carries its
+- Since #277, every line of every service that handles a message carries its
   `messageId` and the trace id (`traceparent`) that follows it across services, so one `grep`
   gives the whole path of a message.
 - A service that stays `unhealthy`: [troubleshooting](troubleshooting.md#the-compose-stack).
 
 ## Dashboards and alerts
 
-In review: metrics (#277) and the dashboards, alert rules and Prometheus configuration (#276), in
+On `main`: metrics (#277) and the dashboards, alert rules and Prometheus configuration (#276), in
 `infra/observability`. Compose does not run Prometheus or Grafana: you add them.
 
 1. Set `METRICS_PORT=9464` on the services (an override file of `compose.yaml`); the port stays on
@@ -71,9 +71,10 @@ In review: metrics (#277) and the dashboards, alert rules and Prometheus configu
 | `LibrediAcknowledgementsOverdue` | A partner did not acknowledge an interchange in time (CONTRL, APERAK, MDN) | Check with the partner that it received the file; resend if needed. The message stays `delivered` |
 | `LibrediServerErrors` | A service answers more than 5 % of its requests with an error | Its logs, by request id |
 
-Thresholds are starting points: tune them in `alerts.yml` to your traffic. Alerts sent by email or
-signed webhook, once per incident, come with #281 and their settings per environment with #336
-(both in review).
+Thresholds are starting points: tune them in `alerts.yml` to your traffic. The rule that sends an
+alert by email or signed webhook, once per incident, is the `@libredi/alerts` package (#281, on
+`main`); their delivery by the connectors (#360) and their settings per environment (#336) are in
+review.
 
 ## A queue that does not drain
 
@@ -89,7 +90,7 @@ docker compose exec postgres psql -U libredi -d libredi -c "SELECT queue_name, q
 | `messages` grows | No worker runs, or the workers cannot keep up | `docker compose ps worker`; add replicas: `docker compose up --detach --scale worker=4` |
 | `connectors_deliver` grows | No connector runs, or a destination does not answer (retries) | `docker compose logs connectors`: an endpoint that refuses or times out |
 | `worker_events` grows | The worker does not read results | As for `messages` |
-| One job is read again and again | A job that outlasts its lease, or a poison job | It reaches the dead-letter queue after its last attempt; #312 (in review) stops a poison job at once |
+| One job is read again and again | A job that outlasts its lease, or a poison job | It reaches the dead-letter queue after its last attempt, and a poison job at once (#312, in `@libredi/queue`) |
 
 The same query lists the dead-letter queues (`messages_dlq`, `worker_events_dlq`,
 `connectors_deliver_dlq`): **a `_dlq` whose `queue_length` is not 0 is the one to look at**
@@ -104,7 +105,7 @@ Each queue has one, where a job goes after its last attempt or when it cannot be
 `{id, message, reason, attempts}`: the id of the job in its queue, the job itself, why it failed
 and how many times it was tried. Its `id` is a string, in the connectors (Go) as in the worker
 (TypeScript), as #312 decides. On `main`, the connectors write `connectors_deliver_dlq`; the
-worker's queues come with #319, named `<queue>_dlq` once #312 is merged (`<queue>_dead` before it).
+worker's queues come with #319, named `<queue>_dlq` as in `@libredi/queue` since #312.
 
 **Inspect** the letters (the table of a pgmq queue is `pgmq.q_<queue>`):
 
@@ -156,8 +157,8 @@ What a delivery sent twice does depends on the endpoint:
 ## A failed message, and replay
 
 On `main`: the console lists messages by state (*Messages*, state `failed`) and shows each one with
-its file, segment by segment. The panel of its problems in plain language, with the code, the
-segment and what to do, is in review (#335); the codes and what to do are in
+its file, segment by segment, and the panel of its problems in plain language, with the code, the
+segment and what to do (#335); the codes and what to do are in
 [validation errors](validation-errors.md).
 
 1. **Read why it failed**: the problem panel, or `libredi inspect` on the downloaded file:
@@ -212,7 +213,7 @@ start the earlier version again.
 
 ## A certificate or a host key
 
-In review (#329): the connectors check the certificate of every TLS endpoint (FTPS, SMTPS, IMAPS,
+On `main` (#329): the connectors check the certificate of every TLS endpoint (FTPS, SMTPS, IMAPS,
 HTTPS webhooks) and the host key of every SFTP server, every 12 hours. They alert 30, 7 and 1 days
 before expiry, on expiry, on an untrusted certificate and on a host key that is not the pinned one;
 the gauge `libredi_connector_certificate_days_left{endpoint}` shows the days left.
@@ -255,9 +256,10 @@ grep LIBREDI_ADMIN_TOKEN .env
 
 ## The master key of the secrets
 
-In review (#301): endpoint passwords and keys are sealed with envelope encryption under master
-keys given in `LIBREDI_MASTER_KEYS`, as `id:base64key` pairs separated by commas, the first one
-current. Storing sealed values, and sealing and opening them in the services, come next (#147).
+On `main` (#301, the `@libredi/secrets` package): endpoint passwords and keys are sealed with
+envelope encryption under master keys given in `LIBREDI_MASTER_KEYS`, as `id:base64key` pairs
+separated by commas, the first one current. Storing sealed values, and sealing and opening them in
+the services, come next (#147).
 
 - **A new key**: `openssl rand -base64 32`, with an id that says when, such as `2030-12`.
 - **Rotation**:

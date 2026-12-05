@@ -21,8 +21,10 @@ canMove(row.state, "parsed"); // for a state read from the database, checked at 
 | `validated` | `mapped`, `failed` |
 | `mapped` | `delivered`, `failed` |
 | `delivered` | `acknowledged`, `failed` (the partner refuses the interchange in a CONTRL) |
-| `failed` | `received` (replay, with the same or a newer mapping version) |
+| `failed` | `delivered` (a delivery resent by hand from the dead-letter queue succeeds after all) |
 | `acknowledged`, `duplicate` | nothing: final |
+
+A replay is not a move: it is a new message, linked to the one it repeats (`replay_of`, PR #271).
 
 - **`MOVES` is the single source**: the `State` and `Next<From>` types derive from it, so
   `move(from, to)` only compiles for a move the lifecycle has, when `from` is known at compile
