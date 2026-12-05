@@ -857,10 +857,31 @@ importers:
 
   services/worker:
     dependencies:
+      '@libredi/edifact':
+        specifier: workspace:*
+        version: link:../../packages/edifact
+      '@libredi/erp-formats':
+        specifier: workspace:*
+        version: link:../../packages/erp-formats
+      '@libredi/lifecycle':
+        specifier: workspace:*
+        version: link:../../packages/lifecycle
+      '@libredi/mapping':
+        specifier: workspace:*
+        version: link:../../packages/mapping
+      '@libredi/queue':
+        specifier: workspace:*
+        version: link:../../packages/queue
       '@libredi/service-kit':
         specifier: workspace:*
         version: link:../../packages/service-kit
     devDependencies:
+      '@electric-sql/pglite':
+        specifier: 'catalog:'
+        version: 0.6.1
+      '@libredi/alerts':
+        specifier: workspace:*
+        version: link:../../packages/alerts
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.11
@@ -873,6 +894,9 @@ importers:
       vitest:
         specifier: 'catalog:'
         version: 5.1.2(@types/node@26.6.11)(jsdom@31.0.1)(vite@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(yaml@2.9.1))
+      yaml:
+        specifier: 'catalog:'
+        version: 2.9.1
 
 packages:
 
