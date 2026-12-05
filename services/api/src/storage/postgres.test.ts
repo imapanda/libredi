@@ -4,7 +4,11 @@ import { freshDatabase, TEST_DATABASE_URL, type TestDatabase } from "@libredi/db
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { describeTokenRepository } from "../auth/repository.test.ts";
-import { IdempotencyKeyTaken, type StoredMessage } from "../messages/repository.ts";
+import {
+  IdempotencyKeyTaken,
+  type ReplayRecord,
+  type StoredMessage,
+} from "../messages/repository.ts";
 import { uuidv7 } from "../messages/uuid.ts";
 import {
   ContentTaken,
@@ -84,6 +88,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
     size: 42,
     state: "received",
     duplicateOf: null,
+    replayOf: null,
     receivedAt: new Date("2026-11-30T10:00:00.000Z"),
     ...extra,
   });
@@ -156,6 +161,68 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
       expect(error).toBeInstanceOf(IdempotencyKeyTaken);
       expect((error as IdempotencyKeyTaken).existingId).toBe(first.id);
       expect(await messages.findByIdempotencyKey("test", "unknown")).toBeUndefined();
+    });
+
+    it("replays through api.replay_message: a new message, the same one for the same key", async () => {
+      const messages = new PgMessageRepository(api);
+      const original = message({ endpointId: "partner-drop" });
+      await messages.insert(original);
+      const mapping = String(
+        (await owner.query("INSERT INTO api.mappings (name) VALUES ('orders in') RETURNING id"))
+          .rows[0].id,
+      );
+      const version = (
+        await owner.query(
+          "INSERT INTO api.mapping_versions (mapping_id, version, document, sha256) VALUES ($1, 1, '{}', $2) RETURNING id",
+          [mapping, Buffer.alloc(32)],
+        )
+      ).rows[0].id;
+      const flow = (
+        await owner.query("SELECT flow_id AS id FROM api.messages WHERE id = $1", [original.id])
+      ).rows[0].id;
+      await owner.query(
+        "INSERT INTO api.flow_mappings (flow_id, position, mapping_version_id) VALUES ($1, 1, $2)",
+        [flow, version],
+      );
+      const record = (extra: Partial<ReplayRecord> = {}): ReplayRecord => ({
+        id: uuidv7(Date.now()),
+        originalId: original.id,
+        environment: "test",
+        production: false,
+        versions: [{ mappingId: mapping, version: 1, status: "draft" }],
+        actor: { kind: "token", id: "0123456789abcdef" },
+        reason: "mapping fixed",
+        idempotencyKey: "replay-1",
+        at: new Date(),
+        ...extra,
+      });
+      // Received: still in progress, not replayed.
+      await expect(messages.replay(record())).rejects.toMatchObject({ statusCode: 409 });
+      await owner.query(
+        `SELECT api.record_transition($1, 'received', 'failed', 'worker', NULL, $2, NULL, '{"code": "X"}')`,
+        [original.id, flow],
+      );
+      const first = await messages.replay(record());
+      expect(first.replayed).toBe(false);
+      expect(first.message).toMatchObject({ replayOf: original.id, state: "received" });
+      const again = await messages.replay(record());
+      expect(again).toEqual({ message: first.message, replayed: true });
+      // Versions the configuration does not have, or another message with the same key.
+      await expect(
+        messages.replay(
+          record({ versions: [{ mappingId: mapping, version: 9, status: "draft" }] }),
+        ),
+      ).rejects.toMatchObject({ statusCode: 422 });
+      await expect(messages.replay(record({ originalId: first.message.id }))).rejects.toMatchObject(
+        { statusCode: 409 },
+      );
+      await expect(messages.replay(record({ environment: "production" }))).rejects.toMatchObject({
+        statusCode: 404,
+      });
+      const audit = await owner.query(
+        "SELECT action, entity_id FROM api.audit_log WHERE action = 'message.replay'",
+      );
+      expect(audit.rows).toEqual([{ action: "message.replay", entity_id: original.id }]);
     });
 
     it("lists newest first, filtered by state, partner, dates and text, a page at a time", async () => {
