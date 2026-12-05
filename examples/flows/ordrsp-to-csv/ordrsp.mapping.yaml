@@ -1,0 +1,148 @@
+# yaml-language-server: $schema=../../../contracts/mapping/mapping.schema.json
+formatVersion: 1
+name: Supplier order responses (EDIFACT ORDRSP D.96A) to canonical order response
+description: >-
+  Reads the ORDRSP a fictitious supplier sends back for an order and builds the canonical order
+  response: whether the order is accepted, changed or rejected, as a whole and per line, with the
+  ordered and confirmed quantities and the confirmed price.
+version: 1
+flow:
+  direction: inbound
+  message:
+    syntax: edifact
+    type: ORDRSP
+    version: D.96A
+  canonical:
+    documentType: orderResponse
+    schemaVersion: 1
+lookups:
+  messageFunction:
+    "29": accepted
+    "4": changed
+    "27": rejected
+  lineAction:
+    "5": accepted
+    "3": changed
+    "7": rejected
+  referenceTypes:
+    ON: order
+    CT: contract
+fields:
+  documentType:
+    expression: '"orderResponse"'
+  schemaVersion:
+    expression: "1"
+  documentNumber:
+    expression: BGM.e2
+  issueDate:
+    expression: >-
+      ($d := DTM[e1.c1 = "137"].e1.c2;
+      $d ? $substring($d, 0, 4) & "-" & $substring($d, 4, 2) & "-" & $substring($d, 6, 2))
+  responseStatus:
+    expression: >-
+      $lookup($lookups.messageFunction, BGM.e3) ?? $error("unknown message function " & BGM.e3)
+    specRef:
+      source: UN/EDIFACT D.96A
+      location: Data element 1225, message function code (29 accepted, 4 change, 27 not accepted)
+  confirmedDeliveryDate:
+    expression: >-
+      ($d := DTM[e1.c1 = "2"].e1.c2;
+      $d ? $substring($d, 0, 4) & "-" & $substring($d, 4, 2) & "-" & $substring($d, 6, 2))
+  parties:
+    fields:
+      buyer:
+        fields:
+          gln: { expression: 'SG3.NAD[e1 = "BY"].e2.c1' }
+          name: { expression: 'SG3.NAD[e1 = "BY"].e4.c1' }
+      supplier:
+        fields:
+          gln: { expression: 'SG3.NAD[e1 = "SU"].e2.c1' }
+          name: { expression: 'SG3.NAD[e1 = "SU"].e4.c1' }
+  references:
+    forEach: SG1.RFF
+    fields:
+      type:
+        expression: '$lookup($lookups.referenceTypes, e1.c1) ?? $error("unknown reference " & e1.c1)'
+      value:
+        expression: e1.c2
+  lines:
+    forEach: SG26
+    fields:
+      lineNumber:
+        expression: $number(LIN.e1)
+      product:
+        fields:
+          gtin: { expression: 'LIN.e3[c2 = "EN"].c1' }
+      status:
+        expression: >-
+          $lookup($lookups.lineAction, LIN.e2) ?? $error("unknown line action " & LIN.e2)
+        specRef:
+          source: UN/EDIFACT D.96A
+          location: Data element 1229, action code (5 accepted, 3 changed, 7 not accepted)
+      orderedQuantity:
+        fields:
+          value: { expression: 'QTY.e1[c1 = "21"].c2' }
+          unit: { expression: 'QTY.e1[c1 = "21"].c3' }
+      confirmedQuantity:
+        fields:
+          value: { expression: 'QTY.e1[c1 = "113"].c2' }
+          unit: { expression: 'QTY.e1[c1 = "113"].c3' }
+      unitPrice:
+        fields:
+          amount: { expression: 'SG30.PRI.e1[c1 = "AAA"].c2' }
+fixtures:
+  - name: one line accepted, one changed, one rejected
+    input:
+      BGM: { e1: { c1: "231" }, e2: ORS-0101, e3: "4" }
+      DTM:
+        - { e1: { c1: "137", c2: "20301017", c3: "102" } }
+        - { e1: { c1: "2", c2: "20301024", c3: "102" } }
+      SG1:
+        - RFF: { e1: { c1: ON, c2: PO-0101 } }
+      SG3:
+        - NAD: { e1: BY, e2: { c1: "9520000000011", c3: "9" } }
+        - NAD: { e1: SU, e2: { c1: "9520000000035", c3: "9" }, e4: { c1: SAMPLE SUPPLIER SARL } }
+      SG26:
+        - LIN: { e1: "1", e2: "5", e3: { c1: "9520000010010", c2: EN } }
+          QTY:
+            - { e1: { c1: "21", c2: "12", c3: PCE } }
+            - { e1: { c1: "113", c2: "12", c3: PCE } }
+          SG30: [{ PRI: { e1: { c1: AAA, c2: "1.00" } } }]
+        - LIN: { e1: "2", e2: "3", e3: { c1: "9520000010027", c2: EN } }
+          QTY:
+            - { e1: { c1: "21", c2: "24", c3: PCE } }
+            - { e1: { c1: "113", c2: "18", c3: PCE } }
+          SG30: [{ PRI: { e1: { c1: AAA, c2: "2.60" } } }]
+        - LIN: { e1: "3", e2: "7", e3: { c1: "9520000010034", c2: EN } }
+          QTY:
+            - { e1: { c1: "21", c2: "6", c3: PCE } }
+            - { e1: { c1: "113", c2: "0", c3: PCE } }
+    expected:
+      documentType: orderResponse
+      schemaVersion: 1
+      documentNumber: ORS-0101
+      issueDate: "2030-10-17"
+      responseStatus: changed
+      confirmedDeliveryDate: "2030-10-24"
+      parties:
+        buyer: { gln: "9520000000011" }
+        supplier: { gln: "9520000000035", name: SAMPLE SUPPLIER SARL }
+      references: [{ type: order, value: PO-0101 }]
+      lines:
+        - lineNumber: 1
+          product: { gtin: "9520000010010" }
+          status: accepted
+          orderedQuantity: { value: "12", unit: PCE }
+          confirmedQuantity: { value: "12", unit: PCE }
+          unitPrice: { amount: "1.00" }
+        - lineNumber: 2
+          product: { gtin: "9520000010027" }
+          status: changed
+          orderedQuantity: { value: "24", unit: PCE }
+          confirmedQuantity: { value: "18", unit: PCE }
+          unitPrice: { amount: "2.60" }
+        - lineNumber: 3
+          product: { gtin: "9520000010034" }
+          status: rejected
+          orderedQuantity: { value: "6", unit: PCE }
+          confirmedQuantity: { value: "0", unit: PCE }
