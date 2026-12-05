@@ -676,6 +676,15 @@ export const openapi: { readonly [key: string]: unknown } = {
               "type": "string",
               "pattern": "^[a-z][a-z0-9-]{0,31}$"
             }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Chosen by the caller: the same request repeated with the same key, by the same token,\nwithin 24 hours, answers the first result (with `Idempotent-Replayed: true`) without\ndoing the work again, nor counting it, nor recording it again in the audit log. The\nsame key for another request is 409. Errors are not kept.\n",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._:-]{1,255}$"
+            }
           }
         ],
         "requestBody": {
@@ -739,6 +748,15 @@ export const openapi: { readonly [key: string]: unknown } = {
             "schema": {
               "type": "string",
               "pattern": "^[1-9][0-9]{0,8}$"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Chosen by the caller: the same request repeated with the same key, by the same token,\nwithin 24 hours, answers the first result (with `Idempotent-Replayed: true`) without\ndoing the work again, nor counting it, nor recording it again in the audit log. The\nsame key for another request is 409. Errors are not kept.\n",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._:-]{1,255}$"
             }
           }
         ],
