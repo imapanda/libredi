@@ -3,21 +3,26 @@ import type { JobEnvelope } from "@libredi/contracts/jobs";
 import { PgTokenRepository } from "@libredi/db";
 import pg from "pg";
 import type { StoredToken, TokenRepository } from "../auth/repository.ts";
+import type { ConfigurationRepository } from "../configuration/repository.ts";
 import type {
   DuplicateCheck,
   DuplicateIntake,
   DuplicateVerdict,
   EndpointDirectory,
   IntakeArchive,
+  IntakePorts,
+  IntakeUnitOfWork,
   ProcessingQueue,
 } from "../messages/ports.ts";
 import {
+  ContentTaken,
   IdempotencyKeyTaken,
   type MessageFilter,
   type MessageRepository,
   type MessageState,
   type StoredMessage,
 } from "../messages/repository.ts";
+import { PgConfigurationRepository } from "./configuration.ts";
 
 /*
  * The api's ports on PostgreSQL (the schema of packages/db) and on the shared archive folder,
@@ -31,19 +36,6 @@ import {
 
 const UNIQUE_VIOLATION = "23505";
 
-/**
- * A message with the same content was recorded at the same moment (the unique index
- * `messages_same_content`): this one is its duplicate. The intake records it as such (#327 review,
- * point 5; the api moves this error to messages/ports.ts).
- */
-export class ContentTaken extends Error {
-  override readonly name = "ContentTaken";
-  readonly existingId: string;
-  constructor(existingId: string) {
-    super(`a message with the same content was recorded at the same moment: ${existingId}`);
-    this.existingId = existingId;
-  }
-}
 const ROW_ID = /^[1-9][0-9]{0,18}$/;
 const rowId = (value: string | null): string | null =>
   value !== null && ROW_ID.test(value) ? value : null;
@@ -86,33 +78,68 @@ const toMessage = (row: MessageRow): StoredMessage => ({
 const containing = (text: string) =>
   `%${text.replaceAll("\\", "\\\\").replaceAll("%", "\\%").replaceAll("_", "\\_")}%`;
 
-export class PgMessageRepository implements MessageRepository {
-  readonly #pool: pg.Pool;
+/**
+ * Where an adapter writes: the pool, each write in a transaction of its own, or the connection of
+ * a unit of work (PgIntakeUnitOfWork), inside its transaction.
+ */
+type Db = pg.Pool | pg.PoolClient;
 
-  constructor(pool: pg.Pool) {
+/**
+ * Runs `work` in a transaction of its own on the pool, or in a savepoint of the unit of work's
+ * transaction: a statement refused there (a unique violation) is undone alone, and the
+ * transaction can go on to say why.
+ */
+async function atomically(db: Db, work: (client: pg.PoolClient) => Promise<void>): Promise<void> {
+  if (db instanceof pg.Pool) {
+    const client = await db.connect();
+    try {
+      await client.query("BEGIN");
+      await work(client);
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+    return;
+  }
+  await db.query("SAVEPOINT adapter_write");
+  try {
+    await work(db);
+    await db.query("RELEASE SAVEPOINT adapter_write");
+  } catch (error) {
+    await db.query("ROLLBACK TO SAVEPOINT adapter_write");
+    throw error;
+  }
+}
+
+export class PgMessageRepository implements MessageRepository {
+  readonly #pool: Db;
+
+  constructor(pool: Db) {
     this.#pool = pool;
   }
 
   async insert(value: StoredMessage, idempotencyKey?: string): Promise<void> {
-    const client = await this.#pool.connect();
     try {
-      await client.query("BEGIN");
-      await client.query(
-        "INSERT INTO api.archive_objects (sha256, size) VALUES (decode($1, 'hex'), $2) ON CONFLICT DO NOTHING",
-        [value.fileSha256, value.size],
-      );
-      // The direction is the intake's (#326), stored as it answered it. The intake gives no flow
-      // yet: the flow is the endpoint's (by id or by name, as the connectors name endpoints) in
-      // that direction, or else the partner's only flow in that direction. The partner is the
-      // intake's; when it gives none (a file from the ERP), the flow's, which numbering needs.
-      // The column of the idempotency key comes with the schema of #237: named only when a key is
-      // given, so that an intake without one works on the schema of main.
-      const [keyColumn, keyValue] =
-        idempotencyKey === undefined ? ["", ""] : [", idempotency_key", ", $11"];
-      await client.query(
-        `WITH env AS (SELECT id FROM api.environments WHERE key = $2),
+      await atomically(this.#pool, async (client) => {
+        await client.query(
+          "INSERT INTO api.archive_objects (sha256, size) VALUES (decode($1, 'hex'), $2) ON CONFLICT DO NOTHING",
+          [value.fileSha256, value.size],
+        );
+        // The direction is the intake's (#326), stored as it answered it, and so is the endpoint, by
+        // its id (#376 resolves the names the connectors give). The intake gives no flow yet: the flow
+        // is the endpoint's in that direction, or else the partner's only flow in that direction. The partner is the
+        // intake's; when it gives none (a file from the ERP), the flow's, which numbering needs.
+        // The column of the idempotency key comes with the schema of #237: named only when a key is
+        // given, so that an intake without one works on the schema of main.
+        const [keyColumn, keyValue] =
+          idempotencyKey === undefined ? ["", ""] : [", idempotency_key", ", $11"];
+        await client.query(
+          `WITH env AS (SELECT id FROM api.environments WHERE key = $2),
             ep AS (SELECT en.id FROM api.endpoints en JOIN env ON en.environment_id = env.id
-                  WHERE en.id::text = $5 OR en.name = $5 LIMIT 1),
+                  WHERE en.id::text = $5),
             fl AS (SELECT f.id, f.partner_id FROM api.flows f JOIN env ON f.environment_id = env.id
                   WHERE f.enabled AND f.direction = $3 AND f.source_endpoint_id = (SELECT id FROM ep) LIMIT 1),
             fallback AS (SELECT min(f.id) AS id FROM api.flows f JOIN env ON f.environment_id = env.id
@@ -124,23 +151,22 @@ export class PgMessageRepository implements MessageRepository {
             coalesce((SELECT id FROM fl), (SELECT id FROM fallback)),
             decode($6, 'hex'), $7, $8, $9, $10${keyValue}
           FROM env`,
-        [
-          value.id,
-          value.environment,
-          value.direction,
-          rowId(value.partnerId),
-          value.endpointId,
-          value.fileSha256,
-          value.fileName,
-          value.state,
-          value.duplicateOf,
-          value.receivedAt,
-          ...(idempotencyKey === undefined ? [] : [idempotencyKey]),
-        ],
-      );
-      await client.query("COMMIT");
+          [
+            value.id,
+            value.environment,
+            value.direction,
+            rowId(value.partnerId),
+            value.endpointId,
+            value.fileSha256,
+            value.fileName,
+            value.state,
+            value.duplicateOf,
+            value.receivedAt,
+            ...(idempotencyKey === undefined ? [] : [idempotencyKey]),
+          ],
+        );
+      });
     } catch (error) {
-      await client.query("ROLLBACK");
       const { code, constraint } = error as { code?: string; constraint?: string };
       if (
         code === UNIQUE_VIOLATION &&
@@ -164,8 +190,6 @@ export class PgMessageRepository implements MessageRepository {
         if (original !== undefined) throw new ContentTaken(original.id);
       }
       throw error;
-    } finally {
-      client.release();
     }
   }
 
@@ -215,9 +239,9 @@ export class PgMessageRepository implements MessageRepository {
  * insertion; the intake then gives its keys back (nothing to do here) and the sender retries.
  */
 export class PgDuplicateCheck implements DuplicateCheck {
-  readonly #pool: pg.Pool;
+  readonly #pool: Db;
 
-  constructor(pool: pg.Pool) {
+  constructor(pool: Db) {
     this.#pool = pool;
   }
 
@@ -275,9 +299,9 @@ export class PgEndpointDirectory implements EndpointDirectory {
 
 /** Jobs to the worker: pgmq.send on the queue (api.grant_queue gives the api `messages`). */
 export class PgProcessingQueue implements ProcessingQueue {
-  readonly #pool: pg.Pool;
+  readonly #pool: Db;
 
-  constructor(pool: pg.Pool) {
+  constructor(pool: Db) {
     this.#pool = pool;
   }
 
@@ -311,8 +335,9 @@ export class PgTokens implements TokenRepository {
   }
 
   /**
-   * With a check (#376: the last admin may not be revoked), the target and the admins are locked
-   * in one transaction, so that two revocations at once cannot both pass it.
+   * With `check`, one transaction: the admin tokens and the target are locked (FOR UPDATE) before
+   * the check runs, so that two revocations at the same moment are checked one after the other
+   * (the last admin token cannot be revoked twice over).
    */
   async revoke(
     id: string,
@@ -348,6 +373,37 @@ export class PgTokens implements TokenRepository {
   }
 }
 
+/**
+ * The unit of work of the intake (#376): the claim of the duplicate keys, the message and its
+ * `message.parse` job, in one transaction on one connection (ADR 10), or none of them (#369).
+ */
+export class PgIntakeUnitOfWork implements IntakeUnitOfWork {
+  readonly #pool: pg.Pool;
+
+  constructor(pool: pg.Pool) {
+    this.#pool = pool;
+  }
+
+  async run<T>(work: (ports: IntakePorts) => Promise<T>): Promise<T> {
+    const client = await this.#pool.connect();
+    try {
+      await client.query("BEGIN");
+      const result = await work({
+        duplicates: new PgDuplicateCheck(client),
+        messages: new PgMessageRepository(client),
+        queue: new PgProcessingQueue(client),
+      });
+      await client.query("COMMIT");
+      return result;
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+}
+
 export interface PostgresStorage {
   readonly tokens: TokenRepository;
   readonly messages: MessageRepository;
@@ -355,6 +411,8 @@ export interface PostgresStorage {
   readonly queue: ProcessingQueue;
   readonly archive: IntakeArchive;
   readonly endpoints: EndpointDirectory;
+  readonly unitOfWork: IntakeUnitOfWork;
+  readonly configuration: ConfigurationRepository;
   close(): Promise<void>;
 }
 
@@ -370,6 +428,8 @@ export async function postgresStorage(
     duplicates: new PgDuplicateCheck(pool),
     queue: new PgProcessingQueue(pool),
     endpoints: new PgEndpointDirectory(pool),
+    unitOfWork: new PgIntakeUnitOfWork(pool),
+    configuration: new PgConfigurationRepository(pool),
     archive: await FilesystemArchive.open(archiveDir),
     close: () => pool.end(),
   };

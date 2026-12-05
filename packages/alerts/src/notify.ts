@@ -88,7 +88,7 @@ export async function sendAlerts(
       }
       try {
         if (channel.type === "email")
-          await options.senders.mail.send(alertEmail(event, channel.to));
+          await options.senders.mail.send(alertEmail(event, channel.to), channel);
         else await options.senders.webhook(channel, event);
         await options.store.sent(key, options.now);
         sent++;
