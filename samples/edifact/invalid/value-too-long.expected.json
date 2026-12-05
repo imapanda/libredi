@@ -8,7 +8,7 @@
     {
       "code": "VALUE_TOO_LONG",
       "severity": "error",
-      "position": { "segment": 3, "tag": "BGM", "element": 2, "component": 1 },
+      "position": { "segment": 3, "tag": "BGM", "element": 2, "component": null },
       "expected": "at most 35 characters",
       "found": "36 characters"
     }

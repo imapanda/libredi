@@ -2,13 +2,14 @@
 
 > Status: **as built on 1 December 2026**, with what is in review marked by its pull request.
 > Decisions are recorded in [`docs/adr`](adr/); the decisions taken during the night of
-> 30 November are gathered in ADR 12 (in review), which this page does not repeat.
+> 30 November are gathered in [ADR 12](adr/0012-message-flow-between-services.md), which this
+> page does not repeat.
 
 ## Core concepts
 
 | Concept | What it is |
 | --- | --- |
-| **Instance** | One Libredi installation (self-hosted) or one customer space (hosted). |
+| **Instance** | One deployment of Libredi, for example the Compose stack on your own server. In a future hosted offer (milestone 10, which does not exist today), it would be the space of one customer. |
 | **Environment** | `test` or `production` inside an instance. Each has its own partners' endpoints, mapping versions, numbering counters, archive and messages. Configuration is promoted from test to production, never edited live in production. |
 | **Partner** | A trading partner and its identifiers (GLN, SIRET, EDIFACT/X12 interchange IDs and qualifiers). |
 | **Endpoint** | How bytes travel to or from a partner or the ERP: an SFTP folder of the gateway, a remote SFTP or FTP server, an AS2 station, an HTTP webhook, a mailbox, a local drop folder. |

@@ -1,0 +1,26 @@
+{
+  "name": "@libredi/einvoice",
+  "version": "0.0.0",
+  "private": true,
+  "description": "EN 16931 electronic invoices from canonical invoices: UBL 2.1 and UN/CEFACT CII (D16B), checked against the official EN 16931 validation artefacts",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@libredi/contracts": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "ajv": "catalog:",
+    "ajv-formats": "catalog:",
+    "fast-check": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

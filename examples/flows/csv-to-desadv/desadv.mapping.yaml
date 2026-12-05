@@ -26,20 +26,21 @@ fields:
       e1:
         fields:
           c1: { expression: '"351"' }
-      e2:
-        fields:
-          c1: { expression: documentNumber }
+      e2: { expression: documentNumber }
       e3: { expression: '"9"' }
   DTM:
     expression: >-
       [
         {"e1": {"c1": "137", "c2": $replace($substring(issueDate, 0, 10), "-", ""), "c3": "102"}},
         despatchDate
-          ? {"e1": {"c1": "11", "c2": $replace($substring(despatchDate, 0, 10), "-", ""), "c3": "102"}},
+          ? {"e1": {"c1": "124", "c2": $replace($substring(despatchDate, 0, 10), "-", ""), "c3": "102"}},
         estimatedDeliveryDate
           ? {"e1": {"c1": "132", "c2": $replace($substring(estimatedDeliveryDate, 0, 10), "-", ""), "c3": "102"}}
       ]
-    note: Dates in format 102 (CCYYMMDD); the time of a date and time is not sent.
+    note: >-
+      Dates in format 102 (CCYYMMDD); the time of a date and time is not sent. The despatch date
+      is 124, the date of the despatch note: D.96A has no code for the despatch date itself (11
+      came with later directories, and EANCOM adds it to D.96A).
   SG1:
     forEach: references[type = "order"]
     fields:
@@ -92,9 +93,12 @@ fields:
             fields:
               PCI:
                 fields:
-                  e1: { expression: '"33E"' }
-              GIN:
-                expression: '[{"e1": "BJ", "e2": {"c1": $}}]'
+                  e1: { expression: '"30"' }
+                note: >-
+                  30, marked with the serial shipping container code: the UN/EDIFACT code. EANCOM
+                  partners use 33E, which is not in the code list of D.96A.
+              SG14:
+                expression: '[{"GIN": {"e1": "BJ", "e2": {"c1": $}}}]'
       SG15:
         forEach: contents
         fields:
@@ -135,10 +139,10 @@ fixtures:
             - { lineNumber: 1, quantity: { value: "48", unit: PCE }, batchNumber: LOT-0001 }
             - { lineNumber: 2, quantity: { value: "24", unit: PCE } }
     expected:
-      BGM: { e1: { c1: "351" }, e2: { c1: DES-0001 }, e3: "9" }
+      BGM: { e1: { c1: "351" }, e2: DES-0001, e3: "9" }
       DTM:
         - { e1: { c1: "137", c2: "20301020", c3: "102" } }
-        - { e1: { c1: "11", c2: "20301020", c3: "102" } }
+        - { e1: { c1: "124", c2: "20301020", c3: "102" } }
       SG1:
         - RFF: { e1: { c1: "ON", c2: PO-0001 } }
       SG2:
@@ -149,8 +153,8 @@ fixtures:
           SG11:
             - PAC: { e1: "1", e3: { c1: PX } }
               SG13:
-                - PCI: { e1: 33E }
-                  GIN: [{ e1: BJ, e2: { c1: "395200000000000012" } }]
+                - PCI: { e1: "30" }
+                  SG14: [{ GIN: { e1: BJ, e2: { c1: "395200000000000012" } } }]
           SG15:
             - LIN: { e1: "1", e3: { c1: "9520000010010", c2: EN } }
               QTY: [{ e1: { c1: "12", c2: "48", c3: PCE } }]
@@ -170,7 +174,7 @@ fixtures:
       lines:
         - { lineNumber: 1, product: { gtin: "9520000010010" }, quantity: { value: "6", unit: PCE } }
     expected:
-      BGM: { e1: { c1: "351" }, e2: { c1: DES-0002 }, e3: "9" }
+      BGM: { e1: { c1: "351" }, e2: DES-0002, e3: "9" }
       DTM:
         - { e1: { c1: "137", c2: "20301020", c3: "102" } }
       SG2:

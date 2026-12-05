@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:libredi:schema:job:transport.result:1",
   "title": "Transport result job payload",
-  "description": "Payload of the transport.result job, version 1: what became of one transport.deliver job. The connectors service sends it on the worker_events queue, in the transaction that ends the delivery job, so that a result exists if and only if the delivery is over. The envelope's messageId is the message the delivered file belongs to. The worker applies the transition: once every file of the message is delivered, mapped to delivered; on a failure, to failed with the error. The connectors never change the state of a message themselves (ADR 10).",
+  "description": "Payload of the transport.result job, version 1: what became of one transport.deliver job. The connectors service sends it on the worker_events queue, in the transaction that ends the delivery job, so that a result exists if and only if the delivery is over. Its envelope must carry messageId: the message the delivered file belongs to. The worker applies the transition: once every file of the message is delivered, mapped to delivered; on a failure, to failed with the error. The connectors never change the state of a message themselves (ADR 10).",
   "type": "object",
   "required": ["deliveryId", "archiveSha256", "outcome", "at", "attempt"],
   "properties": {
