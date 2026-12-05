@@ -11,6 +11,8 @@ import { directoryArchive, TranslatorFixtureRunner } from "./configuration/trans
 import { endpointTesterFromEnv } from "./connectors/endpoint-test.ts";
 import { IntakeService } from "./messages/intake.ts";
 import { databaseCheck } from "./readiness.ts";
+import { loadSampleLibrary } from "./samples/library.ts";
+import { SampleValidator } from "./samples/validator.ts";
 import { type PostgresStorage, postgresStorage } from "./storage/postgres.ts";
 
 export { SERVICE } from "./app.ts";
@@ -80,6 +82,7 @@ export async function createApiServer(
   // The bundle of the image places the worker of the mapping pool next to main.js; from source,
   // the pool finds its own.
   const bundledWorker = new URL("./mapping-worker.js", import.meta.url);
+  const bundledSampleWorker = new URL("./sample-worker.js", import.meta.url);
   const fixtures = fixtureRunner(env, bundledWorker);
   const configuration = new ConfigurationService({ fixtures });
   const tokens = new TokenService(storage?.tokens ?? new InMemoryTokenRepository());
@@ -117,6 +120,9 @@ export async function createApiServer(
     shutdown,
     tokens,
     endpointTester: endpointTesterFromEnv(env),
+    samples: new SampleValidator(await loadSampleLibrary(env), {
+      ...(existsSync(fileURLToPath(bundledSampleWorker)) ? { workerUrl: bundledSampleWorker } : {}),
+    }),
     readiness: { database: databaseCheck(env) },
     ...(intake === undefined ? {} : { intake }),
     configuration,

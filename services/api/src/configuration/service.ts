@@ -25,7 +25,7 @@ import { type ConfigurationRepository, InMemoryConfigurationRepository } from ".
 export class ConfigurationError extends Error {
   override readonly name = "ConfigurationError";
   readonly statusCode: number;
-  constructor(statusCode: 400 | 404 | 409, message: string) {
+  constructor(statusCode: 400 | 404 | 409 | 503, message: string) {
     super(message);
     this.statusCode = statusCode;
   }
@@ -373,6 +373,27 @@ export class ConfigurationService {
     if (found === undefined)
       throw new ConfigurationError(404, `Mapping ${mappingId} has no version ${version}.`);
     return found;
+  }
+
+  /**
+   * Runs a mapping version on one input, in a test environment only: nothing reaches production
+   * (#141). The workers stop a run that loops or fills its memory.
+   */
+  async runMapping(environment: string, mappingId: string, version: number, input: unknown) {
+    if (this.environment(environment).isProduction) {
+      throw new ConfigurationError(
+        409,
+        "Mappings are tried on samples in a test environment only: nothing runs in production.",
+      );
+    }
+    const found = await this.getVersion(mappingId, version);
+    if (this.#fixtures.runInput === undefined) {
+      throw new ConfigurationError(
+        503,
+        "This api runs mappings in the translator (TRANSLATOR_URL), which does not run a single input yet: try the mapping with the local `libredi` CLI, or without TRANSLATOR_URL.",
+      );
+    }
+    return this.#fixtures.runInput(found.document, input);
   }
 
   /** Adds a version, numbered after the last one. A version never changes once created. */

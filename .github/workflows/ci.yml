@@ -205,6 +205,10 @@ jobs:
               - 'packages/contracts/**'
               - 'packages/mapping/**'
               - 'packages/alerts/**'
+              - 'packages/edifact/**'
+              - 'packages/registry/**'
+              - 'contracts/registry/**'
+              - 'contracts/overrides/**'
               - 'services/api/**'
             worker:
               - *ts-shared
