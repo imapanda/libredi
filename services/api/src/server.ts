@@ -94,6 +94,8 @@ export async function createApiServer(
           duplicates: storage.duplicates,
           messages: storage.messages,
           queue: storage.queue,
+          // The claim, the message and its job in one transaction (#376, #369).
+          unitOfWork: storage.unitOfWork,
           // The direction and the partner of a file, from the endpoint it came through (#326).
           // The configuration is still in memory (no ConfigurationRepository on PostgreSQL yet):
           // an endpoint made in the console is there, one made by a migration or a script is in
