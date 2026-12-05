@@ -12,7 +12,12 @@ import {
   MemoryProcessingQueue,
   sha256Of,
 } from "./ports.ts";
-import { MemoryMessageRepository } from "./repository.ts";
+import {
+  ContentTaken,
+  MemoryMessageRepository,
+  type MessageRepository,
+  type StoredMessage,
+} from "./repository.ts";
 import { uuidv7 } from "./uuid.ts";
 
 const FILE = new TextEncoder().encode(
@@ -361,10 +366,14 @@ describe("POST /messages/archived", () => {
     const operator = (await tokens.create({ name: "connectors", role: "operator" })).secret;
     const viewer = (await tokens.create({ name: "reader", role: "viewer" })).secret;
     const archive = new MemoryIntakeArchive();
-    // Endpoint 7 is a partner's (p1), endpoint 8 the ERP's.
+    // Endpoint 7 ("retailer sftp") is a partner's (p1), endpoint 8 ("erp out") the ERP's.
     const endpoints = {
-      endpoint: async (_environment: string, id: string) =>
-        id === "7" ? { partnerId: "p1" } : id === "8" ? { partnerId: null } : undefined,
+      endpoint: async (_environment: string, idOrName: string) =>
+        idOrName === "7" || idOrName === "retailer sftp"
+          ? { id: "7", partnerId: "p1" }
+          : idOrName === "8" || idOrName === "erp out"
+            ? { id: "8", partnerId: null }
+            : undefined,
     };
     const intake = new IntakeService({ archive, endpoints });
     const app = buildApp({ tokens, intake });
@@ -401,6 +410,20 @@ describe("POST /messages/archived", () => {
       size: FILE.byteLength,
       receivedAt: "2026-12-01T01:00:00.000Z",
     });
+  });
+
+  it("takes an endpoint named as the connectors name it, and keeps its id", async () => {
+    const { app, archive, record, viewer } = await setup();
+    await archive.put(FILE);
+    const created = await record(reference({ endpointId: "erp out" }));
+    expect(created.statusCode).toBe(201);
+    expect(created.json()).toMatchObject({ endpointId: "8", direction: "outbound" });
+    // What is read back is what was answered.
+    const read = await app.inject({
+      url: `/messages/${created.json().id}`,
+      headers: { authorization: `Bearer ${viewer}` },
+    });
+    expect(read.json()).toEqual(created.json());
   });
 
   it("answers a retry with the same message, and records a second file with the same bytes as a duplicate", async () => {
@@ -550,5 +573,62 @@ describe("the processing job", () => {
     expect((await intake.receive({ environment: "test", bytes: FILE })).message.state).toBe(
       "received",
     );
+  });
+});
+
+describe("one unit of work per intake (claim, record, job)", () => {
+  it("records nothing, and claims nothing, when the job cannot be sent", async () => {
+    const messages = new MemoryMessageRepository();
+    const queue = new MemoryProcessingQueue();
+    let down = true;
+    const flaky = {
+      sent: queue.sent,
+      send: async (name: string, job: Parameters<typeof queue.send>[1]) => {
+        if (down) throw new Error("the queue is down");
+        await queue.send(name, job);
+      },
+    };
+    const intake = new IntakeService({ messages, queue: flaky });
+    await expect(intake.receive({ environment: "test", bytes: FILE })).rejects.toThrow(/down/);
+    expect(await messages.list({ environment: "test", limit: 10 })).toEqual([]);
+    expect(queue.sent).toEqual([]);
+
+    // The claim went back with the rest: the same file is an original, not a duplicate of nothing.
+    down = false;
+    const { message } = await intake.receive({ environment: "test", bytes: FILE });
+    expect(message.state).toBe("received");
+    expect(queue.sent).toHaveLength(1);
+  });
+
+  it("records a copy that arrived with its original as a duplicate, not as an error", async () => {
+    const messages = new MemoryMessageRepository();
+    const queue = new MemoryProcessingQueue();
+    const original = await new IntakeService({ messages, queue }).receive({
+      environment: "test",
+      bytes: FILE,
+    });
+    // A store whose check missed the original (it was not committed yet) and whose insert then
+    // finds it, as PostgreSQL's unique index on content does.
+    let raced = false;
+    const racing = Object.assign(Object.create(null) as object, {
+      insert: async (message: StoredMessage, key?: string) => {
+        if (message.state === "received" && !raced) {
+          raced = true;
+          throw new ContentTaken(original.message.id);
+        }
+        await messages.insert(message, key);
+      },
+      findById: (id: string) => messages.findById(id),
+      findByIdempotencyKey: (environment: string, key: string) =>
+        messages.findByIdempotencyKey(environment, key),
+      list: (filter: Parameters<typeof messages.list>[0]) => messages.list(filter),
+    }) as MessageRepository;
+    const blind = { check: async () => ({ duplicate: false as const }), release: async () => {} };
+    const intake = new IntakeService({ messages: racing, queue, duplicates: blind });
+    const { message } = await intake.receive({ environment: "test", bytes: FILE });
+    expect(message).toMatchObject({ state: "duplicate", duplicateOf: original.message.id });
+    expect(await messages.findById(message.id)).toMatchObject({ state: "duplicate" });
+    // Only the original was sent to the worker.
+    expect(queue.sent).toHaveLength(1);
   });
 });

@@ -9,10 +9,13 @@ extend-exclude = [
   "*.edifact",
   "*.x12",
   "services/web/src/i18n/fr.ts", # French messages of the console
+  "services/web/src/features/*/*.fr.ts", # French texts of a feature of the console
   "examples/flows/*/fixtures/*",
+  "contracts/secrets/vectors.json", # base64url ciphertext
 ]
 
 [default.extend-words]
 # EDI vocabulary
 advices = "advices" # "despatch advices" (DESADV)
 contrl = "contrl" # CONTRL syntax and service report message
+brin = "brin" # BRIN, a PostgreSQL index type (block range index)

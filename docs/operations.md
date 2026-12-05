@@ -1,0 +1,296 @@
+# Operations
+
+For the person who runs Libredi during the pilot: what to check every day, and what to do when
+something goes wrong, with the exact commands. Every section says what works on `main` today and
+what is in review, with its pull request. Commands run from the folder of the Compose stack (the
+clone, or the folder of `scripts/install.sh`).
+
+> **Where the stack stands on `main` (4 December 2026).** Files are received, archived and recorded
+> as messages (SFTP gateway, mailboxes, remote servers, `POST /messages`), and the console and the
+> command line work. **Processing is in review**: the worker's pipeline (#316, #319), the queues
+> and the database schema it runs on (#318, #237). Until they are merged, a message stays
+> `received`, and the sections on queues, dead letters and replay describe what comes with them.
+
+## Every day
+
+1. **The services are up**: `docker compose ps` shows every service `healthy` (below).
+2. **No message waits for a person**: in the console, *Messages*, filter on the state `failed`.
+3. **No alert is open** (once the alerts run, #276): the dashboards, or wherever the alerts are
+   sent.
+4. **During the pilot, the comparison of the day** is clean ([below](#comparing-with-the-provider-during-the-pilot)).
+5. **The backup of the night** is there, and the one of the week was restored somewhere
+   ([below](#backups-and-restore)).
+
+## Health of the services and their logs
+
+On `main`.
+
+```bash
+docker compose ps                                   # every service: running and healthy
+curl -s http://127.0.0.1:8080/api/healthz          # {"status":"ok","service":"api"}
+curl -s http://127.0.0.1:8080/api/readyz           # 503 while the database cannot be reached
+docker compose logs --since 1h api                  # the last hour of one service
+docker compose logs -f worker connectors            # follow several
+```
+
+- **`healthz`** says the process answers; **`readyz`** says it can work (its database is
+  reachable). The proxy routes only `/api`, `/mcp` and the console: the other services are
+  checked by Compose itself, which runs each one's health check (`docker compose ps`).
+- **Logs are JSON lines**, one per event, with `level`, `msg` and `service`, and a request id on
+  every request. Errors are at `level: "error"`. To find the lines of one request or message:
+
+  ```bash
+  docker compose logs --no-log-prefix api | grep '"level":"error"'
+  docker compose logs --no-log-prefix api connectors | grep 01900000-0000-7000-8000-000000000042
+  ```
+
+- Since #277, every line of every service that handles a message carries its
+  `messageId` and the trace id (`traceparent`) that follows it across services, so one `grep`
+  gives the whole path of a message.
+- A service that stays `unhealthy`: [troubleshooting](troubleshooting.md#the-compose-stack).
+
+## Dashboards and alerts
+
+On `main`: metrics (#277) and the dashboards, alert rules and Prometheus configuration (#276), in
+`infra/observability`. Compose does not run Prometheus or Grafana: you add them.
+
+1. Set `METRICS_PORT=9464` on the services (an override file of `compose.yaml`); the port stays on
+   the internal network.
+2. Run Prometheus on the same network with `infra/observability/prometheus/prometheus.yml` and
+   `alerts.yml`; it finds every replica through the DNS of Compose.
+3. In Grafana, add that Prometheus, then import the two dashboards of
+   `infra/observability/grafana` (services, messages).
+
+| Alert | What it means | What to do |
+| --- | --- | --- |
+| `LibrediServiceDown` (critical) | No replica of a service has answered for 2 minutes | `docker compose ps`, `docker compose logs <service>`; restart it with `docker compose up --detach <service>`. If it fails again at start, the reason is in the last log lines |
+| `LibrediQueueStuck` (critical) | The oldest job of a queue has waited more than 10 minutes | [A queue that does not drain](#a-queue-that-does-not-drain) |
+| `LibrediMessagesFailed` | Messages are `failed` and wait for a person | [A failed message](#a-failed-message-and-replay) |
+| `LibrediJobsFailing` | More than 10 % of the jobs of a queue are retried or dead-lettered | The worker's logs, by message id: a partner server down (retries will pass), or a bug (they will not) |
+| `LibrediJobsDeadLettered` | Jobs failed on their last attempt | [The dead-letter queue](#the-dead-letter-queue) |
+| `LibrediAcknowledgementsOverdue` | A partner did not acknowledge an interchange in time (CONTRL, APERAK, MDN) | Check with the partner that it received the file; resend if needed. The message stays `delivered` |
+| `LibrediServerErrors` | A service answers more than 5 % of its requests with an error | Its logs, by request id |
+
+Thresholds are starting points: tune them in `alerts.yml` to your traffic. The rule that sends an
+alert by email or signed webhook, once per incident, is the `@libredi/alerts` package (#281, on
+`main`); their delivery by the connectors (#360) and their settings per environment (#336) are in
+review.
+
+## A queue that does not drain
+
+In review with the pipeline (#319 creates the queues `messages`, `connectors_deliver` and
+`worker_events`; the [architecture](architecture.md) says who reads each).
+
+```bash
+docker compose exec postgres psql -U libredi -d libredi -c "SELECT queue_name, queue_length, oldest_msg_age_sec FROM pgmq.metrics_all();"
+```
+
+| The queue | Likely cause | What to do |
+| --- | --- | --- |
+| `messages` grows | No worker runs, or the workers cannot keep up | `docker compose ps worker`; add replicas: `docker compose up --detach --scale worker=4` |
+| `connectors_deliver` grows | No connector runs, or a destination does not answer (retries) | `docker compose logs connectors`: an endpoint that refuses or times out |
+| `worker_events` grows | The worker does not read results | As for `messages` |
+| One job is read again and again | A job that outlasts its lease, or a poison job | It reaches the dead-letter queue after its last attempt, and a poison job at once (#312, in `@libredi/queue`) |
+
+The same query lists the dead-letter queues (`messages_dlq`, `worker_events_dlq`,
+`connectors_deliver_dlq`): **a `_dlq` whose `queue_length` is not 0 is the one to look at**
+([below](#the-dead-letter-queue)).
+
+A replica can be killed at any time: an abandoned job comes back once its lease expires, and its
+step is idempotent.
+
+## The dead-letter queue
+
+Each queue has one, where a job goes after its last attempt or when it cannot be read. A letter is
+`{id, message, reason, attempts}`: the id of the job in its queue, the job itself, why it failed
+and how many times it was tried. Its `id` is a string, in the connectors (Go) as in the worker
+(TypeScript), as #312 decides. On `main`, the connectors write `connectors_deliver_dlq`; the
+worker's queues come with #319, named `<queue>_dlq` as in `@libredi/queue` since #312.
+
+**Inspect** the letters (the table of a pgmq queue is `pgmq.q_<queue>`):
+
+```bash
+docker compose exec postgres psql -U libredi -d libredi -c "SELECT msg_id, enqueued_at, message->>'reason' AS reason, message->>'attempts' AS attempts FROM pgmq.q_connectors_deliver_dlq ORDER BY msg_id;"
+docker compose exec postgres psql -U libredi -d libredi -c "SELECT jsonb_pretty(message) FROM pgmq.q_connectors_deliver_dlq WHERE msg_id = 42;"
+```
+
+**Fix the cause first**: the reason says what failed (a refused password, a host key that
+changed, a folder that does not exist). Sending the job again before that only fills the queue
+again.
+
+> **Warning: look at the state of the message before sending a delivery again.** When a
+> delivery fails for good, the connectors report it and the worker moves the message to `failed`.
+> A delivery sent again from the dead-letter queue then reaches the ERP, but **the message stays
+> `failed`** (the worker applies a delivery only to a `mapped` message), and a later replay would
+> **deliver the file a second time**. So:
+>
+> - the message is still **`mapped`** (the connector stopped before it could report, for
+>   example): send the letter again, below;
+> - the message is **`failed`**: do not send the letter again. Fix the cause, then **replay the
+>   message** ([below](#a-failed-message-and-replay)); the pipeline sends a new delivery, and the
+>   state stays true. Delete the letter once the replay is delivered.
+
+The state of the message of a letter (the database schema comes with #318):
+
+```bash
+docker compose exec postgres psql -U libredi -d libredi -c "SELECT m.id, m.state FROM pgmq.q_connectors_deliver_dlq d JOIN api.messages m ON m.id::text = d.message->'message'->>'messageId' WHERE d.msg_id = 42;"
+```
+
+**Send it again** (redrive), only for a message still `mapped`: `redrive` of `@libredi/queue`
+moves letters back to their queue as new jobs, with their attempts counted from 1, one transaction
+each, so a letter is either back or still dead. The operator's command,
+`libredi-worker redrive <queue>`, comes with the worker (#319); until then, for a letter of the
+connectors, the same in SQL, in one transaction:
+
+```bash
+docker compose exec postgres psql -U libredi -d libredi -v ON_ERROR_STOP=1 -c "BEGIN; SELECT pgmq.send('connectors_deliver', message->'message') FROM pgmq.q_connectors_deliver_dlq WHERE msg_id = 42; SELECT pgmq.delete('connectors_deliver_dlq', 42::bigint); COMMIT;"
+```
+
+What a delivery sent twice does depends on the endpoint:
+
+- **A webhook**: the message id is the idempotency key of the call, so an ERP that checks it
+  imports the file once.
+- **A drop folder or an SFTP server**: there is no key. The connector compares by SHA-256: a file
+  already there with the same content counts as delivered, and a different file under the same
+  name is refused (`CONFLICT`) rather than overwritten.
+
+## A failed message, and replay
+
+On `main`: the console lists messages by state (*Messages*, state `failed`) and shows each one with
+its file, segment by segment, and the panel of its problems in plain language, with the code, the
+segment and what to do (#335); the codes and what to do are in
+[validation errors](validation-errors.md).
+
+1. **Read why it failed**: the problem panel, or `libredi inspect` on the downloaded file:
+
+   ```bash
+   pnpm --filter @libredi/cli libredi inspect ~/Downloads/orders.edi --registry ~/.local/share/libredi/registry
+   ```
+
+2. **Fix the cause**: the partner sends a corrected file (it arrives as a new message), or the
+   mapping or the partner overrides are changed, tested (`libredi test`) and promoted.
+3. **Replay** the message with the current or a chosen mapping version: in review (#271). A replay
+   is recorded in the audit log, produces a new output with its own idempotency key (a corrected
+   file is delivered on purpose), and is refused for a message that is not failed. In production,
+   only promoted mapping versions can be chosen.
+
+## Backups and restore
+
+On `main` (#270). Full reference: [backup and restore](backup.md).
+
+```bash
+scripts/backup.sh --out /backups/libredi-$(date +%F) --archive /var/lib/libredi/archive
+```
+
+- Every night, from cron, with the stack running. Copy the folder off the machine, encrypted, and
+  keep several generations. `.env` is not in it: keep a copy apart (it holds the database password
+  and, with #301, the master keys).
+- Restore (stops at checking without `--yes`):
+
+  ```bash
+  docker compose stop api worker connectors
+  scripts/restore.sh /backups/libredi-2030-10-15 --archive /var/lib/libredi/archive --yes
+  docker compose up --wait
+  ```
+
+- **Restore one backup a week** in another Compose project and check the messages you expect:
+  `COMPOSE_PROJECT_NAME=libredi-restore-test`.
+
+## Upgrades
+
+On `main`: [upgrades and migrations](upgrades.md) (#272) has the policy and the steps.
+
+```bash
+scripts/backup.sh --out /backups/libredi-before-upgrade --archive /var/lib/libredi/archive
+git fetch --tags && git checkout v<version>
+docker compose up --build --wait
+docker compose ps
+```
+
+Read the release notes of every version in between first. The migrations run before the services
+take work, each in one transaction; if a step fails, stop the services, restore the backup and
+start the earlier version again.
+
+## A certificate or a host key
+
+On `main` (#329): the connectors check the certificate of every TLS endpoint (FTPS, SMTPS, IMAPS,
+HTTPS webhooks) and the host key of every SFTP server, every 12 hours. They alert 30, 7 and 1 days
+before expiry, on expiry, on an untrusted certificate and on a host key that is not the pinned one;
+the gauge `libredi_connector_certificate_days_left{endpoint}` shows the days left.
+
+- **A partner's certificate expires**: ask the partner for the new one, and its date of change.
+  Nothing to change on our side for a certificate signed by a trusted authority.
+- **A host key changed**: confirm with the partner, by another channel than the connection itself,
+  that it changed the key on purpose, and get its fingerprint; then put the new fingerprint in the
+  endpoint's settings. A key that changed without notice may be an attack: the transfers to that
+  endpoint stop until the fingerprint is updated.
+- Uploading our own certificates and rotating them (AS2) is not built yet.
+
+## API tokens
+
+On `main` (#264). Roles: viewer, operator, admin. A token expires after 90 days unless asked
+otherwise (up to 3,650). Tokens are kept in memory until the PostgreSQL storage (#327, in review):
+**restarting the api forgets every token** but the bootstrap one of `.env`, which works again for
+24 hours. Until then, run one api replica and recreate the tokens after a restart.
+
+**Rotate a token**: create the new one, give it to its user or program, then revoke the old one.
+
+```bash
+curl -s -H "Authorization: Bearer $ADMIN_TOKEN" -H 'content-type: application/json' \
+  -d '{"name":"erp import 2030-12","role":"operator","expiresInDays":90}' \
+  http://127.0.0.1:8080/api/tokens        # the secret is in this answer only
+curl -s -H "Authorization: Bearer $ADMIN_TOKEN" http://127.0.0.1:8080/api/tokens
+curl -s -X DELETE -H "Authorization: Bearer $ADMIN_TOKEN" http://127.0.0.1:8080/api/tokens/<id>
+```
+
+The console does the same on its *API tokens* page. The last active admin token cannot be revoked.
+
+**Every admin token is lost, or expired**: write a new bootstrap token and restart the api, then
+create your own admin token with it at once (the bootstrap token stops working when you do).
+
+```bash
+scripts/new-admin-token.sh
+docker compose up --detach api
+grep LIBREDI_ADMIN_TOKEN .env
+```
+
+## The master key of the secrets
+
+On `main` (#301, the `@libredi/secrets` package): endpoint passwords and keys are sealed with
+envelope encryption under master keys given in `LIBREDI_MASTER_KEYS`, as `id:base64key` pairs
+separated by commas, the first one current. Storing sealed values, and sealing and opening them in
+the services, come next (#147).
+
+- **A new key**: `openssl rand -base64 32`, with an id that says when, such as `2030-12`.
+- **Rotation**:
+  1. Put the new key first and keep the old ones after it:
+     `LIBREDI_MASTER_KEYS=2030-12:<new>,2030-06:<old>`. Values sealed before still open.
+  2. Restart the services that use secrets (`docker compose up --detach api connectors`).
+  3. Seal every stored value again under the new key (`rewrap`); the command belongs to the api
+     and comes with the storage of sealed values (#147).
+  4. Remove the old key from `LIBREDI_MASTER_KEYS` only then, and restart again.
+- **The keys are in `.env`, not in the backups**: a backup without its keys cannot open its
+  secrets. Keep them apart from the backups, as safely.
+
+## Comparing with the provider during the pilot
+
+On `main` (#302): `libredi compare`; the criteria and what is done with a difference are in the
+[pilot exit criteria](pilot-exit-criteria.md) (draft).
+
+```bash
+pnpm --filter @libredi/cli libredi compare libredi/2030-10-15/ provider/2030-10-15/ \
+  --flow flows/supplier-invoices/flow.yaml --pair-by header.INVOICE_NO \
+  --sort line=LINE --json > reports/supplier-invoices/2030-10-15.json
+echo $?   # 0 identical, 1 differences, 2 to 4: the comparison itself did not run
+```
+
+- Each day, the ERP files of the day from both sides, in two folders, one comparison per flow.
+- **Keep every JSON report**: they are the evidence at the end of the pilot.
+- A difference is fixed (a mapping, an override, a format) or explained and accepted in the log of
+  differences, with its reason. `--sort` and `--ignore` are rules of the pilot, each written with
+  its reason.
+
+## Not covered yet
+
+Monitoring of the disk and of PostgreSQL itself (use your usual tools), several machines, and the
+hosted offer.

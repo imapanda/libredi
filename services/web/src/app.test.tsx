@@ -83,7 +83,7 @@ describe("sign-in", () => {
 });
 
 describe("role-aware navigation", () => {
-  it("shows a viewer the dashboard only", async () => {
+  it("shows a viewer the dashboard and the mappings", async () => {
     const api = fakeApi();
     renderApp(api);
     await signIn(api.add("reader", "viewer"));
@@ -92,7 +92,7 @@ describe("role-aware navigation", () => {
       within(nav)
         .getAllByRole("link")
         .map((link) => link.textContent),
-    ).toEqual(["Dashboard", "Messages", "Partners", "Endpoints", "Flows"]);
+    ).toEqual(["Dashboard", "Messages", "Partners", "Endpoints", "Flows", "Mappings", "Alerts"]);
   });
 
   it("shows an administrator the API tokens too", async () => {
@@ -104,7 +104,18 @@ describe("role-aware navigation", () => {
       within(nav)
         .getAllByRole("link")
         .map((link) => link.textContent),
-    ).toEqual(["Dashboard", "Messages", "Partners", "Endpoints", "Flows", "API tokens"]);
+    ).toEqual([
+      "Dashboard",
+      "Messages",
+      "Partners",
+      "Endpoints",
+      "Flows",
+      "Mappings",
+      "Alerts",
+      "Audit log",
+      "Usage",
+      "API tokens",
+    ]);
   });
 
   it("tells a non-administrator who opens /tokens directly that it is not for them", async () => {
@@ -449,9 +460,16 @@ describe("configuration screens", () => {
     expect(api.config.flows[0]?.mappings).toEqual([{ mappingId: "7", version: 2 }]);
 
     await user.click(
-      screen.getByRole("button", { name: "Promote the flow “broken orders” to production" }),
+      screen.getByRole("link", { name: "Review the flow “broken orders” and promote it" }),
     );
-    const refusal = await screen.findByText("Promotion refused, nothing was changed:");
+    expect(
+      await screen.findByText("This flow is not in production yet: the promotion creates it."),
+    ).toBeTruthy();
+    // The checks run at once, and show why the promotion would be refused; the button waits.
+    const refusal = await screen.findByText("The promotion would be refused:");
+    expect(
+      (screen.getByRole("button", { name: "Promote to production" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
     const block = refusal.closest("[role=alert]") as HTMLElement;
     expect(
       within(block).getByText("Mapping “orders in”: the fixture “one line” fails."),
@@ -470,6 +488,201 @@ describe("configuration screens", () => {
       await screen.findByText("Flows reach production by promotion from test only."),
     ).toBeTruthy();
     expect(screen.queryByRole("button", { name: "New flow" })).toBeNull();
+  });
+});
+
+describe("alerts", () => {
+  it("shows the settings to anyone signed in, read-only below admin", async () => {
+    const api = fakeApi();
+    renderApp(api, "/alerts");
+    await signIn(api.add("reader", "viewer"));
+    expect(await screen.findByRole("heading", { name: "Alerts" })).toBeTruthy();
+    expect(await screen.findByText("No channel yet: alerts go nowhere.")).toBeTruthy();
+    expect((screen.getByLabelText("A message failed") as HTMLInputElement).checked).toBe(true);
+    // Disabled through its fieldset: the property stays false, the state does not.
+    expect(screen.getByLabelText("A message failed").matches(":disabled")).toBe(true);
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Send a test alert" })).toBeNull();
+  });
+
+  it("saves channels, keeps a webhook secret it never shows, and sends a test alert", async () => {
+    const api = fakeApi();
+    renderApp(api, "/alerts");
+    const user = await signIn(api.add("root", "admin"));
+    await screen.findByText("No channel yet: alerts go nowhere.");
+    expect(
+      (screen.getByRole("button", { name: "Send a test alert" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+
+    await user.clear(screen.getByLabelText("A message stays in a step for (minutes)"));
+    await user.type(
+      screen.getByLabelText("A delivered message has no acknowledgement after (minutes)"),
+      "120",
+    );
+    await user.clear(screen.getByLabelText("Address of the console, which alerts link to"));
+    await user.type(
+      screen.getByLabelText("Address of the console, which alerts link to"),
+      "https://libredi.example.com",
+    );
+    await user.click(screen.getByRole("button", { name: "Add an email channel" }));
+    await user.type(
+      screen.getByLabelText("Addresses, one per line"),
+      "ops@example.com{Enter}edi@example.com",
+    );
+    await user.click(screen.getByRole("button", { name: "Add a webhook" }));
+    await user.type(screen.getByLabelText("Webhook URL"), "https://hooks.example.com/libredi");
+    await user.type(screen.getByLabelText("Signing secret"), "s".repeat(32));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(await screen.findByText("The alert settings are saved.")).toBeTruthy();
+    expect(api.config.alertUpdates.at(-1)).toEqual({
+      failed: true,
+      stuckAfterMinutes: null,
+      acknowledgementWithinMinutes: 120,
+      consoleUrl: "https://libredi.example.com",
+      channels: [
+        { type: "email", to: ["ops@example.com", "edi@example.com"] },
+        { type: "webhook", url: "https://hooks.example.com/libredi", secret: "s".repeat(32) },
+      ],
+    });
+    // The form starts over from what was saved: the secret field is empty, and says it is kept.
+    expect((screen.getByLabelText("Signing secret") as HTMLInputElement).value).toBe("");
+    expect(screen.getByText("A secret is saved. Leave the field empty to keep it.")).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(api.config.alertUpdates).toHaveLength(2));
+    expect(api.config.alertUpdates[1]?.channels[1]).toEqual({
+      type: "webhook",
+      url: "https://hooks.example.com/libredi",
+    });
+
+    await user.click(screen.getByRole("button", { name: "Send a test alert" }));
+    expect(await screen.findByText("A test alert is on its way (channels: 2).")).toBeTruthy();
+    expect(api.calls).toContain("POST /api/environments/production/alert-settings/test");
+  });
+
+  it("shows why the api refuses the settings", async () => {
+    const api = fakeApi();
+    renderApp(api, "/alerts");
+    const user = await signIn(api.add("root", "admin"));
+    await screen.findByText("No channel yet: alerts go nowhere.");
+    await user.click(screen.getByRole("button", { name: "Add a webhook" }));
+    await user.type(screen.getByLabelText("Webhook URL"), "https://hooks.example.com/libredi");
+    // The browser would refuse an empty required secret; the api is the one that decides.
+    screen.getByLabelText("Signing secret").removeAttribute("required");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    expect((await screen.findByRole("alert")).textContent).toMatch(/a new webhook needs a secret/);
+    expect(api.config.alerts.size).toBe(0);
+  });
+
+  it("edits each environment apart", async () => {
+    const api = fakeApi();
+    api.config.alerts.set("test", {
+      environment: "test",
+      failed: false,
+      stuckAfterMinutes: null,
+      acknowledgementWithinMinutes: null,
+      consoleUrl: "http://localhost:8080",
+      channels: [{ type: "email", to: ["dev@example.com"] }],
+    });
+    renderApp(api, "/alerts");
+    const user = await signIn(api.add("root", "admin"));
+    expect(
+      await screen.findByRole("heading", { name: "Alerts of the production environment" }),
+    ).toBeTruthy();
+    await user.selectOptions(screen.getByLabelText("Environment"), "test");
+    expect(
+      await screen.findByRole("heading", { name: "Alerts of the test environment" }),
+    ).toBeTruthy();
+    expect((screen.getByLabelText("Addresses, one per line") as HTMLTextAreaElement).value).toBe(
+      "dev@example.com",
+    );
+    expect((screen.getByLabelText("A message failed") as HTMLInputElement).checked).toBe(false);
+  });
+});
+
+describe("audit log", () => {
+  const entry = (n: number, fields: object = {}) => ({
+    id: `01900000-0000-7000-8000-${String(n).padStart(12, "0")}`,
+    at: "2026-12-01T03:00:00.000Z",
+    tokenId: "0000000000000001",
+    tokenName: "root",
+    role: "admin" as const,
+    via: "console" as const,
+    action: "partner.create" as const,
+    environment: null,
+    targetType: "partner",
+    targetId: String(n),
+    outcome: "success" as const,
+    details: { name: `Partner ${n}` },
+    ...fields,
+  });
+
+  it("shows administrators who changed what, with the facts of each entry", async () => {
+    const api = fakeApi();
+    api.config.audit.push(
+      entry(1),
+      entry(2, {
+        action: "flow.promote",
+        environment: "test",
+        targetType: "flow",
+        outcome: "refused",
+        details: { failingFixtures: 1, versions: ["m1@2", "m2@1"] },
+      }),
+      entry(3, {
+        via: "mcp",
+        tokenName: "assistant",
+        role: "viewer",
+        action: "mcp.call",
+        targetType: "route",
+        targetId: "GET /messages",
+        details: {
+          tool: "list_messages",
+          status: 200,
+          query: { environment: "production", limit: "20" },
+        },
+      }),
+    );
+    renderApp(api, "/audit");
+    await signIn(api.add("root", "admin"));
+    expect(await screen.findByRole("heading", { name: "Audit log" })).toBeTruthy();
+    const rows = await screen.findAllByRole("row");
+    // The header row, then the newest entry first.
+    expect(within(rows[1] as HTMLElement).getByText("Call through the MCP server")).toBeTruthy();
+    expect(within(rows[1] as HTMLElement).getByText("MCP server")).toBeTruthy();
+    expect(within(rows[1] as HTMLElement).getByText("query.limit: 20")).toBeTruthy();
+    expect(within(rows[2] as HTMLElement).getByText("Refused")).toBeTruthy();
+    expect(within(rows[2] as HTMLElement).getByText("versions: m1@2, m2@1")).toBeTruthy();
+    expect(within(rows[3] as HTMLElement).getByText("name: Partner 1")).toBeTruthy();
+    // The console says so on every call, for the audit log.
+    expect(api.clients.every((client) => client === "console" || client === null)).toBe(true);
+    expect(api.clients).toContain("console");
+  });
+
+  it("filters by action and loads older entries a page at a time", async () => {
+    const api = fakeApi();
+    for (let n = 1; n <= 60; n++) api.config.audit.push(entry(n));
+    api.config.audit.push(entry(61, { action: "token.revoke", targetType: "token" }));
+    renderApp(api, "/audit");
+    const user = await signIn(api.add("root", "admin"));
+    expect(await screen.findByText("Entries shown: 50.")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Show more" }));
+    expect(await screen.findByText("Entries shown: 61.")).toBeTruthy();
+
+    await user.selectOptions(screen.getByLabelText("Action"), "token.revoke");
+    await user.click(screen.getByRole("button", { name: "Show" }));
+    expect(await screen.findByText("Entries shown: 1.")).toBeTruthy();
+    expect(api.calls.at(-1)).toBe("GET /api/audit?limit=50&action=token.revoke");
+  });
+
+  it("is not offered below administrator, and the api refuses it", async () => {
+    const api = fakeApi();
+    renderApp(api, "/audit");
+    await signIn(api.add("reader", "viewer"));
+    expect((await screen.findByRole("alert")).textContent).toMatch(
+      /The audit log could not be loaded/,
+    );
+    expect(screen.queryByRole("link", { name: "Audit log" })).toBeNull();
   });
 });
 
@@ -492,11 +705,13 @@ describe("message detail", () => {
       screen.getByText("Recorded as a duplicate: not processed.", { exact: false }),
     ).toBeTruthy();
     const table = await screen.findByRole("table", { name: "File as received" });
+    // The UNB of this file lacks its mandatory elements: the error panel marks its row.
+    await screen.findByText(/^Errors: /);
     expect(
       within(table)
         .getAllByRole("row")
         .map((row) => row.textContent),
-    ).toEqual(["SegmentByteText", "10UNB+UNOC:3+A+B'", "215UNZ+0+1'"]);
+    ).toEqual(["SegmentByteText", "1⚠Has a problem0UNB+UNOC:3+A+B'", "215UNZ+0+1'"]);
 
     await user.click(screen.getByRole("link", { name: original }));
     expect(await screen.findByRole("heading", { name: "first.edi", level: 1 })).toBeTruthy();
@@ -525,6 +740,170 @@ describe("message detail", () => {
     await signIn(api.add("reader", "viewer"));
     expect((await screen.findByRole("alert")).textContent).toMatch(
       /^The message could not be loaded\./,
+    );
+  });
+});
+
+describe("promotion screen", () => {
+  it("shows what the promotion changes in production, then promotes", async () => {
+    const api = fakeApi();
+    const stamp = { createdAt: "2026-11-01T10:00:00.000Z", updatedAt: "2026-11-01T10:00:00.000Z" };
+    api.config.mappings.push({
+      id: "7",
+      name: "orders in",
+      latestVersion: 3,
+      createdAt: stamp.createdAt,
+    });
+    const base = {
+      partnerId: "1",
+      name: "Orders",
+      direction: "inbound" as const,
+      syntax: "edifact" as const,
+      messageType: "ORDERS",
+      messageVersion: "D96A",
+      associationCode: "",
+      sourceEndpointId: null,
+      destinationEndpointId: null,
+      acknowledgement: "none" as const,
+      settings: {},
+      enabled: true,
+      ...stamp,
+    };
+    api.config.flows.push(
+      {
+        ...base,
+        id: "10",
+        environment: "test",
+        validation: "lenient",
+        mappings: [{ mappingId: "7", version: 3 }],
+      },
+      {
+        ...base,
+        id: "20",
+        environment: "production",
+        validation: "strict",
+        mappings: [{ mappingId: "7", version: 2 }],
+      },
+    );
+    api.config.versions.set("7@2", {
+      fields: {
+        number: { expression: "documentNumber", confidence: "high" },
+        date: { expression: "issueDate" },
+      },
+    });
+    api.config.versions.set("7@3", {
+      fields: {
+        number: { expression: "documentNumber", confidence: "medium" },
+        buyer: { expression: "buyer" },
+      },
+    });
+    renderApp(api, "/flows/10/promotion");
+    const user = await signIn(api.add("root", "admin"));
+    expect(await screen.findByRole("heading", { name: "Promote “Orders”", level: 1 })).toBeTruthy();
+    const fields = await screen.findByRole("table", { name: "Mapping “orders in”" });
+    expect(
+      within(fields)
+        .getAllByRole("row")
+        .map((r) => r.textContent),
+    ).toEqual([
+      "Output fieldChangeProduction nowAfter the promotionConfidence",
+      "numberChangeddocumentNumberdocumentNumberhigh → medium",
+      "buyerAddedbuyernot stated",
+      "dateRemovedissueDatenot stated",
+    ]);
+    expect(await screen.findByText(/Every fixture passes/)).toBeTruthy();
+    expect(screen.getByText("2 differences with production.")).toBeTruthy();
+    const table = screen.getByRole("table", { name: "Differences between test and production" });
+    const row = (field: string) =>
+      within(table).getByRole("rowheader", { name: field }).closest("tr");
+    expect(row("Mappings")?.textContent).toBe("Mappingsorders in v2orders in v3Changes");
+    expect(row("Validation")?.textContent).toBe("Validationstrictlenient" + "Changes");
+    expect(row("Name")?.textContent).toContain("Same");
+
+    vi.spyOn(globalThis, "confirm").mockReturnValue(true);
+    await user.click(screen.getByRole("button", { name: "Promote to production" }));
+    expect(await screen.findByText("Promoted: production now uses this flow.")).toBeTruthy();
+    expect(api.calls).toContain("POST /api/environments/test/flows/10/promotion");
+  });
+
+  it("lets a viewer see the differences, without the promote button", async () => {
+    const api = fakeApi();
+    const stamp = { createdAt: "2026-11-01T10:00:00.000Z", updatedAt: "2026-11-01T10:00:00.000Z" };
+    api.config.flows.push({
+      id: "10",
+      environment: "test",
+      partnerId: "1",
+      name: "Orders",
+      direction: "inbound",
+      syntax: "edifact",
+      messageType: "ORDERS",
+      messageVersion: "D96A",
+      associationCode: "",
+      sourceEndpointId: null,
+      destinationEndpointId: null,
+      validation: "strict",
+      acknowledgement: "none",
+      settings: {},
+      enabled: true,
+      mappings: [],
+      ...stamp,
+    });
+    renderApp(api, "/flows/10/promotion");
+    await signIn(api.add("reader", "viewer"));
+    expect(
+      await screen.findByRole("table", { name: "Differences between test and production" }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Promote to production" })).toBeNull();
+  });
+});
+
+describe("usage (#177)", () => {
+  it("shows the counters of a period, with the cost of 1,000 messages", async () => {
+    const api = fakeApi();
+    const zero = { duplicates: 0, delivered: 0, failed: 0, translations: 0 };
+    api.config.usage = [
+      {
+        ...zero,
+        day: "2026-11-30",
+        environment: "production",
+        direction: "inbound",
+        received: 4,
+        archivedBytes: 2_000_000,
+        translationMs: 800,
+      },
+      {
+        ...zero,
+        day: "2026-12-01",
+        environment: "test",
+        direction: "outbound",
+        received: 1,
+        archivedBytes: 500_000,
+        translationMs: 200,
+      },
+    ];
+    renderApp(api, "/usage");
+    const user = await signIn(api.add("root", "admin"));
+    expect(await screen.findByRole("heading", { name: "Usage", level: 1 })).toBeTruthy();
+    expect(
+      await screen.findByText(
+        "For 1,000 messages received: 500 MB archived, 200 sec of translation.",
+      ),
+    ).toBeTruthy();
+    const table = screen.getByRole("table", { name: "Usage" });
+    const rows = within(table).getAllByRole("row");
+    expect(rows.map((row) => row.textContent)).toEqual([
+      "DayEnvironmentDirectionReceivedDuplicatesDeliveredFailedArchivedTranslation",
+      "2026-11-30ProductionInbound40002 MB0.8 sec",
+      "2026-12-01TestOutbound10000.5 MB0.2 sec",
+      "Total50002.5 MB1 sec",
+    ]);
+    await user.clear(screen.getByLabelText("From"));
+    await user.type(screen.getByLabelText("From"), "2026-11-01");
+    await user.clear(screen.getByLabelText("To (included)"));
+    await user.type(screen.getByLabelText("To (included)"), "2026-11-30");
+    await user.click(screen.getByRole("button", { name: "Show" }));
+    await waitFor(() =>
+      expect(api.calls).toContain("GET /api/usage?from=2026-11-01&to=2026-11-30"),
     );
   });
 });

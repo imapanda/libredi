@@ -40,6 +40,17 @@ import {
   type Translator,
 } from "./ports.ts";
 
+/**
+ * The message a job is about. Every job of the pipeline is (its job types keep the default
+ * `messageId: "required"`, so the queue refuses one without it); a job without one is never retried.
+ */
+function messageIdOf(job: Job): string {
+  if (job.messageId === undefined) {
+    throw new PermanentError(`${job.type} is about a message, and this one names none`);
+  }
+  return job.messageId;
+}
+
 /*
  * The steps of a message, one job each, as `libredi convert` does them in one go:
  *
@@ -138,7 +149,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
     const job: Job = {
       type,
       version: 1,
-      messageId: from.messageId,
+      messageId: messageIdOf(from),
       environment: from.environment,
       ...(from.correlationId === undefined ? {} : { correlationId: from.correlationId }),
       ...(from.traceparent === undefined ? {} : { traceparent: from.traceparent }),
@@ -164,7 +175,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
     client: SqlClient,
     job: Job,
   ): Promise<{ message: StoredMessage; flow: Flow }> {
-    const message = await store.get(client, job.messageId);
+    const message = await store.get(client, messageIdOf(job));
     if (message === undefined) throw new PermanentError(`message ${job.messageId} is not known`);
     const flow = await flows.get(message.flowId);
     if (flow === undefined)
@@ -386,7 +397,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
     sendJob(client, deliverJobs, DELIVER_QUEUE, {
       type: "transport.deliver",
       version: 1,
-      messageId: job.messageId,
+      messageId: messageIdOf(job),
       environment: job.environment,
       ...(job.correlationId === undefined ? {} : { correlationId: job.correlationId }),
       ...(job.traceparent === undefined ? {} : { traceparent: job.traceparent }),
@@ -520,7 +531,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
    * when it names nothing that was sent.
    */
   async function receiveContrl(job: Job, client: SqlClient): Promise<void> {
-    const contrlMessage = await store.get(client, job.messageId);
+    const contrlMessage = await store.get(client, messageIdOf(job));
     if (contrlMessage === undefined)
       throw new PermanentError(`message ${job.messageId} is not known`);
     if (contrlMessage.state !== "received") return;
@@ -610,7 +621,7 @@ export function createEventHandler(
   return async (job: Job, client: SqlClient, _delivery: Delivery): Promise<void> => {
     if (job.type !== "transport.result")
       throw new PermanentError(`the worker has no handler for ${job.type}`);
-    const message = await store.get(client, job.messageId);
+    const message = await store.get(client, messageIdOf(job));
     if (message === undefined) throw new PermanentError(`message ${job.messageId} is not known`);
     const result = job.payload as {
       archiveSha256: string;

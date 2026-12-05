@@ -2,22 +2,13 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://libredi.org/contracts/alerts/alert-event.schema.json",
   "title": "AlertEvent",
-  "description": "What Libredi sends when a message needs attention: the body of a webhook alert, and the facts an email alert is written from. One event per incident; an incident is one message entering a state that alerts, at one moment.",
+  "description": "What Libredi sends when something needs attention: the body of a webhook alert, and the facts an email alert is written from. One event per incident. The envelope is the same for every incident; the subject is either a message (a message entering a state that alerts, at one moment) or an endpoint (a certificate that expires or is not trusted, an SFTP host key that changed).",
   "type": "object",
-  "required": [
-    "type",
-    "version",
-    "id",
-    "kind",
-    "environment",
-    "messageId",
-    "state",
-    "since",
-    "link",
-    "summary"
-  ],
+  "required": ["type", "version", "id", "kind", "environment", "since", "link", "summary"],
   "properties": {
-    "type": { "const": "libredi.alert" },
+    "type": {
+      "const": "libredi.alert"
+    },
     "version": {
       "description": "The version of this schema. A receiver that does not know it should still show summary and link.",
       "const": 1
@@ -28,42 +19,27 @@
       "pattern": "^[0-9a-f]{64}$"
     },
     "kind": {
-      "description": "failed: the message moved to failed. stuck: it has stayed in a step of processing for longer than the environment allows. missing-acknowledgement: it was delivered and no acknowledgement (CONTRL, MDN) came back in time.",
-      "enum": ["failed", "stuck", "missing-acknowledgement"]
+      "description": "What happened; it says which subject the event has. For a message: failed (it moved to failed), stuck (it has stayed in a step of processing for longer than the environment allows), missing-acknowledgement (it was delivered and no acknowledgement, CONTRL or MDN, came back in time). For an endpoint: certificate-expiring (its certificate expires in 30, 7 or 1 days), certificate-expired, certificate-untrusted (its certificate is not trusted: unknown authority, wrong name, revoked), host-key-changed (the SFTP server presented a host key other than the one pinned).",
+      "enum": [
+        "failed",
+        "stuck",
+        "missing-acknowledgement",
+        "certificate-expiring",
+        "certificate-expired",
+        "certificate-untrusted",
+        "host-key-changed"
+      ]
     },
-    "environment": { "enum": ["test", "production"] },
-    "messageId": { "type": "string", "format": "uuid" },
-    "state": {
-      "description": "The state of the message when the incident was found.",
-      "enum": ["received", "parsed", "validated", "mapped", "delivered", "failed"]
+    "environment": {
+      "enum": ["test", "production"]
     },
     "since": {
-      "description": "When the message entered that state.",
+      "description": "When the incident started: for a message, when it entered its state; for an endpoint, when the problem was found.",
       "type": "string",
       "format": "date-time"
     },
-    "partner": {
-      "description": "The name of the partner, when the message is known to come from or go to one.",
-      "type": "string",
-      "maxLength": 200
-    },
-    "reference": {
-      "description": "The interchange or document reference of the message, when it has one.",
-      "type": "string",
-      "maxLength": 200
-    },
-    "error": {
-      "description": "Why it failed, for kind failed: the code and the message in plain language.",
-      "type": "object",
-      "required": ["code", "message"],
-      "properties": {
-        "code": { "type": "string", "maxLength": 100 },
-        "message": { "type": "string", "maxLength": 2000 }
-      },
-      "additionalProperties": false
-    },
     "link": {
-      "description": "The message in the console.",
+      "description": "The message or the endpoint in the console.",
       "type": "string",
       "format": "uri",
       "pattern": "^https?://"
@@ -74,5 +50,89 @@
       "maxLength": 300
     }
   },
-  "additionalProperties": false
+  "oneOf": [
+    {
+      "title": "MessageAlertEvent",
+      "description": "An incident of a message.",
+      "type": "object",
+      "required": ["kind", "messageId", "state"],
+      "properties": {
+        "kind": {
+          "enum": ["failed", "stuck", "missing-acknowledgement"]
+        },
+        "messageId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "state": {
+          "description": "The state of the message when the incident was found.",
+          "enum": ["received", "parsed", "validated", "mapped", "delivered", "failed"]
+        },
+        "partner": {
+          "description": "The name of the partner, when the message is known to come from or go to one.",
+          "type": "string",
+          "maxLength": 200
+        },
+        "reference": {
+          "description": "The interchange or document reference of the message, when it has one.",
+          "type": "string",
+          "maxLength": 200
+        },
+        "error": {
+          "description": "Why it failed, for kind failed: the code and the message in plain language.",
+          "type": "object",
+          "required": ["code", "message"],
+          "properties": {
+            "code": {
+              "type": "string",
+              "maxLength": 100
+            },
+            "message": {
+              "type": "string",
+              "maxLength": 2000
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "title": "EndpointAlertEvent",
+      "description": "An incident of an endpoint: it has no message and no state.",
+      "type": "object",
+      "required": ["kind", "endpointId"],
+      "properties": {
+        "kind": {
+          "enum": [
+            "certificate-expiring",
+            "certificate-expired",
+            "certificate-untrusted",
+            "host-key-changed"
+          ]
+        },
+        "endpointId": {
+          "description": "The endpoint, by its name in the configuration.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "notAfter": {
+          "description": "When the certificate expires, or expired.",
+          "type": "string",
+          "format": "date-time"
+        },
+        "daysLeft": {
+          "description": "Whole days until notAfter, for certificate-expiring.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "hostKeyFingerprint": {
+          "description": "The SHA-256 fingerprint of the host key the server presented, for host-key-changed, as OpenSSH prints it.",
+          "type": "string",
+          "pattern": "^SHA256:[A-Za-z0-9+/]{43}$"
+        }
+      }
+    }
+  ],
+  "unevaluatedProperties": false
 }

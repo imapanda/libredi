@@ -163,9 +163,11 @@ Remaining:
 
 ## After 1.0
 
-- **M8 — AS2** (v1.1): spike of our own TypeScript `as2-gateway` against an interop matrix
-  (OpenAS2, phase2, mendelson); then the gateway (or OpenAS2 if the gate fails),
-  certificate management and expiry alerts, MDN sync/async.
+- **M8 — AS2** (v1.1): OpenAS2 as the `as2-gateway`
+  ([ADR 13](adr/0013-as2-gateway.md)): Libredi's own image, configuration generated from its
+  partners and certificates, folders and MDN results in the connectors, supervision of
+  interrupted sends, end-to-end tests with the AS2 test partner (about 8 days); certificate
+  management and expiry alerts.
 - **M9 — French e-invoicing** (v1.2): Factur-X, UBL and CII generation; connector to the
   customer's *plateforme agréée* (AFNOR XP Z12-013 API); invoice enrichment; reception of
   invoices from the platform. Libredi never acts as a platform itself.
