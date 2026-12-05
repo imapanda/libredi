@@ -5,6 +5,7 @@ import fc from "fast-check";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { InvalidJobError, isMessageJob, type Job, JobTypes } from "./jobs.ts";
 import {
+  consume,
   createQueue,
   DEFAULT_RETRY,
   type DeadLetter,
@@ -145,6 +146,33 @@ describe("queues on pgmq", () => {
     await sendJob(db, types, QUEUE, job());
     await db.query("ROLLBACK");
     expect(await count(QUEUE)).toBe(0);
+  });
+
+  it("waits with the wait it is given when the queue is empty, and reads again once it returns", async () => {
+    const stop = new AbortController();
+    const waits: number[] = [];
+    const done: string[] = [];
+    const running = consume(
+      db,
+      types,
+      QUEUE,
+      async (j) => {
+        done.push(j.messageId ?? "");
+      },
+      {
+        signal: stop.signal,
+        idleMs: 60_000,
+        // A job arrives while the consumer waits: the wait ends at once, as a notification would.
+        wait: async (idleMs) => {
+          waits.push(idleMs);
+          if (waits.length === 1) await sendJob(db, types, QUEUE, job(3));
+          else stop.abort();
+        },
+      },
+    );
+    await running;
+    expect(waits).toEqual([60_000, 60_000]);
+    expect(done).toEqual([job(3).messageId]);
   });
 
   it("removes a job its handler did, with what the handler wrote, in one transaction", async () => {

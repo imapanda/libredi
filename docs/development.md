@@ -78,6 +78,7 @@ containers have them.
 | `packages/db` | The PostgreSQL schema as plain SQL migrations (roles and schemas per service, configuration, messages, numbering, audit log) and the runner that applies them, safe with several replicas. See its [README](../packages/db/README.md). |
 | `packages/lifecycle` | The lifecycle of a message: its states and moves as types and data, refused at compile time and at run time. See its [README](../packages/lifecycle/README.md). |
 | `examples/flows` | The reference flows (ORDERS to CSV, CSV to ORDRSP, CSV to DESADV): mappings, ERP formats and fixtures that the CI runs end to end. See its [README](../examples/README.md). |
+| `packages/db` | The PostgreSQL schema as plain SQL migrations (roles and schemas per service, configuration, messages, numbering, audit log) and the runner that applies them, safe with several replicas. See its [README](../packages/db/README.md). |
 | `packages/mapping` | The mapping runner: a pure evaluator of the mappings of `contracts/mapping` (also for the browser preview), and a pool of worker threads that sandboxes it with time, depth, sequence and memory limits. See its [README](../packages/mapping/README.md). |
 | `packages/mcp-local` | The local MCP server over stdio: read-only tools to inspect and validate EDIFACT files, test mappings and explain errors, over the `libredi` commands. See [Local MCP server](mcp-local.md). |
 | `packages/queue` | Jobs on pgmq queues through their SQL API: sends checked against `contracts/jobs`, handlers in one transaction with the removal of their job, retries with backoff, a dead-letter queue and redrive. See its [README](../packages/queue/README.md). |
@@ -139,12 +140,22 @@ changed by an admin, each in the environments of the token. Partners belong to o
 an admin of test never sees nor changes the identifiers that attribute production's files. A
 mapping version is checked against `contracts/mapping` and compiled when it is added, and never
 changes. Flows are edited in `test` only: `POST /environments/test/flows/{id}/promotion` runs the
-fixtures of every mapping of the flow and copies it to `production` (its endpoints and partner
-found there by name, the partner copied there when production has none of that name), or
-answers 422 with the report when a fixture fails or a field has low confidence. Fixtures run in the
-worker threads of `@libredi/mapping/pool` (one worker, 1 s per fixture, 128 MiB), so a
-mapping that loops or fills its heap fails its fixture and the api keeps answering. All of it is
-in memory until the M3 schema lands.
+fixtures of every mapping of the flow and copies it to `production` (its endpoints and partner found
+there by name, the partner copied there when production has none of that name), or answers 422 with
+the report when a fixture fails or a field has low confidence. Fixtures run in the translator, over
+its REST interface, when `TRANSLATOR_URL` is set (such as `http://translator:8080`), and the api
+then runs no mapping itself: it puts the input of each fixture in the archive of `ARCHIVE_DIR`,
+which it must share with the translator, calls `POST /v1/mappings/run` with the mapping and the
+reference of the input, reads the output back from the archive and compares it with the expected
+document. A mapping that fails there (a runaway expression is stopped by the translator) fails its
+fixture, as before. A translator that does not answer (after three tries, `TRANSLATOR_TIMEOUT_MS`,
+10 s, each), is busy, or does not see the same archive makes the promotion, and its check, answer
+**503 with the reason** and promote nothing: it is never a pass and never a silent fall back.
+Without `TRANSLATOR_URL`, fixtures run in the worker threads of `@libredi/mapping/pool` (one worker,
+1 s per fixture, 128 MiB), so a mapping that loops or fills its heap fails its fixture and the api
+keeps answering. `compose.yaml` does not set `TRANSLATOR_URL` yet: the api would have to join the
+`work` network and share an archive volume with the translator. All of it is in memory until the M3
+schema lands.
 `POST /environments/{environment}/endpoints/{id}/test` (operator role) tests the connection to an
 endpoint: the api asks the connectors (`contracts/openapi/connectors.yaml`) and answers their
 diagnosis as is, step by step, within 12 seconds, and records the test in the audit log. The api
