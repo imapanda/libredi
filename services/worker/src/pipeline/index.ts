@@ -1,5 +1,7 @@
 export { acknowledgementSnapshots, refusal } from "./acknowledgements.ts";
+export { alertDeliveryId, alertSenders, isAlertDelivery } from "./alerts.ts";
 export {
+  type AlertResult,
   createEventHandler,
   createPipeline,
   type PipelineDependencies,
