@@ -139,9 +139,19 @@ mapping version is checked against `contracts/mapping` and compiled when it is a
 changes. Flows are edited in `test` only: `POST /environments/test/flows/{id}/promotion` runs the
 fixtures of every mapping of the flow and copies it to `production` (its endpoints found there by
 name), or answers 422 with the report when a fixture fails or a field has low confidence. Fixtures run
-in the worker threads of `@libredi/mapping/pool` (one worker, 1 s per fixture, 128 MiB), so a
-mapping that loops or fills its heap fails its fixture and the api keeps answering. All of it is
-in memory until the M3 schema lands.
+in the translator, over its REST interface, when `TRANSLATOR_URL` is set (such as
+`http://translator:8080`), and the api then runs no mapping itself: it puts the input of each
+fixture in the archive of `ARCHIVE_DIR`, which it must share with the translator, calls
+`POST /v1/mappings/run` with the mapping and the reference of the input, reads the output back from
+the archive and compares it with the expected document. A mapping that fails there (a runaway
+expression is stopped by the translator) fails its fixture, as before. A translator that does not
+answer (after three tries, `TRANSLATOR_TIMEOUT_MS`, 10 s, each), is busy, or does not see the
+same archive makes the promotion, and its check, answer **503 with the reason** and promote
+nothing: it is never a pass and never a silent fall back. Without `TRANSLATOR_URL`, fixtures run in
+the worker threads of `@libredi/mapping/pool` (one worker, 1 s per fixture, 128 MiB), so a mapping
+that loops or fills its heap fails its fixture and the api keeps answering. `compose.yaml` does not
+set `TRANSLATOR_URL` yet: the api would have to join the `work` network and share an archive
+volume with the translator. All of it is in memory until the M3 schema lands.
 `POST /environments/{environment}/endpoints/{id}/test` (operator role) tests the connection to an
 endpoint: the api asks the connectors (`contracts/openapi/connectors.yaml`) and answers their
 diagnosis as is, step by step, within 12 seconds, and records the test in the audit log. The api

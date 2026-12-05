@@ -45,6 +45,15 @@ Nothing partial is written when a mapping fails. A failure of the replica itself
 503) is logged as one JSON line on the standard error, with the `traceparent` of the call when it
 sent a valid one; the answer never says more than the table does.
 
+## Who calls it
+
+The `worker` runs the mappings of the messages through it, and the `api` runs the fixtures of a
+promotion through it when `TRANSLATOR_URL` is set on the api (see the
+[development guide](development.md)): the api puts the input of each fixture in the archive, calls
+`POST /v1/mappings/run` with the mapping, and reads the output back from the same archive, so the two
+must share `ARCHIVE_DIR`. A 503 of the translator is tried again, up to three times, and a
+translator that stays unavailable makes the promotion answer 503 with the reason, never a pass.
+
 ## Settings
 
 | Variable | Default | Meaning |
