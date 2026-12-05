@@ -9,8 +9,12 @@ const SECRET = "w".repeat(32);
 
 async function setup() {
   const tokens = new TokenService(new InMemoryTokenRepository());
-  const admin = (await tokens.create({ name: "root", role: "admin" })).secret;
-  const viewer = (await tokens.create({ name: "assistant", role: "viewer" })).secret;
+  const admin = (
+    await tokens.create({ name: "root", role: "admin", environments: ["test", "production"] })
+  ).secret;
+  const viewer = (
+    await tokens.create({ name: "assistant", role: "viewer", environments: ["test", "production"] })
+  ).secret;
   const audit = new MemoryAuditLog();
   const app = buildApp({ tokens, audit });
   const call = (
@@ -33,7 +37,11 @@ async function setup() {
 describe("the audit log", () => {
   it("records who created and revoked a token, never its secret", async () => {
     const { call, entries } = await setup();
-    const created = await call("POST", "/tokens", { name: "erp job", role: "operator" });
+    const created = await call("POST", "/tokens", {
+      name: "erp job",
+      role: "operator",
+      environments: ["test", "production"],
+    });
     const { token, secret } = created.json();
     await call("DELETE", `/tokens/${token.id}`);
 
@@ -256,5 +264,38 @@ describe("the audit log", () => {
     }
     const page = await log.list({ limit: 10 });
     expect(page.items.map((entry) => entry.targetId)).toEqual(["3", "2"]);
+  });
+
+  it("shows a token the entries of its environments only, and those without one (#274)", async () => {
+    const tokens = new TokenService(new InMemoryTokenRepository());
+    const root = (
+      await tokens.create({ name: "root", role: "admin", environments: ["test", "production"] })
+    ).secret;
+    const testAdmin = (await tokens.create({ name: "test admin", role: "admin" })).secret;
+    const app = buildApp({ tokens, audit: new MemoryAuditLog() });
+    const as = (token: string, method: "GET" | "POST", url: string, payload?: object) =>
+      app.inject({
+        method,
+        url,
+        headers: { authorization: `Bearer ${token}` },
+        ...(payload === undefined ? {} : { payload }),
+      });
+    for (const environment of ["test", "production"]) {
+      await as(root, "POST", `/environments/${environment}/endpoints`, {
+        name: `${environment} drop`,
+        kind: "local-folder",
+        partnerId: null,
+        settings: {},
+      });
+    }
+    await as(root, "POST", "/partners", { name: "Retailer", identifiers: [] });
+    const seen = (await as(testAdmin, "GET", "/audit"))
+      .json()
+      .items.map(
+        (entry: { action: string; environment: string | null }) =>
+          `${entry.action} ${entry.environment}`,
+      );
+    expect(seen).toEqual(["partner.create null", "endpoint.create test"]);
+    expect((await as(root, "GET", "/audit")).json().items).toHaveLength(3);
   });
 });

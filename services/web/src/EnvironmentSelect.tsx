@@ -1,5 +1,6 @@
 import { useId } from "react";
 import { useI18n } from "./i18n/i18n.tsx";
+import { useMe } from "./session.tsx";
 
 export const ENVIRONMENTS = ["test", "production"] as const;
 export type EnvironmentKey = (typeof ENVIRONMENTS)[number];
@@ -14,6 +15,8 @@ export function EnvironmentSelect({
 }) {
   const { t } = useI18n();
   const id = useId();
+  // Only the environments of the token: the api refuses the others (#274).
+  const allowed = useAllowedEnvironments();
   return (
     <p>
       <label htmlFor={id}>{t("messages.environment")}</label>{" "}
@@ -22,7 +25,7 @@ export function EnvironmentSelect({
         value={value}
         onChange={(event) => onChange(event.target.value as EnvironmentKey)}
       >
-        {ENVIRONMENTS.map((key) => (
+        {allowed.map((key) => (
           <option key={key} value={key}>
             {t(`environment.${key}`)}
           </option>
@@ -30,4 +33,16 @@ export function EnvironmentSelect({
       </select>
     </p>
   );
+}
+
+/** The environments of the signed-in token, in the usual order. */
+export function useAllowedEnvironments(): EnvironmentKey[] {
+  const mine = useMe().environments;
+  return ENVIRONMENTS.filter((key) => mine.includes(key));
+}
+
+/** The environment a page starts on: the one it prefers when the token has it, else the first. */
+export function useStartEnvironment(preferred: EnvironmentKey): EnvironmentKey {
+  const allowed = useAllowedEnvironments();
+  return allowed.includes(preferred) ? preferred : (allowed[0] ?? preferred);
 }
