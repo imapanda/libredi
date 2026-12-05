@@ -88,7 +88,8 @@ containers have them.
 | `infra/postgres`, `infra/caddy` | Image of PostgreSQL with pgmq; image (Caddy built from its sources) and configuration of the reverse proxy. |
 | `compose.yaml`, `.env.example` | The stack on one machine. |
 | `tools/codegen` | Go module that pins the generators of the Go code (`oapi-codegen`, `go-jsonschema`). |
-| `scripts/` | `init-env.sh`, `new-admin-token.sh`, `check-pins.sh`, `check-derived-data.sh`, `generate-go.sh`, `smoke-image.sh`, `scan-image.sh`, `smoke-compose.sh`, `backup.sh`, `restore.sh`, `install.sh`, `smoke-postgres-image.sh`, `staedi-oracle.sh`, `bench-gate.sh`, `chaos-queue.sh`, `check-observability.sh`, `test-archive-s3.sh`, `en16931-validate.sh`, `test-database.sh`. |
+| `scripts/` | `init-env.sh`, `new-admin-token.sh`, `check-pins.sh`, `check-derived-data.sh`, `generate-go.sh`, `smoke-image.sh`, `scan-image.sh`, `smoke-compose.sh`, `e2e-compose.sh`, `backup.sh`, `restore.sh`, `install.sh`, `smoke-postgres-image.sh`, `staedi-oracle.sh`, `bench-gate.sh`, `chaos-queue.sh`, `check-observability.sh`, `test-archive-s3.sh`, `en16931-validate.sh`, `test-database.sh`. |
+| `e2e/` | The end-to-end stack of `e2e-compose.sh` (`compose.e2e.yaml`, `connectors.json`), its measurements (`measure.sh`) and its chaos test (`chaos.sh`). |
 
 The `api` service runs Fastify with Zod schemas: it answers `GET /healthz` (liveness),
 `GET /readyz` (readiness, 503 while the database is unreachable) and `GET /openapi.json` (its
@@ -212,6 +213,7 @@ only. Business logic comes with the milestones of the [roadmap](roadmap.md).
 | `scripts/smoke-image.sh api` | Build one image, run it locked down, check health, user and shutdown. |
 | `scripts/scan-image.sh api` | Scan that image for vulnerabilities with Grype (needs `docker`, `jq`, `curl`). |
 | `scripts/smoke-compose.sh` | The acceptance test: whole stack, three workers, routes, network isolation, pgmq, a backup restored. |
+| `scripts/e2e-compose.sh` | End to end with fictitious data (#114 over SFTP, #115 with its CONTRL); `E2E_MEASURE=300` then measures the chain, `E2E_CHAOS=500` kills replicas under load (#101). It removes its stack, volumes and images at the end, failed or not (`E2E_KEEP=1` keeps them). Needs Docker Compose, Node, pnpm, `curl`, `sftp` and `ssh-keygen`. |
 | `scripts/backup.sh`, `scripts/restore.sh` | Back up and restore the database of the stack and a filesystem archive ([Backup and restore](backup.md)). |
 | `scripts/smoke-postgres-image.sh` | Build the PostgreSQL image, start it, check that a message goes through a pgmq queue. |
 | `scripts/check-observability.sh` | Check the alert rules and the scrape configuration of `infra/observability` with `promtool`, which it downloads at a pinned version; nothing is started ([Health dashboards](health-dashboards.md)). |
