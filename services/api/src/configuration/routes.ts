@@ -276,7 +276,8 @@ export function registerConfigurationRoutes(
   api.post(
     "/environments/:environment/flows/:id/promotion/check",
     {
-      config: write,
+      // It reads production's endpoints and flows: production is needed to check, as to promote.
+      config: { ...write, environments: ["production"] },
       schema: { params: EnvironmentIdParams, response: { 200: PromotionReport } },
     },
     async (request) =>
@@ -286,7 +287,11 @@ export function registerConfigurationRoutes(
   );
   api.post(
     "/environments/:environment/flows/:id/promotion",
-    { config: write, schema: { params: EnvironmentIdParams, response: { 200: PromotionResult } } },
+    // Production is changed by the promotion: an admin of test alone cannot promote (#274).
+    {
+      config: { ...write, environments: ["production"] },
+      schema: { params: EnvironmentIdParams, response: { 200: PromotionResult } },
+    },
     async (request, reply) => {
       try {
         const { flow, report } = await config.promoteFlow(

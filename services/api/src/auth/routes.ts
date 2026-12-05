@@ -5,6 +5,7 @@ import { sendProblem } from "../problem.ts";
 import { ApiToken, ApiTokenList, CreatedApiToken, NewApiToken } from "../schemas.ts";
 import type { ZodTypeProvider } from "../zod.ts";
 import type { StoredToken } from "./repository.ts";
+import { coversEnvironments } from "./roles.ts";
 import type { TokenService } from "./service.ts";
 
 /** The public view of a token: everything but the hash of its secret. */
@@ -13,6 +14,7 @@ export function tokenView(token: StoredToken): z.input<typeof ApiToken> {
     id: token.id,
     name: token.name,
     role: token.role,
+    environments: [...token.environments],
     createdAt: token.createdAt.toISOString(),
     expiresAt: token.expiresAt?.toISOString() ?? null,
     revokedAt: token.revokedAt?.toISOString() ?? null,
@@ -38,7 +40,12 @@ export function registerAuthRoutes(
   api.get(
     "/tokens",
     { config: { access: "admin" }, schema: { response: { 200: ApiTokenList } } },
-    async () => ({ items: (await tokens.list()).map(tokenView) }),
+    // Only the tokens whose every environment the caller has (#274).
+    async (request) => ({
+      items: (await tokens.list())
+        .filter((token) => request.token !== null && coversEnvironments(request.token, token))
+        .map(tokenView),
+    }),
   );
 
   api.post(
@@ -61,6 +68,7 @@ export function registerAuthRoutes(
         details: {
           name: created.token.name,
           role: created.token.role,
+          environments: [...created.token.environments],
           expiresAt: created.token.expiresAt?.toISOString() ?? null,
         },
       });
@@ -76,7 +84,7 @@ export function registerAuthRoutes(
       schema: { params: z.strictObject({ id: z.string() }), response: { 204: z.null() } },
     },
     async (request, reply) => {
-      const revoked = await tokens.revoke(request.params.id);
+      const revoked = await tokens.revoke(request.params.id, request.token ?? undefined);
       if (revoked === undefined) {
         return sendProblem(request, reply, 404, { detail: "There is no token with this id." });
       }

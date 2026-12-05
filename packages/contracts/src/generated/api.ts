@@ -331,6 +331,15 @@ export interface ApiToken {
    */
   name: string;
   role: Role;
+  /**
+   * The environments the token acts on. A route of another environment (in its path, its
+   * query or its body) answers 403, and a message of another environment is not found.
+   *
+   *
+   * @minItems 1
+   * @maxItems 2
+   */
+  environments: ["test" | "production"] | ["test" | "production", "test" | "production"];
   createdAt: string;
   /**
    * When the token stops working. Tokens created through the API always have one.
@@ -348,6 +357,15 @@ export interface NewApiToken {
    * Lifetime of the token, 90 days unless a longer or shorter one is asked for.
    */
   expiresInDays?: number;
+  /**
+   * The environments the token acts on: `test` only when left out, the least access. A
+   * token cannot give an environment it does not have itself (403).
+   *
+   *
+   * @minItems 1
+   * @maxItems 2
+   */
+  environments?: ["test" | "production"] | ["test" | "production", "test" | "production"];
 }
 export interface CreatedApiToken {
   token: ApiToken;

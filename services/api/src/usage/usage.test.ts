@@ -6,8 +6,12 @@ import { dayOf, MemoryUsageMeter } from "./meter.ts";
 
 async function setup() {
   const tokens = new TokenService(new InMemoryTokenRepository());
-  const admin = (await tokens.create({ name: "root", role: "admin" })).secret;
-  const operator = (await tokens.create({ name: "erp", role: "operator" })).secret;
+  const admin = (
+    await tokens.create({ name: "root", role: "admin", environments: ["test", "production"] })
+  ).secret;
+  const operator = (
+    await tokens.create({ name: "erp", role: "operator", environments: ["test", "production"] })
+  ).secret;
   const usage = new MemoryUsageMeter();
   const app = buildApp({ tokens, usage });
   const receive = (bytes: string, environment = "test", key?: string) =>
