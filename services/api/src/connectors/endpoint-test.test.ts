@@ -219,6 +219,8 @@ describe("testing the connection to an endpoint", () => {
     const response = await test(sftp.id);
     expect(response.statusCode).toBe(422);
     expect(response.body).not.toContain("secret-looking text");
+    // The answer says where to look: the connectors' allowed variables and folders (#349).
+    expect(response.json().detail).toMatch(/allowedEnvPrefixes.*allowedDirs/);
   });
 });
 
