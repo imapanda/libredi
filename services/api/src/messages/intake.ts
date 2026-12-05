@@ -21,8 +21,13 @@ import {
   MemoryMessageRepository,
   type MessageFilter,
   type MessageRepository,
+  ReplayRefused,
+  type ReplayVersion,
   type StoredMessage,
 } from "./repository.ts";
+
+export { ReplayRefused } from "./repository.ts";
+
 import { uuidv7 } from "./uuid.ts";
 
 export interface IntakeRequest {
@@ -62,6 +67,24 @@ export interface IntakeResult {
   readonly message: StoredMessage;
   /** True when the request repeats an intake already recorded (same idempotency key). */
   readonly replayed: boolean;
+}
+
+export interface ReplayRequest {
+  readonly environment: string;
+  readonly messageId: string;
+  readonly mappings: readonly { readonly mappingId: string; readonly version: number }[];
+  readonly reason?: string | undefined;
+  readonly idempotencyKey?: string | undefined;
+  /** The token that asks for the replay. */
+  readonly tokenId: string;
+  readonly traceparent?: string | undefined;
+}
+
+/** What a replay needs from the configuration. */
+export interface ReplayPolicy {
+  isProduction(environment: string): boolean;
+  /** The version as the configuration has it, or undefined when there is none. */
+  version(mappingId: string, version: number): Promise<ReplayVersion | undefined>;
 }
 
 /** The same idempotency key was sent with other bytes: a caller bug, never silently accepted. */
@@ -296,6 +319,7 @@ export class IntakeService {
       size: file.size,
       state: verdict.duplicate ? "duplicate" : "received",
       duplicateOf: verdict.duplicate ? verdict.duplicateOf : null,
+      replayOf: null,
       receivedAt: file.receivedAt,
     };
     await ports.messages.insert(message, file.idempotencyKey);
@@ -312,6 +336,54 @@ export class IntakeService {
       });
     }
     return { message, replayed: false };
+  }
+
+  /**
+   * Replays a message as a new one (#124, decided for #98 on 2026-12-04): the same archived file,
+   * a new message linked to the original by `replayOf`, recorded with the mapping versions chosen,
+   * and its `message.parse` job sent in the same unit of work. The original keeps its state and
+   * history. The rules are the repository's (`api.replay_message` on PostgreSQL): a failed,
+   * delivered or acknowledged message; promoted versions only in production; the same
+   * Idempotency-Key gives back the same replay. The duplicate check is skipped: a replay is a
+   * deliberate resend. The worker reads the versions of the replay with the message, so the job
+   * carries none.
+   */
+  async replay(request: ReplayRequest, policy: ReplayPolicy): Promise<IntakeResult> {
+    const versions: ReplayVersion[] = [];
+    for (const step of request.mappings) {
+      const found = await policy.version(step.mappingId, step.version);
+      if (found === undefined) {
+        throw new ReplayRefused(422, `Mapping ${step.mappingId} has no version ${step.version}.`);
+      }
+      versions.push(found);
+    }
+    const now = this.#now();
+    return this.#unit.run(async (ports) => {
+      const result = await ports.messages.replay({
+        id: uuidv7(now.getTime()),
+        originalId: request.messageId,
+        environment: request.environment,
+        production: policy.isProduction(request.environment),
+        versions,
+        actor: { kind: "token", id: request.tokenId },
+        reason: request.reason ?? null,
+        idempotencyKey: request.idempotencyKey ?? null,
+        at: now,
+      });
+      const { message } = result;
+      if (!result.replayed && isJobEnvironment(message.environment)) {
+        await ports.queue.send(MESSAGES_QUEUE, {
+          type: "message.parse",
+          version: 1,
+          messageId: message.id,
+          environment: message.environment,
+          enqueuedAt: now.toISOString(),
+          ...(request.traceparent === undefined ? {} : { traceparent: request.traceparent }),
+          payload: { fileSha256: message.fileSha256 },
+        });
+      }
+      return result;
+    });
   }
 
   /** A page of messages, and the cursor of the next page when there is one. */

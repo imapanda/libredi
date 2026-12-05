@@ -20,6 +20,8 @@ import {
   type MessageFilter,
   type MessageRepository,
   type MessageState,
+  type ReplayRecord,
+  ReplayRefused,
   type StoredMessage,
 } from "../messages/repository.ts";
 import { PgConfigurationRepository } from "./configuration.ts";
@@ -36,6 +38,14 @@ import { PgConfigurationRepository } from "./configuration.ts";
 
 const UNIQUE_VIOLATION = "23505";
 
+/** How `api.replay_message` refuses (migrations 0008 and 0010), as the api answers it. */
+const REPLAY_REFUSALS: Readonly<Record<string, 404 | 409 | 422>> = {
+  "23503": 404, // foreign_key_violation: no such message
+  [UNIQUE_VIOLATION]: 409, // the idempotency key was used for another message
+  "55000": 409, // object_not_in_prerequisite_state: neither failed, delivered nor acknowledged
+  "22023": 422, // invalid_parameter_value: no flow or file, or versions that do not fit
+};
+
 const ROW_ID = /^[1-9][0-9]{0,18}$/;
 const rowId = (value: string | null): string | null =>
   value !== null && ROW_ID.test(value) ? value : null;
@@ -51,12 +61,13 @@ interface MessageRow {
   size: string;
   state: MessageState;
   duplicate_of: string | null;
+  replay_of: string | null;
   received_at: Date;
 }
 
 const SELECT = `SELECT m.id, e.key AS environment, m.direction, m.partner_id::text AS partner_id,
     m.endpoint_id::text AS endpoint_id, encode(m.file_sha256, 'hex') AS file_sha256, m.file_name,
-    coalesce(a.size, 0)::text AS size, m.state, m.duplicate_of, m.received_at
+    coalesce(a.size, 0)::text AS size, m.state, m.duplicate_of, m.replay_of, m.received_at
   FROM api.messages m JOIN api.environments e ON e.id = m.environment_id
   LEFT JOIN api.archive_objects a ON a.sha256 = m.file_sha256`;
 
@@ -71,6 +82,7 @@ const toMessage = (row: MessageRow): StoredMessage => ({
   size: Number(row.size),
   state: row.state,
   duplicateOf: row.duplicate_of,
+  replayOf: row.replay_of,
   receivedAt: new Date(row.received_at),
 });
 
@@ -191,6 +203,79 @@ export class PgMessageRepository implements MessageRepository {
       }
       throw error;
     }
+  }
+
+  /**
+   * Calls `api.replay_message`, which holds the rules (migration 0010): the versions are those of
+   * the mappings of the message's flow, in order, read from api.mapping_versions by mapping and
+   * number; it writes `message.replay` to the audit log of the schema. In the intake's unit of
+   * work (PgIntakeUnitOfWork), it runs in a savepoint of its transaction, with the job. A replay
+   * already made with the same idempotency key is given back as it is (`replayed`); two requests
+   * with the same key at the same moment get the same message from the function.
+   */
+  async replay(record: ReplayRecord): Promise<{ message: StoredMessage; replayed: boolean }> {
+    const original = await this.findById(record.originalId);
+    if (original === undefined || original.environment !== record.environment) {
+      throw new ReplayRefused(404, "There is no message with this id in this environment.");
+    }
+    if (record.idempotencyKey !== null) {
+      const earlier = await this.findByIdempotencyKey(record.environment, record.idempotencyKey);
+      if (earlier !== undefined) {
+        if (earlier.replayOf !== original.id) {
+          throw new ReplayRefused(
+            409,
+            `This Idempotency-Key was used for message ${earlier.id}. Use a new key for a new replay.`,
+          );
+        }
+        return { message: earlier, replayed: true };
+      }
+    }
+    let made: StoredMessage | undefined;
+    try {
+      await atomically(this.#pool, async (client) => {
+        const versions = (
+          await client.query<{ id: string | null }>(
+            `SELECT v.id::text AS id
+              FROM unnest($1::text[], $2::int[]) WITH ORDINALITY AS c(mapping_id, version, position)
+              LEFT JOIN api.mapping_versions v ON v.mapping_id::text = c.mapping_id AND v.version = c.version
+              ORDER BY c.position`,
+            [record.versions.map((v) => v.mappingId), record.versions.map((v) => v.version)],
+          )
+        ).rows;
+        const missing = versions.findIndex((row) => row.id === null);
+        if (missing !== -1) {
+          const step = record.versions[missing];
+          throw new ReplayRefused(
+            422,
+            `Mapping ${step?.mappingId} has no version ${step?.version}.`,
+          );
+        }
+        const [replay] = (
+          await client.query<{ id: string }>(
+            "SELECT api.replay_message($1, 'token', $2, $3::bigint[], $4, $5) AS id",
+            [
+              original.id,
+              record.actor.id,
+              versions.map((row) => row.id),
+              record.reason,
+              record.idempotencyKey,
+            ],
+          )
+        ).rows;
+        const [row] = (await client.query<MessageRow>(`${SELECT} WHERE m.id = $1`, [replay?.id]))
+          .rows;
+        made = row === undefined ? undefined : toMessage(row);
+      });
+    } catch (error) {
+      const { code, message } = error as { code?: string; message?: string };
+      const status = code === undefined ? undefined : REPLAY_REFUSALS[code];
+      if (status !== undefined) {
+        throw new ReplayRefused(status, `The replay is refused: ${message}.`);
+      }
+      throw error;
+    }
+    if (made === undefined) throw new Error("api.replay_message gave no message");
+    return { message: made, replayed: false };
   }
 
   async findById(id: string): Promise<StoredMessage | undefined> {

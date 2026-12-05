@@ -1,14 +1,22 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
+import { type AuditLog, audit } from "../audit/log.ts";
+import { roleAllows } from "../auth/roles.ts";
 import { sendProblem } from "../problem.ts";
-import { ArchivedFile, Message, MessageList } from "../schemas.ts";
+import { ArchivedFile, Message, MessageList, MessageReplay } from "../schemas.ts";
 import { traceparentOf } from "../tracing.ts";
 import type { ZodTypeProvider } from "../zod.ts";
-import type { IntakeService } from "./intake.ts";
-import type { StoredMessage } from "./repository.ts";
+import type { IntakeService, ReplayPolicy } from "./intake.ts";
+import { ReplayRefused, type StoredMessage } from "./repository.ts";
 
 /** Largest file the intake accepts. EDI files are small; a larger file is most likely an error. */
 export const INTAKE_LIMIT_BYTES = 50 * 1024 * 1024;
+
+/** Without a configuration, a service refuses every replay as an unknown version. */
+const NO_REPLAY: ReplayPolicy = {
+  isProduction: () => true,
+  version: async () => undefined,
+};
 
 export function messageView(message: StoredMessage): z.input<typeof Message> {
   return { ...message, receivedAt: message.receivedAt.toISOString() };
@@ -43,7 +51,12 @@ const IntakeHeaders = z.looseObject({
     .optional(),
 });
 
-export function registerMessageRoutes(app: FastifyInstance, intake: IntakeService): void {
+export function registerMessageRoutes(
+  app: FastifyInstance,
+  intake: IntakeService,
+  replayPolicy: ReplayPolicy = NO_REPLAY,
+  log?: AuditLog,
+): void {
   // Its own scope: the body of an intake is the file, whatever its content type, read as bytes.
   // Loaded with the application (app.ready or the first request), like any Fastify plugin.
   void app.register((scope, _options, done) => {
@@ -168,6 +181,69 @@ export function registerMessageRoutes(app: FastifyInstance, intake: IntakeServic
         .header("content-disposition", `attachment; filename*=UTF-8''${encodeURIComponent(name)}`)
         .header("cache-control", "private, no-store")
         .send(Buffer.from(found.bytes));
+    },
+  );
+
+  app.withTypeProvider<ZodTypeProvider>().post(
+    "/environments/:environment/messages/:id/replay",
+    {
+      config: { access: "operator" },
+      schema: {
+        params: z.strictObject({
+          environment: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/),
+          id: z.string(),
+        }),
+        headers: IntakeHeaders,
+        body: MessageReplay,
+        response: { 200: Message, 201: Message },
+      },
+    },
+    async (request, reply) => {
+      const { environment, id } = request.params;
+      // Decided for #98 on 2026-12-04: operators replay in test, admins of production there.
+      const production = replayPolicy.isProduction(environment);
+      const role = request.token?.role ?? "viewer";
+      const versions = request.body.mappings.map((m) => `${m.mappingId}@${m.version}`);
+      const record = (
+        outcome: "success" | "refused",
+        details: Record<string, string | null | readonly string[]>,
+      ) =>
+        log === undefined
+          ? undefined
+          : audit(log, request, {
+              action: "message.replay",
+              environment,
+              targetType: "message",
+              targetId: id,
+              outcome,
+              details: { versions, reason: request.body.reason ?? null, ...details },
+            });
+      if (production && !roleAllows(role, "admin")) {
+        await record("refused", { refusal: "role" });
+        return sendProblem(request, reply, 403, {
+          detail: `A message of production is replayed by an admin of production; the token has the ${role} role.`,
+        });
+      }
+      try {
+        const { message, replayed } = await intake.replay(
+          {
+            environment,
+            messageId: id,
+            mappings: request.body.mappings,
+            reason: request.body.reason,
+            idempotencyKey: request.headers["idempotency-key"],
+            tokenId: request.token?.id ?? "",
+            traceparent: traceparentOf(request.traceContext),
+          },
+          replayPolicy,
+        );
+        if (!replayed) await record("success", { replayId: message.id });
+        reply.code(replayed ? 200 : 201);
+        return messageView(message);
+      } catch (error) {
+        if (error instanceof ReplayRefused) await record("refused", { refusal: error.message });
+        throw error;
+      }
     },
   );
 

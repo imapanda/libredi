@@ -11,8 +11,8 @@ depend on its **role**.
 | Role | In the console |
 | --- | --- |
 | **Read-only** (`viewer`) | Every page but the API tokens, without the forms: messages, partners, endpoints, flows, mappings |
-| **Operator** (`operator`) | The same pages as read-only today; the actions on messages (replay, #271) are the operator's when they come |
-| **Administrator** (`admin`) | Everything: the forms of partners, endpoints and flows, promotion to production, API tokens, and, in review, the audit log (#344) and the alert settings (#336) |
+| **Operator** (`operator`) | The same pages as read-only, and the replay of a message of test (#370) |
+| **Administrator** (`admin`) | Everything: the forms of partners, endpoints and flows, promotion to production, the replay of a message of production, API tokens, the audit log and the alert settings |
 
 The API checks the same role on every call ([development guide](development.md)): a page hidden
 from a role could not do anything for it anyway.
@@ -61,7 +61,11 @@ Everyone sees it.
   [validation errors](validation-errors.md). Without the registry of the directory, the browser
   checks the file, its character set and its envelopes; the structure and the values of each
   message need the registry.
-- **Replay** a failed message, in review (#271).
+- **Replay** (#370): a failed, delivered or acknowledged message is replayed as a new message
+  from the same file, linked to it, with the mapping version chosen and a reason. Operators replay
+  in test; in production, admins of production, with promoted versions only. Replaying a
+  delivered message delivers its file again, which the panel asks to confirm. The original keeps
+  its state and history, and the replay is in the audit log.
 
 ## Partners
 

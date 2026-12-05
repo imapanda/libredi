@@ -8,6 +8,7 @@ import { PageHeading } from "../PageHeading.tsx";
 import { ProblemMessage } from "../ProblemMessage.tsx";
 import { decodeFile, splitSegments } from "../segments.ts";
 import { useSession } from "../session.tsx";
+import { ReplayPanel } from "./ReplayPanel.tsx";
 
 // Loaded when a file is shown: it brings the catalogue of the errors, in two languages.
 const ErrorPanel = lazy(() =>
@@ -99,6 +100,16 @@ export function MessagePage() {
             </dd>
           </>
         )}
+        {m.replayOf !== null && (
+          <>
+            <dt>{t("message.replayOf")}</dt>
+            <dd>
+              <Link to="/messages/$id" params={{ id: m.replayOf }}>
+                <code>{m.replayOf}</code>
+              </Link>
+            </dd>
+          </>
+        )}
         <dt>{t("messages.column.size")}</dt>
         <dd>{sizes.format(m.size)}</dd>
         <dt>{t("message.sha256")}</dt>
@@ -121,6 +132,8 @@ export function MessagePage() {
           <ErrorPanel check={check.data} rows={rows} />
         </Suspense>
       )}
+
+      <ReplayPanel message={m} />
 
       <h2>{t("message.raw")}</h2>
       {content.isPending ? (
