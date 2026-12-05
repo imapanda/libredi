@@ -55,7 +55,7 @@ Everyone sees it.
   messages.
 - **The file as received**, segment by segment, with the byte where each starts, and *Download the
   file*. Only the first 2,000 segments are shown.
-- **Problems**, in review (#335): the file is checked in the browser with the validator of the
+- **Problems** (#335): the file is checked in the browser with the validator of the
   gateway, and each problem is explained in plain language: what is wrong, a link to its segment
   (the row is marked), what was expected and found, and what to do, from the catalogue of
   [validation errors](validation-errors.md). Without the registry of the directory, the browser
@@ -128,7 +128,7 @@ nothing on the server.
 - *Edit* a field: its JSONata expression, with colours, and the place of an error marked with its
   line and column; the functions a mapping may not call are refused as the translator refuses them.
   Change the confidence, the specification and the note in the same panel.
-- **Completion**, in review (#337): as a path is typed, or on Ctrl+Space, the names the input of
+- **Completion** (#337): as a path is typed, or on Ctrl+Space, the names the input of
   the first fixture has at that place (segments, groups, elements, components); arrows to choose,
   Enter or Tab to insert, Escape to close.
 - **The preview**: each fixture runs in the browser with the code of the translator, and the

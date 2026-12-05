@@ -14,6 +14,123 @@ import (
 	"time"
 )
 
+// Defines values for AuditAction.
+const (
+	AuditActionAlertSettingsSave    AuditAction = "alert-settings.save"
+	AuditActionAlertSettingsTest    AuditAction = "alert-settings.test"
+	AuditActionEndpointCreate       AuditAction = "endpoint.create"
+	AuditActionEndpointUpdate       AuditAction = "endpoint.update"
+	AuditActionFlowCreate           AuditAction = "flow.create"
+	AuditActionFlowPromote          AuditAction = "flow.promote"
+	AuditActionFlowUpdate           AuditAction = "flow.update"
+	AuditActionMappingCreate        AuditAction = "mapping.create"
+	AuditActionMappingVersionCreate AuditAction = "mapping-version.create"
+	AuditActionMcpCall              AuditAction = "mcp.call"
+	AuditActionPartnerCreate        AuditAction = "partner.create"
+	AuditActionPartnerUpdate        AuditAction = "partner.update"
+	AuditActionTokenCreate          AuditAction = "token.create"
+	AuditActionTokenRevoke          AuditAction = "token.revoke"
+)
+
+// Valid indicates whether the value is a known member of the AuditAction enum.
+func (e AuditAction) Valid() bool {
+	switch e {
+	case AuditActionAlertSettingsSave:
+		return true
+	case AuditActionAlertSettingsTest:
+		return true
+	case AuditActionEndpointCreate:
+		return true
+	case AuditActionEndpointUpdate:
+		return true
+	case AuditActionFlowCreate:
+		return true
+	case AuditActionFlowPromote:
+		return true
+	case AuditActionFlowUpdate:
+		return true
+	case AuditActionMappingCreate:
+		return true
+	case AuditActionMappingVersionCreate:
+		return true
+	case AuditActionMcpCall:
+		return true
+	case AuditActionPartnerCreate:
+		return true
+	case AuditActionPartnerUpdate:
+		return true
+	case AuditActionTokenCreate:
+		return true
+	case AuditActionTokenRevoke:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AuditEntryOutcome.
+const (
+	AuditEntryOutcomeError   AuditEntryOutcome = "error"
+	AuditEntryOutcomeRefused AuditEntryOutcome = "refused"
+	AuditEntryOutcomeSuccess AuditEntryOutcome = "success"
+)
+
+// Valid indicates whether the value is a known member of the AuditEntryOutcome enum.
+func (e AuditEntryOutcome) Valid() bool {
+	switch e {
+	case AuditEntryOutcomeError:
+		return true
+	case AuditEntryOutcomeRefused:
+		return true
+	case AuditEntryOutcomeSuccess:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AuditEntryRole.
+const (
+	AuditEntryRoleAdmin    AuditEntryRole = "admin"
+	AuditEntryRoleOperator AuditEntryRole = "operator"
+	AuditEntryRoleViewer   AuditEntryRole = "viewer"
+)
+
+// Valid indicates whether the value is a known member of the AuditEntryRole enum.
+func (e AuditEntryRole) Valid() bool {
+	switch e {
+	case AuditEntryRoleAdmin:
+		return true
+	case AuditEntryRoleOperator:
+		return true
+	case AuditEntryRoleViewer:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AuditVia.
+const (
+	AuditViaApi     AuditVia = "api"
+	AuditViaConsole AuditVia = "console"
+	AuditViaMcp     AuditVia = "mcp"
+)
+
+// Valid indicates whether the value is a known member of the AuditVia enum.
+func (e AuditVia) Valid() bool {
+	switch e {
+	case AuditViaApi:
+		return true
+	case AuditViaConsole:
+		return true
+	case AuditViaMcp:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for EndpointKind.
 const (
 	EndpointKindAs2         EndpointKind = "as2"
@@ -495,6 +612,53 @@ type ArchivedFile struct {
 	RemoteName *string `json:"remoteName,omitempty"`
 	Size       int     `json:"size"`
 }
+
+// AuditAction defines model for AuditAction.
+type AuditAction string
+
+// AuditEntry defines model for AuditEntry.
+type AuditEntry struct {
+	Action AuditAction `json:"action"`
+	At     time.Time   `json:"at"`
+
+	// Details A few facts about the action, such as the names of the fields changed or the version
+	// promoted. Never a secret, a setting value or the content of a file.
+	Details     map[string]interface{} `json:"details"`
+	Environment *string                `json:"environment"`
+	Id          string                 `json:"id"`
+	Outcome     AuditEntryOutcome      `json:"outcome"`
+	Role        AuditEntryRole         `json:"role"`
+	TargetId    string                 `json:"targetId"`
+
+	// TargetType What the action was on, such as `token`, `flow` or `tool`.
+	TargetType string `json:"targetType"`
+	TokenId    string `json:"tokenId"`
+	TokenName  string `json:"tokenName"`
+
+	// Via How the action came: the console or the MCP server (which say so in a `Libredi-Client`
+	// header, `console` or `mcp`), or the api called directly. Informative: the token is what
+	// proves who. The api records every call marked `mcp`, under its token, and allows a token
+	// 300 of them a minute (429 beyond).
+	Via AuditVia `json:"via"`
+}
+
+// AuditEntryOutcome defines model for AuditEntry.Outcome.
+type AuditEntryOutcome string
+
+// AuditEntryRole defines model for AuditEntry.Role.
+type AuditEntryRole string
+
+// AuditList defines model for AuditList.
+type AuditList struct {
+	Items      []AuditEntry `json:"items"`
+	NextCursor *string      `json:"nextCursor"`
+}
+
+// AuditVia How the action came: the console or the MCP server (which say so in a `Libredi-Client`
+// header, `console` or `mcp`), or the api called directly. Informative: the token is what
+// proves who. The api records every call marked `mcp`, under its token, and allows a token
+// 300 of them a minute (429 beyond).
+type AuditVia string
 
 // CreatedApiToken defines model for CreatedApiToken.
 type CreatedApiToken struct {
