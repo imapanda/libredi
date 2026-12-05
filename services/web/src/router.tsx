@@ -16,6 +16,7 @@ import { MessagesPage } from "./routes/MessagesPage.tsx";
 import { NotFoundPage } from "./routes/NotFoundPage.tsx";
 import { PartnersPage } from "./routes/PartnersPage.tsx";
 import { PromotionPage } from "./routes/PromotionPage.tsx";
+import { SamplePage } from "./routes/SamplePage.tsx";
 import { TokensPage } from "./routes/TokensPage.tsx";
 import { UsagePage } from "./routes/UsagePage.tsx";
 
@@ -54,6 +55,11 @@ const alertsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/alerts",
   component: AlertsPage,
+});
+const samplesRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/samples",
+  component: SamplePage,
 });
 const auditRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -96,6 +102,7 @@ const routeTree = rootRoute.addChildren([
   promotionRoute,
   mappingsRoute,
   alertsRoute,
+  samplesRoute,
   auditRoute,
   usageRoute,
   tokensRoute,
