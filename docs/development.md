@@ -133,6 +133,12 @@ name), or answers 422 with the report when a fixture fails or a field has low co
 in the worker threads of `@libredi/mapping/pool` (one worker, 1 s per fixture, 128 MiB), so a
 mapping that loops or fills its heap fails its fixture and the api keeps answering. All of it is
 in memory until the M3 schema lands.
+`POST /environments/{environment}/endpoints/{id}/test` (operator role) tests the connection to an
+endpoint: the api asks the connectors (`contracts/openapi/connectors.yaml`) and answers their
+diagnosis as is, step by step, within 12 seconds, and records the test in the audit log. The api
+reaches them at `LIBREDI_CONNECTORS_URL` (`http://connectors:8080` by default) with the shared
+service secret of the deployment, from `CONNECTORS_API_SECRET` or the file named by
+`CONNECTORS_API_SECRET_FILE`, the same as the connectors'. Without it, tests answer 503.
 `GET /usage?from=YYYY-MM-DD&to=YYYY-MM-DD` (admin) gives usage counters per UTC day, environment
 and direction (files received and duplicates, bytes archived, and later messages delivered and
 failed and translation time), with their totals, for the cost of 1,000 messages of ADR 10: counters
