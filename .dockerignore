@@ -7,6 +7,8 @@
 !tsconfig.base.json
 !packages
 !services
+# The schemas the services bundle (jobs, ERP formats, mappings): no samples, no examples.
+!contracts
 services/connectors
 **/node_modules
 **/.env*

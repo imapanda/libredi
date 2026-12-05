@@ -8,25 +8,37 @@ import { roleAllows, useMe, useSession } from "../session.tsx";
 
 type Message = Components["schemas"]["Message"];
 
+/** The states a message is replayed from (decided for #98 on 2026-12-04). */
+const REPLAYABLE: readonly Message["state"][] = ["failed", "delivered", "acknowledged"];
+
 /**
- * Replays a failed message as a new one, linked to it (#124), with the mapping version chosen.
- * In a test environment only, until replay in production is decided (#98); for operators. The
- * original stays as it is; the new message is linked once made.
+ * Replays a message as a new one, linked to it (#124), with the mapping version chosen: a failed,
+ * delivered or acknowledged message, by operators in test and by admins of production there, with
+ * promoted versions only (the api checks it). Replaying a delivered message delivers its file
+ * again: it is asked for in so many words. The original stays as it is; the new message is linked
+ * once made.
  */
 export function ReplayPanel({ message }: { message: Message }) {
   const { t } = useI18n();
   const { api } = useSession();
   const queryClient = useQueryClient();
   const id = useId();
-  const operator = roleAllows(useMe().role, "operator");
+  const me = useMe();
+  const production = message.environment === "production";
+  const allowed = production
+    ? roleAllows(me.role, "admin") && me.environments.includes("production")
+    : roleAllows(me.role, "operator");
+  const offered = allowed && REPLAYABLE.includes(message.state);
+  const redelivers = message.state !== "failed";
   const mappings = useQuery({
     queryKey: ["mappings"],
     queryFn: () => api.listMappings(),
-    enabled: operator && message.environment !== "production",
+    enabled: offered,
   });
   const [mappingId, setMappingId] = useState("");
   const [version, setVersion] = useState("");
   const [reason, setReason] = useState("");
+  const [confirmed, setConfirmed] = useState(false);
   // One key per replay asked: a second click returns the same replay instead of a second one.
   const [key] = useState(() => `replay-${crypto.randomUUID()}`);
   const replay = useMutation({
@@ -42,20 +54,13 @@ export function ReplayPanel({ message }: { message: Message }) {
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["messages"] }),
   });
 
-  if (message.state !== "failed" || !operator) return null;
-  if (message.environment === "production") {
-    return (
-      <section aria-labelledby={`${id}-title`}>
-        <h2 id={`${id}-title`}>{t("replay.title")}</h2>
-        <p className="hint">{t("replay.productionHint")}</p>
-      </section>
-    );
-  }
+  if (!offered) return null;
   const chosen = mappings.data?.items.find((mapping) => mapping.id === mappingId);
   return (
     <section aria-labelledby={`${id}-title`}>
       <h2 id={`${id}-title`}>{t("replay.title")}</h2>
       <p className="hint">{t("replay.intro")}</p>
+      {production && <p className="hint">{t("replay.productionHint")}</p>}
       {replay.isSuccess ? (
         <p role="status">
           {t("replay.done")}{" "}
@@ -111,8 +116,25 @@ export function ReplayPanel({ message }: { message: Message }) {
               onChange={(event) => setReason(event.target.value)}
             />
           </p>
-          <button type="submit" disabled={replay.isPending || mappingId === "" || version === ""}>
-            {t("replay.submit")}
+          {redelivers && (
+            <p>
+              <input
+                id={`${id}-redeliver`}
+                type="checkbox"
+                required
+                checked={confirmed}
+                onChange={(event) => setConfirmed(event.target.checked)}
+              />{" "}
+              <label htmlFor={`${id}-redeliver`}>{t("replay.redeliver")}</label>
+            </p>
+          )}
+          <button
+            type="submit"
+            disabled={
+              replay.isPending || mappingId === "" || version === "" || (redelivers && !confirmed)
+            }
+          >
+            {t("replay.submit", { environment: message.environment })}
           </button>
           {replay.isError && <ProblemMessage error={replay.error} message="replay.error" />}
         </form>

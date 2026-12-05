@@ -34,6 +34,60 @@ export class IdempotencyKeyTaken extends Error {
   }
 }
 
+/**
+ * Thrown by insert when another original already holds the same content (environment, direction,
+ * partner, SHA-256): a copy that arrived at the same moment as the original and passed the
+ * duplicate check before the original was recorded. The intake records it as a duplicate.
+ */
+export class ContentTaken extends Error {
+  override readonly name = "ContentTaken";
+  readonly existingId: string;
+  constructor(existingId: string) {
+    super(`the same content is already the original message ${existingId}`);
+    this.existingId = existingId;
+  }
+}
+
+/** The states a message is replayed from: it has ended, one way or the other. */
+export const REPLAYABLE_STATES: readonly MessageState[] = ["failed", "delivered", "acknowledged"];
+
+/**
+ * A replay the rules refuse: no such message (404), a key used for another message or a state that
+ * is not replayed (409), or versions that do not fit (422). On PostgreSQL, `api.replay_message`
+ * raises them (foreign_key_violation, unique_violation, object_not_in_prerequisite_state,
+ * invalid_parameter_value) and the adapter turns them into this.
+ */
+export class ReplayRefused extends Error {
+  override readonly name = "ReplayRefused";
+  readonly statusCode: 404 | 409 | 422;
+  constructor(statusCode: 404 | 409 | 422, message: string) {
+    super(message);
+    this.statusCode = statusCode;
+  }
+}
+
+/** A mapping version a replay runs, as the configuration has it. */
+export interface ReplayVersion {
+  readonly mappingId: string;
+  readonly version: number;
+  readonly status: "draft" | "promoted" | "retired";
+}
+
+/** What `MessageRepository.replay` records: the arguments of `api.replay_message`. */
+export interface ReplayRecord {
+  /** The id of the new message, when this call makes it. */
+  readonly id: string;
+  readonly originalId: string;
+  readonly environment: string;
+  /** Whether the environment is production: a draft version is refused there. */
+  readonly production: boolean;
+  readonly versions: readonly ReplayVersion[];
+  readonly actor: { readonly kind: "token"; readonly id: string };
+  readonly reason: string | null;
+  readonly idempotencyKey: string | null;
+  readonly at: Date;
+}
+
 /** What a list of messages is filtered on. Messages come newest first (ids are UUID v7). */
 export interface MessageFilter {
   readonly environment: string;
@@ -55,10 +109,21 @@ export interface MessageFilter {
 export interface MessageRepository {
   /**
    * Records a message, with the idempotency key of its intake if any. Atomic: when the key is
-   * already held, nothing is recorded and IdempotencyKeyTaken is thrown.
+   * already held, nothing is recorded and IdempotencyKeyTaken is thrown; when an original already
+   * holds the content of an original, ContentTaken.
    */
   insert(message: StoredMessage, idempotencyKey?: string): Promise<void>;
   findById(id: string): Promise<StoredMessage | undefined>;
+  /**
+   * Records the replay of a message as a new message linked to it, with the rules of
+   * `api.replay_message` (migration 0010): the same idempotency key gives back the replay it made
+   * (`replayed`), and a key used for another message is refused; the original must be failed,
+   * delivered or acknowledged; production replays with promoted versions only. The original keeps
+   * its state and history. Throws ReplayRefused. On PostgreSQL it calls `api.replay_message`,
+   * which also checks the versions against the mappings of the message's flow, in order, and
+   * writes `message.replay` to the audit log.
+   */
+  replay(record: ReplayRecord): Promise<{ message: StoredMessage; replayed: boolean }>;
   findByIdempotencyKey(environment: string, key: string): Promise<StoredMessage | undefined>;
   /** At most `limit` messages that match, newest first. */
   list(filter: MessageFilter): Promise<StoredMessage[]>;
@@ -83,9 +148,70 @@ export class MemoryMessageRepository implements MessageRepository {
     return this.#messages.get(id);
   }
 
+  async replay(record: ReplayRecord): Promise<{ message: StoredMessage; replayed: boolean }> {
+    const original = this.#messages.get(record.originalId);
+    if (original === undefined || original.environment !== record.environment) {
+      throw new ReplayRefused(404, "There is no message with this id in this environment.");
+    }
+    if (record.idempotencyKey !== null) {
+      const earlier = await this.findByIdempotencyKey(record.environment, record.idempotencyKey);
+      if (earlier !== undefined) {
+        if (earlier.replayOf !== original.id) {
+          throw new ReplayRefused(
+            409,
+            `This Idempotency-Key was used for message ${earlier.id}. Use a new key for a new replay.`,
+          );
+        }
+        return { message: earlier, replayed: true };
+      }
+    }
+    if (!REPLAYABLE_STATES.includes(original.state)) {
+      throw new ReplayRefused(
+        409,
+        `A message is replayed once failed, delivered or acknowledged; this one is ${original.state}.`,
+      );
+    }
+    const draft = record.versions.find((version) => version.status === "draft");
+    if (record.production && draft !== undefined) {
+      throw new ReplayRefused(
+        422,
+        `Version ${draft.version} of mapping ${draft.mappingId} is a draft: production replays with promoted versions only.`,
+      );
+    }
+    const message: StoredMessage = {
+      ...original,
+      id: record.id,
+      state: "received",
+      duplicateOf: null,
+      replayOf: original.id,
+      receivedAt: record.at,
+    };
+    try {
+      await this.insert(message, record.idempotencyKey ?? undefined);
+    } catch (error) {
+      // Two requests with the same key at the same moment: the one that lost gives the winner's.
+      if (!(error instanceof IdempotencyKeyTaken)) throw error;
+      const winner = this.#messages.get(error.existingId);
+      if (winner?.replayOf !== original.id) {
+        throw new ReplayRefused(
+          409,
+          `This Idempotency-Key was used for message ${error.existingId}. Use a new key for a new replay.`,
+        );
+      }
+      return { message: winner, replayed: true };
+    }
+    return { message, replayed: false };
+  }
+
   async findByIdempotencyKey(environment: string, key: string): Promise<StoredMessage | undefined> {
     const id = this.#keys.get(JSON.stringify([environment, key]));
     return id === undefined ? undefined : this.#messages.get(id);
+  }
+
+  /** Undoes an insert of the same unit of work that failed later (see MemoryIntakeUnitOfWork). */
+  remove(id: string): void {
+    this.#messages.delete(id);
+    for (const [slot, owner] of this.#keys) if (owner === id) this.#keys.delete(slot);
   }
 
   async list(filter: MessageFilter): Promise<StoredMessage[]> {

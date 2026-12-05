@@ -1,11 +1,19 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
+import { lazy, Suspense } from "react";
+import { checkFile } from "../features/errors/check.ts";
+import { ProblemMark, rowsWithProblems, segmentRowId } from "../features/errors/rows.tsx";
 import { useI18n } from "../i18n/i18n.tsx";
 import { PageHeading } from "../PageHeading.tsx";
 import { ProblemMessage } from "../ProblemMessage.tsx";
 import { decodeFile, splitSegments } from "../segments.ts";
 import { useSession } from "../session.tsx";
 import { ReplayPanel } from "./ReplayPanel.tsx";
+
+// Loaded when a file is shown: it brings the catalogue of the errors, in two languages.
+const ErrorPanel = lazy(() =>
+  import("../features/errors/ErrorPanel.tsx").then(({ ErrorPanel }) => ({ default: ErrorPanel })),
+);
 
 /** Segments shown at most: a larger file is downloaded rather than displayed. */
 const SHOWN = 2000;
@@ -24,6 +32,13 @@ export function MessagePage() {
     // The bytes of a message never change.
     staleTime: Number.POSITIVE_INFINITY,
   });
+  // The problems of the file, found in this browser by the validator of the gateway (#123).
+  const check = useQuery({
+    queryKey: ["message-check", id],
+    queryFn: () => checkFile(content.data as Uint8Array),
+    enabled: content.data !== undefined,
+    staleTime: Number.POSITIVE_INFINITY,
+  });
   const dates = new Intl.DateTimeFormat(language, { dateStyle: "medium", timeStyle: "medium" });
   const sizes = new Intl.NumberFormat(language, {
     style: "unit",
@@ -36,6 +51,11 @@ export function MessagePage() {
   const m = message.data;
   const segments =
     content.data === undefined ? [] : splitSegments(decodeFile(content.data), SHOWN + 1);
+  const rows = {
+    starts: segments.map((segment) => segment.offset),
+    shown: Math.min(segments.length, SHOWN),
+  };
+  const marked = rowsWithProblems(check.data, rows);
 
   const download = () => {
     if (content.data === undefined) return;
@@ -107,6 +127,12 @@ export function MessagePage() {
       </ol>
       <p className="hint">{t("message.timelineHint")}</p>
 
+      {content.isSuccess && (
+        <Suspense fallback={null}>
+          <ErrorPanel check={check.data} rows={rows} />
+        </Suspense>
+      )}
+
       <ReplayPanel message={m} />
 
       <h2>{t("message.raw")}</h2>
@@ -133,8 +159,16 @@ export function MessagePage() {
             </thead>
             <tbody>
               {segments.slice(0, SHOWN).map((segment, index) => (
-                <tr key={segment.offset}>
-                  <th scope="row">{index + 1}</th>
+                <tr
+                  key={segment.offset}
+                  id={segmentRowId(index + 1)}
+                  tabIndex={-1}
+                  className={marked.has(index + 1) ? "has-problem" : undefined}
+                >
+                  <th scope="row">
+                    {index + 1}
+                    {marked.has(index + 1) && <ProblemMark />}
+                  </th>
                   <td>{segment.offset}</td>
                   <td>
                     <code>{segment.text}</code>

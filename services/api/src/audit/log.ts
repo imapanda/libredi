@@ -1,0 +1,216 @@
+import type { FastifyRequest } from "fastify";
+import type { Role } from "../auth/roles.ts";
+import { uuidv7 } from "../messages/uuid.ts";
+
+export const AUDIT_ACTIONS = [
+  "token.create",
+  "token.revoke",
+  "partner.create",
+  "partner.update",
+  "endpoint.create",
+  "endpoint.update",
+  "endpoint.test",
+  "mapping.create",
+  "mapping-version.create",
+  "flow.create",
+  "flow.update",
+  "flow.promote",
+  "alert-settings.save",
+  "alert-settings.test",
+  "mcp.call",
+  "message.replay",
+] as const;
+export type AuditAction = (typeof AUDIT_ACTIONS)[number];
+export type AuditVia = "api" | "console" | "mcp";
+export type AuditOutcome = "success" | "refused" | "error";
+
+/** A fact about an action: a short value, or a list of names. Never a secret or a file. */
+export type AuditValue = string | number | boolean | null | readonly string[];
+export type AuditDetails = { readonly [name: string]: AuditValue | AuditDetails };
+
+/** One line of the audit log: who (the token), what, on what, where, when, and how it ended. */
+export interface AuditEntry {
+  readonly id: string;
+  readonly at: Date;
+  readonly tokenId: string;
+  readonly tokenName: string;
+  readonly role: Role;
+  readonly via: AuditVia;
+  readonly action: AuditAction;
+  readonly environment: string | null;
+  readonly targetType: string;
+  readonly targetId: string;
+  readonly outcome: AuditOutcome;
+  readonly details: AuditDetails;
+}
+
+export type NewAuditEntry = Omit<AuditEntry, "id" | "at">;
+
+export interface AuditQuery {
+  readonly action?: AuditAction | undefined;
+  readonly tokenId?: string | undefined;
+  readonly environment?: string | undefined;
+  readonly via?: AuditVia | undefined;
+  /**
+   * The environments the reader may see: entries of another environment are left out (#274).
+   * Entries without an environment (tokens, partners, mappings) are shown.
+   */
+  readonly visibleEnvironments?: readonly string[] | undefined;
+  readonly limit: number;
+  /** The id of the last entry of the previous page. */
+  readonly cursor?: string | undefined;
+}
+
+export interface AuditPage {
+  readonly items: readonly AuditEntry[];
+  readonly nextCursor: string | null;
+}
+
+/** A cursor that is not an entry of the log (HTTP 400). */
+export class UnknownAuditCursor extends Error {
+  override readonly name = "UnknownAuditCursor";
+  readonly statusCode = 400;
+}
+
+/**
+ * Where the audit log is kept. Appended to, never changed: there is no update or delete. In
+ * memory until the schema has a table for it.
+ */
+export interface AuditLog {
+  record(entry: NewAuditEntry): Promise<AuditEntry>;
+  /** Newest first. */
+  list(query: AuditQuery): Promise<AuditPage>;
+}
+
+/**
+ * Calls of the MCP server are kept apart from changes, by action: a header cannot move a change
+ * among them.
+ */
+const kindOf = (entry: AuditEntry) => (entry.action === "mcp.call" ? "mcp" : "changes");
+
+/**
+ * The audit log in memory: the most recent `capacity` changes and, apart, the most recent
+ * `mcpCapacity` calls of the MCP server, so that a long-running api does not grow without bound
+ * and a flood of reads through MCP never pushes a change out. Lost on restart, like the rest of
+ * the in-memory configuration.
+ */
+export class MemoryAuditLog implements AuditLog {
+  readonly #entries: AuditEntry[] = [];
+  readonly #capacity: number;
+  readonly #mcpCapacity: number;
+  readonly #count = { changes: 0, mcp: 0 };
+  readonly #now: () => Date;
+
+  constructor(options: { capacity?: number; mcpCapacity?: number; now?: () => Date } = {}) {
+    this.#capacity = options.capacity ?? 10_000;
+    this.#mcpCapacity = options.mcpCapacity ?? 10_000;
+    this.#now = options.now ?? (() => new Date());
+  }
+
+  async record(entry: NewAuditEntry): Promise<AuditEntry> {
+    const at = this.#now();
+    const saved: AuditEntry = { ...entry, id: uuidv7(at.getTime()), at };
+    this.#entries.push(saved);
+    const kind = kindOf(saved);
+    this.#count[kind] += 1;
+    const capacity = kind === "mcp" ? this.#mcpCapacity : this.#capacity;
+    if (this.#count[kind] > capacity) {
+      // The oldest entry of the same kind goes: MCP calls and changes never evict each other.
+      const oldest = this.#entries.findIndex((other) => kindOf(other) === kind);
+      this.#entries.splice(oldest, 1);
+      this.#count[kind] -= 1;
+    }
+    return saved;
+  }
+
+  async list(query: AuditQuery): Promise<AuditPage> {
+    let start = this.#entries.length - 1;
+    if (query.cursor !== undefined) {
+      const index = this.#entries.findIndex((entry) => entry.id === query.cursor);
+      if (index === -1) {
+        throw new UnknownAuditCursor("The cursor is not an entry of the audit log: start over.");
+      }
+      start = index - 1;
+    }
+    const items: AuditEntry[] = [];
+    for (let i = start; i >= 0; i--) {
+      const entry = this.#entries[i] as AuditEntry;
+      if (query.action !== undefined && entry.action !== query.action) continue;
+      if (query.tokenId !== undefined && entry.tokenId !== query.tokenId) continue;
+      if (query.environment !== undefined && entry.environment !== query.environment) continue;
+      if (query.via !== undefined && entry.via !== query.via) continue;
+      if (
+        query.visibleEnvironments !== undefined &&
+        entry.environment !== null &&
+        !query.visibleEnvironments.includes(entry.environment)
+      ) {
+        continue;
+      }
+      if (items.length === query.limit) {
+        return { items, nextCursor: (items.at(-1) as AuditEntry).id };
+      }
+      items.push(entry);
+    }
+    return { items, nextCursor: null };
+  }
+}
+
+/** How the request came: the console and the MCP server say so in a header; informative only. */
+export function viaOf(request: FastifyRequest): AuditVia {
+  const client = request.headers["libredi-client"];
+  return client === "console" || client === "mcp" ? client : "api";
+}
+
+/**
+ * Records what the caller of `request` did. A failure to record is logged, not thrown: the action
+ * itself is already done.
+ */
+export async function audit(
+  log: AuditLog,
+  request: FastifyRequest,
+  entry: Omit<NewAuditEntry, "tokenId" | "tokenName" | "role" | "via" | "outcome" | "details"> & {
+    readonly via?: AuditVia;
+    readonly outcome?: AuditOutcome;
+    readonly details?: AuditDetails;
+  },
+): Promise<void> {
+  const token = request.token;
+  if (token === null) throw new Error("audited route without a token");
+  try {
+    await log.record({
+      tokenId: token.id,
+      tokenName: token.name,
+      role: token.role,
+      via: entry.via ?? viaOf(request),
+      outcome: entry.outcome ?? "success",
+      details: entry.details ?? {},
+      action: entry.action,
+      environment: entry.environment,
+      targetType: entry.targetType,
+      targetId: entry.targetId,
+    });
+  } catch (error) {
+    request.log.error({ err: error, action: entry.action }, "audit entry not recorded");
+  }
+}
+
+const MAX_ARGUMENTS = 20;
+const MAX_ARGUMENT_LENGTH = 200;
+
+/**
+ * Parameters as the log keeps them: short strings, numbers and booleans. Text longer than 200
+ * characters, objects and lists are dropped, as content could hide in them.
+ */
+export function shortArguments(args: unknown): AuditDetails {
+  if (args === null || typeof args !== "object") return {};
+  const kept: Record<string, AuditValue> = {};
+  for (const [name, value] of Object.entries(args).slice(0, MAX_ARGUMENTS)) {
+    if (name.length > 64) continue;
+    if (typeof value === "number" || typeof value === "boolean" || value === null) {
+      kept[name] = value;
+    } else if (typeof value === "string" && value.length <= MAX_ARGUMENT_LENGTH) {
+      kept[name] = value;
+    }
+  }
+  return kept;
+}

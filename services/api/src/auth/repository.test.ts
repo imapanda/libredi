@@ -7,6 +7,7 @@ export function describeTokenRepository(name: string, create: () => Promise<Toke
     id,
     name: `token ${id}`,
     role: "viewer",
+    environments: ["test"],
     secretHash: "0".repeat(64),
     createdAt: new Date(createdAt),
     expiresAt: null,
@@ -46,6 +47,22 @@ export function describeTokenRepository(name: string, create: () => Promise<Toke
       );
       expect((await repository.findById("a"))?.revokedAt).toEqual(first);
       expect(await repository.revoke("missing", first)).toBeUndefined();
+    });
+
+    it("runs the check with the token and the admins, and revokes nothing when it throws", async () => {
+      const repository = await create();
+      await repository.insert({ ...token("b", "2026-01-01T00:00:00Z"), role: "admin" });
+      await repository.insert({ ...token("c", "2026-01-02T00:00:00Z"), role: "admin" });
+      await repository.insert(token("v", "2026-01-03T00:00:00Z"));
+      const seen: string[] = [];
+      await expect(
+        repository.revoke("b", new Date("2026-06-01T00:00:00Z"), (target, admins) => {
+          seen.push(target.id, ...admins.map((admin) => admin.id).sort());
+          throw new Error("refused");
+        }),
+      ).rejects.toThrow("refused");
+      expect(seen).toEqual(["b", "b", "c"]);
+      expect((await repository.findById("b"))?.revokedAt).toBeNull();
     });
   });
 }

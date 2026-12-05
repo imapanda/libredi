@@ -55,7 +55,7 @@ No credible open-core EDI gateway launched in 2023–2026: new entrants have few
 | omniparser | Go | MIT | streaming transforms, non-validating EDI reader | learn from |
 | php-edifact-mapping | PHP | LGPL-3.0 | mapping XMLs D94B–D24A rebuilt from UNTDID | cross-check data |
 | Ballerina EDI | Ballerina | Apache-2.0 | JSON-schema driven, generated from UNECE zips | learn from |
-| EdiFabric | .NET (+ bindings) | commercial | $179–799/yr, OEM +$4,500/yr | avoid (lock-in) |
+| EdiFabric | .NET (+ bindings) | commercial | $179–799/yr, OEM +$4,500/yr ([price page](https://www.edifabric.com/pricing.html), read 2026-12-04) | avoid (lock-in) |
 
 **Conclusion**: no ecosystem ships validated message-level EDIFACT definitions. Libredi
 will generate its definition registry from the UN directories at install time and write
@@ -105,10 +105,17 @@ inbound and outbound flows each have their own.
 
 ## 7. Market and the AI angle
 
-- **Prices**: QUICK EDI (French SaaS for retail suppliers) €49.90–79.90/month for up to
-  100 orders; Orderful from $189/month per partner; managed EDI typically $550–650/month
-  for 5 partners plus setup; legacy providers $0.10–1.00 per document plus VAN fees
-  (vendor figures).
+- **Prices**: vendor figures, each read on the vendor's own page on 2026-12-04; they change.
+  - [QUICK EDI](https://quickedi.fr/) (French SaaS for retail suppliers), excluding VAT, one
+    retailer per connection, 3 months minimum: €49.90/month for up to 10 orders a month,
+    €79.90/month for 10 to 100.
+  - [Orderful](https://www.orderful.com/pricing), web EDI plan: $189/month per trading partner.
+  - [Foundational](https://getfoundational.com/pricing/), managed EDI, "custom-quoted": what it says
+    customers typically pay on its smallest plan (up to 5 trading partners) is $550–650/month of
+    service, $400–1,000 of setup and $25–35/month of VAN traffic.
+  - Per-document fees: "a few cents to a dollar or more for each purchase order, invoice, or
+    advance ship notice", says Foundational (which sells flat-rate plans) in
+    [its article on managed EDI costs](https://getfoundational.com/managed-edi-cost/) of 2026-06-11.
 - **AI mapping**: AWS B2B Data Interchange generates mapping code from sample documents
   (since 2024-11); Comarch describes agent-based mapping with per-rule confidence levels and
   human acceptance of low-confidence rules.

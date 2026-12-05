@@ -20,9 +20,30 @@ export function fakeApi() {
     endpoints: [] as Schemas["Endpoint"][],
     mappings: [] as Schemas["Mapping"][],
     flows: [] as Schemas["Flow"][],
+    alerts: new Map<string, Schemas["AlertSettingsView"]>(),
+    /** Bodies of the PUTs of alert settings, as sent (secrets included). */
+    alertUpdates: [] as Schemas["AlertSettingsUpdate"][],
+    /** Newest last, as the api appends them. */
+    audit: [] as Schemas["AuditEntry"][],
+    /** What the connection test answers, and the queries it was called with. */
+    endpointTest: { ok: true, durationMs: 10, steps: [] } as Schemas["EndpointTestResult"],
+    endpointTests: [] as string[],
+    /** The rows GET /usage answers, whatever the period asked. */
+    usage: [] as Schemas["UsageRow"][],
     /** Documents of mapping versions, by "mappingId@version". */
     versions: new Map<string, Record<string, unknown>>(),
   };
+  /** The Libredi-Client header of each call. */
+  const clients: (string | null)[] = [];
+  const alertsOf = (environment: string): Schemas["AlertSettingsView"] =>
+    config.alerts.get(environment) ?? {
+      environment: environment as "test" | "production",
+      failed: true,
+      stuckAfterMinutes: 60,
+      acknowledgementWithinMinutes: null,
+      consoleUrl: "http://localhost:8080",
+      channels: [],
+    };
   let nextId = 100;
   /** The report of a flow whose name contains "broken": a failing fixture and a low field. */
   const refusedReport = {
@@ -52,13 +73,18 @@ export function fakeApi() {
   let failing: number | undefined;
   let counter = 0;
 
-  const add = (name: string, role: Role): string => {
+  const add = (
+    name: string,
+    role: Role,
+    environments: ApiToken["environments"] = ["test", "production"],
+  ): string => {
     counter += 1;
     const id = `00000000000000${String(counter).padStart(2, "0")}`;
     tokens.set(`libredi_${id}_${"s".repeat(43)}`, {
       id,
       name,
       role,
+      environments,
       createdAt: "2026-11-01T10:00:00.000Z",
       expiresAt: null,
       revokedAt: null,
@@ -78,6 +104,7 @@ export function fakeApi() {
     const url = new URL(String(input), "http://console.test");
     const method = init?.method ?? "GET";
     calls.push(`${method} ${url.pathname}${url.search}`);
+    clients.push(new Headers(init?.headers).get("libredi-client"));
     if (offline) throw new TypeError("Failed to fetch");
     const path = url.pathname.replace(/^\/api/, "");
     if (path === "/readyz") {
@@ -91,13 +118,25 @@ export function fakeApi() {
     const me = tokens.get(header.replace(/^Bearer /, ""));
     if (me === undefined || me.revokedAt !== null) return problem(401, "Unauthorized");
     if (path === "/auth/me") return json(200, me);
+    // Like the api (#274): an environment the token does not have is refused.
+    const named = /^\/environments\/(\w+)\//.exec(path)?.[1] ?? url.searchParams.get("environment");
+    if (
+      named !== null &&
+      (named === "test" || named === "production") &&
+      !me.environments.includes(named)
+    ) {
+      return problem(403, "Forbidden");
+    }
     if (failing !== undefined) return problem(failing, "Failing on purpose");
     const replayRoute = /^\/environments\/(\w+)\/messages\/([\w-]+)\/replay$/.exec(path);
     if (replayRoute !== null && method === "POST") {
       if (me.role === "viewer") return problem(403, "Forbidden");
+      if (replayRoute[1] === "production" && me.role !== "admin") return problem(403, "Forbidden");
       const original = messages.find((m) => m.id === replayRoute[2]);
       if (original === undefined) return problem(404, "Not Found");
-      if (original.state !== "failed") return problem(409, "Conflict");
+      if (!["failed", "delivered", "acknowledged"].includes(original.state)) {
+        return problem(409, "Conflict");
+      }
       const n = String(messages.length + 1).padStart(12, "0");
       const replay: Message = {
         ...original,
@@ -140,7 +179,9 @@ export function fakeApi() {
     const body = () => JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
     const environment = /^\/environments\/(\w+)\//.exec(path)?.[1];
     if (method === "GET") {
-      if (path === "/partners") return json(200, { items: config.partners });
+      if (path.endsWith("/partners")) {
+        return json(200, { items: config.partners.filter((p) => p.environment === environment) });
+      }
       if (path === "/mappings") return json(200, { items: config.mappings });
       if (path.endsWith("/endpoints")) {
         return json(200, { items: config.endpoints.filter((e) => e.environment === environment) });
@@ -148,6 +189,13 @@ export function fakeApi() {
       if (path.endsWith("/flows")) {
         return json(200, { items: config.flows.filter((f) => f.environment === environment) });
       }
+      if (path.endsWith("/alert-settings")) return json(200, alertsOf(environment ?? ""));
+    }
+    const endpointTest = /^\/environments\/\w+\/endpoints\/\w+\/test$/.exec(path);
+    if (endpointTest !== null && method === "POST") {
+      if (me.role === "viewer") return problem(403, "Forbidden");
+      config.endpointTests.push(`${path}${url.search}`);
+      return json(200, config.endpointTest);
     }
     const versionRoute = /^\/mappings\/(\w+)\/versions\/(\d+)$/.exec(path);
     if (versionRoute !== null && method === "GET") {
@@ -164,6 +212,83 @@ export function fakeApi() {
       });
     }
     if (me.role !== "admin") return problem(403, "Forbidden");
+    if (path === "/audit" && method === "GET") {
+      const query = url.searchParams;
+      const limit = Number(query.get("limit") ?? "50");
+      const cursor = query.get("cursor");
+      const newest = [...config.audit].reverse();
+      const start = cursor === null ? 0 : newest.findIndex((e) => e.id === cursor) + 1;
+      const matching = newest
+        .slice(start)
+        .filter((e) => !query.has("action") || e.action === query.get("action"))
+        .filter((e) => !query.has("environment") || e.environment === query.get("environment"));
+      const page = matching.slice(0, limit);
+      const next = matching.length > limit ? (page.at(-1)?.id ?? null) : null;
+      return json(200, { items: page, nextCursor: next });
+    }
+    if (path.endsWith("/alert-settings") && method === "PUT") {
+      const update = body() as unknown as Schemas["AlertSettingsUpdate"];
+      config.alertUpdates.push(update);
+      const before = alertsOf(environment ?? "");
+      const saved: Schemas["AlertSettingsView"] = {
+        ...update,
+        environment: before.environment,
+        channels: update.channels.map((channel) =>
+          channel.type === "email"
+            ? channel
+            : {
+                type: "webhook",
+                url: channel.url,
+                secretSet:
+                  channel.secret !== undefined ||
+                  before.channels.some((old) => old.type === "webhook" && old.url === channel.url),
+              },
+        ),
+      };
+      if (saved.channels.some((channel) => channel.type === "webhook" && !channel.secretSet)) {
+        return json(400, {
+          type: "about:blank",
+          title: "Bad Request",
+          status: 400,
+          detail: "The settings cannot be saved: channels[0]: a new webhook needs a secret.",
+        });
+      }
+      config.alerts.set(before.environment, saved);
+      return json(200, saved);
+    }
+    if (path.endsWith("/alert-settings/test") && method === "POST") {
+      const channels = alertsOf(environment ?? "").channels.length;
+      if (channels === 0) return problem(409, "Conflict");
+      return json(202, { id: "test-1", channels });
+    }
+    if (path === "/usage" && method === "GET") {
+      const totals = config.usage.reduce(
+        (sum, row) => ({
+          received: sum.received + row.received,
+          duplicates: sum.duplicates + row.duplicates,
+          delivered: sum.delivered + row.delivered,
+          failed: sum.failed + row.failed,
+          archivedBytes: sum.archivedBytes + row.archivedBytes,
+          translationMs: sum.translationMs + row.translationMs,
+          translations: sum.translations + row.translations,
+        }),
+        {
+          received: 0,
+          duplicates: 0,
+          delivered: 0,
+          failed: 0,
+          archivedBytes: 0,
+          translationMs: 0,
+          translations: 0,
+        },
+      );
+      return json(200, {
+        from: url.searchParams.get("from"),
+        to: url.searchParams.get("to"),
+        rows: config.usage,
+        totals,
+      });
+    }
     if (path.endsWith("/promotion/check") && method === "POST") {
       const flow = config.flows.find((f) => path.includes(`/flows/${f.id}/`));
       return json(
@@ -173,9 +298,10 @@ export function fakeApi() {
           : { passed: true, mappings: [], problems: [] },
       );
     }
-    if (path === "/partners" && method === "POST") {
+    if (path.endsWith("/partners") && method === "POST") {
       const partner = {
         id: String(nextId++),
+        environment,
         active: true,
         identifiers: [],
         ...stamp,
@@ -184,7 +310,7 @@ export function fakeApi() {
       config.partners.push(partner);
       return json(201, partner);
     }
-    const partnerUpdate = /^\/partners\/(\w+)$/.exec(path);
+    const partnerUpdate = /^\/environments\/\w+\/partners\/(\w+)$/.exec(path);
     if (partnerUpdate !== null && method === "PATCH") {
       const index = config.partners.findIndex((p) => p.id === partnerUpdate[1]);
       config.partners[index] = { ...(config.partners[index] as Schemas["Partner"]), ...body() };
@@ -238,8 +364,12 @@ export function fakeApi() {
       return json(200, { items: [...tokens.values()] });
     }
     if (path === "/tokens" && method === "POST") {
-      const body = JSON.parse(String(init?.body)) as { name: string; role: Role };
-      const secret = add(body.name, body.role);
+      const body = JSON.parse(String(init?.body)) as {
+        name: string;
+        role: Role;
+        environments?: ApiToken["environments"];
+      };
+      const secret = add(body.name, body.role, body.environments ?? ["test"]);
       return json(201, { token: tokens.get(secret), secret });
     }
     const revoke = /^\/tokens\/(\w+)$/.exec(path);
@@ -280,6 +410,7 @@ export function fakeApi() {
     fetch,
     calls,
     replays,
+    clients,
     config,
     add,
     addMessage,

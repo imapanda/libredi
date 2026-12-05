@@ -2,7 +2,11 @@ import type { Components } from "@libredi/contracts/api";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { type FormEvent, useId, useState } from "react";
-import { type EnvironmentKey, EnvironmentSelect } from "../EnvironmentSelect.tsx";
+import {
+  type EnvironmentKey,
+  EnvironmentSelect,
+  useStartEnvironment,
+} from "../EnvironmentSelect.tsx";
 import { useI18n } from "../i18n/i18n.tsx";
 import { PageHeading } from "../PageHeading.tsx";
 import { ProblemMessage } from "../ProblemMessage.tsx";
@@ -14,13 +18,17 @@ export function FlowsPage() {
   const { t } = useI18n();
   const { api } = useSession();
   const admin = roleAllows(useMe().role, "admin");
-  const [environment, setEnvironment] = useState<EnvironmentKey>("test");
+  const start = useStartEnvironment("test");
+  const [environment, setEnvironment] = useState<EnvironmentKey>(start);
   const [creating, setCreating] = useState(false);
   const flows = useQuery({
     queryKey: ["flows", environment],
     queryFn: () => api.listFlows({ params: { environment } }),
   });
-  const partners = useQuery({ queryKey: ["partners"], queryFn: () => api.listPartners() });
+  const partners = useQuery({
+    queryKey: ["partners", environment],
+    queryFn: () => api.listPartners({ params: { environment } }),
+  });
   const mappings = useQuery({ queryKey: ["mappings"], queryFn: () => api.listMappings() });
   const editable = admin && environment !== "production";
 
@@ -111,7 +119,10 @@ function FlowForm({ environment, onDone }: { environment: EnvironmentKey; onDone
   const { api } = useSession();
   const queryClient = useQueryClient();
   const id = useId();
-  const partners = useQuery({ queryKey: ["partners"], queryFn: () => api.listPartners() });
+  const partners = useQuery({
+    queryKey: ["partners", environment],
+    queryFn: () => api.listPartners({ params: { environment } }),
+  });
   const mappings = useQuery({ queryKey: ["mappings"], queryFn: () => api.listMappings() });
   const endpoints = useQuery({
     queryKey: ["endpoints", environment],

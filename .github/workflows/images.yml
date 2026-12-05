@@ -1,0 +1,77 @@
+# Builds the image of every service natively on each architecture (amd64 and arm64), runs it, and
+# checks that it is for the architecture it was built on. ci.yml tests the amd64 images of the
+# services a pull request touches; this is what shows that an image also works on arm64 (the
+# runners of Apple silicon, Graviton and Ampere servers) and that a base image has an arm64 variant.
+#
+# Nothing is pushed or published: no registry login, no package, no attestation. Publishing the
+# images to GitHub Container Registry is a decision of the maintainer; docs/ci-cd.md lists what it
+# adds to this workflow.
+name: Images
+
+on:
+  pull_request:
+    # What can break a build on one architecture only: the images, and what runs them.
+    paths:
+      - ".github/workflows/images.yml"
+      - ".dockerignore"
+      - "infra/postgres/**"
+      - "scripts/smoke-image.sh"
+      - "scripts/smoke-postgres-image.sh"
+      - "services/*/Dockerfile"
+  schedule:
+    - cron: "27 6 * * 1" # Mondays 06:27 UTC
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Build (${{ matrix.image }}, ${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [api, worker, translator, mcp, connectors, postgres]
+        arch: [amd64, arm64]
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    env:
+      IMAGE: ${{ matrix.image }}
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check that the runner has the architecture it is named for
+        run: |
+          server=$(docker version --format '{{.Server.Arch}}')
+          if [ "$server" != "$ARCH" ]; then
+            echo "Docker runs on $server, not on $ARCH: the image would be built under emulation." >&2
+            exit 1
+          fi
+      - name: Build the image and run it locked down
+        run: |
+          case "$IMAGE" in
+            postgres) scripts/smoke-postgres-image.sh ;;
+            *) scripts/smoke-image.sh "$IMAGE" ;;
+          esac
+      - name: Check that the image is for this architecture, and report its size
+        run: |
+          tag="libredi/$IMAGE:smoke"
+          built=$(docker image inspect --format '{{.Architecture}}' "$tag")
+          if [ "$built" != "$ARCH" ]; then
+            echo "$tag is for $built, expected $ARCH." >&2
+            exit 1
+          fi
+          size=$(docker image inspect --format '{{.Size}}' "$tag")
+          echo "libredi/$IMAGE for linux/$built: $((size / 1024 / 1024)) MiB" | tee -a "$GITHUB_STEP_SUMMARY"

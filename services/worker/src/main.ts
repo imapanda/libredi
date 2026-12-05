@@ -1,4 +1,29 @@
 import { runService } from "@libredi/service-kit";
+import { ConfigError, readConfig } from "./runtime/config.ts";
+import { type RunningWorker, startWorker } from "./runtime/start.ts";
 import { createServer, SERVICE } from "./server.ts";
 
-await runService({ service: SERVICE, createServer });
+const log = (entry: Record<string, unknown>) =>
+  process.stdout.write(
+    `${JSON.stringify({ time: new Date().toISOString(), service: SERVICE, ...entry })}\n`,
+  );
+
+let worker: RunningWorker | undefined;
+if (process.argv[2] !== "healthcheck") {
+  try {
+    worker = await startWorker(readConfig(process.env), log);
+  } catch (error) {
+    log({
+      level: "error",
+      msg: error instanceof ConfigError ? error.message : `cannot start: ${String(error)}`,
+    });
+    process.exit(2);
+  }
+}
+
+await runService({
+  service: SERVICE,
+  createServer,
+  onShutdown: () => worker?.stop(),
+  onClose: async () => worker?.closed(),
+});

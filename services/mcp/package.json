@@ -2,19 +2,23 @@
   "name": "@libredi/mcp",
   "version": "0.0.0",
   "private": true,
-  "description": "Libredi mcp service",
+  "description": "Libredi mcp service: the remote MCP server, read-only tools over the api",
   "license": "AGPL-3.0-only",
   "type": "module",
   "scripts": {
-    "build": "esbuild src/main.ts --bundle --platform=node --format=esm --target=node26 --sourcemap --outfile=dist/main.js",
+    "build": "esbuild src/main.ts --bundle --platform=node --format=esm --target=node26 --sourcemap --outfile=dist/main.js \"--banner:js=import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\"",
     "dev": "node --watch src/main.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
   "dependencies": {
-    "@libredi/service-kit": "workspace:*"
+    "@libredi/api-client": "workspace:*",
+    "@libredi/service-kit": "workspace:*",
+    "@modelcontextprotocol/server": "catalog:",
+    "zod": "catalog:"
   },
   "devDependencies": {
+    "@modelcontextprotocol/client": "catalog:",
     "@types/node": "catalog:",
     "esbuild": "catalog:",
     "typescript": "catalog:",

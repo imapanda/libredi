@@ -1,11 +1,13 @@
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
+import { type AuditLog, audit } from "../audit/log.ts";
+import { roleAllows } from "../auth/roles.ts";
 import { sendProblem } from "../problem.ts";
 import { ArchivedFile, Message, MessageList, MessageReplay } from "../schemas.ts";
 import { traceparentOf } from "../tracing.ts";
 import type { ZodTypeProvider } from "../zod.ts";
 import type { IntakeService, ReplayPolicy } from "./intake.ts";
-import type { StoredMessage } from "./repository.ts";
+import { ReplayRefused, type StoredMessage } from "./repository.ts";
 
 /** Largest file the intake accepts. EDI files are small; a larger file is most likely an error. */
 export const INTAKE_LIMIT_BYTES = 50 * 1024 * 1024;
@@ -13,7 +15,7 @@ export const INTAKE_LIMIT_BYTES = 50 * 1024 * 1024;
 /** Without a configuration, a service refuses every replay as an unknown version. */
 const NO_REPLAY: ReplayPolicy = {
   isProduction: () => true,
-  versionExists: async () => false,
+  version: async () => undefined,
 };
 
 export function messageView(message: StoredMessage): z.input<typeof Message> {
@@ -53,6 +55,7 @@ export function registerMessageRoutes(
   app: FastifyInstance,
   intake: IntakeService,
   replayPolicy: ReplayPolicy = NO_REPLAY,
+  log?: AuditLog,
 ): void {
   // Its own scope: the body of an intake is the file, whatever its content type, read as bytes.
   // Loaded with the application (app.ready or the first request), like any Fastify plugin.
@@ -168,7 +171,8 @@ export function registerMessageRoutes(
     },
     async (request, reply) => {
       const found = await intake.content(request.params.id);
-      if (found === undefined) {
+      // A message of an environment the token does not have is not there for it (#274).
+      if (found === undefined || !visible(request, found.message.environment)) {
         return sendProblem(request, reply, 404, { detail: "There is no message with this id." });
       }
       const name = found.message.fileName ?? `${found.message.id}.bin`;
@@ -195,30 +199,51 @@ export function registerMessageRoutes(
       },
     },
     async (request, reply) => {
-      const { message, replayed } = await intake.replay(
-        {
-          environment: request.params.environment,
-          messageId: request.params.id,
-          mappings: request.body.mappings,
-          reason: request.body.reason,
-          idempotencyKey: request.headers["idempotency-key"],
-          traceparent: traceparentOf(request.traceContext),
-        },
-        replayPolicy,
-      );
-      // The audit log (#344) records it once merged; until then, a line naming who replayed what.
-      request.log.info(
-        {
-          messageId: message.id,
-          replayOf: message.replayOf,
-          tokenId: request.token?.id,
-          mappings: request.body.mappings,
-          replayed,
-        },
-        "message replayed",
-      );
-      reply.code(replayed ? 200 : 201);
-      return messageView(message);
+      const { environment, id } = request.params;
+      // Decided for #98 on 2026-12-04: operators replay in test, admins of production there.
+      const production = replayPolicy.isProduction(environment);
+      const role = request.token?.role ?? "viewer";
+      const versions = request.body.mappings.map((m) => `${m.mappingId}@${m.version}`);
+      const record = (
+        outcome: "success" | "refused",
+        details: Record<string, string | null | readonly string[]>,
+      ) =>
+        log === undefined
+          ? undefined
+          : audit(log, request, {
+              action: "message.replay",
+              environment,
+              targetType: "message",
+              targetId: id,
+              outcome,
+              details: { versions, reason: request.body.reason ?? null, ...details },
+            });
+      if (production && !roleAllows(role, "admin")) {
+        await record("refused", { refusal: "role" });
+        return sendProblem(request, reply, 403, {
+          detail: `A message of production is replayed by an admin of production; the token has the ${role} role.`,
+        });
+      }
+      try {
+        const { message, replayed } = await intake.replay(
+          {
+            environment,
+            messageId: id,
+            mappings: request.body.mappings,
+            reason: request.body.reason,
+            idempotencyKey: request.headers["idempotency-key"],
+            tokenId: request.token?.id ?? "",
+            traceparent: traceparentOf(request.traceContext),
+          },
+          replayPolicy,
+        );
+        if (!replayed) await record("success", { replayId: message.id });
+        reply.code(replayed ? 200 : 201);
+        return messageView(message);
+      } catch (error) {
+        if (error instanceof ReplayRefused) await record("refused", { refusal: error.message });
+        throw error;
+      }
     },
   );
 
@@ -230,10 +255,15 @@ export function registerMessageRoutes(
     },
     async (request, reply) => {
       const message = await intake.get(request.params.id);
-      if (message === undefined) {
+      if (message === undefined || !visible(request, message.environment)) {
         return sendProblem(request, reply, 404, { detail: "There is no message with this id." });
       }
       return messageView(message);
     },
   );
+}
+
+/** Whether the caller's token has the environment of a record it asks for by id. */
+function visible(request: FastifyRequest, environment: string): boolean {
+  return request.token?.environments.some((allowed) => allowed === environment) ?? false;
 }

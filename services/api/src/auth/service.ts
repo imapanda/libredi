@@ -1,11 +1,25 @@
 import type { StoredToken, TokenRepository } from "./repository.ts";
-import type { Role } from "./roles.ts";
+import {
+  coversEnvironments,
+  DEFAULT_TOKEN_ENVIRONMENTS,
+  type Role,
+  TOKEN_ENVIRONMENTS,
+  type TokenEnvironment,
+} from "./roles.ts";
 import { generateToken, hashSecret, parseToken, secretMatches } from "./tokens.ts";
 
 export interface NewToken {
   readonly name: string;
   readonly role: Role;
   readonly expiresInDays?: number | undefined;
+  /** Test only when left out: the least access. */
+  readonly environments?: readonly TokenEnvironment[] | undefined;
+}
+
+/** A token asked for an environment its creator does not have (HTTP 403). */
+export class EnvironmentNotGranted extends Error {
+  override readonly name = "EnvironmentNotGranted";
+  readonly statusCode = 403;
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -21,9 +35,11 @@ export const BOOTSTRAP_TOKEN_NAME = "LIBREDI_ADMIN_TOKEN";
 export class LastAdminToken extends Error {
   override readonly name = "LastAdminToken";
   readonly statusCode = 409;
-  constructor() {
+  constructor(environment?: TokenEnvironment) {
     super(
-      "This is the last active admin token: revoking it would lock every administrator out. Create another admin token first.",
+      environment === undefined
+        ? "This is the last active admin token: revoking it would lock every administrator out. Create another admin token first."
+        : `This is the last active admin token of ${environment}: create another admin token with ${environment} first.`,
     );
   }
 }
@@ -60,12 +76,25 @@ export class TokenService {
     request: NewToken,
     createdBy?: StoredToken,
   ): Promise<{ token: StoredToken; secret: string }> {
+    const environments = TOKEN_ENVIRONMENTS.filter((environment) =>
+      (request.environments ?? DEFAULT_TOKEN_ENVIRONMENTS).includes(environment),
+    );
+    // Nobody gives what they do not have: a token limited to test cannot create one for production.
+    const missing = environments.filter(
+      (environment) => createdBy !== undefined && !createdBy.environments.includes(environment),
+    );
+    if (missing.length > 0) {
+      throw new EnvironmentNotGranted(
+        `This token cannot give access to ${missing.join(" and ")}: it does not have it.`,
+      );
+    }
     const generated = generateToken();
     const createdAt = this.#now();
     const token: StoredToken = {
       id: generated.id,
       name: request.name,
       role: request.role,
+      environments,
       secretHash: hashSecret(generated.secret),
       createdAt,
       expiresAt: new Date(
@@ -75,7 +104,12 @@ export class TokenService {
       bootstrap: false,
     };
     await this.#repository.insert(token);
-    if (token.role === "admin" && createdBy?.bootstrap === true) {
+    // Only an admin token with every environment replaces it: one limited to test would leave
+    // production without an administrator.
+    const everywhere = TOKEN_ENVIRONMENTS.every((environment) =>
+      environments.includes(environment),
+    );
+    if (token.role === "admin" && everywhere && createdBy?.bootstrap === true) {
       await this.#repository.revoke(createdBy.id, createdAt);
     }
     return { token, secret: generated.value };
@@ -98,6 +132,8 @@ export class TokenService {
       id: parsed.id,
       name: BOOTSTRAP_TOKEN_NAME,
       role: "admin",
+      // It creates everything else, production included.
+      environments: [...TOKEN_ENVIRONMENTS],
       secretHash: hashSecret(parsed.secret),
       createdAt: now,
       expiresAt: new Date(now.getTime() + BOOTSTRAP_TOKEN_HOURS * 60 * 60 * 1000),
@@ -129,17 +165,30 @@ export class TokenService {
    * Revokes a token, unless it is the last active admin token (LastAdminToken). The PostgreSQL
    * repository must make the check and the revocation one transaction.
    */
-  async revoke(id: string): Promise<StoredToken | undefined> {
+  async revoke(id: string, by?: StoredToken): Promise<StoredToken | undefined> {
     const now = this.#now();
-    const tokens = await this.#repository.list();
-    const target = tokens.find((token) => token.id === id);
-    if (target !== undefined && target.role === "admin" && isActive(target, now.getTime())) {
-      const others = tokens.filter(
-        (token) => token.id !== id && token.role === "admin" && isActive(token, now.getTime()),
+    // A token of an environment the caller does not have is not there for it (#274): an admin of
+    // test cannot revoke production's tokens. A token's environments never change, so reading them
+    // before the revocation is safe.
+    if (by !== undefined) {
+      const target = await this.#repository.findById(id);
+      if (target !== undefined && !coversEnvironments(by, target)) return undefined;
+    }
+    // Checked by the repository in the same step as the revocation: two admins revoking each other
+    // at the same moment cannot both pass.
+    return this.#repository.revoke(id, now, (target, admins) => {
+      if (target.role !== "admin" || !isActive(target, now.getTime())) return;
+      const others = admins.filter(
+        (token) => token.id !== target.id && isActive(token, now.getTime()),
       );
       if (others.length === 0) throw new LastAdminToken();
-    }
-    return this.#repository.revoke(id, now);
+      // Nor the last admin of an environment: production would have nobody left to promote to it.
+      for (const environment of target.environments) {
+        if (!others.some((token) => token.environments.includes(environment))) {
+          throw new LastAdminToken(environment);
+        }
+      }
+    });
   }
 
   /** True when an admin token that is neither revoked nor expired exists. */

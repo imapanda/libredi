@@ -3,6 +3,13 @@
     "env": "LIBREDI_DATABASE_URL"
   },
   "archiveDir": "/var/lib/libredi/archive",
+  "connectionTest": {
+    "allowedDirs": ["/run/secrets", "/srv/erp"],
+    "allowedEnvPrefixes": ["LIBREDI_ENDPOINT_"]
+  },
+  "egress": {
+    "allow": ["10.20.0.0/16"]
+  },
   "intake": {
     "url": "http://api:8080",
     "token": {
@@ -22,6 +29,11 @@
   "deliver": {
     "queue": "connectors_deliver",
     "concurrency": 4
+  },
+  "certificateCheck": {
+    "interval": "12h",
+    "environment": "test",
+    "consoleUrl": "https://libredi.example.com"
   },
   "endpoints": [
     {
@@ -76,6 +88,20 @@
       },
       "poll": {
         "interval": "2m"
+      }
+    },
+    {
+      "name": "ops-alerts",
+      "kind": "smtp",
+      "smtp": {
+        "host": "smtp.mail.example",
+        "user": "alerts@mail.example",
+        "password": {
+          "env": "LIBREDI_ALERTS_SMTP_PASSWORD"
+        },
+        "from": "Libredi <alerts@mail.example>",
+        "to": ["ops@mail.example"],
+        "body": "inline-text"
       }
     },
     {

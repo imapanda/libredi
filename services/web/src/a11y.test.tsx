@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import axe from "axe-core";
 import { describe, expect, it } from "vitest";
 import { App } from "./App.tsx";
+import { MAPPINGS_MESSAGES } from "./features/mappings/messages.ts";
 import { LANGUAGES, type Language } from "./i18n/i18n.tsx";
 import { fakeApi } from "./test-api.ts";
 
@@ -34,7 +35,14 @@ async function audit(): Promise<string[]> {
 function seed() {
   const api = fakeApi();
   const stamp = { createdAt: "2026-11-01T10:00:00.000Z", updatedAt: "2026-11-01T10:00:00.000Z" };
-  api.config.partners.push({ id: "1", name: "Retailer", active: true, identifiers: [], ...stamp });
+  api.config.partners.push({
+    id: "1",
+    environment: "test",
+    name: "Retailer",
+    active: true,
+    identifiers: [],
+    ...stamp,
+  });
   api.config.endpoints.push({
     id: "2",
     environment: "test",
@@ -132,6 +140,31 @@ describe.each(Object.keys(LANGUAGES) as Language[])("accessibility, %s", (langua
     await screen.findByRole("table", { name: t["message.raw"] });
     expect(await audit()).toEqual([]);
   });
+
+  it("the mapping editor: a mapping, its preview, a field with an error", async () => {
+    const m = MAPPINGS_MESSAGES[language];
+    const api = seed();
+    const history = createMemoryHistory({ initialEntries: ["/mappings"] });
+    render(<App baseUrl="/api" fetch={api.fetch} history={history} language={language} />);
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText(t["login.token"]), api.add("someone", "viewer"));
+    await user.click(screen.getByRole("button", { name: t["login.submit"] }));
+    await screen.findByRole("heading", { level: 1, name: t["nav.mappings"] });
+    expect(await audit()).toEqual([]);
+
+    await user.click(screen.getByRole("button", { name: m["mappings.file.example"] }));
+    await screen.findByText(m["mappings.preview.pass"], {}, { timeout: 3000 });
+    expect(await audit()).toEqual([]);
+
+    await user.click(
+      screen.getByRole("button", { name: m["mappings.edit"].replace("{field}", "rows.unit") }),
+    );
+    const expression = screen.getByLabelText(m["mappings.editor.expression"]);
+    await user.clear(expression);
+    await user.type(expression, "quantity.unit +");
+    expect(expression.getAttribute("aria-invalid")).toBe("true");
+    expect(await audit()).toEqual([]);
+  }, 10_000);
 
   it("a created token, shown once", async () => {
     const { user } = await signIn(language, "admin", "/tokens");

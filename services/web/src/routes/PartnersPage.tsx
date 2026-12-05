@@ -1,6 +1,11 @@
 import type { Components } from "@libredi/contracts/api";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useId, useState } from "react";
+import {
+  type EnvironmentKey,
+  EnvironmentSelect,
+  useStartEnvironment,
+} from "../EnvironmentSelect.tsx";
 import { useI18n } from "../i18n/i18n.tsx";
 import { PageHeading } from "../PageHeading.tsx";
 import { ProblemMessage } from "../ProblemMessage.tsx";
@@ -32,12 +37,26 @@ export function PartnersPage() {
   const { t } = useI18n();
   const { api } = useSession();
   const admin = roleAllows(useMe().role, "admin");
-  const partners = useQuery({ queryKey: ["partners"], queryFn: () => api.listPartners() });
+  const start = useStartEnvironment("test");
+  const [environment, setEnvironment] = useState<EnvironmentKey>(start);
+  // Each environment has its own partners: their identifiers attribute its files.
+  const partners = useQuery({
+    queryKey: ["partners", environment],
+    queryFn: () => api.listPartners({ params: { environment } }),
+  });
   const [editing, setEditing] = useState<Partner | "new" | undefined>();
 
   return (
     <section>
       <PageHeading title="partners.title" />
+      <EnvironmentSelect
+        value={environment}
+        onChange={(value) => {
+          setEditing(undefined);
+          setEnvironment(value);
+        }}
+      />
+      <p className="hint">{t("partners.environmentHint")}</p>
       {admin && editing === undefined && (
         <button type="button" onClick={() => setEditing("new")}>
           {t("partners.new")}
@@ -46,6 +65,7 @@ export function PartnersPage() {
       {admin && editing !== undefined && (
         <PartnerForm
           key={editing === "new" ? "new" : editing.id}
+          environment={environment}
           partner={editing === "new" ? undefined : editing}
           onDone={() => setEditing(undefined)}
         />
@@ -102,7 +122,15 @@ export function PartnersPage() {
   );
 }
 
-function PartnerForm({ partner, onDone }: { partner: Partner | undefined; onDone: () => void }) {
+function PartnerForm({
+  environment,
+  partner,
+  onDone,
+}: {
+  environment: EnvironmentKey;
+  partner: Partner | undefined;
+  onDone: () => void;
+}) {
   const { t } = useI18n();
   const { api } = useSession();
   const queryClient = useQueryClient();
@@ -115,9 +143,9 @@ function PartnerForm({ partner, onDone }: { partner: Partner | undefined; onDone
   const save = useMutation({
     mutationFn: () =>
       partner === undefined
-        ? api.createPartner({ body: { name: name.trim(), identifiers } })
+        ? api.createPartner({ params: { environment }, body: { name: name.trim(), identifiers } })
         : api.updatePartner({
-            params: { id: partner.id },
+            params: { environment, id: partner.id },
             body: { name: name.trim(), active, identifiers },
           }),
     onSuccess: async () => {

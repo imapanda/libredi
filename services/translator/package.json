@@ -5,13 +5,17 @@
   "description": "Libredi translator service",
   "license": "AGPL-3.0-only",
   "type": "module",
+  "exports": {
+    "./testing": "./src/testing.ts"
+  },
   "scripts": {
-    "build": "esbuild src/main.ts ../../packages/mapping/src/worker.ts --bundle --platform=node --format=esm --target=node26 --sourcemap --entry-names=[name] --outdir=dist",
+    "build": "esbuild src/main.ts ../../packages/mapping/src/worker.ts ../../packages/mapping/src/worker-process.ts --bundle --platform=node --format=esm --target=node26 --sourcemap --entry-names=[name] --outdir=dist",
     "dev": "node --watch src/main.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
   "dependencies": {
+    "@libredi/archive": "workspace:*",
     "@libredi/mapping": "workspace:*",
     "@libredi/service-kit": "workspace:*",
     "zod": "catalog:"

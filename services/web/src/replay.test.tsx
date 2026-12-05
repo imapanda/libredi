@@ -6,7 +6,10 @@ import { describe, expect, it } from "vitest";
 import { App } from "./App.tsx";
 import { fakeApi } from "./test-api.ts";
 
-function setup(fields: Parameters<ReturnType<typeof fakeApi>["addMessage"]>[0], role = "operator") {
+function setup(
+  fields: Parameters<ReturnType<typeof fakeApi>["addMessage"]>[0],
+  role: "viewer" | "operator" | "admin" = "operator",
+) {
   const api = fakeApi();
   api.config.mappings.push({
     id: "7",
@@ -18,7 +21,7 @@ function setup(fields: Parameters<ReturnType<typeof fakeApi>["addMessage"]>[0], 
   const history = createMemoryHistory({ initialEntries: [`/messages/${id}`] });
   render(<App baseUrl="/api" fetch={api.fetch} history={history} language="en" />);
   const user = userEvent.setup();
-  return { api, id, user, token: api.add("someone", role as "operator") };
+  return { api, id, user, token: api.add("someone", role) };
 }
 
 async function signIn(user: ReturnType<typeof userEvent.setup>, token: string) {
@@ -27,7 +30,7 @@ async function signIn(user: ReturnType<typeof userEvent.setup>, token: string) {
   await screen.findByRole("heading", { level: 1, name: "orders.edi" });
 }
 
-describe("replaying a failed message from its page", () => {
+describe("replaying a message from its page", () => {
   it("replays it with the version chosen, once, and links the new message to it", async () => {
     const { api, id, user, token } = setup({ state: "failed" });
     await signIn(user, token);
@@ -60,19 +63,40 @@ describe("replaying a failed message from its page", () => {
     expect(screen.getByRole("link", { name: id })).toBeTruthy();
   });
 
-  it("is offered on a failed message of test only, and to operators only", async () => {
-    const delivered = setup({ state: "delivered" });
-    await signIn(delivered.user, delivered.token);
+  it("asks to confirm a new delivery when the message was delivered", async () => {
+    const { api, id, user, token } = setup({ state: "delivered" });
+    await signIn(user, token);
+    await user.selectOptions(await screen.findByLabelText("Mapping"), "7");
+    const submit = screen.getByRole("button", { name: "Replay in test" }) as HTMLButtonElement;
+    expect(submit.disabled).toBe(true);
+    await user.click(
+      screen.getByLabelText(
+        "This message was delivered: its file will be delivered again. I confirm the replay.",
+      ),
+    );
+    expect(submit.disabled).toBe(false);
+    await user.click(submit);
+    await screen.findByText("Replayed as a new message:");
+    expect(api.replays.map((replay) => replay.id)).toEqual([id]);
+  });
+
+  it("is not offered on a message still in progress", async () => {
+    const received = setup({ state: "received" });
+    await signIn(received.user, received.token);
     expect(screen.queryByRole("region", { name: "Replay" })).toBeNull();
   });
 
-  it("says that production waits for a decision", async () => {
-    const production = setup({ state: "failed", environment: "production" });
-    await signIn(production.user, production.token);
-    expect(
-      await screen.findByText(/in a test environment only, until replay in production/),
-    ).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Replay in test" })).toBeNull();
+  it("is not offered in production to an operator", async () => {
+    const operator = setup({ state: "failed", environment: "production" });
+    await signIn(operator.user, operator.token);
+    expect(screen.queryByRole("region", { name: "Replay" })).toBeNull();
+  });
+
+  it("lets an admin of production replay there", async () => {
+    const { user, token } = setup({ state: "failed", environment: "production" }, "admin");
+    await signIn(user, token);
+    expect(await screen.findByText(/with a promoted mapping version only/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Replay in production" })).toBeTruthy();
   });
 
   it("is not offered to a viewer", async () => {
