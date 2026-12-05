@@ -92,7 +92,9 @@ async function setup(library?: SampleLibrary, options: SampleValidatorOptions = 
   });
   const post = (url: string, payload: object, token = operator) =>
     app.inject({ method: "POST", url, headers: { authorization: `Bearer ${token}` }, payload });
-  return { app, configuration, audit, post, viewer };
+  const get = (url: string, token = operator) =>
+    app.inject({ url, headers: { authorization: `Bearer ${token}` } });
+  return { app, configuration, audit, post, get, viewer };
 }
 
 describe("validating a sample in test", () => {
@@ -120,13 +122,19 @@ describe("validating a sample in test", () => {
 
   it("uses the registry configured, and the partner overrides named", async () => {
     const library = await loadSampleLibrary(exampleFolders());
-    const { app, post, audit } = await setup(library);
+    const { app, post, get, audit } = await setup(library);
     apps.push(app);
+    expect((await get("/environments/test/samples/library")).json()).toEqual({
+      registries: ["Z.00A (ZZ)"],
+      overrides: [{ name: "retailer", directory: "Z.00A (ZZ)", description: expect.any(String) }],
+    });
+    expect((await get("/environments/production/samples/library")).statusCode).toBe(409);
     const plain = (
       await post("/environments/test/samples/validate", { content: sample(AGENT) })
     ).json();
     expect(plain).toMatchObject({ valid: false, errorCount: 1, registries: ["Z.00A (ZZ)"] });
     expect(plain.issues[0]).toMatchObject({
+      element: 1,
       code: "UNKNOWN_CODE",
       severity: "error",
       layer: "code",

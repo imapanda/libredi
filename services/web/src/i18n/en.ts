@@ -390,6 +390,36 @@ export const en = {
   "tokens.create.environmentsHint":
     "What the token may act on. Test only is the safe choice; production is needed to promote a flow. You can only give environments your own token has.",
   "tokens.create.noEnvironment": "Choose at least one environment.",
+  "nav.samples": "Validate a sample",
+  "samples.title": "Validate a sample",
+  "samples.hint":
+    "Checks a file in the test environment, as Libredi would on reception, without keeping it: nothing is recorded, sent or processed.",
+  "samples.noTest": "Your token does not have the test environment, where samples are validated.",
+  "samples.formTitle": "File and partner",
+  "samples.file": "File to validate",
+  "samples.fileHint": "An EDIFACT file, 1 MiB at most.",
+  "samples.overrides": "Partner overrides",
+  "samples.noOverrides": "None: the directory's rules only",
+  "samples.overridesOption": "{name} ({directory})",
+  "samples.noRegistry":
+    "No registry is configured: only the file and its envelopes are checked, not the messages.",
+  "samples.registries": "Messages are checked against the directories {registries}.",
+  "samples.libraryError": "The partner overrides could not be loaded.",
+  "samples.validate": "Validate",
+  "samples.validating": "Validating…",
+  "samples.tooLarge": "This file is larger than 1 MiB: validate a shorter sample.",
+  "samples.error": "The sample could not be validated.",
+  "samples.valid": "“{name}” is valid ({messages} messages).",
+  "samples.invalid": "“{name}” is not valid ({messages} messages): see the problems below.",
+  "samples.scopeEnvelopes":
+    "Checked by Libredi: the file and its envelopes only, as no registry is configured.",
+  "samples.scopeRegistry": "Checked by Libredi against the directories {registries}.",
+  "samples.scopeOverrides":
+    "Checked by Libredi against the directories {registries}, with the overrides {overrides}.",
+  "samples.whereLine": "Line {line}, column {column}",
+  "samples.whereSegment": "Line {line}, column {column}, segment {tag}",
+  "promotion.needsProduction":
+    "Your token does not have the production environment: an administrator with production promotes the flow.",
   "nav.usage": "Usage",
   "usage.title": "Usage",
   "usage.hint":
