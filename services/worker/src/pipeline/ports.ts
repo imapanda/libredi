@@ -1,0 +1,174 @@
+import type { EnvelopeSettings, RegistryView, SentInterchange } from "@libredi/edifact";
+import type { CsvFormat, FixedWidthFormat, JsonFormat, XmlFormat } from "@libredi/erp-formats";
+import type { State, Transition } from "@libredi/lifecycle";
+import type { Mapping } from "@libredi/mapping";
+import type { SqlClient } from "@libredi/queue";
+
+/*
+ * What the pipeline of the worker needs from the rest of Libredi, as ports. Until the data model
+ * (#237), the archive (#229) and the translator (#254) are merged, `memory.ts` implements them in
+ * memory; their real implementations will write through `client`, the connection of the job's
+ * transaction, so that what a step records, the next job it sends and the removal of its own job
+ * commit together.
+ */
+
+/** A message as the worker sees it. */
+export interface StoredMessage {
+  readonly id: string;
+  readonly environment: "test" | "production";
+  readonly flowId: string;
+  readonly state: State;
+  /**
+   * The file as received, in the archive: the EDIFACT file of an inbound message, the ERP file of
+   * an outbound one.
+   */
+  readonly fileSha256: string;
+  /** The name of that file, which an ERP format of several files needs to tell them apart. */
+  readonly fileName?: string;
+  /** The ERP files written for it, once rendered. */
+  readonly outputs?: readonly OutputFile[];
+  /** When it entered its state. */
+  readonly since?: Date;
+  /** Outbound: what was sent, to recognise its acknowledgement (CONTRL). */
+  readonly sent?: SentInterchange;
+  /** Outbound: the partner, for alerts. */
+  readonly partner?: string;
+}
+
+export interface OutputFile {
+  readonly name: string;
+  readonly sha256: string;
+  /** In bytes: the database records it with the archived object. */
+  readonly size?: number;
+  /** The connectors delivered it (transport.result). */
+  readonly delivered?: boolean;
+}
+
+export interface MessageStore {
+  get(client: SqlClient, id: string): Promise<StoredMessage | undefined>;
+  /**
+   * Records a transition of the message, if the message is still in `transition.from`: false when
+   * it is not (another attempt moved it already), and then nothing is recorded.
+   */
+  record(client: SqlClient, id: string, transition: Transition): Promise<boolean>;
+  /** Records the ERP files of a mapped message, once: false when it has them already. */
+  setOutputs(client: SqlClient, id: string, outputs: readonly OutputFile[]): Promise<boolean>;
+  /**
+   * Marks a file of the message delivered: `unknown` when it is not one of its outputs (a CONTRL
+   * sent back, for example), `already` when it was marked, else whether every output is delivered.
+   */
+  markDelivered(
+    client: SqlClient,
+    id: string,
+    sha256: string,
+  ): Promise<"unknown" | "already" | "some" | "all">;
+  /** Records what an outbound message sent, for the acknowledgement to come. */
+  setSent(client: SqlClient, id: string, sent: SentInterchange): Promise<void>;
+  /** The delivered messages of an environment that wait for an acknowledgement. */
+  awaitingAcknowledgement(
+    client: SqlClient,
+    environment: "test" | "production",
+  ): Promise<StoredMessage[]>;
+}
+
+/** The content-addressed archive: bytes in, their SHA-256 out (#229). */
+export interface Archive {
+  put(bytes: Uint8Array): Promise<string>;
+  get(sha256: string): Promise<Uint8Array>;
+}
+
+/** A failure of the translator that a retry cannot fix: the mapping fails on this document (422). */
+export class MappingFailed extends Error {
+  override readonly name = "MappingFailed";
+  readonly code: string;
+  readonly field: string | null;
+
+  constructor(code: string, field: string | null, message: string) {
+    super(message);
+    this.code = code;
+    this.field = field;
+  }
+}
+
+/**
+ * The translator service (#254): runs a mapping on a JSON document of the archive and answers the
+ * reference of the output. Throws MappingFailed when the mapping fails on the document; any other
+ * error (503, a network failure) is retried.
+ */
+export interface Translator {
+  runMapping(mapping: Mapping, inputSha256: string): Promise<string>;
+}
+
+export type ErpFormat = CsvFormat | FixedWidthFormat | JsonFormat | XmlFormat;
+
+/** What the worker needs of an inbound flow (contracts/flow, #255). */
+export interface InboundFlow {
+  readonly direction: "inbound";
+  readonly id: string;
+  /** The message the flow reads: UNH 0065, 0052, 0054, 0051. */
+  readonly message: {
+    readonly type: string;
+    readonly version: string;
+    readonly release: string;
+    readonly agency: string;
+  };
+  readonly registries: readonly RegistryView[];
+  /** Applied one after the other, each with its version for the record of the transition. */
+  readonly mappings: readonly (Mapping & { readonly name: string; readonly version: number })[];
+  readonly format: ErpFormat;
+  /** The file name for JSON and XML formats, which name none. */
+  readonly outputName: string;
+  /**
+   * How the ERP files of a message are named. `per-message` (the default, ADR 12): the name of
+   * the format with the message's id before its extension, `orders-<id>.csv`, so that two messages
+   * never write the same file and no delivery meets a `CONFLICT`. `as-configured`: the name of the
+   * format as it is, for an ERP that reads one fixed name and removes the file once read.
+   */
+  readonly fileNames?: "per-message" | "as-configured";
+  /** The outbound endpoint of the connectors that receives the ERP files. */
+  readonly endpoint: string;
+  /**
+   * Where the CONTRL of an interchange that asks for one (UNB 0031) goes: an outbound endpoint of
+   * the connectors, back to the partner. Without it, no CONTRL is written.
+   */
+  readonly acknowledgements?: { readonly endpoint: string };
+}
+
+/** What the worker needs of an outbound flow: ERP files to one EDIFACT interchange. */
+export interface OutboundFlow {
+  readonly direction: "outbound";
+  readonly id: string;
+  /** The message it writes, with the association code of UNH. */
+  readonly message: {
+    readonly type: string;
+    readonly version: string;
+    readonly release: string;
+    readonly agency: string;
+    readonly associationCode?: string;
+  };
+  readonly registries: readonly RegistryView[];
+  /** The ERP mappings first, the partner's mapping last. */
+  readonly mappings: readonly (Mapping & { readonly name: string; readonly version: number })[];
+  /** The ERP format it reads: CSV or fixed width. */
+  readonly format: CsvFormat | FixedWidthFormat;
+  /** The envelope of the interchanges, without the reference and the date of each. */
+  readonly envelope: Omit<EnvelopeSettings, "reference" | "preparedAt">;
+  /** The outbound endpoint of the connectors that sends the interchanges to the partner. */
+  readonly endpoint: string;
+}
+
+export type Flow = InboundFlow | OutboundFlow;
+
+export interface Flows {
+  get(id: string): Promise<Flow | undefined>;
+}
+
+/**
+ * Interchange control references (UNB 0020) of what the worker writes (interchanges of outbound
+ * flows, CONTRLs of inbound ones), gap-free per partner and environment: the function
+ * api.allocate_reference of the data model (#237), which locks the counter in the transaction of
+ * `client`, so that a step that rolls back gives its number back.
+ */
+export interface References {
+  allocate(client: SqlClient, flow: Flow, environment: "test" | "production"): Promise<string>;
+}

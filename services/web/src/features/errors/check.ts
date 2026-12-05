@@ -44,6 +44,23 @@ export const MAX_ISSUES = 200;
 /** How long a check may take before it is given up. */
 export const TIME_LIMIT_MS = 10_000;
 
+/**
+ * The bytes of a message the check worker received, or undefined for anything it must ignore.
+ *
+ * A dedicated worker only receives messages from the page that created it, and the browser gives
+ * them an empty `origin`; a message from any other origin than the page's own is not one of ours,
+ * and anything but bytes is not a file to check.
+ */
+export function checkRequestOf(
+  event: { readonly origin: string; readonly data: unknown },
+  ownOrigin: string,
+): Uint8Array | undefined {
+  if (event.origin !== "" && event.origin !== ownOrigin) return undefined;
+  // Not instanceof: the bytes can come from another realm, such as the window of a test.
+  const isBytes = Object.prototype.toString.call(event.data) === "[object Uint8Array]";
+  return isBytes ? (event.data as Uint8Array) : undefined;
+}
+
 /** Checks the file in a Web Worker, stopped after {@link TIME_LIMIT_MS}; in place where there is none. */
 export function checkFile(bytes: Uint8Array): Promise<FileCheck> {
   if (typeof Worker === "undefined")

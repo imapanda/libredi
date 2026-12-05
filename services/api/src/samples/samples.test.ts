@@ -275,6 +275,17 @@ describe("running a mapping version in test", () => {
       await app.close();
     }
   });
+
+  it("answers 503, saying why, when mappings run in the translator, which runs no single input", async () => {
+    // TranslatorFixtureRunner (TRANSLATOR_URL) runs fixtures only: it has no runInput.
+    const configuration = new ConfigurationService({ fixtures: { run: async () => [] } });
+    const mapping = await configuration.createMapping({ name: "orders in" });
+    await configuration.createVersion(mapping.id, mappingDocument());
+    await expect(configuration.runMapping("test", mapping.id, 1, {})).rejects.toMatchObject({
+      statusCode: 503,
+      message: expect.stringMatching(/TRANSLATOR_URL/),
+    });
+  });
 });
 
 describe("idempotency keys (#141)", () => {

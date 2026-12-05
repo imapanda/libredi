@@ -146,6 +146,13 @@ jobs:
         with:
           fail-on-severity: moderate
           comment-summary-in-pr: never
+          # go-jose v3 is compiled into the reverse proxy (infra/caddy) by Caddy's internal CA
+          # (smallstep). These three advisories have no fixed version of v3, only of v4, which
+          # smallstep does not use yet (go.step.sm/crypto 0.92 asks for a newer smallstep/certificates
+          # than the 0.30.2 that Caddy 2.11.9 requires). They are about JWK, JWS and JWE data from
+          # outside; the proxy parses none (no acme_server, no admin endpoint, a Caddyfile that we
+          # write). Remove them when Caddy takes a smallstep on go-jose v4; see docs/development.md.
+          allow-ghsas: GHSA-mgcc-cww5-fp2q, GHSA-4w3g-jfj2-cw2q, GHSA-vvm8-gf78-28g4
 
   # Decides which of the jobs below have something to check. The filtering happens in
   # the jobs, not on the workflow's `paths`: a workflow that does not run would never
@@ -160,10 +167,16 @@ jobs:
     outputs:
       workspace: ${{ steps.plan.outputs.workspace }}
       compose: ${{ steps.plan.outputs.compose }}
+      database: ${{ steps.plan.outputs.database }}
+      chaos: ${{ steps.plan.outputs.chaos }}
       ts-services: ${{ steps.plan.outputs.ts-services }}
       connectors: ${{ steps.plan.outputs.connectors }}
+      as2-partner: ${{ steps.plan.outputs.as2-partner }}
+      archive-s3: ${{ steps.plan.outputs.archive-s3 }}
       fuzz: ${{ steps.plan.outputs.fuzz }}
+      einvoice: ${{ steps.plan.outputs.einvoice }}
       performance: ${{ steps.plan.outputs.performance }}
+      observability: ${{ steps.plan.outputs.observability }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -189,6 +202,7 @@ jobs:
               - *ts-shared
               - 'contracts/openapi/**'
               - 'packages/api-client/**'
+              - 'packages/archive/**'
               - 'packages/contracts/**'
               - 'packages/mapping/**'
               - 'packages/alerts/**'
@@ -197,13 +211,23 @@ jobs:
               - 'contracts/registry/**'
               - 'contracts/overrides/**'
               - 'services/api/**'
+              # Its tests run the real translator against the fixtures runner of the api.
+              - 'services/translator/**'
             worker:
               - *ts-shared
               - 'services/worker/**'
+              # The packages of its pipeline, and the reference flow its end-to-end test runs.
+              - 'packages/edifact/**'
+              - 'packages/erp-formats/**'
+              - 'packages/lifecycle/**'
+              - 'packages/mapping/**'
+              - 'packages/queue/**'
+              - 'examples/flows/**'
             translator:
               - *ts-shared
               - 'contracts/mapping/**'
               - 'contracts/openapi/translator.yaml'
+              - 'packages/archive/**'
               - 'packages/mapping/**'
               - 'services/translator/**'
             mcp:
@@ -229,6 +253,9 @@ jobs:
               - 'services/connectors/**'
               - 'infra/postgres/**'
               - 'tools/codegen/**'
+            as2-partner:
+              - '.github/workflows/ci.yml'
+              - 'tools/as2-partner/**'
             workspace:
               - *ts-shared
               - '.devcontainer/**'
@@ -242,6 +269,32 @@ jobs:
               - 'scripts/check-pins.sh'
               - 'services/**'
               - 'tools/codegen/go.mod'
+              - 'tools/as2-partner/go.mod'
+              - 'infra/caddy/Dockerfile'
+              - 'infra/caddy/go.mod'
+            # The chaos test of the queue: the queue, its database image and the script.
+            chaos:
+              - '.github/workflows/ci.yml'
+              - '.nvmrc'
+              - 'pnpm-lock.yaml'
+              - 'packages/queue/**'
+              - 'infra/postgres/**'
+              - 'scripts/chaos-queue.sh'
+            # The archive against a real S3-compatible server.
+            archive-s3:
+              - '.github/workflows/ci.yml'
+              - '.nvmrc'
+              - 'pnpm-lock.yaml'
+              - 'pnpm-workspace.yaml'
+              - 'packages/archive/**'
+              - 'scripts/test-archive-s3.sh'
+            database:
+              - *ts-shared
+              - 'infra/postgres/**'
+              - 'packages/db/**'
+              - 'scripts/test-database.sh'
+              # The worker's tests on PostgreSQL (the wakeup by notifications) run there too.
+              - 'services/worker/**'
             # What the engine's fuzzing reads or runs on: the engine, its samples and registries.
             fuzz:
               - '.github/workflows/ci.yml'
@@ -251,12 +304,24 @@ jobs:
               - 'samples/edifact/**'
               - 'contracts/registry/**'
               - 'contracts/overrides/**'
+            # The invoices of packages/einvoice against the official EN 16931 rules.
+            einvoice:
+              - '.github/workflows/ci.yml'
+              - '.nvmrc'
+              - 'packages/einvoice/**'
+              - 'contracts/canonical/**'
+              - 'scripts/en16931-validate.sh'
             # The engine has no dependency: only its code, the harness and the Node.js version count.
             performance:
               - '.github/workflows/ci.yml'
               - '.nvmrc'
               - 'packages/edifact/**'
               - 'scripts/bench-gate.sh'
+            # The Prometheus files of the health dashboards, checked with promtool.
+            observability:
+              - '.github/workflows/ci.yml'
+              - 'infra/observability/**'
+              - 'scripts/check-observability.sh'
             compose:
               - *ts-shared
               - '.env.example'
@@ -271,14 +336,20 @@ jobs:
         run: |
           # A manual run has no base to compare with: check everything.
           if [ "$EVENT" = workflow_dispatch ]; then
-            CHANGES='["workspace","compose","api","worker","translator","mcp","web","connectors","fuzz","performance"]'
+            CHANGES='["workspace","compose","database","api","worker","translator","mcp","web","connectors","as2-partner","chaos","fuzz","einvoice","performance","archive-s3","observability"]'
           fi
           {
             echo "workspace=$(jq 'any(.[]; . == "workspace")' <<< "$CHANGES")"
             echo "compose=$(jq 'any(.[]; . == "compose")' <<< "$CHANGES")"
+            echo "database=$(jq 'any(.[]; . == "database")' <<< "$CHANGES")"
+            echo "chaos=$(jq 'any(.[]; . == "chaos")' <<< "$CHANGES")"
             echo "connectors=$(jq 'any(.[]; . == "connectors")' <<< "$CHANGES")"
+            echo "as2-partner=$(jq 'any(.[]; . == "as2-partner")' <<< "$CHANGES")"
+            echo "archive-s3=$(jq 'any(.[]; . == "archive-s3")' <<< "$CHANGES")"
             echo "fuzz=$(jq 'any(.[]; . == "fuzz")' <<< "$CHANGES")"
+            echo "einvoice=$(jq 'any(.[]; . == "einvoice")' <<< "$CHANGES")"
             echo "performance=$(jq 'any(.[]; . == "performance")' <<< "$CHANGES")"
+            echo "observability=$(jq 'any(.[]; . == "observability")' <<< "$CHANGES")"
             echo "ts-services=$(jq -c '[.[] | select(IN("api", "worker", "translator", "mcp", "web"))]' <<< "$CHANGES")"
           } >> "$GITHUB_OUTPUT"
 
@@ -344,6 +415,29 @@ jobs:
       - run: pnpm install --frozen-lockfile --filter "@libredi/edifact..."
       - name: Fuzz the engine (the seed and the runs are in the report of a failure)
         run: pnpm --filter @libredi/edifact exec vitest run src/fuzz.test.ts
+
+  # The UBL and CII invoices of packages/einvoice, checked against the Schematron of the official
+  # EN 16931 validation artefacts (#171). The table goes to the summary of the run.
+  einvoice:
+    name: EN 16931 invoices (official validation artefacts)
+    needs: changes
+    if: needs.changes.outputs.einvoice == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --filter "@libredi/einvoice..."
+      - name: Write the invoices and check them against EN 16931
+        run: scripts/en16931-validate.sh
 
   # The performance gate: the engine of the pull request against the engine of its base, measured
   # alternately on this one machine, so that the noise of a shared runner mostly cancels. It fails
@@ -488,6 +582,102 @@ jobs:
         working-directory: .
         run: scripts/scan-image.sh connectors
 
+  # The AS2 test partner of ADR 13: a test tool, its own Go module, never in an image.
+  as2-partner:
+    name: AS2 test partner
+    needs: changes
+    if: needs.changes.outputs.as2-partner == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: tools/as2-partner
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: tools/as2-partner/go.mod
+          cache: false
+      - name: gofmt
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "::error::Run gofmt on:"
+            echo "$unformatted"
+            exit 1
+          fi
+      - run: go vet ./...
+      - run: go test -race -count=1 ./...
+
+  # Worker replicas on a real PostgreSQL, killed, stopped, restarted, added and removed at random
+  # while jobs arrive: no job may be lost, applied twice or dead-lettered (#101).
+  chaos:
+    name: Queue chaos (kill replicas under load)
+    needs: changes
+    if: needs.changes.outputs.chaos == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --filter "@libredi/queue..."
+      - name: 3000 jobs, replicas killed and restarted at random
+        run: scripts/chaos-queue.sh --jobs=3000 --seconds=120
+
+  archive-s3:
+    name: Archive (S3 driver on a real server)
+    needs: changes
+    if: needs.changes.outputs.archive-s3 == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --filter "@libredi/archive..."
+      - name: The conformance suite through the AWS SDK against versitygw
+        run: scripts/test-archive-s3.sh
+
+  database:
+    name: Database (migrations on PostgreSQL)
+    needs: changes
+    if: needs.changes.outputs.database == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --filter "@libredi/db..." --filter "@libredi/worker..."
+      - name: Migrations, constraints and numbering, and the worker, on the image of infra/postgres
+        run: scripts/test-database.sh
+
   compose:
     name: Compose (3 workers)
     needs: changes
@@ -502,9 +692,28 @@ jobs:
           persist-credentials: false
       - name: Start the stack with 3 workers and check it
         run: scripts/smoke-compose.sh
-      # The only image of the stack that is not a service: PostgreSQL with pgmq.
+      # The images of the stack that are not services: PostgreSQL with pgmq, and the reverse proxy.
       - name: Scan the PostgreSQL image for known vulnerabilities
         run: scripts/scan-image.sh postgres
+      # The reverse proxy, the container that faces the network: Caddy built from its sources.
+      - name: Scan the reverse proxy image for known vulnerabilities
+        run: scripts/scan-image.sh proxy
+
+  # The alert rules and the scrape configuration of infra/observability, with promtool at a pinned
+  # version: no Prometheus is started. See docs/health-dashboards.md.
+  observability:
+    name: Observability (promtool)
+    needs: changes
+    if: needs.changes.outputs.observability == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/check-observability.sh
 
   ci-result:
     name: CI result
@@ -521,10 +730,16 @@ jobs:
       - changes
       - workspace
       - fuzz
+      - einvoice
       - performance
       - typescript-service
       - connectors
+      - database
+      - as2-partner
+      - chaos
+      - archive-s3
       - compose
+      - observability
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}

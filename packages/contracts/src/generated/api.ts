@@ -304,6 +304,8 @@ export interface Components {
     AlertSettingsView: AlertSettingsView;
     AlertSettingsUpdate: AlertSettingsUpdate;
     AlertTestResult: AlertTestResult;
+    UsageRow: UsageRow;
+    UsageReport: UsageReport;
     Problem: Problem;
   };
 }
@@ -401,6 +403,10 @@ export interface PartnerIdentifier {
 }
 export interface Partner {
   id: string;
+  /**
+   * The environment the partner belongs to.
+   */
+  environment: string;
   name: string;
   active: boolean;
   identifiers: PartnerIdentifier[];
@@ -1027,6 +1033,77 @@ export interface AlertTestResult {
    * How many channels it was handed over for.
    */
   channels: number;
+}
+export interface UsageRow {
+  /**
+   * The day, UTC, `YYYY-MM-DD`.
+   */
+  day: string;
+  environment: string;
+  direction: "inbound" | "outbound";
+  /**
+   * Files received (originals).
+   */
+  received: number;
+  /**
+   * Files received again, recorded as duplicates and not processed.
+   */
+  duplicates: number;
+  /**
+   * Messages delivered.
+   */
+  delivered: number;
+  /**
+   * Messages that failed.
+   */
+  failed: number;
+  /**
+   * Bytes written to the archive; a duplicate writes none.
+   */
+  archivedBytes: number;
+  /**
+   * Time spent translating, in milliseconds.
+   */
+  translationMs: number;
+  /**
+   * Translations that time covers.
+   */
+  translations: number;
+}
+export interface UsageReport {
+  from: string;
+  to: string;
+  rows: UsageRow[];
+  totals: {
+    /**
+     * Files received (originals).
+     */
+    received: number;
+    /**
+     * Files received again, recorded as duplicates and not processed.
+     */
+    duplicates: number;
+    /**
+     * Messages delivered.
+     */
+    delivered: number;
+    /**
+     * Messages that failed.
+     */
+    failed: number;
+    /**
+     * Bytes written to the archive; a duplicate writes none.
+     */
+    archivedBytes: number;
+    /**
+     * Time spent translating, in milliseconds.
+     */
+    translationMs: number;
+    /**
+     * Translations that time covers.
+     */
+    translations: number;
+  };
 }
 /**
  * Problem details for HTTP APIs (RFC 9457).

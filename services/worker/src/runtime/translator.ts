@@ -1,0 +1,45 @@
+import type { Mapping } from "@libredi/mapping";
+import { MappingFailed, type Translator } from "../pipeline/ports.ts";
+
+/**
+ * The translator service over HTTP (contracts/openapi/translator.yaml, #254): POST
+ * /v1/mappings/run with the mapping and the reference of the input, the reference of the output in
+ * the answer. A 422 is a mapping that fails on the document; anything else (503, a network failure,
+ * a timeout) is thrown to be retried.
+ */
+export class HttpTranslator implements Translator {
+  readonly #url: URL;
+  readonly #timeoutMs: number;
+
+  constructor(baseUrl: string, timeoutMs = 30_000) {
+    this.#url = new URL("/v1/mappings/run", baseUrl);
+    this.#timeoutMs = timeoutMs;
+  }
+
+  async runMapping(mapping: Mapping, inputSha256: string): Promise<string> {
+    const answer = await fetch(this.#url, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ mapping, input: { sha256: inputSha256 } }),
+      signal: AbortSignal.timeout(this.#timeoutMs),
+    });
+    const body = (await answer.json().catch(() => ({}))) as {
+      output?: { sha256?: string };
+      code?: string;
+      field?: string | null;
+      detail?: string;
+      title?: string;
+    };
+    if (answer.status === 200 && typeof body.output?.sha256 === "string") return body.output.sha256;
+    if (answer.status === 422) {
+      throw new MappingFailed(
+        body.code ?? "MAPPING_FAILED",
+        body.field ?? null,
+        body.detail ?? body.title ?? "The mapping failed.",
+      );
+    }
+    throw new Error(
+      `the translator answered ${answer.status}: ${body.detail ?? body.title ?? "no detail"}`,
+    );
+  }
+}

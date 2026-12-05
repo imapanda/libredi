@@ -27,7 +27,7 @@ stay in their own file, which can be versioned, reviewed and removed on their ow
   "composites": { "C507": { "components": { "2": { "status": "M" } } } },
   "segments": { "NAD": { "elements": { "3": { "status": "M" } } } },
   "codeLists": { "3035": { "add": { "AG": { "name": "Agent" } }, "remove": ["SU"] } },
-  "messages": { "ORDERS": { "nodes": { "DTM": { "status": "M" }, "SG28/QTY": { "maxOccurs": 2 } } } },
+  "messages": { "ORDERS": { "nodes": { "DTM": { "status": "M" }, "SG25/QTY": { "maxOccurs": 2 } } } },
   "severity": { "UNKNOWN_CODE": "warning", "VALUE_TOO_SHORT": "off" }
 }
 ```
@@ -48,7 +48,7 @@ as one).
 | `severity` | issue code | `error`, `warning` or `off` (the issue is dropped) |
 
 A **selector** of a message node is a segment tag (`DTM`: every segment node of that tag, at any
-depth), a group identifier (`SG28`: that group, not its trigger) or `SG28/QTY` (the segment nodes
+depth), a group identifier (`SG25`: that group, not its trigger) or `SG25/QTY` (the segment nodes
 of that tag directly inside that group). Counts follow the registry: per occurrence of the parent.
 Group identifiers are the registry's own (the example above is illustrative: look them up in the
 registry in use). Where several selectors match one node, each property comes from the most
@@ -86,7 +86,7 @@ the same tag at the same level of a message (the two `UNS` of a message): it cha
 ## Rules the schema cannot express
 
 `checkOverrides()` in `packages/registry` implements them and reports each failure with a JSON
-Pointer (a `/` in a key such as `SG28/QTY` is written `~1`):
+Pointer (a `/` in a key such as `SG25/QTY` is written `~1`):
 
 1. The `directory` is the one of the registry the document is checked against.
 2. Every data element, composite, segment, code list and message it names exists in the registry.

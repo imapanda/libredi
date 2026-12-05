@@ -39,6 +39,20 @@ export function PromotionPage() {
     enabled: hasProduction,
   });
   const mappings = useQuery({ queryKey: ["mappings"], queryFn: () => api.listMappings() });
+  // Partners belong to one environment: flows are matched by the name of their partner.
+  const testPartners = useQuery({
+    queryKey: ["partners", "test"],
+    queryFn: () => api.listPartners({ params: { environment: "test" } }),
+  });
+  const productionPartners = useQuery({
+    queryKey: ["partners", "production"],
+    queryFn: () => api.listPartners({ params: { environment: "production" } }),
+    enabled: hasProduction,
+  });
+  const partnerName = (flow: { partnerId: string }) =>
+    [...(testPartners.data?.items ?? []), ...(productionPartners.data?.items ?? [])].find(
+      (partner) => partner.id === flow.partnerId,
+    )?.name ?? flow.partnerId;
   // The gate of the promotion, run by the api without promoting: admins see it at once.
   const check = useQuery({
     queryKey: ["promotion-check", id],
@@ -50,7 +64,9 @@ export function PromotionPage() {
   const flowInProduction =
     flowInTest === undefined
       ? undefined
-      : productionFlows.data?.items.find((candidate) => sameMessage(candidate, flowInTest));
+      : productionFlows.data?.items.find((candidate) =>
+          sameMessage(candidate, flowInTest, partnerName),
+        );
   // The documents of the mapping versions on both sides, to compare their fields.
   const steps = (flowInTest?.mappings ?? []).map((step) => ({
     step,
@@ -75,7 +91,15 @@ export function PromotionPage() {
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["flows"] }),
   });
 
-  const all = [testFlows, productionFlows, testEndpoints, productionEndpoints, mappings];
+  const all = [
+    testFlows,
+    productionFlows,
+    testEndpoints,
+    productionEndpoints,
+    mappings,
+    testPartners,
+    productionPartners,
+  ];
   const failed = all.find((result) => result.isError);
   // Without production, nothing can be compared or promoted: say why rather than fail.
   if (!hasProduction) {
@@ -101,7 +125,12 @@ export function PromotionPage() {
       </section>
     );
   }
-  const production = productionFlows.data?.items.find((candidate) => sameMessage(candidate, flow));
+  const production = productionFlows.data?.items.find((candidate) =>
+    sameMessage(candidate, flow, partnerName),
+  );
+  const partnerCopied = !(productionPartners.data?.items ?? []).some(
+    (partner) => partner.name === partnerName(flow),
+  );
   const rows = compareFlows(flow, production, {
     testEndpoints: testEndpoints.data?.items ?? [],
     productionEndpoints: productionEndpoints.data?.items ?? [],
@@ -131,6 +160,9 @@ export function PromotionPage() {
             ? t("promotion.noChange")
             : t("promotion.changes", { count: String(changes) })}
       </p>
+      {partnerCopied && (
+        <p className="hint">{t("promotion.partnerCopied", { name: partnerName(flow) })}</p>
+      )}
       <table>
         <caption className="visually-hidden">{t("promotion.diffCaption")}</caption>
         <thead>

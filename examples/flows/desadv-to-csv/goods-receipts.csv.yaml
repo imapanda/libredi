@@ -1,0 +1,34 @@
+# yaml-language-server: $schema=../../../contracts/erp-formats/v1/csv.schema.json
+formatVersion: 1
+format: csv
+name: ERP expected goods receipts, header and lines in one file
+description: >-
+  The receiving file of a fictitious ERP: one H row per despatch advice, then one L row per line
+  with the SSCC of its package. French conventions: semicolons, a decimal comma, UTF-8 with a
+  byte order mark, CRLF.
+encoding: utf-8
+bom: true
+lineEnding: crlf
+separator: ";"
+decimalMark: ","
+files:
+  - name: goods-receipts.csv
+    records:
+      - name: header
+        columns:
+          - { name: RECORD, value: H }
+          - { name: DESPATCH_NO, field: header.despatchNumber, required: true }
+          - { name: DESPATCH_DATE, field: header.despatchDate }
+          - { name: DELIVERY_DATE, field: header.deliveryDate }
+          - { name: ORDER_NO, field: header.orderNumber }
+          - { name: SUPPLIER_GLN, field: header.supplierGln }
+          - { name: SHIP_TO_GLN, field: header.shipToGln }
+      - name: line
+        source: lines
+        columns:
+          - { name: RECORD, value: L }
+          - { name: LINE, field: line, type: integer, required: true }
+          - { name: GTIN, field: gtin }
+          - { name: QUANTITY, field: quantity, type: decimal, required: true }
+          - { name: UNIT, field: unit }
+          - { name: SSCC, field: sscc }
