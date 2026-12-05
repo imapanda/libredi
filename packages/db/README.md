@@ -228,6 +228,32 @@ Who did what: changes of configuration, replays, manual resends. Each entry has 
 a token, an MCP client, a service), an action such as `mapping.promote`, the entity, and the
 change without secrets. The api may add to it and read it, never change or remove an entry.
 
+### The stores of the services ([`0009`](migrations/0009_service_stores.sql), `src/stores`)
+
+The implementations, on this schema, of the ports the services use until now in memory, so that
+the schema is checked by code that uses it:
+
+| Store | For | How |
+| --- | --- | --- |
+| `PgMessageStore` | the worker's `MessageStore` (services/worker, `src/pipeline/ports.ts`) | Only through functions of 0009, as `libredi_worker`, which reads and writes no table of `api`: `worker_message` (with, for a replay, the message it repeats and the mapping versions chosen), `worker_output_files`, `try_transition` (a move that answers false instead of failing, so the job's transaction goes on), `worker_record_output` (the output of a message, once; a replay is a message with outputs of its own), `worker_mark_delivered` (per file: unknown, already, some, all), `worker_record_sent` and `worker_awaiting_acknowledgement` (the interchange sent, for its CONTRL) |
+| `PgReferences` | the worker's `References` | `allocate_flow_reference`: `api.allocate_reference` for the partner and environment of the flow, locked until the transaction ends and given back if it rolls back |
+| `PgTokenRepository` | the api's `TokenRepository` (#264) | `api.tokens`: only the SHA-256 of a secret, the api may insert and revoke (the date of the first revocation stays), nothing else |
+| `PgDuplicateStore`, `recordIntake` | the api's intake and `DuplicateStore` (#249) | The claim is the insertion: `messages_same_content` and `interchanges_same_reference` admit one original; two copies at the same moment, the second waits, violates the index, and is recorded again, under a savepoint, as the duplicate it is |
+
+Every call takes the connection it is given: the one of the job's or the request's transaction.
+
+### The decisions of 2026-12-04 ([`0010`](migrations/0010_decisions_of_2026_12_04.sql))
+
+- `tokens.environments`: where an API token may act (#361), `test`, `production` or both, never
+  none. A new token is for test only unless it is given more; the bootstrap token of `.env` and the
+  tokens made before are for both. `PgTokenRepository` reads and writes it.
+- `validated → acknowledged`: a partner's CONTRL, once read, is done with; it has nothing to map
+  or deliver. `@libredi/lifecycle` has the same move.
+- `api.replay_message(…, idempotency_key)`: a replay asked again with the same key (a double click,
+  a retry of an MCP client) gives back the message it made, even at the same moment; a key used for
+  another message is refused (`unique_violation`). The key is kept as the new message's
+  `idempotency_key`, unique per environment as at intake. Without a key, each call is a replay.
+
 ## What the load test of PR #201 changed
 
 The exploratory load test (`docs/research/pgmq-load-test.md`, draft PR #201) measured a throwaway
@@ -304,7 +330,8 @@ works in a database of its own, copied from a template.
   unchanged, versions refused (wrong order, too few, unknown, a draft in production), a message
   still in progress refused, the worker refused, a second replay, and the interchanges of an
   inbound replay outside the reference key while an outbound one stays under it; the late
-  delivery of a failed message, with its entry in the audit log.
+  delivery of a failed message, with its entry in the audit log; a replay asked twice with its
+  key, also at the same moment, and the key refused for another message; a CONTRL acknowledged.
 - **Numbering**: a [fast-check](https://fast-check.dev) property runs up to 40 transactions at once
   on 8 connections, for two partners and both kinds of counter, each allocating as the worker,
   holding the counter a few milliseconds, then committing or rolling back: the committed references

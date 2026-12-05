@@ -63,6 +63,8 @@ updates:
       - /tools/codegen
       # Caddy and the libraries it is built with (the reverse proxy).
       - /infra/caddy
+      # The AS2 test partner (ADR 13), a test tool.
+      - /tools/as2-partner
     schedule:
       interval: weekly
       day: monday
