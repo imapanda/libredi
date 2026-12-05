@@ -24,6 +24,8 @@ expect "engines.node in package.json" ">=$node <$((node_major + 1))" \
   "$(sed -n 's/.*"node": "\([^"]*\)".*/\1/p' package.json)"
 expect "engines.pnpm in package.json" ">=$pnpm <$((${pnpm%%.*} + 1))" \
   "$(sed -n 's/.*"pnpm": "\([^"]*\)".*/\1/p' package.json)"
+expect "engines.node in site/package.json" ">=$node <$((node_major + 1))" \
+  "$(sed -n 's/.*"node": "\([^"]*\)".*/\1/p' site/package.json)"
 expect "@types/node major in pnpm-workspace.yaml" "$node_major" \
   "$(sed -n 's/^  "@types\/node": \([0-9]*\)\..*/\1/p' pnpm-workspace.yaml)"
 expect "Biome version in biome.json \$schema" "$biome" \
