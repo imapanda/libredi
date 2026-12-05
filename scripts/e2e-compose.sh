@@ -28,6 +28,13 @@ project="${E2E_PROJECT:-libredi-e2e}"
 compose() {
   docker compose -p "$project" -f compose.yaml -f e2e/compose.e2e.yaml --project-directory "$repo" "$@"
 }
+# The services write the run's files as E2E_UID (the caller by default), with modes such as 600
+# and 700. The script reads and removes them through a container running as root, so that it works
+# whatever user wrote them: the image is the one that runs the migrations.
+node_image=node:26.13.1-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5
+as_root() { docker run --rm --user 0:0 --volume "$work:/w" "$node_image" "$@"; }
+# The content of a file of the run that a service wrote, by its path in the run's folder.
+produced() { as_root cat "/w/$1"; }
 cleanup() {
   status=$?
   if [ "$status" -ne 0 ]; then
@@ -38,6 +45,7 @@ cleanup() {
     # The images built for this run go too (they are named after the project): only the pulled
     # base images stay, shared with the other stacks.
     compose down --volumes --remove-orphans --rmi local >/dev/null 2>&1 || true
+    as_root sh -c 'rm -rf /w/* /w/.[!.]*' >/dev/null 2>&1 || true
     rm -rf "$work"
   else
     echo "Left running as project $project; files in $work"
@@ -57,6 +65,9 @@ E2E_PASSWORD=$(random)
 export LIBREDI_ADMIN_TOKEN
 LIBREDI_ADMIN_TOKEN="libredi_$(head -c 8 /dev/urandom | od -An -tx1 | tr -d ' \n')_$(head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n' | cut -c1-43)"
 export E2E_DIR="$work"
+# The user the services run as. E2E_UID=1234 simulates a runner whose user is not the one that
+# reads the files.
+export E2E_UID="${E2E_UID:-$(id -u)}" E2E_GID="${E2E_GID:-$(id -g)}"
 export E2E_FLOW_FOLDERS="1=orders-to-csv,2=csv-to-desadv"
 # SFTPGo (profile sftp): its database, the password of the connectors' hook, and two free ports on
 # 127.0.0.1, for SFTP and for SFTPGo's REST API.
@@ -98,7 +109,7 @@ compose up --detach --wait postgres
 docker run --rm --network "${project}_db" --user "$(id -u):$(id -g)" \
   --volume "$repo:/repo:ro" --workdir /repo \
   --env LIBREDI_DATABASE_URL="postgres://libredi:$POSTGRES_PASSWORD@postgres:5432/libredi" \
-  node:26.13.1-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 \
+  "$node_image" \
   node packages/db/src/main.ts
 compose exec -T postgres psql --quiet --username=libredi --dbname=libredi --set ON_ERROR_STOP=1 <<SQL
 CREATE ROLE libredi_api_login LOGIN PASSWORD '$E2E_PASSWORD' IN ROLE libredi_api;
@@ -163,7 +174,7 @@ until [ -n "$(erp_csv)" ]; do
   sleep 1
 done
 csv=$(erp_csv)
-cmp "$csv" examples/flows/orders-to-csv/fixtures/po-0100.orders.csv
+produced "erp/in/$(basename "$csv")" | cmp - examples/flows/orders-to-csv/fixtures/po-0100.orders.csv
 echo "The ERP folder has $(basename "$csv"), identical to the reference flow's expected file."
 
 query() {
@@ -197,8 +208,9 @@ until [ -f "$work/partner/in/IC000901.edi" ]; do
   sleep 1
 done
 # The same interchange as the reference flow's, but for the time it was prepared (UNB 0017/0019).
+produced partner/in/IC000901.edi >"$work/desadv.edi"
 undated() { sed -E 's/^(UNB\+[^+]*\+[^+]*\+[^+]*\+)[^+]*/\1<prepared>/' "$1"; }
-undated "$work/partner/in/IC000901.edi" >"$work/desadv.got"
+undated "$work/desadv.edi" >"$work/desadv.got"
 undated examples/flows/csv-to-desadv/fixtures/des-0001.edi >"$work/desadv.expected"
 cmp "$work/desadv.got" "$work/desadv.expected"
 echo "The partner's folder has IC000901.edi, the reference flow's DESADV but for the time it was prepared."
@@ -214,7 +226,7 @@ node --input-type=module -e "
   import { readFileSync, writeFileSync } from 'node:fs';
   import { acknowledge } from '$repo/packages/edifact/src/index.ts';
   import { corpusRegistries } from '$repo/packages/edifact/src/testing/corpus-registry.ts';
-  const answer = acknowledge(readFileSync('$work/partner/in/IC000901.edi'), {
+  const answer = acknowledge(readFileSync('$work/desadv.edi'), {
     reference: 'CT000001', always: true, validate: { registries: corpusRegistries },
   });
   writeFileSync('$work/partner/out/contrl-IC000901.edi', answer.interchanges[0].contrl);

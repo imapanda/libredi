@@ -91,7 +91,7 @@ while [ "$run" -lt "$chaos_runs" ]; do
 
   # Each order, by its number: in the ERP's folder or not, against the state of its message
   # (po-<n>.edi was the name of the file dropped, PO-<n> is the order number in the CSV).
-  cat "$taken"/*.csv 2>/dev/null | tr -d '\r' | awk -F';' '$1 ~ /H$/ { sub(/^PO-/, "", $4); print $4 }' | sort >"$work/chaos-orders-$run"
+  as_root sh -c "cat /w/chaos-taken-$run/*.csv" 2>/dev/null | tr -d '\r' | awk -F';' '$1 ~ /H$/ { sub(/^PO-/, "", $4); print $4 }' | sort >"$work/chaos-orders-$run"
   files=$(wc -l <"$work/chaos-orders-$run")
   sort -u "$work/chaos-orders-$run" >"$work/chaos-unique-$run"
   unique=$(wc -l <"$work/chaos-unique-$run")
