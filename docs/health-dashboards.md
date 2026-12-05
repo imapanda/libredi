@@ -1,8 +1,8 @@
 # Health dashboards
 
 Grafana dashboards and Prometheus alerts for a running Libredi, on the metrics that
-`@libredi/service-kit` exposes on `METRICS_PORT` (#102, in review in pull request 277, which
-describes them in `docs/observability.md`).
+`@libredi/service-kit` exposes on `METRICS_PORT` (#102, #277), which
+[Observability](observability.md) describes.
 
 | File | Shows |
 | --- | --- |

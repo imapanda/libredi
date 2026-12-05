@@ -32,6 +32,10 @@ tags:
     description: API tokens and the identity of the caller.
   - name: messages
     description: Files received from partners or the ERP, and their processing.
+  - name: audit
+    description: Who changed what, and when.
+  - name: alerts
+    description: What alerts, and where, in each environment.
   - name: usage
     description: Counters of what the instance did.
   - name: configuration
@@ -810,6 +814,145 @@ paths:
                 format: binary
         default:
           $ref: "#/components/responses/Problem"
+  /audit:
+    get:
+      operationId: listAuditEntries
+      tags: [audit]
+      summary: List the audit log
+      description: |
+        Who changed what, when, newest first, a page at a time: tokens created and revoked,
+        configuration changed, flows promoted (or refused), alert settings saved and tested, and
+        every call the MCP server made for an assistant (`mcp.call`: the route, its short
+        parameters, the tool, the status). Entries never hold a secret or the content of a file.
+        Nothing writes to the log but the api itself.
+      x-libredi-role: admin
+      parameters:
+        - name: action
+          in: query
+          schema:
+            $ref: "#/components/schemas/AuditAction"
+        - name: tokenId
+          in: query
+          description: Only what this token did.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 64
+        - name: environment
+          in: query
+          schema:
+            type: string
+            pattern: "^[a-z][a-z0-9-]{0,31}$"
+        - name: via
+          in: query
+          schema:
+            $ref: "#/components/schemas/AuditVia"
+        - name: limit
+          in: query
+          description: Entries per page, 1 to 100, 50 by default.
+          schema:
+            type: string
+            pattern: "^(?:[1-9][0-9]?|100)$"
+        - name: cursor
+          in: query
+          description: The `nextCursor` of the previous page.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 64
+      responses:
+        "200":
+          description: A page of the audit log.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditList"
+        default:
+          $ref: "#/components/responses/Problem"
+  /environments/{environment}/alert-settings:
+    get:
+      operationId: getAlertSettings
+      tags: [alerts]
+      summary: Read the alert settings of an environment
+      description: |
+        What alerts, and where. Webhook secrets are never returned: `secretSet` says that one is
+        kept. Before anything is saved, the defaults are returned (alerts on failed messages, no
+        channel).
+      x-libredi-role: viewer
+      parameters:
+        - name: environment
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [test, production]
+      responses:
+        "200":
+          description: The settings.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AlertSettingsView"
+        default:
+          $ref: "#/components/responses/Problem"
+    put:
+      operationId: saveAlertSettings
+      tags: [alerts]
+      summary: Save the alert settings of an environment
+      description: |
+        Replaces the settings. A webhook channel without `secret` keeps the secret of the saved
+        channel with the same URL; a new URL needs one. Settings that the alerts package refuses
+        (an address that is not one, http to another machine, a secret shorter than 32
+        characters...) are 400 with every problem.
+      x-libredi-role: admin
+      parameters:
+        - name: environment
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [test, production]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AlertSettingsUpdate"
+      responses:
+        "200":
+          description: The settings as saved.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AlertSettingsView"
+        default:
+          $ref: "#/components/responses/Problem"
+  /environments/{environment}/alert-settings/test:
+    post:
+      operationId: sendTestAlert
+      tags: [alerts]
+      summary: Send a test alert
+      description: |
+        Hands a test alert for every channel of the saved settings to the connectors, the only
+        service that reaches the Internet (ADR 10). It answers once they are handed over; delivery
+        follows. Without a channel, 409.
+      x-libredi-role: admin
+      parameters:
+        - name: environment
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [test, production]
+      responses:
+        "202":
+          description: The test alerts are on their way.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AlertTestResult"
+        default:
+          $ref: "#/components/responses/Problem"
   /usage:
     get:
       operationId: getUsage
@@ -1497,6 +1640,195 @@ components:
         nextCursor:
           type: [string, "null"]
           description: Where the next page starts, or null on the last page.
+    AuditAction:
+      type: string
+      enum: [token.create, token.revoke, partner.create, partner.update, endpoint.create, endpoint.update, mapping.create, mapping-version.create, flow.create, flow.update, flow.promote, alert-settings.save, alert-settings.test, mcp.call]
+    AuditVia:
+      type: string
+      enum: [api, console, mcp]
+      description: |
+        How the action came: the console or the MCP server (which say so in a `Libredi-Client`
+        header, `console` or `mcp`), or the api called directly. Informative: the token is what
+        proves who. The api records every call marked `mcp`, under its token, and allows a token
+        300 of them a minute (429 beyond).
+    AuditEntry:
+      type: object
+      required:
+        - id
+        - at
+        - tokenId
+        - tokenName
+        - role
+        - via
+        - action
+        - environment
+        - targetType
+        - targetId
+        - outcome
+        - details
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        at:
+          type: string
+          format: date-time
+        tokenId:
+          type: string
+        tokenName:
+          type: string
+        role:
+          type: string
+          enum: [viewer, operator, admin]
+        via:
+          $ref: "#/components/schemas/AuditVia"
+        action:
+          $ref: "#/components/schemas/AuditAction"
+        environment:
+          type: [string, "null"]
+        targetType:
+          type: string
+          description: What the action was on, such as `token`, `flow` or `tool`.
+        targetId:
+          type: string
+        outcome:
+          type: string
+          enum: [success, refused, error]
+        details:
+          type: object
+          description: |
+            A few facts about the action, such as the names of the fields changed or the version
+            promoted. Never a secret, a setting value or the content of a file.
+    AuditList:
+      type: object
+      required: [items, nextCursor]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/AuditEntry"
+        nextCursor:
+          type: [string, "null"]
+    AlertChannelView:
+      oneOf:
+        - type: object
+          required: [type, to]
+          additionalProperties: false
+          properties:
+            type:
+              type: string
+              const: email
+            to:
+              type: array
+              items:
+                type: string
+        - type: object
+          required: [type, url, secretSet]
+          additionalProperties: false
+          properties:
+            type:
+              type: string
+              const: webhook
+            url:
+              type: string
+            secretSet:
+              type: boolean
+              description: A secret is kept for this webhook. The secret itself is never returned.
+    AlertChannelInput:
+      oneOf:
+        - type: object
+          required: [type, to]
+          additionalProperties: false
+          properties:
+            type:
+              type: string
+              const: email
+            to:
+              type: array
+              minItems: 1
+              maxItems: 20
+              items:
+                type: string
+                maxLength: 254
+        - type: object
+          required: [type, url]
+          additionalProperties: false
+          properties:
+            type:
+              type: string
+              const: webhook
+            url:
+              type: string
+              maxLength: 2000
+            secret:
+              type: string
+              minLength: 32
+              maxLength: 200
+              description: Signs every request. Leave it out to keep the saved one.
+    AlertSettingsView:
+      type: object
+      required: [environment, failed, stuckAfterMinutes, acknowledgementWithinMinutes, consoleUrl, channels]
+      additionalProperties: false
+      properties:
+        environment:
+          type: string
+          enum: [test, production]
+        failed:
+          type: boolean
+          description: Alert when a message moves to `failed`.
+        stuckAfterMinutes:
+          type: [integer, "null"]
+          minimum: 1
+          maximum: 10080
+          description: Alert when a message stays this long in a step; null for never.
+        acknowledgementWithinMinutes:
+          type: [integer, "null"]
+          minimum: 1
+          maximum: 10080
+          description: Alert when a delivered message has no acknowledgement after this long; null for never.
+        consoleUrl:
+          type: string
+          description: The address of the console, which alerts link to.
+        channels:
+          type: array
+          items:
+            $ref: "#/components/schemas/AlertChannelView"
+    AlertSettingsUpdate:
+      type: object
+      required: [failed, stuckAfterMinutes, acknowledgementWithinMinutes, consoleUrl, channels]
+      additionalProperties: false
+      properties:
+        failed:
+          type: boolean
+        stuckAfterMinutes:
+          type: [integer, "null"]
+          minimum: 1
+          maximum: 10080
+        acknowledgementWithinMinutes:
+          type: [integer, "null"]
+          minimum: 1
+          maximum: 10080
+        consoleUrl:
+          type: string
+          maxLength: 2000
+        channels:
+          type: array
+          maxItems: 10
+          items:
+            $ref: "#/components/schemas/AlertChannelInput"
+    AlertTestResult:
+      type: object
+      required: [id, channels]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          description: Identifier of the test alert, as the receivers see it.
+        channels:
+          type: integer
+          minimum: 1
+          description: How many channels it was handed over for.
     UsageRow:
       type: object
       required:

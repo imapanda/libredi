@@ -342,6 +342,19 @@ describe.skipIf(TEST_DATABASE_URL === "")("replay", () => {
       state: "delivered",
       error: null,
     });
+    // Traced in the audit log, whoever made the move.
+    const entry = await one(
+      "SELECT environment_id, actor_kind, actor, action, entity_type, details FROM api.audit_log WHERE entity_id = $1",
+      [id],
+    );
+    expect(entry).toMatchObject({
+      environment_id: ids["test"],
+      actor_kind: "service",
+      actor: "worker",
+      action: "message.late-delivery",
+      entity_type: "message",
+    });
+    expect(Object.keys(entry["details"] as object).sort()).toEqual(["failedAt", "transitionId"]);
     // A failed message no longer goes back to received: it is replayed as a new message.
     const other = await failedMessage(ids["test"] as number, ids["flow-test"] as number);
     expect(

@@ -124,7 +124,8 @@ What a flow file says beyond that (the ERP format, the envelope of outbound inte
   `serialization_failure` and can treat the job as done. The diagram of the architecture has two
   additions: `delivered → failed` (the partner rejects the interchange in a CONTRL) and, from
   `0008`, `failed → delivered` (the late result of a delivery resent by hand from the dead-letter
-  queue), which clears the error. A replay is not a move: it is a new message (`0008`).
+  queue), which clears the error and writes an entry `message.late-delivery` in the audit log, by
+  a trigger, whoever makes the move. A replay is not a move: it is a new message (`0008`).
 - **Text with `CHECK`**, not enum types, for closed lists: adding a value is a migration either
   way, but a check can be changed without the restrictions of `ALTER TYPE`.
 - **`bigint` identities** for the other rows that grow with traffic: compact, ordered, cheap to
@@ -317,7 +318,7 @@ works in a database of its own, copied from a template.
   unchanged, versions refused (wrong order, too few, unknown, a draft in production), a message
   still in progress refused, the worker refused, a second replay, and the interchanges of an
   inbound replay outside the reference key while an outbound one stays under it; the late
-  delivery of a failed message.
+  delivery of a failed message, with its entry in the audit log.
 - **Numbering**: a [fast-check](https://fast-check.dev) property runs up to 40 transactions at once
   on 8 connections, for two partners and both kinds of counter, each allocating as the worker,
   holding the counter a few milliseconds, then committing or rolling back: the committed references

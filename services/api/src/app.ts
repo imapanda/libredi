@@ -7,6 +7,11 @@ import Fastify, {
   type RouteOptions,
 } from "fastify";
 import { z } from "zod";
+import { registerAlertRoutes } from "./alerts/routes.ts";
+import { AlertSettingsService } from "./alerts/service.ts";
+import { type AuditLog, MemoryAuditLog } from "./audit/log.ts";
+import { registerMcpAudit } from "./audit/mcp.ts";
+import { registerAuditRoutes } from "./audit/routes.ts";
 import { registerAuth } from "./auth/plugin.ts";
 import { InMemoryTokenRepository } from "./auth/repository.ts";
 import { registerAuthRoutes } from "./auth/routes.ts";
@@ -48,6 +53,10 @@ export interface AppOptions {
   readonly readiness?: Readonly<Record<string, ReadinessCheck>>;
   /** Pino logger options; false in tests. */
   readonly logger?: FastifyServerOptions["logger"];
+  /** Who changed what; in memory by default. */
+  readonly audit?: AuditLog;
+  /** Alert settings; in memory by default. */
+  readonly alerts?: AlertSettingsService;
   /** Called for each route as it is declared; the contract test lists the routes with it. */
   readonly onRoute?: (route: RouteOptions) => void;
   readonly shutdown?: ShutdownSignal;
@@ -113,15 +122,19 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
   void app.register(publicRoutes(options.readiness ?? {}, shutdown));
   const tokens = options.tokens ?? new TokenService(new InMemoryTokenRepository());
   const configuration = options.configuration ?? new ConfigurationService();
+  const alerts = options.alerts ?? new AlertSettingsService();
+  const audit = options.audit ?? new MemoryAuditLog();
   // The direction of a file comes from the endpoint it came through, in the configuration.
   const usage = options.usage ?? new MemoryUsageMeter();
   const intake = options.intake ?? new IntakeService({ endpoints: configuration, usage });
   app.addHook("onClose", () => configuration.close());
   void app.register(
-    v1Routes(shutdown, tokens, (scope) => {
+    v1Routes(shutdown, tokens, audit, (scope) => {
       registerMessageRoutes(scope, intake);
       registerUsageRoutes(scope, usage);
-      registerConfigurationRoutes(scope, configuration);
+      registerConfigurationRoutes(scope, configuration, audit);
+      registerAlertRoutes(scope, alerts, audit);
+      registerAuditRoutes(scope, audit);
       options.v1Routes?.(scope);
     }),
   );
@@ -173,6 +186,7 @@ function publicRoutes(checks: Readonly<Record<string, ReadinessCheck>>, shutdown
 function v1Routes(
   shutdown: ShutdownSignal,
   tokens: TokenService,
+  audit: AuditLog,
   extra: RouteRegistration | undefined,
 ) {
   return (scope: FastifyInstance, _options: unknown, done: (error?: Error) => void) => {
@@ -191,7 +205,8 @@ function v1Routes(
     );
     try {
       registerAuth(scope, tokens);
-      registerAuthRoutes(scope, tokens);
+      registerMcpAudit(scope, audit);
+      registerAuthRoutes(scope, tokens, audit);
       extra?.(scope);
     } catch (error) {
       // A route refused at declaration (no access rule) fails app.ready() instead of hanging it.
