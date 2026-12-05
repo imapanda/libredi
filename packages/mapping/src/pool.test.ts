@@ -193,6 +193,20 @@ describe.each(["thread", "process"] as const)("createMappingPool, isolation %s",
     await queued;
     await expect(closing.run(one("1"), {})).rejects.toMatchObject({ code: "WORKER_FAILED" });
   });
+
+  it("makes every caller of close wait until its workers have exited", async () => {
+    const closing = createMappingPool({ size: 1, isolation });
+    expect(await closing.run(one("1 + 1"), {})).toEqual({ a: 2 });
+    // The translator closes its pool when its server closes, and its shutdown waits for the pool
+    // again: the second call must not resolve before the worker the first one stops has exited.
+    let stopped = false;
+    const first = closing.close().then(() => {
+      stopped = true;
+    });
+    await closing.close();
+    expect(stopped).toBe(true);
+    await first;
+  });
 });
 
 describe("a pool of processes", () => {

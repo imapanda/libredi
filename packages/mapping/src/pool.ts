@@ -55,7 +55,10 @@ export interface MappingPool {
    * first given: changing the object afterwards changes nothing.
    */
   run(mapping: Mapping, input: unknown): Promise<Record<string, unknown>>;
-  /** Stops every worker. The documents not mapped yet fail with `WORKER_FAILED`. */
+  /**
+   * Stops every worker, and resolves once each has exited. The documents not mapped yet fail with
+   * `WORKER_FAILED`. Called again, it gives the same promise: every caller waits for the workers.
+   */
   close(): Promise<void>;
   /** The heap each running worker uses, in bytes: for metrics and tests. */
   heapUsed(): Promise<number[]>;
@@ -190,6 +193,7 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
   const slots = new Set<Slot>();
   const queue: Pending[] = [];
   let closed = false;
+  let closing: Promise<void> | undefined;
 
   const settle = (slot: Slot): Pending | undefined => {
     const pending = slot.current;
@@ -471,18 +475,23 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
       );
     },
 
-    async close() {
-      closed = true;
-      for (const pending of queue.splice(0)) {
-        pending.reject(failure("WORKER_FAILED", "The pool is closed."));
-      }
-      const stopping = [...slots].map((slot) => {
-        slots.delete(slot);
-        clearTimeout(slot.idleTimer);
-        settle(slot)?.reject(failure("WORKER_FAILED", "The pool is closed."));
-        return slot.worker.terminate();
-      });
-      await Promise.all(stopping);
+    close() {
+      // A second call (the server closing, then the service's own shutdown) must not resolve
+      // before the workers the first one stops have exited.
+      closing ??= (async () => {
+        closed = true;
+        for (const pending of queue.splice(0)) {
+          pending.reject(failure("WORKER_FAILED", "The pool is closed."));
+        }
+        const stopping = [...slots].map((slot) => {
+          slots.delete(slot);
+          clearTimeout(slot.idleTimer);
+          settle(slot)?.reject(failure("WORKER_FAILED", "The pool is closed."));
+          return slot.worker.terminate();
+        });
+        await Promise.all(stopping);
+      })();
+      return closing;
     },
   };
 }
