@@ -349,6 +349,8 @@ export const en = {
   "audit.action.endpoint.update": "Endpoint changed",
   "audit.action.endpoint.test": "Endpoint connection tested",
   "audit.action.mapping.create": "Mapping created",
+  "audit.action.mapping.run": "Mapping run on an input (test)",
+  "audit.action.sample.validate": "Sample file validated (test)",
   "audit.action.mapping-version.create": "Mapping version created",
   "audit.action.flow.create": "Flow created",
   "audit.action.flow.update": "Flow changed",

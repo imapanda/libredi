@@ -42,12 +42,16 @@ export interface LibrediApi {
   promoteFlow(input: { params: { environment: string; id: string } }, options?: CallOptions): Promise<Schemas["PromotionResult"]>;
   /** Check a promotion without promoting. */
   checkFlowPromotion(input: { params: { environment: string; id: string } }, options?: CallOptions): Promise<Schemas["PromotionReport"]>;
+  /** Run a mapping version on an input in test. */
+  runMappingVersion(input: { params: { environment: string; id: string; version: string }; body: Schemas["MappingRunInput"] }, options?: CallOptions): Promise<Schemas["MappingRunResult"]>;
   /** List the partners of an environment. */
   listPartners(input: { params: { environment: string } }, options?: CallOptions): Promise<Schemas["PartnerList"]>;
   /** Create a partner in an environment. */
   createPartner(input: { params: { environment: string }; body: Schemas["NewPartner"] }, options?: CallOptions): Promise<Schemas["Partner"]>;
   /** Change a partner of an environment. */
   updatePartner(input: { params: { environment: string; id: string }; body: Schemas["PartnerUpdate"] }, options?: CallOptions): Promise<Schemas["Partner"]>;
+  /** Validate a sample file in test. */
+  validateSample(input: { params: { environment: string }; body: Schemas["SampleToValidate"] }, options?: CallOptions): Promise<Schemas["SampleValidationResult"]>;
   /** Liveness of the process. */
   getHealth(options?: CallOptions): Promise<Schemas["Health"]>;
   /** List the mappings. */
@@ -101,9 +105,11 @@ export function bindOperations(transport: Transport): LibrediApi {
     updateFlow: (input, options) => transport.call({ method: "PATCH", path: "/environments/{environment}/flows/{id}", statuses: [200] }, input, options),
     promoteFlow: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/flows/{id}/promotion", statuses: [200] }, input, options),
     checkFlowPromotion: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/flows/{id}/promotion/check", statuses: [200] }, input, options),
+    runMappingVersion: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/mappings/{id}/versions/{version}/run", statuses: [200] }, input, options),
     listPartners: (input, options) => transport.call({ method: "GET", path: "/environments/{environment}/partners", statuses: [200] }, input, options),
     createPartner: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/partners", statuses: [201] }, input, options),
     updatePartner: (input, options) => transport.call({ method: "PATCH", path: "/environments/{environment}/partners/{id}", statuses: [200] }, input, options),
+    validateSample: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/samples/validate", statuses: [200] }, input, options),
     getHealth: (options) => transport.call({ method: "GET", path: "/healthz", statuses: [200] }, undefined, options),
     listMappings: (options) => transport.call({ method: "GET", path: "/mappings", statuses: [200] }, undefined, options),
     createMapping: (input, options) => transport.call({ method: "POST", path: "/mappings", statuses: [201] }, input, options),
