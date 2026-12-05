@@ -1,0 +1,3 @@
+restarted (TERM) after 4s
+-- sender: {"async":false,"compress":false,"disposition":"","error":"Post \"http://tools:9001\": readfrom tcp 172.19.0.2:33090-\u003e172.19.0.8:9001: write tcp 172.19.0.2:33090-\u003e172.19.0.8:9001: use of closed network connection","messageId":"","ms":4320,"partner":"LIBREDI","size":52428800}
+-- files kept by OpenAS2 for GOSLOW, inbox errors and temp: before 3, after 3

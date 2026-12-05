@@ -89,6 +89,18 @@ export interface SessionProviderProps {
   readonly initialMe?: ApiToken;
 }
 
+/**
+ * Says `Libredi-Client: console` on every call, so that the audit log shows what came from the
+ * console. Informative only: the token is what proves who.
+ */
+export function consoleFetch(base: typeof fetch = globalThis.fetch): typeof fetch {
+  return (input, init) => {
+    const headers = new Headers(init?.headers);
+    headers.set("libredi-client", "console");
+    return base(input, { ...init, headers });
+  };
+}
+
 export function SessionProvider({
   children,
   baseUrl = "/api",
@@ -102,8 +114,7 @@ export function SessionProvider({
   const [attempt, setAttempt] = useState(0);
 
   const api = useMemo(
-    () =>
-      createApiClient({ baseUrl, token: () => token, ...(fetch === undefined ? {} : { fetch }) }),
+    () => createApiClient({ baseUrl, token: () => token, fetch: consoleFetch(fetch) }),
     [baseUrl, fetch, token],
   );
 
