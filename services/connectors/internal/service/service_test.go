@@ -3,6 +3,8 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"mime/multipart"
@@ -10,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -19,9 +22,11 @@ import (
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/dropfolder"
+	"github.com/imapanda/libredi/services/connectors/internal/egress"
 	"github.com/imapanda/libredi/services/connectors/internal/generated/api"
 	genjobs "github.com/imapanda/libredi/services/connectors/internal/generated/jobs"
 	"github.com/imapanda/libredi/services/connectors/internal/jobs"
+	"github.com/imapanda/libredi/services/connectors/internal/retry"
 	"github.com/imapanda/libredi/services/connectors/internal/secret"
 	"github.com/imapanda/libredi/services/connectors/internal/webhook"
 )
@@ -249,7 +254,7 @@ func TestServiceReceivesAndDelivers(t *testing.T) {
 		}
 		if name == "nowhere" {
 			e := env.Payload["error"].(map[string]any)
-			if e["code"] != "UNKNOWN_ENDPOINT" || strings.Contains(e["message"].(string), "nowhere") || env.MessageID != "33333333-3333-4333-8333-333333333333" {
+			if e["code"] != "UNKNOWN_ENDPOINT" || strings.Contains(e["message"].(string), "nowhere") || env.MessageID == nil || *env.MessageID != "33333333-3333-4333-8333-333333333333" {
 				t.Fatalf("failure result %v", e)
 			}
 		}
@@ -348,5 +353,107 @@ func TestServiceServesTheSFTPGoHook(t *testing.T) {
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusTeapot {
 		t.Fatalf("other paths: %d", resp.StatusCode)
+	}
+}
+
+func TestADeliveryWithoutMessageIsRefused(t *testing.T) {
+	// The contract lets a job about no message leave messageId out; transport.deliver is about one.
+	payload := map[string]any{"endpoint": "erp", "fileName": "orders.csv", "archiveSha256": strings.Repeat("a", 64)}
+	var document map[string]any
+	_ = json.Unmarshal(envelope(t, "33333333-3333-4333-8333-333333333333", payload), &document)
+	delete(document, "messageId")
+	message, _ := json.Marshal(document)
+	if _, _, err := decode(message); !errors.Is(err, errInvalidJob) || !strings.Contains(err.Error(), "needs a messageId") {
+		t.Fatalf("decode() error = %v, want an invalid job that needs a messageId", err)
+	}
+	if out := (&Service{log: slog.New(slog.DiscardHandler), now: time.Now}).result(jobs.ClaimedJob{Message: message}, nil); out != nil {
+		t.Fatalf("result() = %v, want no result for a job about no message", out)
+	}
+	if _, d, err := decode(envelope(t, "33333333-3333-4333-8333-333333333333", payload)); err != nil || d.MessageID != "33333333-3333-4333-8333-333333333333" {
+		t.Fatalf("decode() = %+v, %v", d, err)
+	}
+}
+
+func TestSMTPEndpointSendsTheFileAsBodyOrAttachment(t *testing.T) {
+	a := &archive.Memory{}
+	s := &Service{archive: a}
+	text := "The certificate expires in 7 days.\n"
+	alert, _, _ := a.Put(t.Context(), strings.NewReader(text))
+	binary, _, _ := a.Put(t.Context(), strings.NewReader("PK\x03\x04\x00"))
+	d := Delivery{FileName: "[Libredi] Certificate expiring.txt", ContentType: "text/plain", Ref: string(alert), MessageID: "m1"}
+
+	m, err := s.mail(t.Context(), SMTPEndpoint{To: []string{"ops@libredi.test"}}, d)
+	if err != nil || len(m.Attachments) != 1 || m.Subject != d.FileName || m.MessageID != "m1@connectors.libredi" {
+		t.Fatalf("attachment by default: %+v, %v", m, err)
+	}
+	inline := SMTPEndpoint{To: []string{"ops@libredi.test"}, Body: BodyInlineText}
+	m, err = s.mail(t.Context(), inline, d)
+	if err != nil || len(m.Attachments) != 0 || m.Text != text || m.Subject != "[Libredi] Certificate expiring" {
+		t.Fatalf("inline text: %+v, %v", m, err)
+	}
+	inline.Subject = "Libredi alert"
+	if m, _ = s.mail(t.Context(), inline, d); m.Subject != "Libredi alert" {
+		t.Fatalf("the endpoint's subject is not used: %q", m.Subject)
+	}
+
+	d.Ref = string(binary)
+	_, err = s.mail(t.Context(), inline, d)
+	if !retry.IsPermanent(err) || classify(err).Code != "NOT_TEXT" {
+		t.Fatalf("a binary file: %v", err)
+	}
+	d.Ref = strings.Repeat("0", 64)
+	if _, err = s.mail(t.Context(), inline, d); !retry.IsPermanent(err) || classify(err).Code != "FILE_UNAVAILABLE" {
+		t.Fatalf("a missing file: %v", err)
+	}
+
+	bad := Endpoint{Name: "alerts", Kind: KindSMTP, SMTP: &SMTPEndpoint{To: []string{"ops@libredi.test"}, Body: "html"}}
+	if err := bad.validate(); err == nil || !strings.Contains(err.Error(), "inline-text") {
+		t.Fatalf("validate = %v, want the body values named", err)
+	}
+}
+
+func TestEgressAllowListIsCheckedAndForbiddenDestinationsHaveTheirCode(t *testing.T) {
+	cfg := Config{ArchiveDir: t.TempDir(), Egress: &EgressConfig{Allow: []string{"10.20.0.0/16", "erp.internal", "10.0.0.0/99"}}}
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "10.0.0.0/99") {
+		t.Fatalf("Validate() = %v, want the invalid CIDR named", err)
+	}
+	cfg.Egress.Allow = cfg.Egress.Allow[:2]
+	p, err := cfg.EgressPolicy()
+	if err != nil || len(p.Allow) != 1 || len(p.AllowHosts) != 1 {
+		t.Fatalf("policy %+v, %v", p, err)
+	}
+	wrapped := fmt.Errorf("sftp push: %w", retry.Permanent(egress.ErrForbidden))
+	if r := classify(wrapped); r.Code != "DESTINATION_FORBIDDEN" || strings.Contains(r.Message, "sftp") {
+		t.Fatalf("classify = %+v", r)
+	}
+}
+
+func TestConnectionTestFoldersMustBeAbsolute(t *testing.T) {
+	cfg := Config{ArchiveDir: t.TempDir(), ConnectionTest: &ConnectionTestConfig{AllowedDirs: []string{"/run/secrets", "relative/dir"}}}
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "relative/dir") {
+		t.Fatalf("Validate() = %v, want the relative folder named", err)
+	}
+	cfg.ConnectionTest.AllowedDirs = cfg.ConnectionTest.AllowedDirs[:1]
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestEndpointEnvsAreTheVariablesOfTheEndpoints(t *testing.T) {
+	cfg, err := Load(filepath.Join("..", "..", "connectors.example.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	envs := cfg.EndpointEnvs()
+	if len(envs) == 0 {
+		t.Fatal("no variable found in the example's endpoints")
+	}
+	for _, e := range envs {
+		if e == "LIBREDI_DATABASE_URL" || strings.HasPrefix(e, "LIBREDI_CONNECTORS_API_TOKEN") {
+			t.Errorf("%s is not an endpoint's secret", e)
+		}
+	}
+	if !slices.Contains(envs, "LIBREDI_ERP_WEBHOOK_SECRET") {
+		t.Errorf("the webhook's secret is missing: %v", envs)
 	}
 }

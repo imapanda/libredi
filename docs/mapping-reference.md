@@ -23,9 +23,9 @@ lookups:
 fields:
   documentType: { expression: '"order"' }
   schemaVersion: { expression: "1" }
-  documentNumber: { expression: BGM.e2.c1 }
+  documentNumber: { expression: BGM.e2 }
   lines:
-    forEach: SG28
+    forEach: SG25
     fields:
       lineNumber: { expression: $number(LIN.e1) }
 fixtures:
@@ -87,7 +87,7 @@ The shape depends on the other side of the flow, and every fixture shows it.
 
 | Syntax | Inbound input, outbound output |
 | --- | --- |
-| `edifact` | The message as the parser lays it out: segments by tag (`BGM`), groups by id (`SG28`), elements `e1`, `e2`..., components `c1`, `c2`...; plus `interchange` and `message` when reading. See [EDIFACT messages](../contracts/mapping/README.md#edifact-messages) |
+| `edifact` | The message as the parser lays it out: segments by tag (`BGM`), groups by id (`SG25`), elements `e1`, `e2`..., components `c1`, `c2`...; plus `interchange` and `message` when reading. See [EDIFACT messages](../contracts/mapping/README.md#edifact-messages) |
 | `csv`, `fixed-width` | `{ "rows": [...] }` or the shape the [ERP format](../contracts/erp-formats/README.md) describes: what its columns name |
 | canonical | A document of [`contracts/canonical`](../contracts/canonical/README.md) (inbound output, outbound input) |
 
@@ -98,13 +98,13 @@ corpus, shortened):
 {
   "interchange": { "sender": { "id": "9520000000011", "qualifier": "14" }, "reference": "IC000001" },
   "message": { "reference": "1", "type": "ORDERS", "version": "D", "release": "96A", "agency": "UN" },
-  "BGM": { "e1": { "c1": "220" }, "e2": { "c1": "PO-0001" }, "e3": "9" },
+  "BGM": { "e1": { "c1": "220" }, "e2": "PO-0001", "e3": "9" },
   "DTM": [{ "e1": { "c1": "137", "c2": "20301015", "c3": "102" } }],
   "SG2": [
     { "NAD": { "e1": "BY", "e2": { "c1": "9520000000011", "c3": "9" } } },
     { "NAD": { "e1": "SU", "e2": { "c1": "9520000000035", "c3": "9" } } }
   ],
-  "SG28": [
+  "SG25": [
     { "LIN": { "e1": "1", "e3": { "c1": "9520000010010", "c2": "EN" } },
       "QTY": [{ "e1": { "c1": "21", "c2": "10", "c3": "PCE" } }] }
   ]
@@ -118,21 +118,22 @@ Each result below was computed by the runner on the message above, with
 
 | To | Write | Gives |
 | --- | --- | --- |
-| Read a component | `BGM.e2.c1` | `"PO-0001"` |
+| Read an element | `BGM.e2` | `"PO-0001"` |
+| Read a component | `BGM.e1.c1` | `"220"` |
 | Pick a repetition by its qualifier | `DTM[e1.c1 = "137"].e1.c2` | `"20301015"` |
 | Pick a party by its role | `SG2[NAD.e1 = "BY"].NAD.e2.c1` | `"9520000000011"` |
 | Turn a `102` date into ISO 8601 | `$fromMillis($toMillis(d, "[Y0001][M01][D01]"), "[Y0001]-[M01]-[D01]")` | `"2030-10-15"` for `d` = `"20301015"` |
 | The same, with substrings | `$substring(d, 0, 4) & "-" & $substring(d, 4, 2) & "-" & $substring(d, 6, 2)` | `"2030-10-15"` |
-| Translate a code | `$lookup($lookups.units, SG28[0].QTY[0].e1.c3)` | `"ST"` |
+| Translate a code | `$lookup($lookups.units, SG25[0].QTY[0].e1.c3)` | `"ST"` |
 | A default value | `CUX[0].e1.c2 ?? "EUR"` | `"EUR"` (no CUX) |
 | Fail when a value is missing | `BGM.e9 ?? $error("BGM has no element 9")` | `EXPRESSION_FAILED` |
 | Always get an array | `DTM.e1.c2[]` | `["20301015"]` |
 | Test that a value is there | `$exists(BGM.e4)` | `false` |
 | Choose between two values | `SG2[0].NAD.e1 = "BY" ? "buyer" : "other"` | `"buyer"` |
-| Count | `$count(SG28)` | `1` |
-| A number, where the target is one | `$number(LIN.e1)` (in a `forEach` of `SG28`) | `1` |
+| Count | `$count(SG25)` | `1` |
+| A number, where the target is one | `$number(LIN.e1)` (in a `forEach` of `SG25`) | `1` |
 | The position of an item, from 1 | `$index + 1` (in a `forEach`) | `1` |
-| Read the document from an item | `$root.BGM.e2.c1` (in a `forEach`) | `"PO-0001"` |
+| Read the document from an item | `$root.BGM.e2` (in a `forEach`) | `"PO-0001"` |
 | What UNB and UNH say | `interchange.sender.id`, `message.type & " " & message.version & message.release` | `"9520000000011"`, `"ORDERS D96A"` |
 | A decimal comma to a point | `$replace("12,50", ",", ".")` | `"12.50"` |
 | Pad with zeros | `$pad("12", -6, "0")` | `"000012"` |
@@ -147,14 +148,18 @@ Pitfalls:
   `e1.c2 = "10"`, or `$number(e1.c2) = 10`.
 - **A hyphen or a space in a name needs backticks**: `` `order-number` ``. Without them,
   `order-number` is a subtraction and gives nothing.
-- **Numbers keep the decimal mark of the interchange** when read from EDIFACT: a file whose UNA
-  declares a comma gives `"12,50"` (see [#235](https://github.com/imapanda/libredi/issues/235)).
+- **A function without parentheses** (`$string` instead of `$string(x)`) is refused as output,
+  with `EXPRESSION_FAILED`.
+- **Numbers come with a point** when read from EDIFACT, whatever decimal mark the UNA string
+  declares: a file whose UNA declares a comma gives `"12.50"` for `12,50`
+  ([#235](https://github.com/imapanda/libredi/issues/235)). They stay text: `$number()` turns
+  them into numbers.
 
 ## What the sandbox refuses
 
 `$eval`, `$now`, `$millis`, `$random` and `$shuffle` are not available: the result must depend on
 the input alone. A document is also stopped by limits on time (1 s), recursion depth, sequence
-length, string length, padding and memory;
+length, string length, padding, the size of its output (10,000,000 characters of JSON) and memory;
 [`@libredi/mapping`](../packages/mapping/README.md#what-a-mapping-cannot-do) lists them with their
 error codes.
 

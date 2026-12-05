@@ -1,0 +1,131 @@
+# worker
+
+Moves messages through their lifecycle ([architecture](../../docs/architecture.md),
+[#85](https://github.com/imapanda/libredi/issues/85)). Today the service starts, answers its health
+check and stops cleanly; its pipeline (`src/pipeline`) is written and tested, and is wired into the
+service once the data model (#237), the archive (#229) and the translator (#254) are merged.
+
+## The pipeline of an inbound message
+
+One job per step, on the `messages` queue of [`@libredi/queue`](../../packages/queue/README.md), as
+`libredi convert` does them in one go:
+
+| Job | From → to | Does |
+| --- | --- | --- |
+| `message.parse` | `received` → `parsed` → `validated` | Validates the file with the registries of its flow. An error of syntax or envelope fails it at `received`, an error of structure or data at `parsed`, a message of another type than the flow reads too. Each message of the file is read as a document ([`readMessage`](../../packages/edifact/README.md)) and archived |
+| `message.map` | `validated` → `mapped` | Runs the mappings of the flow on each document through the translator, by archive reference. The transition records the flow and the mapping versions. A mapping that fails on the document fails the message; a translator that does not answer is retried |
+| `message.render` | `mapped` | Writes the ERP files with [`@libredi/erp-formats`](../../packages/erp-formats/README.md), archives them, records them on the message, and sends one `transport.deliver` job per file to the connectors (`connectors_deliver` queue, #311) |
+
+- **Idempotent.** A job delivered again (a retry, a lease that ended after the commit) finds the
+  message past its step and does nothing: the store records a move only from the state it
+  expects, and the ERP files only once.
+- **One transaction per step.** The next job is sent with the client of the job's transaction,
+  and the queue removes the job in that transaction, fenced by its attempt: a step commits with
+  its next job, or not at all. The stores of the data model will write through the same client;
+  the in-memory stores of `src/pipeline/memory.ts`, for the tests, cannot.
+- **Ports.** `MessageStore`, `Archive`, `Translator` and `Flows` (`src/pipeline/ports.ts`) are
+  what the pipeline needs of the rest of Libredi; `LocalTranslator` runs the same evaluator as
+  the translator service, in the process.
+- **The connectors deliver.** The worker never reaches a partner or an ERP: it hands each file to
+  the connectors by reference, with the endpoint of the flow.
+
+## The pipeline of an outbound message
+
+The same jobs, for a flow whose `direction` is `outbound` (ERP files to the partner):
+
+| Job | From → to | Does |
+| --- | --- | --- |
+| `message.parse` | `received` → `parsed` → `validated` | Reads the ERP file with the format of the flow (CSV or fixed width) into documents, and archives them. A file the format cannot read fails at `received`, a file without a document at `parsed` |
+| `message.map` | `validated` → `mapped` | The mappings of the flow (the ERP mappings, then the partner's), through the translator |
+| `message.render` | `mapped` | Builds one interchange ([`buildInterchange`](../../packages/edifact/README.md)) with the envelope of the flow, the next control reference and the time, checks it with the registries, archives it as `<reference>.edi`, and sends it to the connectors with `transport.deliver` |
+
+- **Numbering without gaps.** The interchange is first built and checked with a provisional
+  reference; only one that will leave takes the next control reference from the `References`
+  port (`api.allocate_reference` of the data model, which locks the counter in the job's
+  transaction), so a refused interchange, or a step that rolls back, spends no number.
+- **Nothing invalid leaves.** An interchange that the registries refuse, or that the mapping
+  cannot make, fails the message at `mapped` with the reason.
+
+## Results of deliveries
+
+The connectors never change the state of a message (ADR 10): after each `transport.deliver`, they
+send a `transport.result` job on the `worker_events` queue
+([`contracts/jobs/transport-result.schema.json`](../../contracts/jobs/transport-result.schema.json)),
+in the transaction that ends the delivery job. `createEventHandler` applies it:
+
+- `delivered`: the file is marked delivered; once every output of the message is, `mapped` →
+  `delivered`, at the time the connectors give;
+- `failed`: `mapped` → `failed`, with the connectors' error;
+- a result for a file that is not an output of the message (the CONTRL sent back), a result given
+  twice, or one for a message already past `mapped`, changes no state;
+- a result that does not follow the contract, or for a message the worker does not know, goes to
+  the dead-letter queue.
+
+## Acknowledgements (CONTRL)
+
+What the render step sends is recorded on the message (`SentInterchange`: reference, parties,
+messages). A CONTRL from a partner is a message of its own, with a `contrl.receive` job:
+
+- it is matched with the delivered messages of its environment that wait for one
+  ([`correlate`](../../packages/edifact/README.md), by reference and parties);
+- accepted: the message moves `delivered` → `acknowledged`;
+- rejected, wholly or in part: `delivered` → `failed`, with the partner's reasons in plain words
+  (the syntax error codes 0085, the segment and element at fault);
+- a CONTRL that only says it was received changes nothing;
+- the CONTRL itself is `acknowledged` once read (`validated → acknowledged`, ADR 12), and
+  `failed` when it is not a CONTRL or names an interchange that was not sent and delivered
+  (nothing else is touched).
+
+The other way: an inbound interchange that asks for an acknowledgement (UNB 0031 = 1) gets its
+CONTRL in the `message.parse` step, whatever its check found: written by
+[`acknowledge`](../../packages/edifact/README.md) with the registries of the flow (accepted, or
+rejected with the syntax error codes), numbered by the `References` port (only interchanges that
+will be answered take a number), archived as `<reference>.contrl.edi`, and sent with
+`transport.deliver` to the flow's `acknowledgements.endpoint`, in the transaction of the step. A
+flow without that endpoint sends none.
+
+A CONTRL that does not come: `acknowledgementSnapshots` gives the delivered messages as
+[`@libredi/alerts`](../../packages/alerts/README.md) reads them, and its rule
+`missing-acknowledgement` alerts once the delay of the environment has passed.
+
+## Tests
+
+`src/pipeline/pipeline.test.ts` runs the pipeline on pgmq in PGlite, with the in-memory stores:
+
+- the reference flow [`orders-to-csv`](../../examples/README.md): its fictitious ORDERS
+  goes from `received` to one `transport.deliver` job whose archived file is, byte for byte, the
+  CSV the flow expects;
+- every job delivered again: nothing is done twice (no transition, no translator call, no second
+  delivery);
+- a file with a wrong UNT count fails at `received`, one without a mandatory segment at `parsed`;
+- a mapping that fails fails the message with the mapping in its error;
+- a translator that does not answer: retried, then the message goes on;
+- a job for a message that is not known: dead-lettered.
+
+`src/pipeline/outbound.test.ts`:
+
+- the reference flows [`csv-to-ordrsp`](../../examples/flows/csv-to-ordrsp/flow.yaml) and
+  [`csv-to-desadv`](../../examples/flows/csv-to-desadv/flow.yaml): the ERP file of each fixture
+  becomes one `transport.deliver` whose archived interchange is, byte for byte, the fixture's
+  EDIFACT, with its reference and date;
+- three interchanges numbered one after the other, a render job delivered again spending no
+  number;
+- an ERP file the format cannot read fails at `received`;
+- an interchange the registries refuse fails at `mapped`, leaves nothing, and the next one takes
+  the first number.
+
+`src/pipeline/contrl.test.ts`, with CONTRLs written by the engine's own `acknowledge()`, as the
+partner would: an accepted interchange is acknowledged; one sent with a wrong UNT count is
+rejected and the message fails with "the control count does not match what was received (code
+29)"; a CONTRL for an interchange never sent fails and touches nothing; a file without CONTRL
+fails; a delivered message without CONTRL raises the `missing-acknowledgement` alert after 4 hours,
+not before, and no more once the CONTRL comes.
+
+`src/pipeline/results.test.ts`: a delivered file moves its message to `delivered`, once; a failed
+one to `failed` with the connectors' error; a result for another file or after the message moved
+on changes nothing; a result off contract or for an unknown message is dead-lettered.
+
+`src/pipeline/contrl-out.test.ts`: an interchange that asks gets an accepting CONTRL numbered
+`CT000001` for its reference, to the flow's endpoint; one with a wrong UNT count fails at
+`received` and gets a CONTRL that rejects it with code 29; an interchange that does not ask, or a
+flow without an acknowledgement endpoint, gets none.

@@ -440,7 +440,7 @@ describe("the overrides", () => {
             segments: { BGM: { elements: { "9": { status: "M" } } } },
           }),
         ],
-        'segment "BGM" has 4 elements: there is no position 9',
+        'segment "BGM" has 3 elements: there is no position 9',
       ],
     ];
     for (const [paths, why] of failures) {

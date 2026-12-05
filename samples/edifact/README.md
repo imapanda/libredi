@@ -175,19 +175,22 @@ expected files together.
 ## What "valid" means here
 
 A valid sample is well formed under the ISO 9735 syntax rules and written to follow the segment
-order and cardinality of the D.96A or D.01B message structure. It has **not** been validated
-against the official directories: those files are not stored in this repository and could not
-be fetched when the samples were written. Re-check every valid sample with the validator once the directory
-generator exists, and fix the sample, not the validator, if they disagree about the sample.
+order and cardinality of the D.96A or D.01B message structure. The directories are not stored in
+this repository (ADR 7), but every valid sample was checked on 2026-12-01 with the validator and
+registries built locally from the official D.96A and D.01B archives: each is valid against its
+directory (a CONTRL gets the warning that its message is not checked against one). Four samples
+were fixed then, the sample and not the validator: two EANCOM codes that the UN/EDIFACT code lists
+do not have (DTM 11 in D.96A, PCI 33E in both directories) gave way to UN codes (124, the date of
+the despatch note; 30, the SSCC), the free text of a DESADV moved after its CPS, where D.01B puts
+it, and the repeated element of the syntax 4 sample became the communication number of COM, which
+D.01B lets repeat, instead of the text of FTX, which it does not. Check a new valid sample the same
+way.
 
 Known limits:
 
 - Every invalid sample is an ORDERS D.96A in syntax 3 and UNOA, except `invalid-character-unow`,
   which is a D.01B syntax 4 UNOW sample. There is no syntax 4 envelope or structure error sample
   yet, and no D.01B structure error.
-- `orders-d01b-s4-unoc-repetition-separator` is there for the tokenizer. D.01B probably does not
-  allow a repeated text element in FTX, so a structure validator may report it. Its expected
-  file says so in `notes`.
 - ORDRSP and DESADV exist in D.96A and D.01B with syntax 3, and in D.01B with syntax 4 only;
   CONTRL does not depend on a directory.
 - UNOW appears only with syntax version 4. Some partners may send `UNOW:3`; there is no sample
@@ -229,7 +232,7 @@ Known limits:
 | [`orders-d01b-s3-unoc-basic`](valid/orders-d01b-s3-unoc-basic.edi) | ORDERS | D.01B | 3 | UNOC | LF | D.01B ORDERS over syntax 3 with UNOC text, a requested delivery date and prices. |
 | [`orders-d01b-s3-unoa-group`](valid/orders-d01b-s3-unoa-group.edi) | ORDERS | D.01B | 3 | UNOA | LF | The message is wrapped in a functional group (UNG/UNE) inside the interchange. |
 | [`orders-d01b-s3-unoa-test-interchange`](valid/orders-d01b-s3-unoa-test-interchange.edi) | ORDERS | D.01B | 3 | UNOA | LF | UNB requests an acknowledgement, carries an agreement identifier and sets the test indicator. |
-| [`orders-d01b-s4-unoc-repetition-separator`](valid/orders-d01b-s4-unoc-repetition-separator.edi) | ORDERS | D.01B | 4 | UNOC | LF | Syntax 4: UNA declares the asterisk as repetition separator and one data element is repeated three times; an escaped asterisk stays literal. |
+| [`orders-d01b-s4-unoc-repetition-separator`](valid/orders-d01b-s4-unoc-repetition-separator.edi) | ORDERS | D.01B | 4 | UNOC | LF | Syntax 4: UNA declares the asterisk as repetition separator and the communication number of COM is repeated three times, as D.01B allows; an escaped asterisk stays literal. |
 | [`orders-d01b-s4-unow-utf8`](valid/orders-d01b-s4-unow-utf8.edi) | ORDERS | D.01B | 4 | UNOW | LF | Syntax 4 with UNOW (UTF-8): characters outside ISO 8859-1 encoded on two, three and four bytes. |
 | [`ordrsp-d01b-s3-unoc-accepted`](valid/ordrsp-d01b-s3-unoc-accepted.edi) | ORDRSP | D.01B | 3 | UNOC | LF | Order response accepting every line without amendment. |
 | [`ordrsp-d01b-s4-unoc-changes`](valid/ordrsp-d01b-s4-unoc-changes.edi) | ORDRSP | D.01B | 4 | UNOC | LF | Syntax 4 order response with one accepted line, one changed line (quantity and price) and one rejected line; new delivery date. |

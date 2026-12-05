@@ -1,0 +1,154 @@
+import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import type { PGlite } from "@electric-sql/pglite";
+import { readContrl } from "@libredi/edifact";
+import { corpusRegistries } from "@libredi/edifact/testing/corpus-registry";
+import { loadCsvFormat } from "@libredi/erp-formats";
+import { createQueue, type Job, processJobs, sendJob } from "@libredi/queue";
+import { databaseWithPgmq } from "@libredi/queue/testing";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { parse } from "yaml";
+import {
+  createPipeline,
+  DELIVER_QUEUE,
+  type InboundFlow,
+  LocalTranslator,
+  MESSAGES_QUEUE,
+  MemoryArchive,
+  MemoryFlows,
+  MemoryMessageStore,
+  MemoryReferences,
+  pipelineJobs,
+} from "./index.ts";
+
+/*
+ * The CONTRL the worker writes for an inbound interchange that asks for one (UNB 0031 = 1), sent
+ * back to the partner by the connectors.
+ */
+
+const repo = new URL("../../../../", import.meta.url);
+const read = (path: string) => readFile(new URL(path, repo));
+const yaml = async (path: string) =>
+  parse(new TextDecoder().decode(await read(path))) as Record<string, unknown>;
+const ASKS = "samples/edifact/valid/orders-d01b-s3-unoa-test-interchange.edi";
+
+let db: PGlite;
+let archive: MemoryArchive;
+let store: MemoryMessageStore;
+
+async function flow(acknowledgements: boolean): Promise<InboundFlow> {
+  return {
+    direction: "inbound",
+    id: "distributor-orders",
+    message: { type: "ORDERS", version: "D", release: "01B", agency: "UN" },
+    registries: corpusRegistries,
+    mappings: [
+      (await yaml(
+        "examples/flows/orders-to-csv/orders.mapping.yaml",
+      )) as unknown as InboundFlow["mappings"][number],
+    ],
+    format: loadCsvFormat(
+      await yaml("examples/flows/orders-to-csv/orders.csv.yaml"),
+    ) as InboundFlow["format"],
+    outputName: "orders.csv",
+    endpoint: "erp-orders",
+    ...(acknowledgements ? { acknowledgements: { endpoint: "distributor-sftp" } } : {}),
+  };
+}
+
+async function receive(bytes: Uint8Array, withAcknowledgements = true): Promise<string> {
+  const id = randomUUID();
+  const fileSha256 = await archive.put(bytes);
+  store.add({
+    id,
+    environment: "test",
+    flowId: "distributor-orders",
+    state: "received",
+    fileSha256,
+  });
+  await sendJob(db, pipelineJobs, MESSAGES_QUEUE, {
+    type: "message.parse",
+    version: 1,
+    messageId: id,
+    environment: "test",
+    enqueuedAt: new Date().toISOString(),
+    payload: { fileSha256 },
+  });
+  const handler = createPipeline({
+    store,
+    archive,
+    translator: new LocalTranslator(archive),
+    flows: new MemoryFlows([await flow(withAcknowledgements)]),
+    references: new MemoryReferences({ prefix: "CT", first: 1 }),
+    now: () => new Date("2030-10-15T09:00Z"),
+  });
+  for (let round = 0; round < 10; round++) {
+    if ((await processJobs(db, pipelineJobs, MESSAGES_QUEUE, handler, { batch: 5 })).length === 0)
+      break;
+  }
+  return id;
+}
+
+/** The CONTRLs handed to the connectors, read back. */
+async function contrls() {
+  const jobs = (
+    await db.query<{ message: Job }>(`SELECT message FROM pgmq.q_${DELIVER_QUEUE} ORDER BY msg_id`)
+  ).rows
+    .map((row) => row.message)
+    .filter((job) => job.payload["endpoint"] === "distributor-sftp");
+  return Promise.all(
+    jobs.map(async (job) => ({
+      job,
+      reading: readContrl(await archive.get(job.payload["archiveSha256"] as string)),
+    })),
+  );
+}
+
+beforeEach(async () => {
+  db = await databaseWithPgmq();
+  await createQueue(db, MESSAGES_QUEUE);
+  await createQueue(db, DELIVER_QUEUE);
+  archive = new MemoryArchive();
+  store = new MemoryMessageStore();
+}, 20_000);
+afterEach(() => db.close());
+
+describe("the CONTRL the worker sends back", () => {
+  it("accepts an interchange that asks for an acknowledgement, numbered, to the flow's endpoint", async () => {
+    const id = await receive(new Uint8Array(await read(ASKS)));
+    const [first, ...more] = await contrls();
+    expect(more).toEqual([]);
+    expect(first?.job).toMatchObject({
+      type: "transport.deliver",
+      messageId: id,
+      payload: {
+        endpoint: "distributor-sftp",
+        fileName: "CT000001.contrl.edi",
+        contentType: "application/EDIFACT",
+      },
+    });
+    expect(first?.reading.acknowledgements).toMatchObject([
+      { reference: "IC000112", outcome: "accepted" },
+    ]);
+    expect(store.transitions.get(id)?.[1]?.to).toBe("validated");
+  });
+
+  it("rejects, in the CONTRL, an interchange whose envelope is wrong, while the message fails", async () => {
+    const damaged = new TextDecoder()
+      .decode(await read(ASKS))
+      .replace(/UNT\+(\d+)\+1'/, (_all, n) => `UNT+${Number(n) + 2}+1'`);
+    const id = await receive(new TextEncoder().encode(damaged));
+    expect(store.transitions.get(id)?.map((t) => `${t.from}>${t.to}`)).toEqual(["received>failed"]);
+    const [first] = await contrls();
+    expect(first?.reading.acknowledgements[0]?.outcome).not.toBe("accepted");
+    expect(JSON.stringify(first?.reading.acknowledgements[0])).toContain('"29"');
+  });
+
+  it("sends nothing to an interchange that does not ask, nor for a flow without an acknowledgement endpoint", async () => {
+    await receive(
+      new Uint8Array(await read("samples/edifact/valid/orders-d01b-s3-unoa-group.edi")),
+    );
+    await receive(new Uint8Array(await read(ASKS)), false);
+    expect(await contrls()).toEqual([]);
+  });
+});

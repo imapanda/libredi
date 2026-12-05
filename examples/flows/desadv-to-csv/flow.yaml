@@ -1,0 +1,23 @@
+# A reference flow: the despatch advices a fictitious supplier sends before the goods arrive, in
+# EDIFACT, to the receiving file of the ERP. Run it with
+#   libredi convert examples/flows/desadv-to-csv/fixtures/des-0002.edi \
+#     --flow examples/flows/desadv-to-csv/flow.yaml --registry <registry of D.96A>
+formatVersion: 1
+name: Supplier despatch advices to the ERP
+description: >-
+  Reads the DESADV D.96A messages of a fictitious supplier, turns each into a canonical despatch
+  advice (the supplier's mapping), then into the expected receipts of the ERP (an ERP mapping):
+  one H line per despatch, and one L line per despatched line with the SSCC of its pallet.
+mappings:
+  - desadv.mapping.yaml
+  - despatch-advice-to-erp.mapping.yaml
+format: goods-receipts.csv.yaml
+fixtures:
+  - name: one pallet of two lines, from the sample corpus
+    input: fixtures/des-0001.edi
+    expected:
+      goods-receipts.csv: fixtures/des-0001.goods-receipts.csv
+  - name: two pallets, one line on each
+    input: fixtures/des-0002.edi
+    expected:
+      goods-receipts.csv: fixtures/des-0002.goods-receipts.csv

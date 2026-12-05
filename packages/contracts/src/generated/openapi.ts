@@ -50,6 +50,10 @@ export const openapi: { readonly [key: string]: unknown } = {
       "description": "What alerts, and where, in each environment."
     },
     {
+      "name": "usage",
+      "description": "Counters of what the instance did."
+    },
+    {
       "name": "configuration",
       "description": "Partners, endpoints, mappings and flows, configured in test and promoted to production."
     }
@@ -535,7 +539,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "configuration"
         ],
         "summary": "Test the connection to an endpoint",
-        "description": "Asks the connectors, the only service that reaches partners (ADR 10), to reach the endpoint\nas a transfer would, step by step: name resolution, TCP, TLS (certificate and its expiry)\nor the SSH host key, authentication, listing the folder (a number of files, never their\nnames) and, with `write=true`, the right to write (a temporary file created then removed).\nThe steps are those of the connectors' answer, as is. A failed test is a 200 with `ok`\nfalse: the call worked, the endpoint did not. Errors are a code and a generic message, never\nwhat a server answered, and nothing secret. The test is in the audit log.\n\n`sftp-folder` (the SFTP gateway's folders) and `as2` cannot be tested: 422. When the\nconnectors cannot be reached, answer late (12 seconds), or are not configured for it: 503.\n",
+        "description": "Asks the connectors, the only service that reaches partners (ADR 10), to reach the endpoint\nas a transfer would, step by step: name resolution, TCP, TLS (certificate and its expiry)\nor the SSH host key, authentication, listing the folder (a number of files, never their\nnames) and, with `write=true`, the right to write (a temporary file created then removed).\nThe steps are those of the connectors' answer, as is. A failed test is a 200 with `ok`\nfalse: the call worked, the endpoint did not. Errors are a code and a generic message, never\nwhat a server answered, and nothing secret. The test is in the audit log.\n\n`sftp-folder` (the SFTP gateway's folders) and `as2` cannot be tested: 422. So is an\nendpoint the connectors refuse to test (their 400): settings that do not fit its kind, or a\nsecret they may not read for a test, a variable neither their endpoints use nor with a\nprefix of `connectionTest.allowedEnvPrefixes`, or a file outside `connectionTest.allowedDirs`.\nWhen the connectors cannot be reached, answer late (12 seconds), or are not configured for\nit: 503.\n",
         "x-libredi-role": "operator",
         "parameters": [
           {
@@ -1621,6 +1625,50 @@ export const openapi: { readonly [key: string]: unknown } = {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AlertTestResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/usage": {
+      "get": {
+        "operationId": "getUsage",
+        "tags": [
+          "usage"
+        ],
+        "summary": "Usage counters per day, environment and direction",
+        "description": "What the instance did, counted per day (UTC), environment and direction: files received,\nduplicates, messages delivered and failed, bytes archived, translation time. Counters\nonly: nothing about partners or files. For the cost of 1,000 messages (ADR 10, section 7);\nit measures, and billing is not its business. `from` and `to` are days (`YYYY-MM-DD`),\nthe last 30 days by default, 366 at most. In memory until the M3 schema has a table.\nDelivered, failed and translation time are counted once the api records the results of\nprocessing; until then they stay at 0.\n",
+        "x-libredi-role": "admin",
+        "parameters": [
+          {
+            "name": "from",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The counters of the period.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsageReport"
                 }
               }
             }
@@ -3480,6 +3528,147 @@ export const openapi: { readonly [key: string]: unknown } = {
             "type": "integer",
             "minimum": 1,
             "description": "How many channels it was handed over for."
+          }
+        }
+      },
+      "UsageRow": {
+        "type": "object",
+        "required": [
+          "day",
+          "environment",
+          "direction",
+          "received",
+          "duplicates",
+          "delivered",
+          "failed",
+          "archivedBytes",
+          "translationMs",
+          "translations"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "day": {
+            "type": "string",
+            "description": "The day, UTC, `YYYY-MM-DD`."
+          },
+          "environment": {
+            "type": "string"
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "inbound",
+              "outbound"
+            ]
+          },
+          "received": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Files received (originals)."
+          },
+          "duplicates": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Files received again, recorded as duplicates and not processed."
+          },
+          "delivered": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Messages delivered."
+          },
+          "failed": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Messages that failed."
+          },
+          "archivedBytes": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Bytes written to the archive; a duplicate writes none."
+          },
+          "translationMs": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Time spent translating, in milliseconds."
+          },
+          "translations": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Translations that time covers."
+          }
+        }
+      },
+      "UsageReport": {
+        "type": "object",
+        "required": [
+          "from",
+          "to",
+          "rows",
+          "totals"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "from": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UsageRow"
+            }
+          },
+          "totals": {
+            "type": "object",
+            "required": [
+              "received",
+              "duplicates",
+              "delivered",
+              "failed",
+              "archivedBytes",
+              "translationMs",
+              "translations"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "received": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Files received (originals)."
+              },
+              "duplicates": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Files received again, recorded as duplicates and not processed."
+              },
+              "delivered": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Messages delivered."
+              },
+              "failed": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Messages that failed."
+              },
+              "archivedBytes": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Bytes written to the archive; a duplicate writes none."
+              },
+              "translationMs": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Time spent translating, in milliseconds."
+              },
+              "translations": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Translations that time covers."
+              }
+            }
           }
         }
       },

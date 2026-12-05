@@ -4,6 +4,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -668,6 +669,24 @@ func (e SampleIssueSeverity) Valid() bool {
 	}
 }
 
+// Defines values for UsageRowDirection.
+const (
+	UsageRowDirectionInbound  UsageRowDirection = "inbound"
+	UsageRowDirectionOutbound UsageRowDirection = "outbound"
+)
+
+// Valid indicates whether the value is a known member of the UsageRowDirection enum.
+func (e UsageRowDirection) Valid() bool {
+	switch e {
+	case UsageRowDirectionInbound:
+		return true
+	case UsageRowDirectionOutbound:
+		return true
+	default:
+		return false
+	}
+}
+
 // ApiToken defines model for ApiToken.
 type ApiToken struct {
 	CreatedAt time.Time `json:"createdAt"`
@@ -1272,6 +1291,70 @@ type SampleValidationResult struct {
 	WarningCount int      `json:"warningCount"`
 }
 
+// UsageReport defines model for UsageReport.
+type UsageReport struct {
+	From   string     `json:"from"`
+	Rows   []UsageRow `json:"rows"`
+	To     string     `json:"to"`
+	Totals struct {
+		// ArchivedBytes Bytes written to the archive; a duplicate writes none.
+		ArchivedBytes int `json:"archivedBytes"`
+
+		// Delivered Messages delivered.
+		Delivered int `json:"delivered"`
+
+		// Duplicates Files received again, recorded as duplicates and not processed.
+		Duplicates int `json:"duplicates"`
+
+		// Failed Messages that failed.
+		Failed int `json:"failed"`
+
+		// Received Files received (originals).
+		Received int `json:"received"`
+
+		// TranslationMs Time spent translating, in milliseconds.
+		TranslationMs int `json:"translationMs"`
+
+		// Translations Translations that time covers.
+		Translations int `json:"translations"`
+	} `json:"totals"`
+}
+
+// UsageRow defines model for UsageRow.
+type UsageRow struct {
+	// ArchivedBytes Bytes written to the archive; a duplicate writes none.
+	ArchivedBytes int `json:"archivedBytes"`
+
+	// Day The day, UTC, `YYYY-MM-DD`.
+	Day string `json:"day"`
+
+	// Delivered Messages delivered.
+	Delivered int               `json:"delivered"`
+	Direction UsageRowDirection `json:"direction"`
+
+	// Duplicates Files received again, recorded as duplicates and not processed.
+	Duplicates  int    `json:"duplicates"`
+	Environment string `json:"environment"`
+
+	// Failed Messages that failed.
+	Failed int `json:"failed"`
+
+	// Received Files received (originals).
+	Received int `json:"received"`
+
+	// TranslationMs Time spent translating, in milliseconds.
+	TranslationMs int `json:"translationMs"`
+
+	// Translations Translations that time covers.
+	Translations int `json:"translations"`
+}
+
+// UsageRowDirection defines model for UsageRow.Direction.
+type UsageRowDirection string
+
+// ReceiveArchivedMessageJSONRequestBody defines body for ReceiveArchivedMessage for application/json ContentType.
+type ReceiveArchivedMessageJSONRequestBody = ArchivedFile
+
 // RequestEditorFn is the function signature for the RequestEditor callback function
 type RequestEditorFn func(ctx context.Context, req *http.Request) error
 
@@ -1353,6 +1436,30 @@ type ClientInterface interface {
 	// Corresponds with GET /healthz (the `GetHealth` operationId).
 	GetHealth(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// ReceiveArchivedMessageWithBody Record a file already in the archive
+	//
+	// For services that write the file to the shared archive themselves (connectors, the SFTP
+	// gateway), so that the bytes do not travel twice (ADR 10). The api checks that the archive
+	// holds the object with this size (422 otherwise), then records the message exactly as
+	// `POST /messages` does: duplicates, idempotency, state `received`.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /messages/archived (the `ReceiveArchivedMessage` operationId).
+	ReceiveArchivedMessageWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ReceiveArchivedMessage Record a file already in the archive
+	//
+	// For services that write the file to the shared archive themselves (connectors, the SFTP
+	// gateway), so that the bytes do not travel twice (ADR 10). The api checks that the archive
+	// holds the object with this size (422 otherwise), then records the message exactly as
+	// `POST /messages` does: duplicates, idempotency, state `received`.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /messages/archived (the `ReceiveArchivedMessage` operationId).
+	ReceiveArchivedMessage(ctx context.Context, body ReceiveArchivedMessageJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// GetOpenApi This OpenAPI document
 	//
 	// The contract the service implements, as JSON.
@@ -1377,6 +1484,50 @@ type ClientInterface interface {
 // Corresponds with GET /healthz (the `GetHealth` operationId).
 func (c *Client) GetHealth(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewGetHealthRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ReceiveArchivedMessageWithBody Record a file already in the archive
+//
+// For services that write the file to the shared archive themselves (connectors, the SFTP
+// gateway), so that the bytes do not travel twice (ADR 10). The api checks that the archive
+// holds the object with this size (422 otherwise), then records the message exactly as
+// `POST /messages` does: duplicates, idempotency, state `received`.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /messages/archived (the `ReceiveArchivedMessage` operationId).
+func (c *Client) ReceiveArchivedMessageWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewReceiveArchivedMessageRequestWithBody(c.Server, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ReceiveArchivedMessage Record a file already in the archive
+//
+// For services that write the file to the shared archive themselves (connectors, the SFTP
+// gateway), so that the bytes do not travel twice (ADR 10). The api checks that the archive
+// holds the object with this size (422 otherwise), then records the message exactly as
+// `POST /messages` does: duplicates, idempotency, state `received`.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /messages/archived (the `ReceiveArchivedMessage` operationId).
+func (c *Client) ReceiveArchivedMessage(ctx context.Context, body ReceiveArchivedMessageJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewReceiveArchivedMessageRequest(c.Server, body)
 	if err != nil {
 		return nil, err
 	}
@@ -1446,6 +1597,46 @@ func NewGetHealthRequest(server string) (*http.Request, error) {
 	if err != nil {
 		return nil, err
 	}
+
+	return req, nil
+}
+
+// NewReceiveArchivedMessageRequest calls the generic ReceiveArchivedMessage builder with application/json body
+func NewReceiveArchivedMessageRequest(server string, body ReceiveArchivedMessageJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewReceiveArchivedMessageRequestWithBody(server, "application/json", bodyReader)
+}
+
+// NewReceiveArchivedMessageRequestWithBody constructs an http.Request for the ReceiveArchivedMessage method, with any body, and a specified content type
+func NewReceiveArchivedMessageRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/messages/archived")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
 
 	return req, nil
 }
@@ -1557,6 +1748,30 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with GET /healthz (the `GetHealth` operationId).
 	GetHealthWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetHealthResponse, error)
 
+	// ReceiveArchivedMessageWithBodyWithResponse Record a file already in the archive
+	//
+	// For services that write the file to the shared archive themselves (connectors, the SFTP
+	// gateway), so that the bytes do not travel twice (ADR 10). The api checks that the archive
+	// holds the object with this size (422 otherwise), then records the message exactly as
+	// `POST /messages` does: duplicates, idempotency, state `received`.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /messages/archived (the `ReceiveArchivedMessage` operationId).
+	ReceiveArchivedMessageWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ReceiveArchivedMessageResponse, error)
+
+	// ReceiveArchivedMessageWithResponse Record a file already in the archive
+	//
+	// For services that write the file to the shared archive themselves (connectors, the SFTP
+	// gateway), so that the bytes do not travel twice (ADR 10). The api checks that the archive
+	// holds the object with this size (422 otherwise), then records the message exactly as
+	// `POST /messages` does: duplicates, idempotency, state `received`.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /messages/archived (the `ReceiveArchivedMessage` operationId).
+	ReceiveArchivedMessageWithResponse(ctx context.Context, body ReceiveArchivedMessageJSONRequestBody, reqEditors ...RequestEditorFn) (*ReceiveArchivedMessageResponse, error)
+
 	// GetOpenApiWithResponse This OpenAPI document
 	//
 	// The contract the service implements, as JSON.
@@ -1620,6 +1835,61 @@ func (r GetHealthResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r GetHealthResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type ReceiveArchivedMessageResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *Message
+	// JSON201 the response for an HTTP 201 `application/json` response
+	JSON201 *Message
+	// ApplicationproblemJSONDefault the response for an HTTP default `application/problem+json` response
+	ApplicationproblemJSONDefault *Problem
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ReceiveArchivedMessageResponse) GetJSON200() *Message {
+	return r.JSON200
+}
+
+// GetJSON201 returns the response for an HTTP 201 `application/json` response
+func (r ReceiveArchivedMessageResponse) GetJSON201() *Message {
+	return r.JSON201
+}
+
+// GetApplicationproblemJSONDefault returns the response for an HTTP default `application/problem+json` response
+func (r ReceiveArchivedMessageResponse) GetApplicationproblemJSONDefault() *Problem {
+	return r.ApplicationproblemJSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r ReceiveArchivedMessageResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ReceiveArchivedMessageResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ReceiveArchivedMessageResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ReceiveArchivedMessageResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -1744,6 +2014,42 @@ func (c *ClientWithResponses) GetHealthWithResponse(ctx context.Context, reqEdit
 	return ParseGetHealthResponse(rsp)
 }
 
+// ReceiveArchivedMessageWithBodyWithResponse Record a file already in the archive
+//
+// For services that write the file to the shared archive themselves (connectors, the SFTP
+// gateway), so that the bytes do not travel twice (ADR 10). The api checks that the archive
+// holds the object with this size (422 otherwise), then records the message exactly as
+// `POST /messages` does: duplicates, idempotency, state `received`.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /messages/archived (the `ReceiveArchivedMessage` operationId).
+func (c *ClientWithResponses) ReceiveArchivedMessageWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ReceiveArchivedMessageResponse, error) {
+	rsp, err := c.ReceiveArchivedMessageWithBody(ctx, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseReceiveArchivedMessageResponse(rsp)
+}
+
+// ReceiveArchivedMessageWithResponse Record a file already in the archive
+//
+// For services that write the file to the shared archive themselves (connectors, the SFTP
+// gateway), so that the bytes do not travel twice (ADR 10). The api checks that the archive
+// holds the object with this size (422 otherwise), then records the message exactly as
+// `POST /messages` does: duplicates, idempotency, state `received`.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /messages/archived (the `ReceiveArchivedMessage` operationId).
+func (c *ClientWithResponses) ReceiveArchivedMessageWithResponse(ctx context.Context, body ReceiveArchivedMessageJSONRequestBody, reqEditors ...RequestEditorFn) (*ReceiveArchivedMessageResponse, error) {
+	rsp, err := c.ReceiveArchivedMessage(ctx, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseReceiveArchivedMessageResponse(rsp)
+}
+
 // GetOpenApiWithResponse This OpenAPI document
 //
 // The contract the service implements, as JSON.
@@ -1796,6 +2102,46 @@ func ParseGetHealthResponse(rsp *http.Response) (*GetHealthResponse, error) {
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest Problem
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSONDefault = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseReceiveArchivedMessageResponse parses an HTTP response from a ReceiveArchivedMessageWithResponse call
+func ParseReceiveArchivedMessageResponse(rsp *http.Response) (*ReceiveArchivedMessageResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ReceiveArchivedMessageResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest Message
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
+		var dest Message
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON201 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest Problem
