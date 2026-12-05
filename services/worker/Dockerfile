@@ -25,6 +25,7 @@ RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
 
 COPY tsconfig.base.json ./
 COPY contracts contracts
+COPY packages/alerts packages/alerts
 COPY packages/archive packages/archive
 COPY packages/db packages/db
 COPY packages/edifact packages/edifact
