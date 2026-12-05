@@ -96,6 +96,23 @@ flowchart LR
 - **CI result** waits for all of them and fails if any failed or was cancelled. A job that
   was skipped because nothing it checks changed counts as a success.
 
+### End to end
+
+[`e2e.yml`](../.github/workflows/e2e.yml) runs [`scripts/e2e-compose.sh`](../scripts/e2e-compose.sh)
+by hand (**Run workflow**) and every night at 02:17 UTC. It is not required to merge: it builds
+every image and runs the whole chain with fictitious data, about ten minutes, too long for each
+pull request.
+
+- **#114**: an ORDERS the partner uploads over SFTP to SFTPGo becomes the expected CSV in the ERP's
+  folder, and its message is `delivered`.
+- **#115**: a despatch CSV from the ERP becomes a DESADV in the partner's folder, and the partner's
+  CONTRL moves it to `acknowledged`.
+
+The report, with the transitions of the messages, goes to the summary of the job. Run by hand
+with a number in **measure**, it also measures the chain (`e2e/measure.sh`, see
+[the first measurements](research/measurements-2026-12.md)). The chaos test of #101 runs by hand
+only, `E2E_CHAOS=500 scripts/e2e-compose.sh`.
+
 ### Multi-architecture images
 
 [`images.yml`](../.github/workflows/images.yml) builds the image of each service, and the PostgreSQL

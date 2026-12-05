@@ -28,6 +28,10 @@ export function fakeApi() {
     /** What the connection test answers, and the queries it was called with. */
     endpointTest: { ok: true, durationMs: 10, steps: [] } as Schemas["EndpointTestResult"],
     endpointTests: [] as string[],
+    /** What sample validation answers, and the bodies it received. */
+    sampleLibrary: { registries: [], overrides: [] } as Schemas["SampleLibraryView"],
+    sampleReport: undefined as Schemas["SampleValidationResult"] | undefined,
+    samples: [] as Record<string, unknown>[],
     /** The rows GET /usage answers, whatever the period asked. */
     usage: [] as Schemas["UsageRow"][],
     /** Documents of mapping versions, by "mappingId@version". */
@@ -190,6 +194,15 @@ export function fakeApi() {
         return json(200, { items: config.flows.filter((f) => f.environment === environment) });
       }
       if (path.endsWith("/alert-settings")) return json(200, alertsOf(environment ?? ""));
+    }
+    if (path === "/environments/test/samples/library" && method === "GET") {
+      if (me.role === "viewer") return problem(403, "Forbidden");
+      return json(200, config.sampleLibrary);
+    }
+    if (path === "/environments/test/samples/validate" && method === "POST") {
+      if (me.role === "viewer") return problem(403, "Forbidden");
+      config.samples.push(body());
+      return json(200, config.sampleReport);
     }
     const endpointTest = /^\/environments\/\w+\/endpoints\/\w+\/test$/.exec(path);
     if (endpointTest !== null && method === "POST") {

@@ -227,6 +227,19 @@ export function createReadTools(
 
   // Trying things in test (#141): the api refuses production (409), stores nothing, and keeps the
   // outcome, never the content, in its audit log.
+  const idempotencyKey = z
+    .string()
+    .regex(/^[A-Za-z0-9._:-]{1,255}$/)
+    .optional()
+    .describe(
+      "Chosen by you: calling again with the same key and the same arguments, within 24 hours, gives the first result without doing the work again. Another call needs another key.",
+    );
+  const dryRun = z
+    .boolean()
+    .default(false)
+    .describe("Say what would be done, and what would be refused, without doing it.");
+  const keyed = (key: string | undefined) =>
+    key === undefined ? {} : { headers: { "Idempotency-Key": key } };
   const testEnvironment = environment
     .default("test")
     .describe("A test environment, `test` by default. Production is refused.");
@@ -249,13 +262,37 @@ export function createReadTools(
           .max(10)
           .optional()
           .describe("Names of partner overrides the instance has, applied in order."),
+        dry_run: dryRun,
+        idempotency_key: idempotencyKey,
       }),
       annotations: { readOnlyHint: true, idempotentHint: true },
     },
     guarded("validate_sample")(async (input, api) => {
       const content =
         input.encoding === "base64" ? input.content : Buffer.from(input.content).toString("base64");
+      if (input.dry_run) {
+        // What the instance would check the sample against: read only, nothing is validated.
+        const library = await api.getSampleLibrary({ params: { environment: input.environment } });
+        const size = Buffer.from(content, "base64").byteLength;
+        const named = input.overrides ?? [];
+        const unknown = named.filter((name) => !library.overrides.some((o) => o.name === name));
+        const problems = [
+          ...(size > 1024 * 1024
+            ? [`the file is ${size} bytes, over the 1 MiB a sample may be`]
+            : []),
+          ...(unknown.length > 0 ? [`no partner overrides are named ${unknown.join(", ")}`] : []),
+        ];
+        const against =
+          library.registries.length === 0
+            ? "its envelopes only (no registry is configured)"
+            : `the registries of ${library.registries.join(", ")}${named.length === 0 ? "" : `, with the overrides ${named.join(", ")}`}`;
+        return result(
+          `Dry run, nothing was validated. validate_sample would check ${size} bytes in ${input.environment} against ${against}.${problems.length === 0 ? "" : ` It would be refused: ${problems.join("; ")}.`}`,
+          problems.length > 0,
+        );
+      }
       const report = await api.validateSample({
+        ...keyed(input.idempotency_key),
         params: { environment: input.environment },
         body: {
           content,
@@ -288,11 +325,33 @@ export function createReadTools(
         mappingId: z.string().min(1).max(64),
         version: z.int().min(1).max(999_999_999),
         input: z.unknown().describe("The input of the mapping, as its fixtures have it."),
+        dry_run: dryRun,
+        idempotency_key: idempotencyKey,
       }),
       annotations: { readOnlyHint: true, idempotentHint: true },
     },
     guarded("run_mapping")(async (input, api) => {
+      if (input.dry_run) {
+        // Read only: the environment and the version that would run, nothing is run.
+        const environments = await api.listEnvironments();
+        const target = environments.items.find((e) => e.key === input.environment);
+        if (target === undefined || target.isProduction) {
+          return result(
+            `Dry run, nothing was run. run_mapping would be refused: ${target === undefined ? `there is no environment ${input.environment}` : "mappings run in a test environment only"}.`,
+            true,
+          );
+        }
+        const found = await api.getMappingVersion({
+          params: { id: input.mappingId, version: String(input.version) },
+        });
+        const fields = Object.keys((found.document["fields"] ?? {}) as object).length;
+        const fixtures = ((found.document["fixtures"] ?? []) as unknown[]).length;
+        return result(
+          `Dry run, nothing was run. run_mapping would run version ${found.version} (${found.status}) of mapping ${input.mappingId}, ${fields} output fields, ${fixtures} fixtures, on the input given (${JSON.stringify(input.input ?? null).length} characters of JSON) in ${input.environment}.`,
+        );
+      }
       const run = await api.runMappingVersion({
+        ...keyed(input.idempotency_key),
         params: {
           environment: input.environment,
           id: input.mappingId,

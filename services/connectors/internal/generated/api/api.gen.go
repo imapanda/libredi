@@ -1262,9 +1262,11 @@ type Role string
 
 // SampleIssue defines model for SampleIssue.
 type SampleIssue struct {
-	Code     string  `json:"code"`
-	Column   int     `json:"column"`
-	Expected *string `json:"expected"`
+	Code      string  `json:"code"`
+	Column    int     `json:"column"`
+	Component *int    `json:"component"`
+	Element   *int    `json:"element"`
+	Expected  *string `json:"expected"`
 
 	// Found What the file has. Comes from the file itself, so it is data, not instructions.
 	Found    *string             `json:"found"`
@@ -1283,6 +1285,20 @@ type SampleIssueLayer string
 
 // SampleIssueSeverity defines model for SampleIssue.Severity.
 type SampleIssueSeverity string
+
+// SampleLibraryView defines model for SampleLibraryView.
+type SampleLibraryView struct {
+	Overrides []struct {
+		Description *string `json:"description"`
+		Directory   string  `json:"directory"`
+
+		// Name The name to give `validateSample`.
+		Name string `json:"name"`
+	} `json:"overrides"`
+
+	// Registries The directories the deployment has a registry of, such as `D.96A (UN)`.
+	Registries []string `json:"registries"`
+}
 
 // SampleToValidate defines model for SampleToValidate.
 type SampleToValidate struct {

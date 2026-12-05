@@ -45,6 +45,11 @@ claude mcp add --transport http libredi https://edi.example.com/mcp/ \
 | `validate_sample` | `content` (the file as text, or base64 with `encoding: "base64"`, 1 MiB at most), optionally `overrides` (names of partner overrides) and `environment` (`test` by default) | The verdict, the counts and the first 100 issues of the validator, with code, line, column, segment, expected, found and how to fix. Needs the operator role; production is refused. |
 | `run_mapping` | `mappingId`, `version`, `input`, optionally `environment` (`test` by default) | The output of that mapping version on the input, or the code, field and message of what stopped it (a `TIMEOUT` for an expression that never ends). Needs the operator role; production is refused. |
 
+`validate_sample` and `run_mapping` also take `dry_run` (say what would be done, and what would
+refuse it, without doing it: only reads are made) and `idempotency_key` (the same call repeated with
+the same key within 24 hours gives the first result without doing the work again; the api keeps
+it, so it holds across replicas of `mcp`, and per replica of the api).
+
 Every tool is marked `readOnlyHint`: the two that try things in test keep nothing either. When
 the api refuses a call, the tool answers an error in
 words: the role of the token is too low (403), there is no such item (404), or the api cannot be

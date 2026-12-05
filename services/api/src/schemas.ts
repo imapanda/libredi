@@ -352,6 +352,8 @@ export const SampleIssue = z.strictObject({
   found: z.string().nullable(),
   segment: z.int().min(0),
   tag: z.string().nullable(),
+  element: z.int().min(1).nullable(),
+  component: z.int().min(1).nullable(),
   line: z.int().min(1),
   column: z.int().min(1),
   offset: z.int().min(0),
@@ -367,6 +369,16 @@ export const SampleValidationResult = z.strictObject({
   registries: z.array(z.string()),
   overrides: z.array(z.string()),
   issues: z.array(SampleIssue),
+});
+export const SampleLibraryView = z.strictObject({
+  registries: z.array(z.string()),
+  overrides: z.array(
+    z.strictObject({
+      name: z.string(),
+      directory: z.string(),
+      description: z.string().nullable(),
+    }),
+  ),
 });
 export const MappingRunInput = z.strictObject({ input: z.unknown() });
 export const MappingRunResult = z.strictObject({
@@ -488,6 +500,7 @@ export const COMPONENTS = {
   SampleToValidate,
   SampleIssue,
   SampleValidationResult,
+  SampleLibraryView,
   MappingRunInput,
   MappingRunResult,
   AuditAction,

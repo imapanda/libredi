@@ -1,0 +1,57 @@
+# End to end on the Compose stack (#114, #115): scripts/e2e-compose.sh, by hand and every night.
+# Not required to merge: it builds every image and runs the whole chain, about ten minutes, so it
+# does not run on each pull request (the minutes of the CI are limited). Its report goes to the
+# summary of the job. See docs/ci-cd.md.
+name: E2E
+
+on:
+  workflow_dispatch:
+    inputs:
+      measure:
+        description: "Also measure the chain with this many orders per run (e2e/measure.sh); empty for none"
+        required: false
+        type: string
+  schedule:
+    - cron: "17 2 * * *"
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  e2e:
+    name: E2E (#114, #115)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Run the chain end to end, with fictitious data only
+        env:
+          E2E_MEASURE: ${{ inputs.measure }}
+        run: |
+          set -o pipefail
+          scripts/e2e-compose.sh 2>&1 | tee e2e.log
+      - name: Report
+        if: always()
+        run: |
+          {
+            echo "## End to end"
+            echo
+            if grep -q '^OK: #115' e2e.log; then echo "#114 and #115 pass."; else echo "**The run failed**: see the log below and the job's output."; fi
+            echo
+            echo '```text'
+            grep -v '^#[0-9]\+ \|^ *Container \|^ *Network \|^ *Volume \|^ *Image ' e2e.log | tail -n 150
+            echo '```'
+          } >>"$GITHUB_STEP_SUMMARY"

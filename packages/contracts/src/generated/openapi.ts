@@ -621,6 +621,43 @@ export const openapi: { readonly [key: string]: unknown } = {
         }
       }
     },
+    "/environments/{environment}/samples/library": {
+      "get": {
+        "operationId": "getSampleLibrary",
+        "tags": [
+          "configuration"
+        ],
+        "summary": "What samples are validated against",
+        "description": "The directories the deployment has a registry of, and the partner overrides it has, by\nname, for `validateSample`. A test environment only (409 in production).\n",
+        "x-libredi-role": "operator",
+        "parameters": [
+          {
+            "name": "environment",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,31}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The registries and overrides.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SampleLibraryView"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
     "/environments/{environment}/samples/validate": {
       "post": {
         "operationId": "validateSample",
@@ -638,6 +675,15 @@ export const openapi: { readonly [key: string]: unknown } = {
             "schema": {
               "type": "string",
               "pattern": "^[a-z][a-z0-9-]{0,31}$"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Chosen by the caller: the same request repeated with the same key, by the same token,\nwithin 24 hours, answers the first result (with `Idempotent-Replayed: true`) without\ndoing the work again, nor counting it, nor recording it again in the audit log. The\nsame key for another request is 409. Errors are not kept.\n",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._:-]{1,255}$"
             }
           }
         ],
@@ -702,6 +748,15 @@ export const openapi: { readonly [key: string]: unknown } = {
             "schema": {
               "type": "string",
               "pattern": "^[1-9][0-9]{0,8}$"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Chosen by the caller: the same request repeated with the same key, by the same token,\nwithin 24 hours, answers the first result (with `Idempotent-Replayed: true`) without\ndoing the work again, nor counting it, nor recording it again in the audit log. The\nsame key for another request is 409. Errors are not kept.\n",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._:-]{1,255}$"
             }
           }
         ],
@@ -3142,6 +3197,8 @@ export const openapi: { readonly [key: string]: unknown } = {
           "found",
           "segment",
           "tag",
+          "element",
+          "component",
           "line",
           "column",
           "offset"
@@ -3196,6 +3253,20 @@ export const openapi: { readonly [key: string]: unknown } = {
               "string",
               "null"
             ]
+          },
+          "element": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1
+          },
+          "component": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1
           },
           "line": {
             "type": "integer",
@@ -3270,6 +3341,50 @@ export const openapi: { readonly [key: string]: unknown } = {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/SampleIssue"
+            }
+          }
+        }
+      },
+      "SampleLibraryView": {
+        "type": "object",
+        "required": [
+          "registries",
+          "overrides"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "registries": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The directories the deployment has a registry of, such as `D.96A (UN)`."
+          },
+          "overrides": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "name",
+                "directory",
+                "description"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "description": "The name to give `validateSample`."
+                },
+                "directory": {
+                  "type": "string"
+                },
+                "description": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
             }
           }
         }

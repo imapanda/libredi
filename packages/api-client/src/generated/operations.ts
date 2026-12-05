@@ -43,7 +43,7 @@ export interface LibrediApi {
   /** Check a promotion without promoting. */
   checkFlowPromotion(input: { params: { environment: string; id: string } }, options?: CallOptions): Promise<Schemas["PromotionReport"]>;
   /** Run a mapping version on an input in test. */
-  runMappingVersion(input: { params: { environment: string; id: string; version: string }; body: Schemas["MappingRunInput"] }, options?: CallOptions): Promise<Schemas["MappingRunResult"]>;
+  runMappingVersion(input: { params: { environment: string; id: string; version: string }; headers?: { "Idempotency-Key"?: string }; body: Schemas["MappingRunInput"] }, options?: CallOptions): Promise<Schemas["MappingRunResult"]>;
   /** Replay a message, as a new message. */
   replayMessage(input: { params: { environment: string; id: string }; headers?: { "Idempotency-Key"?: string }; body: Schemas["MessageReplay"] }, options?: CallOptions): Promise<Schemas["Message"]>;
   /** List the partners of an environment. */
@@ -52,8 +52,10 @@ export interface LibrediApi {
   createPartner(input: { params: { environment: string }; body: Schemas["NewPartner"] }, options?: CallOptions): Promise<Schemas["Partner"]>;
   /** Change a partner of an environment. */
   updatePartner(input: { params: { environment: string; id: string }; body: Schemas["PartnerUpdate"] }, options?: CallOptions): Promise<Schemas["Partner"]>;
+  /** What samples are validated against. */
+  getSampleLibrary(input: { params: { environment: string } }, options?: CallOptions): Promise<Schemas["SampleLibraryView"]>;
   /** Validate a sample file in test. */
-  validateSample(input: { params: { environment: string }; body: Schemas["SampleToValidate"] }, options?: CallOptions): Promise<Schemas["SampleValidationResult"]>;
+  validateSample(input: { params: { environment: string }; headers?: { "Idempotency-Key"?: string }; body: Schemas["SampleToValidate"] }, options?: CallOptions): Promise<Schemas["SampleValidationResult"]>;
   /** Liveness of the process. */
   getHealth(options?: CallOptions): Promise<Schemas["Health"]>;
   /** List the mappings. */
@@ -112,6 +114,7 @@ export function bindOperations(transport: Transport): LibrediApi {
     listPartners: (input, options) => transport.call({ method: "GET", path: "/environments/{environment}/partners", statuses: [200] }, input, options),
     createPartner: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/partners", statuses: [201] }, input, options),
     updatePartner: (input, options) => transport.call({ method: "PATCH", path: "/environments/{environment}/partners/{id}", statuses: [200] }, input, options),
+    getSampleLibrary: (input, options) => transport.call({ method: "GET", path: "/environments/{environment}/samples/library", statuses: [200] }, input, options),
     validateSample: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/samples/validate", statuses: [200] }, input, options),
     getHealth: (options) => transport.call({ method: "GET", path: "/healthz", statuses: [200] }, undefined, options),
     listMappings: (options) => transport.call({ method: "GET", path: "/mappings", statuses: [200] }, undefined, options),

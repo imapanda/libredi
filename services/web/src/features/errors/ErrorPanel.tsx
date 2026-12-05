@@ -78,11 +78,20 @@ export function ErrorPanel({
   check,
   rows,
   mappingErrors = [],
+  locate,
+  scope,
 }: {
   /** Undefined while the file is being checked. */
   check: FileCheck | undefined;
   rows: Rows;
   mappingErrors?: readonly MappingProblem[];
+  /**
+   * Where an issue is, for a page without the table of the file (the sample page, whose file the
+   * api checked): replaces the link to the segment's row.
+   */
+  locate?: (issue: FileIssue, index: number) => React.ReactNode;
+  /** What was checked, instead of the browser's scope; null shows nothing. */
+  scope?: string | null;
 }) {
   const et = useErrorsText();
   const { language } = useI18n();
@@ -155,7 +164,11 @@ export function ErrorPanel({
                     })}
                   </h3>
                   <p>
-                    <Where issue={issue} rows={rows} et={et} />
+                    {locate === undefined ? (
+                      <Where issue={issue} rows={rows} et={et} />
+                    ) : (
+                      locate(issue, index)
+                    )}
                   </p>
                   <Compared issue={issue} et={et} />
                   <p>
@@ -174,7 +187,11 @@ export function ErrorPanel({
           </ul>
         </>
       )}
-      <p className="hint">{et("errors.scope")}</p>
+      {scope === undefined ? (
+        <p className="hint">{et("errors.scope")}</p>
+      ) : scope === null ? null : (
+        <p className="hint">{scope}</p>
+      )}
     </section>
   );
 }
