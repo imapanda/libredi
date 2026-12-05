@@ -13,7 +13,6 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY packages/archive/package.json packages/archive/
 COPY packages/db/package.json packages/db/
 COPY packages/service-kit/package.json packages/service-kit/
-COPY packages/archive/package.json packages/archive/
 COPY packages/contracts/package.json packages/contracts/
 COPY packages/api-client/package.json packages/api-client/
 COPY packages/mapping/package.json packages/mapping/
@@ -37,7 +36,6 @@ COPY packages/service-kit packages/service-kit
 COPY packages/contracts packages/contracts
 COPY contracts/registry/registry.schema.json contracts/registry/
 COPY contracts/overrides/overrides.schema.json contracts/overrides/
-COPY packages/archive packages/archive
 COPY packages/mapping packages/mapping
 COPY packages/alerts packages/alerts
 COPY packages/edifact packages/edifact

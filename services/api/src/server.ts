@@ -82,6 +82,7 @@ export async function createApiServer(
   // The bundle of the image places the worker of the mapping pool next to main.js; from source,
   // the pool finds its own.
   const bundledWorker = new URL("./mapping-worker.js", import.meta.url);
+  const bundledSampleWorker = new URL("./sample-worker.js", import.meta.url);
   const fixtures = fixtureRunner(env, bundledWorker);
   const configuration = new ConfigurationService({ fixtures });
   const tokens = new TokenService(storage?.tokens ?? new InMemoryTokenRepository());
@@ -112,7 +113,6 @@ export async function createApiServer(
     }
   }
   const shutdown = new ShutdownSignal();
-  const bundledSampleWorker = new URL("./sample-worker.js", import.meta.url);
   const app = buildApp({
     logger,
     shutdown,
