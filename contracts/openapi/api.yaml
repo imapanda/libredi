@@ -472,6 +472,16 @@ paths:
           schema:
             type: string
             pattern: "^[a-z][a-z0-9-]{0,31}$"
+        - name: Idempotency-Key
+          in: header
+          description: |
+            Chosen by the caller: the same request repeated with the same key, by the same token,
+            within 24 hours, answers the first result (with `Idempotent-Replayed: true`) without
+            doing the work again, nor counting it, nor recording it again in the audit log. The
+            same key for another request is 409. Errors are not kept.
+          schema:
+            type: string
+            pattern: "^[A-Za-z0-9._:-]{1,255}$"
       requestBody:
         required: true
         content:
@@ -518,6 +528,16 @@ paths:
           schema:
             type: string
             pattern: "^[1-9][0-9]{0,8}$"
+        - name: Idempotency-Key
+          in: header
+          description: |
+            Chosen by the caller: the same request repeated with the same key, by the same token,
+            within 24 hours, answers the first result (with `Idempotent-Replayed: true`) without
+            doing the work again, nor counting it, nor recording it again in the audit log. The
+            same key for another request is 409. Errors are not kept.
+          schema:
+            type: string
+            pattern: "^[A-Za-z0-9._:-]{1,255}$"
       requestBody:
         required: true
         content:
