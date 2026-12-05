@@ -75,10 +75,19 @@ function trimmed<T>(values: T[], empty: (value: T) => boolean): T[] {
   return values.slice(0, end);
 }
 
+/** A number of the document, with a point, written with the decimal mark of the envelope. */
+const withMark = (text: string, numeric: boolean | undefined, mark: string): string =>
+  numeric && mark !== "." ? text.replace(".", mark) : text;
+
 /** The components of one occurrence of an element; `[]` when it is empty. */
-function writeRepetition(value: unknown, layout: ElementLayout, path: string): ValueData[] {
+function writeRepetition(
+  value: unknown,
+  layout: ElementLayout,
+  path: string,
+  mark: string,
+): ValueData[] {
   if (layout.components === 0) {
-    const written = textOf(value, path);
+    const written = withMark(textOf(value, path), layout.numeric[0], mark);
     return written === "" ? [] : [written];
   }
   if (!isObject(value)) {
@@ -98,7 +107,11 @@ function writeRepetition(value: unknown, layout: ElementLayout, path: string): V
         `the composite has components c1 to c${layout.components}`,
       );
     }
-    components[index - 1] = textOf(component, `${path}.${key}`);
+    components[index - 1] = withMark(
+      textOf(component, `${path}.${key}`),
+      layout.numeric[index - 1],
+      mark,
+    );
   }
   return trimmed(components, (c) => c === "");
 }
@@ -108,6 +121,7 @@ function writeSegment(
   value: unknown,
   layout: MessageLayout,
   path: string,
+  mark: string,
 ): SegmentData {
   if (!isObject(value)) {
     throw new DocumentError("INVALID_VALUE", path, "a segment is an object of elements e1, e2...");
@@ -138,11 +152,11 @@ function writeSegment(
       }
       // Empty occurrences are left out, as readMessage leaves them out.
       const repetitions = element
-        .map((item, i) => writeRepetition(item, position, `${at}[${i}]`))
+        .map((item, i) => writeRepetition(item, position, `${at}[${i}]`, mark))
         .filter((repetition) => repetition.length > 0);
       elements[index - 1] = repetitions.length <= 1 ? (repetitions[0] ?? []) : { repetitions };
     } else {
-      elements[index - 1] = writeRepetition(element, position, at);
+      elements[index - 1] = writeRepetition(element, position, at, mark);
     }
   }
   return { tag, elements: trimmed(elements, (e) => Array.isArray(e) && e.length === 0) };
@@ -156,6 +170,7 @@ function writeNodes(
   path: string,
   allowed: ReadonlySet<string>,
   out: SegmentData[],
+  mark: string,
 ): void {
   const keys = new Set(nodes.map((node) => node.key));
   for (const key of Object.keys(value)) {
@@ -172,7 +187,7 @@ function writeNodes(
     items.forEach((item, i) => {
       const where = Array.isArray(content) ? `${at}[${i}]` : at;
       if (node.kind === "segment") {
-        out.push(writeSegment(node.tag, item, layout, where));
+        out.push(writeSegment(node.tag, item, layout, where, mark));
         return;
       }
       if (!isObject(item)) {
@@ -185,8 +200,10 @@ function writeNodes(
           `a ${node.key} occurrence starts with its ${node.trigger} segment`,
         );
       }
-      out.push(writeSegment(node.trigger, item[node.trigger], layout, `${where}.${node.trigger}`));
-      writeNodes(node.nodes, item, layout, where, new Set([node.trigger]), out);
+      out.push(
+        writeSegment(node.trigger, item[node.trigger], layout, `${where}.${node.trigger}`, mark),
+      );
+      writeNodes(node.nodes, item, layout, where, new Set([node.trigger]), out, mark);
     });
   }
 }
@@ -261,6 +278,7 @@ export function buildInterchange(
 ): InterchangeData {
   checkEnvelope(envelope);
   const [date, time] = preparedAt(envelope.preparedAt, envelope.syntax.version);
+  const mark = String.fromCharCode(envelope.separators?.decimalMark ?? 0x2e);
   const unb = trimmed<ValueData | ValueData[]>(
     [
       [envelope.syntax.identifier, String(envelope.syntax.version)],
@@ -292,7 +310,7 @@ export function buildInterchange(
       if (!isObject(message.document)) {
         throw new DocumentError("INVALID_VALUE", "", "a message document is an object");
       }
-      writeNodes(layout.nodes, message.document, layout, "", METADATA, body);
+      writeNodes(layout.nodes, message.document, layout, "", METADATA, body, mark);
       const identifier = [message.type, message.version, message.release, message.agency];
       if (message.associationCode !== undefined) identifier.push(message.associationCode);
       if (message.reference === "") {

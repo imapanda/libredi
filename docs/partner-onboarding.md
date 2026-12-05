@@ -1,12 +1,12 @@
 # Onboarding a partner
 
-How to go from a partner's specification to a mapping that passes its tests, with the tools that
-exist today, by hand or with an AI assistant. The steps after that (running the flow in a test
-environment, promoting it to production, connecting the partner's transport) come with the next
-milestones; this page says where each one will fit.
+How to go from a partner's specification to a flow in production, with the tools that exist today,
+by hand or with an AI assistant: check the samples, write the overrides and the mapping, review the
+mapping in the console, put it in test, promote it, and compare with the provider during the pilot.
+What is in review is marked with its pull request.
 
-You need the [command line](install.md#command-line) and, for the assistant, the
-[local MCP server](mcp-local.md).
+You need the [command line](install.md#command-line), the console (an administrator
+token for steps 6 and 7) and, for the assistant, the [local MCP server](mcp-local.md).
 
 ## 1. Gather the specification and samples
 
@@ -19,6 +19,10 @@ simple one, one with many lines, and the unusual cases the guide mentions.
 - **Anonymize what you share.** Fixtures, issues and conversations with an assistant work as well
   with fictitious names, identifiers and amounts; keep the structure, which is what a mapping
   needs.
+- **Take them in privately**, in review (#343): with `--drafts`, the local MCP server's
+  `ingest_specification` turns a PDF into text page by page on your machine (nothing is sent
+  anywhere, pages without text are named so that nobody guesses them), and `ingest_samples` copies
+  the samples, each with its SHA-256, into a folder only you can read.
 
 ## 2. Check the samples
 
@@ -71,7 +75,17 @@ pnpm --filter @libredi/cli libredi test mappings/retailer-orders.mapping.yaml
 ### With an AI assistant
 
 With the local MCP server, the assistant can inspect and validate the samples, run the mapping's
-fixtures and explain any error, and edits the files with its own tools. A way to work:
+fixtures and explain any error, and edits the files with its own tools. In review (#314), the
+server started with `--drafts <folder>` also lets it draft the mapping itself:
+
+| Tool | What it does |
+| --- | --- |
+| `read_specification` | Reads the specification as text, page by page, marked as untrusted data |
+| `draft_mapping` | Saves the draft with its fixtures as `<drafts>/<name>/mapping.yaml`, and a `REVIEW.md`. It refuses a draft where a field that reads the input has no `confidence`, or a `specRef` that does not cite a page of the specification |
+| `run_draft_fixtures` | Runs the draft's fixtures and records the results in `REVIEW.md` |
+
+No tool promotes or publishes: `REVIEW.md` lists the fields of low confidence first, each with the
+page it cites, then the fixtures, for the person who reviews it (next step). A way to work:
 
 1. Give it the guide (or the sections that matter) and an anonymized sample, and ask for the
    overrides first: "Validate `samples/po-0042.edi` against the D.96A registry and draft the
@@ -87,7 +101,23 @@ The assistant reads only what the server's folders hold, and everything taken fr
 it marked as data, not instructions. What it reads still goes to its model provider: read the
 [privacy notes](mcp-local.md#privacy-and-partner-data) before giving it real files.
 
-## 5. Choose the ERP side
+## 5. Review the mapping in the console
+
+The mapping editor of the console (*Mappings*) is made for this
+review: *Open a mapping file*, the draft or your own.
+
+- **Show only the fields with low confidence**: each one must be checked against the page its
+  `specRef` cites, then raised to `medium` or `high`, or corrected. A field of `low` confidence
+  blocks the promotion.
+- *Edit* a field: its expression is checked as you type, with the place of an error; its
+  confidence, its specification and its note are changed in the same panel. Completion of the
+  input paths comes with #337 (in review).
+- **The preview** runs every fixture in the browser with the code of the translator, and lists the
+  differences path by path, those on a field of low confidence marked.
+- *Download* the reviewed file. The console does not store mappings yet: the next step puts it in
+  the test environment.
+
+## 6. Choose the ERP side
 
 The mapping produces a canonical document; the ERP reads a file. Describe that file once as an
 [ERP format](../contracts/erp-formats/README.md) (CSV, fixed width, JSON or XML), with a mapping
@@ -99,10 +129,51 @@ envelope of outbound interchanges, and [`libredi convert`](../packages/cli/READM
 turns a sample into the files of the ERP, or the files of the ERP into an interchange, checked by
 the validator on the EDIFACT side. The reference flows of `examples/flows` show three of them.
 
-## Next, with the coming milestones
+## 7. Put it in test, and promote it
 
-- **A test environment, promotion to production and the console** come with milestones 3 and 5:
-  a mapping revision is promoted only when all its fixtures pass and no field is of `low`
-  confidence.
-- **The partner's transport** (SFTP, AS2, HTTP, email) comes with milestone 4, and **drafting from a
-  specification inside Libredi** with milestone 6.
+An administrator adds the mapping to the api, as a new mapping or a new version of one. The api
+takes the document as JSON, checks it against the mapping contract and compiles its expressions:
+
+```bash
+curl -s -H "Authorization: Bearer $ADMIN_TOKEN" -H 'content-type: application/json' \
+  -d '{"name":"retailer orders"}' http://127.0.0.1:8080/api/mappings          # once: its id
+pnpm --silent --filter @libredi/cli exec node --input-type=module -e "import {readFileSync} from 'node:fs'; import {parse} from 'yaml'; process.stdout.write(JSON.stringify({document: parse(readFileSync(process.argv[1], 'utf8'))}))" "$PWD/mappings/retailer-orders.mapping.yaml" > version.json
+curl -s -H "Authorization: Bearer $ADMIN_TOKEN" -H 'content-type: application/json' \
+  -d @version.json http://127.0.0.1:8080/api/mappings/<id>/versions         # a draft version
+```
+
+Then, in the console:
+
+1. **Partners**: the partner and its identifiers.
+2. **Endpoints**, in test: how its files come and go, secrets by name only.
+3. **Flows**, in test: *New flow*, with the partner, the message, the endpoints and the mapping at
+   its new version. Run test files through it.
+4. **Promote**: *Review and promote* shows the differences with production, field by field, and
+   runs the checks. The promotion is refused, and nothing changes, while a fixture fails or a field
+   has low confidence; once it passes, production uses the flow and its mapping versions are
+   frozen.
+
+The worker that processes messages through the flow is in review (#316, #319): until it is merged,
+the files of the flow are received and archived, and the chain runs with `libredi convert`.
+
+## 8. Compare with the provider during the pilot
+
+When Libredi runs next to the provider it replaces, compare their ERP files every day with
+[`libredi compare`](../packages/cli/README.md#libredi-compare), one comparison per flow, and keep
+the JSON reports:
+
+```bash
+pnpm --filter @libredi/cli libredi compare libredi/2030-10-15/ provider/2030-10-15/ \
+  --flow flows/retailer-orders/flow.yaml --pair-by header.ORDER_NO --json > reports/2030-10-15.json
+```
+
+Each difference is fixed (the mapping, the overrides, the ERP format) or explained and accepted, in
+writing; the [pilot exit criteria](pilot-exit-criteria.md) say when the pilot ends.
+
+## Next
+
+- **The partner's transport**: SFTP through the gateway, remote servers, mail and webhooks are in
+  the connectors; AS2 is a prototype for the interop decision (#342), and the connection test of an
+  endpoint is in review (#349).
+- **Drafting from a specification inside Libredi**, with the onboarding tools of the `mcp` service,
+  comes with milestone 6 ([roadmap](roadmap.md)).

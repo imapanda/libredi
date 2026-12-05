@@ -42,8 +42,9 @@ messages are valid against them, and have never been checked against the real D.
 ## Flow files
 
 A flow file says which mappings and which ERP format a conversion chains, and, outbound, what the
-envelope of the interchange says. It is a local file for the command line: flows will be stored
-by the api service from M3, with their numbering.
+envelope of the interchange says. Its format is the contract [`contracts/flow`](../contracts/flow/README.md),
+which also says what is checked when a flow is loaded and how a flow file matches the flow records
+of the api service.
 
 ```yaml
 formatVersion: 1

@@ -18,7 +18,7 @@ generate:
 # the same runtime. Connectors receive alerts as jobs, not these settings.
 output-options:
   skip-prune: true
-  exclude-tags: [auth, messages, configuration, alerts, audit]
+  exclude-tags: [auth, messages, configuration, alerts, audit, usage]
   exclude-schemas:
     - AlertChannelView
     - AlertChannelInput

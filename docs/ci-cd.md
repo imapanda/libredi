@@ -23,16 +23,18 @@ flowchart LR
 
 ## Workflows
 
-| Workflow                                                | Runs on                       | Purpose                                       |
-| ------------------------------------------------------- | ----------------------------- | --------------------------------------------- |
-| [`ci.yml`](../.github/workflows/ci.yml)                 | pull requests, `main`         | Linting, services, images, Compose            |
-| [`pr-title.yml`](../.github/workflows/pr-title.yml)     | pull requests                 | Conventional Commit title                     |
-| [`dco.yml`](../.github/workflows/dco.yml)               | pull requests                 | DCO sign-off of every commit                  |
-| [`codeql.yml`](../.github/workflows/codeql.yml)         | pull requests, `main`, weekly | CodeQL: workflows, TypeScript and Go          |
-| [`scorecard.yml`](../.github/workflows/scorecard.yml)   | `main`, weekly                | OpenSSF Scorecard and README badge            |
-| [`release.yml`](../.github/workflows/release.yml)       | `main`                        | Release pull request, tags and releases       |
-| [`links.yml`](../.github/workflows/links.yml)           | weekly                        | External links in the documentation           |
-| [`image-scan.yml`](../.github/workflows/image-scan.yml) | weekly                        | Vulnerabilities in the images of the services |
+| Workflow                                                      | Runs on                        | Purpose                                       |
+| ------------------------------------------------------------- | ------------------------------ | --------------------------------------------- |
+| [`ci.yml`](../.github/workflows/ci.yml)                       | pull requests, `main`          | Linting, services, images, Compose            |
+| [`pr-title.yml`](../.github/workflows/pr-title.yml)           | pull requests                  | Conventional Commit title                     |
+| [`dco.yml`](../.github/workflows/dco.yml)                     | pull requests                  | DCO sign-off of every commit                  |
+| [`codeql.yml`](../.github/workflows/codeql.yml)               | pull requests, `main`, weekly  | CodeQL: workflows, TypeScript and Go          |
+| [`scorecard.yml`](../.github/workflows/scorecard.yml)         | `main`, weekly                 | OpenSSF Scorecard and README badge            |
+| [`release.yml`](../.github/workflows/release.yml)             | `main`                         | Release pull request, tags and releases       |
+| [`links.yml`](../.github/workflows/links.yml)                 | weekly                         | External links in the documentation           |
+| [`image-scan.yml`](../.github/workflows/image-scan.yml)       | weekly                         | Vulnerabilities in the images of the services |
+| [`images.yml`](../.github/workflows/images.yml)               | pull requests (images), weekly | Images built and run on amd64 and arm64       |
+| [`staedi-oracle.yml`](../.github/workflows/staedi-oracle.yml) | nightly, on demand             | The EDIFACT engine against StAEDI             |
 
 `ci.yml` runs these jobs in parallel:
 
@@ -52,7 +54,9 @@ flowchart LR
 - **zizmor**: [zizmor](https://github.com/zizmorcore/zizmor) audits workflow security.
 - **Dependency review**: [dependency-review-action](https://github.com/actions/dependency-review-action)
   blocks a pull request that adds a dependency with a known vulnerability of moderate
-  severity or higher.
+  severity or higher. Its one exception, three advisories of `go-jose` v3 inside the proxy with
+  no fixed version, is justified in `ci.yml` and in the
+  [development guide](development.md#the-reverse-proxy-image).
 - **Changes** decides which of the jobs below have something to check, from the files of the
   pull request ([paths-filter](https://github.com/dorny/paths-filter)). The filtering is done
   in the jobs, not in the workflow's `paths`: a workflow that does not run never reports
@@ -83,10 +87,45 @@ flowchart LR
 - **Compose (3 workers)**: `scripts/smoke-compose.sh` starts PostgreSQL with pgmq, the five
   services and the proxy with `--scale worker=3`, and checks that everything is healthy, that
   no service publishes a host port, that the proxy routes work, that the translator cannot
-  reach PostgreSQL and that a message goes through a pgmq queue. It also scans the PostgreSQL
-  image, the only one of the stack that is not a service.
+  reach PostgreSQL and that a message goes through a pgmq queue. It also scans the two images
+  of the stack that are not services: PostgreSQL, and the reverse proxy.
+- **Observability (promtool)**: `scripts/check-observability.sh` checks the alert rules and the
+  scrape configuration of `infra/observability` with promtool, downloaded at a pinned version and
+  checksum, when they change. See [Health dashboards](health-dashboards.md#checks).
 - **CI result** waits for all of them and fails if any failed or was cancelled. A job that
   was skipped because nothing it checks changed counts as a success.
+
+### Multi-architecture images
+
+[`images.yml`](../.github/workflows/images.yml) builds the image of each service, and the PostgreSQL
+image, **natively** on both architectures: a matrix of image × architecture on `ubuntu-24.04`
+(amd64) and `ubuntu-24.04-arm` (arm64), with no emulation, which is slow and hides what only fails
+on arm64. Each job:
+
+1. checks that Docker runs on the architecture the job is named for;
+2. builds the image and runs it as `ci.yml` does: `scripts/smoke-image.sh` for the five services
+   (read-only, no capabilities, healthy, not root, clean stop on `SIGTERM`), and
+   `scripts/smoke-postgres-image.sh` for PostgreSQL (accepts connections over TCP, and a message goes
+   through a pgmq queue);
+3. checks that the image is for that architecture, and writes its size in the summary of the job.
+
+It runs on the pull requests that can break a build on one architecture only (the Dockerfiles,
+`infra/postgres`, the two smoke scripts, the workflow itself, `.dockerignore`), every Monday, and on
+demand; a Dependabot update of a base image therefore shows whether it has an arm64 variant. It is
+not part of `CI result`, and not a required check: `ci.yml` keeps testing the amd64 image of what a
+pull request touches.
+
+**Nothing is pushed or published.** The workflow has `contents: read` only: no login to a registry,
+no package, no attestation. Publishing the images to GitHub Container Registry is a decision of the
+maintainer, because it makes packages public. What it adds to this workflow, on a release only:
+
+- `packages: write` and a login to `ghcr.io`, and the push of each architecture **by digest**
+  (`docker/build-push-action`, `push-by-digest=true`);
+- a job that merges the digests of the two architectures into one tag with
+  `docker buildx imagetools create`;
+- an SBOM and a signed build provenance attestation (`actions/attest`, with `id-token: write` and
+  `attestations: write`), checked with `gh attestation verify`;
+- the visibility of each package set to public in its settings.
 
 ### DCO sign-off
 
@@ -106,8 +145,9 @@ own, pinned to GitHub Actions like the other required checks.
 
 [`scripts/scan-image.sh`](../scripts/scan-image.sh) looks for known vulnerabilities in the image
 of a service with [Grype](https://github.com/anchore/grype) (`api`, `worker`, `translator`, `mcp`,
-`connectors`, or `postgres` for the PostgreSQL image of `infra/postgres`). It is the same script in
-CI and on a developer's machine, and it only builds and reads: **nothing is pushed or published**.
+`web`, `connectors`, `postgres` for the PostgreSQL image of `infra/postgres`, or `proxy` for the
+reverse proxy of `infra/caddy`). It is the same script in CI and on a developer's machine, and it
+only builds and reads: **nothing is pushed or published**.
 
 - **What fails the build**: a vulnerability of severity *High* or *Critical* for which a fixed
   version of the package exists. One that nobody can fix yet (no fix, "won't fix", or an
@@ -119,17 +159,23 @@ CI and on a developer's machine, and it only builds and reads: **nothing is push
 - **Which image**: in `ci.yml`, the image that `scripts/smoke-image.sh` has just built and run
   (`libredi/<service>:smoke`), so nothing is built twice. The scan is a step of the job of the
   service, hence part of `CI result`, and runs under the same path filters as the job.
-- **Weekly**: [`image-scan.yml`](../.github/workflows/image-scan.yml) builds the six images from
-  `main` every Monday and scans them, because the database of vulnerabilities moves without any
-  change of ours: the same image can pass on Friday and fail on Monday. Run it by hand from the
-  Actions tab (*Run workflow*) to check a fix. A failure of this run is the signal to update a
-  base image or a package.
+- **Weekly**: [`image-scan.yml`](../.github/workflows/image-scan.yml) builds the images of the
+  services, PostgreSQL and the proxy from `main` every Monday and scans them, because the database
+  of vulnerabilities moves without any change of ours: the same image can pass on Friday and fail on
+  Monday. Run it by hand from the Actions tab (*Run workflow*) to check a fix. A failure of this run
+  is the signal to update a base image or a package.
 - **Grype is pinned**: the script downloads one version of the release (`GRYPE_VERSION`) and
   checks its SHA-256 against the value written in the script, one for each platform, before it
   runs it; a download that does not match is deleted and the build fails. The script does not use
   a third-party action, so there is nothing more to pin by SHA. To update Grype, change the
   version and the four checksums (the `checksums.txt` of the release lists them) in the same pull
   request.
+- **The proxy** is the one container that faces the network, so it is held to the same rule: the
+  image of Caddy on Docker Hub carried dozens of fixable high and critical vulnerabilities (the
+  Alpine packages, and libraries compiled into the release binary), so
+  [`infra/caddy/Dockerfile`](../infra/caddy/Dockerfile) builds Caddy from its sources with the
+  versions of its libraries in `infra/caddy/go.mod`, on an Alpine that runs `apk upgrade`. The scan
+  of that image is a step of the Compose job, and the pull requests that touch `infra/` run it.
 - **What the images do about it**: the runtime stages run `apk upgrade --no-cache`, so that they
   carry the fixed packages of Alpine that were published after the base image, and the Node.js
   images remove npm, which the services never run and which carries its own dependencies.
@@ -138,14 +184,35 @@ CI and on a developer's machine, and it only builds and reads: **nothing is push
   The summary says how many findings the file ignores, so a long list is visible. A change of
   `.grype.yaml` or of the script runs the scan of every image.
 
+### StAEDI oracle
+
+[`staedi-oracle.yml`](../.github/workflows/staedi-oracle.yml) has
+[StAEDI](https://github.com/xlate/staedi) (Apache-2.0), an independent EDIFACT reader in Java, read
+the sample corpus, the fixtures of the reference flows and the interchanges the engine builds, and
+compares what it sees with the engine ([#53](https://github.com/imapanda/libredi/issues/53); the
+README of [`packages/edifact`](../packages/edifact/README.md#staedi-as-an-oracle) has the results
+and the differences accepted with their reasons).
+
+- **Nightly and on demand, never in a pull request**: it is not a job of `ci.yml`, so it does not
+  slow the checks of a pull request down and is not part of `CI result`. Run it by hand from the
+  Actions tab (*Run workflow*) after a change of the engine, or locally with
+  `scripts/staedi-oracle.sh` (needs Docker).
+- **Pinned**: the JDK image is pinned by digest and runs without network; the StAEDI jar comes from
+  Maven Central and is checked against its SHA-256 in the script. Dependabot does not update
+  either: change the version and the checksum, or the digest, in the script in one pull request.
+- **A failure** is a difference that
+  [`known-differences.json`](../packages/edifact/oracle/known-differences.json) does not explain,
+  or an explained one that no longer happens. The table of both verdicts goes to the summary of the
+  run.
+
 ### Adding a job
 
 Add the job to `ci.yml` and list it in the `needs` of `ci-result`. Branch protection only
 requires `CI result`, so the ruleset does not change. For a new service, see "One image per
 service" in the [development guide](development.md). Still to come:
 
-- a container job that builds multi-architecture images and, on release, pushes them to GitHub
-  Container Registry with an SBOM and a signed build provenance attestation;
+- on release, the publication of the multi-architecture images to GitHub Container Registry with an
+  SBOM and a signed build provenance attestation (see "Multi-architecture images" above);
 - per-service benchmarks.
 
 ## Conventions enforced by the workflows

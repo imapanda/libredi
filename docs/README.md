@@ -3,25 +3,29 @@
 | Document | Content |
 | --- | --- |
 | [Vision](vision.md) | Problem, principles, non-goals, first target user |
-| [Architecture](architecture.md) | Concepts, message lifecycle, reliability model, services and scaling |
+| [Architecture](architecture.md) | As built: services, queues and contracts, an inbound and an outbound message, what is on `main` and what is in review |
 | [Roadmap](roadmap.md) | Milestones in order, with their epics |
 | [Pilot exit criteria](pilot-exit-criteria.md) | Draft: when the shadow pilot with the current EDI provider ends, how `libredi compare` checks it, and what is done with a difference |
-| [Architecture decisions](adr/) | ADRs 1–10 |
+| [Architecture decisions](adr/) | The decisions of the project, one file each, numbered in the order they were accepted |
 | [Research: standards](research/standards.md) | EDIFACT, licensing constraints, message priorities, French e-invoicing |
 | [Research: open source](research/open-source.md) | Bots EDI and alternatives, reusable building blocks, market |
 | [Research: languages](research/languages.md) | Language per service, benchmarks, rewrite triggers |
 | [Research: GitHub](research/github-setup.md) | GitHub features used by the project |
 | [Install](install.md) | What Libredi can do today and how to install it on one machine: the command line, the registry, the Compose stack |
+| [Health dashboards](health-dashboards.md) | The Grafana dashboards, Prometheus alerts and scrape configuration of the repository, and the metrics they read |
 | [Upgrades and migrations](upgrades.md) | Policy: versions, supported upgrade paths, how to run an upgrade, and the rules changes follow (database migrations, contracts, configuration) |
 | [Backup and restore](backup.md) | Back up and restore the database of the stack and the archive, with the checks the scripts make |
 | [Development](development.md) | Build, test and run the repository: tooling, monorepo layout, images, Compose |
 | [Onboarding a partner](partner-onboarding.md) | From a partner's specification to a mapping that passes its tests, by hand or with an AI assistant, with the tools of today |
 | [Release checklist](release-checklist.md) | What a maintainer checks before and after merging a release: CI, alerts, upgrade notes, fresh installs on amd64 and arm64 |
 | [Validation errors](validation-errors.md) | The error model of the EDIFACT validator: what an issue tells you, and the catalogue of codes with what each means and what to do |
+| [Operations](operations.md) | For the person who runs the pilot: daily checks, health and logs, alerts, queues and dead letters, failed messages, backups, upgrades, certificates, tokens, master keys, the daily comparison with the provider |
+| [Console](console.md) | The web console page by page: what each page is for, who sees it by role, and the usual actions |
 | [Troubleshooting](troubleshooting.md) | What to do when installing, checking a file, testing a mapping, the local MCP server or the Compose stack goes wrong, from what you see |
 | [Accessibility](accessibility.md) | What the automatic audit of the console checks on every change, and what a person checks before a release |
 | [Registry generator](registry-generator.md) | How the EDIFACT definition registry is built from the official UN/ECE directories: download, checksums, offline mode, what is read |
 | [Translator service](translator.md) | The stateless REST interface that runs mappings: one call, archive references, answers, settings, scaling |
+| [Observability](observability.md) | Structured logs, metrics and traces of the services, and how to follow a message across them |
 | [Local MCP server](mcp-local.md) | Using Libredi's read-only tools from Claude Code or Claude Desktop: setup, the four tools, privacy notes on partner data |
 | [Connectors service](connectors.md) | What the connectors service does with its configuration: endpoints, files in through the intake, files out through `transport.deliver` jobs, replicas and shutdown |
 | [Remote MCP server](mcp-remote.md) | Connecting an assistant to a running instance over HTTP with an API token: the five read tools, roles, untrusted content |

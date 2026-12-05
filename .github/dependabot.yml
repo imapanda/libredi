@@ -36,11 +36,29 @@ updates:
       prefix: build
       include: scope
 
+  # The documentation site (Astro, Starlight, Mermaid): a pnpm project of its own, with its own
+  # lockfile, so that the other jobs do not install it.
+  - package-ecosystem: npm
+    directory: /site
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    groups:
+      site-npm:
+        update-types: [minor, patch]
+    commit-message:
+      prefix: build
+      include: scope
+
   - package-ecosystem: gomod
     directories:
       - /services/connectors
       # The pinned code generators: a new version regenerates services/connectors/internal/generated.
       - /tools/codegen
+      # Caddy and the libraries it is built with (the reverse proxy).
+      - /infra/caddy
     schedule:
       interval: weekly
       day: monday
@@ -64,6 +82,7 @@ updates:
       - /services/web
       - /services/connectors
       - /infra/postgres
+      - /infra/caddy
     schedule:
       interval: weekly
       day: monday
@@ -81,7 +100,7 @@ updates:
       prefix: build
       include: scope
 
-  # Images used by compose.yaml (the reverse proxy).
+  # Images that compose.yaml pulls (the SFTP gateway); the others are built from the Dockerfiles above.
   - package-ecosystem: docker-compose
     directory: /
     schedule:
