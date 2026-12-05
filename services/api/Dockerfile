@@ -10,8 +10,9 @@ RUN npm install --global pnpm@12.15.0
 
 # Dependencies first, so that a source change does not reinstall them.
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
-COPY packages/service-kit/package.json packages/service-kit/
 COPY packages/archive/package.json packages/archive/
+COPY packages/db/package.json packages/db/
+COPY packages/service-kit/package.json packages/service-kit/
 COPY packages/contracts/package.json packages/contracts/
 COPY packages/api-client/package.json packages/api-client/
 COPY packages/mapping/package.json packages/mapping/
@@ -27,13 +28,14 @@ RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
     pnpm install --frozen-lockfile --filter @libredi/api...
 
 COPY tsconfig.base.json ./
+COPY packages/archive packages/archive
+COPY packages/db packages/db
 COPY packages/service-kit packages/service-kit
 # The OpenAPI contract is bundled from its generated module; the registry package bundles the
 # schemas of contracts/registry and contracts/overrides, which samples are checked against.
 COPY packages/contracts packages/contracts
 COPY contracts/registry/registry.schema.json contracts/registry/
 COPY contracts/overrides/overrides.schema.json contracts/overrides/
-COPY packages/archive packages/archive
 COPY packages/mapping packages/mapping
 COPY packages/alerts packages/alerts
 COPY packages/edifact packages/edifact
