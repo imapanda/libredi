@@ -10,6 +10,7 @@
     "dev": "node scripts/sync-docs.ts && astro dev",
     "build": "node scripts/sync-docs.ts && astro build && node scripts/check-links.ts",
     "check-links": "node scripts/check-links.ts",
+    "test": "node --test \"scripts/*.test.ts\"",
     "preview": "astro preview"
   },
   "dependencies": {

@@ -1,0 +1,23 @@
+# A reference flow: the order responses a fictitious supplier sends back, in EDIFACT, to the
+# confirmation file the ERP imports. Run it with
+#   libredi convert examples/flows/ordrsp-to-csv/fixtures/ors-0101.edi \
+#     --flow examples/flows/ordrsp-to-csv/flow.yaml --registry <registry of D.96A>
+formatVersion: 1
+name: Supplier order responses to the ERP
+description: >-
+  Reads the ORDRSP D.96A messages of a fictitious supplier, turns each into a canonical order
+  response (the supplier's mapping), then into the confirmation rows of the ERP (an ERP mapping):
+  one H line per response, with the order it answers, and one L line per order line.
+mappings:
+  - ordrsp.mapping.yaml
+  - order-response-to-erp.mapping.yaml
+format: order-confirmations.csv.yaml
+fixtures:
+  - name: an order accepted as it is, from the sample corpus
+    input: fixtures/ors-0100.edi
+    expected:
+      order-confirmations.csv: fixtures/ors-0100.order-confirmations.csv
+  - name: one line accepted, one changed, one rejected
+    input: fixtures/ors-0101.edi
+    expected:
+      order-confirmations.csv: fixtures/ors-0101.order-confirmations.csv

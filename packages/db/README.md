@@ -228,6 +228,20 @@ Who did what: changes of configuration, replays, manual resends. Each entry has 
 a token, an MCP client, a service), an action such as `mapping.promote`, the entity, and the
 change without secrets. The api may add to it and read it, never change or remove an entry.
 
+### The stores of the services ([`0009`](migrations/0009_service_stores.sql), `src/stores`)
+
+The implementations, on this schema, of the ports the services use until now in memory, so that
+the schema is checked by code that uses it:
+
+| Store | For | How |
+| --- | --- | --- |
+| `PgMessageStore` | the worker's `MessageStore` (services/worker, `src/pipeline/ports.ts`) | Only through functions of 0009, as `libredi_worker`, which reads and writes no table of `api`: `worker_message` (with, for a replay, the message it repeats and the mapping versions chosen), `worker_output_files`, `try_transition` (a move that answers false instead of failing, so the job's transaction goes on), `worker_record_output` (the output of a message, once; a replay is a message with outputs of its own), `worker_mark_delivered` (per file: unknown, already, some, all), `worker_record_sent` and `worker_awaiting_acknowledgement` (the interchange sent, for its CONTRL) |
+| `PgReferences` | the worker's `References` | `allocate_flow_reference`: `api.allocate_reference` for the partner and environment of the flow, locked until the transaction ends and given back if it rolls back |
+| `PgTokenRepository` | the api's `TokenRepository` (#264) | `api.tokens`: only the SHA-256 of a secret, the api may insert and revoke (the date of the first revocation stays), nothing else |
+| `PgDuplicateStore`, `recordIntake` | the api's intake and `DuplicateStore` (#249) | The claim is the insertion: `messages_same_content` and `interchanges_same_reference` admit one original; two copies at the same moment, the second waits, violates the index, and is recorded again, under a savepoint, as the duplicate it is |
+
+Every call takes the connection it is given: the one of the job's or the request's transaction.
+
 ## What the load test of PR #201 changed
 
 The exploratory load test (`docs/research/pgmq-load-test.md`, draft PR #201) measured a throwaway
