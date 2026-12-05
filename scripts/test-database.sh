@@ -1,6 +1,7 @@
 #!/bin/sh
-# Runs the tests of packages/db against a real PostgreSQL: the image of infra/postgres (with
-# pgmq), in a container of its own on a free port, removed with its data afterwards.
+# Runs the tests of packages/db, the worker and the api against a real PostgreSQL: the image of
+# infra/postgres (with pgmq), in a container of its own on a free port, removed with its data
+# afterwards.
 #
 #   scripts/test-database.sh
 set -eu
@@ -31,4 +32,4 @@ done
 port=$(docker port "$name" 5432/tcp | head -n 1 | sed 's/.*://')
 
 LIBREDI_TEST_DATABASE_URL="postgres://libredi:$password@127.0.0.1:$port/libredi" \
-  pnpm --filter @libredi/db --filter @libredi/worker test
+  pnpm --filter @libredi/db --filter @libredi/worker --filter @libredi/api test
