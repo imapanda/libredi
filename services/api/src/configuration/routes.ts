@@ -83,17 +83,25 @@ export function registerConfigurationRoutes(
     }),
   );
 
-  api.get("/partners", { config: read, schema: { response: { 200: PartnerList } } }, async () => ({
-    items: (await config.listPartners()).map(partnerView),
-  }));
+  // Partners belong to an environment: a token sees and changes only those of its environments.
+  api.get(
+    "/environments/:environment/partners",
+    { config: read, schema: { params: EnvironmentParams, response: { 200: PartnerList } } },
+    async (request) => ({
+      items: (await config.listPartners(request.params.environment)).map(partnerView),
+    }),
+  );
   api.post(
-    "/partners",
-    { config: write, schema: { body: NewPartner, response: { 201: Partner } } },
+    "/environments/:environment/partners",
+    {
+      config: write,
+      schema: { params: EnvironmentParams, body: NewPartner, response: { 201: Partner } },
+    },
     async (request, reply) => {
-      const partner = await config.createPartner(request.body);
+      const partner = await config.createPartner(request.params.environment, request.body);
       await audit(log, request, {
         action: "partner.create",
-        environment: null,
+        environment: partner.environment,
         targetType: "partner",
         targetId: partner.id,
         details: { name: partner.name },
@@ -103,16 +111,20 @@ export function registerConfigurationRoutes(
     },
   );
   api.patch(
-    "/partners/:id",
+    "/environments/:environment/partners/:id",
     {
       config: write,
-      schema: { params: IdParams, body: PartnerUpdate, response: { 200: Partner } },
+      schema: { params: EnvironmentIdParams, body: PartnerUpdate, response: { 200: Partner } },
     },
     async (request) => {
-      const partner = await config.updatePartner(request.params.id, request.body);
+      const partner = await config.updatePartner(
+        request.params.environment,
+        request.params.id,
+        request.body,
+      );
       await audit(log, request, {
         action: "partner.update",
-        environment: null,
+        environment: partner.environment,
         targetType: "partner",
         targetId: partner.id,
         details: { name: partner.name, ...fields(request.body) },
