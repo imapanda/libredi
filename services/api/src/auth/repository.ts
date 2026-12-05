@@ -6,7 +6,9 @@ export interface StoredToken {
   readonly role: Role;
   /**
    * The environments the token may act on: a route of another environment answers 403. Test only
-   * unless asked; the bootstrap token has both.
+   * unless asked; the bootstrap token has both. On PostgreSQL: `api.tokens.environments`
+   * (migration 0010), with the same defaults, which `PgTokenRepository` of @libredi/db reads and
+   * writes.
    */
   readonly environments: readonly TokenEnvironment[];
   /** SHA-256 of the secret, in hex. The secret itself is never stored. */

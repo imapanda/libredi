@@ -120,7 +120,9 @@ The secret is in that response only: the service stores a SHA-256 hash of it. To
 memory until the PostgreSQL repository lands with the M3 schema, so tokens created through the API
 are lost when the api restarts, and the bootstrap token of `.env` is registered again, for a new
 24 hours: only the PostgreSQL repository will remember that it was used up. Each replica also has
-its own tokens: run one api replica until then.
+its own tokens: run one api replica until then. The schema already has the column:
+`api.tokens.environments` (migration 0010, #411), never empty, `test` by default, both for the
+bootstrap token and the tokens created before it.
 `POST /api/messages?environment=test` (operator role) receives a file: the body is the file as
 is, whatever its content type, up to 50 MiB. The api archives the bytes, records the message,
 then answers 201; a retry with the same `Idempotency-Key` answers 200 with the same message, and
