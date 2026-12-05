@@ -35,7 +35,8 @@ export type AuditAction =
   | "alert-settings.save"
   | "alert-settings.test"
   | "sample.validate"
-  | "mcp.call";
+  | "mcp.call"
+  | "message.replay";
 /**
  * How the action came: the console or the MCP server (which say so in a `Libredi-Client`
  * header, `console` or `mcp`), or the api called directly. Informative: the token is what
@@ -285,6 +286,7 @@ export interface Components {
     PromotionReport: PromotionReport;
     PromotionResult: PromotionResult;
     Message: Message;
+    MessageReplay: MessageReplay;
     ArchivedFile: ArchivedFile;
     MessageList: MessageList;
     EndpointTestResult: EndpointTestResult;
@@ -724,7 +726,67 @@ export interface Message {
    * The original message, when this one is a duplicate.
    */
   duplicateOf: string | null;
+  /**
+   * The message this one replays, when a person replayed it (POST .../replay).
+   */
+  replayOf: string | null;
   receivedAt: string;
+}
+/**
+ * How a message is replayed.
+ */
+export interface MessageReplay {
+  /**
+   * The mapping versions to run, in the order they run; each must exist.
+   *
+   * @minItems 1
+   * @maxItems 10
+   */
+  mappings:
+    | [FlowMapping]
+    | [FlowMapping, FlowMapping]
+    | [FlowMapping, FlowMapping, FlowMapping]
+    | [FlowMapping, FlowMapping, FlowMapping, FlowMapping]
+    | [FlowMapping, FlowMapping, FlowMapping, FlowMapping, FlowMapping]
+    | [FlowMapping, FlowMapping, FlowMapping, FlowMapping, FlowMapping, FlowMapping]
+    | [FlowMapping, FlowMapping, FlowMapping, FlowMapping, FlowMapping, FlowMapping, FlowMapping]
+    | [
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping
+      ]
+    | [
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping
+      ]
+    | [
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping
+      ];
+  /**
+   * Why it is replayed, for the people who read its history.
+   */
+  reason?: string;
 }
 /**
  * A file a connector received and wrote to the archive.

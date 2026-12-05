@@ -17,10 +17,10 @@ import { InMemoryTokenRepository } from "./auth/repository.ts";
 import { registerAuthRoutes } from "./auth/routes.ts";
 import { TokenService } from "./auth/service.ts";
 import { registerConfigurationRoutes } from "./configuration/routes.ts";
-import { ConfigurationService } from "./configuration/service.ts";
+import { ConfigurationError, ConfigurationService } from "./configuration/service.ts";
 import { type EndpointTester, UnconfiguredEndpointTester } from "./connectors/endpoint-test.ts";
 import { registerEndpointTestRoutes } from "./connectors/routes.ts";
-import { IntakeService } from "./messages/intake.ts";
+import { IntakeService, type ReplayPolicy } from "./messages/intake.ts";
 import { registerMessageRoutes } from "./messages/routes.ts";
 import { registerProblemHandlers, sendProblem } from "./problem.ts";
 import { type ReadinessCheck, runChecks } from "./readiness.ts";
@@ -94,6 +94,22 @@ export const LIMITS = {
   keepAliveTimeoutMs: 5_000,
 } as const;
 
+/** What a replay needs from the configuration: whether the environment is production, and the versions. */
+function replayPolicy(configuration: ConfigurationService): ReplayPolicy {
+  return {
+    isProduction: (environment) => configuration.environment(environment).isProduction,
+    version: async (mappingId, version) => {
+      try {
+        const found = await configuration.getVersion(mappingId, version);
+        return { mappingId, version, status: found.status };
+      } catch (error) {
+        if (error instanceof ConfigurationError && error.statusCode === 404) return undefined;
+        throw error;
+      }
+    },
+  };
+}
+
 /** Builds the api application. The caller decides when it listens (see server.ts). */
 export function buildApp(options: AppOptions = {}): FastifyInstance {
   const app = Fastify({
@@ -144,7 +160,7 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
   app.addHook("onClose", () => samples.close());
   void app.register(
     v1Routes(shutdown, tokens, audit, (scope) => {
-      registerMessageRoutes(scope, intake);
+      registerMessageRoutes(scope, intake, replayPolicy(configuration), audit);
       registerUsageRoutes(scope, usage);
       registerConfigurationRoutes(scope, configuration, audit);
       registerAlertRoutes(scope, alerts, audit);

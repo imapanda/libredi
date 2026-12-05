@@ -20,6 +20,7 @@ export const AUDIT_ACTIONS = [
   "alert-settings.test",
   "sample.validate",
   "mcp.call",
+  "message.replay",
 ] as const;
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
 export type AuditVia = "api" | "console" | "mcp";

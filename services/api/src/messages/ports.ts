@@ -151,6 +151,11 @@ export class MemoryIntakeUnitOfWork implements IntakeUnitOfWork {
           await this.#ports.messages.insert(message, key);
           inserted.push(message.id);
         },
+        replay: async (record) => {
+          const result = await this.#ports.messages.replay(record);
+          if (!result.replayed) inserted.push(result.message.id);
+          return result;
+        },
         findById: (id) => this.#ports.messages.findById(id),
         findByIdempotencyKey: (environment, key) =>
           this.#ports.messages.findByIdempotencyKey(environment, key),
