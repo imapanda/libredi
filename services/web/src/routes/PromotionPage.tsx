@@ -47,6 +47,7 @@ export function PromotionPage() {
   const productionPartners = useQuery({
     queryKey: ["partners", "production"],
     queryFn: () => api.listPartners({ params: { environment: "production" } }),
+    enabled: hasProduction,
   });
   const partnerName = (flow: { partnerId: string }) =>
     [...(testPartners.data?.items ?? []), ...(productionPartners.data?.items ?? [])].find(
