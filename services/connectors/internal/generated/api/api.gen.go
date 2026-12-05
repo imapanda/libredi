@@ -20,6 +20,7 @@ const (
 	AuditActionAlertSettingsSave    AuditAction = "alert-settings.save"
 	AuditActionAlertSettingsTest    AuditAction = "alert-settings.test"
 	AuditActionEndpointCreate       AuditAction = "endpoint.create"
+	AuditActionEndpointTest         AuditAction = "endpoint.test"
 	AuditActionEndpointUpdate       AuditAction = "endpoint.update"
 	AuditActionFlowCreate           AuditAction = "flow.create"
 	AuditActionFlowPromote          AuditAction = "flow.promote"
@@ -41,6 +42,8 @@ func (e AuditAction) Valid() bool {
 	case AuditActionAlertSettingsTest:
 		return true
 	case AuditActionEndpointCreate:
+		return true
+	case AuditActionEndpointTest:
 		return true
 	case AuditActionEndpointUpdate:
 		return true
@@ -159,6 +162,39 @@ func (e EndpointKind) Valid() bool {
 	case EndpointKindSftpFolder:
 		return true
 	case EndpointKindSftpRemote:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for EndpointTestStepStep.
+const (
+	EndpointTestStepStepAuthentication EndpointTestStepStep = "authentication"
+	EndpointTestStepStepDns            EndpointTestStepStep = "dns"
+	EndpointTestStepStepList           EndpointTestStepStep = "list"
+	EndpointTestStepStepSshHostKey     EndpointTestStepStep = "ssh-host-key"
+	EndpointTestStepStepTcp            EndpointTestStepStep = "tcp"
+	EndpointTestStepStepTls            EndpointTestStepStep = "tls"
+	EndpointTestStepStepWrite          EndpointTestStepStep = "write"
+)
+
+// Valid indicates whether the value is a known member of the EndpointTestStepStep enum.
+func (e EndpointTestStepStep) Valid() bool {
+	switch e {
+	case EndpointTestStepStepAuthentication:
+		return true
+	case EndpointTestStepStepDns:
+		return true
+	case EndpointTestStepStepList:
+		return true
+	case EndpointTestStepStepSshHostKey:
+		return true
+	case EndpointTestStepStepTcp:
+		return true
+	case EndpointTestStepStepTls:
+		return true
+	case EndpointTestStepStepWrite:
 		return true
 	default:
 		return false
@@ -690,6 +726,44 @@ type EndpointKind string
 type EndpointList struct {
 	Items []Endpoint `json:"items"`
 }
+
+// EndpointTestResult The answer of the connectors' `testEndpoint` (contracts/openapi/connectors.yaml), as is.
+type EndpointTestResult struct {
+	DurationMs int `json:"durationMs"`
+
+	// Ok Every step passed.
+	Ok bool `json:"ok"`
+
+	// Steps The steps run, in order; the test stops at the first that fails.
+	Steps []EndpointTestStep `json:"steps"`
+}
+
+// EndpointTestStep defines model for EndpointTestStep.
+type EndpointTestStep struct {
+	// CertificateNotAfter For the tls step, when the server's certificate expires.
+	CertificateNotAfter *time.Time `json:"certificateNotAfter,omitempty"`
+
+	// Code Why the step failed, for a failed step.
+	Code *string `json:"code,omitempty"`
+
+	// DaysLeft For the tls step, whole days before the certificate expires.
+	DaysLeft   *int `json:"daysLeft,omitempty"`
+	DurationMs int  `json:"durationMs"`
+
+	// FileCount For the list step, how many files the folder holds (never their names).
+	FileCount *int `json:"fileCount,omitempty"`
+
+	// HostKeyFingerprint For the ssh-host-key step, the SHA-256 fingerprint the server presented.
+	HostKeyFingerprint *string `json:"hostKeyFingerprint,omitempty"`
+
+	// Message The failure in plain language, generic: never what a server answered.
+	Message *string              `json:"message,omitempty"`
+	Ok      bool                 `json:"ok"`
+	Step    EndpointTestStepStep `json:"step"`
+}
+
+// EndpointTestStepStep defines model for EndpointTestStep.Step.
+type EndpointTestStepStep string
 
 // EndpointUpdate defines model for EndpointUpdate.
 type EndpointUpdate struct {

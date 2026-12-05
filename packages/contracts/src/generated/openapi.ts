@@ -532,6 +532,63 @@ export const openapi: { readonly [key: string]: unknown } = {
         }
       }
     },
+    "/environments/{environment}/endpoints/{id}/test": {
+      "post": {
+        "operationId": "testEndpoint",
+        "tags": [
+          "configuration"
+        ],
+        "summary": "Test the connection to an endpoint",
+        "description": "Asks the connectors, the only service that reaches partners (ADR 10), to reach the endpoint\nas a transfer would, step by step: name resolution, TCP, TLS (certificate and its expiry)\nor the SSH host key, authentication, listing the folder (a number of files, never their\nnames) and, with `write=true`, the right to write (a temporary file created then removed).\nThe steps are those of the connectors' answer, as is. A failed test is a 200 with `ok`\nfalse: the call worked, the endpoint did not. Errors are a code and a generic message, never\nwhat a server answered, and nothing secret. The test is in the audit log.\n\n`sftp-folder` (the SFTP gateway's folders) and `as2` cannot be tested: 422. So is an\nendpoint the connectors refuse to test (their 400): settings that do not fit its kind, or a\nsecret they may not read for a test, a variable neither their endpoints use nor with a\nprefix of `connectionTest.allowedEnvPrefixes`, or a file outside `connectionTest.allowedDirs`.\nWhen the connectors cannot be reached, answer late (12 seconds), or are not configured for\nit: 503.\n",
+        "x-libredi-role": "operator",
+        "parameters": [
+          {
+            "name": "environment",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,31}$"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "write",
+            "in": "query",
+            "description": "Also check the right to write. Not available for `http-webhook` and `mailbox`.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The test ran; `ok` says whether every step passed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EndpointTestResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
     "/mappings": {
       "get": {
         "operationId": "listMappings",
@@ -2676,6 +2733,91 @@ export const openapi: { readonly [key: string]: unknown } = {
           }
         }
       },
+      "EndpointTestResult": {
+        "type": "object",
+        "description": "The answer of the connectors' `testEndpoint` (contracts/openapi/connectors.yaml), as is.",
+        "required": [
+          "ok",
+          "durationMs",
+          "steps"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "description": "Every step passed."
+          },
+          "durationMs": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "steps": {
+            "type": "array",
+            "description": "The steps run, in order; the test stops at the first that fails.",
+            "items": {
+              "$ref": "#/components/schemas/EndpointTestStep"
+            }
+          }
+        }
+      },
+      "EndpointTestStep": {
+        "type": "object",
+        "required": [
+          "step",
+          "ok",
+          "durationMs"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "step": {
+            "type": "string",
+            "enum": [
+              "dns",
+              "tcp",
+              "tls",
+              "ssh-host-key",
+              "authentication",
+              "list",
+              "write"
+            ]
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "durationMs": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "code": {
+            "type": "string",
+            "pattern": "^[A-Z][A-Z0-9_]{0,63}$",
+            "description": "Why the step failed, for a failed step."
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 300,
+            "description": "The failure in plain language, generic: never what a server answered."
+          },
+          "certificateNotAfter": {
+            "type": "string",
+            "format": "date-time",
+            "description": "For the tls step, when the server's certificate expires."
+          },
+          "daysLeft": {
+            "type": "integer",
+            "description": "For the tls step, whole days before the certificate expires."
+          },
+          "hostKeyFingerprint": {
+            "type": "string",
+            "description": "For the ssh-host-key step, the SHA-256 fingerprint the server presented."
+          },
+          "fileCount": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "For the list step, how many files the folder holds (never their names)."
+          }
+        }
+      },
       "AuditAction": {
         "type": "string",
         "enum": [
@@ -2685,6 +2827,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "partner.update",
           "endpoint.create",
           "endpoint.update",
+          "endpoint.test",
           "mapping.create",
           "mapping-version.create",
           "flow.create",
