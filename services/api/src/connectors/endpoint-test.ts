@@ -20,7 +20,11 @@ export class EndpointTestUnavailable extends Error {
   readonly statusCode = 503;
 }
 
-/** The connectors refused the endpoint as it is configured (422): its settings do not fit. */
+/**
+ * The connectors refused the endpoint as it is configured (their 400, our 422): its settings do not
+ * fit its kind, or it names a secret the connectors may not read for a test (a variable neither
+ * their endpoints use nor with an allowed prefix, a file outside their allowed folders).
+ */
 export class EndpointTestRefused extends Error {
   override readonly name = "EndpointTestRefused";
   readonly statusCode = 422;
@@ -94,7 +98,7 @@ export class HttpEndpointTester implements EndpointTester {
     if (response.status === 400) {
       await response.body?.cancel();
       throw new EndpointTestRefused(
-        "The connectors cannot test this endpoint as it is configured: check its settings.",
+        "The connectors cannot test this endpoint as it is configured: check its settings, and that each secret it names is a variable the connectors may read (one their endpoints use, or with a prefix of connectionTest.allowedEnvPrefixes) or a file under connectionTest.allowedDirs.",
       );
     }
     if (response.status === 401) {

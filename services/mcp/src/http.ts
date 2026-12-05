@@ -86,8 +86,21 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
   const fetchImpl = options.fetch ?? globalThis.fetch;
   const client = (token: string) =>
     createApiClient({ baseUrl: options.apiUrl, token, fetch: fetchImpl });
+  // The client of one tool says the call comes from the MCP server, and from which tool: the api
+  // records each such call in its audit log, under the caller's token.
+  const toolClient = (token: string) => (tool: string) =>
+    createApiClient({
+      baseUrl: options.apiUrl,
+      token,
+      fetch: (input, init) => {
+        const headers = new Headers(init?.headers);
+        headers.set("libredi-client", "mcp");
+        headers.set("libredi-mcp-tool", tool);
+        return fetchImpl(input, { ...init, headers });
+      },
+    });
   const handler = createMcpHandler(({ authInfo }) =>
-    createReadTools(client(authInfo?.token ?? "")),
+    createReadTools(toolClient(authInfo?.token ?? "")),
   );
   const health = { status: "ok", service: options.service };
   const allowedOrigins = [...(options.allowedOrigins ?? [])];

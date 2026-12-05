@@ -390,8 +390,12 @@ paths:
         false: the call worked, the endpoint did not. Errors are a code and a generic message, never
         what a server answered, and nothing secret. The test is in the audit log.
 
-        `sftp-folder` (the SFTP gateway's folders) and `as2` cannot be tested: 422. When the
-        connectors cannot be reached, answer late (12 seconds), or are not configured for it: 503.
+        `sftp-folder` (the SFTP gateway's folders) and `as2` cannot be tested: 422. So is an
+        endpoint the connectors refuse to test (their 400): settings that do not fit its kind, or a
+        secret they may not read for a test, a variable neither their endpoints use nor with a
+        prefix of `connectionTest.allowedEnvPrefixes`, or a file outside `connectionTest.allowedDirs`.
+        When the connectors cannot be reached, answer late (12 seconds), or are not configured for
+        it: 503.
       x-libredi-role: operator
       parameters:
         - name: environment

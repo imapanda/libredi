@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -11,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -252,7 +254,7 @@ func TestServiceReceivesAndDelivers(t *testing.T) {
 		}
 		if name == "nowhere" {
 			e := env.Payload["error"].(map[string]any)
-			if e["code"] != "UNKNOWN_ENDPOINT" || strings.Contains(e["message"].(string), "nowhere") || env.MessageID != "33333333-3333-4333-8333-333333333333" {
+			if e["code"] != "UNKNOWN_ENDPOINT" || strings.Contains(e["message"].(string), "nowhere") || env.MessageID == nil || *env.MessageID != "33333333-3333-4333-8333-333333333333" {
 				t.Fatalf("failure result %v", e)
 			}
 		}
@@ -354,6 +356,24 @@ func TestServiceServesTheSFTPGoHook(t *testing.T) {
 	}
 }
 
+func TestADeliveryWithoutMessageIsRefused(t *testing.T) {
+	// The contract lets a job about no message leave messageId out; transport.deliver is about one.
+	payload := map[string]any{"endpoint": "erp", "fileName": "orders.csv", "archiveSha256": strings.Repeat("a", 64)}
+	var document map[string]any
+	_ = json.Unmarshal(envelope(t, "33333333-3333-4333-8333-333333333333", payload), &document)
+	delete(document, "messageId")
+	message, _ := json.Marshal(document)
+	if _, _, err := decode(message); !errors.Is(err, errInvalidJob) || !strings.Contains(err.Error(), "needs a messageId") {
+		t.Fatalf("decode() error = %v, want an invalid job that needs a messageId", err)
+	}
+	if out := (&Service{log: slog.New(slog.DiscardHandler), now: time.Now}).result(jobs.ClaimedJob{Message: message}, nil); out != nil {
+		t.Fatalf("result() = %v, want no result for a job about no message", out)
+	}
+	if _, d, err := decode(envelope(t, "33333333-3333-4333-8333-333333333333", payload)); err != nil || d.MessageID != "33333333-3333-4333-8333-333333333333" {
+		t.Fatalf("decode() = %+v, %v", d, err)
+	}
+}
+
 func TestSMTPEndpointSendsTheFileAsBodyOrAttachment(t *testing.T) {
 	a := &archive.Memory{}
 	s := &Service{archive: a}
@@ -405,5 +425,35 @@ func TestEgressAllowListIsCheckedAndForbiddenDestinationsHaveTheirCode(t *testin
 	wrapped := fmt.Errorf("sftp push: %w", retry.Permanent(egress.ErrForbidden))
 	if r := classify(wrapped); r.Code != "DESTINATION_FORBIDDEN" || strings.Contains(r.Message, "sftp") {
 		t.Fatalf("classify = %+v", r)
+	}
+}
+
+func TestConnectionTestFoldersMustBeAbsolute(t *testing.T) {
+	cfg := Config{ArchiveDir: t.TempDir(), ConnectionTest: &ConnectionTestConfig{AllowedDirs: []string{"/run/secrets", "relative/dir"}}}
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "relative/dir") {
+		t.Fatalf("Validate() = %v, want the relative folder named", err)
+	}
+	cfg.ConnectionTest.AllowedDirs = cfg.ConnectionTest.AllowedDirs[:1]
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestEndpointEnvsAreTheVariablesOfTheEndpoints(t *testing.T) {
+	cfg, err := Load(filepath.Join("..", "..", "connectors.example.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	envs := cfg.EndpointEnvs()
+	if len(envs) == 0 {
+		t.Fatal("no variable found in the example's endpoints")
+	}
+	for _, e := range envs {
+		if e == "LIBREDI_DATABASE_URL" || strings.HasPrefix(e, "LIBREDI_CONNECTORS_API_TOKEN") {
+			t.Errorf("%s is not an endpoint's secret", e)
+		}
+	}
+	if !slices.Contains(envs, "LIBREDI_ERP_WEBHOOK_SECRET") {
+		t.Errorf("the webhook's secret is missing: %v", envs)
 	}
 }
