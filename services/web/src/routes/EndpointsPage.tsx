@@ -6,6 +6,7 @@ import { useI18n } from "../i18n/i18n.tsx";
 import { PageHeading } from "../PageHeading.tsx";
 import { ProblemMessage } from "../ProblemMessage.tsx";
 import { roleAllows, useMe, useSession } from "../session.tsx";
+import { EndpointConnectionTest, TESTABLE_KINDS } from "./EndpointConnectionTest.tsx";
 
 type Kind = Components["schemas"]["EndpointKind"];
 const KINDS: readonly Kind[] = [
@@ -34,7 +35,10 @@ interface Setting {
 export function EndpointsPage() {
   const { t } = useI18n();
   const { api } = useSession();
-  const admin = roleAllows(useMe().role, "admin");
+  const role = useMe().role;
+  const admin = roleAllows(role, "admin");
+  const operator = roleAllows(role, "operator");
+  const [testing, setTesting] = useState<string | undefined>(undefined);
   const [environment, setEnvironment] = useState<EnvironmentKey>("test");
   const endpoints = useQuery({
     queryKey: ["endpoints", environment],
@@ -48,7 +52,13 @@ export function EndpointsPage() {
   return (
     <section>
       <PageHeading title="endpoints.title" />
-      <EnvironmentSelect value={environment} onChange={setEnvironment} />
+      <EnvironmentSelect
+        value={environment}
+        onChange={(value) => {
+          setTesting(undefined);
+          setEnvironment(value);
+        }}
+      />
       <p className="hint">{t("endpoints.secretsHint")}</p>
       {admin && !creating && (
         <button type="button" onClick={() => setCreating(true)}>
@@ -74,6 +84,7 @@ export function EndpointsPage() {
               <th scope="col">{t("endpoints.column.partner")}</th>
               <th scope="col">{t("endpoints.column.settings")}</th>
               <th scope="col">{t("endpoints.column.status")}</th>
+              {operator && <th scope="col">{t("endpoints.column.connection")}</th>}
             </tr>
           </thead>
           <tbody>
@@ -87,17 +98,50 @@ export function EndpointsPage() {
                     {Object.entries(endpoint.settings).map(([name, value]) => (
                       <div key={name}>
                         <dt>{name}</dt>
-                        <dd>{looksSecret(name) ? t("endpoints.masked") : String(value)}</dd>
+                        <dd>
+                          {looksSecret(name) && typeof value !== "object"
+                            ? t("endpoints.masked")
+                            : typeof value === "object" && value !== null
+                              ? JSON.stringify(value)
+                              : String(value)}
+                        </dd>
                       </div>
                     ))}
                   </dl>
                 </td>
                 <td>{t(endpoint.enabled ? "endpoints.enabled" : "endpoints.disabled")}</td>
+                {operator && (
+                  <td>
+                    {TESTABLE_KINDS.includes(endpoint.kind) ? (
+                      <button
+                        type="button"
+                        aria-label={t("endpoints.testLabel", { name: endpoint.name })}
+                        onClick={() => setTesting(endpoint.id)}
+                      >
+                        {t("endpoints.test")}
+                      </button>
+                    ) : (
+                      <span className="hint">{t("endpoints.notTestable")}</span>
+                    )}
+                  </td>
+                )}
               </tr>
             ))}
           </tbody>
         </table>
       )}
+      {operator &&
+        (() => {
+          const endpoint = endpoints.data?.items.find((item) => item.id === testing);
+          return endpoint === undefined ? null : (
+            <EndpointConnectionTest
+              key={endpoint.id}
+              environment={environment}
+              endpoint={endpoint}
+              onClose={() => setTesting(undefined)}
+            />
+          );
+        })()}
     </section>
   );
 }

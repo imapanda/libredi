@@ -744,6 +744,93 @@ describe("message detail", () => {
   });
 });
 
+describe("endpoint connection test", () => {
+  const endpoint = (id: string, name: string, kind: "sftp-remote" | "sftp-folder") => ({
+    id,
+    environment: "test",
+    partnerId: null,
+    name,
+    kind,
+    settings: { host: "sftp.example.com", password: { env: "RETAILER_PASSWORD" } },
+    enabled: true,
+    createdAt: "2026-11-01T10:00:00.000Z",
+    updatedAt: "2026-11-01T10:00:00.000Z",
+  });
+
+  it("tests an endpoint step by step, in words and symbols, with writing on request", async () => {
+    const api = fakeApi();
+    api.config.endpoints.push(
+      endpoint("1", "retailer sftp", "sftp-remote"),
+      endpoint("2", "partner drop", "sftp-folder"),
+    );
+    api.config.endpointTest = {
+      ok: false,
+      durationMs: 812,
+      steps: [
+        { step: "dns", ok: true, durationMs: 3 },
+        { step: "tcp", ok: true, durationMs: 20 },
+        {
+          step: "ssh-host-key",
+          ok: true,
+          durationMs: 40,
+          hostKeyFingerprint: "SHA256:abcdef",
+        },
+        {
+          step: "authentication",
+          ok: false,
+          durationMs: 749,
+          code: "AUTHENTICATION_FAILED",
+          message: "The server refused the user name or the password.",
+        },
+      ],
+    };
+    renderApp(api, "/endpoints");
+    const user = await signIn(api.add("ops", "operator"));
+    // A secret reference shows as what it is, not as [object Object].
+    expect(await screen.findAllByText('{"env":"RETAILER_PASSWORD"}')).toHaveLength(2);
+    expect(screen.getByText("Not tested from here")).toBeTruthy();
+    await user.click(
+      screen.getByRole("button", { name: "Test the connection to “retailer sftp”" }),
+    );
+
+    const heading = await screen.findByRole("heading", {
+      name: "Connection test of “retailer sftp”",
+    });
+    expect(document.activeElement).toBe(heading);
+    await user.click(
+      screen.getByLabelText(
+        "Also check the right to write (a temporary file is created, then removed)",
+      ),
+    );
+    await user.click(screen.getByRole("button", { name: "Run the test" }));
+    expect(await screen.findByText("The test failed, in 0.8 s: see the last step.")).toBeTruthy();
+    expect(api.config.endpointTests).toEqual(["/environments/test/endpoints/1/test?write=true"]);
+    const steps = within(screen.getByRole("list", { name: "Steps of the test" })).getAllByRole(
+      "listitem",
+    );
+    expect(steps.map((step) => step.textContent)).toEqual([
+      "✓ Name resolution: passed (3 ms)",
+      "✓ Connection (TCP): passed (20 ms)",
+      "✓ SSH host key: passed (40 ms)Host key presented: SHA256:abcdef",
+      "✗ Authentication: failed (749 ms)The server refused the user name or the password. AUTHENTICATION_FAILED",
+    ]);
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    expect(
+      screen.queryByRole("heading", { name: "Connection test of “retailer sftp”" }),
+    ).toBeNull();
+  });
+
+  it("is not offered to a viewer", async () => {
+    const api = fakeApi();
+    api.config.endpoints.push(endpoint("1", "retailer sftp", "sftp-remote"));
+    renderApp(api, "/endpoints");
+    await signIn(api.add("reader", "viewer"));
+    await screen.findByRole("rowheader", { name: "retailer sftp" });
+    expect(screen.queryByRole("columnheader", { name: "Connection" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Test the connection/ })).toBeNull();
+  });
+});
+
 describe("promotion screen", () => {
   it("shows what the promotion changes in production, then promotes", async () => {
     const api = fakeApi();
