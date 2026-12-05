@@ -5,9 +5,18 @@ type Endpoint = Components["schemas"]["Endpoint"];
 type Mapping = Components["schemas"]["Mapping"];
 
 /** What decides which production flow a test flow replaces, as the api's promotion does. */
-export function sameMessage(a: Flow, b: Flow): boolean {
+/**
+ * Whether two flows handle the same message. Partners belong to one environment, so a test flow
+ * and a production flow are compared by the name of their partner, as the promotion finds it:
+ * pass `partnerName` for that.
+ */
+export function sameMessage(
+  a: Flow,
+  b: Flow,
+  partnerName: (flow: Flow) => string = (flow) => flow.partnerId,
+): boolean {
   return (
-    a.partnerId === b.partnerId &&
+    partnerName(a) === partnerName(b) &&
     a.direction === b.direction &&
     a.messageType === b.messageType &&
     a.messageVersion === b.messageVersion &&
