@@ -1,7 +1,7 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { message, messages, minutesAgo, NOW, settings } from "./fixtures.ts";
-import { findIncidents, incidentId, kindOf } from "./incidents.ts";
+import { endpointIncidentId, findIncidents, incidentId, kindOf } from "./incidents.ts";
 
 describe("which messages alert", () => {
   it.each([
@@ -73,5 +73,46 @@ describe("which messages alert", () => {
     );
     expect(incidentId("failed", first)).not.toBe(incidentId("stuck", first));
     expect(incidentId("failed", first)).toMatch(/^[0-9a-f]{64}$/);
+  });
+});
+
+describe("the id of an endpoint incident", () => {
+  const endpoint = {
+    id: "retail-ftps",
+    environment: "production" as const,
+    since: NOW,
+    notAfter: new Date("2026-02-14T00:00:00Z"),
+  };
+  const later = new Date(NOW.getTime() + 3_600_000);
+
+  it("is the same when the check finds the same thing again, and new at the next threshold", () => {
+    const thirty = endpointIncidentId("certificate-expiring", { ...endpoint, daysLeft: 30 });
+    expect(
+      endpointIncidentId("certificate-expiring", { ...endpoint, daysLeft: 30, since: later }),
+    ).toBe(thirty);
+    expect(endpointIncidentId("certificate-expiring", { ...endpoint, daysLeft: 7 })).not.toBe(
+      thirty,
+    );
+    expect(
+      endpointIncidentId("certificate-expiring", {
+        ...endpoint,
+        daysLeft: 30,
+        notAfter: new Date("2027-02-14T00:00:00Z"),
+      }),
+    ).not.toBe(thirty);
+    expect(endpointIncidentId("certificate-expired", { ...endpoint, since: later })).toBe(
+      endpointIncidentId("certificate-expired", endpoint),
+    );
+  });
+
+  it("is new for each host key presented, and differs between endpoints and kinds", () => {
+    const key = (fingerprint: string, id = "retail-sftp") =>
+      endpointIncidentId("host-key-changed", { ...endpoint, id, hostKeyFingerprint: fingerprint });
+    expect(key(`SHA256:${"A".repeat(43)}`)).toBe(key(`SHA256:${"A".repeat(43)}`));
+    expect(key(`SHA256:${"B".repeat(43)}`)).not.toBe(key(`SHA256:${"A".repeat(43)}`));
+    expect(key(`SHA256:${"A".repeat(43)}`, "other")).not.toBe(key(`SHA256:${"A".repeat(43)}`));
+    expect(endpointIncidentId("certificate-untrusted", endpoint)).not.toBe(
+      endpointIncidentId("certificate-expired", endpoint),
+    );
   });
 });

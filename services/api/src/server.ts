@@ -7,6 +7,7 @@ import { InMemoryTokenRepository } from "./auth/repository.ts";
 import { TokenService } from "./auth/service.ts";
 import { PooledFixtureRunner } from "./configuration/mappings.ts";
 import { ConfigurationService } from "./configuration/service.ts";
+import { endpointTesterFromEnv } from "./connectors/endpoint-test.ts";
 import { IntakeService } from "./messages/intake.ts";
 import { databaseCheck } from "./readiness.ts";
 import { type PostgresStorage, postgresStorage } from "./storage/postgres.ts";
@@ -79,6 +80,7 @@ export async function createApiServer(
     logger,
     shutdown,
     tokens,
+    endpointTester: endpointTesterFromEnv(env),
     readiness: { database: databaseCheck(env) },
     ...(intake === undefined ? {} : { intake }),
     configuration,

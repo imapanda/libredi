@@ -3,7 +3,6 @@ import { constants } from "node:fs";
 import { link, mkdir, open, readdir, rename, stat, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import {
-  type Archive,
   type Content,
   checkAddress,
   chunksOf,
@@ -13,6 +12,7 @@ import {
   notFound,
   type PutOptions,
   type PutResult,
+  type RemovableArchive,
   type Sha256,
 } from "./archive.ts";
 
@@ -44,7 +44,7 @@ const isCode = (error: unknown, code: string) =>
  * folder must be on one filesystem that supports hard links (any local one; not every network
  * share).
  */
-export class FilesystemArchive implements Archive {
+export class FilesystemArchive implements RemovableArchive {
   readonly root: string;
   readonly #objects: string;
   readonly #tmp: string;
@@ -174,6 +174,16 @@ export class FilesystemArchive implements Archive {
 
   async has(sha256: Sha256): Promise<boolean> {
     return (await this.stat(sha256)) !== undefined;
+  }
+
+  async remove(sha256: Sha256): Promise<boolean> {
+    try {
+      await unlink(this.pathOf(sha256));
+      return true;
+    } catch (error) {
+      if (isCode(error, "ENOENT")) return false;
+      throw error;
+    }
   }
 
   /**

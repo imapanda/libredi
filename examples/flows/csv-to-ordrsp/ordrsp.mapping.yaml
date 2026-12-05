@@ -30,9 +30,7 @@ fields:
       e1:
         fields:
           c1: { expression: '"231"' }
-      e2:
-        fields:
-          c1: { expression: documentNumber }
+      e2: { expression: documentNumber }
       e3:
         expression: $lookup($lookups.messageFunction, responseStatus)
   DTM:
@@ -52,7 +50,7 @@ fields:
             fields:
               c1: { expression: '"ON"' }
               c2: { expression: value }
-  SG2:
+  SG3:
     forEach: >-
       [{"qualifier": "BY", "party": parties.buyer}, {"qualifier": "SU", "party": parties.supplier}][party]
     fields:
@@ -72,7 +70,7 @@ fields:
           e6: { expression: party.address.city }
           e8: { expression: party.address.postalCode }
           e9: { expression: party.address.country }
-  SG27:
+  SG26:
     forEach: lines
     fields:
       LIN:
@@ -91,8 +89,9 @@ fields:
             confirmedQuantity
               ? {"e1": {"c1": "113", "c2": confirmedQuantity.value, "c3": confirmedQuantity.unit}}
           ]
-      PRI:
-        expression: 'unitPrice ? [{"e1": {"c1": "AAA", "c2": unitPrice.amount}}]'
+      SG30:
+        expression: 'unitPrice ? [{"PRI": {"e1": {"c1": "AAA", "c2": unitPrice.amount}}}]'
+        note: In D.96A the price of a line is a group of its own, SG30, which PRI opens.
   UNS:
     fields:
       e1: { expression: '"S"' }
@@ -126,22 +125,22 @@ fixtures:
           orderedQuantity: { value: "24", unit: PCE }
           confirmedQuantity: { value: "18", unit: PCE }
     expected:
-      BGM: { e1: { c1: "231" }, e2: { c1: ORS-1000 }, e3: "4" }
+      BGM: { e1: { c1: "231" }, e2: ORS-1000, e3: "4" }
       DTM:
         - { e1: { c1: "137", c2: "20301016", c3: "102" } }
         - { e1: { c1: "2", c2: "20301024", c3: "102" } }
       SG1:
         - RFF: { e1: { c1: "ON", c2: PO-1000 } }
-      SG2:
+      SG3:
         - NAD: { e1: BY, e2: { c1: "9520000000011", c3: "9" }, e4: { c1: SAMPLE RETAIL SA } }
         - NAD: { e1: SU, e2: { c1: "9520000000035", c3: "9" } }
-      SG27:
+      SG26:
         - LIN: { e1: "1", e2: "5", e3: { c1: "9520000010010", c2: EN } }
           QTY:
             - { e1: { c1: "21", c2: "12", c3: PCE } }
             - { e1: { c1: "113", c2: "12", c3: PCE } }
-          PRI:
-            - { e1: { c1: AAA, c2: "1.00" } }
+          SG30:
+            - PRI: { e1: { c1: AAA, c2: "1.00" } }
         - LIN: { e1: "2", e2: "3", e3: { c1: "9520000010027", c2: EN } }
           QTY:
             - { e1: { c1: "21", c2: "24", c3: PCE } }

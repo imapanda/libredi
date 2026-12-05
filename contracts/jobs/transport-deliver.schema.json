@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:libredi:schema:job:transport.deliver:1",
   "title": "Transport deliver job payload",
-  "description": "Payload of the transport.deliver job, version 1: send one archived file to one endpoint of the connectors service (a partner's SFTP or FTP server, an ERP drop folder, a webhook, an email address). The job travels in the envelope of job-envelope.schema.json, on the connectors_deliver queue. The file is in the archive; the payload only names it. Sending is idempotent per message: the connectors service uses the envelope's messageId as idempotency key where the transport has one.",
+  "description": "Payload of the transport.deliver job, version 1: send one archived file to one endpoint of the connectors service (a partner's SFTP or FTP server, an ERP drop folder, a webhook, an email address). The job travels in the envelope of job-envelope.schema.json, on the connectors_deliver queue. The file is in the archive; the payload only names it. Its envelope must carry messageId: sending is idempotent per message, and the connectors service uses it as idempotency key where the transport has one.",
   "type": "object",
   "required": ["endpoint", "fileName", "archiveSha256"],
   "properties": {

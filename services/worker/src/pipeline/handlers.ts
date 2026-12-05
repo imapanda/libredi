@@ -40,6 +40,23 @@ import {
   type Translator,
 } from "./ports.ts";
 
+/**
+ * The message a job is about. Every job of the pipeline is (its job types keep the default
+ * `messageId: "required"`, so the queue refuses one without it); a job without one is never retried.
+ */
+/** `orders.csv` for message `id`: `orders-<id>.csv`; a name without extension gets `-<id>`. */
+export function perMessage(name: string, id: string): string {
+  const dot = name.lastIndexOf(".");
+  return dot <= 0 ? `${name}-${id}` : `${name.slice(0, dot)}-${id}${name.slice(dot)}`;
+}
+
+function messageIdOf(job: Job): string {
+  if (job.messageId === undefined) {
+    throw new PermanentError(`${job.type} is about a message, and this one names none`);
+  }
+  return job.messageId;
+}
+
 /*
  * The steps of a message, one job each, as `libredi convert` does them in one go:
  *
@@ -138,7 +155,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
     const job: Job = {
       type,
       version: 1,
-      messageId: from.messageId,
+      messageId: messageIdOf(from),
       environment: from.environment,
       ...(from.correlationId === undefined ? {} : { correlationId: from.correlationId }),
       ...(from.traceparent === undefined ? {} : { traceparent: from.traceparent }),
@@ -164,7 +181,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
     client: SqlClient,
     job: Job,
   ): Promise<{ message: StoredMessage; flow: Flow }> {
-    const message = await store.get(client, job.messageId);
+    const message = await store.get(client, messageIdOf(job));
     if (message === undefined) throw new PermanentError(`message ${job.messageId} is not known`);
     const flow = await flows.get(message.flowId);
     if (flow === undefined)
@@ -386,7 +403,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
     sendJob(client, deliverJobs, DELIVER_QUEUE, {
       type: "transport.deliver",
       version: 1,
-      messageId: job.messageId,
+      messageId: messageIdOf(job),
       environment: job.environment,
       ...(job.correlationId === undefined ? {} : { correlationId: job.correlationId }),
       ...(job.traceparent === undefined ? {} : { traceparent: job.traceparent }),
@@ -504,7 +521,10 @@ export function createPipeline(dependencies: PipelineDependencies) {
     const outputs: OutputFile[] = [];
     for (const file of files)
       outputs.push({
-        name: file.name,
+        name:
+          (flow.fileNames ?? "per-message") === "per-message"
+            ? perMessage(file.name, message.id)
+            : file.name,
         sha256: await archive.put(file.bytes),
         size: file.bytes.length,
       });
@@ -516,11 +536,11 @@ export function createPipeline(dependencies: PipelineDependencies) {
    * A CONTRL from a partner: matched with the interchanges sent and delivered in its environment
    * (by reference and parties). An accepted one moves its message to `acknowledged`; a rejected
    * one, wholly or in part, to `failed` with the partner's reasons in plain words; one that only
-   * says it was received changes nothing. The CONTRL itself is `validated` once read, or `failed`
-   * when it names nothing that was sent.
+   * says it was received changes nothing. The CONTRL itself is `acknowledged` once read, or
+   * `failed` when it names nothing that was sent.
    */
   async function receiveContrl(job: Job, client: SqlClient): Promise<void> {
-    const contrlMessage = await store.get(client, job.messageId);
+    const contrlMessage = await store.get(client, messageIdOf(job));
     if (contrlMessage === undefined)
       throw new PermanentError(`message ${job.messageId} is not known`);
     if (contrlMessage.state !== "received") return;
@@ -575,7 +595,9 @@ export function createPipeline(dependencies: PipelineDependencies) {
       });
       return;
     }
+    // Read and matched: the CONTRL has nothing to map or deliver, it is done with (ADR 12).
     await moved(client, contrlMessage.id, "parsed", "validated", { component });
+    await moved(client, contrlMessage.id, "validated", "acknowledged", { component });
   }
 
   const steps: Record<string, (job: Job, client: SqlClient) => Promise<void>> = {
@@ -597,7 +619,9 @@ export function createPipeline(dependencies: PipelineDependencies) {
  * The handler of the worker_events queue: what the connectors say of a delivery (#311). The
  * connectors never change the state of a message (ADR 10): the worker does, here.
  *
- * - delivered: the file is marked; once every file of the message is, `mapped` → `delivered`;
+ * - delivered: the file is marked; once every file of the message is, `mapped` → `delivered`.
+ *   A message already `failed` whose delivery was resent by hand from the dead-letter queue moves
+ *   `failed` → `delivered` the same way (ADR 12; the database writes it in the audit log);
  * - failed: `mapped` → `failed` with the connectors' error;
  * - a result for a file that is not an output of the message (the CONTRL sent back), or for a
  *   message already past `mapped`, changes no state; a result given twice is applied once.
@@ -610,7 +634,7 @@ export function createEventHandler(
   return async (job: Job, client: SqlClient, _delivery: Delivery): Promise<void> => {
     if (job.type !== "transport.result")
       throw new PermanentError(`the worker has no handler for ${job.type}`);
-    const message = await store.get(client, job.messageId);
+    const message = await store.get(client, messageIdOf(job));
     if (message === undefined) throw new PermanentError(`message ${job.messageId} is not known`);
     const result = job.payload as {
       archiveSha256: string;
@@ -635,6 +659,8 @@ export function createEventHandler(
     const marked = await store.markDelivered(client, message.id, result.archiveSha256);
     if (marked === "all" && message.state === "mapped") {
       await store.record(client, message.id, move("mapped", "delivered", { component, at }));
+    } else if (marked === "all" && message.state === "failed") {
+      await store.record(client, message.id, move("failed", "delivered", { component, at }));
     }
   };
 }

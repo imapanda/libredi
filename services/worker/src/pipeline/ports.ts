@@ -118,6 +118,13 @@ export interface InboundFlow {
   readonly format: ErpFormat;
   /** The file name for JSON and XML formats, which name none. */
   readonly outputName: string;
+  /**
+   * How the ERP files of a message are named. `per-message` (the default, ADR 12): the name of
+   * the format with the message's id before its extension, `orders-<id>.csv`, so that two messages
+   * never write the same file and no delivery meets a `CONFLICT`. `as-configured`: the name of the
+   * format as it is, for an ERP that reads one fixed name and removes the file once read.
+   */
+  readonly fileNames?: "per-message" | "as-configured";
   /** The outbound endpoint of the connectors that receives the ERP files. */
   readonly endpoint: string;
   /**

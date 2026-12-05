@@ -8,7 +8,15 @@ export type {
 } from "./compare.ts";
 export { CompareOptionError, compareFiles, normalizeValue } from "./compare.ts";
 export type { CsvFile, CsvFormat, RenderedFile } from "./csv.ts";
-export { loadCsvFormat, readCsv, readCsvRecords, renderCsv } from "./csv.ts";
+export {
+  type FormulaGuard,
+  guardFormula,
+  loadCsvFormat,
+  readCsv,
+  readCsvRecords,
+  renderCsv,
+  unguardFormula,
+} from "./csv.ts";
 export type { TextEncoding } from "./encoding.ts";
 export type { LayoutProblem, Position } from "./errors.ts";
 export { FormatError, LayoutError } from "./errors.ts";

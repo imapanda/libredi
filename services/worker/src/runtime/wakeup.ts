@@ -2,7 +2,7 @@ import type pg from "pg";
 
 export type Log = (entry: Record<string, unknown>) => void;
 
-/** The channel pgmq notifies when a job is sent to `queue` (enable_notify_insert, migration 0012). */
+/** The channel pgmq notifies when a job is sent to `queue` (enable_notify_insert, migration 0013). */
 export const insertChannel = (queue: string) => `pgmq.q_${queue}.INSERT`;
 
 /**
@@ -13,7 +13,7 @@ export const insertChannel = (queue: string) => `pgmq.q_${queue}.INSERT`;
  *
  * A notification that comes while the consumer is busy is kept, so that its next wait returns at
  * once: no job sent between a read and the wait that follows is left for the next poll. pgmq
- * notifies at most once per 100 ms per queue (migration 0012); after a notification, the first
+ * notifies at most once per 100 ms per queue (migration 0013); after a notification, the first
  * wait lasts `catchUpMs` (100 ms) only, to read the jobs that came in that interval unnotified.
  */
 export class Wakeup {
@@ -95,7 +95,7 @@ export class Wakeup {
   }
 
   #wake(): void {
-    // pgmq notifies at most once per throttle interval (migration 0012): a job sent just after
+    // pgmq notifies at most once per throttle interval (migration 0013): a job sent just after
     // this notification sends none, so the next wait is short, once.
     this.#catchUp = true;
     if (this.#waiters.size === 0) {

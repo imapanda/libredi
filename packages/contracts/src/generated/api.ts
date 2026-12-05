@@ -18,6 +18,233 @@ export type EndpointKind =
   | "http-webhook"
   | "mailbox"
   | "local-folder";
+export type AuditAction =
+  | "token.create"
+  | "token.revoke"
+  | "partner.create"
+  | "partner.update"
+  | "endpoint.create"
+  | "endpoint.update"
+  | "endpoint.test"
+  | "mapping.create"
+  | "mapping-version.create"
+  | "flow.create"
+  | "flow.update"
+  | "flow.promote"
+  | "alert-settings.save"
+  | "alert-settings.test"
+  | "mcp.call";
+/**
+ * How the action came: the console or the MCP server (which say so in a `Libredi-Client`
+ * header, `console` or `mcp`), or the api called directly. Informative: the token is what
+ * proves who. The api records every call marked `mcp`, under its token, and allows a token
+ * 300 of them a minute (429 beyond).
+ *
+ */
+export type AuditVia = "api" | "console" | "mcp";
+export type AlertChannelView =
+  | {
+      type: "email";
+      to: string[];
+    }
+  | {
+      type: "webhook";
+      url: string;
+      /**
+       * A secret is kept for this webhook. The secret itself is never returned.
+       */
+      secretSet: boolean;
+    };
+export type AlertChannelInput =
+  | {
+      type: "email";
+      /**
+       * @minItems 1
+       * @maxItems 20
+       */
+      to:
+        | [string]
+        | [string, string]
+        | [string, string, string]
+        | [string, string, string, string]
+        | [string, string, string, string, string]
+        | [string, string, string, string, string, string]
+        | [string, string, string, string, string, string, string]
+        | [string, string, string, string, string, string, string, string]
+        | [string, string, string, string, string, string, string, string, string]
+        | [string, string, string, string, string, string, string, string, string, string]
+        | [string, string, string, string, string, string, string, string, string, string, string]
+        | [
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string
+          ]
+        | [
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string
+          ]
+        | [
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string
+          ]
+        | [
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string
+          ]
+        | [
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string
+          ]
+        | [
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string
+          ]
+        | [
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string
+          ]
+        | [
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string
+          ]
+        | [
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string,
+            string
+          ];
+    }
+  | {
+      type: "webhook";
+      url: string;
+      /**
+       * Signs every request. Leave it out to keep the saved one.
+       */
+      secret?: string;
+    };
 
 export interface Components {
   schemas: {
@@ -58,6 +285,19 @@ export interface Components {
     Message: Message;
     ArchivedFile: ArchivedFile;
     MessageList: MessageList;
+    EndpointTestResult: EndpointTestResult;
+    EndpointTestStep: EndpointTestStep;
+    AuditAction: AuditAction;
+    AuditVia: AuditVia;
+    AuditEntry: AuditEntry;
+    AuditList: AuditList;
+    AlertChannelView: AlertChannelView;
+    AlertChannelInput: AlertChannelInput;
+    AlertSettingsView: AlertSettingsView;
+    AlertSettingsUpdate: AlertSettingsUpdate;
+    AlertTestResult: AlertTestResult;
+    UsageRow: UsageRow;
+    UsageReport: UsageReport;
     Problem: Problem;
   };
 }
@@ -499,6 +739,250 @@ export interface MessageList {
    * Where the next page starts, or null on the last page.
    */
   nextCursor: string | null;
+}
+/**
+ * The answer of the connectors' `testEndpoint` (contracts/openapi/connectors.yaml), as is.
+ */
+export interface EndpointTestResult {
+  /**
+   * Every step passed.
+   */
+  ok: boolean;
+  durationMs: number;
+  /**
+   * The steps run, in order; the test stops at the first that fails.
+   */
+  steps: EndpointTestStep[];
+}
+export interface EndpointTestStep {
+  step: "dns" | "tcp" | "tls" | "ssh-host-key" | "authentication" | "list" | "write";
+  ok: boolean;
+  durationMs: number;
+  /**
+   * Why the step failed, for a failed step.
+   */
+  code?: string;
+  /**
+   * The failure in plain language, generic: never what a server answered.
+   */
+  message?: string;
+  /**
+   * For the tls step, when the server's certificate expires.
+   */
+  certificateNotAfter?: string;
+  /**
+   * For the tls step, whole days before the certificate expires.
+   */
+  daysLeft?: number;
+  /**
+   * For the ssh-host-key step, the SHA-256 fingerprint the server presented.
+   */
+  hostKeyFingerprint?: string;
+  /**
+   * For the list step, how many files the folder holds (never their names).
+   */
+  fileCount?: number;
+}
+export interface AuditEntry {
+  id: string;
+  at: string;
+  tokenId: string;
+  tokenName: string;
+  role: "viewer" | "operator" | "admin";
+  via: AuditVia;
+  action: AuditAction;
+  environment: string | null;
+  /**
+   * What the action was on, such as `token`, `flow` or `tool`.
+   */
+  targetType: string;
+  targetId: string;
+  outcome: "success" | "refused" | "error";
+  /**
+   * A few facts about the action, such as the names of the fields changed or the version
+   * promoted. Never a secret, a setting value or the content of a file.
+   *
+   */
+  details: {
+    [k: string]: unknown;
+  };
+}
+export interface AuditList {
+  items: AuditEntry[];
+  nextCursor: string | null;
+}
+export interface AlertSettingsView {
+  environment: "test" | "production";
+  /**
+   * Alert when a message moves to `failed`.
+   */
+  failed: boolean;
+  /**
+   * Alert when a message stays this long in a step; null for never.
+   */
+  stuckAfterMinutes: number | null;
+  /**
+   * Alert when a delivered message has no acknowledgement after this long; null for never.
+   */
+  acknowledgementWithinMinutes: number | null;
+  /**
+   * The address of the console, which alerts link to.
+   */
+  consoleUrl: string;
+  channels: AlertChannelView[];
+}
+export interface AlertSettingsUpdate {
+  failed: boolean;
+  stuckAfterMinutes: number | null;
+  acknowledgementWithinMinutes: number | null;
+  consoleUrl: string;
+  /**
+   * @maxItems 10
+   */
+  channels:
+    | []
+    | [AlertChannelInput]
+    | [AlertChannelInput, AlertChannelInput]
+    | [AlertChannelInput, AlertChannelInput, AlertChannelInput]
+    | [AlertChannelInput, AlertChannelInput, AlertChannelInput, AlertChannelInput]
+    | [
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput
+      ]
+    | [
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput
+      ]
+    | [
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput
+      ]
+    | [
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput
+      ]
+    | [
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput
+      ]
+    | [
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput,
+        AlertChannelInput
+      ];
+}
+export interface AlertTestResult {
+  /**
+   * Identifier of the test alert, as the receivers see it.
+   */
+  id: string;
+  /**
+   * How many channels it was handed over for.
+   */
+  channels: number;
+}
+export interface UsageRow {
+  /**
+   * The day, UTC, `YYYY-MM-DD`.
+   */
+  day: string;
+  environment: string;
+  direction: "inbound" | "outbound";
+  /**
+   * Files received (originals).
+   */
+  received: number;
+  /**
+   * Files received again, recorded as duplicates and not processed.
+   */
+  duplicates: number;
+  /**
+   * Messages delivered.
+   */
+  delivered: number;
+  /**
+   * Messages that failed.
+   */
+  failed: number;
+  /**
+   * Bytes written to the archive; a duplicate writes none.
+   */
+  archivedBytes: number;
+  /**
+   * Time spent translating, in milliseconds.
+   */
+  translationMs: number;
+  /**
+   * Translations that time covers.
+   */
+  translations: number;
+}
+export interface UsageReport {
+  from: string;
+  to: string;
+  rows: UsageRow[];
+  totals: {
+    /**
+     * Files received (originals).
+     */
+    received: number;
+    /**
+     * Files received again, recorded as duplicates and not processed.
+     */
+    duplicates: number;
+    /**
+     * Messages delivered.
+     */
+    delivered: number;
+    /**
+     * Messages that failed.
+     */
+    failed: number;
+    /**
+     * Bytes written to the archive; a duplicate writes none.
+     */
+    archivedBytes: number;
+    /**
+     * Time spent translating, in milliseconds.
+     */
+    translationMs: number;
+    /**
+     * Translations that time covers.
+     */
+    translations: number;
+  };
 }
 /**
  * Problem details for HTTP APIs (RFC 9457).

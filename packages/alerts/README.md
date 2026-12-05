@@ -13,6 +13,21 @@ senders. It does no I/O of its own: email and webhooks are sent by the connector
 | `stuck` | The message has stayed in `received`, `parsed`, `validated` or `mapped` for `stuckAfterMinutes` | `stuckAfterMinutes`, or `null` for never |
 | `missing-acknowledgement` | The message has been `delivered` for `acknowledgementWithinMinutes` and no CONTRL or MDN moved it to `acknowledged` | `acknowledgementWithinMinutes`, or `null` for never |
 
+The connectors also report problems of an **endpoint**, which has no message and no state (#329):
+they build the incident with `endpointIncident(kind, endpoint)` and hand it to `sendAlerts`.
+
+| Kind | When |
+| --- | --- |
+| `certificate-expiring` | The endpoint's certificate expires in 30, 7 or 1 days (`daysLeft`, `notAfter`) |
+| `certificate-expired` | It has expired (`notAfter`) |
+| `certificate-untrusted` | It is not trusted: unknown authority, wrong name, revoked |
+| `host-key-changed` | The SFTP server presented another host key than the one pinned (`hostKeyFingerprint`) |
+
+The event (`contracts/alerts/alert-event.schema.json`) has the same envelope for both (`type`,
+`version`, `id`, `kind`, `environment`, `since`, `link`, `summary`), and a message (`messageId`,
+`state`, `reference`, `partner`, `error`) or an endpoint (`endpointId`, `notAfter`, `daysLeft`,
+`hostKeyFingerprint`) as its subject; `kind` says which. The email says what to do in each case.
+
 Messages of another environment, and messages that are `acknowledged` or `duplicate`, never alert.
 `checkSettings` says in plain language what is wrong with settings, for the api to refuse them
 before they are saved: delays from 1 minute to a week, a console address without query, email
@@ -24,6 +39,12 @@ credentials in the URL, and with a secret of at least 32 characters.
 An **incident** is one message entering a state that alerts, at one moment: its id is the SHA-256
 of the kind, the message id and the time the message entered its state. Finding it again on the
 next run is the same incident; the same message failing again after a replay is a new one.
+
+An endpoint incident's id is the SHA-256 of the kind, the endpoint and what makes it one: the
+certificate and the threshold for `certificate-expiring` (one alert at 30 days, one at 7, one at
+1), the certificate for `certificate-expired`, the certificate and the day for
+`certificate-untrusted`, and the key presented for `host-key-changed`. A check that runs every
+hour finds the same incident and sends nothing more.
 
 `sendAlerts(incidents, settings, { store, senders, now })` sends each incident to each channel
 once. The `AlertStore` decides, so that several worker replicas finding the same incident at the

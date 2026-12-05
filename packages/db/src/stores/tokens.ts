@@ -12,7 +12,7 @@ export interface TokenRecord {
   readonly bootstrap: boolean;
   /**
    * Where the token may act (#361). When it is not given, a bootstrap token is for both
-   * environments and any other for test only, as migration 0013 decides.
+   * environments and any other for test only, as migration 0010 decides.
    */
   readonly environments?: readonly ("test" | "production")[];
 }

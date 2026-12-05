@@ -16,6 +16,7 @@ COPY packages/service-kit/package.json packages/service-kit/
 COPY packages/contracts/package.json packages/contracts/
 COPY packages/api-client/package.json packages/api-client/
 COPY packages/mapping/package.json packages/mapping/
+COPY packages/alerts/package.json packages/alerts/
 COPY services/api/package.json services/api/
 RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
     pnpm install --frozen-lockfile --filter @libredi/api...
@@ -27,6 +28,7 @@ COPY packages/service-kit packages/service-kit
 # The OpenAPI contract is bundled from its generated module: contracts/ itself is not needed.
 COPY packages/contracts packages/contracts
 COPY packages/mapping packages/mapping
+COPY packages/alerts packages/alerts
 COPY services/api services/api
 RUN pnpm --filter @libredi/api build
 
