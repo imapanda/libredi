@@ -7,6 +7,8 @@ export type Channel =
       readonly type: "email";
       /** The addresses, one alert email to all of them. */
       readonly to: readonly string[];
+      /** The outbound endpoint of the connectors that sends it (SMTP), by name (#315). */
+      readonly endpoint?: string;
     }
   | {
       readonly type: "webhook";
@@ -14,6 +16,8 @@ export type Channel =
       readonly url: string;
       /** Signs every request (`Libredi-Signature`), so the receiver knows it comes from Libredi. */
       readonly secret: string;
+      /** The outbound endpoint of the connectors that posts it (webhook), by name (#315). */
+      readonly endpoint?: string;
     };
 
 /** What alerts, and where, in one environment. */
@@ -72,6 +76,9 @@ function minutes(value: number | null, name: string): string[] {
  * What is wrong with settings, in plain language: empty when they can be used. The api checks
  * settings with it before saving them, so the worker can trust what it reads.
  */
+/** The name of an endpoint of the connectors, as `transport.deliver` takes it. */
+const ENDPOINT = /^[a-z0-9][a-z0-9._-]{0,62}$/;
+
 export function checkSettings(settings: AlertSettings): string[] {
   const problems = [
     ...minutes(settings.stuckAfterMinutes, "stuckAfterMinutes"),
@@ -84,6 +91,11 @@ export function checkSettings(settings: AlertSettings): string[] {
   }
   settings.channels.forEach((channel, index) => {
     const at = `channels[${index}]`;
+    if (channel.endpoint !== undefined && !ENDPOINT.test(channel.endpoint)) {
+      problems.push(
+        `${at}: the endpoint is the name of an outbound endpoint of the connectors, such as alerts-mail`,
+      );
+    }
     if (channel.type === "email") {
       if (channel.to.length === 0) problems.push(`${at}: an email channel needs an address`);
       for (const address of channel.to) {

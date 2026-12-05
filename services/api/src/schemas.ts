@@ -338,6 +338,46 @@ export const EndpointTestResult = z.strictObject({
   steps: z.array(EndpointTestStep),
 });
 
+export const SampleToValidate = z.strictObject({
+  content: z.string().max(1_400_000),
+  overrides: z.array(z.string().min(1).max(100)).max(10).optional(),
+});
+export const SampleIssue = z.strictObject({
+  code: z.string(),
+  severity: z.enum(["error", "warning"]),
+  layer: z.enum(["tokenizer", "envelope", "structure", "element", "code"]),
+  message: z.string(),
+  hint: z.string(),
+  expected: z.string().nullable(),
+  found: z.string().nullable(),
+  segment: z.int().min(0),
+  tag: z.string().nullable(),
+  line: z.int().min(1),
+  column: z.int().min(1),
+  offset: z.int().min(0),
+});
+export const SampleValidationResult = z.strictObject({
+  valid: z.boolean(),
+  complete: z.boolean(),
+  issueCount: z.int().min(0),
+  errorCount: z.int().min(0),
+  warningCount: z.int().min(0),
+  messageCount: z.int().min(0),
+  interchangeCount: z.int().min(0),
+  registries: z.array(z.string()),
+  overrides: z.array(z.string()),
+  issues: z.array(SampleIssue),
+});
+export const MappingRunInput = z.strictObject({ input: z.unknown() });
+export const MappingRunResult = z.strictObject({
+  ok: z.boolean(),
+  output: JsonObject.nullable(),
+  error: z
+    .strictObject({ code: z.string(), field: z.string().nullable(), message: z.string() })
+    .nullable(),
+  durationMs: z.int().min(0),
+});
+
 export const AuditAction = z.enum([
   "token.create",
   "token.revoke",
@@ -347,12 +387,14 @@ export const AuditAction = z.enum([
   "endpoint.update",
   "endpoint.test",
   "mapping.create",
+  "mapping.run",
   "mapping-version.create",
   "flow.create",
   "flow.update",
   "flow.promote",
   "alert-settings.save",
   "alert-settings.test",
+  "sample.validate",
   "mcp.call",
   "message.replay",
 ]);
@@ -443,6 +485,11 @@ export const COMPONENTS = {
   AlertTestResult,
   EndpointTestResult,
   EndpointTestStep,
+  SampleToValidate,
+  SampleIssue,
+  SampleValidationResult,
+  MappingRunInput,
+  MappingRunResult,
   AuditAction,
   AuditVia,
   AuditEntry,

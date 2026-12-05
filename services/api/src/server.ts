@@ -11,6 +11,8 @@ import { directoryArchive, TranslatorFixtureRunner } from "./configuration/trans
 import { endpointTesterFromEnv } from "./connectors/endpoint-test.ts";
 import { IntakeService } from "./messages/intake.ts";
 import { databaseCheck } from "./readiness.ts";
+import { loadSampleLibrary } from "./samples/library.ts";
+import { SampleValidator } from "./samples/validator.ts";
 import { type PostgresStorage, postgresStorage } from "./storage/postgres.ts";
 
 export { SERVICE } from "./app.ts";
@@ -80,8 +82,13 @@ export async function createApiServer(
   // The bundle of the image places the worker of the mapping pool next to main.js; from source,
   // the pool finds its own.
   const bundledWorker = new URL("./mapping-worker.js", import.meta.url);
+  const bundledSampleWorker = new URL("./sample-worker.js", import.meta.url);
   const fixtures = fixtureRunner(env, bundledWorker);
-  const configuration = new ConfigurationService({ fixtures });
+  // On PostgreSQL with the database (#288's interface, PgConfigurationRepository); in memory otherwise.
+  const configuration = new ConfigurationService({
+    fixtures,
+    ...(storage === undefined ? {} : { repository: storage.configuration }),
+  });
   const tokens = new TokenService(storage?.tokens ?? new InMemoryTokenRepository());
   const intake =
     storage === undefined
@@ -91,15 +98,11 @@ export async function createApiServer(
           duplicates: storage.duplicates,
           messages: storage.messages,
           queue: storage.queue,
-          // The direction and the partner of a file, from the endpoint it came through (#326).
-          // The configuration is still in memory (no ConfigurationRepository on PostgreSQL yet):
-          // an endpoint made in the console is there, one made by a migration or a script is in
-          // api.endpoints. Both are read, the configuration first.
-          endpoints: {
-            endpoint: async (environment, endpointId) =>
-              (await configuration.endpoint(environment, endpointId)) ??
-              (await storage.endpoints.endpoint(environment, endpointId)),
-          },
+          // The claim, the message and its job in one transaction (#376, #369).
+          unitOfWork: storage.unitOfWork,
+          // The direction and the partner of a file, from the endpoint it came through (#326), in
+          // the configuration, the same source as the console's.
+          endpoints: configuration,
         });
   const adminToken = env["LIBREDI_ADMIN_TOKEN"];
   if (adminToken !== undefined && adminToken !== "") {
@@ -115,6 +118,9 @@ export async function createApiServer(
     shutdown,
     tokens,
     endpointTester: endpointTesterFromEnv(env),
+    samples: new SampleValidator(await loadSampleLibrary(env), {
+      ...(existsSync(fileURLToPath(bundledSampleWorker)) ? { workerUrl: bundledSampleWorker } : {}),
+    }),
     readiness: { database: databaseCheck(env) },
     ...(intake === undefined ? {} : { intake }),
     configuration,

@@ -1,4 +1,5 @@
 import type { AlertEvent } from "./event.ts";
+import type { Channel } from "./settings.ts";
 
 /** An email to send. The transport adds the sender and the date. */
 export interface EmailMessage {
@@ -11,7 +12,8 @@ export interface EmailMessage {
 
 /** Sends email: SMTP in the worker, a list in the tests. */
 export interface MailTransport {
-  send(message: EmailMessage): Promise<void>;
+  /** `channel` is the email channel the message is for, with its endpoint when it names one. */
+  send(message: EmailMessage, channel?: Extract<Channel, { type: "email" }>): Promise<void>;
 }
 
 const KIND: Record<AlertEvent["kind"], string> = {
