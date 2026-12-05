@@ -362,6 +362,8 @@ export const fr: Messages = {
   "audit.action.endpoint.update": "Modification de point d’échange",
   "audit.action.endpoint.test": "Test de connexion d’un point d’échange",
   "audit.action.mapping.create": "Création de transformation",
+  "audit.action.mapping.run": "Exécution d’une transformation sur une entrée (test)",
+  "audit.action.sample.validate": "Validation d’un fichier d’exemple (test)",
   "audit.action.mapping-version.create": "Nouvelle version de transformation",
   "audit.action.flow.create": "Création de flux",
   "audit.action.flow.update": "Modification de flux",

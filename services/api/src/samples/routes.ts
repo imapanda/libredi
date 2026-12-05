@@ -1,0 +1,146 @@
+import type { FastifyInstance } from "fastify";
+import { z } from "zod";
+import { type AuditLog, audit } from "../audit/log.ts";
+import type { ConfigurationService } from "../configuration/service.ts";
+import { sendProblem } from "../problem.ts";
+import {
+  MappingRunInput,
+  MappingRunResult,
+  SampleToValidate,
+  SampleValidationResult,
+} from "../schemas.ts";
+import type { ZodTypeProvider } from "../zod.ts";
+import { decodeSample, MAX_SAMPLE_BYTES } from "./validate.ts";
+import type { SampleValidator } from "./validator.ts";
+
+const EnvironmentParams = z.strictObject({
+  environment: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/),
+});
+/** Samples one token may validate per minute. */
+export const SAMPLES_PER_MINUTE = 10;
+
+const RunParams = z.strictObject({
+  environment: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/),
+  id: z.string(),
+  version: z.string().regex(/^[1-9][0-9]{0,8}$/),
+});
+
+/**
+ * Trying things in test (#141): validating a sample file, running a mapping version on an input.
+ * Operators; a test environment only, nothing is written anywhere; each in the audit log with
+ * counts, never the content.
+ */
+export function registerSampleRoutes(
+  app: FastifyInstance,
+  config: ConfigurationService,
+  validator: SampleValidator,
+  log: AuditLog,
+): void {
+  const api = app.withTypeProvider<ZodTypeProvider>();
+  const library = validator.library;
+  const directoryOf = (view: { directory: { agency: string; version: string; release: string } }) =>
+    `${view.directory.version}.${view.directory.release} (${view.directory.agency})`;
+  // A validation takes a worker for up to seconds: ten a minute per token is plenty to try files.
+  const perToken = app.createRateLimit({
+    max: SAMPLES_PER_MINUTE,
+    timeWindow: 60_000,
+    keyGenerator: (request) => `samples:${request.token?.id ?? ""}`,
+  });
+  const testOnly = (environment: string) => !config.environment(environment).isProduction;
+
+  api.post(
+    "/environments/:environment/samples/validate",
+    {
+      config: { access: "operator" },
+      // The base64 of a sample of MAX_SAMPLE_BYTES, and the rest of the request.
+      bodyLimit: Math.ceil(MAX_SAMPLE_BYTES / 3) * 4 + 64 * 1024,
+      schema: {
+        params: EnvironmentParams,
+        body: SampleToValidate,
+        response: { 200: SampleValidationResult },
+      },
+    },
+    async (request, reply) => {
+      const { environment } = request.params;
+      if (!testOnly(environment)) {
+        return sendProblem(request, reply, 409, {
+          detail: "Samples are validated in a test environment only.",
+        });
+      }
+      const limited = await perToken(request);
+      if (!limited.isAllowed && limited.isExceeded) {
+        reply.header("retry-after", String(limited.ttlInSeconds));
+        return sendProblem(request, reply, 429, {
+          detail: `A token may validate ${SAMPLES_PER_MINUTE} samples a minute. Retry in ${limited.ttlInSeconds} seconds.`,
+        });
+      }
+      const bytes = decodeSample(request.body.content);
+      const overrides = request.body.overrides ?? [];
+      const report = await validator.validate(bytes, overrides);
+      const registries = library.registries.map(directoryOf);
+      await audit(log, request, {
+        action: "sample.validate",
+        environment,
+        targetType: "sample",
+        targetId: `${bytes.byteLength} bytes`,
+        details: {
+          size: bytes.byteLength,
+          valid: report.valid,
+          errors: report.errorCount,
+          warnings: report.warningCount,
+          overrides: [...overrides],
+        },
+      });
+      return {
+        valid: report.valid,
+        complete: report.complete,
+        issueCount: report.issueCount,
+        errorCount: report.errorCount,
+        warningCount: report.warningCount,
+        messageCount: report.messageCount,
+        interchangeCount: report.interchangeCount,
+        registries: [...registries],
+        overrides: [...overrides],
+        issues: report.issues.map((issue) => ({
+          code: issue.code,
+          severity: issue.severity,
+          layer: issue.layer,
+          message: issue.message,
+          hint: issue.hint,
+          expected: issue.expected,
+          found: issue.found,
+          segment: issue.position.segment,
+          tag: issue.position.tag,
+          line: issue.line,
+          column: issue.column,
+          offset: issue.offset,
+        })),
+      };
+    },
+  );
+
+  api.post(
+    "/environments/:environment/mappings/:id/versions/:version/run",
+    {
+      config: { access: "operator" },
+      schema: { params: RunParams, body: MappingRunInput, response: { 200: MappingRunResult } },
+    },
+    async (request) => {
+      const { environment, id, version } = request.params;
+      const started = performance.now();
+      const run = await config.runMapping(environment, id, Number(version), request.body.input);
+      const durationMs = Math.round(performance.now() - started);
+      await audit(log, request, {
+        action: "mapping.run",
+        environment,
+        targetType: "mapping",
+        targetId: id,
+        outcome: run.ok ? "success" : "error",
+        details: { version: Number(version), ok: run.ok, code: run.ok ? null : run.error.code },
+      });
+      return run.ok
+        ? { ok: true, output: run.output, error: null, durationMs }
+        : { ok: false, output: null, error: { ...run.error }, durationMs };
+    },
+  );
+}

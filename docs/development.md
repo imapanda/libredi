@@ -156,6 +156,14 @@ Without `TRANSLATOR_URL`, fixtures run in the worker threads of `@libredi/mappin
 keeps answering. `compose.yaml` does not set `TRANSLATOR_URL` yet: the api would have to join the
 `work` network and share an archive volume with the translator. All of it is in memory until the M3
 schema lands.
+`POST /environments/test/samples/validate` (operator role) checks a sample EDIFACT file (base64,
+1 MiB at most) with `@libredi/edifact`: its envelopes, and its messages against the registries of
+the folder `LIBREDI_REGISTRY_DIR` with the partner overrides named from `LIBREDI_OVERRIDES_DIR`
+(both optional, checked at start-up), in a worker thread limited to 5 seconds and 384 MiB per
+sample, 10 samples a minute per token. `POST /environments/test/mappings/{id}/versions/{version}/run`
+runs a mapping version on an input in the workers of the mapping pool (with `TRANSLATOR_URL` set, the
+translator does not run single inputs yet, and this route answers 503). Both refuse production
+(409), store nothing, and leave the outcome, not the content, in the audit log.
 `POST /environments/{environment}/endpoints/{id}/test` (operator role) tests the connection to an
 endpoint: the api asks the connectors (`contracts/openapi/connectors.yaml`) and answers their
 diagnosis as is, step by step, within 12 seconds, and records the test in the audit log. The api
