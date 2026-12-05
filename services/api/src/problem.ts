@@ -58,6 +58,12 @@ export function registerProblemHandlers(app: FastifyInstance): void {
     if (status >= 400 && status < 500) {
       return sendProblem(request, reply, status, { detail: error.message });
     }
+    // A refusal that says what to do (the translator is down, too many promotions at once) is not a
+    // fault of the api: its message is for the caller, and it is logged as a warning.
+    if (status >= 500 && status <= 599 && (error as { expose?: unknown }).expose === true) {
+      request.log.warn({ err: error }, "request refused");
+      return sendProblem(request, reply, status, { detail: error.message });
+    }
     request.log.error({ err: error }, "request failed");
     return sendProblem(request, reply, status >= 500 && status <= 599 ? status : 500, {
       detail: "The server could not process the request. Quote the request id to report it.",
