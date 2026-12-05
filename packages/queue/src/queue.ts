@@ -507,6 +507,11 @@ export interface ConsumeOptions extends ProcessOptions {
   readonly signal: AbortSignal;
   /** How long to wait when the queue is empty, in milliseconds. Default 1000. */
   readonly idleMs?: number;
+  /**
+   * Waits when the queue is empty, instead of sleeping `idleMs`: it may end sooner, when a job is
+   * sent (a LISTEN on the queue's notifications), and must end when `signal` is aborted.
+   */
+  readonly wait?: (idleMs: number, signal: AbortSignal) => Promise<void>;
   /** Told what became of each job, for logs and metrics. */
   readonly onOutcome?: (outcome: Outcome) => void;
 }
@@ -530,7 +535,9 @@ export async function consume(
     const outcomes = await processJobs(client, types, queue, handler, options);
     for (const outcome of outcomes) options.onOutcome?.(outcome);
     if (outcomes.length === 0) {
-      await sleep(options.idleMs ?? 1000, undefined, { signal }).catch(() => {});
+      const idleMs = options.idleMs ?? 1000;
+      if (options.wait === undefined) await sleep(idleMs, undefined, { signal }).catch(() => {});
+      else await options.wait(idleMs, signal);
     }
   }
 }

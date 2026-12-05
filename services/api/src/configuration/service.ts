@@ -96,6 +96,24 @@ function merge<T extends object>(
   return { ...base, ...changes } as T;
 }
 
+/** Why a partner cannot be copied to production: one of its identifiers names another one there. */
+function clashingIdentifier(partner: Partner, others: readonly Partner[]): string | undefined {
+  for (const identifier of partner.identifiers) {
+    const owner = others.find((other) =>
+      other.identifiers.some(
+        (candidate) =>
+          candidate.scheme === identifier.scheme &&
+          candidate.qualifier === identifier.qualifier &&
+          candidate.value === identifier.value,
+      ),
+    );
+    if (owner !== undefined) {
+      return `The identifier ${identifier.scheme} ${identifier.qualifier} ${identifier.value} of partner "${partner.name}" already names partner "${owner.name}" in production.`;
+    }
+  }
+  return undefined;
+}
+
 /**
  * Partners, endpoints, mappings and flows. Configuration is made in a test environment and
  * reaches production by promotion only, through the fixtures of its mappings
@@ -124,12 +142,15 @@ export class ConfigurationService {
   /** The partner of an endpoint (null for the ERP), for the intake; undefined when unknown. */
   async endpoint(
     environment: string,
-    endpointId: string,
-  ): Promise<{ partnerId: string | null } | undefined> {
+    idOrName: string,
+  ): Promise<{ id: string; partnerId: string | null } | undefined> {
     const known = this.#environments.find((candidate) => candidate.key === environment);
     if (known === undefined) return undefined;
-    const endpoint = await this.#repository.getEndpoint(known.key, endpointId);
-    return endpoint === undefined ? undefined : { partnerId: endpoint.partnerId };
+    // By id first; else by name, which is unique in an environment, as the connectors name it.
+    const endpoint =
+      (await this.#repository.getEndpoint(known.key, idOrName)) ??
+      (await this.#repository.listEndpoints(known.key)).find((e) => e.name === idOrName);
+    return endpoint === undefined ? undefined : { id: endpoint.id, partnerId: endpoint.partnerId };
   }
 
   /** Stops the workers that run fixtures; the app calls it when it closes. */
@@ -149,20 +170,24 @@ export class ConfigurationService {
 
   // Partners
 
-  listPartners(): Promise<Partner[]> {
-    return this.#repository.listPartners();
+  /** The partners of one environment: those of another are never seen from it. */
+  listPartners(environment: string): Promise<Partner[]> {
+    return this.#repository.listPartners(this.environment(environment).key);
   }
 
-  async createPartner(input: {
-    name: string;
-    identifiers?: readonly PartnerIdentifier[] | undefined;
-  }) {
+  async createPartner(
+    environment: string,
+    input: { name: string; identifiers?: readonly PartnerIdentifier[] | undefined },
+  ) {
+    const key = this.environment(environment).key;
     return this.#repository.transaction(async () => {
       const identifiers = input.identifiers ?? [];
-      await this.#checkIdentifiers(identifiers, undefined);
+      await this.#checkPartnerName(key, input.name, undefined);
+      await this.#checkIdentifiers(key, identifiers, undefined);
       const now = this.#now();
       const partner: Partner = {
         id: await this.#repository.nextId(),
+        environment: key,
         name: input.name,
         active: true,
         identifiers,
@@ -175,6 +200,7 @@ export class ConfigurationService {
   }
 
   async updatePartner(
+    environment: string,
     id: string,
     input: {
       name?: string | undefined;
@@ -182,18 +208,36 @@ export class ConfigurationService {
       identifiers?: readonly PartnerIdentifier[] | undefined;
     },
   ) {
+    const key = this.environment(environment).key;
     return this.#repository.transaction(async () => {
-      const partner = await this.#repository.getPartner(id);
+      const partner = await this.#repository.getPartner(key, id);
       if (partner === undefined) throw notFound("partner");
-      if (input.identifiers !== undefined) await this.#checkIdentifiers(input.identifiers, id);
+      if (input.name !== undefined) await this.#checkPartnerName(key, input.name, id);
+      if (input.identifiers !== undefined) {
+        await this.#checkIdentifiers(key, input.identifiers, id);
+      }
       const updated = merge(partner, { ...input, updatedAt: this.#now() });
       await this.#repository.savePartner(updated);
       return updated;
     });
   }
 
-  /** One identifier names one partner, so that an interchange finds its partner unambiguously. */
+  /** A name is unique in an environment: promotion finds production's partner by it. */
+  async #checkPartnerName(environment: string, name: string, id: string | undefined) {
+    const same = (await this.#repository.listPartners(environment)).find(
+      (partner) => partner.name === name && partner.id !== id,
+    );
+    if (same !== undefined) {
+      throw new ConfigurationError(409, `A partner of ${environment} is already named "${name}".`);
+    }
+  }
+
+  /**
+   * One identifier names one partner of an environment, so that an interchange finds its partner
+   * unambiguously. The same identifier may name a partner in test and one in production.
+   */
   async #checkIdentifiers(
+    environment: string,
     identifiers: readonly PartnerIdentifier[],
     partnerId: string | undefined,
   ) {
@@ -203,7 +247,7 @@ export class ConfigurationService {
     if (new Set(wanted).size !== wanted.length) {
       throw new ConfigurationError(400, "The same identifier is given twice.");
     }
-    for (const other of await this.#repository.listPartners()) {
+    for (const other of await this.#repository.listPartners(environment)) {
       if (other.id === partnerId) continue;
       const taken = other.identifiers.find((identifier) => wanted.includes(key(identifier)));
       if (taken !== undefined) {
@@ -234,8 +278,8 @@ export class ConfigurationService {
     const key = this.environment(environment).key;
     return this.#repository.transaction(async () => {
       const partnerId = input.partnerId ?? null;
-      if (partnerId !== null && (await this.#repository.getPartner(partnerId)) === undefined) {
-        throw new ConfigurationError(400, `There is no partner ${partnerId}.`);
+      if (partnerId !== null && (await this.#repository.getPartner(key, partnerId)) === undefined) {
+        throw new ConfigurationError(400, `There is no partner ${partnerId} in ${key}.`);
       }
       await this.#checkEndpointName(key, input.name, undefined);
       const now = this.#now();
@@ -253,6 +297,13 @@ export class ConfigurationService {
       await this.#repository.saveEndpoint(endpoint);
       return endpoint;
     });
+  }
+
+  /** One endpoint of an environment; 404 when there is none. */
+  async getEndpoint(environment: string, id: string): Promise<Endpoint> {
+    const endpoint = await this.#repository.getEndpoint(this.environment(environment).key, id);
+    if (endpoint === undefined) throw notFound("endpoint");
+    return endpoint;
   }
 
   async updateEndpoint(
@@ -405,8 +456,11 @@ export class ConfigurationService {
 
   /** What a flow refers to exists, in its environment, and no other flow handles its message. */
   async #checkFlow(flow: Flow) {
-    if ((await this.#repository.getPartner(flow.partnerId)) === undefined) {
-      throw new ConfigurationError(400, `There is no partner ${flow.partnerId}.`);
+    if ((await this.#repository.getPartner(flow.environment, flow.partnerId)) === undefined) {
+      throw new ConfigurationError(
+        400,
+        `There is no partner ${flow.partnerId} in ${flow.environment}.`,
+      );
     }
     for (const endpointId of [flow.sourceEndpointId, flow.destinationEndpointId]) {
       if (
@@ -438,93 +492,155 @@ export class ConfigurationService {
     }
   }
 
+  /** The environment promotions go to. */
+  #production(): Environment {
+    const target = this.#environments.find((candidate) => candidate.isProduction);
+    if (target === undefined) {
+      throw new ConfigurationError(409, "This instance has no production environment.");
+    }
+    return target;
+  }
+
   /**
-   * Promotes a test flow to production: runs the fixtures of every mapping version of its chain,
-   * and refuses (PromotionRefused, nothing changed) when one fails, a field has low confidence or
-   * production lacks an endpoint the flow uses. Otherwise freezes the versions and writes the
-   * production flow, replacing the one that handles the same message.
+   * The gate of a promotion: runs the fixtures of every mapping version of the flow's chain, and
+   * finds production's endpoints and partner by name. Changes nothing. A partner that production
+   * does not have yet is carried over by the promotion, with its identifiers, unless one of them
+   * already names another partner of production.
+   */
+  async #gate(source: string, target: string, flow: Flow) {
+    const problems: string[] = [];
+    const checks: MappingCheck[] = [];
+    const versions: MappingVersion[] = [];
+    for (const step of flow.mappings) {
+      const version = await this.#repository.getVersion(step.mappingId, step.version);
+      const mapping = await this.#repository.getMapping(step.mappingId);
+      if (version === undefined || mapping === undefined) {
+        problems.push(`Mapping ${step.mappingId} has no version ${step.version}.`);
+        continue;
+      }
+      versions.push(version);
+      const fields = (version.document["fields"] ?? {}) as Parameters<
+        typeof lowConfidenceFields
+      >[0];
+      checks.push({
+        mappingId: mapping.id,
+        name: mapping.name,
+        version: version.version,
+        fixtures: await this.#fixtures.run(version.document),
+        lowConfidence: lowConfidenceFields(fields),
+      });
+    }
+    if (flow.mappings.length === 0) problems.push("The flow has no mapping.");
+
+    const production = await this.#repository.listEndpoints(target);
+    const endpointIn = async (endpointId: string | null): Promise<string | null> => {
+      if (endpointId === null) return null;
+      const endpoint = await this.#repository.getEndpoint(source, endpointId);
+      const match = production.find((candidate) => candidate.name === endpoint?.name);
+      if (match === undefined) {
+        problems.push(
+          `Production has no endpoint named "${endpoint?.name ?? endpointId}": create it there first.`,
+        );
+        return null;
+      }
+      return match.id;
+    };
+    const sourceEndpointId = await endpointIn(flow.sourceEndpointId);
+    const destinationEndpointId = await endpointIn(flow.destinationEndpointId);
+
+    const testPartner = await this.#repository.getPartner(source, flow.partnerId);
+    let partner: { id: string } | { carry: Partner } | undefined;
+    if (testPartner === undefined) {
+      problems.push(`There is no partner ${flow.partnerId} in ${source}.`);
+    } else {
+      const partners = await this.#repository.listPartners(target);
+      const existing = partners.find((candidate) => candidate.name === testPartner.name);
+      if (existing !== undefined) {
+        partner = { id: existing.id };
+      } else {
+        const clash = clashingIdentifier(testPartner, partners);
+        if (clash === undefined) partner = { carry: testPartner };
+        else problems.push(clash);
+      }
+    }
+
+    const passed =
+      problems.length === 0 &&
+      checks.every(
+        (check) =>
+          check.lowConfidence.length === 0 && check.fixtures.every((fixture) => fixture.passed),
+      );
+    const report: PromotionReport = { passed, mappings: checks, problems };
+    return { report, versions, sourceEndpointId, destinationEndpointId, partner };
+  }
+
+  /**
+   * What a promotion of the flow would answer, without promoting: the same gate, run now. The
+   * console shows it before the button.
+   */
+  async checkPromotion(environment: string, id: string): Promise<PromotionReport> {
+    const source = this.#editable(environment);
+    const target = this.#production().key;
+    const flow = await this.#repository.getFlow(source, id);
+    if (flow === undefined) throw notFound("flow");
+    return (await this.#gate(source, target, flow)).report;
+  }
+
+  /**
+   * Promotes a test flow to production: runs the gate, and refuses (PromotionRefused, nothing
+   * changed) when a fixture fails, a field has low confidence or production lacks an endpoint the
+   * flow uses. Otherwise freezes the versions and writes the production flow, replacing the one
+   * that handles the same message.
    */
   async promoteFlow(
     environment: string,
     id: string,
   ): Promise<{ flow: Flow; report: PromotionReport }> {
     const source = this.#editable(environment);
-    const target = this.#environments.find((candidate) => candidate.isProduction);
-    if (target === undefined)
-      throw new ConfigurationError(409, "This instance has no production environment.");
+    const target = this.#production().key;
     return this.#repository.transaction(async () => {
       const flow = await this.#repository.getFlow(source, id);
       if (flow === undefined) throw notFound("flow");
-
-      const problems: string[] = [];
-      const checks: MappingCheck[] = [];
-      const versions: MappingVersion[] = [];
-      for (const step of flow.mappings) {
-        const version = await this.#repository.getVersion(step.mappingId, step.version);
-        const mapping = await this.#repository.getMapping(step.mappingId);
-        if (version === undefined || mapping === undefined) {
-          problems.push(`Mapping ${step.mappingId} has no version ${step.version}.`);
-          continue;
-        }
-        versions.push(version);
-        const fields = (version.document["fields"] ?? {}) as Parameters<
-          typeof lowConfidenceFields
-        >[0];
-        checks.push({
-          mappingId: mapping.id,
-          name: mapping.name,
-          version: version.version,
-          fixtures: await this.#fixtures.run(version.document),
-          lowConfidence: lowConfidenceFields(fields),
-        });
-      }
-      if (flow.mappings.length === 0) problems.push("The flow has no mapping.");
-
-      const production = await this.#repository.listEndpoints(target.key);
-      const endpointIn = async (endpointId: string | null): Promise<string | null> => {
-        if (endpointId === null) return null;
-        const endpoint = await this.#repository.getEndpoint(source, endpointId);
-        const match = production.find((candidate) => candidate.name === endpoint?.name);
-        if (match === undefined) {
-          problems.push(
-            `Production has no endpoint named "${endpoint?.name ?? endpointId}": create it there first.`,
-          );
-          return null;
-        }
-        return match.id;
-      };
-      const sourceEndpointId = await endpointIn(flow.sourceEndpointId);
-      const destinationEndpointId = await endpointIn(flow.destinationEndpointId);
-
-      const passed =
-        problems.length === 0 &&
-        checks.every(
-          (check) =>
-            check.lowConfidence.length === 0 && check.fixtures.every((fixture) => fixture.passed),
-        );
-      const report: PromotionReport = { passed, mappings: checks, problems };
-      if (!passed) throw new PromotionRefused(report);
+      const gate = await this.#gate(source, target, flow);
+      if (!gate.report.passed) throw new PromotionRefused(gate.report);
 
       const now = this.#now();
-      for (const version of versions) {
+      for (const version of gate.versions) {
         if (version.status === "draft") {
           await this.#repository.saveVersion({ ...version, status: "promoted", promotedAt: now });
         }
       }
-      const existing = (await this.#repository.listFlows(target.key)).find(
-        (other) => flowKey(other) === flowKey(flow),
+      let partnerId: string;
+      if (gate.partner === undefined) throw new PromotionRefused(gate.report);
+      if ("id" in gate.partner) {
+        partnerId = gate.partner.id;
+      } else {
+        // The partner reaches production with the flow: a copy, with its own id.
+        partnerId = await this.#repository.nextId();
+        await this.#repository.savePartner({
+          ...gate.partner.carry,
+          id: partnerId,
+          environment: target,
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
+      // The same message in production: same fields, with production's partner.
+      const existing = (await this.#repository.listFlows(target)).find(
+        (other) => flowKey(other) === flowKey({ ...flow, partnerId }),
       );
       const promoted: Flow = {
         ...flow,
         id: existing?.id ?? (await this.#repository.nextId()),
-        environment: target.key,
-        sourceEndpointId,
-        destinationEndpointId,
+        environment: target,
+        partnerId,
+        sourceEndpointId: gate.sourceEndpointId,
+        destinationEndpointId: gate.destinationEndpointId,
         createdAt: existing?.createdAt ?? now,
         updatedAt: now,
       };
       await this.#repository.saveFlow(promoted);
-      return { flow: promoted, report };
+      return { flow: promoted, report: gate.report };
     });
   }
 }

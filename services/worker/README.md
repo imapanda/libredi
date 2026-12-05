@@ -2,8 +2,33 @@
 
 Moves messages through their lifecycle ([architecture](../../docs/architecture.md),
 [#85](https://github.com/imapanda/libredi/issues/85)). Today the service starts, answers its health
-check and stops cleanly; its pipeline (`src/pipeline`) is written and tested, and is wired into the
-service once the data model (#237), the archive (#229) and the translator (#254) are merged.
+check and stops cleanly; with a database (below) it runs the pipeline of `src/pipeline`.
+
+## Running it
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `LIBREDI_DATABASE_URL` | none | PostgreSQL with the schema of [`packages/db`](../../packages/db/README.md), as a login role member of `libredi_worker`. Without it the worker takes no job (its queues are in PostgreSQL) and says so; it only answers its health check |
+| `LIBREDI_TRANSLATOR_URL` | none | The translator service (#254). Without it, mappings run in the worker's process (`LocalTranslator`), with a warning |
+| `LIBREDI_ARCHIVE_DIR` | `/var/lib/libredi/archive` | The archive folder shared with the api and the connectors (the layout of #229 and of the Go connectors) |
+| `LIBREDI_FLOWS_DIR` | `/etc/libredi/flows` | One folder per flow, as `libredi convert` reads it (`flow.yaml`, its mappings and format), with a `deliver.yaml`: `endpoint` (the connectors' outbound endpoint) and, inbound, `acknowledgements.endpoint` |
+| `LIBREDI_FLOW_FOLDERS` | none | Database flow ids to flow folders: `1=orders-to-csv,2=csv-to-desadv`, until the api serves flows (#82) |
+| `LIBREDI_REGISTRIES_DIR` | none | The registries (JSON) of the EDIFACT directories the flows read and write |
+| `LIBREDI_WORKER_CONCURRENCY` | 4 | Jobs of the pipeline handled at the same time (ADR 12): as many consumers of `messages`, each with its own connection and heartbeat connection |
+| `LIBREDI_WORKER_BATCH` | 1 | Jobs each consumer reads at once; more than one leases jobs that wait behind the one in hand |
+
+With a database, it consumes `messages` (the pipeline, with `LIBREDI_WORKER_CONCURRENCY`
+consumers) and `worker_events` (results of deliveries, one consumer), each consumer on its own
+connection with a heartbeat connection for the leases, with the
+stores of `packages/db` (#318), whose functions are all the worker may call. On SIGTERM each
+consumer finishes the job in hand and hands the others back; a consumer whose database goes away
+stops the process, to be restarted. The queues are created by the migration `0011_queues.sql`.
+
+`src/runtime/runtime.test.ts` runs it on PostgreSQL (`scripts/test-database.sh`), as a login role
+of `libredi_worker`: an ORDERS recorded as the api's intake records it goes to `mapped` with one
+`transport.deliver` whose archived CSV is the reference flow's, then to `delivered` on the
+connectors' `transport.result`, every transition recorded under the worker's login role, and the
+worker stops cleanly.
 
 ## The pipeline of an inbound message
 
@@ -72,8 +97,9 @@ messages). A CONTRL from a partner is a message of its own, with a `contrl.recei
 - rejected, wholly or in part: `delivered` → `failed`, with the partner's reasons in plain words
   (the syntax error codes 0085, the segment and element at fault);
 - a CONTRL that only says it was received changes nothing;
-- the CONTRL itself is `validated` once read, and `failed` when it is not a CONTRL or names an
-  interchange that was not sent and delivered (nothing else is touched).
+- the CONTRL itself is `acknowledged` once read (`validated → acknowledged`, ADR 12), and
+  `failed` when it is not a CONTRL or names an interchange that was not sent and delivered
+  (nothing else is touched).
 
 The other way: an inbound interchange that asks for an acknowledgement (UNB 0031 = 1) gets its
 CONTRL in the `message.parse` step, whatever its check found: written by

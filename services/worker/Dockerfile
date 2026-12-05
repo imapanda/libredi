@@ -11,6 +11,8 @@ RUN npm install --global pnpm@12.15.0
 # Dependencies first, so that a source change does not reinstall them.
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY packages/alerts/package.json packages/alerts/
+COPY packages/db/package.json packages/db/
+COPY packages/archive/package.json packages/archive/
 COPY packages/edifact/package.json packages/edifact/
 COPY packages/erp-formats/package.json packages/erp-formats/
 COPY packages/lifecycle/package.json packages/lifecycle/
@@ -22,6 +24,9 @@ RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
     pnpm install --frozen-lockfile --filter @libredi/worker...
 
 COPY tsconfig.base.json ./
+COPY contracts contracts
+COPY packages/archive packages/archive
+COPY packages/db packages/db
 COPY packages/edifact packages/edifact
 COPY packages/erp-formats packages/erp-formats
 COPY packages/lifecycle packages/lifecycle

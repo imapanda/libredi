@@ -1,0 +1,203 @@
+import { createMemoryHistory } from "@tanstack/react-router";
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import axe from "axe-core";
+import { describe, expect, it } from "vitest";
+import { App } from "./App.tsx";
+import { MAPPINGS_MESSAGES } from "./features/mappings/messages.ts";
+import { LANGUAGES, type Language } from "./i18n/i18n.tsx";
+import { fakeApi } from "./test-api.ts";
+
+/*
+ * An automatic accessibility audit of every page of the console, in each language, with axe-core:
+ * names of controls and landmarks, roles and their states, headings, tables, labels of the forms,
+ * the language of the document. What it cannot judge is checked by a person (README of the
+ * service): contrast, which jsdom cannot compute without layout, and how a screen reader reads a
+ * page. The rules are those of WCAG 2.2 A and AA, and the best practices of axe.
+ */
+
+const RULES = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa", "best-practice"];
+
+async function audit(): Promise<string[]> {
+  const result = await axe.run(document.documentElement, {
+    runOnly: { type: "tag", values: RULES },
+    rules: {
+      // Needs the rendered layout, which jsdom does not have.
+      "color-contrast": { enabled: false },
+      "color-contrast-enhanced": { enabled: false },
+    },
+  });
+  return result.violations.flatMap((violation) =>
+    violation.nodes.map((node) => `${violation.id}: ${node.target.join(" ")}: ${violation.help}`),
+  );
+}
+
+function seed() {
+  const api = fakeApi();
+  const stamp = { createdAt: "2026-11-01T10:00:00.000Z", updatedAt: "2026-11-01T10:00:00.000Z" };
+  api.config.partners.push({
+    id: "1",
+    environment: "test",
+    name: "Retailer",
+    active: true,
+    identifiers: [],
+    ...stamp,
+  });
+  api.config.endpoints.push({
+    id: "2",
+    environment: "test",
+    partnerId: "1",
+    name: "erp drop",
+    kind: "sftp-folder",
+    settings: { folder: "/in" },
+    enabled: true,
+    ...stamp,
+  });
+  api.config.mappings.push({
+    id: "7",
+    name: "orders in",
+    latestVersion: 2,
+    createdAt: stamp.createdAt,
+  });
+  api.addMessage({ fileName: "orders.edi" });
+  api.addMessage({ fileName: "again.edi", state: "duplicate" });
+  return api;
+}
+
+const PAGES: {
+  path: string;
+  heading: (t: (typeof LANGUAGES)[Language]) => string;
+  form?: keyof (typeof LANGUAGES)["en"];
+}[] = [
+  { path: "/", heading: (t) => t["nav.dashboard"] },
+  { path: "/messages", heading: (t) => t["nav.messages"] },
+  { path: "/partners", heading: (t) => t["nav.partners"], form: "partners.new" },
+  { path: "/endpoints", heading: (t) => t["nav.endpoints"], form: "endpoints.new" },
+  { path: "/flows", heading: (t) => t["nav.flows"], form: "flows.new" },
+  { path: "/tokens", heading: (t) => t["nav.tokens"] },
+];
+
+async function signIn(language: Language, role: "admin" | "viewer", path: string) {
+  const t = LANGUAGES[language];
+  const api = seed();
+  const history = createMemoryHistory({ initialEntries: [path] });
+  render(<App baseUrl="/api" fetch={api.fetch} history={history} language={language} />);
+  const user = userEvent.setup();
+  await user.type(screen.getByLabelText(t["login.token"]), api.add("someone", role));
+  await user.click(screen.getByRole("button", { name: t["login.submit"] }));
+  return { api, user };
+}
+
+/** Waits until every query has answered: no loading status is left. */
+async function settled() {
+  await waitFor(() =>
+    expect(
+      screen.queryAllByRole("status").filter((status) => /…/.test(status.textContent ?? "")),
+    ).toEqual([]),
+  );
+}
+
+describe.each(Object.keys(LANGUAGES) as Language[])("accessibility, %s", (language) => {
+  const t = LANGUAGES[language];
+
+  it("the sign-in page", async () => {
+    const api = seed();
+    render(
+      <App baseUrl="/api" fetch={api.fetch} history={createMemoryHistory()} language={language} />,
+    );
+    await screen.findByRole("heading", { level: 2, name: t["login.title"] });
+    expect(document.documentElement.lang).toBe(language);
+    expect(await audit()).toEqual([]);
+  });
+
+  it.each(PAGES)("$path, for an administrator", async ({ path, heading, form }) => {
+    const { user } = await signIn(language, "admin", path);
+    await screen.findByRole("heading", { level: 1, name: heading(t) });
+    await settled();
+    expect(await audit()).toEqual([]);
+    if (form !== undefined) {
+      await user.click(await screen.findByRole("button", { name: t[form] }));
+      expect(await audit()).toEqual([]);
+    }
+  });
+
+  it.each(PAGES)("$path, for a viewer", async ({ path, heading }) => {
+    await signIn(language, "viewer", path);
+    await screen.findByRole("heading", { level: 1, name: heading(t) });
+    await settled();
+    expect(await audit()).toEqual([]);
+  });
+
+  it("the detail of a message, with its file segment by segment", async () => {
+    const api = seed();
+    const id = api.addMessage({ fileName: "detail.edi" }, "UNB+UNOC:3+A+B'UNZ+0+1'");
+    const history = createMemoryHistory({ initialEntries: [`/messages/${id}`] });
+    render(<App baseUrl="/api" fetch={api.fetch} history={history} language={language} />);
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText(t["login.token"]), api.add("someone", "viewer"));
+    await user.click(screen.getByRole("button", { name: t["login.submit"] }));
+    await screen.findByRole("heading", { level: 1, name: "detail.edi" });
+    await screen.findByRole("table", { name: t["message.raw"] });
+    expect(await audit()).toEqual([]);
+  });
+
+  it("the mapping editor: a mapping, its preview, a field with an error", async () => {
+    const m = MAPPINGS_MESSAGES[language];
+    const api = seed();
+    const history = createMemoryHistory({ initialEntries: ["/mappings"] });
+    render(<App baseUrl="/api" fetch={api.fetch} history={history} language={language} />);
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText(t["login.token"]), api.add("someone", "viewer"));
+    await user.click(screen.getByRole("button", { name: t["login.submit"] }));
+    await screen.findByRole("heading", { level: 1, name: t["nav.mappings"] });
+    expect(await audit()).toEqual([]);
+
+    await user.click(screen.getByRole("button", { name: m["mappings.file.example"] }));
+    await screen.findByText(m["mappings.preview.pass"], {}, { timeout: 3000 });
+    expect(await audit()).toEqual([]);
+
+    await user.click(
+      screen.getByRole("button", { name: m["mappings.edit"].replace("{field}", "rows.unit") }),
+    );
+    const expression = screen.getByLabelText(m["mappings.editor.expression"]);
+    await user.clear(expression);
+    await user.type(expression, "quantity.unit +");
+    expect(expression.getAttribute("aria-invalid")).toBe("true");
+    expect(await audit()).toEqual([]);
+  }, 10_000);
+
+  it("a created token, shown once", async () => {
+    const { user } = await signIn(language, "admin", "/tokens");
+    await screen.findByRole("table");
+    await user.type(screen.getByLabelText(t["tokens.create.name"]), "erp import");
+    await user.click(screen.getByRole("button", { name: t["tokens.create.submit"] }));
+    await screen.findByRole("heading", { name: t["tokens.created.title"] });
+    expect(await audit()).toEqual([]);
+  });
+
+  it.each(PAGES.slice(1))("$path, when its data cannot be loaded", async ({ path, heading }) => {
+    const api = seed();
+    // A 400 is not retried: the page shows its error at once.
+    api.setFailing(400);
+    const history = createMemoryHistory({ initialEntries: [path] });
+    render(<App baseUrl="/api" fetch={api.fetch} history={history} language={language} />);
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText(t["login.token"]), api.add("someone", "admin"));
+    await user.click(screen.getByRole("button", { name: t["login.submit"] }));
+    await screen.findByRole("heading", { level: 1, name: heading(t) });
+    await screen.findAllByRole("alert");
+    expect(await audit()).toEqual([]);
+  });
+
+  it("the console when the API cannot be reached", async () => {
+    const api = seed();
+    sessionStorage.setItem("libredi.token", api.add("someone", "viewer"));
+    api.setOffline(true);
+    render(
+      <App baseUrl="/api" fetch={api.fetch} history={createMemoryHistory()} language={language} />,
+    );
+    await screen.findByRole("alert");
+    expect(await audit()).toEqual([]);
+    sessionStorage.clear();
+  });
+});

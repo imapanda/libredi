@@ -1,0 +1,147 @@
+# yaml-language-server: $schema=../../../contracts/mapping/mapping.schema.json
+formatVersion: 1
+name: Supplier despatch advices (EDIFACT DESADV D.96A) to canonical despatch advice
+description: >-
+  Reads the DESADV a fictitious supplier sends before the goods arrive and builds the canonical
+  despatch advice: the dates, the order delivered, the parties, the lines and, per hierarchy level
+  (CPS), the package with its SSCC and the lines it holds.
+version: 1
+flow:
+  direction: inbound
+  message:
+    syntax: edifact
+    type: DESADV
+    version: D.96A
+  canonical:
+    documentType: despatchAdvice
+    schemaVersion: 1
+lookups:
+  packageTypes:
+    PX: pallet
+    CT: carton
+  referenceTypes:
+    ON: order
+fields:
+  documentType:
+    expression: '"despatchAdvice"'
+  schemaVersion:
+    expression: "1"
+  documentNumber:
+    expression: BGM.e2
+  issueDate:
+    expression: >-
+      ($d := DTM[e1.c1 = "137"].e1.c2;
+      $d ? $substring($d, 0, 4) & "-" & $substring($d, 4, 2) & "-" & $substring($d, 6, 2))
+    note: >-
+      The supplier sends the date and time of the message (format 203) without a time zone; the
+      canonical document needs an offset for a time, so only the date is kept.
+  despatchDate:
+    expression: >-
+      ($d := DTM[e1.c1 = "124"].e1.c2;
+      $d ? $substring($d, 0, 4) & "-" & $substring($d, 4, 2) & "-" & $substring($d, 6, 2))
+    note: >-
+      124, the date of the despatch note: D.96A has no code for the despatch date itself (11 came
+      with later directories, and EANCOM adds it to D.96A).
+  estimatedDeliveryDate:
+    expression: >-
+      ($d := DTM[e1.c1 = "132"].e1.c2;
+      $d ? $substring($d, 0, 4) & "-" & $substring($d, 4, 2) & "-" & $substring($d, 6, 2))
+  parties:
+    fields:
+      supplier:
+        fields:
+          gln: { expression: 'SG2.NAD[e1 = "SU"].e2.c1' }
+      buyer:
+        fields:
+          gln: { expression: 'SG2.NAD[e1 = "BY"].e2.c1' }
+      shipTo:
+        fields:
+          gln: { expression: 'SG2.NAD[e1 = "DP"].e2.c1' }
+  references:
+    forEach: SG1.RFF
+    fields:
+      type:
+        expression: '$lookup($lookups.referenceTypes, e1.c1) ?? $error("unknown reference " & e1.c1)'
+      value:
+        expression: e1.c2
+  lines:
+    forEach: SG10.SG15
+    fields:
+      lineNumber:
+        expression: $number(LIN.e1)
+      product:
+        fields:
+          gtin: { expression: 'LIN.e3[c2 = "EN"].c1' }
+      quantity:
+        fields:
+          value: { expression: 'QTY.e1[c1 = "12"].c2' }
+          unit: { expression: 'QTY.e1[c1 = "12"].c3' }
+  packages:
+    forEach: SG10
+    note: >-
+      The supplier sends one package per hierarchy level (CPS), and the lines of that level are its
+      contents: one pallet of lines, or one carton.
+    fields:
+      type:
+        expression: >-
+          $lookup($lookups.packageTypes, SG11[0].PAC.e3.c1)
+          ?? $error("unknown package type " & SG11[0].PAC.e3.c1)
+      sscc:
+        expression: 'SG11[0].SG13.SG14.GIN[e1 = "BJ"].e2.c1'
+      contents:
+        forEach: SG15
+        fields:
+          lineNumber: { expression: $number(LIN.e1) }
+          quantity:
+            fields:
+              value: { expression: 'QTY.e1[c1 = "12"].c2' }
+              unit: { expression: 'QTY.e1[c1 = "12"].c3' }
+fixtures:
+  - name: one pallet of two lines
+    input:
+      BGM: { e1: { c1: "351" }, e2: DES-0001, e3: "9" }
+      DTM:
+        - { e1: { c1: "137", c2: "203010200900", c3: "203" } }
+        - { e1: { c1: "124", c2: "20301020", c3: "102" } }
+      SG1:
+        - RFF: { e1: { c1: ON, c2: PO-0001 } }
+      SG2:
+        - NAD: { e1: SU, e2: { c1: "9520000000035", c3: "9" } }
+        - NAD: { e1: BY, e2: { c1: "9520000000011", c3: "9" } }
+      SG10:
+        - CPS: { e1: "1" }
+          SG11:
+            - PAC: { e1: "1", e3: { c1: PX } }
+              SG13:
+                - PCI: { e1: "30" }
+                  SG14: [{ GIN: { e1: BJ, e2: { c1: "395200000000000012" } } }]
+          SG15:
+            - LIN: { e1: "1", e3: { c1: "9520000010010", c2: EN } }
+              QTY: [{ e1: { c1: "12", c2: "48", c3: PCE } }]
+            - LIN: { e1: "2", e3: { c1: "9520000010027", c2: EN } }
+              QTY: [{ e1: { c1: "12", c2: "24", c3: PCE } }]
+    expected:
+      documentType: despatchAdvice
+      schemaVersion: 1
+      documentNumber: DES-0001
+      issueDate: "2030-10-20"
+      despatchDate: "2030-10-20"
+      parties:
+        supplier: { gln: "9520000000035" }
+        buyer: { gln: "9520000000011" }
+      references: [{ type: order, value: PO-0001 }]
+      lines:
+        - lineNumber: 1
+          product: { gtin: "9520000010010" }
+          quantity: { value: "48", unit: PCE }
+        - lineNumber: 2
+          product: { gtin: "9520000010027" }
+          quantity: { value: "24", unit: PCE }
+      packages:
+        - type: pallet
+          sscc: "395200000000000012"
+          contents:
+            - lineNumber: 1
+              quantity: { value: "48", unit: PCE }
+            - lineNumber: 2
+              quantity: { value: "24", unit: PCE }

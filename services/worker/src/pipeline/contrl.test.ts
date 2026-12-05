@@ -159,7 +159,11 @@ describe("acknowledgements (CONTRL) of what the worker sent", () => {
     const sent = await sentAndDelivered();
     const contrl = await receiveContrl(partnerContrl(sent.edifact));
     expect(history(sent.id)?.slice(-1)).toEqual(["delivered>acknowledged"]);
-    expect(history(contrl)).toEqual(["received>parsed", "parsed>validated"]);
+    expect(history(contrl)).toEqual([
+      "received>parsed",
+      "parsed>validated",
+      "validated>acknowledged",
+    ]);
   });
 
   it("recognises a CONTRL that comes with the first job of any received file, as the intake sends it", async () => {
@@ -170,7 +174,7 @@ describe("acknowledgements (CONTRL) of what the worker sent", () => {
     await send("message.parse", id, fileSha256);
     await drain();
     expect(history(sent.id)?.slice(-1)).toEqual(["delivered>acknowledged"]);
-    expect(history(id)).toEqual(["received>parsed", "parsed>validated"]);
+    expect(history(id)).toEqual(["received>parsed", "parsed>validated", "validated>acknowledged"]);
   });
 
   it("fails a delivered message the partner rejects, with its reasons in plain words", async () => {

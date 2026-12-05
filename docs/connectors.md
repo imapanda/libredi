@@ -21,8 +21,11 @@ the file: each is `{"env": "NAME"}` or `{"file": "/run/secrets/name"}`.
 | `database` | PostgreSQL with pgmq: leases shared by the replicas, and the `transport.deliver` queue. Without it, leases hold in one process only: run a single replica |
 | `archiveDir` | The shared archive volume, with the layout of `@libredi/archive` |
 | `intake` | `url`, `token` (an operator API token) and `environment` of the api, whose `POST /messages/archived` records received files. Required when an endpoint polls |
+| `certificateCheck` | `interval` (12 h by default) or `off`, and the `environment` (`test` or `production`) and `consoleUrl` every alert names: the checks of certificates and host keys, below |
 | `sftpGateway` | The hook SFTPGo's upload action calls, served at `/hooks/sftpgo/upload`: `username` and `password` (a secret reference) of the action's HTTP basic credentials, and `partners`, the partner id of each SFTPGo user. Needs `intake` ([SFTP gateway](sftp-gateway.md)) |
 | `deliver` | Takes `transport.deliver` jobs from `queue` (`connectors_deliver` by default) with `concurrency` workers. Needs `database`. The queues (`connectors_deliver`, its `_dlq`, and `worker_events` for the results) are created by the database migrations; the service checks they exist at start-up and stops with their names if not |
+| `connectionTest` | `allowedDirs`: the folders the connection test may read files from (secrets, CA bundles, known hosts) and test as drop folders, `/run/secrets` only when absent; `allowedEnvPrefixes`: prefixes of the environment variables it may read besides those the endpoints use ([testing an endpoint](#testing-an-endpoint)) |
+| `egress` | `allow`: the internal destinations endpoints may reach, as CIDRs, addresses or host names ([outbound destinations](#outbound-destinations)) |
 | `endpoints` | The endpoints, below |
 
 ## Endpoints
@@ -35,7 +38,7 @@ optionally a `partner` id passed to the intake.
 | `sftp`, `ftp` | `poll`: `interval`, `dir`, `pattern`, `moveTo` | with `push`: `dir` |
 | `folder` | `poll`: `interval` (the folder's own `pattern`, pickup mode, done and error folders) | when it has no `poll` |
 | `imap` | `poll`: `interval` (allowed senders, mailboxes) | no |
-| `smtp` | no | to `to`, with `subject` |
+| `smtp` | no | to `to`, with `subject`, as an attachment or as the body (`body`, below) |
 | `webhook` | no (inbound webhooks go through the api) | signed POST |
 
 Durations are strings such as `"30s"` or `"2m"`.
@@ -51,6 +54,12 @@ checks that the archive holds the object with that size. The idempotency key is
 removing it) gives one message. Only then is the remote file removed or moved, the
 drop-folder file moved to `done/`, or the mail flagged.
 
+The pollers and the SFTP gateway hook record files through one client
+(`services/connectors/internal/intake`), built on the Go client generated from
+`contracts/openapi/api.yaml`, so the request, the headers (bearer token, `traceparent`) and the
+reading of the answers are written once: a 4xx other than 408 and 429 is a refusal that retrying
+will not change (422: the object is missing or of another size), anything else is tried again.
+
 ## Files out
 
 The api or the worker enqueues a `transport.deliver` job
@@ -64,6 +73,48 @@ dead-lettered at once. Retries do not duplicate: the SFTP and FTP pushes and the
 folder find the same bytes already there; webhooks carry the message id as
 `Idempotency-Key`; mails carry a Message-ID derived from it.
 
+An `smtp` endpoint sends the file as an attachment by default (`"body": "attachment"`),
+which suits EDI files: the subject is the endpoint's `subject`, or else the file name.
+With `"body": "inline-text"` the file **is** the mail, a single `text/plain` part in
+UTF-8: that is how alerts reach a mailbox, the worker archiving the text of the alert
+under its subject followed by `.txt`. The subject is the endpoint's `subject`, or else the
+file name without `.txt`. The file must be UTF-8 text of at most 256 KiB, with no control
+character but tab, line feed, carriage return and form feed; any other file fails at once,
+without a retry, with the code `NOT_TEXT`.
+
+## Outbound destinations
+
+A configured address (an SFTP or FTP host, a mail server, a webhook URL) must not become a
+way into the internal network: every connection the endpoints open goes through one
+destination guard, `services/connectors/internal/egress`, and so do the certificate checks
+and the connection test (`POST /v1/endpoints/test`), which answers `DESTINATION_FORBIDDEN`
+at its `tcp` step. The guard is on from start-up, with or without a configuration file.
+The api intake and the database are internal by design and do not go through it.
+
+The guard refuses by default the loopback (`127.0.0.0/8`, `::1`), private (RFC 1918
+`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, carrier-grade NAT `100.64.0.0/10`, ULA
+`fc00::/7`), link-local (`169.254.0.0/16`, `fe80::/10`) and cloud metadata
+(`169.254.169.254`, `fd00:ec2::254`) addresses, and the unspecified, documentation,
+benchmarking, multicast and reserved ones. IPv4-mapped and NAT64 (`64:ff9b::/96`)
+addresses are checked as the IPv4 address they reach.
+
+The check runs in `net.Dialer.Control`, on the address the connection is about to be made
+to, after name resolution: a name that resolves to a public address when it is configured
+and to an internal one at delivery time (DNS rebinding) is refused just the same. Webhooks
+never follow redirects. A refused connection is not retried: the delivery fails at once
+with the code `DESTINATION_FORBIDDEN` and a generic text that does not tell which address
+the name resolved to.
+
+To reach an ERP or a partner over a private network, list it under `egress.allow`:
+
+```json
+"egress": { "allow": ["10.20.0.0/16", "192.168.1.10", "erp.internal"] }
+```
+
+A CIDR or an address opens that network whatever name leads to it; a host name is trusted
+whatever it resolves to, so name only hosts whose DNS you control. An invalid entry stops
+the start-up like any other configuration error.
+
 ## Results
 
 When a delivery job ends, delivered or given up on, the service sends a
@@ -74,9 +125,100 @@ that lost the job's lease sends none. The envelope names the message; the payloa
 the `deliveryId` (the id of the `transport.deliver` job in its queue), the file delivered
 (`archiveSha256`), the outcome (`delivered` or `failed`), the time and the attempt. A
 failure has a code (`UNKNOWN_ENDPOINT`, `INVALID_JOB`, `FILE_UNAVAILABLE`, `CONFLICT`,
-`REJECTED`, `UNREACHABLE`, `WORKER_STOPPED`) and a generic text: no data from the file or
-the partner's answer, which stays in the debug logs. A job given back for a retry has no
-result yet.
+`DESTINATION_FORBIDDEN`, `NOT_TEXT`, `REJECTED`, `UNREACHABLE`, `WORKER_STOPPED`) and a
+generic text: no data from the file or the partner's answer, which stays in the debug logs.
+A job given back for a retry has no result yet.
+
+## Certificates and host keys
+
+Every 12 hours (`certificateCheck.interval`; `certificateCheck.off` turns it off), under a
+lease so that one replica checks, the service connects to each endpoint without logging
+in and reads:
+
+- the TLS certificate of FTPS servers (explicit or implicit), webhook receivers (HTTPS)
+  and mail servers (SMTP and IMAP, STARTTLS or implicit TLS), verified as a real
+  connection verifies it: it alerts **30, 7 and 1 days** before the certificate expires
+  (once per certificate and threshold), when it has expired, and when it is not trusted
+  (unknown authority, wrong name);
+- the SSH host key of SFTP servers, compared with the pinned one: a different key alerts
+  once, since the transfers already refuse it.
+
+An endpoint that cannot be reached is logged, not alerted: its polls and deliveries
+already fail. The alerts use the envelope of `contracts/alerts` (`type: libredi.alert`,
+`version`, a stable `id`, `kind`, `environment`, `since`, `summary`) with an endpoint as
+subject (`endpointId`, `notAfter`, `daysLeft`, `hostKeyFingerprint`, a `link` to the
+endpoint in the console) and the kinds
+`certificate-expiring`, `certificate-expired`, `certificate-untrusted` and
+`host-key-changed`; they are written as error log lines until
+the alerts of the platform take endpoint incidents. `libredi_connector_certificate_days_left`
+gives the days left per endpoint.
+
+## Observability
+
+The connectors follow the conventions of the TypeScript services (`docs/observability.md`):
+
+- **Logs**: one JSON object per line, `time`, `level`, `msg` and `service` first, then
+  `traceId`, `spanId`, `messageId` and `correlationId` for the work of a job (read from its
+  envelope) or of a received file (a new trace). `LOG_LEVEL` is `debug`, `info` (default),
+  `warn` or `error`. An error is logged by its kind only (`errorName`, `errorCode`); its
+  text, which can quote a partner's file or answer, is written at the debug level only.
+- **Traces**: a job continues the trace of its `traceparent`; the `transport.result` it
+  sends carries a span of the same trace; a received file starts a trace, sent to the
+  intake as a `traceparent` header.
+- **Metrics**: set `METRICS_PORT` and `GET /metrics` answers there, in the Prometheus text
+  format, on a port of its own.
+
+| Metric | Type | Labels |
+| --- | --- | --- |
+| `libredi_jobs_total` | counter | `queue`, `type`, `outcome` (`succeeded`, `retried`, `dead_lettered`) |
+| `libredi_job_duration_seconds` | histogram | `queue`, `type` |
+| `libredi_job_wait_seconds` | histogram | `queue`, `type` |
+| `libredi_queue_depth` | gauge | `queue` (read every 15 s) |
+| `libredi_queue_oldest_message_age_seconds` | gauge | `queue` |
+| `libredi_connector_files_received_total` | counter | `endpoint` |
+| `libredi_connector_files_delivered_total` | counter | `endpoint` |
+| `libredi_connector_poll_errors_total` | counter | `endpoint` |
+| `process_uptime_seconds`, `process_resident_memory_bytes`, `go_goroutines`, `go_heap_inuse_bytes` | gauge | |
+
+`endpoint` is the name from the configuration, never a value a partner sends; a job type
+that does not match the envelope's pattern is counted as `unknown`. Each metric keeps at
+most 1000 label sets and counts the others in `libredi_metric_series_dropped_total`.
+
+## Testing an endpoint
+
+The console's "test the connection" button goes through the api, which calls the
+connectors' `POST /v1/endpoints/test` ([contract](../contracts/openapi/connectors.yaml)) on
+the internal network, with the deployment's shared service secret as a bearer token: set
+`CONNECTORS_API_SECRET`, or `CONNECTORS_API_SECRET_FILE` for a mounted secret, in both
+services. Without it, the route refuses every call.
+
+The request is the endpoint's kind and settings, secrets by reference, plus `write` to
+also check the right to write. The connectors run the steps a transfer would, and stop at
+the first failure: `dns`, `tcp`, then `tls` (certificate trusted, its expiry and days
+left) or `ssh-host-key` (the fingerprint presented, against the pinned one),
+`authentication`, `list` (the number of files, never their names), and `write` (a
+`.libredi-test-*` file created then removed). Each step has its duration and, when it
+fails, a code and a generic message; the whole test takes at most 10 seconds. Webhook
+endpoints are only checked up to TLS: a test request would reach the ERP as a delivery.
+The SFTP gateway's folders and AS2 cannot be tested from the connectors.
+
+The request comes from the api, but the connectors do not trust the paths in it: every
+file it names (a secret by `file`, a `caFile`, a `knownHostsFile`) and the folder of a
+`local-folder` test must lie under one of `connectionTest.allowedDirs`, once the symbolic
+links are resolved (`/run/secrets` only, without the setting). Anything else is refused
+with a 400 that is the same whether the path exists or not, so that a request can neither
+read a file elsewhere on the host nor learn that it exists. A link inside an allowed
+folder that points outside is refused too, and so is a path with ".." anywhere in it.
+
+A secret by environment variable (`{"env": "NAME"}`) is read only if an endpoint of the
+loaded configuration already uses that variable, so that testing an existing endpoint
+needs no setting, or if it starts with one of `connectionTest.allowedEnvPrefixes` (none by
+default), to test an endpoint before it is configured, for example `["LIBREDI_ENDPOINT_"]`.
+The variables of the service itself are always refused, whatever the lists say:
+`LIBREDI_DATABASE_URL`, `DATABASE_URL`, `PG*` and `CONNECTORS_API_SECRET*`. Without this, a
+request could send the database URL or the service secret, as a password, to a server it
+names. A refused variable is never read; the 400 is the same whether it is set or not, and
+no value is ever logged.
 
 ## Stopping
 

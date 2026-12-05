@@ -22,10 +22,16 @@ export const Role = z.enum(["viewer", "operator", "admin"]);
 
 const DateTime = z.iso.datetime();
 
+const TokenEnvironments = z
+  .array(z.enum(["test", "production"]))
+  .min(1)
+  .max(2);
+
 export const ApiToken = z.strictObject({
   id: z.string(),
   name: z.string(),
   role: Role,
+  environments: TokenEnvironments,
   createdAt: DateTime,
   expiresAt: DateTime.nullable(),
   revokedAt: DateTime.nullable(),
@@ -37,6 +43,7 @@ export const NewApiToken = z.strictObject({
   name: z.string().min(1).max(100),
   role: Role,
   expiresInDays: z.int().min(1).max(3650).optional(),
+  environments: TokenEnvironments.optional(),
 });
 
 export const CreatedApiToken = z.strictObject({ token: ApiToken, secret: z.string() });
@@ -98,6 +105,7 @@ export const PartnerIdentifier = z.strictObject({
 });
 export const Partner = z.strictObject({
   id: z.string(),
+  environment: z.string(),
   name: z.string(),
   active: z.boolean(),
   identifiers: z.array(PartnerIdentifier),
@@ -248,6 +256,115 @@ export const PromotionReport = z.strictObject({
 });
 export const PromotionResult = z.strictObject({ flow: Flow, report: PromotionReport });
 
+const Minutes = z.int().min(1).max(10080).nullable();
+
+export const AlertChannelView = z.discriminatedUnion("type", [
+  z.strictObject({ type: z.literal("email"), to: z.array(z.string()) }),
+  z.strictObject({ type: z.literal("webhook"), url: z.string(), secretSet: z.boolean() }),
+]);
+export const AlertChannelInput = z.discriminatedUnion("type", [
+  z.strictObject({ type: z.literal("email"), to: z.array(z.string().max(254)).min(1).max(20) }),
+  z.strictObject({
+    type: z.literal("webhook"),
+    url: z.string().max(2000),
+    secret: z.string().min(32).max(200).optional(),
+  }),
+]);
+export const AlertSettingsView = z.strictObject({
+  environment: z.enum(["test", "production"]),
+  failed: z.boolean(),
+  stuckAfterMinutes: Minutes,
+  acknowledgementWithinMinutes: Minutes,
+  consoleUrl: z.string(),
+  channels: z.array(AlertChannelView),
+});
+export const AlertSettingsUpdate = z.strictObject({
+  failed: z.boolean(),
+  stuckAfterMinutes: Minutes,
+  acknowledgementWithinMinutes: Minutes,
+  consoleUrl: z.string().max(2000),
+  channels: z.array(AlertChannelInput).max(10),
+});
+export const AlertTestResult = z.strictObject({ id: z.string(), channels: z.int().min(1) });
+const UsageCounters = {
+  received: z.int().min(0),
+  duplicates: z.int().min(0),
+  delivered: z.int().min(0),
+  failed: z.int().min(0),
+  archivedBytes: z.int().min(0),
+  translationMs: z.int().min(0),
+  translations: z.int().min(0),
+};
+export const UsageRow = z.strictObject({
+  day: z.string(),
+  environment: z.string(),
+  direction: z.enum(["inbound", "outbound"]),
+  ...UsageCounters,
+});
+export const UsageReport = z.strictObject({
+  from: z.string(),
+  to: z.string(),
+  rows: z.array(UsageRow),
+  totals: z.strictObject(UsageCounters),
+});
+
+export const EndpointTestStep = z.strictObject({
+  step: z.enum(["dns", "tcp", "tls", "ssh-host-key", "authentication", "list", "write"]),
+  ok: z.boolean(),
+  durationMs: z.int().min(0),
+  code: z
+    .string()
+    .regex(/^[A-Z][A-Z0-9_]{0,63}$/)
+    .optional(),
+  message: z.string().max(300).optional(),
+  certificateNotAfter: DateTime.optional(),
+  daysLeft: z.int().optional(),
+  hostKeyFingerprint: z.string().optional(),
+  fileCount: z.int().min(0).optional(),
+});
+export const EndpointTestResult = z.strictObject({
+  ok: z.boolean(),
+  durationMs: z.int().min(0),
+  steps: z.array(EndpointTestStep),
+});
+
+export const AuditAction = z.enum([
+  "token.create",
+  "token.revoke",
+  "partner.create",
+  "partner.update",
+  "endpoint.create",
+  "endpoint.update",
+  "endpoint.test",
+  "mapping.create",
+  "mapping-version.create",
+  "flow.create",
+  "flow.update",
+  "flow.promote",
+  "alert-settings.save",
+  "alert-settings.test",
+  "mcp.call",
+]);
+export const AuditVia = z.enum(["api", "console", "mcp"]);
+export const AuditEntry = z.strictObject({
+  id: z.string(),
+  at: DateTime,
+  tokenId: z.string(),
+  tokenName: z.string(),
+  role: Role,
+  via: AuditVia,
+  action: AuditAction,
+  environment: z.string().nullable(),
+  targetType: z.string(),
+  targetId: z.string(),
+  outcome: z.enum(["success", "refused", "error"]),
+  details: JsonObject,
+});
+export const AuditList = z.strictObject({
+  items: z.array(AuditEntry),
+  nextCursor: z.string().nullable(),
+});
+
 export const ValidationIssue = z.strictObject({
   location: z.enum(["body", "querystring", "params", "headers"]),
   path: z.string().optional(),
@@ -308,4 +425,17 @@ export const COMPONENTS = {
   MappingCheck,
   PromotionReport,
   PromotionResult,
+  AlertChannelView,
+  AlertChannelInput,
+  AlertSettingsView,
+  AlertSettingsUpdate,
+  AlertTestResult,
+  EndpointTestResult,
+  EndpointTestStep,
+  AuditAction,
+  AuditVia,
+  AuditEntry,
+  AuditList,
+  UsageRow,
+  UsageReport,
 } as const;

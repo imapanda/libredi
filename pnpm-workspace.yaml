@@ -7,36 +7,39 @@ packages:
 # One place to pin the version of every tool shared by several packages.
 # Packages refer to them with "catalog:" so they cannot drift apart.
 catalog:
-  "@biomejs/biome": 2.5.15
-  "@electric-sql/pglite": 0.5.17
+  "@aws-sdk/client-s3": 3.1179.0
+  "@biomejs/biome": 2.6.9
+  "@electric-sql/pglite": 0.6.1
   "@fastify/rate-limit": 11.3.0
   "@modelcontextprotocol/client": 2.4.0
   "@modelcontextprotocol/server": 2.4.0
-  "@seriousme/openapi-schema-validator": 2.11.0
-  "@tanstack/react-query": 5.108.2
+  "@seriousme/openapi-schema-validator": 2.12.0
+  "@tanstack/react-query": 5.108.4
   "@tanstack/react-router": 1.170.46
   "@testing-library/dom": 10.4.2
   "@testing-library/react": 16.3.3
   "@testing-library/user-event": 14.6.13
-  "@types/node": 26.6.5
+  "@types/node": 26.6.11
   "@types/pg": 8.23.1
-  "@types/react": 19.3.0
+  "@types/react": 19.3.3
   "@types/react-dom": 19.3.0
   "@vitejs/plugin-react": 6.3.0
   ajv: 8.20.0
+  axe-core: 4.14.1
   ajv-formats: 3.0.1
   esbuild: 0.28.2
-  fast-check: 4.10.2
+  fast-check: 4.11.0
   fastify: 5.12.8
   jsdom: 31.0.1
   json-schema-to-typescript: 16.0.0
   jsonata: 2.2.2
+  pdfjs-dist: 6.5.438
   pg: 8.23.1
-  react: 19.1.10
-  react-dom: 19.1.10
+  react: 19.3.1
+  react-dom: 19.3.1
   typescript: 7.0.2
-  vite: 8.3.8
-  vitest: 4.1.12
+  vite: 8.4.0
+  vitest: 5.1.2
   yaml: 2.9.1
   zod: 4.6.7
 
@@ -47,3 +50,7 @@ engineStrict: true
 savePrefix: ""
 allowBuilds:
   esbuild: false
+# pdfjs-dist (packages/mcp-local) only extracts text: its optional native canvas, for rendering
+# pages, is not installed.
+ignoredOptionalDependencies:
+  - "@napi-rs/canvas"

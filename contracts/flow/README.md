@@ -1,0 +1,64 @@
+# Flow
+
+A flow says how a file goes from a partner to the ERP, or back: the
+[mappings](../mapping/README.md) it chains, the [ERP format](../erp-formats/README.md) on the other
+side, the EDIFACT message, and, outbound, the envelope of the interchanges it writes. The format
+is a YAML file described by [`flow.schema.json`](flow.schema.json) (JSON Schema 2020-12); the
+reference flows of [`examples/flows`](../../examples/README.md) are its examples, and
+`libredi convert` reads it.
+
+| Key | Content |
+| --- | --- |
+| `formatVersion` | Always `1` for now. |
+| `name`, `description` | What the flow is for. |
+| `mappings` | The mapping files, in the order they run (below). |
+| `format` | The ERP format file: CSV or fixed width both ways, JSON and XML written only. |
+| `message` | `agency` (default `UN`) and `associationCode` of UNH; the type and version are those of the partner mapping. |
+| `envelope` | Outbound only: `syntax` (`identifier` UNOA to UNOW, which is also the character set, and `version` 3 or 4), `sender` and `recipient` (`id`, `qualifier`, `routingAddress`), and optionally `applicationReference`, `acknowledgementRequest`, `test`, `una`, `lineBreak`. |
+| `fixtures` | Files a conversion reads and the files it must give, byte for byte. |
+
+Paths are relative to the flow file.
+
+## The chain
+
+`mappings` has one **partner mapping**, between the EDIFACT message and a canonical document,
+and around it **ERP mappings**, between the canonical document and what the ERP format reads or
+writes:
+
+```text
+inbound:  EDIFACT → partner mapping → canonical document → [ERP mappings] → format writes
+outbound: format reads → [ERP mappings] → canonical document → partner mapping → EDIFACT
+```
+
+A flow is checked when it is loaded, so that one that cannot work is refused before it converts
+anything:
+
+- one partner mapping, first in an inbound flow and last in an outbound one; the ERP mappings go
+  the other way, and all are about the same canonical document type;
+- the ERP mapping next to the format is about the syntax of the format (`csv`, `fixed-width`...),
+  and, inbound, gives every top-level property the format writes;
+- with no ERP mapping, the format reads or writes the canonical document itself: every top-level
+  property it names is one of that document;
+- an inbound flow has no envelope, and an outbound one has one; the fixtures give the files the
+  direction asks for, and outbound, the `reference` and `preparedAt` they were built with.
+
+What a reading ERP mapping expects of the documents a format reads is not checked: an expression
+can read anything.
+
+## In the database
+
+Flows are configuration of the api service from M3. The record of a flow (`api.flows` and
+`api.flow_mappings` in the data model, draft PR #237) says the same as this file, with the
+references a database has instead of paths:
+
+| File | Record |
+| --- | --- |
+| the folder of the flow | the environment and the partner (`environment_id`, `partner_id`) |
+| `mappings` | `flow_mappings`: a mapping version per position, in the same order |
+| the partner mapping's `flow` | `direction`, `message_type`, `message_version` |
+| `message.associationCode` | `association_code` |
+| `format`, `envelope` | `settings` |
+| `fixtures` | not stored: a version is promoted when the fixtures of its mappings pass |
+
+The interchange reference and the time of preparation are given at each conversion in a file; in
+the database they come from the numbering of the partner (`api.allocate_reference`).

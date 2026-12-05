@@ -3,8 +3,9 @@ import type { PGlite } from "@electric-sql/pglite";
 import Ajv2020 from "ajv/dist/2020.js";
 import fc from "fast-check";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { InvalidJobError, type Job, JobTypes } from "./jobs.ts";
+import { InvalidJobError, isMessageJob, type Job, JobTypes } from "./jobs.ts";
 import {
+  consume,
   createQueue,
   DEFAULT_RETRY,
   type DeadLetter,
@@ -28,7 +29,13 @@ const PARSE = {
     additionalProperties: false,
   },
 };
-const types = new JobTypes([PARSE]);
+const TICK = {
+  type: "schedule.tick",
+  version: 1,
+  payloadSchema: { type: "object" },
+  messageId: "none",
+} as const;
+const types = new JobTypes([PARSE, TICK]);
 
 const job = (n = 1, payload: Record<string, unknown> = { archiveSha256: "a".repeat(64) }): Job => ({
   type: "message.parse",
@@ -42,13 +49,25 @@ const job = (n = 1, payload: Record<string, unknown> = { archiveSha256: "a".repe
 describe("JobTypes", () => {
   it("accepts a job that follows the envelope and the schema of its type", () => {
     expect(types.check(job())).toEqual(job());
+    expect(isMessageJob(types.check(job()))).toBe(true);
+  });
+
+  it("accepts a job about no message, without messageId, for a type that says so", () => {
+    const { messageId: _none, ...tick } = { ...job(), type: "schedule.tick", payload: {} };
+    expect(types.check(tick)).toEqual(tick);
+    expect(isMessageJob(types.check(tick))).toBe(false);
   });
 
   it.each([
     [
-      "an envelope without messageId",
+      "a job about a message without messageId",
       { ...job(), messageId: undefined },
-      "the job envelope is not valid",
+      "job type message.parse version 1 is about a message: it needs a messageId",
+    ],
+    [
+      "a job about no message with a messageId",
+      { ...job(), type: "schedule.tick" },
+      "job type schedule.tick version 1 is about no message: it takes no messageId",
     ],
     [
       "a type that is not known",
@@ -127,6 +146,33 @@ describe("queues on pgmq", () => {
     await sendJob(db, types, QUEUE, job());
     await db.query("ROLLBACK");
     expect(await count(QUEUE)).toBe(0);
+  });
+
+  it("waits with the wait it is given when the queue is empty, and reads again once it returns", async () => {
+    const stop = new AbortController();
+    const waits: number[] = [];
+    const done: string[] = [];
+    const running = consume(
+      db,
+      types,
+      QUEUE,
+      async (j) => {
+        done.push(j.messageId ?? "");
+      },
+      {
+        signal: stop.signal,
+        idleMs: 60_000,
+        // A job arrives while the consumer waits: the wait ends at once, as a notification would.
+        wait: async (idleMs) => {
+          waits.push(idleMs);
+          if (waits.length === 1) await sendJob(db, types, QUEUE, job(3));
+          else stop.abort();
+        },
+      },
+    );
+    await running;
+    expect(waits).toEqual([60_000, 60_000]);
+    expect(done).toEqual([job(3).messageId]);
   });
 
   it("removes a job its handler did, with what the handler wrote, in one transaction", async () => {
@@ -222,12 +268,12 @@ describe("queues on pgmq", () => {
     expect(await count(deadLetterQueue(QUEUE))).toBe(3);
 
     const moved = await redrive(db, QUEUE, {
-      select: (letter) => (letter.message as Job).messageId.endsWith("2"),
+      select: (letter) => (letter.message as Job).messageId?.endsWith("2") === true,
     });
     expect(moved).toBe(1);
     expect(await count(deadLetterQueue(QUEUE))).toBe(2);
     const outcomes = await processJobs(db, types, QUEUE, async (j, _client, delivery) => {
-      expect(j.messageId.endsWith("2")).toBe(true);
+      expect(j.messageId?.endsWith("2")).toBe(true);
       expect(delivery.attempt).toBe(1);
     });
     expect(outcomes).toMatchObject([{ result: "done" }]);

@@ -19,6 +19,7 @@ import {
   MemoryArchive,
   MemoryFlows,
   MemoryMessageStore,
+  perMessage,
   pipelineJobs,
 } from "./index.ts";
 
@@ -147,6 +148,32 @@ describe("the results of deliveries", () => {
     });
     await handle();
     expect(store.messages.get(id)?.state).toBe("delivered");
+  });
+
+  it("moves a failed message to delivered when a delivery resent by hand succeeds after all", async () => {
+    const { id, csv } = await mapped();
+    await result(id, {
+      archiveSha256: csv,
+      outcome: "failed",
+      attempt: 5,
+      error: { code: "SFTP_UNREACHABLE", message: "The ERP's SFTP server did not answer." },
+    });
+    await handle();
+    expect(store.messages.get(id)?.state).toBe("failed");
+    // The dead letter is redriven, and this time the file arrives.
+    await result(id, { archiveSha256: csv, outcome: "delivered", attempt: 1 });
+    await handle();
+    expect(history(id)?.slice(-2)).toEqual(["mapped>failed", "failed>delivered"]);
+    expect(store.messages.get(id)?.state).toBe("delivered");
+  });
+
+  it("names the ERP file of each message after it, unless the flow keeps the name of the format", async () => {
+    const { id } = await mapped();
+    expect(store.messages.get(id)?.outputs?.map((file) => file.name)).toEqual([`orders-${id}.csv`]);
+    expect(perMessage("orders.csv", "m1")).toBe("orders-m1.csv");
+    expect(perMessage("ORDERS", "m1")).toBe("ORDERS-m1");
+    expect(perMessage(".hidden", "m1")).toBe(".hidden-m1");
+    expect(perMessage("a.b.xml", "m1")).toBe("a.b-m1.xml");
   });
 
   it("dead-letters a result that does not follow the contract, or for a message it does not know", async () => {

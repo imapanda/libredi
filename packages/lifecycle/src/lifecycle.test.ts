@@ -21,11 +21,12 @@ const LEGAL = [
   "parsed>failed",
   "validated>mapped",
   "validated>failed",
+  "validated>acknowledged",
   "mapped>delivered",
   "mapped>failed",
   "delivered>acknowledged",
   "delivered>failed",
-  "failed>received",
+  "failed>delivered",
 ];
 
 const details = (to: State) => ({

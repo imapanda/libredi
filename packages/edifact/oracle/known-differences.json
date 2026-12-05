@@ -1,0 +1,52 @@
+[
+  {
+    "file": "invalid/invalid-character-unow.edi",
+    "difference": "libredi-only: character@NAD",
+    "reason": "StAEDI reads through a Java decoder that replaces malformed UTF-8 with U+FFFD without telling, so the invalid sequence in NAD (what the sample is about) is not reported; it then stops on the character outside the Basic Multilingual Plane in FTX. Libredi reports the malformed bytes in NAD, as the expected file asks."
+  },
+  {
+    "file": "invalid/invalid-character-unow.edi",
+    "difference": "staedi-only: character@FTX",
+    "reason": "StAEDI 1.26.7 refuses a character outside the Basic Multilingual Plane (here U+1F956, which Java holds as a surrogate pair). UNOW is UTF-8 and allows it. StAEDI's limit; probed with one character at a time (only U+1F956 fails)."
+  },
+  {
+    "file": "invalid/invalid-character-unow.edi",
+    "difference": "staedi-only: value@UNB",
+    "reason": "StAEDI 1.26.7 refuses UNOW in UNB: the syntax-4 control schema in its jar (EDIFACT/v4.xml) lists UNOA to UNOY but not UNOW (UTF-8), which ISO 9735 syntax 4 allows. StAEDI's limit; Libredi accepts UNOW."
+  },
+  {
+    "file": "valid/contrl-s4-unow-accepted.edi",
+    "difference": "staedi-only: value@UNB",
+    "reason": "StAEDI 1.26.7 refuses UNOW in UNB: the syntax-4 control schema in its jar (EDIFACT/v4.xml) lists UNOA to UNOY but not UNOW (UTF-8), which ISO 9735 syntax 4 allows. StAEDI's limit; Libredi accepts UNOW."
+  },
+  {
+    "file": "valid/desadv-d01b-s4-unow-packaging-levels.edi",
+    "difference": "staedi-only: value@UNB",
+    "reason": "StAEDI 1.26.7 refuses UNOW in UNB: the syntax-4 control schema in its jar (EDIFACT/v4.xml) lists UNOA to UNOY but not UNOW (UTF-8), which ISO 9735 syntax 4 allows. StAEDI's limit; Libredi accepts UNOW."
+  },
+  {
+    "file": "valid/orders-d01b-s4-unow-utf8.edi",
+    "difference": "staedi-only: value@UNB",
+    "reason": "StAEDI 1.26.7 refuses UNOW in UNB: the syntax-4 control schema in its jar (EDIFACT/v4.xml) lists UNOA to UNOY but not UNOW (UTF-8), which ISO 9735 syntax 4 allows. StAEDI's limit; Libredi accepts UNOW."
+  },
+  {
+    "file": "built/desadv-d01b-s4-unow-packaging-levels.edi",
+    "difference": "staedi-only: value@UNB",
+    "reason": "StAEDI 1.26.7 refuses UNOW in UNB: the syntax-4 control schema in its jar (EDIFACT/v4.xml) lists UNOA to UNOY but not UNOW (UTF-8), which ISO 9735 syntax 4 allows. StAEDI's limit; Libredi accepts UNOW."
+  },
+  {
+    "file": "built/orders-d01b-s4-unow-utf8.edi",
+    "difference": "staedi-only: value@UNB",
+    "reason": "StAEDI 1.26.7 refuses UNOW in UNB: the syntax-4 control schema in its jar (EDIFACT/v4.xml) lists UNOA to UNOY but not UNOW (UTF-8), which ISO 9735 syntax 4 allows. StAEDI's limit; Libredi accepts UNOW."
+  },
+  {
+    "file": "valid/orders-d01b-s4-unow-utf8.edi",
+    "difference": "staedi-only: character@FTX",
+    "reason": "StAEDI 1.26.7 refuses a character outside the Basic Multilingual Plane (here U+1F956, which Java holds as a surrogate pair). UNOW is UTF-8 and allows it. StAEDI's limit; probed with one character at a time (only U+1F956 fails)."
+  },
+  {
+    "file": "built/orders-d01b-s4-unow-utf8.edi",
+    "difference": "staedi-only: character@FTX",
+    "reason": "StAEDI 1.26.7 refuses a character outside the Basic Multilingual Plane (here U+1F956, which Java holds as a surrogate pair). UNOW is UTF-8 and allows it. StAEDI's limit; probed with one character at a time (only U+1F956 fails)."
+  }
+]
