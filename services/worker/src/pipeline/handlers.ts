@@ -44,6 +44,12 @@ import {
  * The message a job is about. Every job of the pipeline is (its job types keep the default
  * `messageId: "required"`, so the queue refuses one without it); a job without one is never retried.
  */
+/** `orders.csv` for message `id`: `orders-<id>.csv`; a name without extension gets `-<id>`. */
+export function perMessage(name: string, id: string): string {
+  const dot = name.lastIndexOf(".");
+  return dot <= 0 ? `${name}-${id}` : `${name.slice(0, dot)}-${id}${name.slice(dot)}`;
+}
+
 function messageIdOf(job: Job): string {
   if (job.messageId === undefined) {
     throw new PermanentError(`${job.type} is about a message, and this one names none`);
@@ -515,7 +521,10 @@ export function createPipeline(dependencies: PipelineDependencies) {
     const outputs: OutputFile[] = [];
     for (const file of files)
       outputs.push({
-        name: file.name,
+        name:
+          (flow.fileNames ?? "per-message") === "per-message"
+            ? perMessage(file.name, message.id)
+            : file.name,
         sha256: await archive.put(file.bytes),
         size: file.bytes.length,
       });
@@ -608,7 +617,9 @@ export function createPipeline(dependencies: PipelineDependencies) {
  * The handler of the worker_events queue: what the connectors say of a delivery (#311). The
  * connectors never change the state of a message (ADR 10): the worker does, here.
  *
- * - delivered: the file is marked; once every file of the message is, `mapped` → `delivered`;
+ * - delivered: the file is marked; once every file of the message is, `mapped` → `delivered`.
+ *   A message already `failed` whose delivery was resent by hand from the dead-letter queue moves
+ *   `failed` → `delivered` the same way (ADR 12; the database writes it in the audit log);
  * - failed: `mapped` → `failed` with the connectors' error;
  * - a result for a file that is not an output of the message (the CONTRL sent back), or for a
  *   message already past `mapped`, changes no state; a result given twice is applied once.
@@ -646,6 +657,8 @@ export function createEventHandler(
     const marked = await store.markDelivered(client, message.id, result.archiveSha256);
     if (marked === "all" && message.state === "mapped") {
       await store.record(client, message.id, move("mapped", "delivered", { component, at }));
+    } else if (marked === "all" && message.state === "failed") {
+      await store.record(client, message.id, move("failed", "delivered", { component, at }));
     }
   };
 }
