@@ -23,17 +23,18 @@ flowchart LR
 
 ## Workflows
 
-| Workflow                                                | Runs on                        | Purpose                                       |
-| ------------------------------------------------------- | ------------------------------ | --------------------------------------------- |
-| [`ci.yml`](../.github/workflows/ci.yml)                 | pull requests, `main`          | Linting, services, images, Compose            |
-| [`pr-title.yml`](../.github/workflows/pr-title.yml)     | pull requests                  | Conventional Commit title                     |
-| [`dco.yml`](../.github/workflows/dco.yml)               | pull requests                  | DCO sign-off of every commit                  |
-| [`codeql.yml`](../.github/workflows/codeql.yml)         | pull requests, `main`, weekly  | CodeQL: workflows, TypeScript and Go          |
-| [`scorecard.yml`](../.github/workflows/scorecard.yml)   | `main`, weekly                 | OpenSSF Scorecard and README badge            |
-| [`release.yml`](../.github/workflows/release.yml)       | `main`                         | Release pull request, tags and releases       |
-| [`links.yml`](../.github/workflows/links.yml)           | weekly                         | External links in the documentation           |
-| [`image-scan.yml`](../.github/workflows/image-scan.yml) | weekly                         | Vulnerabilities in the images of the services |
-| [`images.yml`](../.github/workflows/images.yml)         | pull requests (images), weekly | Images built and run on amd64 and arm64       |
+| Workflow                                                      | Runs on                        | Purpose                                       |
+| ------------------------------------------------------------- | ------------------------------ | --------------------------------------------- |
+| [`ci.yml`](../.github/workflows/ci.yml)                       | pull requests, `main`          | Linting, services, images, Compose            |
+| [`pr-title.yml`](../.github/workflows/pr-title.yml)           | pull requests                  | Conventional Commit title                     |
+| [`dco.yml`](../.github/workflows/dco.yml)                     | pull requests                  | DCO sign-off of every commit                  |
+| [`codeql.yml`](../.github/workflows/codeql.yml)               | pull requests, `main`, weekly  | CodeQL: workflows, TypeScript and Go          |
+| [`scorecard.yml`](../.github/workflows/scorecard.yml)         | `main`, weekly                 | OpenSSF Scorecard and README badge            |
+| [`release.yml`](../.github/workflows/release.yml)             | `main`                         | Release pull request, tags and releases       |
+| [`links.yml`](../.github/workflows/links.yml)                 | weekly                         | External links in the documentation           |
+| [`image-scan.yml`](../.github/workflows/image-scan.yml)       | weekly                         | Vulnerabilities in the images of the services |
+| [`images.yml`](../.github/workflows/images.yml)               | pull requests (images), weekly | Images built and run on amd64 and arm64       |
+| [`staedi-oracle.yml`](../.github/workflows/staedi-oracle.yml) | nightly, on demand             | The EDIFACT engine against StAEDI             |
 
 `ci.yml` runs these jobs in parallel:
 
@@ -79,7 +80,8 @@ flowchart LR
   `scripts/smoke-image.sh`: build the image, run it read-only without capabilities, wait for
   its health check, check that it is not root and that `SIGTERM` stops it with exit code 0, then
   `scripts/scan-image.sh` on that same image (see "Image scan" below).
-- **Service (connectors)**: the same for the Go service: the generated Go code must be what
+- **Service (connectors)**: the same for the Go service: the generated Go code, which includes the
+  client of the api's intake by reference that the service calls, must be what
   `scripts/generate-go.sh` produces from `contracts/` (the job also runs when `contracts/openapi` or
   `contracts/jobs` changes), then `gofmt`, `go vet`, `go test -race`, then the image smoke test and
   the image scan.
@@ -182,6 +184,27 @@ only builds and reads: **nothing is pushed or published**.
   [`.grype.yaml`](../.grype.yaml) with the reason and the date on which to look at it again.
   The summary says how many findings the file ignores, so a long list is visible. A change of
   `.grype.yaml` or of the script runs the scan of every image.
+
+### StAEDI oracle
+
+[`staedi-oracle.yml`](../.github/workflows/staedi-oracle.yml) has
+[StAEDI](https://github.com/xlate/staedi) (Apache-2.0), an independent EDIFACT reader in Java, read
+the sample corpus, the fixtures of the reference flows and the interchanges the engine builds, and
+compares what it sees with the engine ([#53](https://github.com/imapanda/libredi/issues/53); the
+README of [`packages/edifact`](../packages/edifact/README.md#staedi-as-an-oracle) has the results
+and the differences accepted with their reasons).
+
+- **Nightly and on demand, never in a pull request**: it is not a job of `ci.yml`, so it does not
+  slow the checks of a pull request down and is not part of `CI result`. Run it by hand from the
+  Actions tab (*Run workflow*) after a change of the engine, or locally with
+  `scripts/staedi-oracle.sh` (needs Docker).
+- **Pinned**: the JDK image is pinned by digest and runs without network; the StAEDI jar comes from
+  Maven Central and is checked against its SHA-256 in the script. Dependabot does not update
+  either: change the version and the checksum, or the digest, in the script in one pull request.
+- **A failure** is a difference that
+  [`known-differences.json`](../packages/edifact/oracle/known-differences.json) does not explain,
+  or an explained one that no longer happens. The table of both verdicts goes to the summary of the
+  run.
 
 ### Adding a job
 

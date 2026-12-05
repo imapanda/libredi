@@ -122,8 +122,10 @@ What a flow file says beyond that (the ERP format, the envelope of outbound inte
   of `state_moves`, and `record_transition` checks that the message is in the state the caller
   believes. Of two workers that got the same job (delivery is at least once), the second gets a
   `serialization_failure` and can treat the job as done. The diagram of the architecture has two
-  additions: `delivered → failed` (the partner rejects the interchange in a CONTRL) and the
-  replay `failed → received`, which clears the error.
+  additions: `delivered → failed` (the partner rejects the interchange in a CONTRL) and, from
+  `0008`, `failed → delivered` (the late result of a delivery resent by hand from the dead-letter
+  queue), which clears the error and writes an entry `message.late-delivery` in the audit log, by
+  a trigger, whoever makes the move. A replay is not a move: it is a new message (`0008`).
 - **Text with `CHECK`**, not enum types, for closed lists: adding a value is a migration either
   way, but a check can be changed without the restrictions of `ALTER TYPE`.
 - **`bigint` identities** for the other rows that grow with traffic: compact, ordered, cheap to
@@ -173,11 +175,72 @@ change without its job.
 - The job is checked against its JSON Schema by the caller (`packages/queue`) before the call;
   the database checks what it can without the schemas.
 
+### Schedules ([`0007`](migrations/0007_schedules.sql))
+
+Recurring jobs without a leader (#89): retention cleanup, certificate checks, sweeps of the
+acknowledgements that never came.
+
+- `worker.schedules` has one row per schedule: the queue and the job it sends, and either `every`
+  (an interval of a minute or more) or `daily_at` (a time of day, UTC), with the time it is next
+  due.
+- Every replica of the worker calls `worker.run_due_schedules()` now and then. The call takes the
+  due rows no other replica holds (`FOR UPDATE SKIP LOCKED`), sends each job (with `enqueuedAt`
+  and the `scheduledFor` time in its payload), and moves the row to its next time, in one
+  transaction. A due time gives one job, whatever the number of replicas, and a replica that dies
+  changes nothing: there is no leader.
+- After a stop, a schedule sends one job, not one per missed period, and keeps its grid: a job
+  every hour stays on the hour.
+- The function runs with the rights of its caller: the worker sends only to the queues it was
+  granted.
+- A job due once (an acknowledgement expected by a given time) needs no schedule: it is sent with
+  a delay (`pgmq.send(queue, job, seconds)`, `sendJob(..., { delaySeconds })` in
+  `packages/queue`), and any replica takes it when it is due.
+
+### Replay and delivery ([`0008`](migrations/0008_replay.sql))
+
+Replay (#98, reliability rule 6) and idempotent delivery (rule 3).
+
+- `api.outputs`: each run of the mappings of a message gives an output, version 1, then a new
+  version linked to the one before (`replay_of`), with the mapping versions it used and its files
+  (`api.output_files`). The worker records it with `api.record_output`.
+- Each output has an **idempotency key**. `api.record_delivery(output, endpoint, delivered)` records
+  an attempt and gives the key to send with it: the same at every attempt, so that a delivery
+  retried after a timeout cannot be imported twice by an ERP or partner that checks it, and says
+  when the output was delivered already. A replay is a new message, with new outputs and new
+  keys, delivered on purpose.
+- `api.replay_message(message, actor, versions, reason)` replays a message that is done with its
+  processing (failed, delivered or acknowledged) with the mapping versions chosen: they must be
+  versions of the mappings of its flow, in the same order, and promoted in a production environment
+  (a draft may be tried in test). The replay is a **new message** (the founder's decision of
+  2026-12-04), `received`, with the file, partner, flow and endpoint of the original, linked to it
+  by `messages.replay_of` and carrying the versions in `replay_mapping_version_ids`; the original
+  keeps its state, error and history. The function returns the new id, and the api sends its first
+  job in the same transaction, as at intake. The audit log keeps who asked and why. Only the api
+  may replay, and a message may be replayed again.
+- A replay has the bytes of its original, so duplicate detection on content leaves replays out;
+  the inbound interchanges of a replay carry the partner's references again, so they are marked
+  (`interchanges.replay`, set from the message by a trigger) and left out of the reference key.
+  An outbound replay numbers its interchanges anew and stays under that key.
+
 ### Audit log ([`0005`](migrations/0005_audit_log.sql))
 
 Who did what: changes of configuration, replays, manual resends. Each entry has an actor (a user,
 a token, an MCP client, a service), an action such as `mapping.promote`, the entity, and the
 change without secrets. The api may add to it and read it, never change or remove an entry.
+
+### The stores of the services ([`0009`](migrations/0009_service_stores.sql), `src/stores`)
+
+The implementations, on this schema, of the ports the services use until now in memory, so that
+the schema is checked by code that uses it:
+
+| Store | For | How |
+| --- | --- | --- |
+| `PgMessageStore` | the worker's `MessageStore` (services/worker, `src/pipeline/ports.ts`) | Only through functions of 0009, as `libredi_worker`, which reads and writes no table of `api`: `worker_message` (with, for a replay, the message it repeats and the mapping versions chosen), `worker_output_files`, `try_transition` (a move that answers false instead of failing, so the job's transaction goes on), `worker_record_output` (the output of a message, once; a replay is a message with outputs of its own), `worker_mark_delivered` (per file: unknown, already, some, all), `worker_record_sent` and `worker_awaiting_acknowledgement` (the interchange sent, for its CONTRL) |
+| `PgReferences` | the worker's `References` | `allocate_flow_reference`: `api.allocate_reference` for the partner and environment of the flow, locked until the transaction ends and given back if it rolls back |
+| `PgTokenRepository` | the api's `TokenRepository` (#264) | `api.tokens`: only the SHA-256 of a secret, the api may insert and revoke (the date of the first revocation stays), nothing else |
+| `PgDuplicateStore`, `recordIntake` | the api's intake and `DuplicateStore` (#249) | The claim is the insertion: `messages_same_content` and `interchanges_same_reference` admit one original; two copies at the same moment, the second waits, violates the index, and is recorded again, under a savepoint, as the duplicate it is |
+
+Every call takes the connection it is given: the one of the job's or the request's transaction.
 
 ## What the load test of PR #201 changed
 
@@ -237,15 +300,25 @@ works in a database of its own, copied from a template.
   identifier, endpoint, flow, counter or message that points to the partner of another environment;
   a message that would enter beyond `received`; the HOT updates of three steps, measured; the whole
   lifecycle through `record_transition` as the worker, a move the lifecycle does not have, a message
-  no longer in the expected state, the error kept and cleared on replay; the worker cannot read the
-  tables of the api, the api cannot change a state directly, write a transition, move a counter back
-  or change an audit entry, no service writes in `public` or another service's schema; a queue
-  created by a migration used by the services it was granted to, and refused to the others; a
-  promoted mapping version frozen.
+  no longer in the expected state, the error kept and cleared by a late delivery; the worker cannot
+  read the tables of the api, the api cannot change a state directly, write a transition, move a
+  counter back or change an audit entry, no service writes in `public` or another service's schema;
+  a queue created by a migration used by the services it was granted to, and refused to the others;
+  a promoted mapping version frozen.
 - **Outbox**: a move and its job in one call; a move that sends a job refused without it, and the
   reverse; a job about another message refused, with nothing sent; and a fast-check property with
   several workers at once, faults (stale state, wrong message, rollback): the jobs of the queue
   are exactly the moves that committed, and a message moves once.
+- **Schedules**: due and not due, one job after a long stop and the grid kept, a daily schedule
+  in UTC, schedules refused (both or neither of `every` and `daily_at`, too frequent), and a
+  fast-check property: 2 to 6 replicas calling at the same moments send exactly the jobs one
+  replica alone would.
+- **Replay**: outputs numbered and linked, a delivery retried with its key, a replay as a new
+  message linked to its original with the versions chosen and its audit entry, the original
+  unchanged, versions refused (wrong order, too few, unknown, a draft in production), a message
+  still in progress refused, the worker refused, a second replay, and the interchanges of an
+  inbound replay outside the reference key while an outbound one stays under it; the late
+  delivery of a failed message, with its entry in the audit log.
 - **Numbering**: a [fast-check](https://fast-check.dev) property runs up to 40 transactions at once
   on 8 connections, for two partners and both kinds of counter, each allocating as the worker,
   holding the counter a few milliseconds, then committing or rolling back: the committed references

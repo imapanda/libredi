@@ -1,0 +1,77 @@
+# yaml-language-server: $schema=../../../contracts/mapping/mapping.schema.json
+formatVersion: 1
+name: Canonical despatch advice to the receiving file of the ERP
+description: >-
+  Turns a canonical despatch advice into what the warehouse of the ERP expects before the goods
+  arrive: a header with the order delivered and the dates, then one line per despatched line with
+  the SSCC of the package that holds it, to receive a pallet by scanning its label.
+version: 1
+flow:
+  direction: outbound
+  message:
+    syntax: csv
+    type: goods-receipts
+    version: "1"
+  canonical:
+    documentType: despatchAdvice
+    schemaVersion: 1
+fields:
+  header:
+    fields:
+      despatchNumber: { expression: documentNumber }
+      despatchDate: { expression: "$substring(despatchDate, 0, 10)" }
+      deliveryDate: { expression: "$substring(estimatedDeliveryDate, 0, 10)" }
+      orderNumber:
+        expression: '$join(references[type = "order"].value, " ")'
+        note: A despatch advice may deliver several orders; they are listed with a space between.
+      supplierGln: { expression: parties.supplier.gln }
+      shipToGln: { expression: parties.shipTo.gln }
+  lines:
+    forEach: lines
+    fields:
+      line: { expression: lineNumber }
+      gtin: { expression: product.gtin }
+      quantity: { expression: quantity.value }
+      unit: { expression: quantity.unit }
+      sscc:
+        expression: '($n := lineNumber; $join($root.packages[$n in contents.lineNumber].sscc, " "))'
+        note: >-
+          The outer packages that hold the line (a line split over pallets lists each). Packages
+          inside packages are not looked into: this supplier sends one level.
+fixtures:
+  - name: two lines on two pallets
+    input:
+      documentType: despatchAdvice
+      schemaVersion: 1
+      documentNumber: DES-0002
+      issueDate: "2030-10-21"
+      despatchDate: "2030-10-21"
+      parties:
+        supplier: { gln: "9520000000035" }
+        buyer: { gln: "9520000000011" }
+        shipTo: { gln: "9520000000028" }
+      references: [{ type: order, value: PO-0002 }]
+      lines:
+        - lineNumber: 1
+          product: { gtin: "9520000010010" }
+          quantity: { value: "48", unit: PCE }
+        - lineNumber: 2
+          product: { gtin: "9520000010027" }
+          quantity: { value: "24", unit: PCE }
+      packages:
+        - type: pallet
+          sscc: "395200000000000029"
+          contents: [{ lineNumber: 1, quantity: { value: "48", unit: PCE } }]
+        - type: pallet
+          sscc: "395200000000000036"
+          contents: [{ lineNumber: 2, quantity: { value: "24", unit: PCE } }]
+    expected:
+      header:
+        despatchNumber: DES-0002
+        despatchDate: "2030-10-21"
+        orderNumber: PO-0002
+        supplierGln: "9520000000035"
+        shipToGln: "9520000000028"
+      lines:
+        - { line: 1, gtin: "9520000010010", quantity: "48", unit: PCE, sscc: "395200000000000029" }
+        - { line: 2, gtin: "9520000010027", quantity: "24", unit: PCE, sscc: "395200000000000036" }
