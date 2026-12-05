@@ -67,6 +67,48 @@ At 20 orders a second, one worker keeps up, and 95 % of the orders are delivered
 receipt, about half the objective. At that rate it runs at 19 % of one core on average. The jobs
 that wait (40 at most) are those of the files a 2-second poll hands over together.
 
+## Woken by notifications instead of polling
+
+The worker read an empty queue again after `idleMs` (1 s): at low load, each step of an order
+waited up to a second for the next poll. It now listens to pgmq's notifications (#319,
+`Wakeup`, migration 0012) on a connection of its own per queue, and reads as soon as a job is
+sent. Polling stays as the fallback: every 10 s at most while listening, and every second while
+the connection is lost, until it is back. `LIBREDI_WORKER_NOTIFY=off` keeps polling only.
+
+Latency from receipt to delivery, before (polling, one job per step) and after (notifications,
+steps chained in one job):
+
+| Load | Workers | p50 before | p50 after | p95 before | p95 after |
+| --- | --- | --- | --- | --- | --- |
+| 2 orders/s, 30 s | 1 | 1.25 s | **0.29 s** | 2.37 s | **0.47 s** |
+| 20 orders/s, 30 s | 1 | 2.08 s | **0.67 s** | 2.63 s | **1.17 s** |
+| 20 orders/s, 30 s | 3 | 1.29 s | **0.31 s** | 2.10 s | **0.53 s** |
+
+At low load, an order now goes from receipt to delivery in 0.3 s, about a quarter of the time
+before. What remains is the work itself (parse, validation, the translator over HTTP, the CSV) and
+the delivery by the connectors, which still poll their queue every second.
+
+### One notification per 100 ms instead of one per job
+
+Each notification wakes every listening worker, so with one notification per job, 3 workers all
+woke for each job, and two of them read an empty queue. pgmq can throttle its notifications per
+queue (`enable_notify_insert(queue, 100)`), but a job sent within the throttle interval is then
+not notified at all. So a worker woken by a notification reads its queue once more 100 ms after
+finding it empty: such a job waits 100 ms at most. Measured with #319 at 5fe4460 (600 orders at
+20 orders/s, then 60 at 2 orders/s):
+
+| | One per job | One per 100 ms |
+| --- | --- | --- |
+| 20 orders/s, 3 workers: transactions per order | 16.8 | **12.8** |
+| 20 orders/s, 3 workers: rows per order (all tables) | 26.3 | **22.9** |
+| 20 orders/s, 3 workers: notification rows (`notify_insert_throttle`, 600 orders) | 1,776 | **244** |
+| 20 orders/s, 3 workers: latency p50 / p95 | 0.31 s / 0.53 s | 0.37 s / 0.66 s |
+| 2 orders/s, 1 worker: latency p50 / p95 | 0.29 s / 0.47 s | 0.35 s / 0.56 s |
+
+It costs about 60 ms of median latency, the catch-up read, and saves a quarter of the commits under
+load with several workers. Waking a single worker per job is not possible with pgmq's
+notifications, which go to every listener: that would take a dispatcher of our own.
+
 ## With the fix of #330
 
 The same measurement with #330 merged (`E2E_MEASURE=300 E2E_WORKERS="1 5"`):
@@ -100,6 +142,10 @@ later. 72 replicas killed in all (16, then 56).
 | Lost (delivered but not in the folder, or no final state) | **0** | **0** |
 | Applied twice (in the folder more than once, a state entered twice) | **0** | **0** |
 | Jobs left in the queues | 0 | 0 |
+
+Run again with the steps chained in one job and the worker woken by notifications (both below):
+500 orders, 56 replicas killed, 450 delivered, 50 `CONFLICT` on the fixed ERP file name, **none
+lost, none applied twice**, no job left in the queues.
 
 `e2e/chaos.sh` checks each order by its number: one message per file dropped, a final state for
 each, each delivered order in the ERP's folder exactly once, none in the folder whose message
@@ -145,31 +191,87 @@ E2E_CHAOS=500 E2E_CHAOS_RUNS=2 scripts/e2e-compose.sh
 
 ## Writes per order
 
-About 29 rows written per order, by table, from the cumulative counters of a run of 200 orders
-(plus the 3 messages of the functional checks):
+### Every write of one order
 
-| Table | Rows per order | Why |
-| --- | --- | --- |
-| `pgmq.q_messages` | 9 (3 inserted, 3 updated, 3 deleted) | three worker jobs per order; each is sent, read (an update of `read_ct`), then deleted |
-| `api.messages` | 5 (1 inserted, 4 updated) | the intake, then one update per state |
-| `api.transitions` | 4 | one row per move: parsed, validated, mapped, delivered |
-| `pgmq.q_worker_events` | 3 | the `transport.result` of the delivery |
-| `pgmq.q_connectors_deliver` | 3 | the `transport.deliver` job |
-| `pgmq.a_connectors_deliver` | 1 | the delivered job is archived, not deleted |
-| `api.archive_objects` | 2 | the received file and the CSV |
-| `api.outputs`, `api.output_files` | 2 to 3 | the CSV, and its delivery |
+Taken from the log of PostgreSQL (`log_statement = all`, with the role and the transaction of each
+statement) for one ORDERS going the whole way, before the changes below. One line per row written:
 
-What this suggests for the schema (ADR 10 asks for this before milestone 3):
+| # | Who | Transaction | Table | Row | Why |
+| --- | --- | --- | --- | --- | --- |
+| 1 | api | intake | `api.archive_objects` | insert | the received file, in the archive's index |
+| 2 | api | intake | `api.messages` | insert | the message |
+| 3 | api | its own (autocommit) | `pgmq.q_messages` | insert | the `message.parse` job |
+| 4 | worker | `pgmq.read` | `pgmq.q_messages` | update | the job leased (`vt`, `read_ct`) |
+| 5–6 | worker | parse | `api.messages`, `api.transitions` | update, insert | `received → parsed` |
+| 7–8 | worker | parse | `api.messages`, `api.transitions` | update, insert | `parsed → validated` |
+| 9 | worker | parse | `pgmq.q_messages` | insert | the `message.map` job |
+| 10 | worker | parse | `pgmq.q_messages` | delete | the job done (fenced by `read_ct`) |
+| 11 | worker | `pgmq.read` | `pgmq.q_messages` | update | the `message.map` job leased |
+| 12–13 | worker | map | `api.messages`, `api.transitions` | update, insert | `validated → mapped` |
+| 14 | worker | map | `pgmq.q_messages` | insert | the `message.render` job |
+| 15 | worker | map | `pgmq.q_messages` | delete | the job done |
+| 16 | worker | `pgmq.read` | `pgmq.q_messages` | update | the `message.render` job leased |
+| 17 | worker | render | `api.archive_objects` | insert | the CSV, in the archive's index |
+| 18–19 | worker | render | `api.outputs`, `api.output_files` | insert, insert | the output and its file |
+| 20 | worker | render | `pgmq.q_connectors_deliver` | insert | the `transport.deliver` job |
+| 21 | worker | render | `pgmq.q_messages` | delete | the job done |
+| 22 | connectors | `pgmq.read` | `pgmq.q_connectors_deliver` | update | the delivery leased |
+| 23–24 | connectors | delivery | `pgmq.q_connectors_deliver`, `pgmq.a_connectors_deliver` | delete, insert | the job done, kept in pgmq's archive |
+| 25 | connectors | delivery | `pgmq.q_worker_events` | insert | the `transport.result` |
+| 26 | worker | `pgmq.read` | `pgmq.q_worker_events` | update | the result leased |
+| 27 | worker | result | `api.output_files` | update | the file delivered |
+| 28–29 | worker | result | `api.messages`, `api.transitions` | update, insert | `mapped → delivered` |
+| 30 | worker | result | `pgmq.q_worker_events` | delete | the result done |
 
-- Nine of the 29 rows are the three steps of the worker on `messages`. Running parse, validate
-  and map as **one job** would save 6 rows and 2 transactions per order. That is a decision on the
-  worker's design, not on the schema.
-- `api.messages` is updated at every step. Its `fillfactor = 80` and the absence of an index on
-  `state` keep those updates on their page (HOT). That is the choice the comments of
-  `0003_messages.sql` give, after an earlier load test (finding 6); `n_tup_hot_upd` has not been
-  checked here yet.
-- 13.6 transactions and about 13 KiB of WAL per order would be about 1,200,000 transactions and
-  1.1 GiB of WAL for 100,000 orders a day.
+That is 30 rows in 12 write transactions: 7 for the steps (intake, its job, 3 worker jobs, the
+delivery, the result) and 5 `pgmq.read` that lease a job. Counted over a run, it gives the 29 to
+30 rows per order measured above. `pg_stat_database` counts every commit, including read-only
+reads of an empty queue: 13.5 at 20 orders/s, more at low load, where empty polls weigh more.
+
+### What was cut, and what was kept
+
+**Cut: the three worker jobs of a message become one** (#316, `chainSteps`, on by default). A
+step now goes on with the next one in the transaction of the job that leads to it, instead of
+sending it a job of its own. Rows 9 to 11 and 14 to 16 disappear: two jobs sent, leased and
+deleted. So do two job transactions and two leases. Kept:
+
+- **One transition per change of state**, in the same order (`received → parsed → validated →
+  mapped`), each with its own row in `api.transitions`.
+- **No loss, no duplicate.** A crash or an error retries the whole job; nothing of it was
+  committed, and each step starts from the state it finds. The chaos test of #101 covers it on
+  PostgreSQL.
+
+**Added: a notification per job sent** (#319, migration 0012). pgmq's trigger updates one row
+of `pgmq.notify_insert_throttle` per job sent: three per order. That table is `UNLOGGED`, so these
+rows write no WAL, but they show in the row counts.
+
+Measured with `e2e/measure.sh`, 600 orders at 20 orders/s:
+
+| Per order | Before, 1 worker | After, 1 worker | Before, 3 workers | After, 3 workers |
+| --- | --- | --- | --- | --- |
+| Rows written (all tables) | 29.8 | 26.6 | 29.9 | 26.3 |
+| of which logged (without `notify_insert_throttle`) | 29.8 | **23.6** | 29.9 | **23.3** |
+| `pgmq.q_messages` rows | 9.3 | **3.0** | 9.3 | **3.0** |
+| Transactions (`xact_commit`, read-only included) | 13.5 | **12.3** | 13.8 | 16.8 |
+| WAL | 14.0 KiB | **11.7 KiB** | 13.0 KiB | **10.7 KiB** |
+
+With 3 workers, the commits go up while the writes go down: each job sent wakes the three
+workers, and the two that find nothing still commit a read of an empty queue. These are reads,
+with no WAL. Waking one worker per job would need a notification of its own per worker, which
+pgmq does not have.
+
+### Left as they are, and why
+
+- **Rows 1 to 3, the intake in two transactions.** The api records the message, then sends its job
+  in a separate statement. One transaction would save a commit, and above all close a gap (ADR 10):
+  a crash in between leaves a message without a job. That is a unit of work in the api's intake,
+  for the api session (#327).
+- **Row 24, pgmq's archive of each delivery.** The connectors keep each job delivered in
+  `pgmq.a_connectors_deliver` rather than deleting it. Deleting saves a row; keeping it is a trace
+  of what was sent. A choice for the connectors session (#311).
+- **Rows 17 and 27, the archive's index and the file delivered.** They are what the console and a
+  replay read.
+- Every transition, every lease and every fenced delete: the guarantees above rest on them.
 
 ## Memory
 
