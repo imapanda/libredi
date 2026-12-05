@@ -2,6 +2,7 @@ import { ApiError } from "@libredi/api-client";
 import { type FormEvent, useEffect, useId, useState } from "react";
 import { useI18n } from "./i18n/i18n.tsx";
 import { LanguageSelect } from "./LanguageSelect.tsx";
+import { LicenceFooter } from "./LicenceFooter.tsx";
 import { useSession } from "./session.tsx";
 
 export function LoginPage() {
@@ -67,6 +68,7 @@ export function LoginPage() {
         </button>
         {error !== undefined && <p role="alert">{t(error)}</p>}
       </form>
+      <LicenceFooter about={false} />
     </main>
   );
 }

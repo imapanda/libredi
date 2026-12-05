@@ -68,6 +68,8 @@ const PAGES: {
   path: string;
   heading: (t: (typeof LANGUAGES)[Language]) => string;
   form?: keyof (typeof LANGUAGES)["en"];
+  /** False for a page that loads nothing from the api. */
+  loads?: false;
 }[] = [
   { path: "/", heading: (t) => t["nav.dashboard"] },
   { path: "/messages", heading: (t) => t["nav.messages"] },
@@ -75,6 +77,7 @@ const PAGES: {
   { path: "/endpoints", heading: (t) => t["nav.endpoints"], form: "endpoints.new" },
   { path: "/flows", heading: (t) => t["nav.flows"], form: "flows.new" },
   { path: "/tokens", heading: (t) => t["nav.tokens"] },
+  { path: "/about", heading: (t) => t["nav.about"], loads: false },
 ];
 
 async function signIn(language: Language, role: "admin" | "viewer", path: string) {
@@ -175,19 +178,22 @@ describe.each(Object.keys(LANGUAGES) as Language[])("accessibility, %s", (langua
     expect(await audit()).toEqual([]);
   });
 
-  it.each(PAGES.slice(1))("$path, when its data cannot be loaded", async ({ path, heading }) => {
-    const api = seed();
-    // A 400 is not retried: the page shows its error at once.
-    api.setFailing(400);
-    const history = createMemoryHistory({ initialEntries: [path] });
-    render(<App baseUrl="/api" fetch={api.fetch} history={history} language={language} />);
-    const user = userEvent.setup();
-    await user.type(screen.getByLabelText(t["login.token"]), api.add("someone", "admin"));
-    await user.click(screen.getByRole("button", { name: t["login.submit"] }));
-    await screen.findByRole("heading", { level: 1, name: heading(t) });
-    await screen.findAllByRole("alert");
-    expect(await audit()).toEqual([]);
-  });
+  it.each(PAGES.slice(1).filter((page) => page.loads !== false))(
+    "$path, when its data cannot be loaded",
+    async ({ path, heading }) => {
+      const api = seed();
+      // A 400 is not retried: the page shows its error at once.
+      api.setFailing(400);
+      const history = createMemoryHistory({ initialEntries: [path] });
+      render(<App baseUrl="/api" fetch={api.fetch} history={history} language={language} />);
+      const user = userEvent.setup();
+      await user.type(screen.getByLabelText(t["login.token"]), api.add("someone", "admin"));
+      await user.click(screen.getByRole("button", { name: t["login.submit"] }));
+      await screen.findByRole("heading", { level: 1, name: heading(t) });
+      await screen.findAllByRole("alert");
+      expect(await audit()).toEqual([]);
+    },
+  );
 
   it("the console when the API cannot be reached", async () => {
     const api = seed();

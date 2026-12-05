@@ -1,11 +1,12 @@
 import { Link, Outlet } from "@tanstack/react-router";
 import { useI18n } from "./i18n/i18n.tsx";
 import { LanguageSelect } from "./LanguageSelect.tsx";
+import { LicenceFooter } from "./LicenceFooter.tsx";
 import { navigationFor } from "./navigation.ts";
 import { useMe, useSession } from "./session.tsx";
 import { THEMES, type Theme, useTheme } from "./theme.tsx";
 
-/** Header with the role-aware navigation and the settings, then the page. */
+/** Header with the role-aware navigation and the settings, then the page and the licence footer. */
 export function Layout() {
   const { t } = useI18n();
   const { signOut } = useSession();
@@ -54,6 +55,7 @@ export function Layout() {
       <main id="content" tabIndex={-1}>
         <Outlet />
       </main>
+      <LicenceFooter about />
     </>
   );
 }

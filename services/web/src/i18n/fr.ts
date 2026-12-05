@@ -11,6 +11,20 @@ export const fr: Messages = {
   "nav.dashboard": "Tableau de bord",
   "nav.mappings": "Mappings",
   "nav.tokens": "Jetons d’API",
+  "nav.about": "À propos et licences",
+  "licences.sftpgo.short":
+    "Les transferts de fichiers en SFTP et FTPS sont servis par SFTPGo, de Nicola Murino et ses contributeurs (GNU AGPL v3.0)\u00A0; Libredi n’est ni affilié au projet SFTPGo ni approuvé par lui.",
+  "licences.sftpgo.source": "Code source de SFTPGo {version}",
+  "licences.sftpgo.title": "SFTPGo",
+  "licences.sftpgo.text":
+    "Les transferts de fichiers en SFTP et FTPS sont servis par SFTPGo, de Nicola Murino et ses contributeurs, sous licence GNU AGPL v3.0 avec des termes additionnels. Libredi n’est ni affilié au projet SFTPGo ni approuvé par lui. Le lien ci-dessous donne le code source de la version de SFTPGo utilisée.",
+  "licences.sftpgo.licence": "Licence de SFTPGo (GNU AGPL v3.0)",
+  "licences.sftpgo.notice": "Termes additionnels de SFTPGo",
+  "licences.libredi.title": "Libredi",
+  "licences.libredi.text":
+    "Libredi est un logiciel libre, sous licence GNU Affero General Public License v3.0 seulement (AGPL-3.0-only). Vous pouvez l’utiliser, l’étudier, le modifier et le partager\u00A0; qui offre une version modifiée à des utilisateurs à travers un réseau doit leur offrir son code source.",
+  "licences.libredi.source": "Code source de Libredi",
+  "licences.libredi.licence": "Licence de Libredi (GNU AGPL v3.0)",
   "nav.signOut": "Se déconnecter",
   "settings.language": "Langue",
   "settings.theme": "Thème",

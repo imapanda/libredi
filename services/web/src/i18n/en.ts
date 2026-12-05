@@ -9,6 +9,20 @@ export const en = {
   "nav.dashboard": "Dashboard",
   "nav.mappings": "Mappings",
   "nav.tokens": "API tokens",
+  "nav.about": "About and licences",
+  "licences.sftpgo.short":
+    "File transfers over SFTP and FTPS are served by SFTPGo, by Nicola Murino and contributors (GNU AGPL v3.0); Libredi is not affiliated with or endorsed by the SFTPGo project.",
+  "licences.sftpgo.source": "Source code of SFTPGo {version}",
+  "licences.sftpgo.title": "SFTPGo",
+  "licences.sftpgo.text":
+    "File transfers over SFTP and FTPS are served by SFTPGo, by Nicola Murino and contributors, licensed under the GNU AGPL v3.0 with additional terms. Libredi is not affiliated with or endorsed by the SFTPGo project. The link below gives the source code of the SFTPGo version in use.",
+  "licences.sftpgo.licence": "SFTPGo's licence (GNU AGPL v3.0)",
+  "licences.sftpgo.notice": "SFTPGo's additional terms",
+  "licences.libredi.title": "Libredi",
+  "licences.libredi.text":
+    "Libredi is free software, licensed under the GNU Affero General Public License v3.0 only (AGPL-3.0-only). You may use, study, change and share it; whoever offers a changed version to users over a network must offer them its source code.",
+  "licences.libredi.source": "Source code of Libredi",
+  "licences.libredi.licence": "Libredi's licence (GNU AGPL v3.0)",
   "nav.signOut": "Sign out",
   "settings.language": "Language",
   "settings.theme": "Theme",

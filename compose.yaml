@@ -10,7 +10,8 @@ name: libredi
 
 # Networks enforce who may talk to whom (docs/architecture.md, ADR 2):
 #   edge    the proxy, and the services it routes to. It can reach the Internet.
-#   db      PostgreSQL and the services allowed to use it. No Internet access.
+#   db      PostgreSQL and the services allowed to use it. No Internet access. The api and the
+#           connectors share it (pgmq); the service secret authenticates their calls.
 #   work    worker and translator only. No Internet access.
 #   egress  connectors only, for outbound transports to partners.
 # The translator is on `work` alone: it cannot reach PostgreSQL, whatever its code does.

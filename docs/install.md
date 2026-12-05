@@ -76,6 +76,12 @@ sh install.sh --dir ~/libredi --port 8080  # the latest release, or main while t
 Read the script before running it. It refuses a folder that exists, and `--version` installs a
 given tag or branch.
 
+The services talk over the networks of `compose.yaml`. The `api` and the `connectors` share the
+internal `db` network: the connectors need PostgreSQL for their pgmq queues, so they stay on it, and
+every call between the two carries the deployment's shared service secret
+(`CONNECTORS_API_SECRET`), which each side checks. This is deliberate (decided on 2026-12-04): do
+not move the connectors off `db`, and keep the secret set in `.env`.
+
 `scripts/init-env.sh` copies `.env.example` to `.env` with a random PostgreSQL password, and never
 overwrites an existing `.env`. Keep that file out of Git and backed up with the database: the
 password is needed to reach the data.
