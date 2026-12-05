@@ -53,25 +53,27 @@ export class PgConfigurationRepository implements ConfigurationRepository {
     ).rows[0]?.id as string;
   }
 
-  // Partners, with their identifiers.
+  // Partners, with their identifiers: each in one environment (#237, #389).
 
   async #partners(where: string, values: unknown[]): Promise<Partner[]> {
     const { rows } = await this.#db().query<{
       id: string;
+      environment: string;
       name: string;
       active: boolean;
       created_at: Date;
       updated_at: Date;
       identifiers: PartnerIdentifier[] | null;
     }>(
-      `SELECT p.id::text AS id, p.name, p.active, p.created_at, p.updated_at,
+      `SELECT p.id::text AS id, e.key AS environment, p.name, p.active, p.created_at, p.updated_at,
           (SELECT json_agg(json_build_object('scheme', i.scheme, 'qualifier', i.qualifier, 'value', i.value) ORDER BY i.id)
           FROM api.partner_identifiers i WHERE i.partner_id = p.id) AS identifiers
-        FROM api.partners p ${where} ORDER BY p.name`,
+        FROM api.partners p JOIN api.environments e ON e.id = p.environment_id ${where} ORDER BY p.name`,
       values,
     );
     return rows.map((row) => ({
       id: row.id,
+      environment: row.environment,
       name: row.name,
       active: row.active,
       identifiers: row.identifiers ?? [],
@@ -80,30 +82,39 @@ export class PgConfigurationRepository implements ConfigurationRepository {
     }));
   }
 
-  listPartners() {
-    return this.#partners("", []);
+  listPartners(environment: string) {
+    return this.#partners("WHERE e.key = $1", [environment]);
   }
 
-  async getPartner(id: string) {
+  async getPartner(environment: string, id: string) {
     if (!/^\d+$/.test(id)) return undefined;
-    return (await this.#partners("WHERE p.id = $1::bigint", [id]))[0];
+    return (await this.#partners("WHERE e.key = $1 AND p.id = $2::bigint", [environment, id]))[0];
   }
 
   async savePartner(partner: Partner) {
     await this.transaction(async () => {
       const db = this.#db();
       await db.query(
-        `INSERT INTO api.partners (id, name, active, created_at, updated_at) OVERRIDING SYSTEM VALUE
-          VALUES ($1::bigint, $2, $3, $4, $5)
-          ON CONFLICT (id) DO UPDATE SET name = $2, active = $3, updated_at = $5`,
-        [partner.id, partner.name, partner.active, partner.createdAt, partner.updatedAt],
+        `INSERT INTO api.partners (id, environment_id, name, active, created_at, updated_at)
+          OVERRIDING SYSTEM VALUE
+          SELECT $1::bigint, e.id, $3, $4, $5, $6 FROM api.environments e WHERE e.key = $2
+          ON CONFLICT (id) DO UPDATE SET name = $3, active = $4, updated_at = $6`,
+        [
+          partner.id,
+          partner.environment,
+          partner.name,
+          partner.active,
+          partner.createdAt,
+          partner.updatedAt,
+        ],
       );
       await db.query("DELETE FROM api.partner_identifiers WHERE partner_id = $1::bigint", [
         partner.id,
       ]);
       for (const identifier of partner.identifiers) {
         await db.query(
-          "INSERT INTO api.partner_identifiers (partner_id, scheme, qualifier, value) VALUES ($1::bigint, $2, $3, $4)",
+          `INSERT INTO api.partner_identifiers (environment_id, partner_id, scheme, qualifier, value)
+            SELECT p.environment_id, p.id, $2, $3, $4 FROM api.partners p WHERE p.id = $1::bigint`,
           [partner.id, identifier.scheme, identifier.qualifier, identifier.value],
         );
       }
