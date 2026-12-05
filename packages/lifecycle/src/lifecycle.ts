@@ -6,7 +6,9 @@
  *   received → parsed → validated → mapped → delivered → acknowledged
  *   received → duplicate
  *   received, parsed, validated, mapped, delivered → failed       (delivered: a CONTRL refuses it)
- *   failed → received                                             (replay)
+ *   failed → delivered          (a delivery resent by hand from the dead-letter queue succeeds)
+ *
+ * A replay is not a move: it is a new message, linked to the one it repeats (PR #271).
  *
  * The same states and moves as api.message_states and api.state_moves in the database (PR #237).
  */
@@ -20,7 +22,7 @@ export const MOVES = {
   delivered: ["acknowledged", "failed"],
   acknowledged: [],
   duplicate: [],
-  failed: ["received"],
+  failed: ["delivered"],
 } as const satisfies Record<string, readonly string[]>;
 
 export type State = keyof typeof MOVES;
