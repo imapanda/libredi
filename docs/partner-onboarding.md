@@ -75,8 +75,8 @@ pnpm --filter @libredi/cli libredi test mappings/retailer-orders.mapping.yaml
 ### With an AI assistant
 
 With the local MCP server, the assistant can inspect and validate the samples, run the mapping's
-fixtures and explain any error, and edits the files with its own tools. In review (#314), the
-server started with `--drafts <folder>` also lets it draft the mapping itself:
+fixtures and explain any error, and edits the files with its own tools. The
+server started with `--drafts <folder>` (#314) also lets it draft the mapping itself:
 
 | Tool | What it does |
 | --- | --- |
@@ -110,8 +110,8 @@ review: *Open a mapping file*, the draft or your own.
   `specRef` cites, then raised to `medium` or `high`, or corrected. A field of `low` confidence
   blocks the promotion.
 - *Edit* a field: its expression is checked as you type, with the place of an error; its
-  confidence, its specification and its note are changed in the same panel. Completion of the
-  input paths comes with #337 (in review).
+  confidence, its specification and its note are changed in the same panel. The input
+  paths are completed as you type (#337).
 - **The preview** runs every fixture in the browser with the code of the translator, and lists the
   differences path by path, those on a field of low confidence marked.
 - *Download* the reviewed file. The console does not store mappings yet: the next step puts it in
