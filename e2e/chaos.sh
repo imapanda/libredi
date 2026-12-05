@@ -104,7 +104,7 @@ while [ "$run" -lt "$chaos_runs" ]; do
     $2 == "delivered" && $3 == "-" { lost++; if (lost <= 5) print "    lost: " $1 }
     $2 != "delivered" && $3 != "-" { marked++; if (marked <= 5) print "    in the folder, but its message is " $2 ": " $1 }
     $2 == "failed:CONFLICT" && $3 == "-" { collided++ }
-    END { printf "  delivered and in the folder: %d; refused because the previous orders.csv was still there (CONFLICT): %d\n", ok, collided
+    END { printf "  delivered and in the folder: %d; refused because a file of the same name was still there (CONFLICT): %d\n", ok, collided
           printf "  DELIVERED BUT NOT IN THE FOLDER: %d; IN THE FOLDER BUT MARKED FAILED: %d\n", lost, marked
           exit (lost + marked > 0) }' || ok=0
 

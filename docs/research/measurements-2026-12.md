@@ -340,6 +340,10 @@ To decide (for the founder or the connectors session):
 - or a delivery that waits and retries for a while when the name is taken, for ERPs that read
   one fixed file name.
 
+Since #316, the worker names each ERP file after its message by default (`orders-<message id>.csv`);
+the worker's flow has an option to keep the name of the ERP format (`fileNames: "as-configured"`),
+which no configuration sets yet. The figures above were measured with the fixed name.
+
 ## Not measured yet
 
 - A steady rate for several minutes, and above 20 orders a second: the run here lasts 30 seconds.

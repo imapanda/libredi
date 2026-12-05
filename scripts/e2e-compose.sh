@@ -153,14 +153,18 @@ partner_sftp() {
 echo "The partner uploads a fictitious ORDERS over SFTP..."
 printf '%s\n' '-mkdir in' 'put examples/flows/orders-to-csv/fixtures/po-0100.edi in/po-0100.edi' | partner_sftp
 
+# The worker names each ERP file after its message (orders-<message id>.csv), so that the next
+# order never meets the file of the previous one.
+erp_csv() { for f in "$work"/erp/in/orders-*.csv; do [ -f "$f" ] && echo "$f"; done; }
 tries=0
-until [ -f "$work/erp/in/orders.csv" ]; do
+until [ -n "$(erp_csv)" ]; do
   tries=$((tries + 1))
   [ "$tries" -lt 90 ] || { echo "No CSV in the ERP folder after 90 s" >&2; ls -R "$work/erp" "$work/partner" >&2; exit 1; }
   sleep 1
 done
-cmp "$work/erp/in/orders.csv" examples/flows/orders-to-csv/fixtures/po-0100.orders.csv
-echo "The ERP folder has orders.csv, identical to the reference flow's expected file."
+csv=$(erp_csv)
+cmp "$csv" examples/flows/orders-to-csv/fixtures/po-0100.orders.csv
+echo "The ERP folder has $(basename "$csv"), identical to the reference flow's expected file."
 
 query() {
   compose exec -T postgres psql --quiet --tuples-only --no-align --username=libredi --dbname=libredi -c "$1"
@@ -179,6 +183,8 @@ echo "SFTPGo moved the uploaded file to in/.processed."
 endpoint=$(query "SELECT e.name FROM api.messages m JOIN api.endpoints e ON e.id = m.endpoint_id WHERE m.direction = 'inbound' ORDER BY m.received_at LIMIT 1")
 [ "$endpoint" = "sftp-gateway" ] || { echo "The order came through '$endpoint', not sftp-gateway" >&2; exit 1; }
 echo "The api recorded it as received through the endpoint sftp-gateway."
+id=$(query "SELECT id FROM api.messages WHERE direction = 'inbound' ORDER BY received_at LIMIT 1")
+[ "$(basename "$csv")" = "orders-$id.csv" ] || { echo "The ERP file is $(basename "$csv"), not orders-$id.csv" >&2; exit 1; }
 echo "OK: #114, an ORDERS uploaded over SFTP is a CSV in the ERP's folder, and the message is delivered."
 
 echo

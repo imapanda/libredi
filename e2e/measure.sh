@@ -14,10 +14,10 @@
 #   - the highest memory of each container under load (docker stats, sampled every 2 s).
 # Results go to the standard output and to $work/measurements.md.
 #
-# The ERP format of orders-to-csv names every file orders.csv, and the connectors never replace a
-# file (a conflict is for a person to look at): a loop stands for the ERP and takes each file as
-# soon as it is there. An order delivered while the previous one is still there fails; their
-# number is reported.
+# The worker names each ERP file after its message (orders-<message id>.csv), and the connectors
+# never replace a file (a conflict is for a person to look at): a loop stands for the ERP and
+# takes each file as soon as it is there. An order delivered onto a file of the same name would
+# fail; their number is reported.
 
 measure_report="$work/measurements.md"
 : >"$measure_report"
