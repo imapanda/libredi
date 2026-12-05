@@ -6,26 +6,30 @@
   "license": "AGPL-3.0-only",
   "type": "module",
   "scripts": {
-    "build": "esbuild src/main.ts --bundle --platform=node --format=esm --target=node26 --sourcemap --outfile=dist/main.js",
+    "build": "esbuild src/main.ts --bundle --platform=node --format=esm --target=node26 --sourcemap --outfile=dist/main.js --banner:js=\"import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\"",
     "dev": "node --watch src/main.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
   "dependencies": {
+    "@libredi/archive": "workspace:*",
+    "@libredi/db": "workspace:*",
     "@libredi/edifact": "workspace:*",
     "@libredi/erp-formats": "workspace:*",
     "@libredi/lifecycle": "workspace:*",
     "@libredi/mapping": "workspace:*",
     "@libredi/queue": "workspace:*",
-    "@libredi/service-kit": "workspace:*"
+    "@libredi/service-kit": "workspace:*",
+    "pg": "catalog:",
+    "yaml": "catalog:"
   },
   "devDependencies": {
     "@electric-sql/pglite": "catalog:",
     "@libredi/alerts": "workspace:*",
     "@types/node": "catalog:",
+    "@types/pg": "catalog:",
     "esbuild": "catalog:",
     "typescript": "catalog:",
-    "vitest": "catalog:",
-    "yaml": "catalog:"
+    "vitest": "catalog:"
   }
 }

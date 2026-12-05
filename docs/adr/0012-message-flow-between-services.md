@@ -15,7 +15,7 @@ written and others still in review.
 | 4 | Fencing by `read_ct` | #300 (connectors) | #312 (`@libredi/queue`) |
 | 5 | Chained steps | | #316 |
 | 6 | Wake-up by LISTEN/NOTIFY | | #319 |
-| 7 | Queues created by migrations | #311 (`CheckQueues`) | #319 (migration 0010) |
+| 7 | Queues created by migrations | #311 (`CheckQueues`) | #319 (migration 0011) |
 | 8 | Dead-letter queue `<queue>_dlq` | #246 (as `<queue>_dead`), #300 | #312 (`_dlq`, string `id`) |
 | 9 | Mappings in stoppable workers | #254, #288, #330 | #247 (child processes) |
 | 10 | Alerts delivered by the connectors | | #281, #329, #360 |
@@ -140,7 +140,7 @@ them, with the reasons and the figures, so that they can be reviewed together.
   to a second.
 - **Options.** Poll more often, which writes more transactions. Or have pgmq notify each job sent
   (`enable_notify_insert`) and listen on a connection of the worker's own.
-- **Decision.** Notify (migration 0012 and `Wakeup`, #319). Notifications are throttled to at most
+- **Decision.** Notify (migration 0013 and `Wakeup`, #319). Notifications are throttled to at most
   one per 100 ms per queue, because each one wakes every listening worker. A worker woken by a
   notification reads its queue once more 100 ms after finding it empty, for the jobs that came in
   the interval unnotified. While listening, the worker still polls every 10 s; when the connection
@@ -158,7 +158,7 @@ them, with the reasons and the figures, so that they can be reviewed together.
   first E2E, the connectors' role was refused it at start-up.
 - **Options.** Give each service the right to create queues. Or create them all in a migration,
   as the owner, and let services only check that they exist.
-- **Decision.** Migration `0010_queues.sql` creates `messages`, `worker_events` and
+- **Decision.** Migration `0011_queues.sql` creates `messages`, `worker_events` and
   `connectors_deliver` and their dead-letter queues, then grants each service its queues (#319).
   The services check and never create (`CheckQueues` in the connectors, #311).
 - **Consequences.** A service starts only on a migrated database, and says so. The roles of the
@@ -172,7 +172,7 @@ them, with the reasons and the figures, so that they can be reviewed together.
   (a string in both languages, since pgmq's `bigint` does not fit a JavaScript number), the job, the
   reason and the attempts. The letter follows `contracts/jobs/dead-letter.schema.json` (#312).
   `@libredi/queue` on `main` still names the queue `<queue>_dead`; #312 renames it `_dlq`, as the
-  connectors and migration 0010 already name it. `redrive` sends letters back once the cause is
+  connectors and migration 0011 already name it. `redrive` sends letters back once the cause is
   fixed, with their attempts counted from 1 again.
 - **Consequences.** Nothing is dropped. A person sees why each job stopped, and decides. The
   `CONFLICT` deliveries of the measurements, a file already there under the same name, are such

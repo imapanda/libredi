@@ -863,6 +863,12 @@ importers:
 
   services/worker:
     dependencies:
+      '@libredi/archive':
+        specifier: workspace:*
+        version: link:../../packages/archive
+      '@libredi/db':
+        specifier: workspace:*
+        version: link:../../packages/db
       '@libredi/edifact':
         specifier: workspace:*
         version: link:../../packages/edifact
@@ -881,6 +887,12 @@ importers:
       '@libredi/service-kit':
         specifier: workspace:*
         version: link:../../packages/service-kit
+      pg:
+        specifier: 'catalog:'
+        version: 8.23.1
+      yaml:
+        specifier: 'catalog:'
+        version: 2.9.1
     devDependencies:
       '@electric-sql/pglite':
         specifier: 'catalog:'
@@ -891,6 +903,9 @@ importers:
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.11
+      '@types/pg':
+        specifier: 'catalog:'
+        version: 8.23.1
       esbuild:
         specifier: 'catalog:'
         version: 0.28.2
@@ -900,9 +915,6 @@ importers:
       vitest:
         specifier: 'catalog:'
         version: 5.1.2(@types/node@26.6.11)(jsdom@31.0.1)(vite@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(yaml@2.9.1))
-      yaml:
-        specifier: 'catalog:'
-        version: 2.9.1
 
 packages:
 
