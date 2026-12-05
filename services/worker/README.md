@@ -72,8 +72,9 @@ messages). A CONTRL from a partner is a message of its own, with a `contrl.recei
 - rejected, wholly or in part: `delivered` → `failed`, with the partner's reasons in plain words
   (the syntax error codes 0085, the segment and element at fault);
 - a CONTRL that only says it was received changes nothing;
-- the CONTRL itself is `validated` once read, and `failed` when it is not a CONTRL or names an
-  interchange that was not sent and delivered (nothing else is touched).
+- the CONTRL itself is `acknowledged` once read (`validated → acknowledged`, ADR 12), and
+  `failed` when it is not a CONTRL or names an interchange that was not sent and delivered
+  (nothing else is touched).
 
 The other way: an inbound interchange that asks for an acknowledgement (UNB 0031 = 1) gets its
 CONTRL in the `message.parse` step, whatever its check found: written by

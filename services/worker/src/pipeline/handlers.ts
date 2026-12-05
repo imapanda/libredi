@@ -536,8 +536,8 @@ export function createPipeline(dependencies: PipelineDependencies) {
    * A CONTRL from a partner: matched with the interchanges sent and delivered in its environment
    * (by reference and parties). An accepted one moves its message to `acknowledged`; a rejected
    * one, wholly or in part, to `failed` with the partner's reasons in plain words; one that only
-   * says it was received changes nothing. The CONTRL itself is `validated` once read, or `failed`
-   * when it names nothing that was sent.
+   * says it was received changes nothing. The CONTRL itself is `acknowledged` once read, or
+   * `failed` when it names nothing that was sent.
    */
   async function receiveContrl(job: Job, client: SqlClient): Promise<void> {
     const contrlMessage = await store.get(client, messageIdOf(job));
@@ -595,7 +595,9 @@ export function createPipeline(dependencies: PipelineDependencies) {
       });
       return;
     }
+    // Read and matched: the CONTRL has nothing to map or deliver, it is done with (ADR 12).
     await moved(client, contrlMessage.id, "parsed", "validated", { component });
+    await moved(client, contrlMessage.id, "validated", "acknowledged", { component });
   }
 
   const steps: Record<string, (job: Job, client: SqlClient) => Promise<void>> = {
