@@ -1,5 +1,4 @@
 import {
-  type Archive,
   type Content,
   checkAddress,
   chunksOf,
@@ -9,6 +8,7 @@ import {
   notFound,
   type PutOptions,
   type PutResult,
+  type RemovableArchive,
   type Sha256,
   sha256Of,
 } from "./archive.ts";
@@ -17,7 +17,7 @@ import {
  * An archive in memory, for the tests of the services that use one. It follows the same contract
  * as the filesystem backend and passes the same conformance suite.
  */
-export class MemoryArchive implements Archive {
+export class MemoryArchive implements RemovableArchive {
   readonly #objects = new Map<Sha256, Uint8Array>();
 
   async put(content: Content, options: PutOptions = {}): Promise<PutResult> {
@@ -58,6 +58,10 @@ export class MemoryArchive implements Archive {
 
   async has(sha256: Sha256): Promise<boolean> {
     return (await this.stat(sha256)) !== undefined;
+  }
+
+  async remove(sha256: Sha256): Promise<boolean> {
+    return this.#objects.delete(checkAddress(sha256));
   }
 
   /** Changes the stored bytes of an object, to test that a reader notices. Tests only. */

@@ -67,7 +67,7 @@ func TestJobEnvelope(t *testing.T) {
 	})
 
 	t.Run("a property that the contract requires cannot be missing", func(t *testing.T) {
-		for _, field := range []string{"type", "version", "messageId", "environment", "enqueuedAt", "payload"} {
+		for _, field := range []string{"type", "version", "environment", "enqueuedAt", "payload"} {
 			var document map[string]any
 			if err := json.Unmarshal(example, &document); err != nil {
 				t.Fatal(err)
@@ -78,6 +78,17 @@ func TestJobEnvelope(t *testing.T) {
 			if err := json.Unmarshal(data, &envelope); err == nil {
 				t.Errorf("an envelope without %s was accepted", field)
 			}
+		}
+	})
+
+	t.Run("an envelope without messageId is a job about no message", func(t *testing.T) {
+		var document map[string]any
+		_ = json.Unmarshal(example, &document)
+		delete(document, "messageId")
+		data, _ := json.Marshal(document)
+		var envelope jobs.JobEnvelope
+		if err := json.Unmarshal(data, &envelope); err != nil || envelope.MessageID != nil {
+			t.Fatalf("envelope = %+v, err = %v", envelope, err)
 		}
 	})
 

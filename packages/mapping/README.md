@@ -12,7 +12,7 @@ It has two layers, so that the browser preview runs exactly what the translator 
 | Import | Runs in | What it does |
 | --- | --- | --- |
 | `@libredi/mapping` | Anywhere: no Node.js API | `compileMapping` parses the expressions once and maps documents; `diffJson` compares an output with a fixture |
-| `@libredi/mapping/pool` | Node.js | `createMappingPool` runs the same code in worker threads that it can terminate, with a heap limit |
+| `@libredi/mapping/pool` | Node.js | `createMappingPool` runs the same code in worker threads, or child processes, that it can terminate, with a heap limit |
 
 ```ts
 import { compileMapping } from "@libredi/mapping";
@@ -34,18 +34,33 @@ kept. `libredi test <mapping>` runs the fixtures of a mapping with the pool
 
 | Limit | Default | Enforced by | Code |
 | --- | --- | --- | --- |
-| `$eval`, `$now`, `$millis`, `$random`, `$shuffle` | refused | the compiler, which looks in the syntax tree for those the expression reads without binding them itself, even in a branch never taken; they are also replaced by functions that throw when reached | `UNAVAILABLE_FUNCTION` |
+| `$eval`, `$now`, `$millis`, `$random`, `$shuffle` | refused | the compiler, which looks in the syntax tree for those the expression reads where it has not bound them itself (following its scopes: a block after a `:=`, a function for its parameters, a path for `@$` and `#$`), even in a branch never taken; they are also replaced by functions that throw when reached | `UNAVAILABLE_FUNCTION` |
 | Time for one document | 1,000 ms (`timeoutMs`) | JSONata, between two steps of an evaluation, and the runner between two fields; the pool terminates a worker that has not answered 100 ms (`graceMs`) after the limit | `TIMEOUT` |
 | Recursion depth | 500 nested evaluations (`maxDepth`), about 100 levels of a recursive function | JSONata | `TOO_DEEP` |
 | Sequence length | 1,000,000 items (`maxSequence`), ranges `[1..n]` included | JSONata | `TOO_LONG` |
 | Padding added by `$pad` | 100,000 characters (`maxPadLength`) | the runner's own `$pad`, the same as JSONata's otherwise | `TOO_LONG` |
 | Length of a string | 1,000,000 characters (`maxStringLength`) | a check of the result of every step of an evaluation, and the runner's own `$join`, which checks before it builds | `TOO_LONG` |
 | Size of the output | 10,000,000 characters of JSON (`maxOutputSize`), for the whole document | the runner, which counts each field as it is computed, a part shared in memory as many times as it appears, before anything is serialized | `TOO_LONG` |
-| Heap of a worker | 128 MiB (`memoryMb`) | `resourceLimits.maxOldGenerationSizeMb` of the worker | `OUT_OF_MEMORY` |
+| Heap of a worker | 128 MiB (`memoryMb`) | `resourceLimits.maxOldGenerationSizeMb` of a thread, `--max-old-space-size` of a process (`isolation`) | `OUT_OF_MEMORY` |
 
 An expression that does not parse is `INVALID_EXPRESSION`, one that fails (`$error`, a number that
 is not one, or a function given as a value, such as `$string` without parentheses)
 `EXPRESSION_FAILED`, and a worker that stops for another reason `WORKER_FAILED`.
+
+What the runner is given is checked too, so that a mistake of the caller gets a message rather than
+a `TypeError`:
+
+- a mapping that is not shaped as [`contracts/mapping`](../../contracts/mapping/README.md) says
+  (no `fields`, a field with both an expression and fields, an expression that is not text, a lookup
+  table of something else than strings) is `INVALID_MAPPING`, naming the field. The check covers
+  what the runner relies on; validate a mapping against its schema first, as `libredi test` does;
+- an input that is not JSON data (a cycle, a `Date`, a `Map`, a big integer, `NaN`, a function, a
+  hole in an array) is refused by the pool with `INVALID_INPUT`, before it reaches a worker: a
+  worker receives its input by structured clone, which would accept them, while the browser
+  preview, which reads JSON, never sees them;
+- `maxQueue` bounds the documents waiting for a worker: one more is refused at once with `BUSY`.
+  The default is no limit; the translator should set one, since each hostile document can hold a
+  worker for the time limit plus the grace period.
 
 The time limit of the pure layer is checked between two steps: a single step that never ends, such
 as a regular expression that backtracks (`$match(s, /(a+)+$/)`), is stopped only by the pool. Use
@@ -59,9 +74,24 @@ that doubles with `&` and `$join` of the same string many times by `maxStringLen
 output whose parts are shared in memory (a tree that reuses its branches, one string repeated
 in many items), which is small until it is serialized, by `maxOutputSize`. The guard is
 a list of known paths, not a proof: a document of hundreds of megabytes, or a function not yet
-found, could still get there. The translator must bound the size of what it is given, and runs as
-a service of its own whose crash restarts it; running each worker in a process of its own would
-close the gap, at about 40 MiB per worker instead of 16.
+found, could still get there. Ordinary growth can get there too: sorting a million items with a
+function of comparison aborted the process in two runs out of six
+([#233](https://github.com/imapanda/libredi/issues/233)).
+
+`isolation: "process"` closes the gap: each worker is a child process with its own heap limit
+(`--max-old-space-size`), so running out of memory ends that process, reported as
+`OUT_OF_MEMORY`, and never the one that runs the pool. The process gets no environment variable but
+its limits, and talks to the pool over IPC; nothing else changes. It costs memory: about 100 MiB of
+resident memory per process against about 55 MiB per thread once a worker has mapped a few hundred
+orders of 80 lines (about 77 and 21 MiB after the documents of the benchmark), and 0 to 13 % of the
+throughput (see [the translator](../../docs/translator.md#workers-in-processes)). Use it wherever
+mappings may be hostile, as in the translator; threads stay the default for `libredi test` and the
+tests. A worker starts when a document needs one, and the pool stops one that has had nothing to do
+for `idleMs` (30 s for processes, never for threads, 0 keeps them): an idle service holds none, and
+the first document after a pause pays the start of a process, a few tens of milliseconds. A
+service bundled with esbuild gives the location of its bundled `worker-process.ts` as
+`processUrl`, as it gives that of `worker.ts` as `workerUrl`; `heapUsed()` asks each process for
+its heap over the same channel.
 
 ## Choices
 
@@ -74,8 +104,13 @@ close the gap, at about 40 MiB per worker instead of 16.
   object afterwards changes nothing.
 - **The time of a document is counted from the moment its worker has loaded its code**, so that
   starting a worker does not eat into the limit of the first document.
+- **Time zones do not count.** `$toMillis` reads a timestamp without an offset
+  (`2030-10-15T08:30:00`) as UTC; JSONata's own reads it in the time zone of the machine, so the
+  translator and the browser preview would disagree. The other date functions already work in UTC.
 - **A field named `__proto__`** is a field like another (the output is built with
-  `Object.fromEntries`).
+  `Object.fromEntries`). An output can therefore have own properties named `__proto__`,
+  `constructor` or `prototype`: code that copies one into another object must define properties
+  (`Object.fromEntries`, `Object.defineProperty`, `structuredClone`), never assign them in a loop.
 
 ## Equivalence with the reference evaluator
 
@@ -87,8 +122,10 @@ and for 200 random inputs to each example; and that both fail on the same inputs
 ## Throughput
 
 `pnpm --filter @libredi/mapping bench` maps the inputs of the two examples, with their lists of
-lines made longer, on the main thread and through the pool. Measured with Node.js 26.12.1 on an
-AMD EPYC 9R45 cloud machine (16 cores, load average under 1), in documents per second:
+lines made longer, on the main thread and through the pool, whose workers are processes unless
+you add `-- --isolation=thread`. The figures below are those of worker threads, measured with
+Node.js 26.12.1 on an AMD EPYC 9R45 cloud machine (16 cores, load average under 1), in documents
+per second:
 
 | Mapping | Lines | Input | Main thread | Pool of 1 worker | Pool of 4 workers |
 | --- | --- | --- | --- | --- | --- |

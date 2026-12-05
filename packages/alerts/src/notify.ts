@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { alertEmail, type MailTransport } from "./email.ts";
 import { type AlertEvent, alertEvent } from "./event.ts";
-import type { Incident } from "./incidents.ts";
+import { environmentOf, type Incident } from "./incidents.ts";
 import type { AlertSettings, Channel } from "./settings.ts";
 import type { AlertStore } from "./store.ts";
 
@@ -78,7 +78,7 @@ export async function sendAlerts(
   const failed: { incident: string; channel: string; reason: string }[] = [];
 
   for (const incident of incidents) {
-    if (incident.message.environment !== settings.environment) continue;
+    if (environmentOf(incident) !== settings.environment) continue;
     const event = alertEvent(incident, settings);
     for (const channel of settings.channels) {
       const key = `${incident.id}:${channelKey(channel)}`;

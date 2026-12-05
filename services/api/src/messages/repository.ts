@@ -32,6 +32,20 @@ export class IdempotencyKeyTaken extends Error {
   }
 }
 
+/**
+ * Thrown by insert when another original already holds the same content (environment, direction,
+ * partner, SHA-256): a copy that arrived at the same moment as the original and passed the
+ * duplicate check before the original was recorded. The intake records it as a duplicate.
+ */
+export class ContentTaken extends Error {
+  override readonly name = "ContentTaken";
+  readonly existingId: string;
+  constructor(existingId: string) {
+    super(`the same content is already the original message ${existingId}`);
+    this.existingId = existingId;
+  }
+}
+
 /** What a list of messages is filtered on. Messages come newest first (ids are UUID v7). */
 export interface MessageFilter {
   readonly environment: string;
@@ -53,7 +67,8 @@ export interface MessageFilter {
 export interface MessageRepository {
   /**
    * Records a message, with the idempotency key of its intake if any. Atomic: when the key is
-   * already held, nothing is recorded and IdempotencyKeyTaken is thrown.
+   * already held, nothing is recorded and IdempotencyKeyTaken is thrown; when an original already
+   * holds the content of an original, ContentTaken.
    */
   insert(message: StoredMessage, idempotencyKey?: string): Promise<void>;
   findById(id: string): Promise<StoredMessage | undefined>;
@@ -84,6 +99,12 @@ export class MemoryMessageRepository implements MessageRepository {
   async findByIdempotencyKey(environment: string, key: string): Promise<StoredMessage | undefined> {
     const id = this.#keys.get(JSON.stringify([environment, key]));
     return id === undefined ? undefined : this.#messages.get(id);
+  }
+
+  /** Undoes an insert of the same unit of work that failed later (see MemoryIntakeUnitOfWork). */
+  remove(id: string): void {
+    this.#messages.delete(id);
+    for (const [slot, owner] of this.#keys) if (owner === id) this.#keys.delete(slot);
   }
 
   async list(filter: MessageFilter): Promise<StoredMessage[]> {

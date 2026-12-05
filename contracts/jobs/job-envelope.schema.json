@@ -4,7 +4,7 @@
   "title": "Job envelope",
   "description": "Common shape of every job sent through the PostgreSQL queue (pgmq). The payload is described by the JSON Schema of its job type, next to this file. Files never travel in the queue: the payload holds archive references (SHA-256), not bytes.",
   "type": "object",
-  "required": ["type", "version", "messageId", "environment", "enqueuedAt", "payload"],
+  "required": ["type", "version", "environment", "enqueuedAt", "payload"],
   "properties": {
     "type": {
       "description": "Job type, lower case, dot separated: domain then action.",
@@ -18,7 +18,7 @@
       "minimum": 1
     },
     "messageId": {
-      "description": "The Libredi message this job works on.",
+      "description": "The Libredi message this job works on. Each job type says in its schema whether it needs one: a job about a message (transport.deliver, transport.result) always carries it; a job about no message (a scheduled job) carries none.",
       "type": "string",
       "format": "uuid"
     },

@@ -8,6 +8,8 @@ import { move, type Next } from "./lifecycle.ts";
 function moves(): void {
   move("received", "parsed", { component: "worker" });
   move("delivered", "failed", { component: "worker", error: { code: "C", message: "refused" } });
+  move("failed", "delivered", { component: "worker" });
+  // @ts-expect-error a replay is a new message, not a move back to received
   move("failed", "received", { component: "api" });
   // @ts-expect-error received cannot move to delivered
   move("received", "delivered", { component: "worker" });

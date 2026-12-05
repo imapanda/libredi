@@ -11,7 +11,7 @@ const schema = loadJson("jobs/job-envelope.schema.json") as Record<string, unkno
 const example = loadJson("jobs/examples/job-envelope.json") as Record<string, unknown>;
 const validate = ajv.compile(schema);
 
-const REQUIRED = ["type", "version", "messageId", "environment", "enqueuedAt", "payload"];
+const REQUIRED = ["type", "version", "environment", "enqueuedAt", "payload"];
 
 describe("contracts/jobs/job-envelope.schema.json", () => {
   it("accepts the documented example", () => {
@@ -29,6 +29,11 @@ describe("contracts/jobs/job-envelope.schema.json", () => {
         },
       ),
     );
+  });
+
+  it("accepts an envelope without messageId: a job about no message, such as a scheduled job", () => {
+    const { messageId: _none, ...rest } = example;
+    expect(validate(rest)).toBe(true);
   });
 
   it.each(REQUIRED)("rejects an envelope without %s", (field) => {

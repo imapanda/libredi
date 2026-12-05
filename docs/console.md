@@ -1,0 +1,167 @@
+# The console
+
+The web console of Libredi, page by page: what each page is for, who sees it, and how to do the
+usual things. It is in English and in French (the language menu), follows the light or dark theme
+of the system or the one you choose, and works with the keyboard and screen readers
+([accessibility](accessibility.md)). What is in review is marked with its pull request.
+
+The console reaches the API with the token you sign in with: what you see and what you may change
+depend on its **role**.
+
+| Role | In the console |
+| --- | --- |
+| **Read-only** (`viewer`) | Every page but the API tokens, without the forms: messages, partners, endpoints, flows, mappings |
+| **Operator** (`operator`) | The same pages as read-only today; the actions on messages (replay, #271) are the operator's when they come |
+| **Administrator** (`admin`) | Everything: the forms of partners, endpoints and flows, promotion to production, API tokens, and, in review, the audit log (#344) and the alert settings (#336) |
+
+The API checks the same role on every call ([development guide](development.md)): a page hidden
+from a role could not do anything for it anyway.
+
+## Sign in
+
+Paste an **API token** and sign in. An administrator creates tokens on the *API tokens* page; the
+first one is the bootstrap token in the `.env` file of the installation
+([development guide](development.md)).
+
+- **Stay signed in on this device** keeps the token in this browser until it expires, for 30 days
+  at most. Without it, the token is forgotten when the tab closes. Check it only on a device that
+  is yours: anyone using it acts with your token.
+- *This token is unknown, revoked or expired*: ask an administrator for a new one.
+- *Your session has ended*: the token expired or was revoked while you worked; sign in again.
+- *The API cannot be reached*: you stay signed in; *Try again* once the API is back.
+
+## Dashboard
+
+Who you are signed in as (the name and role of the token), and whether the API is ready: when it
+is not, the dashboard says which check fails (the database, for example). Everyone sees it.
+
+## Messages
+
+Every file Libredi received, newest first: when, the file, the partner, the state and the size.
+Everyone sees it.
+
+- **Filters**: the environment (test or production), the state, the partner, a period, or a file
+  name or message id; *Show* applies them, and *Show more* loads the next page.
+- **States**: *Received*, *Duplicate* (the same file was already received: recorded, never
+  processed), then, once the worker processes messages (#316, in review), *Parsed*, *Validated*,
+  *Mapped*, *Delivered*, *Acknowledged*, or *Failed*.
+- Open a message by its file name.
+
+### The detail of a message
+
+- **The facts**: its id, environment, direction, partner, state, size and SHA-256; a duplicate
+  links to the original.
+- **What happened**: when it was received; the steps of the worker appear there once it processes
+  messages.
+- **The file as received**, segment by segment, with the byte where each starts, and *Download the
+  file*. Only the first 2,000 segments are shown.
+- **Problems** (#335): the file is checked in the browser with the validator of the
+  gateway, and each problem is explained in plain language: what is wrong, a link to its segment
+  (the row is marked), what was expected and found, and what to do, from the catalogue of
+  [validation errors](validation-errors.md). Without the registry of the directory, the browser
+  checks the file, its character set and its envelopes; the structure and the values of each
+  message need the registry.
+- **Replay** a failed message, in review (#271).
+
+## Partners
+
+The trading partners and their identifiers (GLN, SIRET, DUNS, EDIFACT or X12 identifiers, with
+their qualifier). Everyone sees them; an administrator creates and changes them.
+
+- *New partner*: a name, then *Add an identifier* for each one. A GLN has 13 digits, a SIRET 14:
+  the form says so before saving.
+- *Change*, on a row, to rename a partner, change its identifiers, or make it inactive.
+- How to bring a new partner in, step by step: [partner onboarding](partner-onboarding.md).
+
+## Endpoints
+
+How files travel, per environment: an SFTP folder where a partner pushes, a remote SFTP or FTP
+server, AS2, an HTTP webhook, a mailbox, a local folder. Each belongs to a partner or to the ERP.
+Everyone sees them; an administrator creates them.
+
+- Choose the environment, then *New endpoint*: a name, the kind, the partner (or the ERP), and its
+  settings (*Add a setting*: a host, a port, a folder, a user).
+- **Settings never hold a password or a key**: give the name of the secret, which the installation
+  provides. A setting named like a secret (`password`, `apiToken`) with a value is refused, and
+  such settings are shown *(hidden)*.
+- **Test the connection**, in review: the connectors test an endpoint step by step (name, network,
+  TLS or SSH host key, sign-in, listing, writing) and say which step fails (#349); the button of
+  the console that calls it comes with #127.
+- The transports themselves: [connectors](connectors.md) and the [SFTP gateway](sftp-gateway.md).
+
+## Flows
+
+A flow is a partner, a direction and a message (type and version), with its validation, its
+acknowledgement, its source and destination endpoints, and its chain of mappings, each at a
+version. Everyone sees them; an administrator creates them, **in test only**.
+
+- *New flow*: the partner, the direction (inbound or outbound), the message type (in capitals,
+  such as `ORDERS`) and version, validation strict or lenient, the acknowledgement (none or
+  CONTRL), the endpoints, then the mapping and its version.
+- **In production, flows are never edited**: they arrive by promotion from test.
+
+### Promotion to production
+
+*Review and promote*, on a flow of test, opens its promotion page (administrators):
+
+1. **The differences with production**, field by field: the endpoints, the rules, the mappings
+   and their versions, then the fields of each mapping that change, with their confidence. A flow
+   not yet in production is created by the promotion.
+2. **The checks**: the fixtures of every mapping are run, and no field may have low confidence.
+   *Check again* after a fix.
+3. **Promote**, after a confirmation: production then uses this flow, and its mapping versions
+   are frozen. If a check fails, the promotion is refused and nothing changes: the page says which
+   fixture fails or which field to review.
+
+## Mappings
+
+The mapping editor: review and adjust a mapping, often drafted by an AI assistant, and see its
+fixtures run as you change it. Everyone can open it: it works on a file of your device, and changes
+nothing on the server.
+
+- *Open a mapping file* (a `.mapping.yaml`) or *Open the example*, then *Download* when it is done.
+  Mappings are not stored by the API yet: a reviewed mapping is added to a flow by an
+  administrator.
+- **The fields**: each with its expression, its confidence (high, medium, low or not given), where
+  the specification describes it, and a note. *Show only the fields with low confidence* lists
+  those a person must review.
+- *Edit* a field: its JSONata expression, with colours, and the place of an error marked with its
+  line and column; the functions a mapping may not call are refused as the translator refuses them.
+  Change the confidence, the specification and the note in the same panel.
+- **Completion** (#337): as a path is typed, or on Ctrl+Space, the names the input of
+  the first fixture has at that place (segments, groups, elements, components); arrows to choose,
+  Enter or Tab to insert, Escape to close.
+- **The preview**: each fixture runs in the browser with the code of the translator, and the
+  differences with what it expects are listed path by path, those on a field of low confidence
+  marked. Edit the input or the expected output of a fixture, or *Use the output as the expected
+  output*.
+- The language of expressions: the [mapping reference](mapping-reference.md); the format of the
+  file: [`contracts/mapping`](../contracts/mapping/README.md).
+
+## API tokens
+
+Administrators only. The tokens of people and programs, with their role, their creation and
+expiry dates, and whether they are revoked.
+
+- **Create a token**: a name (who or what uses it), a role, and how many days it lasts (90 if left
+  empty). The token is shown **once**: *Copy the token*, give it to its user, then *I have copied
+  it*. Only a hash of it is kept.
+- **Revoke** a token that is no longer used, or that may have leaked. The last active admin token
+  cannot be revoked.
+- A lost admin token: `scripts/new-admin-token.sh` writes a new bootstrap token
+  ([development guide](development.md)).
+
+## Alerts
+
+In review (#336, on the alerts of #281). Administrators set, per environment, where alerts go
+(email addresses, a webhook signed with a shared secret) and which kinds they receive, and send a
+test alert. An alert is sent once per incident: failed messages, stuck queues, acknowledgements
+overdue, certificates about to expire (#329).
+
+## Audit log
+
+In review (#344, #345). Administrators see who did what and when: tokens created and revoked,
+partners, endpoints, mappings and flows changed, promotions (refused ones too), alert settings,
+and every call of an AI assistant through the remote MCP server. Filter by action, environment,
+token or channel (console, API, MCP); refused actions are marked. Nothing secret is kept: no
+password, no setting value, no file content.
