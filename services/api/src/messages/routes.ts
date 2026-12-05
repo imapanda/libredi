@@ -1,4 +1,4 @@
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { sendProblem } from "../problem.ts";
 import { ArchivedFile, Message, MessageList } from "../schemas.ts";
@@ -158,7 +158,8 @@ export function registerMessageRoutes(app: FastifyInstance, intake: IntakeServic
     },
     async (request, reply) => {
       const found = await intake.content(request.params.id);
-      if (found === undefined) {
+      // A message of an environment the token does not have is not there for it (#274).
+      if (found === undefined || !visible(request, found.message.environment)) {
         return sendProblem(request, reply, 404, { detail: "There is no message with this id." });
       }
       const name = found.message.fileName ?? `${found.message.id}.bin`;
@@ -178,10 +179,15 @@ export function registerMessageRoutes(app: FastifyInstance, intake: IntakeServic
     },
     async (request, reply) => {
       const message = await intake.get(request.params.id);
-      if (message === undefined) {
+      if (message === undefined || !visible(request, message.environment)) {
         return sendProblem(request, reply, 404, { detail: "There is no message with this id." });
       }
       return messageView(message);
     },
   );
+}
+
+/** Whether the caller's token has the environment of a record it asks for by id. */
+function visible(request: FastifyRequest, environment: string): boolean {
+  return request.token?.environments.some((allowed) => allowed === environment) ?? false;
 }

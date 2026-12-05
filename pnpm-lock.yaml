@@ -701,6 +701,9 @@ importers:
       '@libredi/api-client':
         specifier: workspace:*
         version: link:../../packages/api-client
+      '@libredi/translator':
+        specifier: workspace:*
+        version: link:../translator
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.11

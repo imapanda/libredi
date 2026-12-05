@@ -173,6 +173,65 @@ describe("API tokens page", () => {
     );
     await waitFor(() => expect(row?.textContent).toContain("Revoked"));
   });
+
+  it("shows the environments of each token and gives test only unless production is ticked (#274)", async () => {
+    const api = fakeApi();
+    renderApp(api, "/tokens");
+    const user = await signIn(api.add("root", "admin"));
+    const table = await screen.findByRole("table");
+    const root = within(table).getByRole("rowheader", { name: "root" }).closest("tr");
+    expect(root?.textContent).toContain("Test, Production");
+
+    const environments = screen.getByRole("group", { name: "Environments" });
+    expect((within(environments).getByLabelText("Test") as HTMLInputElement).checked).toBe(true);
+    expect((within(environments).getByLabelText("Production") as HTMLInputElement).checked).toBe(
+      false,
+    );
+    await user.type(screen.getByLabelText("Name"), "test robot");
+    await user.click(screen.getByRole("button", { name: "Create" }));
+    await screen.findByRole("textbox", { name: "Token created" });
+    await user.click(screen.getByRole("button", { name: "I have copied it" }));
+    const robot = (await within(table).findByRole("rowheader", { name: "test robot" })).closest(
+      "tr",
+    );
+    expect(robot?.textContent).toContain("Test");
+    expect(robot?.textContent).not.toContain("Production");
+
+    await user.type(screen.getByLabelText("Name"), "promoter");
+    await user.click(within(environments).getByLabelText("Production"));
+    await user.click(within(environments).getByLabelText("Test"));
+    await user.click(within(environments).getByLabelText("Production"));
+    expect(screen.getByText("Choose at least one environment.")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Create" }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+  });
+
+  it("offers an admin of test alone no production to give", async () => {
+    const api = fakeApi();
+    renderApp(api, "/tokens");
+    await signIn(api.add("test admin", "admin", ["test"]));
+    const environments = await screen.findByRole("group", { name: "Environments" });
+    expect(within(environments).queryByLabelText("Production")).toBeNull();
+  });
+});
+
+describe("environments of the token (#274)", () => {
+  it("offers only the token's environments, and starts on one of them", async () => {
+    const api = fakeApi();
+    renderApp(api, "/alerts");
+    const user = await signIn(api.add("reader", "viewer", ["test"]));
+    // The alerts page prefers production; this token has test only.
+    expect(
+      await screen.findByRole("heading", { name: "Alerts of the test environment" }),
+    ).toBeTruthy();
+    const select = screen.getByLabelText("Environment") as HTMLSelectElement;
+    expect([...select.options].map((option) => option.value)).toEqual(["test"]);
+    await user.click(screen.getByRole("link", { name: "Messages" }));
+    const messages = (await screen.findByLabelText("Environment")) as HTMLSelectElement;
+    expect([...messages.options].map((option) => option.value)).toEqual(["test"]);
+    expect(api.calls.some((call) => call.includes("production"))).toBe(false);
+  });
 });
 
 describe("languages", () => {

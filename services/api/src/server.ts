@@ -5,8 +5,9 @@ import type { FastifyServerOptions } from "fastify";
 import { buildApp, ShutdownSignal } from "./app.ts";
 import { InMemoryTokenRepository } from "./auth/repository.ts";
 import { TokenService } from "./auth/service.ts";
-import { PooledFixtureRunner } from "./configuration/mappings.ts";
+import { type FixtureRunner, PooledFixtureRunner } from "./configuration/mappings.ts";
 import { ConfigurationService } from "./configuration/service.ts";
+import { directoryArchive, TranslatorFixtureRunner } from "./configuration/translator.ts";
 import { endpointTesterFromEnv } from "./connectors/endpoint-test.ts";
 import { IntakeService } from "./messages/intake.ts";
 import { databaseCheck } from "./readiness.ts";
@@ -20,6 +21,41 @@ export interface ApiServer {
   beginShutdown(): void;
   /** Runs the application's close hooks, once the server has stopped accepting requests. */
   close(): Promise<void>;
+}
+
+/**
+ * Where the fixtures of a promotion run. With `TRANSLATOR_URL` they run in the translator, over
+ * REST, and the api runs no mapping itself: the api and the translator then share the archive of
+ * `ARCHIVE_DIR`, through which the fixtures and their outputs travel. Without it, they run in the
+ * worker threads of the api, as before; a translator that is set and does not answer is a 503 on
+ * promotion, never a fall back to the local pool and never a pass.
+ */
+export function fixtureRunner(env: NodeJS.ProcessEnv, bundledWorker: URL): FixtureRunner {
+  const url = env["TRANSLATOR_URL"];
+  if (url === undefined || url === "") {
+    return new PooledFixtureRunner(
+      existsSync(fileURLToPath(bundledWorker)) ? { workerUrl: bundledWorker } : {},
+    );
+  }
+  if (!/^https?:\/\/[^/\s]+/.test(url)) {
+    throw new Error(
+      `TRANSLATOR_URL must be an http(s) URL such as http://translator:8080, got "${url}"`,
+    );
+  }
+  const archiveDir = env["ARCHIVE_DIR"];
+  if (archiveDir === undefined || archiveDir === "") {
+    throw new Error(
+      "TRANSLATOR_URL needs ARCHIVE_DIR: the api and the translator exchange the files of the fixtures through one archive",
+    );
+  }
+  const timeout = env["TRANSLATOR_TIMEOUT_MS"];
+  const timeoutMs = timeout === undefined || timeout === "" ? 10_000 : Number(timeout);
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1) {
+    throw new Error(
+      `TRANSLATOR_TIMEOUT_MS must be a whole number of milliseconds, got "${timeout}"`,
+    );
+  }
+  return new TranslatorFixtureRunner({ url, archive: directoryArchive(archiveDir), timeoutMs });
 }
 
 /** The api as service-kit runs it: the Fastify application on its own HTTP server. */
@@ -44,9 +80,7 @@ export async function createApiServer(
   // The bundle of the image places the worker of the mapping pool next to main.js; from source,
   // the pool finds its own.
   const bundledWorker = new URL("./mapping-worker.js", import.meta.url);
-  const fixtures = new PooledFixtureRunner(
-    existsSync(fileURLToPath(bundledWorker)) ? { workerUrl: bundledWorker } : {},
-  );
+  const fixtures = fixtureRunner(env, bundledWorker);
   const configuration = new ConfigurationService({ fixtures });
   const tokens = new TokenService(storage?.tokens ?? new InMemoryTokenRepository());
   const intake =

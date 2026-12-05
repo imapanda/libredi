@@ -1,7 +1,11 @@
 import type { Components } from "@libredi/contracts/api";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useId, useState } from "react";
-import { type EnvironmentKey, EnvironmentSelect } from "../EnvironmentSelect.tsx";
+import {
+  type EnvironmentKey,
+  EnvironmentSelect,
+  useStartEnvironment,
+} from "../EnvironmentSelect.tsx";
 import { useI18n } from "../i18n/i18n.tsx";
 import { PageHeading } from "../PageHeading.tsx";
 import { ProblemMessage } from "../ProblemMessage.tsx";
@@ -39,7 +43,8 @@ export function EndpointsPage() {
   const admin = roleAllows(role, "admin");
   const operator = roleAllows(role, "operator");
   const [testing, setTesting] = useState<string | undefined>(undefined);
-  const [environment, setEnvironment] = useState<EnvironmentKey>("test");
+  const start = useStartEnvironment("test");
+  const [environment, setEnvironment] = useState<EnvironmentKey>(start);
   const endpoints = useQuery({
     queryKey: ["endpoints", environment],
     queryFn: () => api.listEndpoints({ params: { environment } }),

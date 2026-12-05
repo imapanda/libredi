@@ -273,18 +273,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
   // without them, and the column is checked on its own below. Remove the wrapper with #361.
   describeTokenRepository("PostgreSQL", async () => {
     await owner.query("DELETE FROM api.tokens");
-    const tokens = new PgTokens(api);
-    const strip = <T>(value: T): T => {
-      if (value === undefined) return value;
-      const { environments: _environments, ...rest } = value as Record<string, unknown>;
-      return rest as T;
-    };
-    return {
-      insert: (token) => tokens.insert(token),
-      findById: async (id) => strip(await tokens.findById(id)),
-      list: async () => (await tokens.list()).map(strip),
-      revoke: async (id, at, check) => strip(await tokens.revoke(id, at, check)),
-    };
+    return new PgTokens(api);
   });
 
   it("keeps the environments of a token, as the api of #361 gives them", async () => {
