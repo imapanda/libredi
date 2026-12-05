@@ -49,7 +49,10 @@ export function EndpointsPage() {
     queryKey: ["endpoints", environment],
     queryFn: () => api.listEndpoints({ params: { environment } }),
   });
-  const partners = useQuery({ queryKey: ["partners"], queryFn: () => api.listPartners() });
+  const partners = useQuery({
+    queryKey: ["partners", environment],
+    queryFn: () => api.listPartners({ params: { environment } }),
+  });
   const [creating, setCreating] = useState(false);
   const partnerName = (id: string | null) =>
     id === null ? t("endpoints.erp") : (partners.data?.items.find((p) => p.id === id)?.name ?? id);
@@ -161,7 +164,10 @@ function EndpointForm({
   const { t } = useI18n();
   const { api } = useSession();
   const queryClient = useQueryClient();
-  const partners = useQuery({ queryKey: ["partners"], queryFn: () => api.listPartners() });
+  const partners = useQuery({
+    queryKey: ["partners", environment],
+    queryFn: () => api.listPartners({ params: { environment } }),
+  });
   const id = useId();
   const [name, setName] = useState("");
   const [kind, setKind] = useState<Kind>("sftp-remote");

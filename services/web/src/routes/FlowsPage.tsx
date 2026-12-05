@@ -25,7 +25,10 @@ export function FlowsPage() {
     queryKey: ["flows", environment],
     queryFn: () => api.listFlows({ params: { environment } }),
   });
-  const partners = useQuery({ queryKey: ["partners"], queryFn: () => api.listPartners() });
+  const partners = useQuery({
+    queryKey: ["partners", environment],
+    queryFn: () => api.listPartners({ params: { environment } }),
+  });
   const mappings = useQuery({ queryKey: ["mappings"], queryFn: () => api.listMappings() });
   const editable = admin && environment !== "production";
 
@@ -116,7 +119,10 @@ function FlowForm({ environment, onDone }: { environment: EnvironmentKey; onDone
   const { api } = useSession();
   const queryClient = useQueryClient();
   const id = useId();
-  const partners = useQuery({ queryKey: ["partners"], queryFn: () => api.listPartners() });
+  const partners = useQuery({
+    queryKey: ["partners", environment],
+    queryFn: () => api.listPartners({ params: { environment } }),
+  });
   const mappings = useQuery({ queryKey: ["mappings"], queryFn: () => api.listMappings() });
   const endpoints = useQuery({
     queryKey: ["endpoints", environment],

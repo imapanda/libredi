@@ -447,10 +447,57 @@ describe("configuration screens", () => {
     await waitFor(() => expect(api.config.partners[0]?.active).toBe(false));
   });
 
+  it("shows the partners of one environment, and creates a partner in the one chosen", async () => {
+    const api = fakeApi();
+    const stamp = { createdAt: "2026-11-01T10:00:00.000Z", updatedAt: "2026-11-01T10:00:00.000Z" };
+    api.config.partners.push(
+      {
+        id: "1",
+        environment: "test",
+        name: "Test retailer",
+        active: true,
+        identifiers: [],
+        ...stamp,
+      },
+      {
+        id: "2",
+        environment: "production",
+        name: "Production retailer",
+        active: true,
+        identifiers: [],
+        ...stamp,
+      },
+    );
+    renderApp(api, "/partners");
+    const user = await signIn(api.add("root", "admin"));
+    expect(await screen.findByRole("rowheader", { name: "Test retailer" })).toBeTruthy();
+    expect(screen.queryByRole("rowheader", { name: "Production retailer" })).toBeNull();
+    await user.selectOptions(screen.getByLabelText("Environment"), "production");
+    expect(await screen.findByRole("rowheader", { name: "Production retailer" })).toBeTruthy();
+    expect(screen.queryByRole("rowheader", { name: "Test retailer" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "New partner" }));
+    await user.type(screen.getByLabelText("Name"), "Wholesaler");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(api.config.partners.find((p) => p.name === "Wholesaler")?.environment).toBe(
+        "production",
+      ),
+    );
+  });
+
+  it("offers an admin of test the partners of test only", async () => {
+    const api = fakeApi();
+    renderApp(api, "/partners");
+    await signIn(api.add("test admin", "admin", ["test"]));
+    const select = (await screen.findByLabelText("Environment")) as HTMLSelectElement;
+    expect([...select.options].map((option) => option.value)).toEqual(["test"]);
+  });
+
   it("shows a viewer the partners without the forms", async () => {
     const api = fakeApi();
     api.config.partners.push({
       id: "1",
+      environment: "test",
       name: "Retailer",
       active: true,
       identifiers: [],
@@ -495,6 +542,7 @@ describe("configuration screens", () => {
     const api = fakeApi();
     api.config.partners.push({
       id: "1",
+      environment: "test",
       name: "Retailer",
       active: true,
       identifiers: [],

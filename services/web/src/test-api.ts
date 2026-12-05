@@ -152,7 +152,9 @@ export function fakeApi() {
     const body = () => JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
     const environment = /^\/environments\/(\w+)\//.exec(path)?.[1];
     if (method === "GET") {
-      if (path === "/partners") return json(200, { items: config.partners });
+      if (path.endsWith("/partners")) {
+        return json(200, { items: config.partners.filter((p) => p.environment === environment) });
+      }
       if (path === "/mappings") return json(200, { items: config.mappings });
       if (path.endsWith("/endpoints")) {
         return json(200, { items: config.endpoints.filter((e) => e.environment === environment) });
@@ -269,9 +271,10 @@ export function fakeApi() {
           : { passed: true, mappings: [], problems: [] },
       );
     }
-    if (path === "/partners" && method === "POST") {
+    if (path.endsWith("/partners") && method === "POST") {
       const partner = {
         id: String(nextId++),
+        environment,
         active: true,
         identifiers: [],
         ...stamp,
@@ -280,7 +283,7 @@ export function fakeApi() {
       config.partners.push(partner);
       return json(201, partner);
     }
-    const partnerUpdate = /^\/partners\/(\w+)$/.exec(path);
+    const partnerUpdate = /^\/environments\/\w+\/partners\/(\w+)$/.exec(path);
     if (partnerUpdate !== null && method === "PATCH") {
       const index = config.partners.findIndex((p) => p.id === partnerUpdate[1]);
       config.partners[index] = { ...(config.partners[index] as Schemas["Partner"]), ...body() };

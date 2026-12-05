@@ -35,7 +35,14 @@ async function audit(): Promise<string[]> {
 function seed() {
   const api = fakeApi();
   const stamp = { createdAt: "2026-11-01T10:00:00.000Z", updatedAt: "2026-11-01T10:00:00.000Z" };
-  api.config.partners.push({ id: "1", name: "Retailer", active: true, identifiers: [], ...stamp });
+  api.config.partners.push({
+    id: "1",
+    environment: "test",
+    name: "Retailer",
+    active: true,
+    identifiers: [],
+    ...stamp,
+  });
   api.config.endpoints.push({
     id: "2",
     environment: "test",
