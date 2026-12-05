@@ -1,4 +1,11 @@
-export { InvalidJobError, type Job, type JobType, JobTypes } from "./jobs.ts";
+export {
+  InvalidJobError,
+  isMessageJob,
+  type Job,
+  type JobType,
+  JobTypes,
+  type MessageJob,
+} from "./jobs.ts";
 export {
   type ConsumeOptions,
   consume,

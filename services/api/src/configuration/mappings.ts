@@ -86,7 +86,6 @@ export interface FixtureResult {
   readonly error: string | null;
 }
 
-/** Runs the fixtures of a mapping document. */
 /** One run of a mapping on an input: its output, or why it stopped. */
 export type MappingRun =
   | { readonly ok: true; readonly output: Record<string, unknown> }
@@ -99,6 +98,11 @@ export type MappingRun =
       };
     };
 
+/**
+ * Runs the fixtures of a mapping document: in the worker threads of the api (`PooledFixtureRunner`),
+ * or in the translator over REST (`TranslatorFixtureRunner`, `./translator.ts`), which is used
+ * when `TRANSLATOR_URL` is set.
+ */
 export interface FixtureRunner {
   run(document: Readonly<Record<string, unknown>>): Promise<FixtureResult[]>;
   /** Runs the mapping on one input, in the same workers (a sample, from the MCP server). */
@@ -108,7 +112,7 @@ export interface FixtureRunner {
 }
 
 /** One line per difference, as `libredi test` shows them. */
-function describe(difference: Difference): string {
+export function describeDifference(difference: Difference): string {
   const path = difference.path === "" ? "(document)" : difference.path;
   const expected = JSON.stringify(difference.expected);
   const actual = JSON.stringify(difference.actual);
@@ -126,6 +130,8 @@ function describe(difference: Difference): string {
 export class FixturesBusy extends Error {
   override readonly name = "FixturesBusy";
   readonly statusCode = 503;
+  /** The problem document shows the message: it tells the caller what to do. */
+  readonly expose = true;
   constructor() {
     super("Too many promotions are running their fixtures: try again in a moment.");
   }
@@ -180,7 +186,9 @@ export class PooledFixtureRunner implements FixtureRunner {
       for (const fixture of fixtures) {
         try {
           const output = await pool.run(mapping, fixture.input);
-          const differences = diffJson(fixture.expected, output).slice(0, 20).map(describe);
+          const differences = diffJson(fixture.expected, output)
+            .slice(0, 20)
+            .map(describeDifference);
           results.push({
             name: fixture.name,
             passed: differences.length === 0,

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { rowOf } from "./check.ts";
+import { checkRequestOf, rowOf } from "./check.ts";
 import { checkInPlace } from "./check-in-place.ts";
 import { VALID, WRONG_COUNT } from "./fixtures.ts";
 
@@ -47,5 +47,21 @@ describe("the row of a byte", () => {
   it("is none before the first row, or in an empty table", () => {
     expect(rowOf([3], 1)).toBeUndefined();
     expect(rowOf([], 0)).toBeUndefined();
+  });
+});
+
+describe("the messages the check worker takes", () => {
+  const own = "https://console.example";
+  const file = bytes(VALID);
+
+  it("are the bytes of a file, from the page that created the worker", () => {
+    expect(checkRequestOf({ origin: "", data: file }, own)).toBe(file);
+    expect(checkRequestOf({ origin: own, data: file }, own)).toBe(file);
+    expect(
+      checkRequestOf({ origin: "https://elsewhere.example", data: file }, own),
+    ).toBeUndefined();
+    for (const data of [null, VALID, [85, 78, 66], file.buffer, new Uint16Array(2), { 0: 85 }]) {
+      expect(checkRequestOf({ origin: "", data }, own)).toBeUndefined();
+    }
   });
 });

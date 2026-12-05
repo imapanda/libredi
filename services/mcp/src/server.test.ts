@@ -121,8 +121,11 @@ const api = (async (input: string | URL | Request, init?: RequestInit) => {
           durationMs: 3,
         });
   }
-  if (path === "/partners")
-    return json(200, { items: [{ id: "p1", name: "Retailer", active: true, identifiers: [] }] });
+  if (path === "/environments/test/partners") {
+    return json(200, {
+      items: [{ id: "p1", environment: "test", name: "Retailer", active: true, identifiers: [] }],
+    });
+  }
   if (path === "/environments/production/flows") {
     return json(403, {
       type: "about:blank",
@@ -272,7 +275,7 @@ describe("the mcp service over HTTP", () => {
     ]);
     expect(tools.every((tool) => tool.annotations?.readOnlyHint === true)).toBe(true);
     expect(tools.every((tool) => (tool.description ?? "").length > 40)).toBe(true);
-    await call(client, "list_partners");
+    await call(client, "list_partners", { environment: "test" });
     expect(turns()).toBeGreaterThanOrEqual(3);
     await client.close();
   });

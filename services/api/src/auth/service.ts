@@ -167,16 +167,19 @@ export class TokenService {
    */
   async revoke(id: string, by?: StoredToken): Promise<StoredToken | undefined> {
     const now = this.#now();
-    const tokens = await this.#repository.list();
-    const target = tokens.find((token) => token.id === id);
     // A token of an environment the caller does not have is not there for it (#274): an admin of
-    // test cannot revoke production's tokens.
-    if (target !== undefined && by !== undefined && !coversEnvironments(by, target)) {
-      return undefined;
+    // test cannot revoke production's tokens. A token's environments never change, so reading them
+    // before the revocation is safe.
+    if (by !== undefined) {
+      const target = await this.#repository.findById(id);
+      if (target !== undefined && !coversEnvironments(by, target)) return undefined;
     }
-    if (target !== undefined && target.role === "admin" && isActive(target, now.getTime())) {
-      const others = tokens.filter(
-        (token) => token.id !== id && token.role === "admin" && isActive(token, now.getTime()),
+    // Checked by the repository in the same step as the revocation: two admins revoking each other
+    // at the same moment cannot both pass.
+    return this.#repository.revoke(id, now, (target, admins) => {
+      if (target.role !== "admin" || !isActive(target, now.getTime())) return;
+      const others = admins.filter(
+        (token) => token.id !== target.id && isActive(token, now.getTime()),
       );
       if (others.length === 0) throw new LastAdminToken();
       // Nor the last admin of an environment: production would have nobody left to promote to it.
@@ -185,8 +188,7 @@ export class TokenService {
           throw new LastAdminToken(environment);
         }
       }
-    }
-    return this.#repository.revoke(id, now);
+    });
   }
 
   /** True when an admin token that is neither revoked nor expired exists. */

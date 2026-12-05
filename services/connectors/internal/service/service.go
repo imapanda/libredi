@@ -20,9 +20,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
+	"github.com/imapanda/libredi/services/connectors/internal/certcheck"
 	"github.com/imapanda/libredi/services/connectors/internal/dropfolder"
 	"github.com/imapanda/libredi/services/connectors/internal/email"
 	genjobs "github.com/imapanda/libredi/services/connectors/internal/generated/jobs"
+	"github.com/imapanda/libredi/services/connectors/internal/intake"
 	"github.com/imapanda/libredi/services/connectors/internal/jobs"
 	"github.com/imapanda/libredi/services/connectors/internal/lease"
 	"github.com/imapanda/libredi/services/connectors/internal/obs"
@@ -73,7 +75,7 @@ type Options struct {
 }
 
 type serviceMetrics struct {
-	received, delivered, pollErrors, depth, oldest *obs.Metric
+	received, delivered, pollErrors, depth, oldest, certDays *obs.Metric
 }
 
 func newServiceMetrics(r *obs.Registry) *serviceMetrics {
@@ -87,6 +89,7 @@ func newServiceMetrics(r *obs.Registry) *serviceMetrics {
 		pollErrors: r.Counter("libredi_connector_poll_errors_total", "Polls or scans of an endpoint that failed", "endpoint"),
 		depth:      r.Gauge("libredi_queue_depth", "Messages waiting in a queue", "queue"),
 		oldest:     r.Gauge("libredi_queue_oldest_message_age_seconds", "Age of the oldest message waiting in a queue", "queue"),
+		certDays:   r.Gauge("libredi_connector_certificate_days_left", "Days before the TLS certificate of an endpoint expires", "endpoint"),
 	}
 }
 
@@ -134,7 +137,7 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 		log.Warn("no database: leases hold within this replica only; run a single replica")
 	}
 
-	var in *intake
+	var in *intake.Client
 	if cfg.Intake != nil {
 		var err error
 		if in, err = newIntake(cfg.Intake, getenv); err != nil {
@@ -148,8 +151,7 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 			return nil, fmt.Errorf("sftpGateway: %w", err)
 		}
 		s.hook = &sftpgateway.Hook{
-			Intake: &sftpgateway.APIIntake{BaseURL: cfg.Intake.URL, Token: in.token,
-				Environment: cfg.Intake.Environment, Partners: g.Partners},
+			Intake:   &sftpgateway.APIIntake{Client: in, Partners: g.Partners},
 			Archive:  s.archive,
 			Username: g.Username,
 			Password: password,
@@ -165,6 +167,33 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 	if err := errors.Join(errs...); err != nil {
 		s.Close()
 		return nil, err
+	}
+
+	if cc := cfg.CertificateCheck; cc == nil || !cc.Off {
+		targets, err := certTargets(cfg.Endpoints)
+		if err != nil {
+			s.Close()
+			return nil, err
+		}
+		if len(targets) > 0 {
+			interval := 12 * time.Hour
+			if cc != nil && cc.Interval != 0 {
+				interval = time.Duration(cc.Interval)
+			}
+			env, console := "production", "http://localhost:8080"
+			if cc != nil && cc.Environment != "" {
+				env = cc.Environment
+			}
+			if cc != nil && cc.ConsoleURL != "" {
+				console = cc.ConsoleURL
+			}
+			checker := &certcheck.Checker{Targets: targets, Alerts: certcheck.LogAlerts{Log: log}, Environment: env,
+				ConsoleURL: console, Leases: leaser, Owner: owner, Log: log}
+			if s.metrics != nil {
+				checker.Expiry = s.metrics.certDays
+			}
+			s.pollers = append(s.pollers, func(ctx context.Context) { checker.Run(ctx, interval) })
+		}
 	}
 
 	if cfg.Deliver != nil {
@@ -192,12 +221,12 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 	return s, nil
 }
 
-func (s *Service) addEndpoint(e Endpoint, getenv func(string) string, in *intake, leaser lease.Leaser, owner string) error {
+func (s *Service) addEndpoint(e Endpoint, getenv func(string) string, in *intake.Client, leaser lease.Leaser, owner string) error {
 	received := func(ctx context.Context, remoteName string, ref archive.Ref, size int64) error {
 		// A file found on a partner's server starts a trace, which the intake continues.
 		trace := obs.NewTrace()
 		log := s.log.With(obs.WorkFields(trace, "", "")...).With("endpoint", e.Name)
-		if err := in.receive(obs.WithTrace(ctx, trace), e.Name, e.Partner, remoteName, ref, size); err != nil {
+		if err := receive(obs.WithTrace(ctx, trace), in, e.Name, e.Partner, remoteName, ref, size); err != nil {
 			obs.LogWarn(ctx, log, "the intake did not record the file: it stays for the next poll", err)
 			return err
 		}
@@ -275,15 +304,13 @@ func (s *Service) addEndpoint(e Endpoint, getenv func(string) string, in *intake
 		if err != nil {
 			return err
 		}
-		to, subject := e.SMTP.To, e.SMTP.Subject
+		smtpEndpoint := *e.SMTP
 		s.senders[e.Name] = func(ctx context.Context, d Delivery) error {
-			subj := subject
-			if subj == "" {
-				subj = d.FileName
+			m, err := s.mail(ctx, smtpEndpoint, d)
+			if err != nil {
+				return err
 			}
-			_, err := snd.Send(ctx, email.Mail{To: to, Subject: subj, Text: "File attached: " + d.FileName,
-				Attachments: []email.Attachment{{Filename: d.FileName, ContentType: d.ContentType, Ref: archive.Ref(d.Ref)}},
-				MessageID:   d.MessageID + "@connectors.libredi"})
+			_, err = snd.Send(ctx, m)
 			return err
 		}
 	case KindWebhook:
@@ -336,6 +363,37 @@ func (s *Service) read(ctx context.Context, ref string) ([]byte, error) {
 	return io.ReadAll(r)
 }
 
+// mail is the mail that delivers d through an smtp endpoint. The subject is the
+// endpoint's, or else comes from the file name. With the inline-text body, the file is
+// the body of the mail (an alert, whose text the worker archived under the subject's
+// name); a file that is not text is refused, without a retry.
+func (s *Service) mail(ctx context.Context, e SMTPEndpoint, d Delivery) (email.Mail, error) {
+	m := email.Mail{To: e.To, Subject: e.Subject, MessageID: d.MessageID + "@connectors.libredi"}
+	if e.Body != BodyInlineText {
+		if m.Subject == "" {
+			m.Subject = d.FileName
+		}
+		m.Text = "File attached: " + d.FileName
+		m.Attachments = []email.Attachment{{Filename: d.FileName, ContentType: d.ContentType, Ref: archive.Ref(d.Ref)}}
+		return m, nil
+	}
+	if m.Subject == "" {
+		m.Subject = email.SubjectFromFileName(d.FileName)
+	}
+	r, err := s.archive.Get(ctx, archive.Ref(d.Ref))
+	if err != nil {
+		if errors.Is(err, archive.ErrNotFound) {
+			return m, retry.Permanent(err)
+		}
+		return m, err
+	}
+	defer func() { _ = r.Close() }()
+	if m.Text, err = email.InlineText(r); errors.Is(err, email.ErrNotText) {
+		return m, retry.Permanent(err)
+	}
+	return m, err
+}
+
 // writeFolder writes into an ERP drop folder. A retry that finds the same bytes already
 // there (in the folder or already moved to its done folder) counts as delivered.
 func (s *Service) writeFolder(ctx context.Context, folder dropfolder.Config, d Delivery) error {
@@ -364,12 +422,16 @@ func decode(message []byte) (genjobs.JobEnvelope, Delivery, error) {
 	if env.Type != DeliverJobType || env.Version != DeliverJobVersion {
 		return env, Delivery{}, fmt.Errorf("%w: %s v%d", errInvalidJob, env.Type, env.Version)
 	}
+	// The envelope's messageId is optional in the contract; a delivery is about a message.
+	if env.MessageID == nil || *env.MessageID == "" {
+		return env, Delivery{}, fmt.Errorf("%w: %s is about a message: it needs a messageId", errInvalidJob, env.Type)
+	}
 	raw, _ := json.Marshal(env.Payload)
 	var d Delivery
 	if err := json.Unmarshal(raw, &d); err != nil {
 		return env, d, fmt.Errorf("%w: payload: %w", errInvalidJob, err)
 	}
-	d.MessageID = env.MessageID
+	d.MessageID = *env.MessageID
 	if dropfolder.CheckName(d.FileName) != nil || !archive.Ref(d.Ref).Valid() {
 		return env, d, fmt.Errorf("%w: payload fields", errInvalidJob)
 	}

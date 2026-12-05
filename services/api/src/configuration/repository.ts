@@ -16,8 +16,8 @@ export interface ConfigurationRepository {
   transaction<T>(work: () => Promise<T>): Promise<T>;
   nextId(): Promise<string>;
 
-  listPartners(): Promise<Partner[]>;
-  getPartner(id: string): Promise<Partner | undefined>;
+  listPartners(environment: string): Promise<Partner[]>;
+  getPartner(environment: string, id: string): Promise<Partner | undefined>;
   savePartner(partner: Partner): Promise<void>;
 
   listEndpoints(environment: string): Promise<Endpoint[]>;
@@ -59,11 +59,12 @@ export class InMemoryConfigurationRepository implements ConfigurationRepository 
     return String(this.#counter);
   }
 
-  async listPartners() {
-    return [...this.#partners.values()].sort(byName);
+  async listPartners(environment: string) {
+    return [...this.#partners.values()].filter((p) => p.environment === environment).sort(byName);
   }
-  async getPartner(id: string) {
-    return this.#partners.get(id);
+  async getPartner(environment: string, id: string) {
+    const partner = this.#partners.get(id);
+    return partner?.environment === environment ? partner : undefined;
   }
   async savePartner(partner: Partner) {
     this.#partners.set(partner.id, partner);

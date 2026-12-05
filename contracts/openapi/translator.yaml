@@ -17,7 +17,8 @@ info:
     nothing new and answers the same reference: a caller that gets no answer, or a 503, retries.
     A caller sends a W3C `traceparent` header to follow the call across services.
 
-    Called by the `worker` on the internal network; nothing routes it from outside.
+    Called by the `worker`, and by the `api` for the fixtures of a promotion, on the internal network;
+    nothing routes it from outside.
   license:
     name: AGPL-3.0-only
     identifier: AGPL-3.0-only

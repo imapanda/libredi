@@ -1,0 +1,85 @@
+# yaml-language-server: $schema=../../../contracts/mapping/mapping.schema.json
+formatVersion: 1
+name: Canonical order response to the order confirmation file of the ERP
+description: >-
+  Turns a canonical order response into the confirmation the ERP imports: a header with the order
+  it answers, then one line per order line with the ordered and confirmed quantities, so that the
+  ERP updates its order without matching anything itself.
+version: 1
+flow:
+  direction: outbound
+  message:
+    syntax: csv
+    type: order-confirmations
+    version: "1"
+  canonical:
+    documentType: orderResponse
+    schemaVersion: 1
+fields:
+  header:
+    fields:
+      responseNumber: { expression: documentNumber }
+      responseDate: { expression: "$substring(issueDate, 0, 10)" }
+      orderNumber:
+        expression: 'references[type = "order"][0].value ?? $error("the response names no order")'
+        note: The ERP finds its order by this number; a response without one cannot be imported.
+      status: { expression: responseStatus }
+      deliveryDate: { expression: confirmedDeliveryDate }
+      buyerGln: { expression: parties.buyer.gln }
+      supplierGln: { expression: parties.supplier.gln }
+  lines:
+    forEach: lines
+    fields:
+      line: { expression: lineNumber }
+      gtin: { expression: product.gtin }
+      status: { expression: status }
+      orderedQuantity: { expression: orderedQuantity.value }
+      confirmedQuantity: { expression: confirmedQuantity.value }
+      unit: { expression: confirmedQuantity.unit ?? orderedQuantity.unit }
+      unitPrice: { expression: unitPrice.amount }
+fixtures:
+  - name: a response that changes one line
+    input:
+      documentType: orderResponse
+      schemaVersion: 1
+      documentNumber: ORS-0101
+      issueDate: "2030-10-17"
+      responseStatus: changed
+      parties:
+        buyer: { gln: "9520000000011" }
+        supplier: { gln: "9520000000035" }
+      references: [{ type: order, value: PO-0101 }]
+      lines:
+        - lineNumber: 1
+          product: { gtin: "9520000010010" }
+          status: accepted
+          orderedQuantity: { value: "12", unit: PCE }
+          confirmedQuantity: { value: "12", unit: PCE }
+          unitPrice: { amount: "1.00" }
+        - lineNumber: 2
+          product: { gtin: "9520000010027" }
+          status: changed
+          orderedQuantity: { value: "24", unit: PCE }
+          confirmedQuantity: { value: "18", unit: PCE }
+    expected:
+      header:
+        responseNumber: ORS-0101
+        responseDate: "2030-10-17"
+        orderNumber: PO-0101
+        status: changed
+        buyerGln: "9520000000011"
+        supplierGln: "9520000000035"
+      lines:
+        - line: 1
+          gtin: "9520000010010"
+          status: accepted
+          orderedQuantity: "12"
+          confirmedQuantity: "12"
+          unit: PCE
+          unitPrice: "1.00"
+        - line: 2
+          gtin: "9520000010027"
+          status: changed
+          orderedQuantity: "24"
+          confirmedQuantity: "18"
+          unit: PCE

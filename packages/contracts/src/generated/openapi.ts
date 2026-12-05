@@ -50,6 +50,10 @@ export const openapi: { readonly [key: string]: unknown } = {
       "description": "What alerts, and where, in each environment."
     },
     {
+      "name": "usage",
+      "description": "Counters of what the instance did."
+    },
+    {
       "name": "configuration",
       "description": "Partners, endpoints, mappings and flows, configured in test and promoted to production."
     }
@@ -288,17 +292,29 @@ export const openapi: { readonly [key: string]: unknown } = {
         }
       }
     },
-    "/partners": {
+    "/environments/{environment}/partners": {
       "get": {
         "operationId": "listPartners",
         "tags": [
           "configuration"
         ],
-        "summary": "List the partners",
+        "summary": "List the partners of an environment",
+        "description": "A partner belongs to one environment: its identifiers decide which partner a file comes\nfrom, so test and production never share one. The same partner in both is two partners\nwith the same name.\n",
         "x-libredi-role": "viewer",
+        "parameters": [
+          {
+            "name": "environment",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,31}$"
+            }
+          }
+        ],
         "responses": {
           "200": {
-            "description": "Every partner, by name.",
+            "description": "The partners of the environment, by name.",
             "content": {
               "application/json": {
                 "schema": {
@@ -317,9 +333,20 @@ export const openapi: { readonly [key: string]: unknown } = {
         "tags": [
           "configuration"
         ],
-        "summary": "Create a partner",
-        "description": "A partner is the same in every environment. An identifier names one partner only (409 otherwise).\n",
+        "summary": "Create a partner in an environment",
+        "description": "A name is unique in an environment, and an identifier names one partner of an environment\nonly (409 otherwise); the same identifier may name a partner in test and one in production.\nA partner usually reaches production by the promotion of a flow, which copies it there.\n",
         "x-libredi-role": "admin",
+        "parameters": [
+          {
+            "name": "environment",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,31}$"
+            }
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -347,16 +374,25 @@ export const openapi: { readonly [key: string]: unknown } = {
         }
       }
     },
-    "/partners/{id}": {
+    "/environments/{environment}/partners/{id}": {
       "patch": {
         "operationId": "updatePartner",
         "tags": [
           "configuration"
         ],
-        "summary": "Change a partner",
-        "description": "Identifiers, when given, replace the current ones. A partner is deactivated, never deleted:\nmessages refer to it.\n",
+        "summary": "Change a partner of an environment",
+        "description": "Identifiers, when given, replace the current ones. A partner is deactivated, never deleted:\nmessages refer to it. A partner of another environment is not found (404).\n",
         "x-libredi-role": "admin",
         "parameters": [
+          {
+            "name": "environment",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,31}$"
+            }
+          },
           {
             "name": "id",
             "in": "path",
@@ -535,7 +571,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "configuration"
         ],
         "summary": "Test the connection to an endpoint",
-        "description": "Asks the connectors, the only service that reaches partners (ADR 10), to reach the endpoint\nas a transfer would, step by step: name resolution, TCP, TLS (certificate and its expiry)\nor the SSH host key, authentication, listing the folder (a number of files, never their\nnames) and, with `write=true`, the right to write (a temporary file created then removed).\nThe steps are those of the connectors' answer, as is. A failed test is a 200 with `ok`\nfalse: the call worked, the endpoint did not. Errors are a code and a generic message, never\nwhat a server answered, and nothing secret. The test is in the audit log.\n\n`sftp-folder` (the SFTP gateway's folders) and `as2` cannot be tested: 422. When the\nconnectors cannot be reached, answer late (12 seconds), or are not configured for it: 503.\n",
+        "description": "Asks the connectors, the only service that reaches partners (ADR 10), to reach the endpoint\nas a transfer would, step by step: name resolution, TCP, TLS (certificate and its expiry)\nor the SSH host key, authentication, listing the folder (a number of files, never their\nnames) and, with `write=true`, the right to write (a temporary file created then removed).\nThe steps are those of the connectors' answer, as is. A failed test is a 200 with `ok`\nfalse: the call worked, the endpoint did not. Errors are a code and a generic message, never\nwhat a server answered, and nothing secret. The test is in the audit log.\n\n`sftp-folder` (the SFTP gateway's folders) and `as2` cannot be tested: 422. So is an\nendpoint the connectors refuse to test (their 400): settings that do not fit its kind, or a\nsecret they may not read for a test, a variable neither their endpoints use nor with a\nprefix of `connectionTest.allowedEnvPrefixes`, or a file outside `connectionTest.allowedDirs`.\nWhen the connectors cannot be reached, answer late (12 seconds), or are not configured for\nit: 503.\n",
         "x-libredi-role": "operator",
         "parameters": [
           {
@@ -676,7 +712,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "configuration"
         ],
         "summary": "Run a mapping version on an input in test",
-        "description": "Runs one version of a mapping on the input given, in the workers of the mapping pool, which\nstop a run that loops or fills its memory, and answers its output, or the code, field and\nmessage of what stopped it. A test environment only (409 in production); nothing is stored\nor sent, and the audit log keeps the outcome, not the input or the output.\n",
+        "description": "Runs one version of a mapping on the input given, in the workers of the mapping pool, which\nstop a run that loops or fills its memory, and answers its output, or the code, field and\nmessage of what stopped it. A test environment only (409 in production); nothing is stored\nor sent, and the audit log keeps the outcome, not the input or the output. When the api\nruns mappings in the translator (`TRANSLATOR_URL`), which does not run a single input yet:\n503, saying so.\n",
         "x-libredi-role": "operator",
         "parameters": [
           {
@@ -1057,7 +1093,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "configuration"
         ],
         "summary": "Check a promotion without promoting",
-        "description": "Runs the gate of the promotion (the fixtures of every mapping version of the flow, the\nfields of low confidence, the endpoints production needs) and answers its report, passed\nor not. Nothing changes.\n",
+        "description": "Runs the gate of the promotion (the fixtures of every mapping version of the flow, the\nfields of low confidence, the endpoints production needs, the partner it would copy there)\nand answers its report, passed or not. Nothing changes.\n",
         "x-libredi-role": "admin",
         "x-libredi-environments": [
           "production"
@@ -1105,7 +1141,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "configuration"
         ],
         "summary": "Promote a flow to production",
-        "description": "Runs the fixtures of every mapping version of the flow. If one fails, or a field has low\nconfidence, nothing changes and the answer is 422 with the report in `promotion`.\nOtherwise the versions are frozen (promoted) and the flow is copied to production, its\nendpoints found by name there: the production flow with the same partner, direction and\nmessage is replaced, or created.\n",
+        "description": "Runs the fixtures of every mapping version of the flow. If one fails, or a field has low\nconfidence, nothing changes and the answer is 422 with the report in `promotion`.\nOtherwise the versions are frozen (promoted) and the flow is copied to production, its\nendpoints and partner found by name there: the production flow with the same partner,\ndirection and message is replaced, or created. A partner production does not have yet is\ncopied there with its identifiers, unless one of them names another partner of production\n(422).\n",
         "x-libredi-role": "admin",
         "x-libredi-environments": [
           "production"
@@ -1667,6 +1703,50 @@ export const openapi: { readonly [key: string]: unknown } = {
           }
         }
       }
+    },
+    "/usage": {
+      "get": {
+        "operationId": "getUsage",
+        "tags": [
+          "usage"
+        ],
+        "summary": "Usage counters per day, environment and direction",
+        "description": "What the instance did, counted per day (UTC), environment and direction: files received,\nduplicates, messages delivered and failed, bytes archived, translation time. Counters\nonly: nothing about partners or files. For the cost of 1,000 messages (ADR 10, section 7);\nit measures, and billing is not its business. `from` and `to` are days (`YYYY-MM-DD`),\nthe last 30 days by default, 366 at most. In memory until the M3 schema has a table.\nDelivered, failed and translation time are counted once the api records the results of\nprocessing; until then they stay at 0.\n",
+        "x-libredi-role": "admin",
+        "parameters": [
+          {
+            "name": "from",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The counters of the period.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsageReport"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1962,6 +2042,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "type": "object",
         "required": [
           "id",
+          "environment",
           "name",
           "active",
           "identifiers",
@@ -1972,6 +2053,10 @@ export const openapi: { readonly [key: string]: unknown } = {
         "properties": {
           "id": {
             "type": "string"
+          },
+          "environment": {
+            "type": "string",
+            "description": "The environment the partner belongs to."
           },
           "name": {
             "type": "string"
@@ -3577,6 +3662,147 @@ export const openapi: { readonly [key: string]: unknown } = {
             "type": "integer",
             "minimum": 1,
             "description": "How many channels it was handed over for."
+          }
+        }
+      },
+      "UsageRow": {
+        "type": "object",
+        "required": [
+          "day",
+          "environment",
+          "direction",
+          "received",
+          "duplicates",
+          "delivered",
+          "failed",
+          "archivedBytes",
+          "translationMs",
+          "translations"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "day": {
+            "type": "string",
+            "description": "The day, UTC, `YYYY-MM-DD`."
+          },
+          "environment": {
+            "type": "string"
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "inbound",
+              "outbound"
+            ]
+          },
+          "received": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Files received (originals)."
+          },
+          "duplicates": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Files received again, recorded as duplicates and not processed."
+          },
+          "delivered": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Messages delivered."
+          },
+          "failed": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Messages that failed."
+          },
+          "archivedBytes": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Bytes written to the archive; a duplicate writes none."
+          },
+          "translationMs": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Time spent translating, in milliseconds."
+          },
+          "translations": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Translations that time covers."
+          }
+        }
+      },
+      "UsageReport": {
+        "type": "object",
+        "required": [
+          "from",
+          "to",
+          "rows",
+          "totals"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "from": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UsageRow"
+            }
+          },
+          "totals": {
+            "type": "object",
+            "required": [
+              "received",
+              "duplicates",
+              "delivered",
+              "failed",
+              "archivedBytes",
+              "translationMs",
+              "translations"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "received": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Files received (originals)."
+              },
+              "duplicates": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Files received again, recorded as duplicates and not processed."
+              },
+              "delivered": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Messages delivered."
+              },
+              "failed": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Messages that failed."
+              },
+              "archivedBytes": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Bytes written to the archive; a duplicate writes none."
+              },
+              "translationMs": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Time spent translating, in milliseconds."
+              },
+              "translations": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Translations that time covers."
+              }
+            }
           }
         }
       },

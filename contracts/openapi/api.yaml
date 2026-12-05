@@ -43,6 +43,8 @@ tags:
     description: Who changed what, and when.
   - name: alerts
     description: What alerts, and where, in each environment.
+  - name: usage
+    description: Counters of what the instance did.
   - name: configuration
     description: Partners, endpoints, mappings and flows, configured in test and promoted to production.
 security:
@@ -196,15 +198,26 @@ paths:
                 $ref: "#/components/schemas/EnvironmentList"
         default:
           $ref: "#/components/responses/Problem"
-  /partners:
+  /environments/{environment}/partners:
     get:
       operationId: listPartners
       tags: [configuration]
-      summary: List the partners
+      summary: List the partners of an environment
+      description: |
+        A partner belongs to one environment: its identifiers decide which partner a file comes
+        from, so test and production never share one. The same partner in both is two partners
+        with the same name.
       x-libredi-role: viewer
+      parameters:
+        - name: environment
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^[a-z][a-z0-9-]{0,31}$"
       responses:
         "200":
-          description: Every partner, by name.
+          description: The partners of the environment, by name.
           content:
             application/json:
               schema:
@@ -214,10 +227,19 @@ paths:
     post:
       operationId: createPartner
       tags: [configuration]
-      summary: Create a partner
+      summary: Create a partner in an environment
       description: |
-        A partner is the same in every environment. An identifier names one partner only (409 otherwise).
+        A name is unique in an environment, and an identifier names one partner of an environment
+        only (409 otherwise); the same identifier may name a partner in test and one in production.
+        A partner usually reaches production by the promotion of a flow, which copies it there.
       x-libredi-role: admin
+      parameters:
+        - name: environment
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^[a-z][a-z0-9-]{0,31}$"
       requestBody:
         required: true
         content:
@@ -233,16 +255,22 @@ paths:
                 $ref: "#/components/schemas/Partner"
         default:
           $ref: "#/components/responses/Problem"
-  /partners/{id}:
+  /environments/{environment}/partners/{id}:
     patch:
       operationId: updatePartner
       tags: [configuration]
-      summary: Change a partner
+      summary: Change a partner of an environment
       description: |
         Identifiers, when given, replace the current ones. A partner is deactivated, never deleted:
-        messages refer to it.
+        messages refer to it. A partner of another environment is not found (404).
       x-libredi-role: admin
       parameters:
+        - name: environment
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^[a-z][a-z0-9-]{0,31}$"
         - name: id
           in: path
           required: true
@@ -362,8 +390,12 @@ paths:
         false: the call worked, the endpoint did not. Errors are a code and a generic message, never
         what a server answered, and nothing secret. The test is in the audit log.
 
-        `sftp-folder` (the SFTP gateway's folders) and `as2` cannot be tested: 422. When the
-        connectors cannot be reached, answer late (12 seconds), or are not configured for it: 503.
+        `sftp-folder` (the SFTP gateway's folders) and `as2` cannot be tested: 422. So is an
+        endpoint the connectors refuse to test (their 400): settings that do not fit its kind, or a
+        secret they may not read for a test, a variable neither their endpoints use nor with a
+        prefix of `connectionTest.allowedEnvPrefixes`, or a file outside `connectionTest.allowedDirs`.
+        When the connectors cannot be reached, answer late (12 seconds), or are not configured for
+        it: 503.
       x-libredi-role: operator
       parameters:
         - name: environment
@@ -464,7 +496,9 @@ paths:
         Runs one version of a mapping on the input given, in the workers of the mapping pool, which
         stop a run that loops or fills its memory, and answers its output, or the code, field and
         message of what stopped it. A test environment only (409 in production); nothing is stored
-        or sent, and the audit log keeps the outcome, not the input or the output.
+        or sent, and the audit log keeps the outcome, not the input or the output. When the api
+        runs mappings in the translator (`TRANSLATOR_URL`), which does not run a single input yet:
+        503, saying so.
       x-libredi-role: operator
       parameters:
         - name: environment
@@ -706,8 +740,8 @@ paths:
       summary: Check a promotion without promoting
       description: |
         Runs the gate of the promotion (the fixtures of every mapping version of the flow, the
-        fields of low confidence, the endpoints production needs) and answers its report, passed
-        or not. Nothing changes.
+        fields of low confidence, the endpoints production needs, the partner it would copy there)
+        and answers its report, passed or not. Nothing changes.
       x-libredi-role: admin
       x-libredi-environments: [production]
       parameters:
@@ -740,8 +774,10 @@ paths:
         Runs the fixtures of every mapping version of the flow. If one fails, or a field has low
         confidence, nothing changes and the answer is 422 with the report in `promotion`.
         Otherwise the versions are frozen (promoted) and the flow is copied to production, its
-        endpoints found by name there: the production flow with the same partner, direction and
-        message is replaced, or created.
+        endpoints and partner found by name there: the production flow with the same partner,
+        direction and message is replaced, or created. A partner production does not have yet is
+        copied there with its identifiers, unless one of them names another partner of production
+        (422).
       x-libredi-role: admin
       x-libredi-environments: [production]
       parameters:
@@ -1112,6 +1148,40 @@ paths:
                 $ref: "#/components/schemas/AlertTestResult"
         default:
           $ref: "#/components/responses/Problem"
+  /usage:
+    get:
+      operationId: getUsage
+      tags: [usage]
+      summary: Usage counters per day, environment and direction
+      description: |
+        What the instance did, counted per day (UTC), environment and direction: files received,
+        duplicates, messages delivered and failed, bytes archived, translation time. Counters
+        only: nothing about partners or files. For the cost of 1,000 messages (ADR 10, section 7);
+        it measures, and billing is not its business. `from` and `to` are days (`YYYY-MM-DD`),
+        the last 30 days by default, 366 at most. In memory until the M3 schema has a table.
+        Delivered, failed and translation time are counted once the api records the results of
+        processing; until then they stay at 0.
+      x-libredi-role: admin
+      parameters:
+        - name: from
+          in: query
+          schema:
+            type: string
+            pattern: "^\\d{4}-\\d{2}-\\d{2}$"
+        - name: to
+          in: query
+          schema:
+            type: string
+            pattern: "^\\d{4}-\\d{2}-\\d{2}$"
+      responses:
+        "200":
+          description: The counters of the period.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UsageReport"
+        default:
+          $ref: "#/components/responses/Problem"
 components:
   securitySchemes:
     bearerToken:
@@ -1282,11 +1352,14 @@ components:
           maxLength: 35
     Partner:
       type: object
-      required: [id, name, active, identifiers, createdAt, updatedAt]
+      required: [id, environment, name, active, identifiers, createdAt, updatedAt]
       additionalProperties: false
       properties:
         id:
           type: string
+        environment:
+          type: string
+          description: The environment the partner belongs to.
         name:
           type: string
         active:
@@ -2200,6 +2273,103 @@ components:
           type: integer
           minimum: 1
           description: How many channels it was handed over for.
+    UsageRow:
+      type: object
+      required:
+        - day
+        - environment
+        - direction
+        - received
+        - duplicates
+        - delivered
+        - failed
+        - archivedBytes
+        - translationMs
+        - translations
+      additionalProperties: false
+      properties:
+        day:
+          type: string
+          description: The day, UTC, `YYYY-MM-DD`.
+        environment:
+          type: string
+        direction:
+          type: string
+          enum: [inbound, outbound]
+        received:
+          type: integer
+          minimum: 0
+          description: Files received (originals).
+        duplicates:
+          type: integer
+          minimum: 0
+          description: Files received again, recorded as duplicates and not processed.
+        delivered:
+          type: integer
+          minimum: 0
+          description: Messages delivered.
+        failed:
+          type: integer
+          minimum: 0
+          description: Messages that failed.
+        archivedBytes:
+          type: integer
+          minimum: 0
+          description: Bytes written to the archive; a duplicate writes none.
+        translationMs:
+          type: integer
+          minimum: 0
+          description: Time spent translating, in milliseconds.
+        translations:
+          type: integer
+          minimum: 0
+          description: Translations that time covers.
+    UsageReport:
+      type: object
+      required: [from, to, rows, totals]
+      additionalProperties: false
+      properties:
+        from:
+          type: string
+        to:
+          type: string
+        rows:
+          type: array
+          items:
+            $ref: "#/components/schemas/UsageRow"
+        totals:
+          type: object
+          required: [received, duplicates, delivered, failed, archivedBytes, translationMs, translations]
+          additionalProperties: false
+          properties:
+            received:
+              type: integer
+              minimum: 0
+              description: Files received (originals).
+            duplicates:
+              type: integer
+              minimum: 0
+              description: Files received again, recorded as duplicates and not processed.
+            delivered:
+              type: integer
+              minimum: 0
+              description: Messages delivered.
+            failed:
+              type: integer
+              minimum: 0
+              description: Messages that failed.
+            archivedBytes:
+              type: integer
+              minimum: 0
+              description: Bytes written to the archive; a duplicate writes none.
+            translationMs:
+              type: integer
+              minimum: 0
+              description: Time spent translating, in milliseconds.
+            translations:
+              type: integer
+              minimum: 0
+              description: Translations that time covers.
     Problem:
       description: Problem details for HTTP APIs (RFC 9457).
       type: object

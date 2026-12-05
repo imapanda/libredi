@@ -1,0 +1,238 @@
+import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import type { PGlite } from "@electric-sql/pglite";
+import { type AlertSettings, findIncidents } from "@libredi/alerts";
+import { acknowledge } from "@libredi/edifact";
+import { corpusRegistries } from "@libredi/edifact/testing/corpus-registry";
+import { loadCsvFormat } from "@libredi/erp-formats";
+import { move } from "@libredi/lifecycle";
+import { createQueue, type Job, processJobs, sendJob } from "@libredi/queue";
+import { databaseWithPgmq } from "@libredi/queue/testing";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { parse } from "yaml";
+import {
+  acknowledgementSnapshots,
+  createPipeline,
+  DELIVER_QUEUE,
+  LocalTranslator,
+  MESSAGES_QUEUE,
+  MemoryArchive,
+  MemoryFlows,
+  MemoryMessageStore,
+  MemoryReferences,
+  type OutboundFlow,
+  pipelineJobs,
+} from "./index.ts";
+
+/*
+ * A CONTRL that comes back for an interchange the worker sent (#50): written here by the engine's
+ * own acknowledge(), as the partner would, on the interchange as it was sent or damaged.
+ */
+
+const repo = new URL("../../../../", import.meta.url);
+const read = (path: string) => readFile(new URL(path, repo));
+const yaml = async (path: string) =>
+  parse(new TextDecoder().decode(await read(path))) as Record<string, unknown>;
+
+let db: PGlite;
+let archive: MemoryArchive;
+let store: MemoryMessageStore;
+let handler: ReturnType<typeof createPipeline>;
+
+async function ordrspFlow(): Promise<OutboundFlow> {
+  const folder = "examples/flows/csv-to-ordrsp/";
+  const settings = await yaml(`${folder}flow.yaml`);
+  const { lineBreak: _, ...envelope } = settings["envelope"] as Record<string, unknown>;
+  return {
+    direction: "outbound",
+    id: "csv-to-ordrsp",
+    message: {
+      type: "ORDRSP",
+      version: "D",
+      release: "96A",
+      agency: "UN",
+      associationCode: "EAN008",
+    },
+    registries: corpusRegistries,
+    mappings: await Promise.all(
+      (settings["mappings"] as string[]).map(
+        async (file) =>
+          (await yaml(`${folder}${file}`)) as unknown as OutboundFlow["mappings"][number],
+      ),
+    ),
+    format: loadCsvFormat(
+      await yaml(`${folder}order-confirmation.csv.yaml`),
+    ) as OutboundFlow["format"],
+    envelope: { ...envelope, lineBreak: "\n" } as unknown as OutboundFlow["envelope"],
+    endpoint: "distributor-sftp",
+  };
+}
+
+const drain = async () => {
+  for (let round = 0; round < 10; round++) {
+    if ((await processJobs(db, pipelineJobs, MESSAGES_QUEUE, handler, { batch: 5 })).length === 0)
+      return;
+  }
+};
+
+const send = (type: string, messageId: string, fileSha256: string) =>
+  sendJob(db, pipelineJobs, MESSAGES_QUEUE, {
+    type,
+    version: 1,
+    messageId,
+    environment: "test",
+    enqueuedAt: new Date().toISOString(),
+    payload: { fileSha256 },
+  });
+
+/** An order confirmation sent to the distributor and delivered by the connectors: its interchange. */
+async function sentAndDelivered(): Promise<{ id: string; edifact: Uint8Array }> {
+  const id = randomUUID();
+  const fileSha256 = await archive.put(
+    new Uint8Array(await read("examples/flows/csv-to-ordrsp/fixtures/ors-1000.csv")),
+  );
+  store.add({
+    id,
+    environment: "test",
+    flowId: "csv-to-ordrsp",
+    state: "received",
+    fileSha256,
+    fileName: "order-confirmation.csv",
+    partner: "Sample Retail",
+  });
+  await send("message.parse", id, fileSha256);
+  await drain();
+  // The connectors confirm the delivery.
+  await store.record(db, id, move("mapped", "delivered", { component: "connectors" }));
+  const rows = (await db.query<{ message: Job }>(`SELECT message FROM pgmq.q_${DELIVER_QUEUE}`))
+    .rows;
+  const job = rows.find((row) => row.message.messageId === id)?.message as Job;
+  return { id, edifact: await archive.get(job.payload["archiveSha256"] as string) };
+}
+
+/** The partner's CONTRL for an interchange, received as a message of its own. */
+async function receiveContrl(contrl: Uint8Array): Promise<string> {
+  const id = randomUUID();
+  const fileSha256 = await archive.put(contrl);
+  store.add({
+    id,
+    environment: "test",
+    flowId: "contrl-from-distributor",
+    state: "received",
+    fileSha256,
+  });
+  await send("contrl.receive", id, fileSha256);
+  await drain();
+  return id;
+}
+
+const partnerContrl = (interchange: Uint8Array) => {
+  const answer = acknowledge(interchange, {
+    reference: "CT000001",
+    always: true,
+    validate: { registries: [...corpusRegistries] },
+  });
+  return answer.interchanges[0]?.contrl as Uint8Array;
+};
+
+const history = (id: string) => store.transitions.get(id)?.map((t) => `${t.from}>${t.to}`);
+
+beforeEach(async () => {
+  db = await databaseWithPgmq();
+  await createQueue(db, MESSAGES_QUEUE);
+  await createQueue(db, DELIVER_QUEUE);
+  archive = new MemoryArchive();
+  store = new MemoryMessageStore();
+  handler = createPipeline({
+    store,
+    archive,
+    translator: new LocalTranslator(archive),
+    flows: new MemoryFlows([await ordrspFlow()]),
+    references: new MemoryReferences({ first: 900 }),
+    now: () => new Date("2030-10-16T09:00Z"),
+  });
+}, 20_000);
+afterEach(() => db.close());
+
+describe("acknowledgements (CONTRL) of what the worker sent", () => {
+  it("moves a delivered message to acknowledged when the partner accepts it", async () => {
+    const sent = await sentAndDelivered();
+    const contrl = await receiveContrl(partnerContrl(sent.edifact));
+    expect(history(sent.id)?.slice(-1)).toEqual(["delivered>acknowledged"]);
+    expect(history(contrl)).toEqual([
+      "received>parsed",
+      "parsed>validated",
+      "validated>acknowledged",
+    ]);
+  });
+
+  it("recognises a CONTRL that comes with the first job of any received file, as the intake sends it", async () => {
+    const sent = await sentAndDelivered();
+    const id = randomUUID();
+    const fileSha256 = await archive.put(partnerContrl(sent.edifact));
+    store.add({ id, environment: "test", flowId: "csv-to-ordrsp", state: "received", fileSha256 });
+    await send("message.parse", id, fileSha256);
+    await drain();
+    expect(history(sent.id)?.slice(-1)).toEqual(["delivered>acknowledged"]);
+    expect(history(id)).toEqual(["received>parsed", "parsed>validated", "validated>acknowledged"]);
+  });
+
+  it("fails a delivered message the partner rejects, with its reasons in plain words", async () => {
+    const sent = await sentAndDelivered();
+    // What the partner received had a wrong segment count in UNT.
+    const text = new TextDecoder()
+      .decode(sent.edifact)
+      .replace(/UNT\+(\d+)\+1'/, (_all, count) => `UNT+${Number(count) + 1}+1'`);
+    await receiveContrl(partnerContrl(new TextEncoder().encode(text)));
+    const last = store.transitions.get(sent.id)?.at(-1);
+    expect(`${last?.from}>${last?.to}`).toBe("delivered>failed");
+    expect(last?.error?.code).toBe("CONTRL_REJECTED");
+    expect(last?.error?.message).toContain(
+      "the control count does not match what was received (code 29)",
+    );
+  });
+
+  it("fails a CONTRL that answers an interchange that was not sent, and touches nothing else", async () => {
+    const sent = await sentAndDelivered();
+    const other = partnerContrl(
+      new Uint8Array(await read("samples/edifact/valid/ordrsp-d96a-s3-unoa-accepted.edi")),
+    );
+    const contrl = await receiveContrl(other);
+    const last = store.transitions.get(contrl)?.at(-1);
+    expect(`${last?.from}>${last?.to}`).toBe("parsed>failed");
+    expect(last?.error?.code).toBe("CONTRL_NOT_MATCHED");
+    expect(store.messages.get(sent.id)?.state).toBe("delivered");
+  });
+
+  it("fails a file that holds no CONTRL", async () => {
+    const contrl = await receiveContrl(
+      new Uint8Array(await read("samples/edifact/valid/orders-d96a-s3-unoa-minimal.edi")),
+    );
+    expect(history(contrl)).toEqual(["received>failed"]);
+    expect(store.transitions.get(contrl)?.[0]?.error?.code).toBe("NOT_A_CONTRL");
+  });
+
+  it("alerts on a delivered message whose CONTRL does not come in time, and no more once it comes", async () => {
+    const sent = await sentAndDelivered();
+    const settings: AlertSettings = {
+      environment: "test",
+      failed: true,
+      stuckAfterMinutes: null,
+      acknowledgementWithinMinutes: 240,
+      consoleUrl: "https://libredi.example.com",
+      channels: [],
+    };
+    const delivered = store.messages.get(sent.id)?.since as Date;
+    const later = new Date(delivered.getTime() + 5 * 3_600_000);
+    const waiting = acknowledgementSnapshots(await store.awaitingAcknowledgement(db, "test"));
+    expect(findIncidents(waiting, settings, later)).toMatchObject([
+      {
+        kind: "missing-acknowledgement",
+        message: { id: sent.id, reference: "IC000900", partner: "Sample Retail" },
+      },
+    ]);
+    expect(findIncidents(waiting, settings, new Date(delivered.getTime() + 60_000))).toEqual([]);
+    await receiveContrl(partnerContrl(sent.edifact));
+    expect(acknowledgementSnapshots(await store.awaitingAcknowledgement(db, "test"))).toEqual([]);
+  });
+});
