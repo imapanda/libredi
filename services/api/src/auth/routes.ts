@@ -1,5 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
+import { type AuditLog, audit } from "../audit/log.ts";
 import { sendProblem } from "../problem.ts";
 import { ApiToken, ApiTokenList, CreatedApiToken, NewApiToken } from "../schemas.ts";
 import type { ZodTypeProvider } from "../zod.ts";
@@ -18,7 +19,11 @@ export function tokenView(token: StoredToken): z.input<typeof ApiToken> {
   };
 }
 
-export function registerAuthRoutes(app: FastifyInstance, tokens: TokenService): void {
+export function registerAuthRoutes(
+  app: FastifyInstance,
+  tokens: TokenService,
+  log: AuditLog,
+): void {
   const api = app.withTypeProvider<ZodTypeProvider>();
 
   api.get(
@@ -48,6 +53,17 @@ export function registerAuthRoutes(app: FastifyInstance, tokens: TokenService): 
         { createdTokenId: created.token.id, role: created.token.role },
         "token created",
       );
+      await audit(log, request, {
+        action: "token.create",
+        environment: null,
+        targetType: "token",
+        targetId: created.token.id,
+        details: {
+          name: created.token.name,
+          role: created.token.role,
+          expiresAt: created.token.expiresAt?.toISOString() ?? null,
+        },
+      });
       reply.code(201).header("cache-control", "no-store");
       return { token: tokenView(created.token), secret: created.secret };
     },
@@ -65,6 +81,13 @@ export function registerAuthRoutes(app: FastifyInstance, tokens: TokenService): 
         return sendProblem(request, reply, 404, { detail: "There is no token with this id." });
       }
       request.log.info({ revokedTokenId: revoked.id }, "token revoked");
+      await audit(log, request, {
+        action: "token.revoke",
+        environment: null,
+        targetType: "token",
+        targetId: revoked.id,
+        details: { name: revoked.name, role: revoked.role },
+      });
       return reply.code(204).send(null);
     },
   );

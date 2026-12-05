@@ -9,6 +9,8 @@ export interface NavItem {
     | "/endpoints"
     | "/flows"
     | "/mappings"
+    | "/alerts"
+    | "/audit"
     | "/usage"
     | "/tokens";
   readonly label: MessageKey;
@@ -23,6 +25,8 @@ export const NAVIGATION: readonly NavItem[] = [
   { to: "/endpoints", label: "nav.endpoints", role: "viewer" },
   { to: "/flows", label: "nav.flows", role: "viewer" },
   { to: "/mappings", label: "nav.mappings", role: "viewer" },
+  { to: "/alerts", label: "nav.alerts", role: "viewer" },
+  { to: "/audit", label: "nav.audit", role: "admin" },
   { to: "/usage", label: "nav.usage", role: "admin" },
   { to: "/tokens", label: "nav.tokens", role: "admin" },
 ];
