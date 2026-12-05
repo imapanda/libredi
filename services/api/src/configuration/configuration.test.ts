@@ -69,19 +69,27 @@ describe("mapping documents", () => {
   });
 });
 
-/** A test flow with one mapping and two endpoints, ready to promote. */
+/**
+ * A test flow with one mapping and two endpoints, ready to promote. The partner exists in both
+ * environments, as two partners with the same name.
+ */
 async function testFlow(service: ConfigurationService, document = mappingDocument()) {
-  const partner = await service.createPartner({
+  const retailer = {
     name: "Retailer",
-    identifiers: [{ scheme: "gln", qualifier: "14", value: "3012345678901" }],
-  });
+    identifiers: [{ scheme: "gln" as const, qualifier: "14", value: "3012345678901" }],
+  };
+  const partner = await service.createPartner("test", retailer);
+  const productionPartner = await service.createPartner("production", retailer);
   const mapping = await service.createMapping({ name: "orders in" });
   const version = await service.createVersion(mapping.id, document);
   const endpoints = [];
-  for (const environment of ["test", "production"]) {
+  for (const [environment, partnerId] of [
+    ["test", partner.id],
+    ["production", productionPartner.id],
+  ] as const) {
     endpoints.push(
       await service.createEndpoint(environment, {
-        partnerId: partner.id,
+        partnerId,
         name: "retailer sftp",
         kind: "sftp-remote",
       }),
@@ -96,96 +104,246 @@ async function testFlow(service: ConfigurationService, document = mappingDocumen
     sourceEndpointId: endpoints[0]?.id ?? null,
     mappings: [{ mappingId: mapping.id, version: version.version }],
   });
-  return { partner, mapping, version, flow, productionEndpoint: endpoints[1] };
+  return { partner, productionPartner, mapping, version, flow, productionEndpoint: endpoints[1] };
 }
 
-describe("ConfigurationService", () => {
-  it("numbers the versions of a mapping", async () => {
-    const service = new ConfigurationService();
-    const mapping = await service.createMapping({ name: "m" });
-    expect((await service.createVersion(mapping.id, mappingDocument())).version).toBe(1);
-    expect((await service.createVersion(mapping.id, mappingDocument())).version).toBe(2);
-    expect(await service.latestVersion(mapping.id)).toBe(2);
-  });
+/**
+ * The behaviour of the configuration, whatever keeps it: in memory here, on PostgreSQL in
+ * storage/configuration.test.ts.
+ */
+export function describeConfigurationService(
+  name: string,
+  makeService: () => Promise<ConfigurationService>,
+) {
+  describe(`ConfigurationService ${name}`, () => {
+    it("numbers the versions of a mapping", async () => {
+      const service = await makeService();
+      const mapping = await service.createMapping({ name: "m" });
+      expect((await service.createVersion(mapping.id, mappingDocument())).version).toBe(1);
+      expect((await service.createVersion(mapping.id, mappingDocument())).version).toBe(2);
+      expect(await service.latestVersion(mapping.id)).toBe(2);
+    });
 
-  it("refuses an identifier that already names another partner", async () => {
-    const service = new ConfigurationService();
-    const identifiers = [{ scheme: "gln" as const, qualifier: "14", value: "3012345678901" }];
-    await service.createPartner({ name: "A", identifiers });
-    await expect(service.createPartner({ name: "B", identifiers })).rejects.toMatchObject({
-      statusCode: 409,
+    it("refuses an identifier that already names another partner", async () => {
+      const service = await makeService();
+      const identifiers = [{ scheme: "gln" as const, qualifier: "14", value: "3012345678901" }];
+      await service.createPartner("test", { name: "A", identifiers });
+      await expect(service.createPartner("test", { name: "B", identifiers })).rejects.toMatchObject(
+        {
+          statusCode: 409,
+        },
+      );
+      // Another environment has its own partners: the same identifier may name one there.
+      expect(
+        (await service.createPartner("production", { name: "B", identifiers })).environment,
+      ).toBe("production");
+    });
+
+    it("refuses to create or change a flow in production", async () => {
+      const service = await makeService();
+      const { flow, partner } = await testFlow(service);
+      const input = { ...flow, partnerId: partner.id };
+      await expect(service.createFlow("production", input)).rejects.toMatchObject({
+        statusCode: 409,
+      });
+      await expect(
+        service.updateFlow("production", flow.id, { enabled: false }),
+      ).rejects.toMatchObject({
+        statusCode: 409,
+      });
+    });
+
+    it("refuses a second flow for the same message in one environment", async () => {
+      const service = await makeService();
+      const { flow } = await testFlow(service);
+      await expect(service.createFlow("test", { ...flow, name: "again" })).rejects.toMatchObject({
+        statusCode: 409,
+      });
+    });
+
+    it("promotes a flow whose fixtures pass: versions frozen, flow copied with production endpoints", async () => {
+      const service = await makeService();
+      const { flow, mapping, productionEndpoint } = await testFlow(service);
+      const { flow: promoted, report } = await service.promoteFlow("test", flow.id);
+      expect(report.passed).toBe(true);
+      expect(promoted).toMatchObject({
+        environment: "production",
+        name: flow.name,
+        sourceEndpointId: productionEndpoint?.id,
+        mappings: flow.mappings,
+      });
+      expect((await service.getVersion(mapping.id, 1)).status).toBe("promoted");
+      expect(await service.listFlows("production")).toEqual([promoted]);
+
+      // Promoting again replaces the production flow instead of adding one.
+      await service.updateFlow("test", flow.id, { validation: "lenient" });
+      const again = await service.promoteFlow("test", flow.id);
+      expect(again.flow.id).toBe(promoted.id);
+      expect((await service.listFlows("production"))[0]?.validation).toBe("lenient");
+    });
+
+    it.each([
+      ["a fixture fails", { expectedNumber: "PO-2" }],
+      ["a field has low confidence", { confidence: "low" as const }],
+    ])("refuses the promotion when %s, and changes nothing", async (_label, options) => {
+      const service = await makeService();
+      const { flow, mapping } = await testFlow(service, mappingDocument(options));
+      const refusal = await service.promoteFlow("test", flow.id).catch((error: unknown) => error);
+      expect(refusal).toBeInstanceOf(PromotionRefused);
+      const report = (refusal as PromotionRefused).report;
+      expect(report.passed).toBe(false);
+      expect(report.mappings[0]?.name).toBe("orders in");
+      expect((await service.getVersion(mapping.id, 1)).status).toBe("draft");
+      expect(await service.listFlows("production")).toEqual([]);
+    });
+
+    it("refuses the promotion when production lacks an endpoint of the flow", async () => {
+      const service = await makeService();
+      const { flow, productionEndpoint } = await testFlow(service);
+      if (productionEndpoint === undefined) throw new Error("no endpoint");
+      await service.updateEndpoint("production", productionEndpoint.id, { name: "renamed" });
+      const refusal = (await service
+        .promoteFlow("test", flow.id)
+        .catch((error: unknown) => error)) as PromotionRefused;
+      expect(refusal.report.problems).toEqual([
+        'Production has no endpoint named "retailer sftp": create it there first.',
+      ]);
     });
   });
 
-  it("refuses to create or change a flow in production", async () => {
-    const service = new ConfigurationService();
-    const { flow, partner } = await testFlow(service);
-    const input = { ...flow, partnerId: partner.id };
-    await expect(service.createFlow("production", input)).rejects.toMatchObject({
-      statusCode: 409,
+  describe(`partners per environment ${name}`, () => {
+    it("keeps the partners of each environment apart, and refuses a partner of another one", async () => {
+      const service = await makeService();
+      const test = await service.createPartner("test", { name: "Retailer" });
+      const production = await service.createPartner("production", { name: "Retailer" });
+      expect((await service.listPartners("test")).map((p) => p.id)).toEqual([test.id]);
+      expect((await service.listPartners("production")).map((p) => p.id)).toEqual([production.id]);
+      await expect(service.createPartner("test", { name: "Retailer" })).rejects.toMatchObject({
+        statusCode: 409,
+      });
+      await expect(
+        service.updatePartner("test", production.id, { active: false }),
+      ).rejects.toMatchObject({ statusCode: 404 });
+      await expect(
+        service.createEndpoint("production", {
+          partnerId: test.id,
+          name: "x",
+          kind: "sftp-remote",
+        }),
+      ).rejects.toMatchObject({ statusCode: 400 });
+      const mapping = await service.createMapping({ name: "m" });
+      await service.createVersion(mapping.id, mappingDocument());
+      await expect(
+        service.createFlow("test", {
+          partnerId: production.id,
+          name: "f",
+          direction: "inbound",
+          messageType: "ORDERS",
+          messageVersion: "D96A",
+          mappings: [{ mappingId: mapping.id, version: 1 }],
+        }),
+      ).rejects.toMatchObject({ statusCode: 400 });
     });
-    await expect(
-      service.updateFlow("production", flow.id, { enabled: false }),
-    ).rejects.toMatchObject({
-      statusCode: 409,
+
+    it("carries the partner to production on promotion, or refuses when its identifier is taken there", async () => {
+      const service = await makeService();
+      const gln = { scheme: "gln" as const, qualifier: "14", value: "3012345678901" };
+      const partner = await service.createPartner("test", { name: "Retailer", identifiers: [gln] });
+      const mapping = await service.createMapping({ name: "orders in" });
+      await service.createVersion(mapping.id, mappingDocument());
+      const flow = await service.createFlow("test", {
+        partnerId: partner.id,
+        name: "Orders",
+        direction: "inbound",
+        messageType: "ORDERS",
+        messageVersion: "D96A",
+        mappings: [{ mappingId: mapping.id, version: 1 }],
+      });
+      // Another partner of production already has the GLN: copying would make it ambiguous.
+      const other = await service.createPartner("production", {
+        name: "Other",
+        identifiers: [gln],
+      });
+      const refusal = (await service
+        .promoteFlow("test", flow.id)
+        .catch((error: unknown) => error)) as PromotionRefused;
+      expect(refusal).toBeInstanceOf(PromotionRefused);
+      expect(refusal.report.problems).toEqual([
+        'The identifier gln 14 3012345678901 of partner "Retailer" already names partner "Other" in production.',
+      ]);
+      expect((await service.listPartners("production")).map((p) => p.name)).toEqual(["Other"]);
+
+      await service.updatePartner("production", other.id, { identifiers: [] });
+      const { flow: promoted } = await service.promoteFlow("test", flow.id);
+      const copies = await service.listPartners("production");
+      const copy = copies.find((p) => p.name === "Retailer");
+      expect(copy).toMatchObject({ environment: "production", identifiers: [gln] });
+      expect(promoted.partnerId).toBe(copy?.id);
+      // Promoting again uses the copy, and replaces the production flow.
+      const again = await service.promoteFlow("test", flow.id);
+      expect(again.flow.id).toBe(promoted.id);
+      expect(await service.listPartners("production")).toHaveLength(2);
     });
   });
+}
 
-  it("refuses a second flow for the same message in one environment", async () => {
-    const service = new ConfigurationService();
-    const { flow } = await testFlow(service);
-    await expect(service.createFlow("test", { ...flow, name: "again" })).rejects.toMatchObject({
-      statusCode: 409,
-    });
-  });
+describeConfigurationService("in memory", async () => new ConfigurationService());
 
-  it("promotes a flow whose fixtures pass: versions frozen, flow copied with production endpoints", async () => {
-    const service = new ConfigurationService();
-    const { flow, mapping, productionEndpoint } = await testFlow(service);
-    const { flow: promoted, report } = await service.promoteFlow("test", flow.id);
-    expect(report.passed).toBe(true);
-    expect(promoted).toMatchObject({
-      environment: "production",
-      name: flow.name,
-      sourceEndpointId: productionEndpoint?.id,
-      mappings: flow.mappings,
-    });
-    expect((await service.getVersion(mapping.id, 1)).status).toBe("promoted");
-    expect(await service.listFlows("production")).toEqual([promoted]);
+describe("partners per environment over HTTP (founder decision, 4 December 2026)", () => {
+  it("lets an admin of test neither see nor change a partner of production", async () => {
+    const tokens = new TokenService(new InMemoryTokenRepository());
+    const root = (
+      await tokens.create({ name: "root", role: "admin", environments: ["test", "production"] })
+    ).secret;
+    const testAdmin = (await tokens.create({ name: "test admin", role: "admin" })).secret;
+    const app = buildApp({ tokens, configuration: new ConfigurationService() });
+    const call = (token: string, method: "GET" | "POST" | "PATCH", url: string, payload?: object) =>
+      app.inject({
+        method,
+        url,
+        headers: { authorization: `Bearer ${token}` },
+        ...(payload === undefined ? {} : { payload }),
+      });
+    const gln = [{ scheme: "gln", qualifier: "14", value: "3012345678901" }];
+    const production = (
+      await call(root, "POST", "/environments/production/partners", {
+        name: "Retailer",
+        identifiers: gln,
+      })
+    ).json();
+    const test = (
+      await call(testAdmin, "POST", "/environments/test/partners", { name: "Retailer" })
+    ).json();
 
-    // Promoting again replaces the production flow instead of adding one.
-    await service.updateFlow("test", flow.id, { validation: "lenient" });
-    const again = await service.promoteFlow("test", flow.id);
-    expect(again.flow.id).toBe(promoted.id);
-    expect((await service.listFlows("production"))[0]?.validation).toBe("lenient");
-  });
+    // Production's partners are refused to it, read or write.
+    expect((await call(testAdmin, "GET", "/environments/production/partners")).statusCode).toBe(
+      403,
+    );
+    expect(
+      (
+        await call(testAdmin, "PATCH", `/environments/production/partners/${production.id}`, {
+          identifiers: [],
+        })
+      ).statusCode,
+    ).toBe(403);
+    expect(
+      (await call(testAdmin, "POST", "/environments/production/partners", { name: "X" }))
+        .statusCode,
+    ).toBe(403);
+    // Through test, a partner of production is not there at all.
+    expect(
+      (
+        await call(testAdmin, "PATCH", `/environments/test/partners/${production.id}`, {
+          identifiers: [],
+        })
+      ).statusCode,
+    ).toBe(404);
+    const seen = (await call(testAdmin, "GET", "/environments/test/partners")).json().items;
+    expect(seen.map((p: { id: string }) => p.id)).toEqual([test.id]);
 
-  it.each([
-    ["a fixture fails", { expectedNumber: "PO-2" }],
-    ["a field has low confidence", { confidence: "low" as const }],
-  ])("refuses the promotion when %s, and changes nothing", async (_label, options) => {
-    const service = new ConfigurationService();
-    const { flow, mapping } = await testFlow(service, mappingDocument(options));
-    const refusal = await service.promoteFlow("test", flow.id).catch((error: unknown) => error);
-    expect(refusal).toBeInstanceOf(PromotionRefused);
-    const report = (refusal as PromotionRefused).report;
-    expect(report.passed).toBe(false);
-    expect(report.mappings[0]?.name).toBe("orders in");
-    expect((await service.getVersion(mapping.id, 1)).status).toBe("draft");
-    expect(await service.listFlows("production")).toEqual([]);
-  });
-
-  it("refuses the promotion when production lacks an endpoint of the flow", async () => {
-    const service = new ConfigurationService();
-    const { flow, productionEndpoint } = await testFlow(service);
-    if (productionEndpoint === undefined) throw new Error("no endpoint");
-    await service.updateEndpoint("production", productionEndpoint.id, { name: "renamed" });
-    const refusal = (await service
-      .promoteFlow("test", flow.id)
-      .catch((error: unknown) => error)) as PromotionRefused;
-    expect(refusal.report.problems).toEqual([
-      'Production has no endpoint named "retailer sftp": create it there first.',
-    ]);
+    // Production's identifiers are unchanged.
+    const [after] = (await call(root, "GET", "/environments/production/partners")).json().items;
+    expect(after.identifiers).toEqual(gln);
   });
 });
 
@@ -220,16 +378,27 @@ describe("configuration over HTTP", () => {
         .json()
         .items.map((e: { key: string }) => e.key),
     ).toEqual(["test", "production"]);
-    expect((await call("GET", "/partners", undefined, viewer)).statusCode).toBe(200);
-    expect((await call("POST", "/partners", { name: "X" }, viewer)).statusCode).toBe(403);
+    expect((await call("GET", "/environments/test/partners", undefined, viewer)).statusCode).toBe(
+      200,
+    );
+    expect(
+      (await call("POST", "/environments/test/partners", { name: "X" }, viewer)).statusCode,
+    ).toBe(403);
   });
 
   it("creates a partner, an endpoint, a mapping version and a flow, then promotes it", async () => {
     const { call, actions } = await setup();
-    const partner = (await call("POST", "/partners", { name: "Retailer" })).json();
+    const partner = (
+      await call("POST", "/environments/test/partners", {
+        name: "Retailer",
+        identifiers: [{ scheme: "gln", qualifier: "14", value: "3012345678901" }],
+      })
+    ).json();
+    expect(partner.environment).toBe("test");
     for (const environment of ["test", "production"]) {
+      // Production does not have the partner yet: its endpoint is created without one.
       const created = await call("POST", `/environments/${environment}/endpoints`, {
-        partnerId: partner.id,
+        ...(environment === "test" ? { partnerId: partner.id } : {}),
         name: "drop",
         kind: "sftp-folder",
         settings: { folder: "/in" },
@@ -258,6 +427,15 @@ describe("configuration over HTTP", () => {
     const promoted = await call("POST", `/environments/test/flows/${flow.json().id}/promotion`);
     expect(promoted.statusCode).toBe(200);
     expect(promoted.json().flow.environment).toBe("production");
+    // The partner reached production with the flow: a copy of its own, identifiers included.
+    const [copied] = (await call("GET", "/environments/production/partners")).json().items;
+    expect(copied).toMatchObject({
+      environment: "production",
+      name: "Retailer",
+      identifiers: partner.identifiers,
+    });
+    expect(copied.id).not.toBe(partner.id);
+    expect(promoted.json().flow.partnerId).toBe(copied.id);
     expect((await call("GET", `/mappings/${mapping.id}/versions/1`)).json().status).toBe(
       "promoted",
     );
@@ -304,7 +482,9 @@ describe("configuration over HTTP", () => {
     const { call } = await setup();
     // An environment no token has is refused before anything is looked up (#274: fail closed).
     expect((await call("GET", "/environments/staging/flows")).statusCode).toBe(403);
-    expect((await call("PATCH", "/partners/999", { active: false })).statusCode).toBe(404);
+    expect(
+      (await call("PATCH", "/environments/test/partners/999", { active: false })).statusCode,
+    ).toBe(404);
     const response = await call("POST", "/environments/production/flows", {
       partnerId: "1",
       name: "x",
@@ -416,7 +596,7 @@ describe("checkPromotion", () => {
 describe("the direction of an archived file, from the configured endpoints", () => {
   it("is outbound for an endpoint of the ERP, inbound for a partner's, and sends the parse job", async () => {
     const configuration = new ConfigurationService();
-    const partner = await configuration.createPartner({ name: "Retailer" });
+    const partner = await configuration.createPartner("test", { name: "Retailer" });
     const erp = await configuration.createEndpoint("test", {
       name: "erp out",
       kind: "local-folder",

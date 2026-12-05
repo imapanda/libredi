@@ -202,13 +202,14 @@ jobs:
               - *ts-shared
               - 'contracts/openapi/**'
               - 'packages/api-client/**'
-              - 'packages/archive/**'
               - 'packages/contracts/**'
               - 'packages/mapping/**'
               - 'packages/alerts/**'
+              - 'packages/edifact/**'
+              - 'packages/registry/**'
+              - 'contracts/registry/**'
+              - 'contracts/overrides/**'
               - 'services/api/**'
-              # Its tests run the real translator against the fixtures runner of the api.
-              - 'services/translator/**'
             worker:
               - *ts-shared
               - 'services/worker/**'
@@ -289,8 +290,9 @@ jobs:
               - 'infra/postgres/**'
               - 'packages/db/**'
               - 'scripts/test-database.sh'
-              # The worker's tests on PostgreSQL (the wakeup by notifications) run there too.
+              # The tests of the worker and the api on PostgreSQL run there too.
               - 'services/worker/**'
+              - 'services/api/**'
             # What the engine's fuzzing reads or runs on: the engine, its samples and registries.
             fuzz:
               - '.github/workflows/ci.yml'
@@ -670,8 +672,8 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: pnpm
-      - run: pnpm install --frozen-lockfile --filter "@libredi/db..." --filter "@libredi/worker..."
-      - name: Migrations, constraints and numbering, and the worker, on the image of infra/postgres
+      - run: pnpm install --frozen-lockfile --filter "@libredi/db..." --filter "@libredi/worker..." --filter "@libredi/api..."
+      - name: Migrations, constraints and numbering, the worker and the api, on the image of infra/postgres
         run: scripts/test-database.sh
 
   compose:

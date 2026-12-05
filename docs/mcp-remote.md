@@ -2,8 +2,9 @@
 
 The `mcp` service lets an AI assistant read a running Libredi instance: its messages, partners and
 flows, with an API token. It is the remote counterpart of the [local MCP server](mcp-local.md),
-which works on files on your computer. Like it, it only reads: nothing is written, sent, replayed
-or promoted, in test or in production.
+which works on files on your computer. Like it, it only reads, or tries things in a test
+environment (a sample file, a mapping on an input) without keeping anything: nothing is written,
+sent, replayed or promoted, and nothing runs in production.
 
 ## Connect
 
@@ -38,11 +39,14 @@ claude mcp add --transport http libredi https://edi.example.com/mcp/ \
 | --- | --- | --- |
 | `list_messages` | `environment`, and optionally `state`, `partnerId`, `text` (in the file name or id), `limit` (1–100, 50 by default), `cursor` | The messages, newest first, a page at a time: id, direction, state, partner, endpoint, file name, size, reception time. The answer says the `cursor` of the next page. |
 | `get_message` | `id` | What the api records of one message, including the original it duplicates. The plain-language errors of the worker are not served by the api yet. |
-| `list_partners` | none | The partners and their identifiers (GLN, SIRET, EDIFACT identifiers and qualifiers). |
+| `list_partners` | `environment` | The partners of the environment and their identifiers (GLN, SIRET, EDIFACT identifiers and qualifiers). Each environment has its own partners. |
 | `list_flows` | `environment` | The flows: partner, direction, message, endpoints, validation, acknowledgement and the mapping versions they run. |
 | `message_statistics` | `environment` | The most recent 1,000 messages counted by state, direction and partner, with the oldest and newest reception times. |
+| `validate_sample` | `content` (the file as text, or base64 with `encoding: "base64"`, 1 MiB at most), optionally `overrides` (names of partner overrides) and `environment` (`test` by default) | The verdict, the counts and the first 100 issues of the validator, with code, line, column, segment, expected, found and how to fix. Needs the operator role; production is refused. |
+| `run_mapping` | `mappingId`, `version`, `input`, optionally `environment` (`test` by default) | The output of that mapping version on the input, or the code, field and message of what stopped it (a `TIMEOUT` for an expression that never ends). Needs the operator role; production is refused. |
 
-Every tool is marked `readOnlyHint`. When the api refuses a call, the tool answers an error in
+Every tool is marked `readOnlyHint`: the two that try things in test keep nothing either. When
+the api refuses a call, the tool answers an error in
 words: the role of the token is too low (403), there is no such item (404), or the api cannot be
 reached.
 

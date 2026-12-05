@@ -673,9 +673,18 @@ importers:
       '@libredi/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
+      '@libredi/db':
+        specifier: workspace:*
+        version: link:../../packages/db
+      '@libredi/edifact':
+        specifier: workspace:*
+        version: link:../../packages/edifact
       '@libredi/mapping':
         specifier: workspace:*
         version: link:../../packages/mapping
+      '@libredi/registry':
+        specifier: workspace:*
+        version: link:../../packages/registry
       '@libredi/service-kit':
         specifier: workspace:*
         version: link:../../packages/service-kit
@@ -688,6 +697,9 @@ importers:
       fastify:
         specifier: 'catalog:'
         version: 5.12.8
+      pg:
+        specifier: 'catalog:'
+        version: 8.23.1
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -701,6 +713,9 @@ importers:
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.11
+      '@types/pg':
+        specifier: 'catalog:'
+        version: 8.23.1
       esbuild:
         specifier: 'catalog:'
         version: 0.28.2
