@@ -404,6 +404,37 @@ export const fr: Messages = {
   "tokens.create.environmentsHint":
     "Ce sur quoi le jeton peut agir. Le test seul est le choix prudent\u00A0; la production est nécessaire pour promouvoir un flux. Vous ne pouvez donner que les environnements de votre propre jeton.",
   "tokens.create.noEnvironment": "Choisissez au moins un environnement.",
+  "nav.samples": "Valider un échantillon",
+  "samples.title": "Valider un échantillon",
+  "samples.hint":
+    "Vérifie un fichier dans l’environnement de test, comme Libredi à la réception, sans le garder\u00A0: rien n’est enregistré, envoyé ni traité.",
+  "samples.noTest": "Votre jeton n’a pas l’environnement de test, où se valident les échantillons.",
+  "samples.formTitle": "Fichier et partenaire",
+  "samples.file": "Fichier à valider",
+  "samples.fileHint": "Un fichier EDIFACT, 1\u00A0Mio au plus.",
+  "samples.overrides": "Règles du partenaire",
+  "samples.noOverrides": "Aucune\u00A0: les règles du répertoire seules",
+  "samples.overridesOption": "{name} ({directory})",
+  "samples.noRegistry":
+    "Aucun registre n’est configuré\u00A0: seuls le fichier et ses enveloppes sont vérifiés, pas les messages.",
+  "samples.registries": "Les messages sont vérifiés selon les répertoires {registries}.",
+  "samples.libraryError": "Les règles des partenaires n’ont pas pu être chargées.",
+  "samples.validate": "Valider",
+  "samples.validating": "Validation en cours…",
+  "samples.tooLarge": "Ce fichier dépasse 1\u00A0Mio\u00A0: validez un échantillon plus court.",
+  "samples.error": "L’échantillon n’a pas pu être validé.",
+  "samples.valid": "«\u00A0{name}\u00A0» est valide (messages\u00A0: {messages}).",
+  "samples.invalid":
+    "«\u00A0{name}\u00A0» n’est pas valide (messages\u00A0: {messages})\u00A0: voir les problèmes ci-dessous.",
+  "samples.scopeEnvelopes":
+    "Vérifié par Libredi\u00A0: le fichier et ses enveloppes seulement, faute de registre configuré.",
+  "samples.scopeRegistry": "Vérifié par Libredi selon les répertoires {registries}.",
+  "samples.scopeOverrides":
+    "Vérifié par Libredi selon les répertoires {registries}, avec les règles {overrides}.",
+  "samples.whereLine": "Ligne {line}, colonne {column}",
+  "samples.whereSegment": "Ligne {line}, colonne {column}, segment {tag}",
+  "promotion.needsProduction":
+    "Votre jeton n’a pas l’environnement de production\u00A0: un administrateur qui l’a promeut le flux.",
   "nav.usage": "Usage",
   "usage.title": "Usage",
   "usage.hint":

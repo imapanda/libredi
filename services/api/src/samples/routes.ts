@@ -6,6 +6,7 @@ import { sendProblem } from "../problem.ts";
 import {
   MappingRunInput,
   MappingRunResult,
+  SampleLibraryView,
   SampleToValidate,
   SampleValidationResult,
 } from "../schemas.ts";
@@ -47,6 +48,33 @@ export function registerSampleRoutes(
     keyGenerator: (request) => `samples:${request.token?.id ?? ""}`,
   });
   const testOnly = (environment: string) => !config.environment(environment).isProduction;
+
+  // What a sample can be checked against: the console offers the overrides by name.
+  api.get(
+    "/environments/:environment/samples/library",
+    {
+      config: { access: "operator" },
+      schema: { params: EnvironmentParams, response: { 200: SampleLibraryView } },
+    },
+    async (request, reply) => {
+      if (!testOnly(request.params.environment)) {
+        return sendProblem(request, reply, 409, {
+          detail: "Samples are validated in a test environment only.",
+        });
+      }
+      const directory = (view: {
+        directory: { agency: string; version: string; release: string };
+      }) => `${view.directory.version}.${view.directory.release} (${view.directory.agency})`;
+      return {
+        registries: library.registries.map(directory),
+        overrides: [...library.overrides].map(([name, overrides]) => ({
+          name,
+          directory: directory(overrides),
+          description: descriptionOf(overrides),
+        })),
+      };
+    },
+  );
 
   api.post(
     "/environments/:environment/samples/validate",
@@ -111,6 +139,8 @@ export function registerSampleRoutes(
           found: issue.found,
           segment: issue.position.segment,
           tag: issue.position.tag,
+          element: issue.position.element,
+          component: issue.position.component,
           line: issue.line,
           column: issue.column,
           offset: issue.offset,
@@ -143,4 +173,10 @@ export function registerSampleRoutes(
         : { ok: false, output: null, error: { ...run.error }, durationMs };
     },
   );
+}
+
+/** The description a document of overrides gives itself, if any. */
+function descriptionOf(overrides: object): string | null {
+  const value: unknown = (overrides as Record<string, unknown>)["description"];
+  return typeof value === "string" ? value : null;
 }
