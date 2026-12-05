@@ -1,0 +1,240 @@
+#!/bin/sh
+# End to end on the Compose stack. #114: a fictitious ORDERS a partner uploads over SFTP to SFTPGo
+# becomes the CSV of the reference flow orders-to-csv in the ERP's folder; SFTPGo's upload rule
+# posts it to the connectors' hook, which archives it and calls the api's intake. #115: a despatch CSV dropped in
+# the ERP's folder becomes a DESADV (csv-to-desadv) in the partner's folder, and the CONTRL the
+# partner drops in its folder moves it to acknowledged. The connectors poll the
+# folders and hand the files to the api's intake (by reference to the shared archive); the api
+# records it and sends its first job; the worker validates, maps through the translator and
+# renders; the connectors deliver the CSV and report it; the worker moves the message to delivered.
+#
+#   scripts/e2e-compose.sh            # runs, checks, and removes the stack, its volumes and its images
+#   E2E_KEEP=1 scripts/e2e-compose.sh # leaves the stack running to look at it
+#   E2E_MEASURE=200 scripts/e2e-compose.sh # then measures the chain (e2e/measure.sh)
+#   E2E_CHAOS=300 scripts/e2e-compose.sh   # then kills replicas under load (e2e/chaos.sh, #101)
+#
+# Needs docker compose, node and pnpm (for the migrations and the registries), curl, sftp and
+# ssh-keygen. Fictitious data only.
+set -eu
+
+cd "$(dirname "$0")/.."
+repo=$(pwd)
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/libredi-e2e.XXXXXX")
+# One project name, so that the images of a run killed before its cleanup are those the next run
+# replaces and removes, instead of piling up under a new name each time. Two runs at once need two
+# names: E2E_PROJECT=libredi-e2e-2.
+project="${E2E_PROJECT:-libredi-e2e}"
+compose() {
+  docker compose -p "$project" -f compose.yaml -f e2e/compose.e2e.yaml --project-directory "$repo" "$@"
+}
+cleanup() {
+  status=$?
+  if [ "$status" -ne 0 ]; then
+    echo "--- logs (the run failed)" >&2
+    compose logs --no-color --tail 40 api worker translator connectors sftp-gateway >&2 || true
+  fi
+  if [ "${E2E_KEEP:-}" = "" ]; then
+    # The images built for this run go too (they are named after the project): only the pulled
+    # base images stay, shared with the other stacks.
+    compose down --volumes --remove-orphans --rmi local >/dev/null 2>&1 || true
+    rm -rf "$work"
+  else
+    echo "Left running as project $project; files in $work"
+  fi
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# The secrets of this run only.
+random() { head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
+export POSTGRES_PASSWORD
+POSTGRES_PASSWORD=$(random)
+export E2E_PASSWORD
+E2E_PASSWORD=$(random)
+export LIBREDI_ADMIN_TOKEN
+LIBREDI_ADMIN_TOKEN="libredi_$(head -c 8 /dev/urandom | od -An -tx1 | tr -d ' \n')_$(head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n' | cut -c1-43)"
+export E2E_DIR="$work"
+export E2E_FLOW_FOLDERS="1=orders-to-csv,2=csv-to-desadv"
+# SFTPGo (profile sftp): its database, the password of the connectors' hook, and two free ports on
+# 127.0.0.1, for SFTP and for SFTPGo's REST API.
+export COMPOSE_PROFILES=sftp
+export SFTPGO_DB_PASSWORD
+SFTPGO_DB_PASSWORD=$(random)
+export E2E_HOOK_PASSWORD
+E2E_HOOK_PASSWORD=$(random)
+free_port() { node -e "const s = require('node:net').createServer().listen(0, '127.0.0.1', () => { console.log(s.address().port); s.close(); })"; }
+export LIBREDI_SFTP_PORT E2E_SFTPGO_API_PORT
+LIBREDI_SFTP_PORT=$(free_port)
+E2E_SFTPGO_API_PORT=$(free_port)
+
+# What the worker reads: the reference flow with its endpoint, and the registries of the corpus.
+mkdir -p "$work/flows" "$work/registries" "$work/partner/out" "$work/partner/in" "$work/erp/in" "$work/erp/out" "$work/archive"
+cp -r examples/flows/orders-to-csv "$work/flows/orders-to-csv"
+printf 'endpoint: erp-orders\n' >"$work/flows/orders-to-csv/deliver.yaml"
+cp -r examples/flows/csv-to-desadv "$work/flows/csv-to-desadv"
+printf 'endpoint: partner-in\n' >"$work/flows/csv-to-desadv/deliver.yaml"
+node --input-type=module -e "
+  import { writeFileSync } from 'node:fs';
+  import { corpusRegistries } from '$repo/packages/edifact/src/testing/corpus-registry.ts';
+  corpusRegistries.forEach((registry, i) => writeFileSync('$work/registries/' + i + '.json', JSON.stringify(registry)));
+"
+chmod -R a+rwX "$work"
+
+# What a run killed before its cleanup left under this name (the compose file needs the variables
+# above, so this comes after them).
+compose down --volumes --remove-orphans --rmi local >/dev/null 2>&1 || true
+
+echo "Building and starting the stack..."
+compose build --quiet api worker translator connectors
+compose pull --quiet sftp-gateway
+compose up --detach --wait postgres
+
+# The schema, the login role of each service, and the configuration of the demonstration.
+# The database is on an internal network: the migrations run from a container on it, with the
+# repository's code and node_modules mounted read-only.
+docker run --rm --network "${project}_db" --user "$(id -u):$(id -g)" \
+  --volume "$repo:/repo:ro" --workdir /repo \
+  --env LIBREDI_DATABASE_URL="postgres://libredi:$POSTGRES_PASSWORD@postgres:5432/libredi" \
+  node:26.13.1-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 \
+  node packages/db/src/main.ts
+compose exec -T postgres psql --quiet --username=libredi --dbname=libredi --set ON_ERROR_STOP=1 <<SQL
+CREATE ROLE libredi_api_login LOGIN PASSWORD '$E2E_PASSWORD' IN ROLE libredi_api;
+CREATE ROLE libredi_worker_login LOGIN PASSWORD '$E2E_PASSWORD' IN ROLE libredi_worker;
+CREATE ROLE libredi_connectors_login LOGIN PASSWORD '$E2E_PASSWORD' IN ROLE libredi_connectors;
+INSERT INTO api.environments (key, name) VALUES ('test', 'Test');
+-- A partner belongs to one environment.
+INSERT INTO api.partners (environment_id, name) VALUES (1, 'Sample Retail');
+INSERT INTO api.endpoints (environment_id, partner_id, name, kind) VALUES
+  (1, 1, 'partner-drop', 'local-folder'),
+  (1, NULL, 'erp-despatch', 'local-folder'),
+  (1, 1, 'sftp-gateway', 'sftp-folder');
+-- Orders come over SFTP (endpoint 3); the CONTRL dropped in partner-drop finds the partner's only
+-- inbound flow.
+INSERT INTO api.flows (environment_id, partner_id, name, direction, message_type, message_version, source_endpoint_id)
+  VALUES (1, 1, 'Distributor orders to the ERP', 'inbound', 'ORDERS', 'D.96A', 3),
+          (1, 1, 'ERP despatches to the distributor', 'outbound', 'DESADV', 'D.96A', 2);
+-- The interchanges of the partner are numbered IC000901, IC000902...: the reference flow's.
+INSERT INTO api.reference_counters (environment_id, partner_id, kind, next_value, prefix, width)
+  VALUES (1, 1, 'interchange', 901, 'IC', 6);
+SQL
+
+compose up --detach --wait api worker translator connectors sftp-gateway
+
+# The partner's SFTPGo user, with a key of this run, and the upload rule that posts each file
+# uploaded under /in to the connectors' hook.
+sftpgo="http://127.0.0.1:$E2E_SFTPGO_API_PORT/api/v2"
+ssh-keygen -q -t ed25519 -N '' -C e2e-partner -f "$work/partner.key"
+token=$(curl --silent --fail --user "e2e-admin:$E2E_PASSWORD" "$sftpgo/token" | node -e "process.stdin.on('data', (d) => console.log(JSON.parse(d).access_token))")
+sftpgo_post() {
+  curl --silent --show-error --fail --header "Authorization: Bearer $token" \
+    --header 'Content-Type: application/json' --data-binary @- "$sftpgo/$1" >/dev/null
+}
+PUBLIC_KEY=$(cat "$work/partner.key.pub") node -e "
+  console.log(JSON.stringify({ username: 'retail', status: 1, home_dir: '/srv/sftpgo/retail',
+    public_keys: [process.env.PUBLIC_KEY], permissions: { '/': ['*'] } }));
+" | sftpgo_post users
+HOOK_PASSWORD="$E2E_HOOK_PASSWORD" node -e "
+  const rule = JSON.parse(require('node:fs').readFileSync('infra/sftpgo/upload-rule.json', 'utf8'));
+  rule.event_actions[0].options.http_config.password.payload = process.env.HOOK_PASSWORD;
+  for (const action of rule.event_actions) console.log(JSON.stringify(action));
+" | while IFS= read -r action; do printf '%s' "$action" | sftpgo_post eventactions; done
+node -e "
+  const rule = JSON.parse(require('node:fs').readFileSync('infra/sftpgo/upload-rule.json', 'utf8'));
+  console.log(JSON.stringify(rule.event_rules[0]));
+" | sftpgo_post eventrules
+partner_sftp() {
+  sftp -q -b - -i "$work/partner.key" -P "$LIBREDI_SFTP_PORT" -o StrictHostKeyChecking=no \
+    -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR retail@127.0.0.1
+}
+
+echo "The partner uploads a fictitious ORDERS over SFTP..."
+printf '%s\n' '-mkdir in' 'put examples/flows/orders-to-csv/fixtures/po-0100.edi in/po-0100.edi' | partner_sftp
+
+# The worker names each ERP file after its message (orders-<message id>.csv), so that the next
+# order never meets the file of the previous one.
+erp_csv() { for f in "$work"/erp/in/orders-*.csv; do [ -f "$f" ] && echo "$f"; done; }
+tries=0
+until [ -n "$(erp_csv)" ]; do
+  tries=$((tries + 1))
+  [ "$tries" -lt 90 ] || { echo "No CSV in the ERP folder after 90 s" >&2; ls -R "$work/erp" "$work/partner" >&2; exit 1; }
+  sleep 1
+done
+csv=$(erp_csv)
+cmp "$csv" examples/flows/orders-to-csv/fixtures/po-0100.orders.csv
+echo "The ERP folder has $(basename "$csv"), identical to the reference flow's expected file."
+
+query() {
+  compose exec -T postgres psql --quiet --tuples-only --no-align --username=libredi --dbname=libredi -c "$1"
+}
+tries=0
+until [ "$(query "SELECT state FROM api.messages WHERE direction = 'inbound' ORDER BY id DESC LIMIT 1")" = "delivered" ]; do
+  tries=$((tries + 1))
+  [ "$tries" -lt 30 ] || { echo "The message did not reach delivered" >&2; query "SELECT state, error FROM api.messages"; exit 1; }
+  sleep 1
+done
+echo "Transitions of the message:"
+query "SELECT from_state || ' -> ' || to_state || '  (' || login_role || ')' FROM api.transitions ORDER BY id"
+printf '%s\n' 'ls in/.processed' | partner_sftp | grep -q 'po-0100.edi' ||
+  { echo "SFTPGo did not move the uploaded file to in/.processed" >&2; exit 1; }
+echo "SFTPGo moved the uploaded file to in/.processed."
+endpoint=$(query "SELECT e.name FROM api.messages m JOIN api.endpoints e ON e.id = m.endpoint_id WHERE m.direction = 'inbound' ORDER BY m.received_at LIMIT 1")
+[ "$endpoint" = "sftp-gateway" ] || { echo "The order came through '$endpoint', not sftp-gateway" >&2; exit 1; }
+echo "The api recorded it as received through the endpoint sftp-gateway."
+id=$(query "SELECT id FROM api.messages WHERE direction = 'inbound' ORDER BY received_at LIMIT 1")
+[ "$(basename "$csv")" = "orders-$id.csv" ] || { echo "The ERP file is $(basename "$csv"), not orders-$id.csv" >&2; exit 1; }
+echo "OK: #114, an ORDERS uploaded over SFTP is a CSV in the ERP's folder, and the message is delivered."
+
+echo
+echo "Dropping a fictitious despatch CSV in the ERP's folder..."
+cp examples/flows/csv-to-desadv/fixtures/des-0001.csv "$work/erp/out/despatch.csv"
+tries=0
+until [ -f "$work/partner/in/IC000901.edi" ]; do
+  tries=$((tries + 1))
+  [ "$tries" -lt 90 ] || { echo "No DESADV in the partner's folder after 90 s" >&2; ls -R "$work/partner" "$work/erp" >&2; query "SELECT direction, state, error FROM api.messages"; exit 1; }
+  sleep 1
+done
+# The same interchange as the reference flow's, but for the time it was prepared (UNB 0017/0019).
+undated() { sed -E 's/^(UNB\+[^+]*\+[^+]*\+[^+]*\+)[^+]*/\1<prepared>/' "$1"; }
+undated "$work/partner/in/IC000901.edi" >"$work/desadv.got"
+undated examples/flows/csv-to-desadv/fixtures/des-0001.edi >"$work/desadv.expected"
+cmp "$work/desadv.got" "$work/desadv.expected"
+echo "The partner's folder has IC000901.edi, the reference flow's DESADV but for the time it was prepared."
+tries=0
+until [ "$(query "SELECT state FROM api.messages WHERE direction = 'outbound'")" = "delivered" ]; do
+  tries=$((tries + 1))
+  [ "$tries" -lt 30 ] || { echo "The DESADV did not reach delivered" >&2; query "SELECT direction, state, error FROM api.messages"; exit 1; }
+  sleep 1
+done
+
+echo "The partner sends its CONTRL back, accepting the interchange..."
+node --input-type=module -e "
+  import { readFileSync, writeFileSync } from 'node:fs';
+  import { acknowledge } from '$repo/packages/edifact/src/index.ts';
+  import { corpusRegistries } from '$repo/packages/edifact/src/testing/corpus-registry.ts';
+  const answer = acknowledge(readFileSync('$work/partner/in/IC000901.edi'), {
+    reference: 'CT000001', always: true, validate: { registries: corpusRegistries },
+  });
+  writeFileSync('$work/partner/out/contrl-IC000901.edi', answer.interchanges[0].contrl);
+"
+tries=0
+until [ "$(query "SELECT state FROM api.messages WHERE direction = 'outbound'")" = "acknowledged" ]; do
+  tries=$((tries + 1))
+  [ "$tries" -lt 60 ] || { echo "The DESADV was not acknowledged" >&2; query "SELECT direction, state, error FROM api.messages"; exit 1; }
+  sleep 1
+done
+echo "Messages:"
+query "SELECT direction || '  ' || state || coalesce('  ' || (error ->> 'code'), '') FROM api.messages ORDER BY received_at"
+echo "OK: #115, a despatch CSV from the ERP is a DESADV in the partner's folder, and the partner's CONTRL acknowledged it."
+
+if [ "${E2E_MEASURE:-}" != "" ]; then
+  echo
+  echo "Measuring with $E2E_MEASURE orders per run (e2e/measure.sh)..."
+  . ./e2e/measure.sh
+fi
+
+if [ "${E2E_CHAOS:-}" != "" ]; then
+  . ./e2e/chaos.sh
+fi

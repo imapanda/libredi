@@ -1,0 +1,65 @@
+{
+  "database": {
+    "env": "LIBREDI_DATABASE_URL"
+  },
+  "archiveDir": "/var/lib/libredi/archive",
+  "intake": {
+    "url": "http://api:8080",
+    "token": {
+      "env": "LIBREDI_CONNECTORS_API_TOKEN"
+    },
+    "environment": "test"
+  },
+  "deliver": {
+    "queue": "connectors_deliver",
+    "concurrency": 2
+  },
+  "endpoints": [
+    {
+      "name": "partner-drop",
+      "kind": "folder",
+      "partner": "1",
+      "folder": {
+        "dir": "/srv/partner/out",
+        "pattern": "*.edi"
+      },
+      "poll": {
+        "interval": "2s"
+      }
+    },
+    {
+      "name": "erp-orders",
+      "kind": "folder",
+      "folder": {
+        "dir": "/srv/erp/in"
+      }
+    },
+    {
+      "name": "erp-despatch",
+      "kind": "folder",
+      "folder": {
+        "dir": "/srv/erp/out",
+        "pattern": "*.csv"
+      },
+      "poll": {
+        "interval": "2s"
+      }
+    },
+    {
+      "name": "partner-in",
+      "kind": "folder",
+      "folder": {
+        "dir": "/srv/partner/in"
+      }
+    }
+  ],
+  "sftpGateway": {
+    "username": "sftpgo",
+    "password": {
+      "env": "LIBREDI_SFTPGO_HOOK_PASSWORD"
+    },
+    "partners": {
+      "retail": "1"
+    }
+  }
+}
