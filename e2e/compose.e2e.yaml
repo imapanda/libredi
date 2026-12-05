@@ -1,11 +1,13 @@
 # The stack of compose.yaml, wired end to end for scripts/e2e-compose.sh: the services share the
 # database (each with its login role) and the archive volume, the worker reads the flows and
 # registries the script prepares, and the connectors poll a partner folder and deliver to an ERP
-# folder on the host; the archive is a folder of the run too. Fictitious data only. Not for production: the folders are bind mounts and
-# every service runs as uid 1000 so that they read each other's archived files.
+# folder on the host; the archive is a folder of the run too. Fictitious data only. Not for
+# production: the folders are bind mounts, and every service that writes in them runs as the user
+# who runs the script (E2E_UID and E2E_GID), so that they read each other's archived files and the
+# script reads and removes what they write, whatever that user's id (1001 on GitHub's runners).
 services:
   api:
-    user: "1000:1000"
+    user: "${E2E_UID:?}:${E2E_GID:?}"
     environment:
       LIBREDI_DATABASE_URL: postgres://libredi_api_login:${E2E_PASSWORD:?}@postgres:5432/libredi
       LIBREDI_ARCHIVE_DIR: /var/lib/libredi/archive
@@ -13,14 +15,14 @@ services:
       - ${E2E_DIR:?}/archive:/var/lib/libredi/archive
 
   translator:
-    user: "1000:1000"
+    user: "${E2E_UID:?}:${E2E_GID:?}"
     environment:
       ARCHIVE_DIR: /var/lib/libredi/archive
     volumes:
       - ${E2E_DIR:?}/archive:/var/lib/libredi/archive
 
   worker:
-    user: "1000:1000"
+    user: "${E2E_UID:?}:${E2E_GID:?}"
     environment:
       LIBREDI_DATABASE_URL: postgres://libredi_worker_login:${E2E_PASSWORD:?}@postgres:5432/libredi
       LIBREDI_TRANSLATOR_URL: http://translator:8080
@@ -34,7 +36,7 @@ services:
       - ${E2E_DIR:?}/registries:/etc/libredi/registries:ro
 
   connectors:
-    user: "1000:1000"
+    user: "${E2E_UID:?}:${E2E_GID:?}"
     environment:
       CONNECTORS_CONFIG: /etc/libredi/connectors.json
       LIBREDI_DATABASE_URL: postgres://libredi_connectors_login:${E2E_PASSWORD:?}@postgres:5432/libredi
