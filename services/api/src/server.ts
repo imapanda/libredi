@@ -8,6 +8,7 @@ import { TokenService } from "./auth/service.ts";
 import { type FixtureRunner, PooledFixtureRunner } from "./configuration/mappings.ts";
 import { ConfigurationService } from "./configuration/service.ts";
 import { directoryArchive, TranslatorFixtureRunner } from "./configuration/translator.ts";
+import { endpointTesterFromEnv } from "./connectors/endpoint-test.ts";
 import { databaseCheck } from "./readiness.ts";
 
 export { SERVICE } from "./app.ts";
@@ -86,6 +87,7 @@ export async function createApiServer(
     shutdown,
     tokens,
     configuration,
+    endpointTester: endpointTesterFromEnv(env),
     readiness: { database: databaseCheck(env) },
   });
   await app.ready();

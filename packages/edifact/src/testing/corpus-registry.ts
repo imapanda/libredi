@@ -97,8 +97,14 @@ const dataElements: Record<string, DataElementView> = {
   "4347": element("product identification function", "an", 1, AN),
   "4440": element("free text", "an", 1, 50),
   "4451": element("text subject", "an", 1, AN),
+  "5004": element("amount", "n", 1, N),
+  "5025": element("amount qualifier", "an", 1, AN),
   "5118": element("price", "n", 1, N),
   "5125": element("price qualifier", "an", 1, AN),
+  "5153": element("tax type", "an", 1, AN),
+  "5278": element("tax rate", "n", 1, N),
+  "5283": element("duty function", "an", 1, AN),
+  "5305": element("tax category", "an", 1, AN),
   "5375": element("price type", "an", 1, AN),
   "6060": element("quantity", "an", 1, AN),
   "6063": element("quantity qualifier", "an", 1, AN),
@@ -145,7 +151,11 @@ const composites: RegistryView["composites"] = {
   C504: { name: "Test currency details", components: [M("6347"), C("6345"), C("6343")] },
   C506: { name: "Test reference", components: [M("1153"), C("1154")] },
   C507: { name: "Test date and time", components: [M("2005"), C("2380"), C("2379")] },
+  C241: { name: "Test tax type", components: [C("5153")] },
+  // The INVOIC fixture sends the rate as the fourth component; the three before it stay empty.
+  C243: { name: "Test tax rate", components: [C("0000"), C("0000"), C("0000"), C("5278")] },
   C509: { name: "Test price information", components: [M("5125"), C("5118"), C("5375")] },
+  C516: { name: "Test monetary amount", components: [M("5025"), C("5004")] },
 };
 
 type Release = "96A" | "01B";
@@ -171,6 +181,7 @@ const segments = (release: Release): RegistryView["segments"] => ({
   GIN: { name: "Test identity", elements: [M("7405"), M("C208")] },
   IMD: { name: "Test item description", elements: [C("7077"), C("0000"), C("C273")] },
   LIN: { name: "Test line", elements: [C("1082"), C("1229"), C("C212")] },
+  MOA: { name: "Test monetary amount", elements: [M("C516")] },
   NAD: {
     name: "Test party",
     elements: [
@@ -191,6 +202,10 @@ const segments = (release: Release): RegistryView["segments"] => ({
   PRI: { name: "Test price", elements: [C("C509")] },
   QTY: { name: "Test quantity", elements: [M("C186")] },
   RFF: { name: "Test reference", elements: [M("C506")] },
+  TAX: {
+    name: "Test duty or tax",
+    elements: [M("5283"), C("C241"), C("0000"), C("0000"), C("C243"), C("5305")],
+  },
   UNS: { name: "Test section control", elements: [M("0081")] },
 });
 
@@ -247,6 +262,25 @@ const messages = (release: Release): RegistryView["messages"] => {
         ...parties("SG3", "SG4"),
         group("SG26", "LIN", GROUPS, [seg("QTY", "C", SEGMENTS), group("SG30", "PRI", GROUPS)]),
         ...trailer,
+      ],
+    },
+    INVOIC: {
+      nodes: [
+        ...header,
+        group("SG1", "RFF", GROUPS, [seg("DTM", "C", SEGMENTS)]),
+        ...parties("SG2", "SG3"),
+        group("SG7", "CUX", GROUPS, [seg("DTM", "C", SEGMENTS)]),
+        group(d96a ? "SG25" : "SG26", "LIN", GROUPS, [
+          seg("PIA", "C", SEGMENTS),
+          seg("IMD", "C", SEGMENTS),
+          seg("QTY", "C", SEGMENTS),
+          group(d96a ? "SG26" : "SG27", "MOA", GROUPS),
+          group(d96a ? "SG28" : "SG29", "PRI", GROUPS),
+          group(d96a ? "SG33" : "SG34", "TAX", GROUPS, [seg("MOA", "C", SEGMENTS)]),
+        ]),
+        ...trailer,
+        group(d96a ? "SG48" : "SG50", "MOA", GROUPS),
+        group(d96a ? "SG50" : "SG52", "TAX", GROUPS, [seg("MOA", "C", SEGMENTS)]),
       ],
     },
     DESADV: {

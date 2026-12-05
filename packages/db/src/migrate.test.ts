@@ -8,7 +8,7 @@ import { freshDatabase, TEST_DATABASE_URL, type TestDatabase, withClient } from 
 describe("readMigrations", () => {
   it("reads the migrations of the package in order, with their checksums", async () => {
     const migrations = await readMigrations();
-    expect(migrations.map((m) => m.version)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+    expect(migrations.map((m) => m.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
     expect(migrations[0]?.name).toBe("roles_and_schemas");
     expect(migrations[0]?.checksum).toMatch(/^[0-9a-f]{64}$/);
   });
@@ -50,7 +50,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("migrate, on PostgreSQL", () => {
   it("applies every migration to an empty database, then nothing", async () => {
     database = await freshDatabase();
     const first = await migrate({ connection: database.url });
-    expect(first).toEqual({ applied: [1, 2, 3, 4, 5, 6, 7], unknown: [] });
+    expect(first).toEqual({ applied: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], unknown: [] });
     expect(await migrate({ connection: database.url })).toEqual({ applied: [], unknown: [] });
     const tables = await withClient(database.url, async (client) => {
       const { rows } = await client.query<{ name: string }>(
@@ -61,6 +61,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("migrate, on PostgreSQL", () => {
     expect(tables).toEqual([
       "archive_objects",
       "audit_log",
+      "deliveries",
       "documents",
       "endpoints",
       "enqueuing_moves",
@@ -73,10 +74,13 @@ describe.skipIf(TEST_DATABASE_URL === "")("migrate, on PostgreSQL", () => {
       "message_files",
       "message_states",
       "messages",
+      "output_files",
+      "outputs",
       "partner_identifiers",
       "partners",
       "reference_counters",
       "state_moves",
+      "tokens",
       "transitions",
     ]);
   });
@@ -90,33 +94,33 @@ describe.skipIf(TEST_DATABASE_URL === "")("migrate, on PostgreSQL", () => {
       Array.from({ length: 8 }, () => migrate({ connection: url })),
     );
     const applied = results.flatMap((result) => result.applied).sort((a, b) => a - b);
-    expect(applied).toEqual([1, 2, 3, 4, 5, 6, 7]);
+    expect(applied).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
     const recorded = await withClient(url, async (client) => {
       const { rows } = await client.query<{ version: number }>(
         "SELECT version FROM libredi_migrations.applied ORDER BY version",
       );
       return rows.map((row) => row.version);
     });
-    expect(recorded).toEqual([1, 2, 3, 4, 5, 6, 7]);
+    expect(recorded).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
   });
 
   it("rolls a failing migration back whole, and applies it once it is fixed", async () => {
     database = await freshDatabase();
     const migrations = await copy();
     await writeFile(
-      join(migrations, "0009_broken.sql"),
+      join(migrations, "0011_broken.sql"),
       "CREATE TABLE worker.half (id int);\nSELECT 1/0;\n",
     );
     await expect(migrate({ connection: database.url, directory: migrations })).rejects.toThrow(
-      "migration 9 (broken) failed: division by zero",
+      "migration 11 (broken) failed: division by zero",
     );
     const left = await withClient(database.url, (client) =>
       client.query("SELECT FROM information_schema.tables WHERE table_name = 'half'"),
     );
     expect(left.rowCount).toBe(0);
-    await writeFile(join(migrations, "0009_broken.sql"), "CREATE TABLE worker.half (id int);\n");
+    await writeFile(join(migrations, "0011_broken.sql"), "CREATE TABLE worker.half (id int);\n");
     expect(await migrate({ connection: database.url, directory: migrations })).toEqual({
-      applied: [9],
+      applied: [11],
       unknown: [],
     });
   });

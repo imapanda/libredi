@@ -289,7 +289,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the schema", () => {
       ).toBe("40001");
     });
 
-    it("keeps the error of a failed message, and clears it on replay", async () => {
+    it("keeps the error of a failed message, and clears it when a late result delivers it", async () => {
       const id = await message("failing");
       await client.query(
         "SELECT api.record_transition($1, 'received', 'failed', 'worker', NULL, NULL, NULL, $2)",
@@ -300,7 +300,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the schema", () => {
       ).toEqual({
         code: "UNT_COUNT_MISMATCH",
       });
-      await client.query("SELECT api.record_transition($1, 'failed', 'received', 'api')", [id]);
+      await client.query("SELECT api.record_transition($1, 'failed', 'delivered', 'worker')", [id]);
       expect(
         (await client.query("SELECT error FROM api.messages WHERE id = $1", [id])).rows[0]?.error,
       ).toBeNull();

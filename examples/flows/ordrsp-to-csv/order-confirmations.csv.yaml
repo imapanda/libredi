@@ -1,0 +1,37 @@
+# yaml-language-server: $schema=../../../contracts/erp-formats/v1/csv.schema.json
+formatVersion: 1
+format: csv
+name: ERP order confirmations, header and lines in one file
+description: >-
+  The confirmation file of a fictitious ERP: one H row per order response with the order it
+  answers, then one L row per line. French conventions: semicolons, a decimal comma, UTF-8 with a
+  byte order mark, CRLF.
+encoding: utf-8
+bom: true
+lineEnding: crlf
+separator: ";"
+decimalMark: ","
+files:
+  - name: order-confirmations.csv
+    records:
+      - name: header
+        columns:
+          - { name: RECORD, value: H }
+          - { name: RESPONSE_NO, field: header.responseNumber, required: true }
+          - { name: RESPONSE_DATE, field: header.responseDate, required: true }
+          - { name: ORDER_NO, field: header.orderNumber, required: true }
+          - { name: STATUS, field: header.status, required: true }
+          - { name: DELIVERY_DATE, field: header.deliveryDate }
+          - { name: BUYER_GLN, field: header.buyerGln }
+          - { name: SUPPLIER_GLN, field: header.supplierGln }
+      - name: line
+        source: lines
+        columns:
+          - { name: RECORD, value: L }
+          - { name: LINE, field: line, type: integer, required: true }
+          - { name: GTIN, field: gtin }
+          - { name: STATUS, field: status, required: true }
+          - { name: ORDERED_QTY, field: orderedQuantity, type: decimal }
+          - { name: CONFIRMED_QTY, field: confirmedQuantity, type: decimal }
+          - { name: UNIT, field: unit }
+          - { name: UNIT_PRICE, field: unitPrice, type: decimal, scale: 2 }
