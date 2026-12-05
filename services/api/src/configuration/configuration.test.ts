@@ -1,6 +1,7 @@
 import { describe, expect, it, onTestFinished } from "vitest";
 import { memoryArchive, startReplica } from "../../../translator/src/testing.ts";
 import { buildApp } from "../app.ts";
+import { MemoryAuditLog } from "../audit/log.ts";
 import { InMemoryTokenRepository } from "../auth/repository.ts";
 import { TokenService } from "../auth/service.ts";
 import { IntakeService } from "../messages/intake.ts";
@@ -194,7 +195,8 @@ describe("configuration over HTTP", () => {
     const admin = (await tokens.create({ name: "admin", role: "admin" })).secret;
     const viewer = (await tokens.create({ name: "viewer", role: "viewer" })).secret;
     const configuration = new ConfigurationService();
-    const app = buildApp({ tokens, configuration });
+    const audit = new MemoryAuditLog();
+    const app = buildApp({ tokens, configuration, audit });
     const call = (method: "GET" | "POST" | "PATCH", url: string, payload?: object, token = admin) =>
       app.inject({
         method,
@@ -202,7 +204,9 @@ describe("configuration over HTTP", () => {
         headers: { authorization: `Bearer ${token}` },
         ...(payload === undefined ? {} : { payload }),
       });
-    return { app, call, viewer, configuration };
+    const actions = async () =>
+      (await audit.list({ limit: 100 })).items.map((entry) => `${entry.action} ${entry.outcome}`);
+    return { app, call, viewer, configuration, audit, actions };
   }
 
   it("lets a viewer read the configuration but not change it", async () => {
@@ -217,7 +221,7 @@ describe("configuration over HTTP", () => {
   });
 
   it("creates a partner, an endpoint, a mapping version and a flow, then promotes it", async () => {
-    const { call } = await setup();
+    const { call, actions } = await setup();
     const partner = (await call("POST", "/partners", { name: "Retailer" })).json();
     for (const environment of ["test", "production"]) {
       const created = await call("POST", `/environments/${environment}/endpoints`, {
@@ -253,13 +257,30 @@ describe("configuration over HTTP", () => {
     expect((await call("GET", `/mappings/${mapping.id}/versions/1`)).json().status).toBe(
       "promoted",
     );
+    expect(await actions()).toEqual([
+      "flow.promote success",
+      "flow.create success",
+      "mapping-version.create success",
+      "mapping.create success",
+      "endpoint.create success",
+      "endpoint.create success",
+      "partner.create success",
+    ]);
   });
 
   it("refuses a promotion whose fixtures fail with 422 and the report", async () => {
-    const { call, configuration } = await setup();
+    const { call, configuration, audit } = await setup();
     const { flow } = await testFlow(configuration, mappingDocument({ expectedNumber: "other" }));
     const response = await call("POST", `/environments/test/flows/${flow.id}/promotion`);
     expect(response.statusCode).toBe(422);
+    // A refused promotion is in the audit log too, with counts rather than the report.
+    expect((await audit.list({ limit: 1 })).items[0]).toMatchObject({
+      action: "flow.promote",
+      outcome: "refused",
+      environment: "test",
+      targetId: flow.id,
+      details: { problems: 0, failingFixtures: 1, lowConfidenceFields: 0 },
+    });
     expect(response.headers["content-type"]).toMatch(/^application\/problem\+json/);
     const fixture = response.json().promotion.mappings[0].fixtures[0];
     expect(fixture).toMatchObject({ name: "one line", passed: false });
