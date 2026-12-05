@@ -7,6 +7,7 @@ import {
 } from "@tanstack/react-router";
 import { Layout } from "./Layout.tsx";
 import { AlertsPage } from "./routes/AlertsPage.tsx";
+import { AuditPage } from "./routes/AuditPage.tsx";
 import { DashboardPage } from "./routes/DashboardPage.tsx";
 import { EndpointsPage } from "./routes/EndpointsPage.tsx";
 import { FlowsPage } from "./routes/FlowsPage.tsx";
@@ -54,6 +55,11 @@ const alertsRoute = createRoute({
   path: "/alerts",
   component: AlertsPage,
 });
+const auditRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/audit",
+  component: AuditPage,
+});
 const promotionRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/flows/$id/promotion",
@@ -90,6 +96,7 @@ const routeTree = rootRoute.addChildren([
   promotionRoute,
   mappingsRoute,
   alertsRoute,
+  auditRoute,
   usageRoute,
   tokensRoute,
 ]);

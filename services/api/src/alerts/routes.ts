@@ -1,6 +1,7 @@
 import type { AlertSettings } from "@libredi/alerts";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
+import { type AuditLog, audit } from "../audit/log.ts";
 import { AlertSettingsUpdate, AlertSettingsView, AlertTestResult } from "../schemas.ts";
 import type { ZodTypeProvider } from "../zod.ts";
 import type { AlertSettingsService } from "./service.ts";
@@ -20,7 +21,11 @@ export function settingsView(settings: AlertSettings): z.input<typeof AlertSetti
 }
 
 /** Anyone signed in reads what alerts; administrators change it and send a test. */
-export function registerAlertRoutes(app: FastifyInstance, alerts: AlertSettingsService): void {
+export function registerAlertRoutes(
+  app: FastifyInstance,
+  alerts: AlertSettingsService,
+  log: AuditLog,
+): void {
   const api = app.withTypeProvider<ZodTypeProvider>();
 
   api.get(
@@ -46,6 +51,20 @@ export function registerAlertRoutes(app: FastifyInstance, alerts: AlertSettingsS
         { environment: saved.environment, channels: saved.channels.length },
         "alert settings saved",
       );
+      // What alerts and how many channels; not the addresses or URLs.
+      await audit(log, request, {
+        action: "alert-settings.save",
+        environment: saved.environment,
+        targetType: "alert-settings",
+        targetId: saved.environment,
+        details: {
+          failed: saved.failed,
+          stuckAfterMinutes: saved.stuckAfterMinutes,
+          acknowledgementWithinMinutes: saved.acknowledgementWithinMinutes,
+          emailChannels: saved.channels.filter((channel) => channel.type === "email").length,
+          webhookChannels: saved.channels.filter((channel) => channel.type === "webhook").length,
+        },
+      });
       return settingsView(saved);
     },
   );
@@ -56,6 +75,13 @@ export function registerAlertRoutes(app: FastifyInstance, alerts: AlertSettingsS
     async (request, reply) => {
       const sent = await alerts.sendTest(request.params.environment);
       request.log.info({ alertId: sent.id, channels: sent.channels }, "test alert handed over");
+      await audit(log, request, {
+        action: "alert-settings.test",
+        environment: request.params.environment,
+        targetType: "alert-settings",
+        targetId: request.params.environment,
+        details: { alertId: sent.id, channels: sent.channels },
+      });
       reply.code(202);
       return sent;
     },
