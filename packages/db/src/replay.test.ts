@@ -363,4 +363,52 @@ describe.skipIf(TEST_DATABASE_URL === "")("replay", () => {
       ),
     ).toBe("23503");
   });
+
+  it("makes one replay of a request repeated with its Idempotency-Key, and refuses the key for another message", async () => {
+    const original = await failedMessage(ids["test"] as number, ids["flow-test"] as number);
+    const versions = [ids["orders1"], ids["erp1"]];
+    const keyed = (id: string, key: string) =>
+      as("libredi_api", "SELECT api.replay_message($1, 'user', 'ana', $2, 'retry', $3) AS id", [
+        id,
+        versions,
+        key,
+      ]);
+    const [first] = await keyed(original, "replay-click-1");
+    const [again] = await keyed(original, "replay-click-1");
+    expect(again?.id).toBe(first?.id);
+    // Two requests at the same moment: still one replay.
+    const both = await Promise.all([
+      keyed(original, "replay-click-2"),
+      keyed(original, "replay-click-2"),
+    ]);
+    expect(both[0]?.[0]?.id).toBe(both[1]?.[0]?.id);
+    expect(await replays(original)).toBe(2);
+    expect(
+      (
+        await one(
+          "SELECT count(*)::int AS n FROM api.audit_log WHERE action = 'message.replay' AND entity_id = $1",
+          [original],
+        )
+      ).n,
+    ).toBe(2);
+    const other = await failedMessage(ids["test"] as number, ids["flow-test"] as number);
+    expect(await sqlState(() => keyed(other, "replay-click-1"))).toBe("23505");
+    // Without a key, each request is a replay of its own.
+    await replay(original, versions);
+    expect(await replays(original)).toBe(3);
+  });
+
+  it("lets a partner's CONTRL, once read, end acknowledged", async () => {
+    const id = await receivedMessage(ids["test"] as number);
+    for (const [from, to] of [
+      ["received", "parsed"],
+      ["parsed", "validated"],
+      ["validated", "acknowledged"],
+    ]) {
+      await pool.query("SELECT api.record_transition($1, $2, $3, 'worker')", [id, from, to]);
+    }
+    expect((await one("SELECT state FROM api.messages WHERE id = $1", [id]))["state"]).toBe(
+      "acknowledged",
+    );
+  });
 });

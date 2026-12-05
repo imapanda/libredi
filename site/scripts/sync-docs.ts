@@ -8,7 +8,8 @@
  *   per page, is guide/ itself), those of docs/adr/ under adr/, those of docs/research/ under
  *   research/;
  * - links: to another page of docs/, the page of the site; to anything else of the repository
- *   (code, contracts, samples), the file on GitHub;
+ *   (code, contracts, samples), the file on GitHub; and `#123`, outside code and links, the issue
+ *   or pull request 123 on GitHub (references.ts);
  * - ```mermaid blocks as <pre class="mermaid">, which the head of the site draws.
  *
  * A folder of docs/ that the site has no section for fails the build, so that no page is left out
@@ -17,8 +18,8 @@
 import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, posix, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { linkReferences, REPOSITORY } from "./references.ts";
 
-const REPOSITORY = "https://github.com/imapanda/libredi";
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const docs = join(root, "docs");
 const out = fileURLToPath(new URL("../src/content/docs/", import.meta.url));
@@ -142,10 +143,13 @@ function body(markdown: string, fileFromRoot: string): string {
     // The `](target)` of inline links and images, [text](target) and ![alt](target), outside
     // fenced code. Matching the end of the text only also finds the link around a badge,
     // [![alt](image)](target), where the text itself holds a `]`.
+    // The `#123` left in the text become links to the issue or pull request (references.ts).
     result.push(
-      line.replace(/\]\(([^)\s]+)(\s+"[^"]*")?\)/g, (_all, target, title) => {
-        return `](${rewrite(target, fileFromRoot)}${title ?? ""})`;
-      }),
+      linkReferences(
+        line.replace(/\]\(([^)\s]+)(\s+"[^"]*")?\)/g, (_all, target, title) => {
+          return `](${rewrite(target, fileFromRoot)}${title ?? ""})`;
+        }),
+      ),
     );
   }
   return result.join("\n");

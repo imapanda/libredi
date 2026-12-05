@@ -10,12 +10,13 @@
     "dev": "node scripts/sync-docs.ts && astro dev",
     "build": "node scripts/sync-docs.ts && astro build && node scripts/check-links.ts",
     "check-links": "node scripts/check-links.ts",
+    "test": "node --test \"scripts/*.test.ts\"",
     "preview": "astro preview"
   },
   "dependencies": {
-    "@astrojs/starlight": "0.43.1",
+    "@astrojs/starlight": "0.43.2",
     "astro": "7.4.13",
-    "mermaid": "12.3.0"
+    "mermaid": "12.4.0"
   },
   "engines": {
     "node": ">=26.13.1 <27"
