@@ -1,5 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
+import { type AuditLog, audit } from "../audit/log.ts";
 import { sendProblem } from "../problem.ts";
 import {
   Endpoint,
@@ -66,8 +67,11 @@ const VersionParams = z.strictObject({
 export function registerConfigurationRoutes(
   app: FastifyInstance,
   config: ConfigurationService,
+  log: AuditLog,
 ): void {
   const api = app.withTypeProvider<ZodTypeProvider>();
+  /** What was changed: the names of the fields sent, never their values (settings may hold paths). */
+  const fields = (body: object) => ({ fields: Object.keys(body).sort() });
   const read = { access: "viewer" } as const;
   const write = { access: "admin" } as const;
 
@@ -86,8 +90,16 @@ export function registerConfigurationRoutes(
     "/partners",
     { config: write, schema: { body: NewPartner, response: { 201: Partner } } },
     async (request, reply) => {
+      const partner = await config.createPartner(request.body);
+      await audit(log, request, {
+        action: "partner.create",
+        environment: null,
+        targetType: "partner",
+        targetId: partner.id,
+        details: { name: partner.name },
+      });
       reply.code(201);
-      return partnerView(await config.createPartner(request.body));
+      return partnerView(partner);
     },
   );
   api.patch(
@@ -96,7 +108,17 @@ export function registerConfigurationRoutes(
       config: write,
       schema: { params: IdParams, body: PartnerUpdate, response: { 200: Partner } },
     },
-    async (request) => partnerView(await config.updatePartner(request.params.id, request.body)),
+    async (request) => {
+      const partner = await config.updatePartner(request.params.id, request.body);
+      await audit(log, request, {
+        action: "partner.update",
+        environment: null,
+        targetType: "partner",
+        targetId: partner.id,
+        details: { name: partner.name, ...fields(request.body) },
+      });
+      return partnerView(partner);
+    },
   );
 
   api.get(
@@ -113,8 +135,16 @@ export function registerConfigurationRoutes(
       schema: { params: EnvironmentParams, body: NewEndpoint, response: { 201: Endpoint } },
     },
     async (request, reply) => {
+      const endpoint = await config.createEndpoint(request.params.environment, request.body);
+      await audit(log, request, {
+        action: "endpoint.create",
+        environment: request.params.environment,
+        targetType: "endpoint",
+        targetId: endpoint.id,
+        details: { name: endpoint.name, kind: endpoint.kind },
+      });
       reply.code(201);
-      return endpointView(await config.createEndpoint(request.params.environment, request.body));
+      return endpointView(endpoint);
     },
   );
   api.patch(
@@ -123,10 +153,18 @@ export function registerConfigurationRoutes(
       config: write,
       schema: { params: EnvironmentIdParams, body: EndpointUpdate, response: { 200: Endpoint } },
     },
-    async (request) =>
-      endpointView(
-        await config.updateEndpoint(request.params.environment, request.params.id, request.body),
-      ),
+    async (request) => {
+      const { environment, id } = request.params;
+      const endpoint = await config.updateEndpoint(environment, id, request.body);
+      await audit(log, request, {
+        action: "endpoint.update",
+        environment,
+        targetType: "endpoint",
+        targetId: endpoint.id,
+        details: { name: endpoint.name, ...fields(request.body) },
+      });
+      return endpointView(endpoint);
+    },
   );
 
   const mappingView = async (mapping: model.Mapping) => ({
@@ -141,8 +179,16 @@ export function registerConfigurationRoutes(
     "/mappings",
     { config: write, schema: { body: NewMapping, response: { 201: Mapping } } },
     async (request, reply) => {
+      const mapping = await config.createMapping(request.body);
+      await audit(log, request, {
+        action: "mapping.create",
+        environment: null,
+        targetType: "mapping",
+        targetId: mapping.id,
+        details: { name: mapping.name },
+      });
       reply.code(201);
-      return mappingView(await config.createMapping(request.body));
+      return mappingView(mapping);
     },
   );
   api.get(
@@ -164,6 +210,13 @@ export function registerConfigurationRoutes(
         { mappingId: version.mappingId, version: version.version },
         "mapping version created",
       );
+      await audit(log, request, {
+        action: "mapping-version.create",
+        environment: null,
+        targetType: "mapping",
+        targetId: version.mappingId,
+        details: { version: version.version },
+      });
       reply.code(201);
       return versionView(version);
     },
@@ -189,8 +242,16 @@ export function registerConfigurationRoutes(
       schema: { params: EnvironmentParams, body: NewFlow, response: { 201: Flow } },
     },
     async (request, reply) => {
+      const flow = await config.createFlow(request.params.environment, request.body);
+      await audit(log, request, {
+        action: "flow.create",
+        environment: request.params.environment,
+        targetType: "flow",
+        targetId: flow.id,
+        details: { name: flow.name },
+      });
       reply.code(201);
-      return flowView(await config.createFlow(request.params.environment, request.body));
+      return flowView(flow);
     },
   );
   api.patch(
@@ -199,15 +260,24 @@ export function registerConfigurationRoutes(
       config: write,
       schema: { params: EnvironmentIdParams, body: FlowUpdate, response: { 200: Flow } },
     },
-    async (request) =>
-      flowView(
-        await config.updateFlow(request.params.environment, request.params.id, request.body),
-      ),
+    async (request) => {
+      const { environment, id } = request.params;
+      const flow = await config.updateFlow(environment, id, request.body);
+      await audit(log, request, {
+        action: "flow.update",
+        environment,
+        targetType: "flow",
+        targetId: flow.id,
+        details: { name: flow.name, ...fields(request.body) },
+      });
+      return flowView(flow);
+    },
   );
   api.post(
     "/environments/:environment/flows/:id/promotion/check",
     {
-      config: write,
+      // It reads production's endpoints and flows: production is needed to check, as to promote.
+      config: { ...write, environments: ["production"] },
       schema: { params: EnvironmentIdParams, response: { 200: PromotionReport } },
     },
     async (request) =>
@@ -217,7 +287,11 @@ export function registerConfigurationRoutes(
   );
   api.post(
     "/environments/:environment/flows/:id/promotion",
-    { config: write, schema: { params: EnvironmentIdParams, response: { 200: PromotionResult } } },
+    // Production is changed by the promotion: an admin of test alone cannot promote (#274).
+    {
+      config: { ...write, environments: ["production"] },
+      schema: { params: EnvironmentIdParams, response: { 200: PromotionResult } },
+    },
     async (request, reply) => {
       try {
         const { flow, report } = await config.promoteFlow(
@@ -225,6 +299,17 @@ export function registerConfigurationRoutes(
           request.params.id,
         );
         request.log.info({ flowId: request.params.id, productionFlowId: flow.id }, "flow promoted");
+        await audit(log, request, {
+          action: "flow.promote",
+          environment: request.params.environment,
+          targetType: "flow",
+          targetId: request.params.id,
+          details: {
+            name: flow.name,
+            productionFlowId: flow.id,
+            versions: flow.mappings.map((step) => `${step.mappingId}@${step.version}`),
+          },
+        });
         return { flow: flowView(flow), report: structuredClone(report) as ReportView };
       } catch (error) {
         if (!(error instanceof PromotionRefused)) throw error;
@@ -232,6 +317,24 @@ export function registerConfigurationRoutes(
           { flowId: request.params.id, problems: error.report.problems },
           "promotion refused",
         );
+        await audit(log, request, {
+          action: "flow.promote",
+          environment: request.params.environment,
+          targetType: "flow",
+          targetId: request.params.id,
+          outcome: "refused",
+          details: {
+            problems: error.report.problems.length,
+            failingFixtures: error.report.mappings.reduce(
+              (count, check) => count + check.fixtures.filter((fixture) => !fixture.passed).length,
+              0,
+            ),
+            lowConfidenceFields: error.report.mappings.reduce(
+              (count, check) => count + check.lowConfidence.length,
+              0,
+            ),
+          },
+        });
         return sendProblem(request, reply, 422, {
           detail:
             "The flow cannot be promoted: a fixture fails, a field has low confidence, or production lacks what it needs. See promotion.",

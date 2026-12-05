@@ -1,0 +1,57 @@
+/*
+ * Reads the SVRL reports of the EN 16931 validation (one per invoice and syntax) and fails if any
+ * rule flagged `fatal` failed; warnings are listed. A report that fired no rule fails too: the
+ * validation did not run on that file.
+ *
+ *   node scripts/check-reports.ts <folder>
+ */
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+
+const folder = process.argv[2];
+if (folder === undefined) throw new Error("usage: check-reports.ts <folder>");
+let fatal = 0;
+let checked = 0;
+const lines: string[] = [];
+for (const syntax of ["ubl", "cii"]) {
+  for (const name of readdirSync(join(folder, syntax))
+    .filter((file) => file.endsWith(".svrl"))
+    .sort()) {
+    const report = readFileSync(join(folder, syntax, name), "utf8");
+    checked++;
+    const fired = (report.match(/<svrl:fired-rule/g) ?? []).length;
+    const failures = [
+      ...report.matchAll(/<svrl:failed-assert([^>]*)>([\s\S]*?)<\/svrl:failed-assert>/g),
+    ].map((match) => ({
+      id: /\bid="([^"]+)"/.exec(match[1] as string)?.[1] ?? "?",
+      flag: /\bflag="([^"]+)"/.exec(match[1] as string)?.[1] ?? "fatal",
+      text: (/<svrl:text>([\s\S]*?)<\/svrl:text>/.exec(match[2] as string)?.[1] ?? "")
+        .replace(/\s+/g, " ")
+        .trim(),
+    }));
+    const errors = failures.filter((failure) => failure.flag === "fatal");
+    fatal += errors.length + (fired === 0 ? 1 : 0);
+    lines.push(
+      `| ${syntax.toUpperCase()} | ${name.replace(/\.svrl$/, "")} | ${fired} | ${errors.length} | ${failures.length - errors.length} |`,
+    );
+    for (const failure of failures)
+      lines.push(`|  |  |  | ${failure.flag} | ${failure.id}: ${failure.text.slice(0, 200)} |`);
+    if (fired === 0) lines.push("|  |  |  | fatal | no rule fired: the validation did not run |");
+  }
+}
+const report = [
+  "## EN 16931 validation",
+  "",
+  "| Syntax | Invoice | Rules fired | Errors | Warnings |",
+  "| --- | --- | --- | --- | --- |",
+  ...lines,
+  "",
+  `${checked} reports, ${fatal} errors.`,
+  "",
+].join("\n");
+process.stdout.write(report);
+if (process.env["GITHUB_STEP_SUMMARY"]) {
+  const { appendFileSync } = await import("node:fs");
+  appendFileSync(process.env["GITHUB_STEP_SUMMARY"], report);
+}
+process.exitCode = fatal > 0 || checked === 0 ? 1 : 0;

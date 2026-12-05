@@ -48,7 +48,10 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
     const environment = await one(
       "INSERT INTO api.environments (key, name) VALUES ('test', 'Test') RETURNING id",
     );
-    partner = await one("INSERT INTO api.partners (name) VALUES ('Sample Retail') RETURNING id");
+    partner = await one(
+      "INSERT INTO api.partners (environment_id, name) VALUES ($1, 'Sample Retail') RETURNING id",
+      [environment],
+    );
     const drop = await one(
       "INSERT INTO api.endpoints (environment_id, partner_id, name, kind) VALUES ($1, $2, 'partner-drop', 'local-folder') RETURNING id",
       [environment, partner],
@@ -239,17 +242,16 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
   describe("PgEndpointDirectory", () => {
     it("gives the partner of an endpoint by name or id, null for the ERP's, and nothing for an unknown or disabled one", async () => {
       const endpoints = new PgEndpointDirectory(api);
-      expect(await endpoints.endpoint("test", "partner-drop")).toEqual({
-        id: await endpointId("partner-drop"),
-        partnerId: partner,
-      });
+      const idOf = async (name: string) =>
+        String(
+          (await owner.query("SELECT id FROM api.endpoints WHERE name = $1", [name])).rows[0].id,
+        );
+      const id = await idOf("partner-drop");
+      expect(await endpoints.endpoint("test", "partner-drop")).toEqual({ id, partnerId: partner });
       expect(await endpoints.endpoint("test", "erp-despatch")).toEqual({
-        id: await endpointId("erp-despatch"),
+        id: await idOf("erp-despatch"),
         partnerId: null,
       });
-      const id = String(
-        (await owner.query("SELECT id FROM api.endpoints WHERE name = 'partner-drop'")).rows[0].id,
-      );
       expect(await endpoints.endpoint("test", id)).toEqual({ id, partnerId: partner });
       expect(await endpoints.endpoint("test", "nowhere")).toBeUndefined();
       expect(await endpoints.endpoint("other", "partner-drop")).toBeUndefined();
@@ -326,6 +328,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
         id,
         name: id,
         role: "admin" as const,
+        environments: ["test" as const],
         secretHash: "2".repeat(64),
         createdAt: new Date("2026-01-01T00:00:00Z"),
         expiresAt: null,
@@ -385,22 +388,9 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
     });
   });
 
-  // Until #361 is merged here, StoredToken has no environments: the shared behaviour is compared
-  // without them, and the column is checked on its own below. Remove the wrapper with #361.
   describeTokenRepository("PostgreSQL", async () => {
     await owner.query("DELETE FROM api.tokens");
-    const tokens = new PgTokens(api);
-    const strip = <T>(value: T): T => {
-      if (value === undefined) return value;
-      const { environments: _environments, ...rest } = value as Record<string, unknown>;
-      return rest as T;
-    };
-    return {
-      insert: (token) => tokens.insert(token),
-      findById: async (id) => strip(await tokens.findById(id)),
-      list: async () => (await tokens.list()).map(strip),
-      revoke: async (id, at, check) => strip(await tokens.revoke(id, at, check)),
-    };
+    return new PgTokens(api);
   });
 
   it("keeps the environments of a token, as the api of #361 gives them", async () => {

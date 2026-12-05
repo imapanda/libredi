@@ -66,12 +66,16 @@ containers have them.
 | `services/web` | The console: a React single-page app (Vite, TanStack Router and Query, the generated API client, English and French), built into static files that a small Node.js server on the service kit serves (`server/`: `/healthz`, the files, the page for every other path, security headers). The proxy sends it every path but `/api` and `/mcp`. |
 | `services/connectors` | Go service, with its own `go.mod` and `Dockerfile`. |
 | `packages/service-kit` | Shared runtime of the TypeScript services: `/healthz`, port handling, graceful shutdown. |
+| `packages/contracts` | Tests that check that the files in `contracts/` are valid, and the TypeScript types generated from them (`@libredi/contracts/canonical/v1`, `/api`, `/jobs`). Each service tests its own responses against the contracts. |
+| `packages/duplicates` | Duplicate detection at intake by content hash and by interchange reference: the rules as keys, claimed all or nothing in a store. See its [README](../packages/duplicates/README.md). |
 | `packages/contracts` | Tests that check that the files in `contracts/` are valid, and the TypeScript types generated from them (`@libredi/contracts/canonical/v1`, `/api`, `/jobs`), plus the OpenAPI document as data (`/openapi`). Each service tests its own responses against the contracts. |
 | `packages/api-client` | The TypeScript client of the REST API, generated from the OpenAPI contract: one typed method per operation, bearer token, request id, `traceparent`, timeouts, and an `ApiError` that carries the problem document. For the web console and the MCP server. |
 | `packages/edifact` | The UN/EDIFACT engine. Today: the tokenizer (bytes in, flat tokens out), the character sets UNOA, UNOB, UNOC and UNOW, the splitter that finds the messages of a file in constant memory, the tree of messages with positions and a memory budget, and the serializer (a parsed tree byte for byte, or built data with the service characters and character set it is given), with syntax version 4 (the repetition separator), the CONTRL acknowledgement (written from a validation, read and matched with what was sent), messages read as and built from the JSON documents of mappings (envelopes, counts and references from the settings of a flow), and the validator (the file, its envelopes and, against a registry, the structure and data of its messages, with plain-language errors, see [Validation errors](validation-errors.md)); tested against `samples/edifact`, with a benchmark. See its [README](../packages/edifact/README.md). |
 | `packages/archive` | The content-addressed archive: SHA-256 addresses, atomic write-once storage, a check on every read; filesystem and S3 backends, an in-memory one for tests, and the conformance suite every backend passes. See its [README](../packages/archive/README.md). |
 | `packages/cli` | The `libredi` program: `libredi inspect <file>` shows an EDIFACT file and what is wrong with it, as text or JSON, with documented exit codes; `libredi test <mapping>` runs the fixtures of a mapping in the sandbox; `libredi convert` converts a file through a flow; `libredi registry build` runs the registry generator. See its [README](../packages/cli/README.md). |
 | `packages/erp-formats` | The files ERPs import and export: CSV and fixed width written and read, JSON and XML written, from a format configuration (see [`contracts/erp-formats`](../contracts/erp-formats/README.md)), with positioned errors. See its [README](../packages/erp-formats/README.md). |
+| `packages/einvoice` | A format writer: canonical invoices to EN 16931 electronic invoices in UBL 2.1 and UN/CEFACT CII, checked against the official EN 16931 validation artefacts. Libredi is not a French *plateforme agréée* (PA) and this package does not transmit invoices to any network. See its [README](../packages/einvoice/README.md). |
+| `packages/db` | The PostgreSQL schema as plain SQL migrations (roles and schemas per service, configuration, messages, numbering, audit log) and the runner that applies them, safe with several replicas. See its [README](../packages/db/README.md). |
 | `packages/lifecycle` | The lifecycle of a message: its states and moves as types and data, refused at compile time and at run time. See its [README](../packages/lifecycle/README.md). |
 | `examples/flows` | The reference flows (ORDERS to CSV, CSV to ORDRSP, CSV to DESADV): mappings, ERP formats and fixtures that the CI runs end to end. See its [README](../examples/README.md). |
 | `packages/db` | The PostgreSQL schema as plain SQL migrations (roles and schemas per service, configuration, messages, numbering, audit log) and the runner that applies them, safe with several replicas. See its [README](../packages/db/README.md). |
@@ -84,7 +88,7 @@ containers have them.
 | `infra/postgres`, `infra/caddy` | Image of PostgreSQL with pgmq; image (Caddy built from its sources) and configuration of the reverse proxy. |
 | `compose.yaml`, `.env.example` | The stack on one machine. |
 | `tools/codegen` | Go module that pins the generators of the Go code (`oapi-codegen`, `go-jsonschema`). |
-| `scripts/` | `init-env.sh`, `new-admin-token.sh`, `check-pins.sh`, `check-derived-data.sh`, `generate-go.sh`, `smoke-image.sh`, `scan-image.sh`, `smoke-compose.sh`, `backup.sh`, `restore.sh`, `install.sh`. |
+| `scripts/` | `init-env.sh`, `new-admin-token.sh`, `check-pins.sh`, `check-derived-data.sh`, `generate-go.sh`, `smoke-image.sh`, `scan-image.sh`, `smoke-compose.sh`, `backup.sh`, `restore.sh`, `install.sh`, `smoke-postgres-image.sh`, `staedi-oracle.sh`, `bench-gate.sh`, `chaos-queue.sh`, `check-observability.sh`, `test-archive-s3.sh`, `en16931-validate.sh`, `test-database.sh`. |
 
 The `api` service runs Fastify with Zod schemas: it answers `GET /healthz` (liveness),
 `GET /readyz` (readiness, 503 while the database is unreachable) and `GET /openapi.json` (its
@@ -103,13 +107,23 @@ curl -H "Authorization: Bearer $LIBREDI_ADMIN_TOKEN" -H 'content-type: applicati
 ```
 
 Tokens expire after 90 days unless `expiresInDays` asks otherwise (up to 3650), and the last
-active admin token cannot be revoked. To bootstrap again (the token expired, or every admin token
+active admin token cannot be revoked. A token also has environments, `test` only unless
+`environments` asks for `production` or both: a route of another environment (in its path, query
+or body) answers 403, a message of another environment is not found, and a promotion needs an
+admin token with production. A token cannot give an environment it does not have, the bootstrap
+token has both, and it is revoked only once an admin token with both exists. The last admin token
+of an environment cannot be revoked. An admin sees and revokes only the tokens whose every
+environment it has, and the audit log shows a token the entries of its environments (and those
+without one). An environment a token does not list, known or not, is refused: the rule fails
+closed. To bootstrap again (the token expired, or every admin token
 was lost), run `scripts/new-admin-token.sh` and restart the api.
 The secret is in that response only: the service stores a SHA-256 hash of it. Tokens live in
 memory until the PostgreSQL repository lands with the M3 schema, so tokens created through the API
 are lost when the api restarts, and the bootstrap token of `.env` is registered again, for a new
 24 hours: only the PostgreSQL repository will remember that it was used up. Each replica also has
-its own tokens: run one api replica until then.
+its own tokens: run one api replica until then. The schema already has the column:
+`api.tokens.environments` (migration 0010, #411), never empty, `test` by default, both for the
+bootstrap token and the tokens created before it.
 `POST /api/messages?environment=test` (operator role) receives a file: the body is the file as
 is, whatever its content type, up to 50 MiB. The api archives the bytes, records the message,
 then answers 201; a retry with the same `Idempotency-Key` answers 200 with the same message, and
@@ -126,11 +140,32 @@ mapping version is checked against `contracts/mapping` and compiled when it is a
 changes. Flows are edited in `test` only: `POST /environments/test/flows/{id}/promotion` runs the
 fixtures of every mapping of the flow and copies it to `production` (its endpoints found there by
 name), or answers 422 with the report when a fixture fails or a field has low confidence. Fixtures run
-in the worker threads of `@libredi/mapping/pool` (one worker, 1 s per fixture, 128 MiB), so a
-mapping that loops or fills its heap fails its fixture and the api keeps answering. All of it is
-in memory until the M3 schema lands.
-The other services are stubs that answer `GET /healthz` only. Business logic comes with the
-milestones of the [roadmap](roadmap.md).
+in the translator, over its REST interface, when `TRANSLATOR_URL` is set (such as
+`http://translator:8080`), and the api then runs no mapping itself: it puts the input of each
+fixture in the archive of `ARCHIVE_DIR`, which it must share with the translator, calls
+`POST /v1/mappings/run` with the mapping and the reference of the input, reads the output back from
+the archive and compares it with the expected document. A mapping that fails there (a runaway
+expression is stopped by the translator) fails its fixture, as before. A translator that does not
+answer (after three tries, `TRANSLATOR_TIMEOUT_MS`, 10 s, each), is busy, or does not see the
+same archive makes the promotion, and its check, answer **503 with the reason** and promote
+nothing: it is never a pass and never a silent fall back. Without `TRANSLATOR_URL`, fixtures run in
+the worker threads of `@libredi/mapping/pool` (one worker, 1 s per fixture, 128 MiB), so a mapping
+that loops or fills its heap fails its fixture and the api keeps answering. `compose.yaml` does not
+set `TRANSLATOR_URL` yet: the api would have to join the `work` network and share an archive
+volume with the translator. All of it is in memory until the M3 schema lands.
+`POST /environments/{environment}/endpoints/{id}/test` (operator role) tests the connection to an
+endpoint: the api asks the connectors (`contracts/openapi/connectors.yaml`) and answers their
+diagnosis as is, step by step, within 12 seconds, and records the test in the audit log. The api
+reaches them at `LIBREDI_CONNECTORS_URL` (`http://connectors:8080` by default) with the shared
+service secret of the deployment, from `CONNECTORS_API_SECRET` or the file named by
+`CONNECTORS_API_SECRET_FILE`, the same as the connectors'. Without it, tests answer 503.
+`GET /usage?from=YYYY-MM-DD&to=YYYY-MM-DD` (admin) gives usage counters per UTC day, environment
+and direction (files received and duplicates, bytes archived, and later messages delivered and
+failed and translation time), with their totals, for the cost of 1,000 messages of ADR 10: counters
+only, in memory until the M3 schema has a table.
+The `mcp` service is the remote MCP server: read-only tools over the api, behind an API token
+([Remote MCP server](mcp-remote.md)). The other services are stubs that answer `GET /healthz`
+only. Business logic comes with the milestones of the [roadmap](roadmap.md).
 
 ## Commands
 
@@ -143,6 +178,8 @@ milestones of the [roadmap](roadmap.md).
 | `pnpm --filter @libredi/edifact bench` | Benchmark the EDIFACT tokenizer, parser and serializer on a generated 10 MB interchange: throughput and memory. Never part of `verify`. |
 | `pnpm --filter @libredi/edifact fuzz` | Fuzz the EDIFACT engine (`LIBREDI_FUZZ_RUNS`, `LIBREDI_FUZZ_SEED`); the tests run 300 seeded runs of each property, the CI 20,000. See [Performance](performance.md). |
 | `scripts/bench-gate.sh <base> <checkout> <folder>` | The performance gate of the CI, by hand: the engine of two checkouts, measured alternately and compared ([Performance](performance.md#the-gate)). |
+| `scripts/staedi-oracle.sh` | Compare the EDIFACT engine with StAEDI on the corpus, the flow fixtures and the interchanges the engine builds (needs Docker; [details](../packages/edifact/README.md#staedi-as-an-oracle)). |
+| `scripts/en16931-validate.sh` | Check the UBL and CII invoices of `packages/einvoice` against the official EN 16931 validation artefacts (needs Docker; [details](../packages/einvoice/README.md#check-the-invoices-against-the-official-en-16931-rules)). |
 | `pnpm verify` | `check`, `typecheck` and `test`. Run it before every push. |
 | `pnpm --filter @libredi/contracts generate` | Regenerate the TypeScript types after changing a contract in `contracts/`. The tests fail when they are out of date. |
 | `scripts/generate-go.sh` | Regenerate the Go code of `services/connectors/internal/generated` from the contracts. The Go job of the CI fails when it is out of date. |
@@ -158,10 +195,17 @@ milestones of the [roadmap](roadmap.md).
 | `pnpm --filter @libredi/cli libredi test <mapping>` | Run the fixtures of a mapping in the sandbox and show the differences (exit status 0, 1, 2 or 3): see the [README](../packages/cli/README.md#libredi-test). |
 | `pnpm --filter @libredi/mapping bench` | Throughput of the mapping runner, on the main thread and in the worker pool: see the [README](../packages/mapping/README.md#throughput). |
 | `pnpm --filter @libredi/cli libredi registry build` | Build the EDIFACT definition registry from the UN/ECE directories ([docs](registry-generator.md)). |
+| `scripts/init-env.sh` | Create `.env` from `.env.example` with a random PostgreSQL password, a first admin API token and a secret shared by the api and the connectors; an existing `.env` is never overwritten. |
+| `scripts/new-admin-token.sh` | Write a new bootstrap admin token to `.env`, when the previous one expired or was used up; restart the api afterwards. |
+| `scripts/install.sh` | Install Libredi on a fresh Linux server with Docker Compose (`--check` only checks the prerequisites): see the [install guide](install.md). |
 | `scripts/smoke-image.sh api` | Build one image, run it locked down, check health, user and shutdown. |
 | `scripts/scan-image.sh api` | Scan that image for vulnerabilities with Grype (needs `docker`, `jq`, `curl`). |
 | `scripts/smoke-compose.sh` | The acceptance test: whole stack, three workers, routes, network isolation, pgmq, a backup restored. |
 | `scripts/backup.sh`, `scripts/restore.sh` | Back up and restore the database of the stack and a filesystem archive ([Backup and restore](backup.md)). |
+| `scripts/smoke-postgres-image.sh` | Build the PostgreSQL image, start it, check that a message goes through a pgmq queue. |
+| `scripts/check-observability.sh` | Check the alert rules and the scrape configuration of `infra/observability` with `promtool`, which it downloads at a pinned version; nothing is started ([Health dashboards](health-dashboards.md)). |
+| `scripts/chaos-queue.sh` | The chaos test of the queue: worker replicas on a real PostgreSQL with pgmq (needs `docker`), killed, stopped and restarted at random; fails if a job is lost, applied twice or dead-lettered ([queue README](../packages/queue/README.md)). |
+| `scripts/test-archive-s3.sh` | Run the archive conformance suite against a real S3-compatible server, Versity S3 Gateway in a container (needs `docker`): see the [archive README](../packages/archive/README.md). |
 
 Go, from `services/connectors`:
 

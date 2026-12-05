@@ -57,6 +57,7 @@ describe("the S3 archive", () => {
     for (const Body of answers) {
       const client = {
         putObject: async () => ({}),
+        deleteObject: async () => ({}),
         headObject: async () => ({ ContentLength: bytes.length }),
         getObject: async () => ({ Body }),
       };
@@ -64,6 +65,7 @@ describe("the S3 archive", () => {
     }
     const empty = {
       putObject: async () => ({}),
+      deleteObject: async () => ({}),
       headObject: async () => ({}),
       getObject: async () => ({}),
     };
@@ -77,6 +79,7 @@ describe("the S3 archive", () => {
       },
       headObject: async () => ({}),
       getObject: async () => ({}),
+      deleteObject: async () => ({}),
     };
     await expect(new S3Archive(failing, { bucket: "b" }).put(new Uint8Array([1]))).rejects.toThrow(
       "Access Denied",

@@ -2,6 +2,11 @@ import type { Components } from "@libredi/contracts/api";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { type FormEvent, useId, useState } from "react";
+import {
+  type EnvironmentKey,
+  useAllowedEnvironments,
+  useStartEnvironment,
+} from "../EnvironmentSelect.tsx";
 import { useI18n } from "../i18n/i18n.tsx";
 import { PageHeading } from "../PageHeading.tsx";
 import { useSession } from "../session.tsx";
@@ -17,8 +22,6 @@ const STATES: readonly State[] = [
   "acknowledged",
   "failed",
 ];
-const ENVIRONMENTS = ["test", "production"] as const;
-type EnvironmentKey = (typeof ENVIRONMENTS)[number];
 
 interface Filters {
   readonly environment: EnvironmentKey;
@@ -51,8 +54,11 @@ export function MessagesPage() {
   const { t, language } = useI18n();
   const { api } = useSession();
   const id = useId();
-  const [draft, setDraft] = useState<Filters>(EMPTY);
-  const [filters, setFilters] = useState<Filters>(EMPTY);
+  // The token's environments only (#274): test first when it has it.
+  const environments = useAllowedEnvironments();
+  const start: Filters = { ...EMPTY, environment: useStartEnvironment("test") };
+  const [draft, setDraft] = useState<Filters>(start);
+  const [filters, setFilters] = useState<Filters>(start);
   const messages = useInfiniteQuery({
     queryKey: ["messages", filters],
     queryFn: ({ pageParam }) => api.listMessages({ query: query(filters, pageParam) }),
@@ -85,7 +91,7 @@ export function MessagesPage() {
         <h2 id={`${id}-filters`}>{t("messages.filters")}</h2>
         <label htmlFor={`${id}-environment`}>{t("messages.environment")}</label>
         <select {...field("environment")}>
-          {ENVIRONMENTS.map((key) => (
+          {environments.map((key) => (
             <option key={key} value={key}>
               {t(`environment.${key}`)}
             </option>

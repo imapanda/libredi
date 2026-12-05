@@ -1,9 +1,9 @@
 /*
  * Throughput of the mapping runner: documents mapped per second, by the pure evaluator on the main
- * thread, and by the worker pool (one worker per core).
+ * thread, and by the worker pool (one worker per core, in a process unless --isolation=thread).
  *
  *   pnpm --filter @libredi/mapping bench
- *   pnpm --filter @libredi/mapping bench -- --seconds=5 --workers=4
+ *   pnpm --filter @libredi/mapping bench -- --seconds=5 --workers=4 --isolation=thread
  *
  * The documents are the fixtures of the two examples of contracts/mapping, made longer: an order
  * of n lines for the outbound mapping, a confirmation of n rows for the inbound one. Nothing here
@@ -16,10 +16,15 @@ import { createMappingPool } from "../src/pool.ts";
 import { type Example, example } from "../src/testing.ts";
 
 const { values } = parseArgs({
-  options: { seconds: { type: "string", default: "3" }, workers: { type: "string" } },
+  options: {
+    seconds: { type: "string", default: "3" },
+    workers: { type: "string" },
+    isolation: { type: "string", default: "process" },
+  },
 });
 const seconds = Number(values.seconds);
 const workers = Number(values.workers ?? Math.min(4, availableParallelism()));
+const isolation = values.isolation === "thread" ? "thread" : "process";
 
 /** The input of the first fixture, with its list of lines repeated up to `lines` items. */
 function longer(mapping: Example, key: "lines" | "rows", lines: number): unknown {
@@ -46,7 +51,7 @@ async function onMainThread(mapping: Mapping, input: unknown): Promise<number> {
 }
 
 async function inPool(mapping: Mapping, input: unknown, size: number): Promise<number> {
-  const pool = createMappingPool({ size });
+  const pool = createMappingPool({ size, isolation });
   try {
     await Promise.all(Array.from({ length: 200 * size }, () => pool.run(mapping, input)));
     let done = 0;
@@ -84,7 +89,7 @@ for (const lines of [3, 20, 80]) {
 }
 
 console.info(
-  `Node.js ${process.version}, ${cpus()[0]?.model ?? "unknown CPU"}, ${seconds} s per figure\n`,
+  `Node.js ${process.version}, ${cpus()[0]?.model ?? "unknown CPU"}, ${seconds} s per figure, workers in a ${isolation}\n`,
 );
 console.info(
   `| Mapping | Lines | Input | Main thread (doc/s) | Pool of 1 worker (doc/s) | Pool of ${workers} workers (doc/s) |`,

@@ -15,8 +15,13 @@ export interface WorkerConfig {
   readonly flowFolders: ReadonlyMap<string, string>;
   /** Registries of the EDIFACT directories (JSON files of contracts/registry). */
   readonly registriesDir: string | undefined;
-  /** Jobs of a queue read at once. */
+  /** Jobs of a queue each consumer reads at once. */
   readonly batch: number;
+  /**
+   * Jobs of the pipeline handled at the same time: as many consumers of `messages`, each on its
+   * own connection (ADR 12: four by default).
+   */
+  readonly concurrency: number;
   /**
    * Wake on pgmq's notifications when a job is sent (LIBREDI_WORKER_NOTIFY, on by default), with
    * polling as the fallback; off: polling only.
@@ -54,9 +59,13 @@ export function readConfig(env: Readonly<Record<string, string | undefined>>): W
     }
     return value;
   };
-  const batch = Number(env["LIBREDI_WORKER_BATCH"] ?? "5");
+  const batch = Number(env["LIBREDI_WORKER_BATCH"] ?? "1");
   if (!Number.isInteger(batch) || batch < 1 || batch > 100) {
     throw new ConfigError("LIBREDI_WORKER_BATCH is a whole number from 1 to 100");
+  }
+  const concurrency = Number(env["LIBREDI_WORKER_CONCURRENCY"] ?? "4");
+  if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 32) {
+    throw new ConfigError("LIBREDI_WORKER_CONCURRENCY is a whole number from 1 to 32");
   }
   const notifySetting = env["LIBREDI_WORKER_NOTIFY"] ?? "on";
   if (notifySetting !== "on" && notifySetting !== "off") {
@@ -71,6 +80,7 @@ export function readConfig(env: Readonly<Record<string, string | undefined>>): W
     flowFolders: folders(env["LIBREDI_FLOW_FOLDERS"]),
     registriesDir: env["LIBREDI_REGISTRIES_DIR"] || undefined,
     batch,
+    concurrency,
     notify,
   };
 }

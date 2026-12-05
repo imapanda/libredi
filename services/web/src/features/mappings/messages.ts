@@ -75,6 +75,10 @@ export const mappingsEn = {
   "mappings.diff.unexpected": "Not expected",
   "mappings.diff.lowConfidence": "low confidence",
   "mappings.diff.nothing": "nothing",
+  "mappings.complete.label": "Names of the input",
+  "mappings.complete.keys":
+    "Names of the input of the first fixture are offered as a path is typed, or on Ctrl+Space: arrows to choose, Enter or Tab to insert, Escape to close.",
+  "mappings.complete.count": "Names offered: {count}.",
 } as const;
 
 export type MappingsKey = keyof typeof mappingsEn;

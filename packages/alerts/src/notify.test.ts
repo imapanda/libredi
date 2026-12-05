@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { EmailMessage } from "./email.ts";
 import type { AlertEvent } from "./event.ts";
 import { message, messages, minutesAgo, NOW, SECRET, settings } from "./fixtures.ts";
-import { findIncidents } from "./incidents.ts";
+import { endpointIncident, findIncidents } from "./incidents.ts";
 import { channelKey, sendAlerts } from "./notify.ts";
 import { MemoryAlertStore } from "./store.ts";
 
@@ -21,6 +21,27 @@ const recorder = () => {
 };
 
 describe("sending alerts", () => {
+  it("sends an endpoint incident once per channel, and the next threshold as a new incident", async () => {
+    const store = new MemoryAlertStore();
+    const { emails, hooks, senders } = recorder();
+    const at = (daysLeft: number, since: Date) =>
+      endpointIncident("certificate-expiring", {
+        id: "retail-ftps",
+        environment: "production",
+        since,
+        notAfter: new Date("2026-02-14T00:00:00Z"),
+        daysLeft,
+      });
+    // The check runs every hour: the same threshold found again is the same incident.
+    await sendAlerts([at(30, NOW)], settings, { store, senders, now: NOW });
+    await sendAlerts([at(30, minutesAgo(-60))], settings, { store, senders, now: minutesAgo(-60) });
+    await sendAlerts([at(7, minutesAgo(-60 * 24 * 23))], settings, { store, senders, now: NOW });
+    expect(emails).toHaveLength(2);
+    expect(hooks.map((event) => ("daysLeft" in event ? event.daysLeft : undefined))).toEqual([
+      30, 7,
+    ]);
+  });
+
   it("sends each incident once to each channel, however often it is found", async () => {
     const store = new MemoryAlertStore();
     const { emails, hooks, senders } = recorder();
@@ -35,7 +56,9 @@ describe("sending alerts", () => {
     expect(again).toEqual({ sent: 0, skipped: 2, failed: [] });
     expect(emails).toHaveLength(1);
     expect(emails[0]?.to).toEqual(["edi-team@example.com"]);
-    expect(hooks.map((event) => event.messageId)).toEqual([message().id]);
+    expect(hooks.map((event) => ("messageId" in event ? event.messageId : undefined))).toEqual([
+      message().id,
+    ]);
   });
 
   it("alerts again when the message fails again after a replay: a new incident", async () => {

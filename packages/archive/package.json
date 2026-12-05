@@ -14,7 +14,9 @@
     "test": "vitest run"
   },
   "devDependencies": {
+    "@aws-sdk/client-s3": "catalog:",
     "@types/node": "catalog:",
+    "ajv": "catalog:",
     "fast-check": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"

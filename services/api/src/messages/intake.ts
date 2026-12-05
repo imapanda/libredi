@@ -1,3 +1,4 @@
+import type { UsageMeter } from "../usage/meter.ts";
 import {
   type DuplicateCheck,
   type DuplicateVerdict,
@@ -81,6 +82,8 @@ export interface IntakeDependencies {
   readonly queue?: ProcessingQueue;
   /** Where the direction of a file comes from: the endpoint it came through. */
   readonly endpoints?: EndpointDirectory;
+  /** Counts what is received and archived (#177); none by default. */
+  readonly usage?: UsageMeter;
   /**
    * Claims, records and enqueues together. By default, the memory unit of work over the ports
    * above; the PostgreSQL one brings its own ports in one transaction.
@@ -114,6 +117,7 @@ export class IntakeService {
   readonly #messages: MessageRepository;
   readonly #queue: ProcessingQueue;
   readonly #endpoints: EndpointDirectory;
+  readonly #usage: UsageMeter | undefined;
   readonly #unit: IntakeUnitOfWork;
   readonly #now: () => Date;
 
@@ -123,6 +127,7 @@ export class IntakeService {
     this.#messages = dependencies.messages ?? new MemoryMessageRepository();
     this.#queue = dependencies.queue ?? new MemoryProcessingQueue();
     this.#endpoints = dependencies.endpoints ?? NO_ENDPOINTS;
+    this.#usage = dependencies.usage;
     this.#unit =
       dependencies.unitOfWork ??
       new MemoryIntakeUnitOfWork({
@@ -211,8 +216,31 @@ export class IntakeService {
     return earlier === undefined ? undefined : this.#replay(earlier, sha256);
   }
 
-  /** Records the message of archived bytes, as an original or as a duplicate of one. */
+  /** Records the message of archived bytes, and counts it once recorded (#177). */
   async #record(file: RecordedFile): Promise<IntakeResult> {
+    const result = await this.#recordOnce(file);
+    if (!result.replayed) await this.#count(result.message);
+    return result;
+  }
+
+  /**
+   * Counts a message this request recorded, after its unit of work: never a replay of the same
+   * key, and a duplicate archives no new bytes. Counters only, nothing about the partner or the
+   * file.
+   */
+  async #count(message: StoredMessage): Promise<void> {
+    await this.#usage?.add({
+      environment: message.environment,
+      direction: message.direction,
+      at: message.receivedAt,
+      ...(message.state === "duplicate"
+        ? { duplicates: 1 }
+        : { received: 1, archivedBytes: message.size }),
+    });
+  }
+
+  /** Records the message of archived bytes, as an original or as a duplicate of one. */
+  async #recordOnce(file: RecordedFile): Promise<IntakeResult> {
     const id = uuidv7(this.#now().getTime());
     try {
       return await this.#unit.run((ports) => this.#claimAndRecord(ports, id, file));

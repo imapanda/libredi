@@ -6,6 +6,8 @@ import {
   type RouterHistory,
 } from "@tanstack/react-router";
 import { Layout } from "./Layout.tsx";
+import { AlertsPage } from "./routes/AlertsPage.tsx";
+import { AuditPage } from "./routes/AuditPage.tsx";
 import { DashboardPage } from "./routes/DashboardPage.tsx";
 import { EndpointsPage } from "./routes/EndpointsPage.tsx";
 import { FlowsPage } from "./routes/FlowsPage.tsx";
@@ -15,6 +17,7 @@ import { NotFoundPage } from "./routes/NotFoundPage.tsx";
 import { PartnersPage } from "./routes/PartnersPage.tsx";
 import { PromotionPage } from "./routes/PromotionPage.tsx";
 import { TokensPage } from "./routes/TokensPage.tsx";
+import { UsagePage } from "./routes/UsagePage.tsx";
 
 const rootRoute = createRootRoute({ component: Layout, notFoundComponent: NotFoundPage });
 const dashboardRoute = createRoute({
@@ -47,10 +50,25 @@ const flowsRoute = createRoute({
   path: "/flows",
   component: FlowsPage,
 });
+const alertsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/alerts",
+  component: AlertsPage,
+});
+const auditRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/audit",
+  component: AuditPage,
+});
 const promotionRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/flows/$id/promotion",
   component: PromotionPage,
+});
+const usageRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/usage",
+  component: UsagePage,
 });
 const tokensRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -77,6 +95,9 @@ const routeTree = rootRoute.addChildren([
   flowsRoute,
   promotionRoute,
   mappingsRoute,
+  alertsRoute,
+  auditRoute,
+  usageRoute,
   tokensRoute,
 ]);
 

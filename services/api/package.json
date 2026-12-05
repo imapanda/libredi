@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@fastify/rate-limit": "catalog:",
+    "@libredi/alerts": "workspace:*",
     "@libredi/archive": "workspace:*",
     "@libredi/contracts": "workspace:*",
     "@libredi/db": "workspace:*",
@@ -26,6 +27,7 @@
   },
   "devDependencies": {
     "@libredi/api-client": "workspace:*",
+    "@libredi/translator": "workspace:*",
     "@types/node": "catalog:",
     "@types/pg": "catalog:",
     "esbuild": "catalog:",
