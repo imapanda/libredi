@@ -12,10 +12,11 @@ interface OpenApiDocument {
 const HTTP_METHODS = ["get", "put", "post", "delete", "options", "head", "patch", "trace"];
 
 // Each document, and where it is served: `api` behind the reverse proxy, which strips /api; the
-// translator on the internal network, by the name of its service.
+// translator and the connectors on the internal network, by the name of their service.
 const documents = [
   { path: "openapi/api.yaml", servers: ["/api"] },
   { path: "openapi/translator.yaml", servers: ["http://translator:8080"] },
+  { path: "openapi/connectors.yaml", servers: ["http://connectors:8080"] },
 ];
 
 describe.each(documents)("contracts/$path", ({ path, servers }) => {
@@ -47,4 +48,32 @@ describe.each(documents)("contracts/$path", ({ path, servers }) => {
     expect(ids.every((id) => typeof id === "string" && id.length > 0)).toBe(true);
     expect(new Set(ids).size).toBe(ids.length);
   });
+});
+
+describe("the connection test of an endpoint", () => {
+  const schemasOf = (path: string) =>
+    (loadYaml(path) as OpenApiDocument).components.schemas as Record<string, unknown>;
+  /** The constraints of a schema, without its annotations: `type: string` next to an enum of strings says nothing more. */
+  const constraints = (schema: unknown): unknown => {
+    if (Array.isArray(schema)) return schema.map(constraints);
+    if (schema === null || typeof schema !== "object") return schema;
+    const record = schema as Record<string, unknown>;
+    const stringEnum =
+      Array.isArray(record["enum"]) && record["enum"].every((value) => typeof value === "string");
+    return Object.fromEntries(
+      Object.entries(record)
+        .filter(([key]) => key !== "description" && !(key === "type" && stringEnum))
+        .map(([key, value]) => [key, constraints(value)]),
+    );
+  };
+
+  it.each(["EndpointTestResult", "EndpointTestStep"])(
+    "is answered by the api with the connectors' %s, as is",
+    (name) => {
+      const api = schemasOf("openapi/api.yaml")[name];
+      const connectors = schemasOf("openapi/connectors.yaml")[name];
+      expect(api).toBeDefined();
+      expect(constraints(api)).toEqual(constraints(connectors));
+    },
+  );
 });

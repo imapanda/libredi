@@ -24,6 +24,7 @@ the file: each is `{"env": "NAME"}` or `{"file": "/run/secrets/name"}`.
 | `certificateCheck` | `interval` (12 h by default) or `off`, and the `environment` (`test` or `production`) and `consoleUrl` every alert names: the checks of certificates and host keys, below |
 | `sftpGateway` | The hook SFTPGo's upload action calls, served at `/hooks/sftpgo/upload`: `username` and `password` (a secret reference) of the action's HTTP basic credentials, and `partners`, the partner id of each SFTPGo user. Needs `intake` ([SFTP gateway](sftp-gateway.md)) |
 | `deliver` | Takes `transport.deliver` jobs from `queue` (`connectors_deliver` by default) with `concurrency` workers. Needs `database`. The queues (`connectors_deliver`, its `_dlq`, and `worker_events` for the results) are created by the database migrations; the service checks they exist at start-up and stops with their names if not |
+| `connectionTest` | `allowedDirs`: the folders the connection test may read files from (secrets, CA bundles, known hosts) and test as drop folders, `/run/secrets` only when absent; `allowedEnvPrefixes`: prefixes of the environment variables it may read besides those the endpoints use ([testing an endpoint](#testing-an-endpoint)) |
 | `egress` | `allow`: the internal destinations endpoints may reach, as CIDRs, addresses or host names ([outbound destinations](#outbound-destinations)) |
 | `endpoints` | The endpoints, below |
 
@@ -53,6 +54,12 @@ checks that the archive holds the object with that size. The idempotency key is
 removing it) gives one message. Only then is the remote file removed or moved, the
 drop-folder file moved to `done/`, or the mail flagged.
 
+The pollers and the SFTP gateway hook record files through one client
+(`services/connectors/internal/intake`), built on the Go client generated from
+`contracts/openapi/api.yaml`, so the request, the headers (bearer token, `traceparent`) and the
+reading of the answers are written once: a 4xx other than 408 and 429 is a refusal that retrying
+will not change (422: the object is missing or of another size), anything else is tried again.
+
 ## Files out
 
 The api or the worker enqueues a `transport.deliver` job
@@ -79,8 +86,10 @@ without a retry, with the code `NOT_TEXT`.
 
 A configured address (an SFTP or FTP host, a mail server, a webhook URL) must not become a
 way into the internal network: every connection the endpoints open goes through one
-destination guard, `services/connectors/internal/egress`. The api intake and the database
-are internal by design and do not go through it.
+destination guard, `services/connectors/internal/egress`, and so do the certificate checks
+and the connection test (`POST /v1/endpoints/test`), which answers `DESTINATION_FORBIDDEN`
+at its `tcp` step. The guard is on from start-up, with or without a configuration file.
+The api intake and the database are internal by design and do not go through it.
 
 The guard refuses by default the loopback (`127.0.0.0/8`, `::1`), private (RFC 1918
 `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, carrier-grade NAT `100.64.0.0/10`, ULA
@@ -174,6 +183,42 @@ The connectors follow the conventions of the TypeScript services (`docs/observab
 `endpoint` is the name from the configuration, never a value a partner sends; a job type
 that does not match the envelope's pattern is counted as `unknown`. Each metric keeps at
 most 1000 label sets and counts the others in `libredi_metric_series_dropped_total`.
+
+## Testing an endpoint
+
+The console's "test the connection" button goes through the api, which calls the
+connectors' `POST /v1/endpoints/test` ([contract](../contracts/openapi/connectors.yaml)) on
+the internal network, with the deployment's shared service secret as a bearer token: set
+`CONNECTORS_API_SECRET`, or `CONNECTORS_API_SECRET_FILE` for a mounted secret, in both
+services. Without it, the route refuses every call.
+
+The request is the endpoint's kind and settings, secrets by reference, plus `write` to
+also check the right to write. The connectors run the steps a transfer would, and stop at
+the first failure: `dns`, `tcp`, then `tls` (certificate trusted, its expiry and days
+left) or `ssh-host-key` (the fingerprint presented, against the pinned one),
+`authentication`, `list` (the number of files, never their names), and `write` (a
+`.libredi-test-*` file created then removed). Each step has its duration and, when it
+fails, a code and a generic message; the whole test takes at most 10 seconds. Webhook
+endpoints are only checked up to TLS: a test request would reach the ERP as a delivery.
+The SFTP gateway's folders and AS2 cannot be tested from the connectors.
+
+The request comes from the api, but the connectors do not trust the paths in it: every
+file it names (a secret by `file`, a `caFile`, a `knownHostsFile`) and the folder of a
+`local-folder` test must lie under one of `connectionTest.allowedDirs`, once the symbolic
+links are resolved (`/run/secrets` only, without the setting). Anything else is refused
+with a 400 that is the same whether the path exists or not, so that a request can neither
+read a file elsewhere on the host nor learn that it exists. A link inside an allowed
+folder that points outside is refused too, and so is a path with ".." anywhere in it.
+
+A secret by environment variable (`{"env": "NAME"}`) is read only if an endpoint of the
+loaded configuration already uses that variable, so that testing an existing endpoint
+needs no setting, or if it starts with one of `connectionTest.allowedEnvPrefixes` (none by
+default), to test an endpoint before it is configured, for example `["LIBREDI_ENDPOINT_"]`.
+The variables of the service itself are always refused, whatever the lists say:
+`LIBREDI_DATABASE_URL`, `DATABASE_URL`, `PG*` and `CONNECTORS_API_SECRET*`. Without this, a
+request could send the database URL or the service secret, as a password, to a server it
+names. A refused variable is never read; the 400 is the same whether it is set or not, and
+no value is ever logged.
 
 ## Stopping
 

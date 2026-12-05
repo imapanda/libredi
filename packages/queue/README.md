@@ -34,6 +34,7 @@ await redrive(client, "parse", { select: (letter) => letter.reason.startsWith("E
 | Case | What happens |
 | --- | --- |
 | A job sent that does not follow the envelope or the schema of its type and version | `sendJob` throws an `InvalidJobError` with the problems; nothing reaches the queue |
+| A job whose `messageId` does not match its type | `messageId` is optional in the envelope: a job type says whether it needs one (`messageId: "required"`, the default, for a job about a message) or takes none (`"none"`, for a job about no message, such as a scheduled job). A job of the first kind without one, or of the second with one, is refused as not valid; `isMessageJob(job)` tells them apart |
 | The handler succeeds | The job is deleted (or archived, `done: "archive"`) in the handler's transaction |
 | The handler throws | Its writes are rolled back; the job comes back after a delay of 5 s, then 10, 20, 40... up to 1 hour, ±20 % at random so that failed jobs do not all come back together (`retry`) |
 | The handler throws a `PermanentError`, or the attempts run out (5 by default) | The job goes to the dead-letter queue `<queue>_dlq` as the letter `{id, message, reason, attempts}`, the same queue and letter as the Go connectors (#300); the letter is sent and the job deleted in one transaction (the letter keeps it). The letter follows `contracts/jobs/dead-letter.schema.json`; its `id`, like every job id here (`msgId`, `sendJob`), is pgmq's `bigint` as a string, so that no digit is lost past 2^53 |

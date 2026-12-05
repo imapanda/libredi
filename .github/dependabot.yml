@@ -32,6 +32,26 @@ updates:
       # The types follow the Node.js major pinned in .nvmrc, not the latest one.
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
+      # jsonata is the language of every mapping: 2.3 changes how $sort, dates, numbers and
+      # predicates evaluate, so it is evaluated on its own (#409) before it is taken.
+      - dependency-name: jsonata
+        versions: [">=2.3.0"]
+    commit-message:
+      prefix: build
+      include: scope
+
+  # The documentation site (Astro, Starlight, Mermaid): a pnpm project of its own, with its own
+  # lockfile, so that the other jobs do not install it.
+  - package-ecosystem: npm
+    directory: /site
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    groups:
+      site-npm:
+        update-types: [minor, patch]
     commit-message:
       prefix: build
       include: scope
@@ -43,6 +63,8 @@ updates:
       - /tools/codegen
       # Caddy and the libraries it is built with (the reverse proxy).
       - /infra/caddy
+      # The AS2 test partner (ADR 13), a test tool.
+      - /tools/as2-partner
     schedule:
       interval: weekly
       day: monday

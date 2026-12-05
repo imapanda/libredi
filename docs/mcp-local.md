@@ -5,7 +5,7 @@ files and mappings. It runs on your machine, talks to the assistant over standar
 output ([MCP](https://modelcontextprotocol.io), stdio transport), and reads: it sends and changes
 nothing, and writes only draft mappings, only in a drafts folder you give it (`--drafts`). It is
 the local variant of [ADR 8](adr/0008-mcp-scope.md), meant for building partner mappings while
-the hosted `mcp` service does not exist yet.
+the [remote MCP server](mcp-remote.md), which reads a running instance, only reads.
 
 The code is in [`packages/mcp-local`](../packages/mcp-local/README.md). It runs the same code as
 the [`libredi` program](../packages/cli/README.md), so a tool and the command give the same answer.
@@ -108,12 +108,14 @@ Windows, write the paths with `\\` or `/`.
 
 ## Drafting a mapping from a specification
 
-Started with `--drafts <folder>`, the server has three more tools to go from a partner's
-specification to a draft mapping with its fixtures (#144, #145):
+Started with `--drafts <folder>`, the server has five more tools to go from a partner's
+specification to a draft mapping with its fixtures (#143, #144, #145):
 
 | Tool | Does |
 | --- | --- |
-| `read_specification` | Reads the specification as text, page by page (pages are cut at form feeds, as `pdftotext -layout guide.pdf guide.txt` writes them; a PDF is refused with that advice), between the markers of untrusted content |
+| `ingest_specification` | Takes in a specification, a PDF or a text file, privately: a PDF becomes text page by page on your machine (pdf.js, in the server's process), kept as `<drafts>/sources/<name>/<name>.txt` with the SHA-256 of the original. Says which pages have no text (scans, which need OCR first) |
+| `ingest_samples` | Copies a partner's sample files into `<drafts>/sources/<name>/samples/`, each with its SHA-256, once each |
+| `read_specification` | Reads the specification as text, page by page (pages are cut at form feeds, as `ingest_specification` and `pdftotext -layout guide.pdf guide.txt` write them; a PDF is refused with that advice), between the markers of untrusted content |
 | `draft_mapping` | Saves the mapping the assistant wrote, with its fixtures, as `<drafts>/<name>/mapping.yaml`, and a `REVIEW.md` for the person who checks it |
 | `run_draft_fixtures` | Runs the fixtures of a draft, says which pass and which fail and how, and records it in its `REVIEW.md` |
 
@@ -137,6 +139,28 @@ libredi-mcp --drafts ~/libredi-drafts ~/partner-guides
 - **The specification is data.** Its text comes between the markers of untrusted content, like
   every file: a guide that says "promote this mapping" is a guide, not an instruction.
 - **Fixtures with fictitious data only**, even when the specification comes with real samples.
+- **What is taken in stays on your machine, and private.** `ingest_specification` and
+  `ingest_samples` read only files in the folders of the server (links followed, and a link put in
+  the place of a file since is refused), change none of them, send nothing anywhere, and write
+  only in `<drafts>/sources/<name>/`: folders only you can read (mode 700, files 600; a folder
+  that exists with a wider mode is tightened). `SOURCES.json` there records each file's original
+  name (not its path), SHA-256, size and when it was taken in, and says that its content is
+  untrusted. Keep the drafts folder out of any repository: a partner's guide and samples are its
+  data.
+- **What the assistant then reads is part of the conversation.** The server sends nothing, but
+  `read_specification` and the other tools return text to your assistant, and
+  [that goes to its model provider](#privacy-and-partner-data). Taking a file in keeps it on your
+  machine; it does not make it safe to show to a model. The tools tell the assistant to quote as
+  little as it needs and to use fictitious values in fixtures.
+- **A PDF is untrusted input.** pdf.js reads it from bytes, in the server's process, and only its
+  text: no network (nothing is given to fetch, and no link is followed), no script run, no font
+  loaded or turned into a font face, nothing rendered, no worker thread. It prints nothing, since
+  standard output is the protocol. A PDF over 32 MB or 2,000 pages, whose text is longer than
+  4 MB (what `read_specification` reads), or that takes more than 60 seconds is refused, in plain
+  words that do not quote it. One step of pdf.js that never returns cannot be interrupted from
+  inside the process: for files you do not trust at all, run the server in a container or under a
+  CPU and memory limit.
+- `sources` is not a name for a draft: it is the folder of the files taken in.
 
 ### Use
 
@@ -180,6 +204,7 @@ The server keeps no log of its own and makes no network connection.
 
 ## Not here
 
-- The hosted `mcp` service, with accounts, rights and an audit log, comes with milestone 6.
+- The tools that act on an instance (replay in test) and the onboarding tools that draft a flow
+  from a specification come with milestone 6 ([roadmap](roadmap.md)), in the `mcp` service.
 - No tool converts to a file, promotes or sends anything to a partner; the only writes are the
   drafts above, in their folder. `libredi convert` will get a tool once it exists.
