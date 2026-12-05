@@ -16,6 +16,7 @@
     "@libredi/alerts": "workspace:*",
     "@libredi/archive": "workspace:*",
     "@libredi/contracts": "workspace:*",
+    "@libredi/db": "workspace:*",
     "@libredi/edifact": "workspace:*",
     "@libredi/mapping": "workspace:*",
     "@libredi/registry": "workspace:*",
@@ -23,12 +24,14 @@
     "ajv": "catalog:",
     "ajv-formats": "catalog:",
     "fastify": "catalog:",
+    "pg": "catalog:",
     "zod": "catalog:"
   },
   "devDependencies": {
     "@libredi/api-client": "workspace:*",
     "@libredi/translator": "workspace:*",
     "@types/node": "catalog:",
+    "@types/pg": "catalog:",
     "esbuild": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"
