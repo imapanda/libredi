@@ -6,6 +6,7 @@ import {
   type RouterHistory,
 } from "@tanstack/react-router";
 import { Layout } from "./Layout.tsx";
+import { AboutPage } from "./routes/AboutPage.tsx";
 import { AlertsPage } from "./routes/AlertsPage.tsx";
 import { AuditPage } from "./routes/AuditPage.tsx";
 import { DashboardPage } from "./routes/DashboardPage.tsx";
@@ -92,6 +93,12 @@ const mappingsRoute = createRoute({
   ),
 });
 
+const aboutRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/about",
+  component: AboutPage,
+});
+
 const routeTree = rootRoute.addChildren([
   dashboardRoute,
   messagesRoute,
@@ -106,6 +113,7 @@ const routeTree = rootRoute.addChildren([
   auditRoute,
   usageRoute,
   tokensRoute,
+  aboutRoute,
 ]);
 
 /** Code-based routes: no file-based route generation step to keep in sync. */

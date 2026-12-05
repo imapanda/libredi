@@ -32,11 +32,19 @@ Libredi honours these terms as follows:
   code of the SFTPGo version in use: <https://github.com/drakkan/sftpgo/tree/v2.7.6>."
 - **Documentation**: this page and the "Third-party components" section of the
   [README](../README.md).
-- **Console**: the page that manages SFTP users and folders, and the console's "About"
-  page, show the attribution text with the source link (to add with the console pages).
+- **Console**: every page, the sign-in page included, ends with a footer that gives the
+  attribution and links the source of the SFTPGo version in use and the source of Libredi; the
+  footer links the "About and licences" page, which gives the full attribution text, SFTPGo's
+  licence and additional terms, and Libredi's AGPL-3.0 licence and source
+  (`services/web/src/licences.ts`, whose version a test keeps equal to the image's tag). The page
+  that manages SFTP users and folders will show the attribution too, when it exists.
+- **A hosted offer**: there is none today. A future hosted offer of Libredi would serve SFTPGo to
+  remote users as well, so it must show the same: the attribution, no implied endorsement, and a
+  prominent link to the source of the SFTPGo version it runs, on its site and in what it sends to
+  its users, besides the source of the Libredi version it runs (AGPL-3.0, section 13).
 - **Version and link stay in step**: the source link names the exact tag of the pinned
-  image. Updating the image means updating the tag in this page, the README and the
-  console in the same pull request.
+  image. Updating the image means updating the tag in this page, the README and
+  `services/web/src/licences.ts` in the same pull request.
 - SFTPGo's own web admin and web client, if enabled, keep their built-in branding.
 
 ## Image

@@ -171,3 +171,12 @@ partners, endpoints, mappings and flows changed, promotions (refused ones too), 
 and every call of an AI assistant through the remote MCP server. Filter by action, environment,
 token or channel (console, API, MCP); refused actions are marked. Nothing secret is kept: no
 password, no setting value, no file content.
+
+## About and licences
+
+Every page, the sign-in page included, ends with a footer: SFTPGo's attribution, a link to the
+source of the SFTPGo version in use, a link to the source of Libredi, and, once signed in, a link
+to the **About and licences** page (`/about`). That page gives Libredi's licence (AGPL-3.0-only)
+and source, and SFTPGo's attribution, licence, additional terms and source, as SFTPGo's terms ask
+([SFTP gateway](sftp-gateway.md#attribution-and-source)). A deployment that changes Libredi
+links its own source instead (`services/web/src/licences.ts`).
