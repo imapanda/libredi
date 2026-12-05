@@ -10,6 +10,11 @@ export interface TokenRecord {
   readonly expiresAt: Date | null;
   readonly revokedAt: Date | null;
   readonly bootstrap: boolean;
+  /**
+   * Where the token may act (#361). When it is not given, a bootstrap token is for both
+   * environments and any other for test only, as migration 0010 decides.
+   */
+  readonly environments?: readonly ("test" | "production")[];
 }
 
 interface Row extends Record<string, unknown> {
@@ -21,6 +26,7 @@ interface Row extends Record<string, unknown> {
   expires_at: Date | null;
   revoked_at: Date | null;
   bootstrap: boolean;
+  environments: ("test" | "production")[];
 }
 
 const token = (row: Row): TokenRecord => ({
@@ -32,6 +38,7 @@ const token = (row: Row): TokenRecord => ({
   expiresAt: row.expires_at === null ? null : new Date(row.expires_at),
   revokedAt: row.revoked_at === null ? null : new Date(row.revoked_at),
   bootstrap: row.bootstrap,
+  environments: row.environments,
 });
 
 /**
@@ -48,7 +55,7 @@ export class PgTokenRepository {
 
   async insert(value: TokenRecord): Promise<void> {
     await this.#client.query(
-      "INSERT INTO api.tokens (id, name, role, secret_hash, created_at, expires_at, revoked_at, bootstrap) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+      "INSERT INTO api.tokens (id, name, role, secret_hash, created_at, expires_at, revoked_at, bootstrap, environments) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::text[])",
       [
         value.id,
         value.name,
@@ -58,6 +65,7 @@ export class PgTokenRepository {
         value.expiresAt,
         value.revokedAt,
         value.bootstrap,
+        [...(value.environments ?? (value.bootstrap ? ["test", "production"] : ["test"]))],
       ],
     );
   }

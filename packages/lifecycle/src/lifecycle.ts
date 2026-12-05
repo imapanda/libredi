@@ -5,6 +5,7 @@
  *
  *   received → parsed → validated → mapped → delivered → acknowledged
  *   received → duplicate
+ *   validated → acknowledged    (a CONTRL from a partner, once read: nothing to map or deliver)
  *   received, parsed, validated, mapped, delivered → failed       (delivered: a CONTRL refuses it)
  *   failed → delivered          (a delivery resent by hand from the dead-letter queue succeeds)
  *
@@ -17,7 +18,7 @@
 export const MOVES = {
   received: ["parsed", "duplicate", "failed"],
   parsed: ["validated", "failed"],
-  validated: ["mapped", "failed"],
+  validated: ["mapped", "failed", "acknowledged"],
   mapped: ["delivered", "failed"],
   delivered: ["acknowledged", "failed"],
   acknowledged: [],

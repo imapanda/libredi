@@ -21,6 +21,7 @@ const LEGAL = [
   "parsed>failed",
   "validated>mapped",
   "validated>failed",
+  "validated>acknowledged",
   "mapped>delivered",
   "mapped>failed",
   "delivered>acknowledged",

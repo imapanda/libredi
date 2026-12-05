@@ -18,7 +18,7 @@ canMove(row.state, "parsed"); // for a state read from the database, checked at 
 | --- | --- |
 | `received` | `parsed`, `duplicate`, `failed` |
 | `parsed` | `validated`, `failed` |
-| `validated` | `mapped`, `failed` |
+| `validated` | `mapped`, `failed`, `acknowledged` (a partner's CONTRL, once read: nothing to map or deliver) |
 | `mapped` | `delivered`, `failed` |
 | `delivered` | `acknowledged`, `failed` (the partner refuses the interchange in a CONTRL) |
 | `failed` | `delivered` (a delivery resent by hand from the dead-letter queue succeeds after all) |
