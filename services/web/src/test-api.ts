@@ -23,6 +23,9 @@ export function fakeApi() {
     alertUpdates: [] as Schemas["AlertSettingsUpdate"][],
     /** Newest last, as the api appends them. */
     audit: [] as Schemas["AuditEntry"][],
+    /** What the connection test answers, and the queries it was called with. */
+    endpointTest: { ok: true, durationMs: 10, steps: [] } as Schemas["EndpointTestResult"],
+    endpointTests: [] as string[],
     /** The rows GET /usage answers, whatever the period asked. */
     usage: [] as Schemas["UsageRow"][],
     /** Documents of mapping versions, by "mappingId@version". */
@@ -68,13 +71,18 @@ export function fakeApi() {
   let failing: number | undefined;
   let counter = 0;
 
-  const add = (name: string, role: Role): string => {
+  const add = (
+    name: string,
+    role: Role,
+    environments: ApiToken["environments"] = ["test", "production"],
+  ): string => {
     counter += 1;
     const id = `00000000000000${String(counter).padStart(2, "0")}`;
     tokens.set(`libredi_${id}_${"s".repeat(43)}`, {
       id,
       name,
       role,
+      environments,
       createdAt: "2026-11-01T10:00:00.000Z",
       expiresAt: null,
       revokedAt: null,
@@ -108,6 +116,15 @@ export function fakeApi() {
     const me = tokens.get(header.replace(/^Bearer /, ""));
     if (me === undefined || me.revokedAt !== null) return problem(401, "Unauthorized");
     if (path === "/auth/me") return json(200, me);
+    // Like the api (#274): an environment the token does not have is refused.
+    const named = /^\/environments\/(\w+)\//.exec(path)?.[1] ?? url.searchParams.get("environment");
+    if (
+      named !== null &&
+      (named === "test" || named === "production") &&
+      !me.environments.includes(named)
+    ) {
+      return problem(403, "Forbidden");
+    }
     if (failing !== undefined) return problem(failing, "Failing on purpose");
     const messageRoute = /^\/messages\/([\w-]+)(\/content)?$/.exec(path);
     if (messageRoute !== null && method === "GET") {
@@ -144,6 +161,12 @@ export function fakeApi() {
         return json(200, { items: config.flows.filter((f) => f.environment === environment) });
       }
       if (path.endsWith("/alert-settings")) return json(200, alertsOf(environment ?? ""));
+    }
+    const endpointTest = /^\/environments\/\w+\/endpoints\/\w+\/test$/.exec(path);
+    if (endpointTest !== null && method === "POST") {
+      if (me.role === "viewer") return problem(403, "Forbidden");
+      config.endpointTests.push(`${path}${url.search}`);
+      return json(200, config.endpointTest);
     }
     const versionRoute = /^\/mappings\/(\w+)\/versions\/(\d+)$/.exec(path);
     if (versionRoute !== null && method === "GET") {
@@ -311,8 +334,12 @@ export function fakeApi() {
       return json(200, { items: [...tokens.values()] });
     }
     if (path === "/tokens" && method === "POST") {
-      const body = JSON.parse(String(init?.body)) as { name: string; role: Role };
-      const secret = add(body.name, body.role);
+      const body = JSON.parse(String(init?.body)) as {
+        name: string;
+        role: Role;
+        environments?: ApiToken["environments"];
+      };
+      const secret = add(body.name, body.role, body.environments ?? ["test"]);
       return json(201, { token: tokens.get(secret), secret });
     }
     const revoke = /^\/tokens\/(\w+)$/.exec(path);

@@ -78,6 +78,7 @@ containers have them.
 | `packages/db` | The PostgreSQL schema as plain SQL migrations (roles and schemas per service, configuration, messages, numbering, audit log) and the runner that applies them, safe with several replicas. See its [README](../packages/db/README.md). |
 | `packages/lifecycle` | The lifecycle of a message: its states and moves as types and data, refused at compile time and at run time. See its [README](../packages/lifecycle/README.md). |
 | `examples/flows` | The reference flows (ORDERS to CSV, CSV to ORDRSP, CSV to DESADV): mappings, ERP formats and fixtures that the CI runs end to end. See its [README](../examples/README.md). |
+| `packages/db` | The PostgreSQL schema as plain SQL migrations (roles and schemas per service, configuration, messages, numbering, audit log) and the runner that applies them, safe with several replicas. See its [README](../packages/db/README.md). |
 | `packages/mapping` | The mapping runner: a pure evaluator of the mappings of `contracts/mapping` (also for the browser preview), and a pool of worker threads that sandboxes it with time, depth, sequence and memory limits. See its [README](../packages/mapping/README.md). |
 | `packages/mcp-local` | The local MCP server over stdio: read-only tools to inspect and validate EDIFACT files, test mappings and explain errors, over the `libredi` commands. See [Local MCP server](mcp-local.md). |
 | `packages/queue` | Jobs on pgmq queues through their SQL API: sends checked against `contracts/jobs`, handlers in one transaction with the removal of their job, retries with backoff, a dead-letter queue and redrive. See its [README](../packages/queue/README.md). |
@@ -107,13 +108,23 @@ curl -H "Authorization: Bearer $LIBREDI_ADMIN_TOKEN" -H 'content-type: applicati
 ```
 
 Tokens expire after 90 days unless `expiresInDays` asks otherwise (up to 3650), and the last
-active admin token cannot be revoked. To bootstrap again (the token expired, or every admin token
+active admin token cannot be revoked. A token also has environments, `test` only unless
+`environments` asks for `production` or both: a route of another environment (in its path, query
+or body) answers 403, a message of another environment is not found, and a promotion needs an
+admin token with production. A token cannot give an environment it does not have, the bootstrap
+token has both, and it is revoked only once an admin token with both exists. The last admin token
+of an environment cannot be revoked. An admin sees and revokes only the tokens whose every
+environment it has, and the audit log shows a token the entries of its environments (and those
+without one). An environment a token does not list, known or not, is refused: the rule fails
+closed. To bootstrap again (the token expired, or every admin token
 was lost), run `scripts/new-admin-token.sh` and restart the api.
 The secret is in that response only: the service stores a SHA-256 hash of it. Tokens live in
 memory until the PostgreSQL repository lands with the M3 schema, so tokens created through the API
 are lost when the api restarts, and the bootstrap token of `.env` is registered again, for a new
 24 hours: only the PostgreSQL repository will remember that it was used up. Each replica also has
-its own tokens: run one api replica until then.
+its own tokens: run one api replica until then. The schema already has the column:
+`api.tokens.environments` (migration 0010, #411), never empty, `test` by default, both for the
+bootstrap token and the tokens created before it.
 `POST /api/messages?environment=test` (operator role) receives a file: the body is the file as
 is, whatever its content type, up to 50 MiB. The api archives the bytes, records the message,
 then answers 201; a retry with the same `Idempotency-Key` answers 200 with the same message, and
@@ -130,9 +141,25 @@ mapping version is checked against `contracts/mapping` and compiled when it is a
 changes. Flows are edited in `test` only: `POST /environments/test/flows/{id}/promotion` runs the
 fixtures of every mapping of the flow and copies it to `production` (its endpoints found there by
 name), or answers 422 with the report when a fixture fails or a field has low confidence. Fixtures run
-in the worker threads of `@libredi/mapping/pool` (one worker, 1 s per fixture, 128 MiB), so a
-mapping that loops or fills its heap fails its fixture and the api keeps answering. All of it is
-in memory until the M3 schema lands.
+in the translator, over its REST interface, when `TRANSLATOR_URL` is set (such as
+`http://translator:8080`), and the api then runs no mapping itself: it puts the input of each
+fixture in the archive of `ARCHIVE_DIR`, which it must share with the translator, calls
+`POST /v1/mappings/run` with the mapping and the reference of the input, reads the output back from
+the archive and compares it with the expected document. A mapping that fails there (a runaway
+expression is stopped by the translator) fails its fixture, as before. A translator that does not
+answer (after three tries, `TRANSLATOR_TIMEOUT_MS`, 10 s, each), is busy, or does not see the
+same archive makes the promotion, and its check, answer **503 with the reason** and promote
+nothing: it is never a pass and never a silent fall back. Without `TRANSLATOR_URL`, fixtures run in
+the worker threads of `@libredi/mapping/pool` (one worker, 1 s per fixture, 128 MiB), so a mapping
+that loops or fills its heap fails its fixture and the api keeps answering. `compose.yaml` does not
+set `TRANSLATOR_URL` yet: the api would have to join the `work` network and share an archive
+volume with the translator. All of it is in memory until the M3 schema lands.
+`POST /environments/{environment}/endpoints/{id}/test` (operator role) tests the connection to an
+endpoint: the api asks the connectors (`contracts/openapi/connectors.yaml`) and answers their
+diagnosis as is, step by step, within 12 seconds, and records the test in the audit log. The api
+reaches them at `LIBREDI_CONNECTORS_URL` (`http://connectors:8080` by default) with the shared
+service secret of the deployment, from `CONNECTORS_API_SECRET` or the file named by
+`CONNECTORS_API_SECRET_FILE`, the same as the connectors'. Without it, tests answer 503.
 `GET /usage?from=YYYY-MM-DD&to=YYYY-MM-DD` (admin) gives usage counters per UTC day, environment
 and direction (files received and duplicates, bytes archived, and later messages delivered and
 failed and translation time), with their totals, for the cost of 1,000 messages of ADR 10: counters

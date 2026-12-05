@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { sendProblem } from "../problem.ts";
 import type { StoredToken } from "./repository.ts";
-import { ROLES, type Role, roleAllows } from "./roles.ts";
+import { ROLES, type Role, roleAllows, type TokenEnvironment } from "./roles.ts";
 import type { TokenService } from "./service.ts";
 
 declare module "fastify" {
@@ -11,6 +11,13 @@ declare module "fastify" {
      * a route without it fails at start-up. Public routes live in another plugin.
      */
     access?: Role;
+    /**
+     * Environments the route needs besides the one it names, such as production for a promotion
+     * from test (#274).
+     */
+    environments?: readonly TokenEnvironment[];
+    /** The route's `environment` is a filter over records, not where it acts (the audit log). */
+    anyEnvironment?: boolean;
   }
   interface FastifyRequest {
     /** The token of the caller, on routes that are not public. */
@@ -77,5 +84,48 @@ export function registerAuth(app: FastifyInstance, tokens: TokenService): void {
         detail: `This operation needs the ${access} role; the token has the ${result.token.role} role.`,
       });
     }
+    // The environment of the path or the query, and those the route needs besides (#274): checked
+    // here, before the body is read, so that no validation error hides the refusal.
+    const config = request.routeOptions.config;
+    if (config.anyEnvironment === true) return;
+    const needed = new Set<string>(config.environments ?? []);
+    for (const part of [request.params, request.query]) {
+      const named = environmentIn(part);
+      if (named !== undefined) needed.add(named);
+    }
+    // Fail closed: an environment the token does not list, known or not, is refused.
+    const granted: readonly string[] = result.token.environments;
+    const missing = [...needed].filter((environment) => !granted.includes(environment));
+    if (missing.length > 0) {
+      return refuseEnvironment(request, reply, missing, result.token.environments);
+    }
+  });
+
+  // The environment in the body (an intake by reference) is known after validation only.
+  app.addHook("preHandler", async (request, reply) => {
+    const token = request.token;
+    if (token === null || request.routeOptions.config.anyEnvironment === true) return;
+    const named = environmentIn(request.body);
+    if (named !== undefined && !(token.environments as readonly string[]).includes(named)) {
+      return refuseEnvironment(request, reply, [named], token.environments);
+    }
+  });
+}
+
+/** The environment a part of the request (path, query, body) names, whatever it is. */
+function environmentIn(part: unknown): string | undefined {
+  if (part === null || typeof part !== "object" || !("environment" in part)) return undefined;
+  const value = (part as { environment: unknown }).environment;
+  return typeof value === "string" ? value : undefined;
+}
+
+function refuseEnvironment(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  missing: readonly string[],
+  granted: readonly string[],
+) {
+  return sendProblem(request, reply, 403, {
+    detail: `This operation needs access to ${missing.join(" and ")}; the token has ${granted.join(" and ")} only.`,
   });
 }

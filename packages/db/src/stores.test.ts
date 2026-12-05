@@ -295,7 +295,10 @@ describe.skipIf(TEST_DATABASE_URL === "")("the stores of the services", () => {
       await as("libredi_api", async (client) => {
         const repository = new PgTokenRepository(client);
         await repository.insert(token("a", "2026-01-01T00:00:00Z"));
-        expect(await repository.findById("a")).toEqual(token("a", "2026-01-01T00:00:00Z"));
+        expect(await repository.findById("a")).toEqual({
+          ...token("a", "2026-01-01T00:00:00Z"),
+          environments: ["test"],
+        });
         expect(await repository.findById("b")).toBeUndefined();
         await repository.insert(token("old", "2025-01-01T00:00:00Z"));
         await repository.insert(token("new", "2026-03-01T00:00:00Z"));
@@ -319,6 +322,29 @@ describe.skipIf(TEST_DATABASE_URL === "")("the stores of the services", () => {
       await expect(
         as("libredi_worker", (client) => client.query("SELECT * FROM api.tokens")),
       ).rejects.toThrow(/permission denied/);
+    });
+
+    it("keeps the environments a token may act in: test by default, both for the bootstrap token (#361)", async () => {
+      await as("libredi_api", async (client) => {
+        const repository = new PgTokenRepository(client);
+        await repository.insert({
+          ...token("prod", "2026-01-01T00:00:00Z"),
+          environments: ["production"],
+        });
+        await repository.insert({ ...token("boot", "2026-01-01T00:00:00Z"), bootstrap: true });
+        expect((await repository.findById("prod"))?.environments).toEqual(["production"]);
+        expect((await repository.findById("boot"))?.environments).toEqual(["test", "production"]);
+      });
+      for (const environments of ["{}", "{staging}"]) {
+        await expect(
+          as("libredi_api", (client) =>
+            client.query(
+              "INSERT INTO api.tokens (id, name, role, secret_hash, created_at, environments) VALUES ('x', 'x', 'viewer', $1, now(), $2::text[])",
+              ["0".repeat(64), environments],
+            ),
+          ),
+        ).rejects.toThrow(/check constraint/);
+      }
     });
   });
 

@@ -49,3 +49,31 @@ describe.each(documents)("contracts/$path", ({ path, servers }) => {
     expect(new Set(ids).size).toBe(ids.length);
   });
 });
+
+describe("the connection test of an endpoint", () => {
+  const schemasOf = (path: string) =>
+    (loadYaml(path) as OpenApiDocument).components.schemas as Record<string, unknown>;
+  /** The constraints of a schema, without its annotations: `type: string` next to an enum of strings says nothing more. */
+  const constraints = (schema: unknown): unknown => {
+    if (Array.isArray(schema)) return schema.map(constraints);
+    if (schema === null || typeof schema !== "object") return schema;
+    const record = schema as Record<string, unknown>;
+    const stringEnum =
+      Array.isArray(record["enum"]) && record["enum"].every((value) => typeof value === "string");
+    return Object.fromEntries(
+      Object.entries(record)
+        .filter(([key]) => key !== "description" && !(key === "type" && stringEnum))
+        .map(([key, value]) => [key, constraints(value)]),
+    );
+  };
+
+  it.each(["EndpointTestResult", "EndpointTestStep"])(
+    "is answered by the api with the connectors' %s, as is",
+    (name) => {
+      const api = schemasOf("openapi/api.yaml")[name];
+      const connectors = schemasOf("openapi/connectors.yaml")[name];
+      expect(api).toBeDefined();
+      expect(constraints(api)).toEqual(constraints(connectors));
+    },
+  );
+});

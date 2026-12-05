@@ -12,8 +12,12 @@ const SECRET = "s".repeat(32);
 
 async function setup() {
   const tokens = new TokenService(new InMemoryTokenRepository());
-  const admin = (await tokens.create({ name: "admin", role: "admin" })).secret;
-  const viewer = (await tokens.create({ name: "viewer", role: "viewer" })).secret;
+  const admin = (
+    await tokens.create({ name: "admin", role: "admin", environments: ["test", "production"] })
+  ).secret;
+  const viewer = (
+    await tokens.create({ name: "viewer", role: "viewer", environments: ["test", "production"] })
+  ).secret;
   const outbox = new MemoryAlertOutbox();
   const alerts = new AlertSettingsService(new MemoryAlertSettingsRepository(), outbox);
   const app = buildApp({ tokens, alerts });
@@ -133,8 +137,8 @@ describe("alert settings", () => {
     expect(new Set(outbox.sent.map((alert) => alert.id)).size).toBe(1);
   });
 
-  it("answer 400 for an unknown environment", async () => {
+  it("refuse an environment the token does not have, known or not (#274: fail closed)", async () => {
     const { call } = await setup();
-    expect((await call("GET", "/environments/staging/alert-settings")).statusCode).toBe(400);
+    expect((await call("GET", "/environments/staging/alert-settings")).statusCode).toBe(403);
   });
 });

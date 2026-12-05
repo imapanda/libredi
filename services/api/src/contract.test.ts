@@ -4,6 +4,9 @@ import type { RouteOptions } from "fastify";
 import { beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { buildApp } from "./app.ts";
+import { InMemoryTokenRepository } from "./auth/repository.ts";
+import { ROLES, type Role, roleAllows, type TokenEnvironment } from "./auth/roles.ts";
+import { TokenService } from "./auth/service.ts";
 import { COMPONENTS } from "./schemas.ts";
 
 // The service checks itself against the contract it implements, contracts/openapi/api.yaml, as
@@ -210,6 +213,123 @@ describe("each route requires the role the contract declares", () => {
   it.each(operations)("%s: %s", (route, expected) => {
     expect(expected, "the contract must set security: [] or x-libredi-role").toBeDefined();
     expect(access.get(route)).toBe(expected);
+  });
+});
+
+describe("each route acts only on the environments of its token (#274)", () => {
+  interface Scoped {
+    readonly method: string;
+    readonly path: string;
+    readonly inPath: boolean;
+    readonly role: Role;
+    readonly besides: readonly TokenEnvironment[];
+  }
+  // The operations that name an environment in their path or their query, as the contract says.
+  const scoped: Scoped[] = Object.entries(contract.paths).flatMap(([path, item]) =>
+    METHODS.filter((method) => method in item).flatMap((method) => {
+      const operation = item[method] as {
+        parameters?: { name: string; in: string }[];
+        "x-libredi-role"?: Role;
+        "x-libredi-environments"?: TokenEnvironment[];
+        "x-libredi-environment-filter"?: boolean;
+      };
+      const parameter = operation.parameters?.find((p) => p.name === "environment");
+      if (parameter === undefined || operation["x-libredi-environment-filter"] === true) return [];
+      return [
+        {
+          method: method.toUpperCase(),
+          path,
+          inPath: parameter.in === "path",
+          role: operation["x-libredi-role"] as Role,
+          besides: operation["x-libredi-environments"] ?? [],
+        },
+      ];
+    }),
+  );
+  const SETS: readonly (readonly TokenEnvironment[])[] = [
+    ["test"],
+    ["production"],
+    ["test", "production"],
+  ];
+  const tokens = new TokenService(new InMemoryTokenRepository());
+  const app = buildApp({ tokens });
+  const secrets = new Map<string, string>();
+  beforeAll(async () => {
+    for (const role of ROLES) {
+      for (const set of SETS) {
+        const created = await tokens.create({ name: `${role} ${set}`, role, environments: set });
+        secrets.set(`${role} ${set}`, created.secret);
+      }
+    }
+  });
+
+  it("covers the configuration, the messages, the alerts and the connection tests", () => {
+    const paths = new Set(scoped.map((operation) => operation.path));
+    for (const path of [
+      "/messages",
+      "/environments/{environment}/endpoints",
+      "/environments/{environment}/flows/{id}/promotion",
+      "/environments/{environment}/alert-settings",
+      "/environments/{environment}/endpoints/{id}/test",
+    ]) {
+      expect(paths, path).toContain(path);
+    }
+  });
+
+  it("refuses with 403 what the role or the environments of the token do not allow, and only that", async () => {
+    const wrong: string[] = [];
+    for (const operation of scoped) {
+      for (const environment of ["test", "production"] as const) {
+        const path = operation.path.replace("{environment}", environment).replace(/\{\w+\}/g, "x");
+        const url = operation.inPath ? path : `${path}?environment=${environment}`;
+        const needed = new Set([environment, ...operation.besides]);
+        for (const role of ROLES) {
+          for (const set of SETS) {
+            const allowed =
+              roleAllows(role, operation.role) && [...needed].every((e) => set.includes(e));
+            const response = await app.inject({
+              method: operation.method as "GET",
+              url,
+              headers: { authorization: `Bearer ${secrets.get(`${role} ${set}`)}` },
+            });
+            if ((response.statusCode === 403) === allowed) {
+              wrong.push(`${operation.method} ${url} as ${role} of ${set}: ${response.statusCode}`);
+            }
+          }
+        }
+      }
+    }
+    expect(wrong).toEqual([]);
+  });
+
+  it("lets an admin see and revoke only the tokens whose every environment it has", async () => {
+    const wrong: string[] = [];
+    for (const by of SETS) {
+      const admin = secrets.get(`admin ${by}`) as string;
+      const listed = (
+        await app.inject({ url: "/tokens", headers: { authorization: `Bearer ${admin}` } })
+      ).json().items as { name: string; environments: TokenEnvironment[] }[];
+      for (const target of SETS) {
+        const covered = target.every((environment) => by.includes(environment));
+        const seen = listed.some((token) => token.name === `operator ${target}`);
+        if (seen !== covered) wrong.push(`admin of ${by} ${seen ? "sees" : "misses"} ${target}`);
+        // A token of its own to revoke, so that the shared ones stay.
+        const created = await tokens.create({
+          name: `victim ${by}/${target}`,
+          role: "viewer",
+          environments: target,
+        });
+        const revoked = await app.inject({
+          method: "DELETE",
+          url: `/tokens/${created.token.id}`,
+          headers: { authorization: `Bearer ${admin}` },
+        });
+        if ((revoked.statusCode === 204) !== covered) {
+          wrong.push(`admin of ${by} revoking a token of ${target}: ${revoked.statusCode}`);
+        }
+      }
+    }
+    expect(wrong).toEqual([]);
   });
 });
 

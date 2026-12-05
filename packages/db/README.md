@@ -242,6 +242,18 @@ the schema is checked by code that uses it:
 
 Every call takes the connection it is given: the one of the job's or the request's transaction.
 
+### The decisions of 2026-12-04 ([`0010`](migrations/0010_decisions_of_2026_12_04.sql))
+
+- `tokens.environments`: where an API token may act (#361), `test`, `production` or both, never
+  none. A new token is for test only unless it is given more; the bootstrap token of `.env` and the
+  tokens made before are for both. `PgTokenRepository` reads and writes it.
+- `validated → acknowledged`: a partner's CONTRL, once read, is done with; it has nothing to map
+  or deliver. `@libredi/lifecycle` has the same move.
+- `api.replay_message(…, idempotency_key)`: a replay asked again with the same key (a double click,
+  a retry of an MCP client) gives back the message it made, even at the same moment; a key used for
+  another message is refused (`unique_violation`). The key is kept as the new message's
+  `idempotency_key`, unique per environment as at intake. Without a key, each call is a replay.
+
 ## What the load test of PR #201 changed
 
 The exploratory load test (`docs/research/pgmq-load-test.md`, draft PR #201) measured a throwaway
@@ -318,7 +330,8 @@ works in a database of its own, copied from a template.
   unchanged, versions refused (wrong order, too few, unknown, a draft in production), a message
   still in progress refused, the worker refused, a second replay, and the interchanges of an
   inbound replay outside the reference key while an outbound one stays under it; the late
-  delivery of a failed message, with its entry in the audit log.
+  delivery of a failed message, with its entry in the audit log; a replay asked twice with its
+  key, also at the same moment, and the key refused for another message; a CONTRL acknowledged.
 - **Numbering**: a [fast-check](https://fast-check.dev) property runs up to 40 transactions at once
   on 8 connections, for two partners and both kinds of counter, each allocating as the worker,
   holding the counter a few milliseconds, then committing or rolling back: the committed references

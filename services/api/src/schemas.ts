@@ -22,10 +22,16 @@ export const Role = z.enum(["viewer", "operator", "admin"]);
 
 const DateTime = z.iso.datetime();
 
+const TokenEnvironments = z
+  .array(z.enum(["test", "production"]))
+  .min(1)
+  .max(2);
+
 export const ApiToken = z.strictObject({
   id: z.string(),
   name: z.string(),
   role: Role,
+  environments: TokenEnvironments,
   createdAt: DateTime,
   expiresAt: DateTime.nullable(),
   revokedAt: DateTime.nullable(),
@@ -37,6 +43,7 @@ export const NewApiToken = z.strictObject({
   name: z.string().min(1).max(100),
   role: Role,
   expiresInDays: z.int().min(1).max(3650).optional(),
+  environments: TokenEnvironments.optional(),
 });
 
 export const CreatedApiToken = z.strictObject({ token: ApiToken, secret: z.string() });
@@ -300,6 +307,26 @@ export const UsageReport = z.strictObject({
   totals: z.strictObject(UsageCounters),
 });
 
+export const EndpointTestStep = z.strictObject({
+  step: z.enum(["dns", "tcp", "tls", "ssh-host-key", "authentication", "list", "write"]),
+  ok: z.boolean(),
+  durationMs: z.int().min(0),
+  code: z
+    .string()
+    .regex(/^[A-Z][A-Z0-9_]{0,63}$/)
+    .optional(),
+  message: z.string().max(300).optional(),
+  certificateNotAfter: DateTime.optional(),
+  daysLeft: z.int().optional(),
+  hostKeyFingerprint: z.string().optional(),
+  fileCount: z.int().min(0).optional(),
+});
+export const EndpointTestResult = z.strictObject({
+  ok: z.boolean(),
+  durationMs: z.int().min(0),
+  steps: z.array(EndpointTestStep),
+});
+
 export const AuditAction = z.enum([
   "token.create",
   "token.revoke",
@@ -307,6 +334,7 @@ export const AuditAction = z.enum([
   "partner.update",
   "endpoint.create",
   "endpoint.update",
+  "endpoint.test",
   "mapping.create",
   "mapping-version.create",
   "flow.create",
@@ -401,6 +429,8 @@ export const COMPONENTS = {
   AlertSettingsView,
   AlertSettingsUpdate,
   AlertTestResult,
+  EndpointTestResult,
+  EndpointTestStep,
   AuditAction,
   AuditVia,
   AuditEntry,

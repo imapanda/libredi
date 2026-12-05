@@ -12,7 +12,7 @@ export const openapi: { readonly [key: string]: unknown } = {
     "title": "Libredi API",
     "version": "0.0.0",
     "summary": "REST API of the Libredi EDI gateway.",
-    "description": "Routes are added here first, then implemented in services/api (contract first): a test of the\napi service fails when its routes and this document disagree.\n\nEvery response carries an `X-Request-Id` header (it is not declared on each response, so that\ngenerated clients stay free of a header-binding runtime). A client may send its own (1 to 128 letters,\ndigits, `.`, `_`, `:` or `-`), otherwise the service generates one. A W3C `traceparent` header\nis honoured and propagated to the calls the service makes. Errors are problem details\n(RFC 9457) with the `application/problem+json` media type.\n\nAuthentication: every operation needs an API token, sent as `Authorization: Bearer <token>`,\nunless it declares `security: []`. `x-libredi-role` names the least role allowed to call it;\nroles are ordered viewer < operator < admin. A missing, unknown, expired or revoked token gets\n401; a token whose role is too low gets 403.\n",
+    "description": "Routes are added here first, then implemented in services/api (contract first): a test of the\napi service fails when its routes and this document disagree.\n\nEvery response carries an `X-Request-Id` header (it is not declared on each response, so that\ngenerated clients stay free of a header-binding runtime). A client may send its own (1 to 128 letters,\ndigits, `.`, `_`, `:` or `-`), otherwise the service generates one. A W3C `traceparent` header\nis honoured and propagated to the calls the service makes. Errors are problem details\n(RFC 9457) with the `application/problem+json` media type.\n\nAuthentication: every operation needs an API token, sent as `Authorization: Bearer <token>`,\nunless it declares `security: []`. `x-libredi-role` names the least role allowed to call it;\nroles are ordered viewer < operator < admin. A missing, unknown, expired or revoked token gets\n401; a token whose role is too low gets 403. A token also has environments (`test`,\n`production` or both): an operation on an environment, named in its path, its query or its\nbody, gets 403 from a token without it, and `x-libredi-environments` names environments an\noperation needs besides (production, for a promotion and its check). An environment the token\ndoes not list, known to the instance or not, is refused: the rule fails closed.\n`x-libredi-environment-filter` marks an operation whose `environment` only filters what it\nreads (the audit log, which shows a token the entries of its environments only). Tokens are\nseen and revoked only by an admin token that has all their environments.\n",
     "license": {
       "name": "AGPL-3.0-only",
       "identifier": "AGPL-3.0-only"
@@ -532,6 +532,63 @@ export const openapi: { readonly [key: string]: unknown } = {
         }
       }
     },
+    "/environments/{environment}/endpoints/{id}/test": {
+      "post": {
+        "operationId": "testEndpoint",
+        "tags": [
+          "configuration"
+        ],
+        "summary": "Test the connection to an endpoint",
+        "description": "Asks the connectors, the only service that reaches partners (ADR 10), to reach the endpoint\nas a transfer would, step by step: name resolution, TCP, TLS (certificate and its expiry)\nor the SSH host key, authentication, listing the folder (a number of files, never their\nnames) and, with `write=true`, the right to write (a temporary file created then removed).\nThe steps are those of the connectors' answer, as is. A failed test is a 200 with `ok`\nfalse: the call worked, the endpoint did not. Errors are a code and a generic message, never\nwhat a server answered, and nothing secret. The test is in the audit log.\n\n`sftp-folder` (the SFTP gateway's folders) and `as2` cannot be tested: 422. So is an\nendpoint the connectors refuse to test (their 400): settings that do not fit its kind, or a\nsecret they may not read for a test, a variable neither their endpoints use nor with a\nprefix of `connectionTest.allowedEnvPrefixes`, or a file outside `connectionTest.allowedDirs`.\nWhen the connectors cannot be reached, answer late (12 seconds), or are not configured for\nit: 503.\n",
+        "x-libredi-role": "operator",
+        "parameters": [
+          {
+            "name": "environment",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,31}$"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "write",
+            "in": "query",
+            "description": "Also check the right to write. Not available for `http-webhook` and `mailbox`.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The test ran; `ok` says whether every step passed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EndpointTestResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
     "/mappings": {
       "get": {
         "operationId": "listMappings",
@@ -858,6 +915,9 @@ export const openapi: { readonly [key: string]: unknown } = {
         "summary": "Check a promotion without promoting",
         "description": "Runs the gate of the promotion (the fixtures of every mapping version of the flow, the\nfields of low confidence, the endpoints production needs) and answers its report, passed\nor not. Nothing changes.\n",
         "x-libredi-role": "admin",
+        "x-libredi-environments": [
+          "production"
+        ],
         "parameters": [
           {
             "name": "environment",
@@ -903,6 +963,9 @@ export const openapi: { readonly [key: string]: unknown } = {
         "summary": "Promote a flow to production",
         "description": "Runs the fixtures of every mapping version of the flow. If one fails, or a field has low\nconfidence, nothing changes and the answer is 422 with the report in `promotion`.\nOtherwise the versions are frozen (promoted) and the flow is copied to production, its\nendpoints found by name there: the production flow with the same partner, direction and\nmessage is replaced, or created.\n",
         "x-libredi-role": "admin",
+        "x-libredi-environments": [
+          "production"
+        ],
         "parameters": [
           {
             "name": "environment",
@@ -1262,6 +1325,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "summary": "List the audit log",
         "description": "Who changed what, when, newest first, a page at a time: tokens created and revoked,\nconfiguration changed, flows promoted (or refused), alert settings saved and tested, and\nevery call the MCP server made for an assistant (`mcp.call`: the route, its short\nparameters, the tool, the status). Entries never hold a secret or the content of a file.\nNothing writes to the log but the api itself.\n",
         "x-libredi-role": "admin",
+        "x-libredi-environment-filter": true,
         "parameters": [
           {
             "name": "action",
@@ -1603,6 +1667,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "id",
           "name",
           "role",
+          "environments",
           "createdAt",
           "expiresAt",
           "revokedAt"
@@ -1619,6 +1684,19 @@ export const openapi: { readonly [key: string]: unknown } = {
           },
           "role": {
             "$ref": "#/components/schemas/Role"
+          },
+          "environments": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 2,
+            "items": {
+              "type": "string",
+              "enum": [
+                "test",
+                "production"
+              ]
+            },
+            "description": "The environments the token acts on. A route of another environment (in its path, its\nquery or its body) answers 403, and a message of another environment is not found.\n"
           },
           "createdAt": {
             "type": "string",
@@ -1678,6 +1756,19 @@ export const openapi: { readonly [key: string]: unknown } = {
             "maximum": 3650,
             "default": 90,
             "description": "Lifetime of the token, 90 days unless a longer or shorter one is asked for."
+          },
+          "environments": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 2,
+            "items": {
+              "type": "string",
+              "enum": [
+                "test",
+                "production"
+              ]
+            },
+            "description": "The environments the token acts on: `test` only when left out, the least access. A\ntoken cannot give an environment it does not have itself (403).\n"
           }
         }
       },
@@ -2676,6 +2767,91 @@ export const openapi: { readonly [key: string]: unknown } = {
           }
         }
       },
+      "EndpointTestResult": {
+        "type": "object",
+        "description": "The answer of the connectors' `testEndpoint` (contracts/openapi/connectors.yaml), as is.",
+        "required": [
+          "ok",
+          "durationMs",
+          "steps"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "description": "Every step passed."
+          },
+          "durationMs": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "steps": {
+            "type": "array",
+            "description": "The steps run, in order; the test stops at the first that fails.",
+            "items": {
+              "$ref": "#/components/schemas/EndpointTestStep"
+            }
+          }
+        }
+      },
+      "EndpointTestStep": {
+        "type": "object",
+        "required": [
+          "step",
+          "ok",
+          "durationMs"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "step": {
+            "type": "string",
+            "enum": [
+              "dns",
+              "tcp",
+              "tls",
+              "ssh-host-key",
+              "authentication",
+              "list",
+              "write"
+            ]
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "durationMs": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "code": {
+            "type": "string",
+            "pattern": "^[A-Z][A-Z0-9_]{0,63}$",
+            "description": "Why the step failed, for a failed step."
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 300,
+            "description": "The failure in plain language, generic: never what a server answered."
+          },
+          "certificateNotAfter": {
+            "type": "string",
+            "format": "date-time",
+            "description": "For the tls step, when the server's certificate expires."
+          },
+          "daysLeft": {
+            "type": "integer",
+            "description": "For the tls step, whole days before the certificate expires."
+          },
+          "hostKeyFingerprint": {
+            "type": "string",
+            "description": "For the ssh-host-key step, the SHA-256 fingerprint the server presented."
+          },
+          "fileCount": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "For the list step, how many files the folder holds (never their names)."
+          }
+        }
+      },
       "AuditAction": {
         "type": "string",
         "enum": [
@@ -2685,6 +2861,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "partner.update",
           "endpoint.create",
           "endpoint.update",
+          "endpoint.test",
           "mapping.create",
           "mapping-version.create",
           "flow.create",

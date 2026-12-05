@@ -31,4 +31,4 @@ done
 port=$(docker port "$name" 5432/tcp | head -n 1 | sed 's/.*://')
 
 LIBREDI_TEST_DATABASE_URL="postgres://libredi:$password@127.0.0.1:$port/libredi" \
-  pnpm --filter @libredi/db test
+  pnpm --filter @libredi/db --filter @libredi/worker test
