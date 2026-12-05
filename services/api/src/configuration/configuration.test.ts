@@ -1,5 +1,5 @@
+import { memoryArchive, startReplica } from "@libredi/translator/testing";
 import { describe, expect, it, onTestFinished } from "vitest";
-import { memoryArchive, startReplica } from "../../../translator/src/testing.ts";
 import { buildApp } from "../app.ts";
 import { MemoryAuditLog } from "../audit/log.ts";
 import { InMemoryTokenRepository } from "../auth/repository.ts";
