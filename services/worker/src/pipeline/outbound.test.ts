@@ -1,0 +1,262 @@
+import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import type { PGlite } from "@electric-sql/pglite";
+import { corpusRegistries } from "@libredi/edifact/testing/corpus-registry";
+import { loadCsvFormat } from "@libredi/erp-formats";
+import { createQueue, type Job, type Outcome, processJobs, sendJob } from "@libredi/queue";
+import { databaseWithPgmq } from "@libredi/queue/testing";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { parse } from "yaml";
+import {
+  createPipeline,
+  DELIVER_QUEUE,
+  LocalTranslator,
+  MESSAGES_QUEUE,
+  MemoryArchive,
+  MemoryFlows,
+  MemoryMessageStore,
+  MemoryReferences,
+  type OutboundFlow,
+  pipelineJobs,
+} from "./index.ts";
+
+/*
+ * The outbound pipeline end to end on the reference flows csv-to-ordrsp and csv-to-desadv: the
+ * ERP file of each fixture becomes one interchange that is, byte for byte, the fixture's EDIFACT.
+ */
+
+const repo = new URL("../../../../", import.meta.url);
+const read = (path: string) => readFile(new URL(path, repo));
+const yaml = async (path: string) =>
+  parse(new TextDecoder().decode(await read(path))) as Record<string, unknown>;
+
+/** A reference flow as the worker sees it, read from examples/flows/<name>. */
+async function referenceFlow(
+  name: string,
+  type: string,
+): Promise<OutboundFlow & { fixture: Record<string, unknown> }> {
+  const folder = `examples/flows/${name}/`;
+  const settings = await yaml(`${folder}flow.yaml`);
+  const mappings = await Promise.all(
+    (settings["mappings"] as string[]).map(
+      async (file) =>
+        (await yaml(`${folder}${file}`)) as unknown as OutboundFlow["mappings"][number],
+    ),
+  );
+  // As the flow loader of the CLI reads it: the line break is named in the file.
+  const { lineBreak, ...envelope } = settings["envelope"] as Record<string, unknown>;
+  const breaks: Record<string, string> = { none: "", lf: "\n", crlf: "\r\n" };
+  return {
+    direction: "outbound",
+    id: name,
+    message: {
+      type,
+      version: "D",
+      release: "96A",
+      agency: "UN",
+      ...(settings["message"] as { associationCode: string }),
+    },
+    registries: corpusRegistries,
+    mappings,
+    format: loadCsvFormat(
+      await yaml(`${folder}${settings["format"] as string}`),
+    ) as OutboundFlow["format"],
+    envelope: {
+      ...envelope,
+      ...(lineBreak === undefined ? {} : { lineBreak: breaks[lineBreak as string] }),
+    } as unknown as OutboundFlow["envelope"],
+    endpoint: "distributor-sftp",
+    fixture: (settings["fixtures"] as Record<string, unknown>[])[0] as Record<string, unknown>,
+  };
+}
+
+let db: PGlite;
+let archive: MemoryArchive;
+let store: MemoryMessageStore;
+
+beforeEach(async () => {
+  db = await databaseWithPgmq();
+  await createQueue(db, MESSAGES_QUEUE);
+  await createQueue(db, DELIVER_QUEUE);
+  archive = new MemoryArchive();
+  store = new MemoryMessageStore();
+}, 20_000);
+afterEach(() => db.close());
+
+async function run(
+  flow: OutboundFlow,
+  references: MemoryReferences,
+  at: Date,
+  input: Uint8Array,
+  fileName: string,
+) {
+  const id = randomUUID();
+  const fileSha256 = await archive.put(input);
+  store.add({ id, environment: "test", flowId: flow.id, state: "received", fileSha256, fileName });
+  await sendJob(db, pipelineJobs, MESSAGES_QUEUE, {
+    type: "message.parse",
+    version: 1,
+    messageId: id,
+    environment: "test",
+    enqueuedAt: new Date().toISOString(),
+    payload: { fileSha256 },
+  });
+  const handler = createPipeline({
+    store,
+    archive,
+    translator: new LocalTranslator(archive),
+    flows: new MemoryFlows([flow]),
+    references,
+    now: () => at,
+    chainSteps: false, // one job per step, as these tests count them
+  });
+  const outcomes: Outcome[] = [];
+  for (let round = 0; round < 10; round++) {
+    const batch = await processJobs(db, pipelineJobs, MESSAGES_QUEUE, handler, { batch: 5 });
+    if (batch.length === 0) break;
+    outcomes.push(...batch);
+  }
+  return { id, outcomes };
+}
+
+const deliveries = async () =>
+  (
+    await db.query<{ message: Job }>(`SELECT message FROM pgmq.q_${DELIVER_QUEUE} ORDER BY msg_id`)
+  ).rows.map((row) => row.message);
+
+describe("the outbound pipeline of the worker", () => {
+  it.each([
+    ["csv-to-ordrsp", "ORDRSP"],
+    ["csv-to-desadv", "DESADV"],
+  ])(
+    "writes the EDIFACT of the reference flow %s, byte for byte, numbered and handed to the connectors",
+    async (name, type) => {
+      const flow = await referenceFlow(name, type);
+      const { fixture } = flow;
+      const reference = fixture["reference"] as string;
+      const references = new MemoryReferences({
+        prefix: "IC",
+        width: 6,
+        first: Number(reference.slice(2)),
+      });
+      const [fileName, path] = Object.entries(fixture["input"] as Record<string, string>)[0] as [
+        string,
+        string,
+      ];
+      const { id, outcomes } = await run(
+        flow,
+        references,
+        new Date(`${fixture["preparedAt"] as string}Z`),
+        new Uint8Array(await read(`examples/flows/${name}/${path}`)),
+        fileName,
+      );
+      expect(outcomes.map((outcome) => outcome.result)).toEqual(["done", "done", "done"]);
+      const [delivery, ...more] = await deliveries();
+      expect(more).toEqual([]);
+      expect(delivery).toMatchObject({
+        type: "transport.deliver",
+        messageId: id,
+        payload: {
+          endpoint: "distributor-sftp",
+          fileName: `${reference}.edi`,
+          contentType: "application/EDIFACT",
+        },
+      });
+      const edifact = await archive.get((delivery as Job).payload["archiveSha256"] as string);
+      expect(Buffer.from(edifact)).toEqual(
+        await read(`examples/flows/${name}/${fixture["expected"] as string}`),
+      );
+      expect(store.transitions.get(id)?.map((t) => `${t.from}>${t.to}`)).toEqual([
+        "received>parsed",
+        "parsed>validated",
+        "validated>mapped",
+      ]);
+    },
+  );
+
+  it("numbers the interchanges one after the other, and spends no number on a job delivered again", async () => {
+    const flow = await referenceFlow("csv-to-ordrsp", "ORDRSP");
+    const references = new MemoryReferences({ first: 900 });
+    const input = new Uint8Array(await read("examples/flows/csv-to-ordrsp/fixtures/ors-1000.csv"));
+    const at = new Date("2030-10-16T09:00Z");
+    const first = await run(flow, references, at, input, "order-confirmation.csv");
+    await run(flow, references, at, input, "order-confirmation.csv");
+    // The render job of the first message once more, as after a lease that ended after its commit.
+    await sendJob(db, pipelineJobs, MESSAGES_QUEUE, {
+      type: "message.render",
+      version: 1,
+      messageId: first.id,
+      environment: "test",
+      enqueuedAt: new Date().toISOString(),
+      payload: { outputs: [store.messages.get(first.id)?.fileSha256 as string] },
+    });
+    await run(flow, references, at, input, "order-confirmation.csv");
+    expect((await deliveries()).map((job) => job.payload["fileName"])).toEqual([
+      "IC000900.edi",
+      "IC000901.edi",
+      "IC000902.edi",
+    ]);
+  });
+
+  it("reads the ERP file of a one-file format whatever the name it was received under", async () => {
+    const flow = await referenceFlow("csv-to-ordrsp", "ORDRSP");
+    await run(
+      flow,
+      new MemoryReferences({ first: 900 }),
+      new Date("2030-10-16T09:00Z"),
+      new Uint8Array(await read("examples/flows/csv-to-ordrsp/fixtures/ors-1000.csv")),
+      "erp-export-2030-10-16.csv",
+    );
+    expect((await deliveries()).map((job) => job.payload["fileName"])).toEqual(["IC000900.edi"]);
+  });
+
+  it("fails an ERP file that cannot be read, at received", async () => {
+    const flow = await referenceFlow("csv-to-ordrsp", "ORDRSP");
+    const { id } = await run(
+      flow,
+      new MemoryReferences(),
+      new Date(),
+      new TextEncoder().encode("not;the;columns;of;the;format\n"),
+      "order-confirmation.csv",
+    );
+    const [transition] = store.transitions.get(id) ?? [];
+    expect(`${transition?.from}>${transition?.to}`).toBe("received>failed");
+    expect(transition?.error?.code).toBe("ERP_FILE_INVALID");
+    expect(await deliveries()).toEqual([]);
+  });
+
+  it("fails, before it leaves, an interchange that the registries refuse, and spends no number on it", async () => {
+    const flow = await referenceFlow("csv-to-ordrsp", "ORDRSP");
+    // A partner mapping that leaves out the mandatory BGM.
+    const partner = flow.mappings.at(-1) as OutboundFlow["mappings"][number];
+    const fields = { ...(partner.fields as Record<string, unknown>) };
+    delete fields["BGM"];
+    const broken = {
+      ...flow,
+      mappings: [...flow.mappings.slice(0, -1), { ...partner, fields }],
+    } as OutboundFlow;
+    const references = new MemoryReferences({ first: 1 });
+    const { id } = await run(
+      broken,
+      references,
+      new Date(),
+      new Uint8Array(await read("examples/flows/csv-to-ordrsp/fixtures/ors-1000.csv")),
+      "order-confirmation.csv",
+    );
+    const last = store.transitions.get(id)?.at(-1);
+    expect(`${last?.from}>${last?.to}`).toBe("mapped>failed");
+    expect(last?.error?.message).toMatch(
+      /^The EDIFACT file built is not valid|^The mapping gives what cannot be an EDIFACT message/,
+    );
+    expect(await deliveries()).toEqual([]);
+    // The next interchange that leaves gets the first number: no gap at the partner.
+    await run(
+      flow,
+      references,
+      new Date(),
+      new Uint8Array(await read("examples/flows/csv-to-ordrsp/fixtures/ors-1000.csv")),
+      "order-confirmation.csv",
+    );
+    expect((await deliveries()).map((job) => job.payload["fileName"])).toEqual(["IC000001.edi"]);
+  });
+});

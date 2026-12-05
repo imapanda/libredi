@@ -118,17 +118,13 @@ docker compose exec postgres psql -U libredi -d libredi -c "SELECT jsonb_pretty(
 changed, a folder that does not exist). Sending the job again before that only fills the queue
 again.
 
-> **Warning: look at the state of the message before sending a delivery again.** When a
-> delivery fails for good, the connectors report it and the worker moves the message to `failed`.
-> A delivery sent again from the dead-letter queue then reaches the ERP, but **the message stays
-> `failed`** (the worker applies a delivery only to a `mapped` message), and a later replay would
-> **deliver the file a second time**. So:
->
-> - the message is still **`mapped`** (the connector stopped before it could report, for
->   example): send the letter again, below;
-> - the message is **`failed`**: do not send the letter again. Fix the cause, then **replay the
->   message** ([below](#a-failed-message-and-replay)); the pipeline sends a new delivery, and the
->   state stays true. Delete the letter once the replay is delivered.
+> **The state of the message follows a delivery sent again.** When a delivery fails for good,
+> the connectors report it and the worker moves the message to `failed`. Once the cause is fixed,
+> send the letter again, below: when the connectors deliver the file, the worker moves the message
+> **`failed` → `delivered`**, and the audit log records it (`message.late-delivery`, ADR 12). Do
+> not also replay the message: a replay is a new message, with a new delivery of its own, and the
+> ERP would receive the file twice. Replay only to run the message again with other mapping
+> versions ([below](#a-failed-message-and-replay)).
 
 The state of the message of a letter (the database schema comes with #318):
 
@@ -169,10 +165,12 @@ segment and what to do (#335); the codes and what to do are in
 
 2. **Fix the cause**: the partner sends a corrected file (it arrives as a new message), or the
    mapping or the partner overrides are changed, tested (`libredi test`) and promoted.
-3. **Replay** the message with the current or a chosen mapping version: in review (#271). A replay
-   is recorded in the audit log, produces a new output with its own idempotency key (a corrected
-   file is delivered on purpose), and is refused for a message that is not failed. In production,
-   only promoted mapping versions can be chosen.
+3. **Replay** the message with the current or a chosen mapping version (#271; from the console,
+   #370). A replay is a **new message**, linked to the original, which keeps its state and history;
+   it is recorded in the audit log and delivered on purpose, with its own idempotency key. A failed,
+   delivered or acknowledged message can be replayed, not one still in progress. In production,
+   only promoted mapping versions can be chosen. A request repeated with the same Idempotency-Key
+   gives back the same replay.
 
 ## Backups and restore
 

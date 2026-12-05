@@ -12,12 +12,20 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@libredi/edifact": "workspace:*",
+    "@libredi/erp-formats": "workspace:*",
+    "@libredi/lifecycle": "workspace:*",
+    "@libredi/mapping": "workspace:*",
+    "@libredi/queue": "workspace:*",
     "@libredi/service-kit": "workspace:*"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "catalog:",
+    "@libredi/alerts": "workspace:*",
     "@types/node": "catalog:",
     "esbuild": "catalog:",
     "typescript": "catalog:",
-    "vitest": "catalog:"
+    "vitest": "catalog:",
+    "yaml": "catalog:"
   }
 }
