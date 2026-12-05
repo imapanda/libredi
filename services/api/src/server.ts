@@ -9,7 +9,9 @@ import { type FixtureRunner, PooledFixtureRunner } from "./configuration/mapping
 import { ConfigurationService } from "./configuration/service.ts";
 import { directoryArchive, TranslatorFixtureRunner } from "./configuration/translator.ts";
 import { endpointTesterFromEnv } from "./connectors/endpoint-test.ts";
+import { IntakeService } from "./messages/intake.ts";
 import { databaseCheck } from "./readiness.ts";
+import { type PostgresStorage, postgresStorage } from "./storage/postgres.ts";
 
 export { SERVICE } from "./app.ts";
 
@@ -65,9 +67,40 @@ export async function createApiServer(
     redact: ["req.headers.authorization", "req.headers.cookie"],
   },
 ): Promise<ApiServer> {
-  // In memory until the PostgreSQL repository arrives with the M3 schema: tokens created through
-  // the API last until the process stops, LIBREDI_ADMIN_TOKEN is registered again at each start.
-  const tokens = new TokenService(new InMemoryTokenRepository());
+  // On PostgreSQL and the shared archive folder when LIBREDI_DATABASE_URL is set; in memory
+  // otherwise: tokens and messages then last until the process stops.
+  const databaseUrl = env["LIBREDI_DATABASE_URL"];
+  const storage: PostgresStorage | undefined =
+    databaseUrl === undefined || databaseUrl === ""
+      ? undefined
+      : await postgresStorage(
+          databaseUrl,
+          env["LIBREDI_ARCHIVE_DIR"] || "/var/lib/libredi/archive",
+        );
+  // The bundle of the image places the worker of the mapping pool next to main.js; from source,
+  // the pool finds its own.
+  const bundledWorker = new URL("./mapping-worker.js", import.meta.url);
+  const fixtures = fixtureRunner(env, bundledWorker);
+  const configuration = new ConfigurationService({ fixtures });
+  const tokens = new TokenService(storage?.tokens ?? new InMemoryTokenRepository());
+  const intake =
+    storage === undefined
+      ? undefined
+      : new IntakeService({
+          archive: storage.archive,
+          duplicates: storage.duplicates,
+          messages: storage.messages,
+          queue: storage.queue,
+          // The direction and the partner of a file, from the endpoint it came through (#326).
+          // The configuration is still in memory (no ConfigurationRepository on PostgreSQL yet):
+          // an endpoint made in the console is there, one made by a migration or a script is in
+          // api.endpoints. Both are read, the configuration first.
+          endpoints: {
+            endpoint: async (environment, endpointId) =>
+              (await configuration.endpoint(environment, endpointId)) ??
+              (await storage.endpoints.endpoint(environment, endpointId)),
+          },
+        });
   const adminToken = env["LIBREDI_ADMIN_TOKEN"];
   if (adminToken !== undefined && adminToken !== "") {
     try {
@@ -77,18 +110,14 @@ export async function createApiServer(
     }
   }
   const shutdown = new ShutdownSignal();
-  // The bundle of the image places the worker of the mapping pool next to main.js; from source,
-  // the pool finds its own.
-  const bundledWorker = new URL("./mapping-worker.js", import.meta.url);
-  const fixtures = fixtureRunner(env, bundledWorker);
-  const configuration = new ConfigurationService({ fixtures });
   const app = buildApp({
     logger,
     shutdown,
     tokens,
-    configuration,
     endpointTester: endpointTesterFromEnv(env),
     readiness: { database: databaseCheck(env) },
+    ...(intake === undefined ? {} : { intake }),
+    configuration,
   });
   await app.ready();
   if (!(await tokens.hasActiveAdmin())) {
@@ -97,6 +126,9 @@ export async function createApiServer(
   return {
     server: app.server,
     beginShutdown: () => shutdown.begin(),
-    close: () => app.close(),
+    close: async () => {
+      await app.close();
+      await storage?.close();
+    },
   };
 }
