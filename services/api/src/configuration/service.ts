@@ -347,7 +347,10 @@ export class ConfigurationService {
     }
     const found = await this.getVersion(mappingId, version);
     if (this.#fixtures.runInput === undefined) {
-      throw new ConfigurationError(503, "This api cannot run mappings.");
+      throw new ConfigurationError(
+        503,
+        "This api runs mappings in the translator (TRANSLATOR_URL), which does not run a single input yet: try the mapping with the local `libredi` CLI, or without TRANSLATOR_URL.",
+      );
     }
     return this.#fixtures.runInput(found.document, input);
   }

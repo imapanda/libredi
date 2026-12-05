@@ -643,7 +643,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "configuration"
         ],
         "summary": "Run a mapping version on an input in test",
-        "description": "Runs one version of a mapping on the input given, in the workers of the mapping pool, which\nstop a run that loops or fills its memory, and answers its output, or the code, field and\nmessage of what stopped it. A test environment only (409 in production); nothing is stored\nor sent, and the audit log keeps the outcome, not the input or the output.\n",
+        "description": "Runs one version of a mapping on the input given, in the workers of the mapping pool, which\nstop a run that loops or fills its memory, and answers its output, or the code, field and\nmessage of what stopped it. A test environment only (409 in production); nothing is stored\nor sent, and the audit log keeps the outcome, not the input or the output. When the api\nruns mappings in the translator (`TRANSLATOR_URL`), which does not run a single input yet:\n503, saying so.\n",
         "x-libredi-role": "operator",
         "parameters": [
           {

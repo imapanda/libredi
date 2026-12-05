@@ -445,7 +445,9 @@ paths:
         Runs one version of a mapping on the input given, in the workers of the mapping pool, which
         stop a run that loops or fills its memory, and answers its output, or the code, field and
         message of what stopped it. A test environment only (409 in production); nothing is stored
-        or sent, and the audit log keeps the outcome, not the input or the output.
+        or sent, and the audit log keeps the outcome, not the input or the output. When the api
+        runs mappings in the translator (`TRANSLATOR_URL`), which does not run a single input yet:
+        503, saying so.
       x-libredi-role: operator
       parameters:
         - name: environment
