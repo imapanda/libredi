@@ -105,7 +105,8 @@ CREATE ROLE libredi_api_login LOGIN PASSWORD '$E2E_PASSWORD' IN ROLE libredi_api
 CREATE ROLE libredi_worker_login LOGIN PASSWORD '$E2E_PASSWORD' IN ROLE libredi_worker;
 CREATE ROLE libredi_connectors_login LOGIN PASSWORD '$E2E_PASSWORD' IN ROLE libredi_connectors;
 INSERT INTO api.environments (key, name) VALUES ('test', 'Test');
-INSERT INTO api.partners (name) VALUES ('Sample Retail');
+-- A partner belongs to one environment.
+INSERT INTO api.partners (environment_id, name) VALUES (1, 'Sample Retail');
 INSERT INTO api.endpoints (environment_id, partner_id, name, kind) VALUES
   (1, 1, 'partner-drop', 'local-folder'),
   (1, NULL, 'erp-despatch', 'local-folder'),
