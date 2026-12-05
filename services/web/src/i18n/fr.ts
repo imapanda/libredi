@@ -84,6 +84,8 @@ export const fr: Messages = {
   "partners.loading": "Chargement des partenaires…",
   "partners.error": "Les partenaires n’ont pas pu être chargés.",
   "partners.empty": "Aucun partenaire pour l’instant.",
+  "partners.environmentHint":
+    "Chaque environnement a ses propres partenaires, car leurs identifiants décident de qui vient un fichier. Un partenaire arrive en production avec la promotion d’un flux.",
   "partners.column.name": "Nom",
   "partners.column.identifiers": "Identifiants",
   "partners.column.status": "État",
@@ -214,6 +216,8 @@ export const fr: Messages = {
   "promotion.no": "non",
   "promotion.newInProduction":
     "Ce flux n’est pas encore en production\u00A0: la promotion le crée.",
+  "promotion.partnerCopied":
+    "La production n’a pas encore de partenaire nommé «\u00A0{name}\u00A0»\u00A0: la promotion l’y copie, avec ses identifiants.",
   "promotion.noChange": "La production a déjà ce flux tel qu’il est en test.",
   "promotion.changes": "{count} différences avec la production.",
   "promotion.diffCaption": "Différences entre le test et la production",

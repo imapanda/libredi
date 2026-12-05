@@ -105,6 +105,7 @@ export const PartnerIdentifier = z.strictObject({
 });
 export const Partner = z.strictObject({
   id: z.string(),
+  environment: z.string(),
   name: z.string(),
   active: z.boolean(),
   identifiers: z.array(PartnerIdentifier),

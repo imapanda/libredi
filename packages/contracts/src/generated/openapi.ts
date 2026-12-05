@@ -292,17 +292,29 @@ export const openapi: { readonly [key: string]: unknown } = {
         }
       }
     },
-    "/partners": {
+    "/environments/{environment}/partners": {
       "get": {
         "operationId": "listPartners",
         "tags": [
           "configuration"
         ],
-        "summary": "List the partners",
+        "summary": "List the partners of an environment",
+        "description": "A partner belongs to one environment: its identifiers decide which partner a file comes\nfrom, so test and production never share one. The same partner in both is two partners\nwith the same name.\n",
         "x-libredi-role": "viewer",
+        "parameters": [
+          {
+            "name": "environment",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,31}$"
+            }
+          }
+        ],
         "responses": {
           "200": {
-            "description": "Every partner, by name.",
+            "description": "The partners of the environment, by name.",
             "content": {
               "application/json": {
                 "schema": {
@@ -321,9 +333,20 @@ export const openapi: { readonly [key: string]: unknown } = {
         "tags": [
           "configuration"
         ],
-        "summary": "Create a partner",
-        "description": "A partner is the same in every environment. An identifier names one partner only (409 otherwise).\n",
+        "summary": "Create a partner in an environment",
+        "description": "A name is unique in an environment, and an identifier names one partner of an environment\nonly (409 otherwise); the same identifier may name a partner in test and one in production.\nA partner usually reaches production by the promotion of a flow, which copies it there.\n",
         "x-libredi-role": "admin",
+        "parameters": [
+          {
+            "name": "environment",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,31}$"
+            }
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -351,16 +374,25 @@ export const openapi: { readonly [key: string]: unknown } = {
         }
       }
     },
-    "/partners/{id}": {
+    "/environments/{environment}/partners/{id}": {
       "patch": {
         "operationId": "updatePartner",
         "tags": [
           "configuration"
         ],
-        "summary": "Change a partner",
-        "description": "Identifiers, when given, replace the current ones. A partner is deactivated, never deleted:\nmessages refer to it.\n",
+        "summary": "Change a partner of an environment",
+        "description": "Identifiers, when given, replace the current ones. A partner is deactivated, never deleted:\nmessages refer to it. A partner of another environment is not found (404).\n",
         "x-libredi-role": "admin",
         "parameters": [
+          {
+            "name": "environment",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,31}$"
+            }
+          },
           {
             "name": "id",
             "in": "path",
@@ -1024,7 +1056,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "configuration"
         ],
         "summary": "Check a promotion without promoting",
-        "description": "Runs the gate of the promotion (the fixtures of every mapping version of the flow, the\nfields of low confidence, the endpoints production needs) and answers its report, passed\nor not. Nothing changes.\n",
+        "description": "Runs the gate of the promotion (the fixtures of every mapping version of the flow, the\nfields of low confidence, the endpoints production needs, the partner it would copy there)\nand answers its report, passed or not. Nothing changes.\n",
         "x-libredi-role": "admin",
         "x-libredi-environments": [
           "production"
@@ -1072,7 +1104,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "configuration"
         ],
         "summary": "Promote a flow to production",
-        "description": "Runs the fixtures of every mapping version of the flow. If one fails, or a field has low\nconfidence, nothing changes and the answer is 422 with the report in `promotion`.\nOtherwise the versions are frozen (promoted) and the flow is copied to production, its\nendpoints found by name there: the production flow with the same partner, direction and\nmessage is replaced, or created.\n",
+        "description": "Runs the fixtures of every mapping version of the flow. If one fails, or a field has low\nconfidence, nothing changes and the answer is 422 with the report in `promotion`.\nOtherwise the versions are frozen (promoted) and the flow is copied to production, its\nendpoints and partner found by name there: the production flow with the same partner,\ndirection and message is replaced, or created. A partner production does not have yet is\ncopied there with its identifiers, unless one of them names another partner of production\n(422).\n",
         "x-libredi-role": "admin",
         "x-libredi-environments": [
           "production"
@@ -1973,6 +2005,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "type": "object",
         "required": [
           "id",
+          "environment",
           "name",
           "active",
           "identifiers",
@@ -1983,6 +2016,10 @@ export const openapi: { readonly [key: string]: unknown } = {
         "properties": {
           "id": {
             "type": "string"
+          },
+          "environment": {
+            "type": "string",
+            "description": "The environment the partner belongs to."
           },
           "name": {
             "type": "string"

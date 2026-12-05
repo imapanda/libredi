@@ -44,6 +44,12 @@ export interface LibrediApi {
   checkFlowPromotion(input: { params: { environment: string; id: string } }, options?: CallOptions): Promise<Schemas["PromotionReport"]>;
   /** Run a mapping version on an input in test. */
   runMappingVersion(input: { params: { environment: string; id: string; version: string }; body: Schemas["MappingRunInput"] }, options?: CallOptions): Promise<Schemas["MappingRunResult"]>;
+  /** List the partners of an environment. */
+  listPartners(input: { params: { environment: string } }, options?: CallOptions): Promise<Schemas["PartnerList"]>;
+  /** Create a partner in an environment. */
+  createPartner(input: { params: { environment: string }; body: Schemas["NewPartner"] }, options?: CallOptions): Promise<Schemas["Partner"]>;
+  /** Change a partner of an environment. */
+  updatePartner(input: { params: { environment: string; id: string }; body: Schemas["PartnerUpdate"] }, options?: CallOptions): Promise<Schemas["Partner"]>;
   /** Validate a sample file in test. */
   validateSample(input: { params: { environment: string }; body: Schemas["SampleToValidate"] }, options?: CallOptions): Promise<Schemas["SampleValidationResult"]>;
   /** Liveness of the process. */
@@ -70,12 +76,6 @@ export interface LibrediApi {
   getMessageContent(input: { params: { id: string } }, options?: CallOptions): Promise<Uint8Array<ArrayBuffer>>;
   /** This OpenAPI document. */
   getOpenApi(options?: CallOptions): Promise<{ readonly [key: string]: unknown }>;
-  /** List the partners. */
-  listPartners(options?: CallOptions): Promise<Schemas["PartnerList"]>;
-  /** Create a partner. */
-  createPartner(input: { body: Schemas["NewPartner"] }, options?: CallOptions): Promise<Schemas["Partner"]>;
-  /** Change a partner. */
-  updatePartner(input: { params: { id: string }; body: Schemas["PartnerUpdate"] }, options?: CallOptions): Promise<Schemas["Partner"]>;
   /** Readiness to serve requests. */
   getReadiness(options?: CallOptions): Promise<Schemas["Readiness"]>;
   /** List the API tokens. */
@@ -106,6 +106,9 @@ export function bindOperations(transport: Transport): LibrediApi {
     promoteFlow: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/flows/{id}/promotion", statuses: [200] }, input, options),
     checkFlowPromotion: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/flows/{id}/promotion/check", statuses: [200] }, input, options),
     runMappingVersion: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/mappings/{id}/versions/{version}/run", statuses: [200] }, input, options),
+    listPartners: (input, options) => transport.call({ method: "GET", path: "/environments/{environment}/partners", statuses: [200] }, input, options),
+    createPartner: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/partners", statuses: [201] }, input, options),
+    updatePartner: (input, options) => transport.call({ method: "PATCH", path: "/environments/{environment}/partners/{id}", statuses: [200] }, input, options),
     validateSample: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/samples/validate", statuses: [200] }, input, options),
     getHealth: (options) => transport.call({ method: "GET", path: "/healthz", statuses: [200] }, undefined, options),
     listMappings: (options) => transport.call({ method: "GET", path: "/mappings", statuses: [200] }, undefined, options),
@@ -119,9 +122,6 @@ export function bindOperations(transport: Transport): LibrediApi {
     getMessage: (input, options) => transport.call({ method: "GET", path: "/messages/{id}", statuses: [200] }, input, options),
     getMessageContent: (input, options) => transport.call({ method: "GET", path: "/messages/{id}/content", statuses: [200], result: "binary" }, input, options),
     getOpenApi: (options) => transport.call({ method: "GET", path: "/openapi.json", statuses: [200] }, undefined, options),
-    listPartners: (options) => transport.call({ method: "GET", path: "/partners", statuses: [200] }, undefined, options),
-    createPartner: (input, options) => transport.call({ method: "POST", path: "/partners", statuses: [201] }, input, options),
-    updatePartner: (input, options) => transport.call({ method: "PATCH", path: "/partners/{id}", statuses: [200] }, input, options),
     getReadiness: (options) => transport.call({ method: "GET", path: "/readyz", statuses: [200, 503] }, undefined, options),
     listTokens: (options) => transport.call({ method: "GET", path: "/tokens", statuses: [200] }, undefined, options),
     createToken: (input, options) => transport.call({ method: "POST", path: "/tokens", statuses: [201] }, input, options),

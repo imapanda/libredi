@@ -82,6 +82,8 @@ export const en = {
   "partners.loading": "Loading partners…",
   "partners.error": "The partners could not be loaded.",
   "partners.empty": "No partner yet.",
+  "partners.environmentHint":
+    "Each environment has its own partners, since their identifiers decide which partner a file comes from. A partner reaches production with the promotion of a flow.",
   "partners.column.name": "Name",
   "partners.column.identifiers": "Identifiers",
   "partners.column.status": "Status",
@@ -208,6 +210,8 @@ export const en = {
   "promotion.yes": "yes",
   "promotion.no": "no",
   "promotion.newInProduction": "This flow is not in production yet: the promotion creates it.",
+  "promotion.partnerCopied":
+    "Production has no partner named “{name}” yet: the promotion copies it there, with its identifiers.",
   "promotion.noChange": "Production already has this flow as it is in test.",
   "promotion.changes": "{count} differences with production.",
   "promotion.diffCaption": "Differences between test and production",
