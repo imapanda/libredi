@@ -1,0 +1,36 @@
+# Compares the EDIFACT engine with StAEDI, an independent EDIFACT reader in Java (#53): the corpus,
+# the fixtures of the reference flows and the interchanges Libredi builds are read by both, and a
+# difference that packages/edifact/oracle/known-differences.json does not explain fails the run.
+# Every night and on demand only: it is not part of the checks of a pull request, so it neither
+# slows them down nor needs the JDK image on their runners. A failure is the signal to look at what
+# changed in the engine or the corpus since the last green night. The table goes to the summary of
+# the run. See docs/ci-cd.md and scripts/staedi-oracle.sh.
+name: StAEDI oracle
+
+on:
+  schedule:
+    - cron: "17 3 * * *" # every night at 03:17 UTC
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: true
+
+jobs:
+  oracle:
+    name: EDIFACT engine against StAEDI
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+      - name: Compare the engine with StAEDI
+        run: scripts/staedi-oracle.sh

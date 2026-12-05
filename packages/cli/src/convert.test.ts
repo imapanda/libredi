@@ -134,7 +134,7 @@ describe("libredi convert", () => {
     expect([split.status, split.err]).toEqual([0, ""]);
     const text = Buffer.from(split.bytes).toString("latin1");
     expect(text).toContain(
-      "CPS+1'PAC+1++PX'PCI+33E'GIN+BJ+395200000000000012'LIN+1++9520000010010:EN'QTY+12:40:PCE'".replaceAll(
+      "CPS+1'PAC+1++PX'PCI+30'GIN+BJ+395200000000000012'LIN+1++9520000010010:EN'QTY+12:40:PCE'".replaceAll(
         "'",
         "'\n",
       ),
@@ -184,7 +184,7 @@ describe("libredi convert", () => {
     const ran = await convert(`${ORDRSP}fixtures/ors-1000.csv`, "--flow", path, "--reference", "R");
     expect(ran.status).toBe(1);
     expect(ran.err).toBe(
-      `libredi: The mapping "Canonical order response to the distributor's ORDRSP (EDIFACT D.96A)" failed: EXPRESSION_FAILED in BGM.e2.c1: no number (D3137)\n`,
+      `libredi: The mapping "Canonical order response to the distributor's ORDRSP (EDIFACT D.96A)" failed: EXPRESSION_FAILED in BGM.e2: no number (D3137)\n`,
     );
   });
 

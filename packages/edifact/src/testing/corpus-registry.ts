@@ -10,7 +10,11 @@ import type { DataElementView, NodeView, PositionView, RegistryView } from "../r
  * gives (see registry.real.test.ts).
  *
  * The tags of data elements, composites and segments are the identifiers that ISO 9735 and the
- * corpus use, because the positions of an error are given in them.
+ * corpus use, because the positions of an error are given in them. So are, for each directory,
+ * the group numbers of the messages and whether a position is a simple element or a composite
+ * (ADR 7, as decided on 2026-12-04): a mapping names them in its paths (`SG25.LIN.e1`, `BGM.e2`),
+ * so a reference flow tested against this registry must also run against the real directory.
+ * Names, lengths, repetitions and codes stay invented.
  */
 
 const element = (
@@ -144,9 +148,15 @@ const composites: RegistryView["composites"] = {
   C509: { name: "Test price information", components: [M("5125"), C("5118"), C("5375")] },
 };
 
+type Release = "96A" | "01B";
+
 // Only the elements the samples fill, up to the last one they fill.
-const segments: RegistryView["segments"] = {
-  BGM: { name: "Test beginning of message", elements: [C("C002"), C("C106"), C("1225")] },
+const segments = (release: Release): RegistryView["segments"] => ({
+  BGM: {
+    name: "Test beginning of message",
+    // The document number: a simple element in D.96A, a composite from D.97A on.
+    elements: [C("C002"), C(release === "96A" ? "1004" : "C106"), C("1225")],
+  },
   CNT: { name: "Test control total", elements: [M("C270")] },
   // The communication number may repeat, as in D.01B: the syntax 4 sample repeats it.
   COM: { name: "Test communication", elements: [M("C076", SEGMENTS)] },
@@ -182,7 +192,7 @@ const segments: RegistryView["segments"] = {
   QTY: { name: "Test quantity", elements: [M("C186")] },
   RFF: { name: "Test reference", elements: [M("C506")] },
   UNS: { name: "Test section control", elements: [M("0081")] },
-};
+});
 
 const codeLists: RegistryView["codeLists"] = {
   "3035": {
@@ -196,7 +206,9 @@ const codeLists: RegistryView["codeLists"] = {
 };
 
 const header = [seg("BGM", "M"), seg("DTM", "C", SEGMENTS)];
-const parties = [group("SG2", "NAD", GROUPS, [group("SG3", "RFF", GROUPS)])];
+const parties = (nad: string, rff: string) => [
+  group(nad, "NAD", GROUPS, [group(rff, "RFF", GROUPS)]),
+];
 // In an ORDERS, a party may give a contact and its communication numbers (CTA, COM), as the
 // directories have them.
 const orderParties = [
@@ -207,57 +219,67 @@ const orderParties = [
 ];
 const trailer = [seg("UNS", "M"), seg("CNT", "C", SEGMENTS)];
 
-const messages: RegistryView["messages"] = {
-  ORDERS: {
-    nodes: [
-      ...header,
-      seg("FTX", "C", SEGMENTS),
-      group("SG1", "RFF", GROUPS, [seg("DTM", "C", SEGMENTS)]),
-      ...orderParties,
-      group("SG7", "CUX", GROUPS, [seg("DTM", "C", SEGMENTS)]),
-      group("SG28", "LIN", GROUPS, [
-        seg("PIA", "C", SEGMENTS),
-        seg("IMD", "C", SEGMENTS),
-        seg("QTY", "C", SEGMENTS),
-        seg("PRI", "C", SEGMENTS),
-      ]),
-      ...trailer,
-    ],
-  },
-  ORDRSP: {
-    nodes: [
-      ...header,
-      group("SG1", "RFF", GROUPS, [seg("DTM", "C", SEGMENTS)]),
-      ...parties,
-      group("SG27", "LIN", GROUPS, [seg("QTY", "C", SEGMENTS), seg("PRI", "C", SEGMENTS)]),
-      ...trailer,
-    ],
-  },
-  DESADV: {
-    nodes: [
-      seg("BGM", "M"),
-      seg("DTM", "C", SEGMENTS),
-      group("SG1", "RFF", GROUPS),
-      ...parties,
-      // The free text of a DESADV is that of a level of the hierarchy, after its CPS.
-      group("SG10", "CPS", GROUPS, [
+// The group numbers are those of each directory, as a mapping names them in its paths: SG25 and
+// SG28 for the line and its price in the ORDERS of D.96A, SG28 and SG32 in that of D.01B, and so on.
+const messages = (release: Release): RegistryView["messages"] => {
+  const d96a = release === "96A";
+  return {
+    ORDERS: {
+      nodes: [
+        ...header,
         seg("FTX", "C", SEGMENTS),
-        group("SG11", "PAC", GROUPS, [group("SG13", "PCI", GROUPS, [seg("GIN", "C", SEGMENTS)])]),
-        group("SG15", "LIN", GROUPS, [seg("QTY", "C", SEGMENTS), seg("GIN", "C", SEGMENTS)]),
-      ]),
-      seg("CNT", "C", SEGMENTS),
-    ],
-  },
+        group("SG1", "RFF", GROUPS, [seg("DTM", "C", SEGMENTS)]),
+        ...orderParties,
+        group("SG7", "CUX", GROUPS, [seg("DTM", "C", SEGMENTS)]),
+        group(d96a ? "SG25" : "SG28", "LIN", GROUPS, [
+          seg("PIA", "C", SEGMENTS),
+          seg("IMD", "C", SEGMENTS),
+          seg("QTY", "C", SEGMENTS),
+          group(d96a ? "SG28" : "SG32", "PRI", GROUPS),
+        ]),
+        ...trailer,
+      ],
+    },
+    ORDRSP: {
+      nodes: [
+        ...header,
+        group("SG1", "RFF", GROUPS, [seg("DTM", "C", SEGMENTS)]),
+        ...parties("SG3", "SG4"),
+        group("SG26", "LIN", GROUPS, [seg("QTY", "C", SEGMENTS), group("SG30", "PRI", GROUPS)]),
+        ...trailer,
+      ],
+    },
+    DESADV: {
+      nodes: [
+        seg("BGM", "M"),
+        seg("DTM", "C", SEGMENTS),
+        group("SG1", "RFF", GROUPS),
+        ...parties("SG2", "SG3"),
+        // The free text of a DESADV is that of a level of the hierarchy, after its CPS.
+        group("SG10", "CPS", GROUPS, [
+          seg("FTX", "C", SEGMENTS),
+          group("SG11", "PAC", GROUPS, [
+            group("SG13", "PCI", GROUPS, [group(d96a ? "SG14" : "SG15", "GIN", GROUPS)]),
+          ]),
+          group(d96a ? "SG15" : "SG17", "LIN", GROUPS, [
+            seg("QTY", "C", SEGMENTS),
+            seg("GIN", "C", SEGMENTS),
+          ]),
+        ]),
+        seg("CNT", "C", SEGMENTS),
+      ],
+    },
+  };
 };
 
-function registry(release: "96A" | "01B"): RegistryView {
+function registry(release: Release): RegistryView {
   return {
     directory: { agency: "UN", version: "D", release },
     dataElements,
     composites,
-    segments,
+    segments: segments(release),
     codeLists,
-    messages,
+    messages: messages(release),
   };
 }
 

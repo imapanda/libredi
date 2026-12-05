@@ -77,13 +77,14 @@ describe("readMessage", () => {
       associationCode: "LBR001",
     });
     // A composite is an object of components, a simple element a string.
-    expect(document["BGM"]).toEqual({ e1: { c1: "231" }, e2: { c1: "ORS-0100" }, e3: "29" });
+    // In D.96A the document number of BGM is a simple element; it is a composite from D.97A on.
+    expect(document["BGM"]).toEqual({ e1: { c1: "231" }, e2: "ORS-0100", e3: "29" });
     expect(document["DTM"]).toEqual([
       { e1: { c1: "137", c2: "20301016", c3: "102" } },
       { e1: { c1: "2", c2: "20301022", c3: "102" } },
     ]);
     // A group occurrence holds its trigger; empty components and elements are left out.
-    expect((document["SG2"] as MessageDocument[])[0]).toEqual({
+    expect((document["SG3"] as MessageDocument[])[0]).toEqual({
       NAD: {
         e1: "BY",
         e2: { c1: "9520000000011", c3: "9" },
@@ -94,10 +95,12 @@ describe("readMessage", () => {
         e9: "FR",
       },
     });
-    expect((document["SG27"] as MessageDocument[])[1]).toEqual({
+    // The group numbers are those of the directory: in the ORDRSP of D.96A, SG26 for the line and
+    // SG30, inside it, for its price.
+    expect((document["SG26"] as MessageDocument[])[1]).toEqual({
       LIN: { e1: "2", e2: "5", e3: { c1: "9520000010027", c2: "EN" } },
       QTY: [{ e1: { c1: "21", c2: "24", c3: "PCE" } }, { e1: { c1: "113", c2: "24", c3: "PCE" } }],
-      PRI: [{ e1: { c1: "AAA", c2: "2.50" } }],
+      SG30: [{ PRI: { e1: { c1: "AAA", c2: "2.50" } } }],
     });
     expect(document["UNS"]).toEqual({ e1: "S" });
   });
@@ -112,7 +115,7 @@ describe("readMessage", () => {
     ]);
     expect(packages[1]).toMatchObject({
       CPS: { e1: "2", e2: "1" },
-      SG15: [{ LIN: { e1: "1", e3: { c1: "9520000010010", c2: "EN" } } }],
+      SG17: [{ LIN: { e1: "1", e3: { c1: "9520000010010", c2: "EN" } } }],
     });
     // The communication number of COM may repeat: an array, one object per repetition.
     const [orders] = messagesOf(readSample("valid", "orders-d01b-s4-unoc-repetition-separator"));
@@ -191,7 +194,7 @@ describe("buildInterchange", () => {
 
   it("writes the envelope from the settings, with the counts and the references", () => {
     const document = {
-      BGM: { e1: { c1: "231" }, e2: { c1: "ORS-1" }, e3: "29" },
+      BGM: { e1: { c1: "231" }, e2: "ORS-1", e3: "29" },
       UNS: { e1: "S" },
     };
     expect(
@@ -225,14 +228,14 @@ describe("buildInterchange", () => {
   it("orders the segments as the structure does, whatever the order of the properties", () => {
     const document = {
       UNS: { e1: "S" },
-      SG27: [
+      SG26: [
         {
-          PRI: { e1: { c1: "AAA", c2: "1.00" } },
+          SG30: { PRI: { e1: { c1: "AAA", c2: "1.00" } } },
           QTY: { e1: { c1: "21", c2: "1" } },
           LIN: { e1: 1 },
         },
       ],
-      SG2: { NAD: { e1: "BY", e2: { c1: "9520000000011", c3: "9" } } },
+      SG3: { NAD: { e1: "BY", e2: { c1: "9520000000011", c3: "9" } } },
       BGM: { e1: { c1: "231" } },
     };
     const written = built([{ ...message("ORDRSP", document), associationCode: "EAN005" }], {
@@ -279,13 +282,13 @@ describe("buildInterchange", () => {
 
   it("writes numbers with the decimal mark of the envelope, and reads them back with a point", () => {
     const document = {
-      BGM: { e1: { c1: "220" }, e2: { c1: "PO-0042" } },
-      SG28: [
+      BGM: { e1: { c1: "220" }, e2: "PO-0042" },
+      SG25: [
         {
           LIN: { e1: "1" },
           IMD: [{ e1: "F", e3: { c4: "BISCUITS, 200G" } }],
           QTY: [{ e1: { c1: "21", c2: "12.5", c3: "KGM" } }],
-          PRI: [{ e1: { c1: "AAA", c2: "-1.25" } }],
+          SG28: [{ PRI: { e1: { c1: "AAA", c2: "-1.25" } } }],
         },
       ],
       UNS: { e1: "S" },
@@ -307,9 +310,9 @@ describe("buildInterchange", () => {
 
     const [read] = messagesOf(encode(written));
     const back = readMessage(read as Message, corpusRegistries) as Record<string, unknown>;
-    const line = (back["SG28"] as Record<string, unknown>[])[0] as Record<string, unknown>;
+    const line = (back["SG25"] as Record<string, unknown>[])[0] as Record<string, unknown>;
     expect(line["QTY"]).toEqual([{ e1: { c1: "21", c2: "12.5", c3: "KGM" } }]);
-    expect(line["PRI"]).toEqual([{ e1: { c1: "AAA", c2: "-1.25" } }]);
+    expect(line["SG28"]).toEqual([{ PRI: { e1: { c1: "AAA", c2: "-1.25" } } }]);
     expect(line["IMD"]).toEqual([{ e1: "F", e3: { c4: "BISCUITS, 200G" } }]);
     // With a point as decimal mark, nothing changes.
     expect(built([message("ORDERS", document)])).toContain("PRI+AAA:-1.25'");
@@ -379,9 +382,9 @@ describe("buildInterchange", () => {
     const lines = Array.from({ length: 50_000 }, (_, i) => ({
       LIN: { e1: String(i + 1) },
       QTY: { e1: { c1: "21", c2: "1" } },
-      PRI: { e1: { c1: "AAA", c2: "1.00" } },
+      SG30: { PRI: { e1: { c1: "AAA", c2: "1.00" } } },
     }));
-    const data = buildInterchange(ENVELOPE, [message("ORDRSP", { SG27: lines })], corpusRegistries);
+    const data = buildInterchange(ENVELOPE, [message("ORDRSP", { SG26: lines })], corpusRegistries);
     expect(data.segments.length).toBe(150_004);
     expect(data.segments.at(-2)).toEqual({ tag: "UNT", elements: ["150002", "1"] });
   });
@@ -389,7 +392,7 @@ describe("buildInterchange", () => {
   it("leaves out empty values, as readMessage does", () => {
     const document = {
       BGM: { e1: { c1: "231" }, e3: "" },
-      SG27: [{ LIN: { e1: "1", e3: { c1: "", c2: "" } } }],
+      SG26: [{ LIN: { e1: "1", e3: { c1: "", c2: "" } } }],
       UNS: { e1: "S" },
     };
     expect(built([message("ORDRSP", document)])).toContain("BGM+231'LIN+1'UNS+S'");
@@ -417,9 +420,9 @@ describe("buildInterchange", () => {
     ["a number with decimals", { BGM: { e3: 1.5 } }, "INVALID_VALUE", "BGM.e3"],
     [
       "a group without its trigger",
-      { SG27: [{ QTY: { e1: { c1: "21" } } }] },
+      { SG26: [{ QTY: { e1: { c1: "21" } } }] },
       "MISSING_TRIGGER",
-      "SG27[0]",
+      "SG26[0]",
     ],
     ["a segment that is not an object", { UNS: "S" }, "INVALID_VALUE", "UNS"],
     ["a date for a segment", { UNS: new Date(0) }, "INVALID_VALUE", "UNS"],

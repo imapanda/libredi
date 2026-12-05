@@ -1,0 +1,9 @@
+restarted (KILL) after 4s at 22:46:30
+-- received by GOSLOW (requests, deliveries):
+      1 request \u003c20261204214627+0000-166-LIBREDI_GOSLOW_restart-kill.bin\u003e
+-- in OpenAS2's outbox, error and resend folders:
+error
+-- OpenAS2:
+21:46:28.192 [AS2DirectoryPollingModule] INFO  org.openas2.processor.sender.AS2SenderModule - Save Original mic & message id information into file: /opt/openas2/data/pendinginfoMDN3/20261204214627+000
+21:46:28.214 [AS2DirectoryPollingModule] INFO  org.openas2.processor.sender.AS2SenderModule - Connecting to: http://tools:9000 [<20261204214627+0000-166-LIBREDI_GOSLOW_restart-kill.bin>]
+21:46:32.003 [main] WARN  org.openas2.processor.sender.InterruptedSendReport - Interrupted after sending started: /opt/openas2/data/pendingMDN3/20261204214627+0000-166-LIBREDI_GOSLOW_restart-kill.bin
