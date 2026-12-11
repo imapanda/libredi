@@ -219,25 +219,28 @@ bursts), and those of `api.documents` and `api.output_files` 94 to 100 %: no ind
 state moves. Autovacuum keeps up: 2 to 10 runs per busy table during a run, the queue tables
 (`pgmq.q_*`) under about 2,000 dead rows each and under 600 kB, `api.messages` under 1,700 dead rows.
 
-**What limits the throughput: the connectors' intake of a folder.** In both bursts the orders
-are received at 21 to 30 a second, one file after the other (read, archived, handed to the api's
-intake), and the throughput follows: with three workers the `messages` queue never holds more than
-five jobs. One worker, four jobs at a time, keeps up with 30 orders a second at 1.5 s p95, its CPU
-at a third of a core on average; PostgreSQL uses a fifth of a core on average and two thirds at
-its peaks. To go further, the intake of a folder would hand several files over at once (or the
-endpoints be split over several connectors); then the worker replicas, then PostgreSQL.
+**What sets the pace: the intake of the folder, as far as these runs show.** In both bursts the
+throughput follows the arrivals (29.3 orders a second for 29.6 received, 21.1 for 21.1): the
+orders are received one file after the other (read, archived, handed to the api's intake), and with
+three workers the `messages` queue never holds more than five jobs. That pace is not a fixed limit
+of the connectors, whose CPU stays at 3 to 6 %: it fell from 30 to 21 files a second when three
+workers took the jobs, which points to contention on the api and PostgreSQL (77 % of a core at its
+peak with three workers) behind a sequential intake. One worker, four jobs at a time, kept up with
+30 orders a second at 1.5 s p95, but at its limit: a full core at its peaks and 94 jobs waiting.
+To go further: an intake that hands several files over at once (or the endpoints split over
+several connectors), then more worker replicas, then PostgreSQL, measured again at each step.
 
 **What limits the machine: the files of the archive, before the disk.** Each order leaves 4
 archive objects (the file received, the tree of its message, the result of the mapping, and the
 CSV) of a few hundred bytes to a few KiB each, so each takes a block of 4 KiB and an inode, and its
 folders (`objects/<2 hex>/<2 hex>/`) one more of each until the 65,536 of them exist: the archive
-grew by **28 to 31 KiB per order** in the bursts, about 16 KiB once its folders exist. At 100,000
-orders a day:
+grew by **28 to 31 KiB per order** in the bursts, and about 16 KiB once its folders exist (4 blocks
+of 4 KiB: computed, not measured). At 100,000 orders a day:
 
 | | Per day | Per month |
 | --- | --- | --- |
-| Database (tables and indexes) | about 0.35 GiB | about 10 GiB |
-| WAL written (recycled, but it is what backups and a replica would carry) | about 1.2 GiB | |
+| Database (tables and indexes) | about 0.33 GiB | about 10 GiB |
+| WAL written (recycled, but it is what backups and a replica would carry) | about 1.1 GiB | |
 | Archive, space | about 1.5 GiB | about 46 GiB |
 | Archive, files (inodes) | about 400,000 | about 12 million |
 
