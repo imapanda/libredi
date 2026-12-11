@@ -9,6 +9,10 @@ services:
   postgres:
     build: !reset null
     image: ghcr.io/imapanda/libredi-postgres:${LIBREDI_VERSION:?LIBREDI_VERSION is missing from .env}
+  # The one-shot that applies the migrations runs the image of the api, which ships them.
+  migrate:
+    build: !reset null
+    image: ghcr.io/imapanda/libredi-api:${LIBREDI_VERSION:?LIBREDI_VERSION is missing from .env}
   api:
     build: !reset null
     image: ghcr.io/imapanda/libredi-api:${LIBREDI_VERSION:?LIBREDI_VERSION is missing from .env}

@@ -198,7 +198,73 @@ describe("scripts/install.sh", () => {
 
     const upgrade = install(["--dir", installed, "--version", "v1.1.0", "--upgrade", "--dry-run"]);
     expect(upgrade.status).toBe(0);
-    expect(upgrade.out).toContain("Backing up Libredi v1.0.0 before the upgrade to v1.1.0");
+    expect(upgrade.out).toContain(
+      "Backing up Libredi v1.0.0 before replacing it with the release v1.1.0",
+    );
     expect(upgrade.out).toContain("would run: scripts/backup.sh --out backups/before-v1.1.0-");
+  });
+
+  it("replaces a release with a checkout only with --upgrade, after a backup", () => {
+    const installed = join(folder, "release-then-source");
+    mkdirSync(installed);
+    writeFileSync(
+      join(installed, ".libredi-install"),
+      "version=v1.0.0\nfrom=release\nstate=complete\n",
+    );
+    const refused = install(["--dir", installed, "--source", root, "--build", "--dry-run"]);
+    expect(refused.status).toBe(1);
+    expect(refused.err).toContain("Libredi v1.0.0 (release) is installed");
+    const upgrade = install([
+      "--dir",
+      installed,
+      "--source",
+      root,
+      "--build",
+      "--upgrade",
+      "--dry-run",
+    ]);
+    expect(upgrade.status).toBe(0);
+    expect(upgrade.out).toContain("would run: scripts/backup.sh --out backups/before-source-");
+    expect(upgrade.out).toContain(`would copy the files of ${root} into ${installed}`);
+  });
+
+  it("takes up a run that failed after copying the files", () => {
+    const failed = join(folder, "failed");
+    mkdirSync(failed);
+    writeFileSync(
+      join(failed, ".libredi-install"),
+      "version=v1.0.0\nfrom=release\nstate=incomplete\n",
+    );
+    writeFileSync(join(failed, "compose.yaml"), "services: {}\n");
+    const retry = install(["--dir", failed, "--version", "v1.0.0", "--dry-run"]);
+    expect(retry.status).toBe(0);
+    expect(retry.out).not.toContain("Backing up");
+    expect(retry.out).toContain(
+      "would download https://github.com/imapanda/libredi/archive/refs/tags/v1.0.0.tar.gz",
+    );
+  });
+
+  it("creates the first admin token once, even after its file is deleted", () => {
+    const done = join(folder, "token-done");
+    mkdirSync(done);
+    writeFileSync(
+      join(done, ".libredi-install"),
+      "version=v1.0.0\nfrom=release\nstate=complete\ntoken=created\n",
+    );
+    const again = install(["--dir", done, "--version", "v1.0.0", "--dry-run"]);
+    expect(again.status).toBe(0);
+    expect(again.out).toContain("already created, and");
+    expect(again.out).not.toContain("would create an admin token");
+
+    const empty = join(folder, "no-bootstrap");
+    mkdirSync(empty);
+    writeFileSync(
+      join(empty, ".libredi-install"),
+      "version=v1.0.0\nfrom=release\nstate=complete\n",
+    );
+    writeFileSync(join(empty, ".env"), "POSTGRES_PASSWORD=x\nLIBREDI_ADMIN_TOKEN=\n");
+    const skipped = install(["--dir", empty, "--version", "v1.0.0", "--dry-run"]);
+    expect(skipped.status).toBe(0);
+    expect(skipped.out).toContain("skipped: LIBREDI_ADMIN_TOKEN is empty in .env");
   });
 });

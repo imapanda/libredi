@@ -37,12 +37,24 @@ on_vm() { docker exec "$vm" sh -c "$1"; }
 out=$(mktemp)
 # Runs install.sh on the machine with these options, shows what it prints and keeps it in $out.
 run_install() {
-  { docker exec "$vm" sh -c "sh /src/scripts/install.sh $* 2>&1"; echo "$?" >"$out.status"; } |
-    tee -a "$out"
-  [ "$(cat "$out.status")" = 0 ] || fail "install.sh $* failed"
+  rm -f "$out.status"
+  # The status is written whether the run passes or fails: a stale one cannot pass a failed run.
+  {
+    if docker exec "$vm" sh -c "sh /src/scripts/install.sh $* 2>&1"; then
+      echo 0 >"$out.status"
+    else
+      echo "$?" >"$out.status"
+    fi
+  } | tee -a "$out"
+  [ "$(cat "$out.status" 2>/dev/null)" = 0 ] || fail "install.sh $* failed"
+}
+# What the second run and the dry run must leave as it was. busybox has no sha256sum --quiet.
+unchanged() {
+  on_vm 'cd /root/libredi && sha256sum -c /root/sums >/dev/null' || fail "$1 changed .env or the token"
 }
 
 trap 'docker rm --force --volumes "$vm" >/dev/null 2>&1 || true; rm -f "$out" "$out.status"' EXIT
+trap 'exit 130' INT TERM HUP
 docker run --detach --privileged --name "$vm" --volume "$root:/src:ro" "$DIND_IMAGE" >/dev/null
 ready=no
 for _ in $(seq 1 60); do
@@ -67,8 +79,8 @@ echo "--- install"
 # shellcheck disable=SC2086 # the options are words
 run_install $options
 on_vm 'cd /root/libredi && docker compose ps --format "{{.Service}}: {{.State}} {{.Health}}"'
-on_vm 'cd /root/libredi && stat -c "%a %n" .env first-admin-token' | grep -qv '^600 ' &&
-  fail ".env or first-admin-token can be read by others"
+modes=$(on_vm 'cd /root/libredi && stat -c "%a" .env first-admin-token | tr "\n" " "')
+[ "$modes" = "600 600 " ] || fail ".env or first-admin-token can be read by others ($modes)"
 
 echo "--- the first admin token works"
 # shellcheck disable=SC2016 # expanded on the test machine
@@ -80,15 +92,15 @@ echo "--- install again: nothing changes"
 on_vm 'cd /root/libredi && sha256sum .env first-admin-token >/root/sums'
 # shellcheck disable=SC2086
 run_install $options
-on_vm 'cd /root/libredi && sha256sum -c --quiet /root/sums' || fail "the second install changed .env or the token"
+unchanged "the second install"
 
 echo "--- a dry run changes nothing"
 # shellcheck disable=SC2086
 run_install $options --domain edi.example.org --sftp --dry-run
-on_vm 'cd /root/libredi && sha256sum -c --quiet /root/sums' || fail "the dry run changed .env or the token"
+unchanged "the dry run"
 
 echo "--- no secret was printed"
-secrets=$(on_vm 'cd /root/libredi && { sed -nE "s/^[A-Z_]*(PASSWORD|TOKEN|SECRET)=//p" .env; cat first-admin-token; } | grep -v "^$"')
+secrets=$(on_vm 'cd /root/libredi && { sed -nE "s/^[A-Z_]*(PASSWORD|TOKEN|SECRET|KEY)=//p" .env; cat first-admin-token; } | grep -v "^$"')
 [ -n "$secrets" ] || fail "found no secret in .env to look for"
 for secret in $secrets; do
   if grep -qF -e "$secret" "$out"; then

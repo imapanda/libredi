@@ -97,12 +97,14 @@ matches() { printf '%s\n' "$1" | grep -Eq "$2"; }
 # Characters a value of .env or of a Caddyfile may hold here: no space, quote, brace or new line.
 plain() { case "$1" in *[!A-Za-z0-9._@+-]* | "") return 1 ;; esac; }
 
+valid_version() {
+  plain "$1" && matches "$1" \
+    '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
+}
 if [ -n "$version" ]; then
   version=v${version#v}
-  if ! { plain "$version" && matches "$version" \
-    '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'; }; then
+  valid_version "$version" ||
     fail "--version expects a release such as v1.0.0 or v1.0.0-rc.1, not '$version'"
-  fi
 fi
 if [ -n "$port" ]; then
   case "$port" in '' | *[!0-9]*) fail "--port expects a number, not '$port'" ;; esac
@@ -176,6 +178,7 @@ if [ -z "$version" ] && [ -z "$source_dir" ]; then
     "https://api.github.com/repos/$repository/releases/latest" 2>/dev/null |
     sed -n 's/^ *"tag_name": *"\(v[0-9A-Za-z.-]*\)".*/\1/p' | head -n 1) || latest=""
   [ -n "$latest" ] || fail "no release found: choose one with --version (https://github.com/$repository/releases)"
+  valid_version "$latest" || fail "the latest release has a name this script does not expect: '$latest'"
   version=$latest
 fi
 image_tag=${version#v}
@@ -185,28 +188,44 @@ else
   origin="release $version"
 fi
 
-# What is in --dir: nothing yet, this installation again, or another version of it.
+# What is in --dir: nothing yet, this installation again (a re-run, or the retry of a run that
+# failed), or another one, which only --upgrade replaces.
 marker="$dir/.libredi-install"
+if [ -n "$source_dir" ]; then from=source; else from=release; fi
 installed=""
 installed_from=""
+installed_state=""
+token_done=""
+same=""
 if [ -f "$marker" ]; then
   installed=$(sed -n 's/^version=//p' "$marker" | head -n 1)
   installed_from=$(sed -n 's/^from=//p' "$marker" | head -n 1)
-  if [ -n "$source_dir" ]; then
-    : # a checkout is copied again, whatever is installed
-  elif [ "$installed" != "$version" ] || [ "$installed_from" = source ]; then
-    [ -n "$upgrade" ] ||
-      fail "Libredi $installed ($installed_from) is installed in $dir: to move it to $version, run again with --upgrade (docs/upgrades.md)"
+  installed_state=$(sed -n 's/^state=//p' "$marker" | head -n 1)
+  token_done=$(sed -n 's/^token=//p' "$marker" | head -n 1)
+  # The same release again, or a checkout again whatever its version.
+  if [ "$installed_from" = "$from" ] && { [ "$from" = source ] || [ "$installed" = "$version" ]; }; then
+    same=1
+  elif [ -z "$upgrade" ]; then
+    fail "Libredi $installed ($installed_from) is installed in $dir: to replace it with the $origin, run again with --upgrade (docs/upgrades.md)"
   fi
 elif [ -e "$dir" ] && [ -n "$(ls -A "$dir" 2>/dev/null)" ]; then
   fail "$dir exists and is not a Libredi installation: choose another --dir"
 fi
 [ -n "$installed" ] || [ -z "$upgrade" ] || fail "--upgrade needs an installation in $dir"
 
+# Records what is installed, and how far the installation went: a run that fails after the files
+# are copied leaves state=incomplete, and the next run takes it up again.
+write_marker() {
+  [ -z "$dry" ] || return 0
+  printf 'version=%s\nfrom=%s\nstate=%s\n' "${version:-source}" "$from" "$1" >"$marker"
+  [ -z "$token_done" ] || printf 'token=%s\n' "$token_done" >>"$marker"
+}
+
 # --- 3. The files ---------------------------------------------------------------------------------
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+trap 'exit 130' INT TERM HUP
 chmod 700 "$work"
 
 # Copies the files of a release or of a checkout into --dir. What the installation keeps (.env, the
@@ -238,22 +257,23 @@ install_files() {
   cp -R "$work/bundle/." "$dir/"
 }
 
-if [ -n "$upgrade" ] && { [ "$installed" != "$version" ] || [ "$installed_from" = source ]; }; then
-  step "Backing up Libredi $installed before the upgrade to $version"
+if [ -n "$installed" ] && [ -z "$same" ]; then
+  # --upgrade: the backup comes first, with the scripts of the version that made the data.
+  step "Backing up Libredi $installed before replacing it with the $origin"
   archive_path=$(sed -n 's/^LIBREDI_ARCHIVE_PATH=//p' "$dir/.env" 2>/dev/null | tail -n 1)
-  set -- --out "backups/before-$version-$(date -u +%Y%m%dT%H%M%SZ)"
+  set -- --out "backups/before-${version:-source}-$(date -u +%Y%m%dT%H%M%SZ)"
   [ -z "$archive_path" ] || set -- "$@" --archive "$archive_path"
   if [ -n "$dry" ]; then
     echo "    would run: scripts/backup.sh $*, in $dir"
   else
     (cd "$dir" && mkdir -p backups && sh scripts/backup.sh "$@") ||
-      fail "the backup failed, so nothing was upgraded: is the stack running (docker compose ps)?"
+      fail "the backup failed, so nothing was replaced: is the stack running (docker compose ps)?"
   fi
 fi
-if [ -z "$installed" ] || [ -n "$source_dir" ] || [ "$installed" != "$version" ] ||
-  [ "$installed_from" = source ]; then
+if [ -z "$same" ] || [ "$from" = source ] || [ "${installed_state:-complete}" != complete ]; then
   step "Getting the files of the $origin into $dir"
   install_files
+  write_marker incomplete
 else
   step "The files of Libredi $version are already in $dir"
 fi
@@ -262,7 +282,7 @@ fi
 
 # A setting of .env: the last line that sets it.
 env_get() { sed -n "s/^$1=//p" "$dir/.env" 2>/dev/null | tail -n 1; }
-# Sets a setting of .env, in place (the file keeps its owner and its mode); the value is never shown.
+# Sets a setting of .env (mode 600); the value is never shown.
 env_set() {
   [ "$(env_get "$1")" != "$2" ] || return 0
   if [ -n "$dry" ]; then
@@ -279,7 +299,9 @@ env_set() {
       [ -z "$(tail -c 1 "$work/env")" ] || echo >>"$work/env"
       printf '%s=%s\n' "$1" "$2" >>"$work/env"
     fi
-    cat "$work/env" >"$dir/.env"
+    # Replaced at once, never truncated: a failed write cannot lose the passwords.
+    cp "$work/env" "$dir/.env.new"
+    mv -f "$dir/.env.new" "$dir/.env"
   )
 }
 random_hex() { head -c "$1" /dev/urandom | od -An -tx1 | tr -d ' \n'; }
@@ -367,40 +389,50 @@ fi
 # file only its owner reads; it is never printed.
 token_file="$dir/first-admin-token"
 step "Creating the first admin token"
+bootstrap=$(env_get LIBREDI_ADMIN_TOKEN)
 if [ -f "$token_file" ]; then
   echo "    already created: $token_file"
+elif [ -n "$token_done" ]; then
+  echo "    already created, and $token_file was removed: create other tokens in the console"
+elif [ -z "$bootstrap" ] && { [ -z "$dry" ] || [ -f "$dir/.env" ]; }; then
+  echo "    skipped: LIBREDI_ADMIN_TOKEN is empty in .env (scripts/new-admin-token.sh makes one)"
 elif [ -n "$dry" ]; then
   echo "    would create an admin token (test and production, 90 days) into $token_file"
 else
-  bootstrap=$(env_get LIBREDI_ADMIN_TOKEN)
-  if [ -z "$bootstrap" ]; then
-    echo "    skipped: LIBREDI_ADMIN_TOKEN is empty in .env (scripts/new-admin-token.sh makes one)"
-  else
-    (umask 077 && printf 'Authorization: Bearer %s\n' "$bootstrap" >"$work/authorization")
-    status=$(curl --silent --show-error --max-time 15 --output "$work/token.json" \
+  (umask 077 && printf 'Authorization: Bearer %s\n' "$bootstrap" >"$work/authorization")
+  status=$(
+    umask 077
+    curl --silent --show-error --max-time 15 --output "$work/token.json" \
       --write-out '%{http_code}' --header @"$work/authorization" \
       --header 'Content-Type: application/json' \
       --data '{"name":"first admin (install.sh)","role":"admin","environments":["test","production"]}' \
-      "$base/api/tokens") || status=000
-    secret=$(sed -n 's/.*"secret": *"\(libredi_[0-9a-f]\{16\}_[A-Za-z0-9_-]\{43\}\)".*/\1/p' \
-      "$work/token.json" 2>/dev/null | head -n 1)
-    if [ "$status" = 201 ] && [ -n "$secret" ]; then
-      (umask 077 && printf '%s\n' "$secret" >"$token_file")
-      echo "    created, in $token_file (only you can read it)"
-    elif [ "$status" = 401 ] || [ "$status" = 403 ]; then
-      echo "    skipped: the bootstrap token is used up or expired; run scripts/new-admin-token.sh," \
-        "restart the api, and run this again" >&2
-    else
-      fail "the api answered $status to the creation of the admin token"
-    fi
+      "$base/api/tokens"
+  ) || status=000
+  secret=$(sed -n 's/.*"secret": *"\(libredi_[0-9a-f]\{16\}_[A-Za-z0-9_-]\{43\}\)".*/\1/p' \
+    "$work/token.json" 2>/dev/null | head -n 1)
+  if [ "$status" = 201 ] && [ -n "$secret" ]; then
+    (umask 077 && printf '%s\n' "$secret" >"$token_file")
+    token_done=created
+    write_marker incomplete
+    echo "    created, in $token_file (only you can read it)"
+  elif [ "$status" = 201 ]; then
+    # Created, so the bootstrap token is revoked: keep the answer, which holds the secret.
+    mv "$work/token.json" "$dir/first-admin-token.json"
+    token_done=created
+    write_marker incomplete
+    fail "the admin token was created, but its secret is not where expected: read $dir/first-admin-token.json"
+  elif [ "$status" = 401 ] || [ "$status" = 403 ]; then
+    echo "    skipped: the bootstrap token is used up or expired; run scripts/new-admin-token.sh," \
+      "restart the api, and run this again" >&2
+  else
+    fail "the api answered $status to the creation of the admin token"
   fi
 fi
 
 # --- Done -----------------------------------------------------------------------------------------
 
 if [ -z "$dry" ]; then
-  if [ -n "$source_dir" ]; then from=source; else from=release; fi
-  printf 'version=%s\nfrom=%s\n' "${version:-source}" "$from" >"$marker"
+  write_marker complete
 else
   echo
   echo "Dry run: nothing was changed."

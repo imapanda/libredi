@@ -71,18 +71,23 @@ printed), pulls the signed images of the release from GitHub Container Registry,
 and writes a first admin token to `first-admin-token`, readable by you only:
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/imapanda/libredi/main/scripts/install.sh
+curl -fsSLO https://raw.githubusercontent.com/imapanda/libredi/v1.0.0/scripts/install.sh
 sh install.sh --check                                        # only check the prerequisites
 sh install.sh --version v1.0.0 --dry-run                     # say what it would do
 sh install.sh --version v1.0.0 --domain edi.example.org --email ops@example.org
 ```
 
-Read the script before running it. `--domain` turns on HTTPS with Let's Encrypt (the `tls` profile
-below, on the ports 80 and 443), `--sftp` the SFTP gateway, `--port` the port of the plain proxy on
-`127.0.0.1`, `--dir` the folder (`~/libredi`). It can run again: it keeps `.env`, the data and the
-token, and changes only the settings named by its options. `--upgrade --version <newer>` backs up
-and moves the installation to another release. `--source <checkout> --build` installs a checkout,
-building its images.
+Read the script before running it, and take it from the tag of the release you install, as above,
+not from `main`. It trusts GitHub's HTTPS for the files of the release; the images are signed, and
+[CI/CD](ci-cd.md#verifying-an-image) says how to check them before you start the stack.
+
+`--domain` turns on HTTPS with Let's Encrypt (the `tls` profile below, on the ports 80 and 443),
+`--sftp` the SFTP gateway, `--port` the port of the plain proxy on `127.0.0.1`, `--dir` the folder
+(`~/libredi`). It can run again: it keeps `.env`, the data and the token, and changes only the
+settings named by its options; a run that failed is taken up where it stopped.
+`--upgrade --version <newer>` backs up, then replaces the files of the release (edit `.env`, not
+`compose.yaml`: your changes to the files of a release are not kept). `--source <checkout> --build`
+installs a checkout, building its images.
 
 The services talk over the networks of `compose.yaml`. The `api` and the `connectors` share the
 internal `db` network: the connectors need PostgreSQL for their pgmq queues, so they stay on it, and
