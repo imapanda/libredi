@@ -15,14 +15,25 @@ export interface ErrorInfo {
 }
 
 const SHORT_TOKEN = /^[A-Za-z0-9_.:-]{1,64}$/;
+/** A run of digits as long as an identifier (a GLN has 13), or a decimal number (a price). */
+const LOOKS_LIKE_DATA = /\d{6,}|\d[.,]\d/;
+
+/**
+ * Whether a name or a code may go in a log line: a short token that does not look like a value of a
+ * document. A code is a fixed word of the code (`TIMEOUT`, `23505`); this refuses one that some error
+ * class built from its input, such as `GLN5412345000013` (#400, ADR 14).
+ */
+export function isLoggableToken(token: string): boolean {
+  return SHORT_TOKEN.test(token) && !LOOKS_LIKE_DATA.test(token);
+}
 
 export function describeError(error: unknown): ErrorInfo {
   if (typeof error !== "object" || error === null) return { name: "non-error" };
   const fields = error as { name?: unknown; code?: unknown; position?: unknown };
   const name = error instanceof Error ? error.name : "non-error";
   return {
-    name: SHORT_TOKEN.test(name) ? name : "Error",
-    ...(typeof fields.code === "string" && SHORT_TOKEN.test(fields.code)
+    name: isLoggableToken(name) ? name : "Error",
+    ...(typeof fields.code === "string" && isLoggableToken(fields.code)
       ? { code: fields.code }
       : {}),
     ...(typeof fields.position === "number" && Number.isInteger(fields.position)

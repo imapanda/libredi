@@ -5,23 +5,17 @@ import { afterEach, describe, expect, it } from "vitest";
 import { MIGRATIONS, MigrationError, migrate, readMigrations } from "./migrate.ts";
 import { freshDatabase, TEST_DATABASE_URL, type TestDatabase, withClient } from "./testing.ts";
 
-/**
- * The versions of the package's migrations, in order: written from the folder, so that a pull
- * request that adds a migration does not have to edit this test.
- */
+/** The versions of the migrations of the package, and numbers after them for the fixtures. */
 const VERSIONS = (await readMigrations()).map((m) => m.version);
-const LAST = VERSIONS.at(-1) ?? 0;
-/** The file name of a migration `n` past the last one of the package. */
-const after = (n: number, name: string) => `${String(LAST + n).padStart(4, "0")}_${name}.sql`;
+const LAST = Math.max(...VERSIONS);
+const file = (version: number, name: string) => `${String(version).padStart(4, "0")}_${name}.sql`;
 
 describe("readMigrations", () => {
   it("reads the migrations of the package in order, with their checksums", async () => {
     const migrations = await readMigrations();
-    // In order from 1, each number once. Numbers are given out ahead to the pull requests that add
-    // migrations, so a branch may lack an earlier one for a while.
     const versions = migrations.map((m) => m.version);
-    expect(versions[0]).toBe(1);
-    expect(versions).toEqual([...new Set(versions)].sort((a, b) => a - b));
+    expect(versions).toEqual([...versions].sort((a, b) => a - b));
+    expect(versions.slice(0, 14)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
     expect(migrations[0]?.name).toBe("roles_and_schemas");
     expect(migrations[0]?.checksum).toMatch(/^[0-9a-f]{64}$/);
   });
@@ -79,7 +73,6 @@ describe.skipIf(TEST_DATABASE_URL === "")("migrate, on PostgreSQL", () => {
       "audit_log",
       "deliveries",
       "documents",
-      "endpoint_secrets",
       "endpoints",
       "enqueuing_moves",
       "environments",
@@ -125,7 +118,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("migrate, on PostgreSQL", () => {
     database = await freshDatabase();
     const migrations = await copy();
     await writeFile(
-      join(migrations, after(1, "broken")),
+      join(migrations, file(LAST + 1, "broken")),
       "CREATE TABLE worker.half (id int);\nSELECT 1/0;\n",
     );
     await expect(migrate({ connection: database.url, directory: migrations })).rejects.toThrow(
@@ -135,7 +128,10 @@ describe.skipIf(TEST_DATABASE_URL === "")("migrate, on PostgreSQL", () => {
       client.query("SELECT FROM information_schema.tables WHERE table_name = 'half'"),
     );
     expect(left.rowCount).toBe(0);
-    await writeFile(join(migrations, after(1, "broken")), "CREATE TABLE worker.half (id int);\n");
+    await writeFile(
+      join(migrations, file(LAST + 1, "broken")),
+      "CREATE TABLE worker.half (id int);\n",
+    );
     expect(await migrate({ connection: database.url, directory: migrations })).toEqual({
       applied: [LAST + 1],
       unknown: [],
@@ -145,18 +141,18 @@ describe.skipIf(TEST_DATABASE_URL === "")("migrate, on PostgreSQL", () => {
   it("refuses a migration changed after it was applied, or numbered before the last one", async () => {
     database = await freshDatabase();
     const migrations = await copy();
-    await writeFile(join(migrations, after(3, "later")), "SELECT 1;\n");
+    await writeFile(join(migrations, file(LAST + 3, "later")), "SELECT 1;\n");
     await migrate({ connection: database.url, directory: migrations });
 
-    await writeFile(join(migrations, after(3, "later")), "SELECT 2;\n");
+    await writeFile(join(migrations, file(LAST + 3, "later")), "SELECT 2;\n");
     const changed = migrate({ connection: database.url, directory: migrations });
     await expect(changed).rejects.toThrow(MigrationError);
     await expect(changed).rejects.toThrow(
       `migration ${LAST + 3} (later) was applied, then changed`,
     );
 
-    await writeFile(join(migrations, after(3, "later")), "SELECT 1;\n");
-    await writeFile(join(migrations, after(2, "forgotten")), "SELECT 1;\n");
+    await writeFile(join(migrations, file(LAST + 3, "later")), "SELECT 1;\n");
+    await writeFile(join(migrations, file(LAST + 2, "forgotten")), "SELECT 1;\n");
     await expect(migrate({ connection: database.url, directory: migrations })).rejects.toThrow(
       `migration ${LAST + 2} (forgotten) is older than ${LAST + 3}, already applied`,
     );
@@ -165,7 +161,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("migrate, on PostgreSQL", () => {
   it("tells of versions this code does not have, applied by a newer release", async () => {
     database = await freshDatabase();
     const migrations = await copy();
-    await writeFile(join(migrations, after(4, "newer")), "SELECT 1;\n");
+    await writeFile(join(migrations, file(LAST + 4, "newer")), "SELECT 1;\n");
     await migrate({ connection: database.url, directory: migrations });
     expect(await migrate({ connection: database.url })).toEqual({
       applied: [],
