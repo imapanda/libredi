@@ -241,6 +241,20 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
       expect(audit.rows).toEqual([{ action: "message.replay", entity_id: original.id }]);
     });
 
+    it("names the flow of a message, for a replay with its versions (#439)", async () => {
+      const messages = new PgMessageRepository(api);
+      const withFlow = message({ endpointId: await endpointId("partner-drop") });
+      await messages.insert(withFlow);
+      const flow = (await owner.query("SELECT id::text AS id FROM api.flows WHERE name = 'orders'"))
+        .rows[0].id;
+      expect(await messages.flowOf(withFlow.id)).toBe(flow);
+      // From the ERP's endpoint, outbound, without a partner: no flow to find.
+      const without = message({ partnerId: null, direction: "outbound" });
+      await messages.insert(without);
+      expect(await messages.flowOf(without.id)).toBeNull();
+      expect(await messages.flowOf(uuidv7(Date.now()))).toBeUndefined();
+    });
+
     it("reads the history the worker records: moves, errors and their positions, documents, outputs, replays (#122)", async () => {
       const messages = new PgMessageRepository(api);
       const value = message({ endpointId: await endpointId("partner-drop") });
