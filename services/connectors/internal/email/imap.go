@@ -16,6 +16,7 @@ import (
 
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
+	gomessage "github.com/emersion/go-message"
 	"github.com/emersion/go-message/mail"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
@@ -49,9 +50,9 @@ type IMAPConfig struct {
 	AuthServID string `json:"authServId,omitempty"`
 	// MoveTo is the mailbox processed messages move to; empty marks them as seen.
 	MoveTo string `json:"moveTo,omitempty"`
-	// ErrorMailbox receives the messages Libredi cannot take: too large or unreadable.
-	// A person can look at them there. Empty marks them as seen, and they are only
-	// reported to the caller.
+	// ErrorMailbox receives the messages Libredi cannot take: too large, unreadable, or
+	// holding no file (see filePart). A person can look at them there. Empty marks them as
+	// seen, and they are only reported to the caller.
 	ErrorMailbox string `json:"errorMailbox,omitempty"`
 	// MaxMessageSize sends larger messages to ErrorMailbox, in bytes; 25 MiB when zero.
 	MaxMessageSize int64 `json:"maxMessageSize,omitempty"`
@@ -233,8 +234,11 @@ func (p *Poller) process(ctx context.Context, client *imapclient.Client, h *leas
 	if err != nil || len(body) != 1 {
 		return nil, errors.Join(errors.New("fetch body"), err)
 	}
+	// A text part in a charset other than UTF-8 or US-ASCII comes with an "unknown charset"
+	// error and its bytes as they were sent, which is what an interchange in ISO 8859-1 (UNOC)
+	// needs: Libredi registers no charset converter, and the error is not one.
 	reader, err := mail.CreateReader(bytes.NewReader(body[0].FindBodySection(section)))
-	if err != nil {
+	if err != nil && !gomessage.IsUnknownCharset(err) {
 		return nil, errors.Join(fmt.Errorf("parse: %w", err), p.failed(client, uids))
 	}
 	if mode := p.Config.RequireAuthentication; mode != "" &&
@@ -254,14 +258,13 @@ func (p *Poller) process(ctx context.Context, client *imapclient.Client, h *leas
 		if errors.Is(err, io.EOF) {
 			break
 		}
-		if err != nil {
+		if err != nil && (part == nil || !gomessage.IsUnknownCharset(err)) {
 			return got, fmt.Errorf("parse part %d: %w", i, err)
 		}
-		h, ok := part.Header.(*mail.AttachmentHeader)
+		name, ok := filePart(part)
 		if !ok {
 			continue
 		}
-		name, _ := h.Filename()
 		ref, size, err := p.Archive.Put(ctx, part.Body)
 		if err != nil {
 			return got, fmt.Errorf("archive %q: %w", name, err)
@@ -273,10 +276,72 @@ func (p *Poller) process(ctx context.Context, client *imapclient.Client, h *leas
 		}
 		got = append(got, r)
 	}
+	if len(got) == 0 {
+		// Marked as done, the mail would be consumed without a message, an error or a log.
+		where := "marked as seen"
+		if p.Config.ErrorMailbox != "" {
+			where = "moved to " + p.Config.ErrorMailbox
+		}
+		return nil, errors.Join(fmt.Errorf("no file in the mail: no attachment, and no part with a file name or an EDI type; %s", where),
+			p.failed(client, uids))
+	}
 	if err := h.Confirm(ctx); err != nil {
 		return got, err
 	}
 	return got, p.done(client, uids)
+}
+
+// ediTypes are the media types of EDI interchanges (RFC 1767).
+var ediTypes = map[string]bool{
+	"application/edifact":     true,
+	"application/edi-x12":     true,
+	"application/edi-consent": true,
+}
+
+// filePart says whether a part of a mail is a file to take, and gives its name, which may be
+// empty. A file is a part sent as an attachment; a part of an EDI type; a part that is neither
+// text nor marked inline, as go-message reads it; or a part that has a file name, inline or text,
+// as EDI translators often send them. A picture that the HTML body shows (a logo or a signature,
+// inline, with a Content-ID) is not a file, nor is the text of the mail without a file name.
+func filePart(part *mail.Part) (string, bool) {
+	var h gomessage.Header
+	switch ph := part.Header.(type) {
+	case *mail.AttachmentHeader:
+		h = ph.Header
+	case *mail.InlineHeader:
+		h = ph.Header
+	default:
+		return "", false
+	}
+	disp, dispParams, err := h.ContentDisposition()
+	if err != nil {
+		disp = h.Get("Content-Disposition")
+	}
+	mediaType, typeParams, err := h.ContentType()
+	if err != nil {
+		mediaType = h.Get("Content-Type")
+	}
+	disp, mediaType = token(disp), token(mediaType)
+	name := dispParams["filename"]
+	if name == "" {
+		name = typeParams["name"]
+	}
+	switch {
+	case disp == "attachment", ediTypes[mediaType]:
+		return name, true
+	case disp != "inline" && !strings.HasPrefix(mediaType, "text/"):
+		return name, true
+	case strings.HasPrefix(mediaType, "image/") && h.Get("Content-Id") != "":
+		return "", false
+	}
+	return name, name != ""
+}
+
+// token keeps the value of a header without its parameters, in lower case: a header that does
+// not parse is still read for what it says.
+func token(v string) string {
+	v, _, _ = strings.Cut(v, ";")
+	return strings.ToLower(strings.TrimSpace(v))
 }
 
 // failed moves a message Libredi cannot take to the error mailbox, where a person sees it,
