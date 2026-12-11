@@ -151,10 +151,14 @@ On `main`:
   untrusted-content markers.
 - **The local MCP server only reads**, only inside the folders it is given, and marks text taken
   from files as untrusted ([local MCP server](mcp-local.md)).
-- **Secrets sealed at rest, the mechanism** (#301): envelope encryption (AES-256-GCM data key
-  wrapped by a master key), bound to its context (`endpoint:<id>:password`) so that a sealed value
-  copied to another row does not open; rotation; a `Secret` type that never prints. Nothing stores
-  sealed values yet (#397).
+- **Endpoint secrets sealed at rest** (#301, #397): envelope encryption (AES-256-GCM data key
+  wrapped by a master key), bound to its context (`endpoint:<id>:<field>`) so that a sealed value
+  copied to another row does not open; rotation with a rewrap; a `Secret` type that never prints.
+  The api seals what an admin enters and its database role cannot read a stored value back, sealed
+  or not; no answer, log or audit entry holds a value; the MCP server has no tool for them. Only
+  the connectors open them, and send a stored secret only where their own configuration sends that
+  endpoint, the connection test included. The master keys are in the environment, never in the
+  database or its backups.
 - **Backups** of the database and the archive, with a restore that is tested (#270).
 - **Logs, traces and metrics** follow a message across services; logs keep the name, code and
   position of an error, its text only at debug level (#277).
@@ -205,7 +209,7 @@ gap with the issue that tracks it. A row without a gap has none known today.
 | R | A partner denies sending, or we cannot prove we delivered | Archive of raw files, signed MDN, CONTRL; audit log (#344, in review) | Durable, append-only audit log in the M3 schema (#237, in review) |
 | I | A partner reads another partner's folder | One SFTPGo account per partner, limited to its folder (#289) | A test that proves it (#399) |
 | I | A file is attributed to the wrong partner, or test changes production's partners | Attributed to the partner of the endpoint, never to one named in the request (#326, #331); partners per environment (#389, in review) | |
-| I | Secrets of an endpoint leak from the database or a backup | The sealing mechanism (#301); the connection test passes secrets by reference and never reads the service's own variables (#349) | Store sealed secrets and open them only in the connectors (#397) |
+| I | Secrets of an endpoint leak from the database or a backup | Stored sealed, opened by the connectors only (#301, #397); the connection test passes secrets by reference, never reads the service's own variables (#349), and sends a stored secret only to the destination of the connectors' configuration, with its user, TLS mode and host key | A changed secret reaches the connectors when they restart |
 | D | Huge or endless uploads, too many connections, a file that fails on every poll | Container limits (#306) | Size, rate and quotas per partner (#398); quarantine of poison files (#275) |
 | E | `connectors` reaches an address chosen by a user or a partner (SSRF): a webhook, a remote server, the connection test, the URL an AS2 message names for its MDN | Every outbound connection checked after resolution, internal ranges refused unless allowed, no redirects (#358); AS2 MDNs only to the configured URL (#342, ADR 13) | |
 
@@ -268,7 +272,8 @@ gap with the issue that tracks it. A row without a gap has none known today.
 | | Threat | Mitigation | Gap |
 | --- | --- | --- | --- |
 | T | A stored file is changed | Content addressing: every read checks the SHA-256 (#229); backups checksummed and signed by the server, and restored and checked every week by `verify-backup.sh` (#402) | |
-| I | A backup or a disk leaks | Endpoint secrets sealable (#301); backups encrypted with age to public keys, the private key off the server, and signed by the server so that a restore refuses a forged one; the archive and the database on encrypted volumes or S3 default encryption, by decision ([backup](backup.md#the-archive-and-the-database-at-rest), #402) | Store secrets sealed (#397) |
+| I | A backup or a disk leaks | Endpoint secrets stored sealed, the master keys outside the database and its backups (#397); backups encrypted with age to public keys, the private key off the server, and signed by the server so that a restore refuses a forged one; the archive and the database on encrypted volumes or S3 default encryption, by decision ([backup](backup.md#the-archive-and-the-database-at-rest), #402) | |
+| I | A flaw of the api reads the database, or its answers and logs show a secret | The api's role cannot read a sealed value, only which fields are set (#397); values are never answered, logged or audited | An attacker running code in the api has the master keys: it still needs a dump or a backup for the values |
 | D | The database or the archive fills up | Container limits (#306), logs of every container capped at 100 MB, alerts on stuck queues and failing jobs, alerts before the database, the archive or the backups fill up, in space or in files (#402) | Run the retention policy (#241, a library) on a schedule, and decide what the database keeps (#456) |
 | E | A service uses another's tables | One schema and one role per service in the migrations (#237, in review) | |
 
@@ -290,7 +295,7 @@ the hosted offer.
 | | Action | State |
 | --- | --- | --- |
 | P1 | **Fix the proxy image** and scan it in CI (#340) | Done (#346) |
-| P1 | **Store endpoint secrets sealed** before any credential is stored: the mechanism (#301), then the tables, the api and the connectors (#397) | Mechanism merged; storage open |
+| P1 | **Store endpoint secrets sealed** before any credential is stored: the mechanism (#301), then the tables, the api and the connectors (#397) | Done (#397) |
 | P1 | **Scope tokens and roles to an environment** (#274, #389), then review every permission (#149) | Environments in review (#361, #389); review open |
 | P1 | **Harden the proxy**: the `tls` profile (#309), then rate limits, timeouts and HSTS ahead of the api (#396) | Done; check the pilot's domain with `docs/operations.md` |
 | P1 | **Guard outbound destinations** (SSRF) for webhooks, remote servers and the connection test | Done (#358); the connection test cannot read the service's own variables (#349) |
