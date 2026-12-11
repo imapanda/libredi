@@ -1,36 +1,65 @@
 # Builds the image of every service natively on each architecture (amd64 and arm64), runs it, and
-# checks that it is for the architecture it was built on. ci.yml tests the amd64 images of the
-# services a pull request touches; this is what shows that an image also works on arm64 (the
-# runners of Apple silicon, Graviton and Ampere servers) and that a base image has an arm64 variant.
+# checks that it is for the architecture it was built on. On main and on release tags, it then
+# publishes the images it has just tested to GitHub Container Registry, signed and attested.
 #
-# Nothing is pushed or published: no registry login, no package, no attestation. Publishing the
-# images to GitHub Container Registry is a decision of the maintainer; docs/ci-cd.md lists what it
-# adds to this workflow.
+# - Pull requests that touch the images, every Monday, and on demand: build and test only, with a
+#   read-only token. ci.yml tests the amd64 images of the services a pull request touches; this is
+#   what shows that an image also works on arm64 (Apple silicon, Graviton and Ampere servers) and
+#   that a base image has an arm64 variant.
+# - A push to main, or of a tag vX.Y.Z or vX.Y.Z-<pre-release> on main: the same build and test,
+#   then each architecture is pushed by digest to ghcr.io/imapanda/libredi-<image>, then one index
+#   per image joins the two architectures under the tag of the commit or of the version
+#   (.github/scripts/image-tags.sh). It is signed with cosign, keyless (the OIDC identity of this
+#   workflow), and gets a provenance attestation and an SBOM attestation per architecture from
+#   GitHub; only then do the tags that move (edge, latest...) point to it. Nothing is published
+#   unless every image passed on both architectures.
+#
+# See docs/ci-cd.md, "Container images", for what is published and how to verify it.
 name: Images
 
 on:
   pull_request:
-    # What can break a build on one architecture only: the images, and what runs them.
+    # What can break a build on one architecture only: the images, and what builds and runs them.
     paths:
       - ".github/workflows/images.yml"
+      - ".github/scripts/build-image.sh"
+      - ".github/scripts/image-tags.sh"
+      - ".github/scripts/test-image-tags.sh"
       - ".dockerignore"
+      - "infra/caddy/**"
       - "infra/postgres/**"
       - "scripts/smoke-image.sh"
       - "scripts/smoke-postgres-image.sh"
+      - "scripts/smoke-proxy-image.sh"
       - "services/*/Dockerfile"
+  push:
+    branches: [main]
+    tags: ["v*"]
+    # A change of the documentation alone does not publish new images. Path filters do not apply
+    # to tags: a release tag always publishes.
+    paths-ignore:
+      - "docs/**"
+      - "site/**"
+      - "**/*.md"
   schedule:
     - cron: "27 6 * * 1" # Mondays 06:27 UTC
   workflow_dispatch:
 
 permissions: {}
 
+# Pull requests: a newer push cancels the run. On main and tags a running run is never cancelled;
+# GitHub keeps one run waiting behind it and replaces it with a newer one, so the runs publish in
+# the order of the commits and `edge` ends on the last commit.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  build:
-    name: Build (${{ matrix.image }}, ${{ matrix.arch }})
+  # --- Build and test only: pull requests, weekly, on demand --------------------------------------
+
+  test:
+    name: Test (${{ matrix.image }}, ${{ matrix.arch }})
+    if: github.event_name != 'push'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
     permissions:
@@ -38,7 +67,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [api, worker, translator, mcp, connectors, postgres]
+        image: [api, worker, translator, mcp, web, connectors, postgres, proxy]
         arch: [amd64, arm64]
         include:
           - arch: amd64
@@ -52,26 +81,163 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Check that the runner has the architecture it is named for
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build the image, run it locked down, check its architecture
+        run: .github/scripts/build-image.sh "$IMAGE" test "$ARCH"
+
+  tags:
+    name: Image tags
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: .github/scripts/test-image-tags.sh
+
+  # --- Publish: main and release tags --------------------------------------------------------------
+
+  # Before anything is built: the ref has tags (a tag that is not a version is refused), and a
+  # release tag is on main.
+  preflight:
+    name: Preflight
+    if: github.event_name == 'push' && github.repository == 'imapanda/libredi'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check the tags this ref publishes
+        run: .github/scripts/image-tags.sh
+      - name: Check that a release tag is on main
+        if: startsWith(github.ref, 'refs/tags/')
         run: |
-          server=$(docker version --format '{{.Server.Arch}}')
-          if [ "$server" != "$ARCH" ]; then
-            echo "Docker runs on $server, not on $ARCH: the image would be built under emulation." >&2
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "$GITHUB_REF_NAME is not on main: only a commit of main is released." >&2
             exit 1
           fi
-      - name: Build the image and run it locked down
+
+  build:
+    name: Build (${{ matrix.image }}, ${{ matrix.arch }})
+    needs: preflight
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write # to push each architecture by digest
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [api, worker, translator, mcp, web, connectors, postgres, proxy]
+        arch: [amd64, arm64]
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    env:
+      IMAGE: ${{ matrix.image }}
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build the image, run it locked down, check its architecture
+        run: .github/scripts/build-image.sh "$IMAGE" test "$ARCH"
+      - name: Log in to GitHub Container Registry
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      # The same build, from the cache of the one that was tested, with an SBOM and a provenance
+      # attestation: Docker could not load them, so they are added now. Pushed by digest only; the
+      # tags come in the publish job, once both architectures are there.
+      - name: Push the image by digest
         run: |
-          case "$IMAGE" in
-            postgres) scripts/smoke-postgres-image.sh ;;
-            *) scripts/smoke-image.sh "$IMAGE" ;;
-          esac
-      - name: Check that the image is for this architecture, and report its size
-        run: |
-          tag="libredi/$IMAGE:smoke"
-          built=$(docker image inspect --format '{{.Architecture}}' "$tag")
-          if [ "$built" != "$ARCH" ]; then
-            echo "$tag is for $built, expected $ARCH." >&2
-            exit 1
-          fi
-          size=$(docker image inspect --format '{{.Size}}' "$tag")
-          echo "libredi/$IMAGE for linux/$built: $((size / 1024 / 1024)) MiB" | tee -a "$GITHUB_STEP_SUMMARY"
+          digest=$(.github/scripts/build-image.sh "$IMAGE" push "ghcr.io/imapanda/libredi-$IMAGE")
+          mkdir -p "$RUNNER_TEMP/digests"
+          printf '%s\n' "$digest" > "$RUNNER_TEMP/digests/$ARCH"
+          echo "libredi-$IMAGE for linux/$ARCH: \`$digest\`" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digest-${{ matrix.image }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/${{ matrix.arch }}
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Publish (${{ matrix.image }})
+    needs: build
+    if: github.event_name == 'push' && github.repository == 'imapanda/libredi'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write # the tags, the signature and the attestations go to the registry
+      id-token: write # the OIDC token that Sigstore certifies, for cosign and the attestations
+      attestations: write # the attestations are also stored on GitHub
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [api, worker, translator, mcp, web, connectors, postgres, proxy]
+    env:
+      IMAGE: ${{ matrix.image }}
+      REPOSITORY: ghcr.io/imapanda/libredi-${{ matrix.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: digest-${{ matrix.image }}-*
+          path: ${{ runner.temp }}/digests
+          merge-multiple: true
+      - name: Log in to GitHub Container Registry
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      - name: Join the two architectures under the tag of this commit or version
+        id: index
+        run: .github/scripts/publish-image.sh index "$REPOSITORY" "$RUNNER_TEMP/digests"
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Sign the image (keyless)
+        env:
+          DIGEST: ${{ steps.index.outputs.digest }}
+        # --recursive also signs the image of each architecture, for whoever pins one by digest.
+        run: cosign sign --yes --recursive "$REPOSITORY@$DIGEST"
+      - name: Attest the provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ghcr.io/imapanda/libredi-${{ matrix.image }}
+          subject-digest: ${{ steps.index.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+      - name: Attest the SBOM of linux/amd64
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ghcr.io/imapanda/libredi-${{ matrix.image }}
+          subject-digest: ${{ steps.index.outputs.digest-amd64 }}
+          sbom-path: ${{ steps.index.outputs.sbom-amd64 }}
+          push-to-registry: true
+          create-storage-record: false
+      - name: Attest the SBOM of linux/arm64
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ghcr.io/imapanda/libredi-${{ matrix.image }}
+          subject-digest: ${{ steps.index.outputs.digest-arm64 }}
+          sbom-path: ${{ steps.index.outputs.sbom-arm64 }}
+          push-to-registry: true
+          create-storage-record: false
+      # Last: the tags that move from one image to the next (edge; X.Y, X and latest) only ever
+      # point to an image that is signed and attested.
+      - name: Point the other tags of this ref to the image
+        env:
+          DIGEST: ${{ steps.index.outputs.digest }}
+        run: .github/scripts/publish-image.sh tags "$REPOSITORY" "$DIGEST"
