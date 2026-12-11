@@ -11,6 +11,7 @@ Grafana dashboards and Prometheus alerts for a running Libredi, on the metrics t
 | [`alerts.test.yml`](../infra/observability/prometheus/alerts.test.yml) | Unit tests of the alerts on messages, jobs, storage and backups (`promtool test rules`) |
 | [`libredi-services.json`](../infra/observability/grafana/libredi-services.json) | Replicas up, requests per second, server errors, latency, requests in flight, CPU, memory, heap, event loop lag and spans, by service |
 | [`libredi-messages.json`](../infra/observability/grafana/libredi-messages.json) | Queues (depth, oldest job, wait, outcome and duration of jobs) and, once exposed, messages, translation and transports |
+| [`libredi-host.json`](../infra/observability/grafana/libredi-host.json) | Storage (volumes, files, disks of the machine), backups (age of the last one and of its check), PostgreSQL (connections, longest transaction, transaction ids, WAL, replication slots, sizes, deadlocks) and the jobs of every pgmq queue |
 
 ## Use
 
@@ -18,8 +19,11 @@ Grafana dashboards and Prometheus alerts for a running Libredi, on the metrics t
    reached on the internal network only; Compose publishes nothing.
 2. Run Prometheus on the same network with `prometheus.yml` and `alerts.yml`. It finds every
    replica through the DNS of Compose, so `--scale worker=5` is scraped without a change.
-3. In Grafana, add that Prometheus as a data source, then import the two dashboards (Dashboards,
+3. In Grafana, add that Prometheus as a data source, then import the three dashboards (Dashboards,
    New, Import) and choose it.
+4. For `libredi-host.json`: node_exporter on the machine (job `libredi-host`), with its textfile
+   collector reading the folder that `scripts/check-storage.sh`, `backup.sh`, `verify-backup.sh`
+   and `check-postgres.sh` write to with `--metrics` ([operations](operations.md#postgresql)).
 
 ## Metrics the dashboards read
 
@@ -38,6 +42,10 @@ From `@libredi/service-kit`, for every service, with the names of its documentat
 | `libredi_jobs_total` | `queue`, `type`, `outcome` (`succeeded`, `retried`, `dead_lettered`) | Jobs by outcome; alerts on failing and dead-lettered jobs |
 | `libredi_job_wait_seconds`, `libredi_job_duration_seconds` | `queue`, `type` | Wait in the queue, duration of jobs |
 | `tracing_spans_exported_total`, `tracing_spans_dropped_total` | | Spans sent and lost |
+| `libredi_storage_used_bytes`, `_free_bytes`, `_used_files`, `_free_files` | `volume` (`database`, `archive`, `backups`) | Volumes and files used; alerts on storage (`scripts/check-storage.sh`) |
+| `libredi_backup_last_success_timestamp_seconds`, `libredi_backup_last_verified_timestamp_seconds`, `libredi_backup_last_size_bytes` | | Backups; alerts when missing or not checked (`backup.sh`, `verify-backup.sh`) |
+| `libredi_postgres_up`, `_connections{state}`, `_connections_used`, `_connections_max`, `_longest_transaction_seconds`, `_longest_idle_in_transaction_seconds`, `_xid_age`, `_wal_bytes`, `_replication_slots_inactive`, `_database_size_bytes{database}`, `_deadlocks_total{database}` | | PostgreSQL and its alerts (`scripts/check-postgres.sh`) |
+| `libredi_postgres_queue_length`, `libredi_postgres_queue_oldest_message_age_seconds` | `queue` | Every pgmq queue, dead letters included; `LibrediQueueStuck`, `LibrediDeadLetters` |
 
 The worker counts its jobs on the same `libredi_jobs_total`, `libredi_job_wait_seconds` and
 `libredi_job_duration_seconds`, and reads `libredi_queue_depth` and
