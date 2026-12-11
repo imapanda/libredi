@@ -123,6 +123,9 @@ compose exec -T postgres psql --quiet --username=libredi --dbname=libredi --set 
 INSERT INTO api.environments (key, name) VALUES ('test', 'Test');
 -- A partner belongs to one environment.
 INSERT INTO api.partners (environment_id, name) VALUES (1, 'Sample Retail');
+-- Its GLN: the recipient of the despatches, and the sender of its CONTRL.
+INSERT INTO api.partner_identifiers (environment_id, partner_id, scheme, qualifier, value)
+  VALUES (1, 1, 'gln', '14', '9520000000011');
 INSERT INTO api.endpoints (environment_id, partner_id, name, kind) VALUES
   (1, 1, 'partner-drop', 'local-folder'),
   (1, NULL, 'erp-despatch', 'local-folder'),

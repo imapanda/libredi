@@ -144,7 +144,8 @@ curl -s -H "Authorization: Bearer $ADMIN_TOKEN" -H 'content-type: application/js
 
 Then, in the console:
 
-1. **Partners**: the partner and its identifiers.
+1. **Partners**: the partner and its identifiers, including the one its CONTRL comes from (its
+   UNB sender): a CONTRL from an identifier the partner does not have is refused.
 2. **Endpoints**, in test: how its files come and go, secrets by name only.
 3. **Flows**, in test: *New flow*, with the partner, the message, the endpoints and the mapping at
    its new version. Run test files through it.

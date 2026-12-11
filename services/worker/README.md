@@ -112,7 +112,13 @@ in the transaction that ends the delivery job. `createEventHandler` applies it:
 What the render step sends is recorded on the message (`SentInterchange`: reference, parties,
 messages). A CONTRL from a partner is a message of its own, with a `contrl.receive` job:
 
-- it is matched with the delivered messages of its environment that wait for one
+- it answers for its own partner: the partner of the message, as the intake gave it (that of the
+  endpoint it came through). The sender (UNB) of each of its interchanges must be one of that
+  partner's identifiers (with their qualifier, when they have one), or it fails with
+  `CONTRL_SENDER_NOT_PARTNER`; a CONTRL with no partner fails with `CONTRL_NO_PARTNER`. In both
+  cases nothing else is touched. A partner that sends under an identifier it does not have yet
+  gets it added, then its CONTRL replayed;
+- it is matched only with the delivered messages sent to that partner that wait for one
   ([`correlate`](../../packages/edifact/README.md), by reference and parties). Only the
   interchanges it names are read, in one query on an index of their control references
   (`api.worker_awaiting_acknowledgement_of`, migration `0017`, #426): the cost of a CONTRL does not
@@ -166,9 +172,12 @@ A CONTRL that does not come: `acknowledgementSnapshots` gives the delivered mess
 `src/pipeline/contrl.test.ts`, with CONTRLs written by the engine's own `acknowledge()`, as the
 partner would: an accepted interchange is acknowledged; one sent with a wrong UNT count is
 rejected and the message fails with "the control count does not match what was received (code
-29)"; a CONTRL for an interchange never sent fails and touches nothing; a file without CONTRL
-fails; a delivered message without CONTRL raises the `missing-acknowledgement` alert after 4 hours,
-not before, and no more once the CONTRL comes.
+29)"; a CONTRL for an interchange never sent fails and touches nothing; a CONTRL is matched only
+with the interchanges sent to its own partner; the sender of each of its interchanges must be an
+identifier of that partner (with the qualifier, when the identifier has one), what is read of a
+damaged one included; one with no partner fails; a file without CONTRL fails; a delivered message
+without CONTRL raises the `missing-acknowledgement` alert after 4 hours, not before, and no more
+once the CONTRL comes.
 
 `src/pipeline/results.test.ts`: a delivered file moves its message to `delivered`, once; a failed
 one to `failed` with the connectors' error; a result for another file or after the message moved

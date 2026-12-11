@@ -10,6 +10,7 @@ import {
   MappingFailed,
   type MessageStore,
   type OutputFile,
+  type PartnerIdentifier,
   type References,
   type StoredMessage,
   type Translator,
@@ -108,18 +109,32 @@ export class MemoryMessageStore implements MessageStore {
     if (message !== undefined) this.messages.set(id, { ...message, sent });
   }
 
-  async awaitingAcknowledgement(
-    _client: unknown,
-    environment: string,
-    references?: readonly string[],
-  ): Promise<StoredMessage[]> {
+  async awaitingAcknowledgement(_client: unknown, environment: string): Promise<StoredMessage[]> {
     return [...this.messages.values()].filter(
       (message) =>
         message.environment === environment &&
         message.state === "delivered" &&
-        message.sent !== undefined &&
-        (references === undefined || references.includes(message.sent.reference)),
+        message.sent !== undefined,
     );
+  }
+
+  async sentTo(
+    client: unknown,
+    environment: string,
+    partner: string,
+    references: readonly string[],
+  ): Promise<StoredMessage[]> {
+    return (await this.awaitingAcknowledgement(client, environment)).filter(
+      (message) =>
+        message.partner === partner && references.includes(message.sent?.reference ?? ""),
+    );
+  }
+
+  /** The identifiers of each partner, as a test gives them. */
+  readonly identifiers = new Map<string, PartnerIdentifier[]>();
+
+  async partnerIdentifiers(_client: unknown, partner: string): Promise<PartnerIdentifier[]> {
+    return this.identifiers.get(partner) ?? [];
   }
 
   async setOutputs(_client: unknown, id: string, outputs: readonly OutputFile[]): Promise<boolean> {

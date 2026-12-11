@@ -43,7 +43,10 @@ describe.skipIf(TEST_DATABASE_URL === "")("the stores of the services", () => {
   }
 
   /** A message of the flow, received, as the intake of the api records it. */
-  async function message(direction: "inbound" | "outbound" = "inbound"): Promise<string> {
+  async function message(
+    direction: "inbound" | "outbound" = "inbound",
+    of: { partner: number; flow: number } = { partner, flow },
+  ): Promise<string> {
     const content = hex(`message ${made++}`);
     await pool.query(
       "INSERT INTO api.archive_objects (sha256, size) VALUES (decode($1, 'hex'), 1)",
@@ -53,7 +56,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the stores of the services", () => {
       (
         await one(
           "INSERT INTO api.messages (environment_id, direction, partner_id, flow_id, file_sha256, file_name) VALUES ($1, $2, $3, $4, decode($5, 'hex'), 'file.edi') RETURNING id",
-          [environment, direction, partner, flow, content],
+          [environment, direction, of.partner, of.flow, content],
         )
       ).id,
     );
@@ -379,9 +382,30 @@ describe.skipIf(TEST_DATABASE_URL === "")("the stores of the services", () => {
       ).toEqual([]);
     });
 
-    it("finds only the interchanges a CONTRL names, in one query, whatever was delivered before (#426)", async () => {
-      const sent = async (reference: string, recipient = "9520000000011") => {
-        const id = await message("outbound");
+    it("finds only the interchanges a CONTRL of a partner names, sent to that partner, in one query (#426)", async () => {
+      // A second partner, with its own flow.
+      const other = Number(
+        (
+          await one(
+            "INSERT INTO api.partners (environment_id, name) VALUES ($1, 'Other Retail') RETURNING id",
+            [environment],
+          )
+        ).id,
+      );
+      const otherFlow = Number(
+        (
+          await one(
+            "INSERT INTO api.flows (environment_id, partner_id, name, direction, message_type, message_version) VALUES ($1, $2, 'despatches', 'outbound', 'DESADV', 'D.96A') RETURNING id",
+            [environment, other],
+          )
+        ).id,
+      );
+      const sent = async (
+        reference: string,
+        recipient = "9520000000011",
+        of: { partner: number; flow: number } = { partner, flow },
+      ) => {
+        const id = await message("outbound", of);
         await as("libredi_worker", async (client) => {
           for (const [from, to] of [
             ["received", "parsed"],
@@ -395,6 +419,10 @@ describe.skipIf(TEST_DATABASE_URL === "")("the stores of the services", () => {
         });
         return id;
       };
+      const of = (environmentKey: "test" | "production", who: number, references: string[]) =>
+        as("libredi_worker", async (client) =>
+          (await store.sentTo(client, environmentKey, String(who), references)).map((m) => m.id),
+        );
       const named = await sent("IC000951");
       for (const reference of ["IC000952", "IC000953", "IC000954"]) await sent(reference);
       // A message that sent again keeps only its last interchange: it is not found by the first.
@@ -408,7 +436,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the stores of the services", () => {
       );
       const queries: string[] = [];
       const found = await as("libredi_worker", (client) =>
-        store.awaitingAcknowledgement(
+        store.sentTo(
           {
             query: (text: string, values?: unknown[]) => {
               queries.push(text);
@@ -416,48 +444,56 @@ describe.skipIf(TEST_DATABASE_URL === "")("the stores of the services", () => {
             },
           } as typeof client,
           "test",
+          String(partner),
           ["IC000951", "IC000955", "IC009999", "IC000951"],
         ),
       );
-      expect(found.map((m) => [m.id, m.state, m.sent])).toEqual([
+      expect(found.map((m) => [m.id, m.state, m.partner, m.sent])).toEqual([
         [
           named,
           "delivered",
+          String(partner),
           { reference: "IC000951", sender: "9520000000035", recipient: "9520000000011" },
         ],
       ]);
       expect(queries).toHaveLength(1);
-      expect(
-        (
-          await as("libredi_worker", (client) =>
-            store.awaitingAcknowledgement(client, "test", ["IC000956"]),
-          )
-        ).map((m) => m.id),
-      ).toEqual([resent]);
-      // Two partners may get the same reference: both are candidates, and the parties of the
-      // CONTRL tell them apart (correlate).
-      const other = await sent("IC000952", "9520000000099");
-      expect(
-        (
-          await as("libredi_worker", (client) =>
-            store.awaitingAcknowledgement(client, "test", ["IC000952"]),
-          )
-        ).length,
-      ).toBe(2);
-      expect(other).toBeDefined();
+      expect(await of("test", partner, ["IC000956"])).toEqual([resent]);
+
+      // An interchange sent to the other partner, with a reference the first one also has: each
+      // partner finds its own only.
+      const theirs = await sent("IC000952", "9520000000099", { partner: other, flow: otherFlow });
+      expect(await of("test", other, ["IC000952"])).toEqual([theirs]);
+      expect(await of("test", partner, ["IC000952"])).not.toContain(theirs);
+      expect(await of("test", other, ["IC000951"])).toEqual([]);
       // Of another environment, or not delivered any more: not found.
-      expect(
-        await as("libredi_worker", (client) =>
-          store.awaitingAcknowledgement(client, "production", ["IC000951"]),
-        ),
-      ).toEqual([]);
+      expect(await of("production", partner, ["IC000951"])).toEqual([]);
       await as("libredi_worker", (client) =>
         store.record(client, named, move("delivered", "acknowledged")),
       );
+      expect(await of("test", partner, ["IC000951"])).toEqual([]);
+    });
+
+    it("gives the identifiers of a partner, and only its own", async () => {
+      await pool.query(
+        "INSERT INTO api.partner_identifiers (environment_id, partner_id, scheme, qualifier, value) VALUES ($1, $2, 'gln', '14', '9520000000011'), ($1, $2, 'edifact', 'ZZ', 'RETAIL')",
+        [environment, partner],
+      );
       expect(
-        await as("libredi_worker", (client) =>
-          store.awaitingAcknowledgement(client, "test", ["IC000951"]),
-        ),
+        await as("libredi_worker", (client) => store.partnerIdentifiers(client, String(partner))),
+      ).toEqual([
+        { value: "9520000000011", qualifier: "14" },
+        { value: "RETAIL", qualifier: "ZZ" },
+      ]);
+      const stranger = Number(
+        (
+          await one(
+            "INSERT INTO api.partners (environment_id, name) VALUES ($1, 'Third Retail') RETURNING id",
+            [environment],
+          )
+        ).id,
+      );
+      expect(
+        await as("libredi_worker", (client) => store.partnerIdentifiers(client, String(stranger))),
       ).toEqual([]);
     });
   });
