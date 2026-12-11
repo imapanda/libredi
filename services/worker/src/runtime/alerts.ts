@@ -1,0 +1,375 @@
+import { readFile } from "node:fs/promises";
+import {
+  type AlertSettings,
+  type AlertStore,
+  type Channel,
+  channelKey,
+  checkSettings,
+  type Environment,
+  findIncidents,
+  type Incident,
+  type MessageSnapshot,
+  type MessageState,
+  sendAlerts,
+} from "@libredi/alerts";
+import type { Job, SqlClient } from "@libredi/queue";
+import { alertDeliveryIdOfKey, alertSenders } from "../pipeline/alerts.ts";
+import type { AlertResult } from "../pipeline/handlers.ts";
+import type { Archive } from "../pipeline/ports.ts";
+
+/*
+ * Who is told when a message needs a person (#420): the sweep of each environment, a job of
+ * worker.schedules every minute, finds the failed, stuck and unacknowledged messages with
+ * @libredi/alerts and sends each alert once per incident and channel, as a transport.deliver job of
+ * the connectors (pipeline/alerts.ts). The settings come from a file of the configuration folder.
+ */
+
+export type Log = (entry: Record<string, unknown>) => void;
+
+/** The alert settings of each environment that has some. */
+export type AlertSettingsByEnvironment = ReadonlyMap<Environment, AlertSettings>;
+
+/** A settings file that cannot be used, with every problem found. */
+export class AlertSettingsError extends Error {
+  override readonly name = "AlertSettingsError";
+}
+
+const ENVIRONMENTS: readonly Environment[] = ["test", "production"];
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+/** checkSettings asks a webhook for a secret; the worker has none: the connectors' endpoint signs. */
+const SIGNED_BY_THE_ENDPOINT = "x".repeat(32);
+
+function unknownKeys(value: Record<string, unknown>, known: readonly string[], where: string) {
+  return Object.keys(value)
+    .filter((key) => !known.includes(key))
+    .map((key) => `${where}: unknown setting ${JSON.stringify(key)}`);
+}
+
+function channelOf(value: unknown, where: string, problems: string[]): Channel | undefined {
+  if (!isObject(value)) {
+    problems.push(`${where}: a channel is an object`);
+    return undefined;
+  }
+  if (value["type"] !== "email" && value["type"] !== "webhook") {
+    problems.push(`${where}: type is email or webhook`);
+    return undefined;
+  }
+  if (typeof value["endpoint"] !== "string") {
+    problems.push(`${where}: endpoint names the connectors' outbound endpoint that sends it`);
+    return undefined;
+  }
+  if (value["type"] === "email") {
+    problems.push(...unknownKeys(value, ["type", "to", "endpoint"], where));
+    const to = value["to"];
+    if (!Array.isArray(to) || !to.every((address) => typeof address === "string")) {
+      problems.push(`${where}: to is a list of email addresses`);
+      return undefined;
+    }
+    return { type: "email", to, endpoint: value["endpoint"] };
+  }
+  problems.push(...unknownKeys(value, ["type", "url", "endpoint"], where));
+  if (typeof value["url"] !== "string") {
+    problems.push(`${where}: url is the address the endpoint posts to`);
+    return undefined;
+  }
+  return { type: "webhook", url: value["url"], secret: "", endpoint: value["endpoint"] };
+}
+
+/**
+ * The settings of a parsed alerts file:
+ *
+ *     { "consoleUrl": "https://edi.example.org",
+ *       "environments": { "production": { "failed": true, "stuckAfterMinutes": 60,
+ *         "acknowledgementWithinMinutes": 1440, "channels": [
+ *           { "type": "email", "to": ["edi-team@example.org"], "endpoint": "alerts-mail" },
+ *           { "type": "webhook", "url": "https://hooks.example.org/edi", "endpoint": "alerts-hook" }
+ *         ] } } }
+ *
+ * Each channel names the connectors' outbound endpoint that sends it (SMTP or webhook): that
+ * endpoint holds the server, its credentials and the webhook's signing secret. `url` is only what
+ * the alert says it was sent to. Every problem is reported at once, in plain language.
+ */
+export function parseAlertSettings(document: unknown): Map<Environment, AlertSettings> {
+  const problems: string[] = [];
+  const settings = new Map<Environment, AlertSettings>();
+  if (!isObject(document) || !isObject(document["environments"])) {
+    throw new AlertSettingsError(
+      'The alert settings are an object with "environments": { "production": {...}, "test": {...} }.',
+    );
+  }
+  problems.push(...unknownKeys(document, ["consoleUrl", "environments"], "the file"));
+  const consoleUrl = document["consoleUrl"];
+  for (const [environment, value] of Object.entries(document["environments"])) {
+    const where = `environments.${environment}`;
+    if (!ENVIRONMENTS.includes(environment as Environment)) {
+      problems.push(`${where}: the environments are test and production`);
+      continue;
+    }
+    if (!isObject(value)) {
+      problems.push(`${where}: settings are an object`);
+      continue;
+    }
+    problems.push(
+      ...unknownKeys(
+        value,
+        ["failed", "stuckAfterMinutes", "acknowledgementWithinMinutes", "consoleUrl", "channels"],
+        where,
+      ),
+    );
+    const listed = Array.isArray(value["channels"]) ? (value["channels"] as unknown[]) : [];
+    if (!Array.isArray(value["channels"])) problems.push(`${where}: channels is a list`);
+    const channels = listed.map((channel, i) =>
+      channelOf(channel, `${where}.channels[${i}]`, problems),
+    );
+    const entry: AlertSettings = {
+      environment: environment as Environment,
+      failed: (value["failed"] ?? true) as boolean,
+      // null says never: only a missing setting takes the default.
+      stuckAfterMinutes: ("stuckAfterMinutes" in value ? value["stuckAfterMinutes"] : 60) as
+        | number
+        | null,
+      acknowledgementWithinMinutes: (value["acknowledgementWithinMinutes"] ?? null) as
+        | number
+        | null,
+      consoleUrl: (value["consoleUrl"] ?? consoleUrl) as string,
+      channels: channels.filter((channel): channel is Channel => channel !== undefined),
+    };
+    if (typeof entry.failed !== "boolean") problems.push(`${where}: failed is true or false`);
+    if (typeof entry.consoleUrl !== "string") {
+      problems.push(`${where}: consoleUrl, here or for the whole file, is the console's address`);
+    } else {
+      const checked = checkSettings({
+        ...entry,
+        channels: entry.channels.map((channel) =>
+          channel.type === "webhook" ? { ...channel, secret: SIGNED_BY_THE_ENDPOINT } : channel,
+        ),
+      });
+      problems.push(...checked.map((problem) => `${where}: ${problem}`));
+    }
+    settings.set(entry.environment, entry);
+  }
+  if (problems.length > 0) {
+    throw new AlertSettingsError(`The alert settings cannot be used: ${problems.join("; ")}.`);
+  }
+  return settings;
+}
+
+/** The settings of the file, or undefined when there is no file: then nobody is told. */
+export async function loadAlertSettings(
+  file: string,
+): Promise<Map<Environment, AlertSettings> | undefined> {
+  let text: string;
+  try {
+    text = await readFile(file, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+  let document: unknown;
+  try {
+    document = JSON.parse(text);
+  } catch (error) {
+    throw new AlertSettingsError(`${file} is not JSON: ${(error as Error).message}`);
+  }
+  try {
+    return parseAlertSettings(document);
+  } catch (error) {
+    throw new AlertSettingsError(`${file}: ${(error as Error).message}`);
+  }
+}
+
+/** How many times an alert is tried (sent, or failed in the sweep) before it is given up. */
+export const ALERT_ATTEMPTS = 6;
+
+/**
+ * The record of the alerts sent (worker.alert_sends, 0016), in the transaction of a sweep job: each
+ * alert is a savepoint, so that a claim, the job that carries the alert and its `sent` commit
+ * together with the sweep, and a channel that fails leaves only its failure, to be tried again
+ * after `retryAfterMs`, up to {@link ALERT_ATTEMPTS} times. A claim never commits as `sending`: it
+ * becomes `sent` or `failed` in the same transaction.
+ */
+export class PgAlertStore implements AlertStore {
+  readonly #client: SqlClient;
+
+  constructor(client: SqlClient) {
+    this.#client = client;
+  }
+
+  async claim(key: string, now: Date, retryAfterMs: number): Promise<boolean> {
+    await this.#client.query("SAVEPOINT alert_send");
+    const { rows } = await this.#client.query(
+      `INSERT INTO worker.alert_sends AS sends (key, status, at, delivery_id)
+          VALUES ($1, 'sending', $2, $3)
+        ON CONFLICT (key) DO UPDATE
+          SET status = 'sending', at = EXCLUDED.at, reason = NULL, attempts = sends.attempts + 1
+          WHERE sends.status = 'failed' AND sends.attempts < $5
+            AND sends.at <= $2::timestamptz - make_interval(secs => $4::double precision / 1000)
+        RETURNING key`,
+      [key, now, alertDeliveryIdOfKey(key), retryAfterMs, ALERT_ATTEMPTS],
+    );
+    if (rows.length === 0) {
+      await this.#client.query("RELEASE SAVEPOINT alert_send");
+      return false;
+    }
+    return true;
+  }
+
+  async sent(key: string, now: Date): Promise<void> {
+    await this.#client.query(
+      "UPDATE worker.alert_sends SET status = 'sent', at = $2 WHERE key = $1",
+      [key, now],
+    );
+    await this.#client.query("RELEASE SAVEPOINT alert_send");
+  }
+
+  /** The claim is undone (its job too), and the failure counted as an attempt. */
+  async failed(key: string, now: Date, reason: string): Promise<void> {
+    await this.#client.query("ROLLBACK TO SAVEPOINT alert_send");
+    await this.#client.query(
+      `INSERT INTO worker.alert_sends AS sends (key, status, at, delivery_id, reason)
+          VALUES ($1, 'failed', $2, $3, $4)
+        ON CONFLICT (key) DO UPDATE SET status = 'failed', at = EXCLUDED.at,
+          reason = EXCLUDED.reason, attempts = sends.attempts + 1
+          WHERE sends.status <> 'sent'`,
+      [key, now, alertDeliveryIdOfKey(key), reason.slice(0, 2000)],
+    );
+    await this.#client.query("RELEASE SAVEPOINT alert_send");
+  }
+}
+
+/** A sweep looks at the messages received in the last 9 days: an acknowledgement may take a week. */
+const WINDOW_MS = 9 * 24 * 3_600_000;
+/** Alerts sent are forgotten after 90 days, long after their messages left the window. */
+const FORGET_MS = 90 * 24 * 3_600_000;
+
+interface MessageRow extends Record<string, unknown> {
+  id: string;
+  state: string;
+  since: Date;
+  partner: string | null;
+  reference: string | null;
+  error: { code?: unknown; message?: unknown } | null;
+}
+
+/**
+ * The messages of an environment that alert under its settings at `now`, as @libredi/alerts reads
+ * them: the database leaves out the others, so that a sweep reads the few that matter.
+ */
+export async function alertMessages(
+  client: SqlClient,
+  settings: AlertSettings,
+  now: Date,
+): Promise<MessageSnapshot[]> {
+  const before = (minutes: number | null) =>
+    minutes === null ? null : new Date(now.getTime() - minutes * 60_000);
+  const environment = settings.environment;
+  const { rows } = await client.query<MessageRow>(
+    "SELECT id, state, since, partner, reference, error FROM api.worker_alert_messages($1, $2, $3, $4, $5)",
+    [
+      environment,
+      new Date(now.getTime() - WINDOW_MS),
+      settings.failed,
+      before(settings.stuckAfterMinutes),
+      before(settings.acknowledgementWithinMinutes),
+    ],
+  );
+  return rows.map((row) => ({
+    id: row.id,
+    environment,
+    state: row.state as MessageState,
+    since: new Date(row.since),
+    ...(row.partner === null ? {} : { partner: row.partner }),
+    ...(row.reference === null ? {} : { reference: row.reference }),
+    ...(typeof row.error?.code === "string" && typeof row.error.message === "string"
+      ? { error: { code: row.error.code, message: row.error.message } }
+      : {}),
+  }));
+}
+
+export interface AlertSweepOptions {
+  readonly settings: AlertSettingsByEnvironment;
+  readonly archive: Archive;
+  readonly log: Log;
+  readonly now?: () => Date;
+}
+
+/** The incidents a sweep sends at most; the others wait for the next minute. */
+export const SWEEP_INCIDENTS = 100;
+
+/**
+ * The handler of `alerts.sweep`: the incidents of the job's environment, each sent once per channel
+ * in the job's transaction. An environment without settings or channels sends nothing. One sweep
+ * per environment at a time (an advisory lock of the transaction): a sweep that finds another still
+ * running leaves it the work. The incidents already sent are left out before the batch is cut, so
+ * that a long list of old ones never hides a new one.
+ */
+export function createAlertSweep(options: AlertSweepOptions) {
+  return async (job: Job, client: SqlClient): Promise<void> => {
+    const environment = job.environment as Environment;
+    const settings = options.settings.get(environment);
+    if (settings === undefined || settings.channels.length === 0) return;
+    const { rows: lock } = await client.query<{ locked: boolean }>(
+      "SELECT pg_try_advisory_xact_lock(hashtext($1)) AS locked",
+      [`libredi.alerts.sweep.${environment}`],
+    );
+    if (lock[0]?.locked !== true) return;
+    const now = options.now?.() ?? new Date();
+    const found = findIncidents(await alertMessages(client, settings, now), settings, now);
+    const keys = (incident: Incident) =>
+      settings.channels.map((channel) => `${incident.id}:${channelKey(channel)}`);
+    const { rows: done } = await client.query<{ key: string }>(
+      "SELECT key FROM worker.alert_sends WHERE key = ANY($1) AND status = 'sent'",
+      [found.flatMap(keys)],
+    );
+    const sent = new Set(done.map((row) => row.key));
+    const pending = found.filter((incident) => keys(incident).some((key) => !sent.has(key)));
+    const report = await sendAlerts(pending.slice(0, SWEEP_INCIDENTS), settings, {
+      store: new PgAlertStore(client),
+      senders: alertSenders({ client, archive: options.archive, environment, now: () => now }),
+      now,
+    });
+    if (report.sent > 0 || report.failed.length > 0) {
+      options.log({
+        level: report.failed.length > 0 ? "warn" : "info",
+        msg: "alerts sent",
+        environment,
+        sent: report.sent,
+        failed: report.failed,
+        ...(pending.length > SWEEP_INCIDENTS ? { waiting: pending.length - SWEEP_INCIDENTS } : {}),
+      });
+    }
+    await client.query("DELETE FROM worker.alert_sends WHERE status = 'sent' AND at < $1", [
+      new Date(now.getTime() - FORGET_MS),
+    ]);
+  };
+}
+
+/**
+ * What the connectors say of the delivery of an alert: a failure makes it `failed`, and the next
+ * sweep that still finds its incident sends it again, after the retry delay.
+ */
+export function alertResult(log: Log): AlertResult {
+  return async (deliveryId, outcome, error, client) => {
+    if (outcome === "delivered") {
+      log({ level: "debug", msg: "alert delivered", deliveryId });
+      return;
+    }
+    const reason = `${error?.code ?? "DELIVERY_FAILED"}: ${error?.message ?? "the connectors could not deliver it"}`;
+    const { rows } = await client.query<{ attempts: number }>(
+      "UPDATE worker.alert_sends SET status = 'failed', at = now(), reason = $2 WHERE delivery_id = $1 AND status = 'sent' RETURNING attempts",
+      [deliveryId, reason.slice(0, 2000)],
+    );
+    const attempts = rows[0]?.attempts ?? 0;
+    log(
+      attempts >= ALERT_ATTEMPTS
+        ? {
+            level: "error",
+            msg: `an alert was not delivered after ${attempts} attempts: it is given up; check the endpoint of its channel`,
+            deliveryId,
+            error,
+          }
+        : { level: "warn", msg: "an alert was not delivered; it is sent again", deliveryId, error },
+    );
+  };
+}

@@ -1,6 +1,7 @@
 import { createServer as createHttpServer } from "node:http";
 import rateLimit from "@fastify/rate-limit";
 import { openapi } from "@libredi/contracts/openapi";
+import { errorDetails, errorFields } from "@libredi/service-kit";
 import Fastify, {
   type FastifyInstance,
   type FastifyServerOptions,
@@ -199,9 +200,11 @@ function publicRoutes(checks: Readonly<Record<string, ReadinessCheck>>, shutdown
           reply.code(503).header("connection", "close");
           return { status: "not_ready" as const, service: SERVICE, checks: {} };
         }
-        const results = await runChecks(checks, (name, error) =>
-          request.log.warn({ check: name, err: error }, "readiness check failed"),
-        );
+        const results = await runChecks(checks, (name, error) => {
+          // The kind of error; its text at debug (#400, ADR 14).
+          request.log.warn({ check: name, ...errorFields(error) }, "readiness check failed");
+          request.log.debug({ check: name, ...errorDetails(error) }, "readiness check failed");
+        });
         const ready = Object.values(results).every((result) => result === "ok");
         reply.code(ready ? 200 : 503);
         return {

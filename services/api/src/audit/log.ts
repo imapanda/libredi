@@ -1,3 +1,4 @@
+import { errorDetails, errorFields } from "@libredi/service-kit";
 import type { FastifyRequest } from "fastify";
 import type { Role } from "../auth/roles.ts";
 import { uuidv7 } from "../messages/uuid.ts";
@@ -210,7 +211,9 @@ export async function audit(
       targetId: entry.targetId,
     });
   } catch (error) {
-    request.log.error({ err: error, action: entry.action }, "audit entry not recorded");
+    // A database error can quote the row it refused: its text at debug only (#400, ADR 14).
+    request.log.error({ action: entry.action, ...errorFields(error) }, "audit entry not recorded");
+    request.log.debug({ action: entry.action, ...errorDetails(error) }, "audit entry not recorded");
   }
 }
 
