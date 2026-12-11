@@ -140,7 +140,8 @@ required check: `ci.yml` keeps testing the amd64 image of what a pull request to
 
 On a push to `main` (except one that changes only documentation) and on a tag `v*`, the same jobs
 then publish what they have just tested to GitHub Container Registry, with the `GITHUB_TOKEN` of the
-run and no other secret:
+run and no other secret. A **preflight** job runs first: it refuses a tag that is not a semantic
+version, and a tag whose commit is not on `main`, before anything is built.
 
 | Image                                  | From                                 |
 | -------------------------------------- | ------------------------------------ |
@@ -160,35 +161,42 @@ run and no other secret:
    build; it takes seconds.
 2. **Publish** (one job per image, once **every** build passed; `packages: write`, `id-token: write`,
    `attestations: write`): [`publish-image.sh`](../.github/scripts/publish-image.sh) joins the two
-   architectures into one multi-architecture image with `docker buildx imagetools create`, with the
-   OCI labels of the image, the version and the commit as annotations of the index (the registry
-   shows the description). Then the image is **signed with cosign, keyless**: the certificate is
-   issued by Sigstore to the identity of this workflow, through the OIDC token of the run, and the
-   signature is logged in Rekor. Last, [`actions/attest`](https://github.com/actions/attest) gives
-   it a signed **provenance attestation** and one signed **SBOM attestation** per architecture,
-   stored on GitHub and pushed to the registry.
+   architectures into one multi-architecture image with `docker buildx imagetools create`, under the
+   tag of the commit or of the version only, with the OCI labels of the image, the version and the
+   commit as annotations of the index (the registry shows the description). Then the image is
+   **signed with cosign, keyless**: the certificate is issued by Sigstore to the identity of this
+   workflow, through the OIDC token of the run, and the signature is logged in Rekor.
+   [`actions/attest`](https://github.com/actions/attest) gives the index a signed **provenance
+   attestation**, and the image of each architecture a signed **SBOM attestation**, stored on GitHub
+   and pushed to the registry. Only then do the tags that move (`edge`; `X.Y`, `X`, `latest`) point
+   to the index, so they never name an image that is not signed and attested.
 
 The tags come from [`image-tags.sh`](../.github/scripts/image-tags.sh), tested by
 `test-image-tags.sh` in the same workflow:
 
 | Git ref              | Tags                                              |
 | -------------------- | ------------------------------------------------- |
-| `main`               | `edge`, `sha-<first 7 characters of the commit>`  |
+| `main`               | `sha-<first 7 characters of the commit>`, `edge`  |
 | `vX.Y.Z`             | `X.Y.Z`, `X.Y`, `X` (not when `X` is 0), `latest` |
 | `vX.Y.Z-<pre>`       | `X.Y.Z-<pre>` only: a pre-release moves no tag    |
 
-Any other tag is refused, so nothing is published under a name nobody chose. Runs on `main` are
-never cancelled: they wait in turn, so `edge` always ends on the last commit published. A fork
-publishes nothing (`github.repository` is checked).
+Any other tag is refused, so nothing is published under a name nobody chose. A running publication
+is never cancelled; GitHub keeps one run waiting behind it and replaces it with a newer one, so runs
+publish in the order of the commits and `edge` ends on the last one. A fork publishes nothing
+(`github.repository` is checked). `latest`, `X` and `X.Y` follow the last tag pushed: tag a fix of an
+older line only once a newer release exists in the same line, never after a newer major or minor
+version (before 1.0 there is one line, so this cannot happen).
 
 #### Verifying an image
 
 With the [GitHub CLI](https://cli.github.com/), the provenance (that the image was built by this
-workflow, from this repository, at this commit) and the SBOM:
+workflow, from this repository, at this commit), then the SBOM of the image of one architecture,
+whose digest `imagetools inspect` lists:
 
 ```sh
 gh attestation verify oci://ghcr.io/imapanda/libredi-api:1.0.0 --repo imapanda/libredi
-gh attestation verify oci://ghcr.io/imapanda/libredi-api:1.0.0 --repo imapanda/libredi \
+docker buildx imagetools inspect ghcr.io/imapanda/libredi-api:1.0.0   # the linux/amd64 digest
+gh attestation verify oci://ghcr.io/imapanda/libredi-api@sha256:<digest> --repo imapanda/libredi \
   --predicate-type https://spdx.dev/Document/v2.3
 ```
 
@@ -251,8 +259,9 @@ pushed**.
   service, hence part of `CI result`, and runs under the same path filters as the job.
 - **Weekly**: [`image-scan.yml`](../.github/workflows/image-scan.yml) pulls the **published**
   images of the services, PostgreSQL and the proxy (`edge`, the last build of `main`) from GitHub
-  Container Registry every Monday and scans them, because the database of vulnerabilities moves
-  without any change of ours: the same image can pass on Friday and fail on Monday. Run it by hand
+  Container Registry every Monday, on an amd64 and an arm64 runner, and scans them, because the
+  database of vulnerabilities moves without any change of ours: the same image can pass on Friday
+  and fail on Monday. Run it by hand
   from the Actions tab (*Run workflow*) with the tag of a release, such as `1.0.0`, to check what
   users of that release run. A failure of this run is the signal to update a base image or a
   package: the merge publishes a new `edge`, and a patch release a new version.

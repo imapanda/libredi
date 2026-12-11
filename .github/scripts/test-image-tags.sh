@@ -24,7 +24,7 @@ expect() {
   fi
 }
 
-expect refs/heads/main "edge sha-0123456"
+expect refs/heads/main "sha-0123456 edge"
 expect refs/tags/v1.0.0 "1.0.0 1.0 1 latest"
 expect refs/tags/v2.13.4 "2.13.4 2.13 2 latest"
 expect refs/tags/v0.4.1 "0.4.1 0.4 latest"
@@ -32,6 +32,7 @@ expect refs/tags/v1.0.0-rc.1 "1.0.0-rc.1"
 expect refs/tags/v1.0.0-alpha "1.0.0-alpha"
 expect refs/tags/v1.0.0-0.3.7 "1.0.0-0.3.7"
 expect refs/tags/v1.0.0-x-y.1 "1.0.0-x-y.1"
+expect refs/tags/v0.1.0-rc.1 "0.1.0-rc.1"
 
 expect refs/heads/feature "<fails>"
 expect refs/pull/12/merge "<fails>"

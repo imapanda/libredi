@@ -1,7 +1,8 @@
 # Weekly scan of the published images of every service for known vulnerabilities, with the database of
 # the day. A pull request scans the images it changes (ci.yml); this run reads what users pull from
-# GitHub Container Registry (images.yml publishes it) and catches what is found after a release: a new
-# vulnerability, or a fix, in a package of a base image that nobody touched. Nothing is pushed.
+# GitHub Container Registry (images.yml publishes it), on both architectures, and catches what is
+# found after a release: a new vulnerability, or a fix, in a package of a base image that nobody
+# touched. Nothing is pushed.
 # See docs/ci-cd.md and scripts/scan-image.sh.
 name: Image scan
 
@@ -23,8 +24,9 @@ concurrency:
 
 jobs:
   scan:
-    name: Scan (${{ matrix.image }})
-    runs-on: ubuntu-latest
+    name: Scan (${{ matrix.image }}, ${{ matrix.arch }})
+    # Docker pulls the image of the architecture of the runner.
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     permissions:
       contents: read
@@ -33,6 +35,12 @@ jobs:
       fail-fast: false
       matrix:
         image: [api, worker, translator, mcp, web, connectors, postgres, proxy]
+        arch: [amd64, arm64]
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
     env:
       IMAGE: ${{ matrix.image }}
       TAG: ${{ inputs.tag || 'edge' }}

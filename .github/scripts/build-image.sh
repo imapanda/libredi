@@ -1,11 +1,14 @@
 #!/bin/sh
-# Builds the image of one service with Buildx, for the platform of this machine, as images.yml does:
+# Builds the image of one service with Buildx, natively, and tests it, or pushes it, as images.yml
+# does:
 #
-#   .github/scripts/build-image.sh <image> load
-#       builds libredi/<image>:smoke into Docker, for the smoke tests. No attestation: Docker's
-#       classic image store cannot hold one.
+#   .github/scripts/build-image.sh <image> test <arch>
+#       checks that Docker runs on <arch> (amd64 or arm64: no emulation), builds libredi/<image>:smoke
+#       into Docker, runs the smoke test of the image (scripts/smoke-*.sh), checks that the image is
+#       for <arch>, and reports its size. No attestation: Docker's classic image store cannot hold
+#       one.
 #   .github/scripts/build-image.sh <image> push <repository>
-#       builds it again, from the cache of the first build, with an SBOM and a provenance
+#       builds it again, from the cache of the tested build, with an SBOM and a provenance
 #       attestation, pushes it to <repository> by digest only (no tag), and prints the digest.
 #
 # <image> is api, worker, translator, mcp, web, connectors, postgres or proxy. The builder must use
@@ -14,7 +17,7 @@
 set -eu
 
 usage() {
-  echo "usage: build-image.sh <image> load | build-image.sh <image> push <repository>" >&2
+  echo "usage: build-image.sh <image> test amd64|arm64 | build-image.sh <image> push <repository>" >&2
   exit 2
 }
 
@@ -24,22 +27,38 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 
 case "$image" in
   api | worker | translator | mcp | web)
-    context=$root file=$root/services/$image/Dockerfile
+    context=$root file=$root/services/$image/Dockerfile smoke="smoke-image.sh $image"
     ;;
-  connectors) context=$root/services/connectors file=$context/Dockerfile ;;
-  postgres) context=$root/infra/postgres file=$context/Dockerfile ;;
-  proxy) context=$root/infra/caddy file=$context/Dockerfile ;;
+  connectors) context=$root/services/connectors file=$context/Dockerfile smoke="smoke-image.sh connectors" ;;
+  postgres) context=$root/infra/postgres file=$context/Dockerfile smoke=smoke-postgres-image.sh ;;
+  proxy) context=$root/infra/caddy file=$context/Dockerfile smoke=smoke-proxy-image.sh ;;
   *) usage ;;
 esac
+[ $# -eq 3 ] || usage
 
 case "$mode" in
-  load)
-    [ $# -eq 2 ] || usage
-    docker buildx build --load --provenance=false --sbom=false \
-      --tag "libredi/$image:smoke" --file "$file" "$context"
+  test)
+    arch=$3
+    case "$arch" in amd64 | arm64) ;; *) usage ;; esac
+    server=$(docker version --format '{{.Server.Arch}}')
+    if [ "$server" != "$arch" ]; then
+      echo "Docker runs on $server, not on $arch: the image would be built under emulation." >&2
+      exit 1
+    fi
+    tag="libredi/$image:smoke"
+    docker buildx build --load --provenance=false --sbom=false --tag "$tag" --file "$file" "$context"
+    # shellcheck disable=SC2086 # $smoke is the script and its argument
+    LIBREDI_SMOKE_PREBUILT=1 "$root"/scripts/$smoke
+    built=$(docker image inspect --format '{{.Architecture}}' "$tag")
+    if [ "$built" != "$arch" ]; then
+      echo "$tag is for $built, expected $arch." >&2
+      exit 1
+    fi
+    size=$(docker image inspect --format '{{.Size}}' "$tag")
+    echo "libredi/$image for linux/$built: $((size / 1024 / 1024)) MiB" |
+      tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
     ;;
   push)
-    [ $# -eq 3 ] || usage
     repository=$3
     case "$repository" in
       *[!a-z0-9./_:-]* | "") echo "build-image: invalid repository '$repository'" >&2; exit 2 ;;
