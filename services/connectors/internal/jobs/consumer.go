@@ -40,7 +40,11 @@ type Options struct {
 	// Backoff gives the delay before a failed job is tried again, from the number of the
 	// attempt that failed. Default: exponential with full jitter, up to 1 s, 2 s, ... 60 s.
 	Backoff func(attempt int) time.Duration
-	Logger  *slog.Logger
+	// CompleteRetry is the first wait before the completion of a job done is tried again
+	// with the same claim, when the statement failed (a database blip); it doubles up to
+	// 5 s. 200 ms.
+	CompleteRetry time.Duration
+	Logger        *slog.Logger
 	// Result, when set, gives the messages to send when a job ends, done or given up on,
 	// in the same transaction as its end. err is nil for a job done. A job given back
 	// for a retry, or whose lease was lost, has no result yet.
@@ -64,6 +68,9 @@ func ExponentialBackoff(attempt int) time.Duration {
 type StopReport struct {
 	Finished int // jobs done, or given back by their own failure, within the grace period
 	Released int // jobs still running when it ran out, given back ready at once
+	// Completing are jobs done whose completion still fails: they are not given back, which
+	// would run them again at once, but left to their lease.
+	Completing int
 }
 
 // Consumer takes jobs from queues and runs them.
@@ -83,6 +90,7 @@ type run struct {
 	cancel    context.CancelCauseFunc
 	done      chan struct{}
 	abandoned bool // given back or lost: nothing more is done to the job
+	succeeded bool // the handler returned nil: the job is never given back, only completed
 }
 
 var (
@@ -121,6 +129,9 @@ func NewConsumer(o Options) (*Consumer, error) {
 	}
 	if o.Backoff == nil {
 		o.Backoff = ExponentialBackoff
+	}
+	if o.CompleteRetry == 0 {
+		o.CompleteRetry = 200 * time.Millisecond
 	}
 	if o.Logger == nil {
 		o.Logger = slog.Default()
@@ -321,17 +332,54 @@ func (c *Consumer) work(ctx context.Context, r *run) {
 		return
 	}
 	if err == nil {
-		if ok, qerr := o.Queue.Complete(bg, job.Claim, c.result(job, nil)...); qerr != nil {
-			obs.LogError(bg, log, "could not complete the job: its lease will run out", qerr)
-		} else if !ok {
-			log.Warn("job finished after its lease was lost", "attempt", job.Attempt)
-		} else {
-			c.count(job, kind, "succeeded")
-			log.Info("job done", "attempt", job.Attempt, "durationMs", time.Since(started).Milliseconds())
-		}
+		c.mu.Lock()
+		r.succeeded = true
+		c.mu.Unlock()
+		c.complete(bg, r, kind, log, started)
 		return
 	}
 	c.fail(bg, job, kind, log, err)
+}
+
+// completeRetryCeiling caps the wait between two completions of one job.
+const completeRetryCeiling = 5 * time.Second
+
+// complete ends a job whose handler succeeded. When the statement fails (a restart of
+// PostgreSQL, a dropped connection), it is tried again with the same claim, with a backoff,
+// while the heartbeat keeps the lease: left to its lease, the job would be claimed again
+// and its file sent a second time, and its claims counted towards a dead letter (#428).
+// It stops when the claim is lost: another replica has the job.
+func (c *Consumer) complete(ctx context.Context, r *run, kind string, log *slog.Logger, started time.Time) {
+	job, o := r.job, c.o
+	wait := o.CompleteRetry
+	for try := 1; ; try++ {
+		attemptCtx, cancel := context.WithTimeout(ctx, max(o.Lease/3, time.Second))
+		ok, qerr := o.Queue.Complete(attemptCtx, job.Claim, c.result(job, nil)...)
+		cancel()
+		switch {
+		case qerr == nil && ok:
+			c.count(job, kind, "succeeded")
+			log.Info("job done", "attempt", job.Attempt, "durationMs", time.Since(started).Milliseconds(),
+				"completeTries", try)
+			return
+		case qerr == nil:
+			log.Warn("job finished after its lease was lost", "attempt", job.Attempt)
+			return
+		}
+		// Lost to another replica (the heartbeat says so); Stop leaves a job done alone.
+		c.mu.Lock()
+		lost := r.abandoned
+		c.mu.Unlock()
+		if lost {
+			obs.LogError(ctx, log, "job done but not completed, and its lease is lost: it may run again", qerr,
+				"attempt", job.Attempt, "completeTries", try)
+			return
+		}
+		obs.LogError(ctx, log, "job done but not completed: trying again with the same claim", qerr,
+			"attempt", job.Attempt, "completeTries", try, "delayMs", wait.Milliseconds())
+		time.Sleep(wait)
+		wait = min(2*wait, completeRetryCeiling)
+	}
 }
 
 func (c *Consumer) heartbeat(ctx context.Context, r *run, done <-chan struct{}, log *slog.Logger) {
@@ -448,9 +496,16 @@ func (c *Consumer) Stop(grace time.Duration) StopReport {
 		default:
 		}
 		c.mu.Lock()
-		already := r.abandoned
-		r.abandoned = true
+		already, succeeded := r.abandoned, r.succeeded
+		if !succeeded {
+			r.abandoned = true
+		}
 		c.mu.Unlock()
+		if succeeded {
+			// Done, its completion still failing: given back, it would run again at once.
+			report.Completing++
+			continue
+		}
 		if already {
 			continue // its lease was lost: another replica has it
 		}
