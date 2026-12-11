@@ -259,6 +259,141 @@ describe("queues on pgmq", () => {
     expect(await count(deadLetterQueue(QUEUE))).toBe(2);
   });
 
+  describe("the hook of a dead letter", () => {
+    beforeEach(() => db.query("CREATE TABLE given_up (id text, reason text)"));
+    const record = (calls: DeadLetter[]) => async (client: SqlClient, letter: DeadLetter) => {
+      calls.push(letter);
+      await client.query("INSERT INTO given_up VALUES ($1, $2)", [letter.id, letter.reason]);
+    };
+    const given = async () => (await db.query("SELECT * FROM given_up")).rows;
+
+    it("is called once with the letter for a permanent failure, and commits with the letter", async () => {
+      await sendJob(db, types, QUEUE, job(5));
+      const calls: DeadLetter[] = [];
+      const outcomes = await processJobs(
+        db,
+        types,
+        QUEUE,
+        async () => {
+          throw new PermanentError("refused");
+        },
+        { onDeadLetter: record(calls) },
+      );
+      expect(outcomes).toMatchObject([{ result: "dead" }]);
+      expect(calls).toEqual([
+        { id: "1", message: job(5), reason: "PermanentError: refused", attempts: 1 },
+      ]);
+      expect(await given()).toEqual([{ id: "1", reason: "PermanentError: refused" }]);
+      expect(await count(deadLetterQueue(QUEUE))).toBe(1);
+    });
+
+    it("is called on the last attempt, and not before", async () => {
+      await sendJob(db, types, QUEUE, job(6));
+      const calls: DeadLetter[] = [];
+      const options = {
+        retry: { maxAttempts: 2, baseDelaySeconds: 10, jitter: 0 },
+        onDeadLetter: record(calls),
+      };
+      const failing = async () => {
+        throw new Error("down");
+      };
+      expect(await processJobs(db, types, QUEUE, failing, options)).toMatchObject([
+        { result: "retry" },
+      ]);
+      expect(calls).toHaveLength(0);
+      await fastForward(QUEUE);
+      expect(await processJobs(db, types, QUEUE, failing, options)).toMatchObject([
+        { result: "dead" },
+      ]);
+      expect(calls).toMatchObject([{ reason: "Error: down", attempts: 2 }]);
+    });
+
+    it("is called for a job that is not valid, and for a poison job", async () => {
+      const calls: DeadLetter[] = [];
+      const options = { retry: { maxAttempts: 2 }, onDeadLetter: record(calls) };
+      await db.query("SELECT pgmq.send($1, $2::jsonb)", [
+        QUEUE,
+        JSON.stringify({ type: "nonsense" }),
+      ]);
+      expect(await processJobs(db, types, QUEUE, async () => {}, options)).toMatchObject([
+        { result: "dead" },
+      ]);
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.message).toEqual({ type: "nonsense" });
+      await sendJob(db, types, QUEUE, job(7));
+      // Read twice already, its worker died each time: this read is the third.
+      await db.query(`UPDATE pgmq.q_${QUEUE} SET read_ct = 2`);
+      let handled = 0;
+      expect(
+        await processJobs(
+          db,
+          types,
+          QUEUE,
+          async () => {
+            handled++;
+          },
+          options,
+        ),
+      ).toMatchObject([{ result: "dead", error: expect.stringContaining("poison") }]);
+      expect(handled).toBe(0);
+      expect(calls).toHaveLength(2);
+      expect(calls[1]).toMatchObject({ message: job(7), attempts: 3 });
+      expect(await given()).toHaveLength(2);
+    });
+
+    it("rolls back what a hook that throws wrote, and dead-letters the job all the same", async () => {
+      await sendJob(db, types, QUEUE, job(8));
+      const outcomes = await processJobs(
+        db,
+        types,
+        QUEUE,
+        async () => {
+          throw new PermanentError("refused");
+        },
+        {
+          onDeadLetter: async (client) => {
+            await client.query("INSERT INTO given_up VALUES ('x', 'y')");
+            throw new Error("the hook failed");
+          },
+        },
+      );
+      expect(outcomes).toMatchObject([{ result: "dead" }]);
+      expect(await given()).toEqual([]);
+      expect(await count(QUEUE)).toBe(0);
+      expect(await count(deadLetterQueue(QUEUE))).toBe(1);
+    });
+
+    it("rolls back a hook that fails in SQL, and the letter is still sent", async () => {
+      await sendJob(db, types, QUEUE, job(9));
+      const outcomes = await processJobs(
+        db,
+        types,
+        QUEUE,
+        async () => {
+          throw new PermanentError("refused");
+        },
+        {
+          onDeadLetter: async (client) => {
+            await client.query("INSERT INTO no_such_table VALUES (1)");
+          },
+        },
+      );
+      expect(outcomes).toMatchObject([{ result: "dead" }]);
+      expect(await count(deadLetterQueue(QUEUE))).toBe(1);
+    });
+
+    it("changes nothing without a hook", async () => {
+      await sendJob(db, types, QUEUE, job(10));
+      expect(
+        await processJobs(db, types, QUEUE, async () => {
+          throw new PermanentError("refused");
+        }),
+      ).toMatchObject([{ result: "dead" }]);
+      expect(await given()).toEqual([]);
+      expect(await count(deadLetterQueue(QUEUE))).toBe(1);
+    });
+  });
+
   it("redrives the dead letters chosen back to their queue, counting attempts from 1 again", async () => {
     for (const n of [1, 2, 3]) await sendJob(db, types, QUEUE, job(n));
     const fail = async () => {
