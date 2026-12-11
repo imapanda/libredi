@@ -297,6 +297,28 @@ describe("the pipeline of the worker", () => {
     expect(await deliveries()).toEqual([]);
   });
 
+  it("fails a message whose ERP file cannot be written, and dead-letters nothing", async () => {
+    // An order whose date the mapping does not find (here, a qualifier that is not in the file): the
+    // CSV format requires ORDER_DATE, and sending the job again would fail the same way.
+    const base = (await ordersFlow()).mappings[0] as unknown as {
+      fields: Record<string, { expression: string }>;
+    };
+    const mapping = structuredClone(base);
+    mapping.fields["issueDate"] = { expression: '(DTM[e1.c1 = "999"].e1.c2)' };
+    flow = await ordersFlow([mapping as unknown as InboundFlow["mappings"][number]]);
+    const id = await receive("examples/flows/orders-to-csv/fixtures/po-0100.edi");
+    const outcomes = await work();
+    expect(outcomes.map((outcome) => outcome.result)).toEqual(["done", "done", "done"]);
+    const last = store.transitions.get(id)?.at(-1);
+    expect(`${last?.from}>${last?.to}`).toBe("mapped>failed");
+    expect(last?.error?.code).toBe("ERP_FILE_NOT_WRITTEN");
+    expect(last?.error?.message).toContain("The ERP file cannot be written:");
+    expect(last?.error?.message).toContain("ORDER_DATE");
+    expect(await deliveries()).toEqual([]);
+    const letters = await db.query(`SELECT 1 FROM pgmq.q_${MESSAGES_QUEUE}_dlq`);
+    expect(letters.rows).toEqual([]);
+  });
+
   it("retries when the translator does not answer, and goes on once it does", async () => {
     const id = await receive("examples/flows/orders-to-csv/fixtures/po-0100.edi");
     const local = new LocalTranslator(archive);

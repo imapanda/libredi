@@ -8,7 +8,7 @@ import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { folderArchive } from "./archive.ts";
 import { readConfig } from "./config.ts";
-import { type RunningWorker, startWorker } from "./start.ts";
+import { PIPELINE_RETRY, type RunningWorker, startWorker } from "./start.ts";
 
 /*
  * The worker as it runs in production, on PostgreSQL: its login role is a member of
@@ -180,4 +180,93 @@ describe.skipIf(TEST_DATABASE_URL === "")("the worker on PostgreSQL", () => {
     worker = undefined;
     expect(logs.filter((entry) => entry["level"] === "error")).toEqual([]);
   }, 30_000);
+
+  it("fails the message of a job it gives up, in the transaction of the letter, and logs it", async () => {
+    // A message of a flow the worker does not know: a PermanentError, dead-lettered at once.
+    const known = (await owner.query("SELECT id, environment_id, partner_id FROM api.flows"))
+      .rows[0];
+    const unlisted = (
+      await owner.query(
+        "INSERT INTO api.flows (environment_id, partner_id, name, direction, message_type, message_version) VALUES ($1, $2, 'unlisted', 'inbound', 'ORDERS', 'D.96A') RETURNING id",
+        [known.environment_id, known.partner_id],
+      )
+    ).rows[0].id;
+    const archive = await folderArchive(join(scratch, "archive"));
+    const fileSha256 = await archive.put(new TextEncoder().encode("UNA:+.? 'UNB+"));
+    await owner.query(
+      "INSERT INTO api.archive_objects (sha256, size) VALUES (decode($1, 'hex'), 1) ON CONFLICT DO NOTHING",
+      [fileSha256],
+    );
+    const id = (
+      await owner.query(
+        "INSERT INTO api.messages (environment_id, direction, partner_id, flow_id, file_sha256) VALUES ($1, 'inbound', $2, $3, decode($4, 'hex')) RETURNING id",
+        [known.environment_id, known.partner_id, unlisted, fileSha256],
+      )
+    ).rows[0].id as string;
+    await owner.query("SELECT pgmq.send('messages', $1::jsonb)", [
+      JSON.stringify({
+        type: "message.parse",
+        version: 1,
+        messageId: id,
+        environment: "test",
+        enqueuedAt: new Date().toISOString(),
+        payload: { fileSha256 },
+      }),
+    ]);
+    const url = new URL(database.url);
+    url.username = "libredi_test_worker";
+    url.password = "test-only-password";
+    logs.length = 0;
+    worker = await startWorker(
+      readConfig({
+        LIBREDI_DATABASE_URL: url.toString(),
+        LIBREDI_ARCHIVE_DIR: join(scratch, "archive"),
+        LIBREDI_FLOWS_DIR: join(scratch, "flows"),
+        LIBREDI_FLOW_FOLDERS: `${known.id}=orders-to-csv`,
+        LIBREDI_REGISTRIES_DIR: join(scratch, "registries"),
+      }),
+      (entry) => logs.push(entry),
+    );
+    const state = async () =>
+      (await owner.query("SELECT state FROM api.messages WHERE id = $1", [id])).rows[0].state;
+    for (let i = 0; i < 100 && (await state()) !== "failed"; i++)
+      await new Promise((r) => setTimeout(r, 100));
+    expect(await state()).toBe("failed");
+    const error = (
+      await owner.query(
+        "SELECT error FROM api.transitions WHERE message_id = $1 AND to_state = 'failed'",
+        [id],
+      )
+    ).rows[0].error;
+    expect(error).toMatchObject({ code: "PROCESSING_STOPPED" });
+    expect(error.message).toContain("while reading the file after 1 attempt(s)");
+    const letters = await owner.query(
+      "SELECT message FROM pgmq.q_messages_dlq WHERE message->'message'->>'messageId' = $1",
+      [id],
+    );
+    expect(letters.rows).toHaveLength(1);
+    expect(logs).toContainEqual({
+      level: "error",
+      msg: "message processing stopped",
+      messageId: id,
+      jobType: "message.parse",
+      attempts: 1,
+      errorName: "PermanentError",
+    });
+    worker.stop();
+    await worker.closed();
+    worker = undefined;
+  }, 30_000);
+});
+
+describe("the retry budget of the pipeline", () => {
+  it("rides out an outage of about 50 minutes, with delays of at most 5 minutes", () => {
+    expect(PIPELINE_RETRY).toEqual({ maxAttempts: 16, baseDelaySeconds: 5, maxDelaySeconds: 300 });
+    let total = 0;
+    for (let attempt = 1; attempt < (PIPELINE_RETRY.maxAttempts ?? 0); attempt++) {
+      total += Math.min(300, 5 * 2 ** (attempt - 1));
+    }
+    expect(total / 60).toBeGreaterThan(48);
+    expect(total / 60).toBeLessThan(55);
+  });
 });
