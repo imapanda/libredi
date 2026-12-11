@@ -1,17 +1,456 @@
 # Install
 
-How to install what Libredi can do today, on one machine. Libredi is not ready for production
-traffic: the services of the stack start, answer health checks and scale, but do not process
-messages yet (that is [milestone 3](roadmap.md)). What works today is the command line and the
-local MCP server. This page will grow with each milestone; it promises nothing about hosting.
+How to run Libredi in production on **one Linux machine** with Docker Compose, the supported way
+for version 1.0: the install script, DNS and HTTPS, a first partner, backups, upgrades, and where to
+look when something goes wrong. Several machines (Kubernetes, Helm) come later
+([roadmap](roadmap.md), M10). To try Libredi on a workstation, or to work on its code, see
+[development](development.md); for the command line alone, [Command line](#command-line).
 
-| What | Works today | Section |
-| --- | --- | --- |
-| `libredi inspect`: show and validate an EDIFACT file | yes | [Command line](#command-line) |
-| `libredi test`: run the fixtures of a mapping in the sandbox | yes | [Command line](#command-line) |
-| `libredi registry build`: build the EDIFACT definition registry | yes | [Registry](#the-edifact-registry) |
-| Local MCP server for Claude Code or Claude Desktop | yes | [Local MCP server](mcp-local.md) |
-| The stack: PostgreSQL with pgmq, `api`, `worker`, `translator`, `mcp`, `connectors`, reverse proxy | starts, answers `/healthz`, scales; no message processing yet | [The stack](#the-stack-with-docker-compose) |
+Libredi 1.0.0-rc.1 is a **release candidate for the shadow pilot**: it runs next to the EDI
+provider it would replace, on the same traffic, while the provider stays the one the business
+relies on ([pilot exit criteria](pilot-exit-criteria.md)). Version 1.0 comes after the pilot.
+
+| Step | Section |
+| --- | --- |
+| A machine with Docker, a DNS name, open ports | [Requirements](#requirements) |
+| `install.sh`: files, `.env`, images, start, first admin token | [Install](#install-with-the-script) |
+| A certificate from Let's Encrypt | [DNS and HTTPS](#dns-and-https) |
+| Sign in, and API tokens for people and programs | [Sign in](#sign-in) |
+| A partner over SFTP, then email and webhooks | [First partner](#first-partner-over-sftp), [other transports](#email-and-webhooks) |
+| Backups, upgrades, everyday commands | [Backups](#backups), [Upgrades](#upgrades), [Everyday](#everyday-commands) |
+| When something is wrong | [Troubleshooting](#troubleshooting) |
+
+## Requirements
+
+- **A Linux machine**, amd64 or arm64, that you administer: a VM of a cloud provider or a server
+  of your own. **2 vCPUs and 4 GiB of memory** are enough for a pilot: at rest the services take
+  well under 1 GiB together ([measurements](research/measurements-2026-12.md)), and their limits
+  add up to about 5 GiB under load (`compose.yaml`). **Disk**: 20 GiB for the system, the images
+  and the database, plus the archive, which keeps every file received and sent for the retention
+  of each environment.
+- **Docker Engine 28 or later, with its Compose plugin 2.24 or later**, from
+  [Docker's own repository](https://docs.docker.com/engine/install/) (the packages of a
+  distribution are often older), and `curl` and `tar`. Older engines can expose a port published on
+  `127.0.0.1` to other hosts of the same network.
+- **A user allowed to use Docker** (the group `docker`), who will own the installation. Not
+  `root`: the services run as that user, and the script never runs `sudo`. Membership of `docker`
+  is as powerful as `root`: give it to the operators only.
+- **Outbound HTTPS** to `github.com`, `ghcr.io` (the images) and Let's Encrypt, and to your
+  partners' servers.
+- **For partners to reach it**: a DNS name (such as `edi.example.org`) whose `A` or `AAAA` record
+  points to the machine, and the TCP ports **80 and 443** open to the Internet; and, for the SFTP
+  gateway, the port you choose for it ([First partner](#first-partner-over-sftp)).
+
+## Install with the script
+
+As the user who will run it, on the machine:
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/imapanda/libredi/v1.0.0-rc.1/scripts/install.sh
+less install.sh                                          # read it first
+sh install.sh --check                                    # only check the prerequisites
+sh install.sh --version v1.0.0-rc.1 --dry-run            # say what it would do, change nothing
+sh install.sh --version v1.0.0-rc.1 --domain edi.example.org --email ops@example.org --sftp
+```
+
+Take the script from the tag of the release you install, as above, not from `main`. It trusts
+GitHub's HTTPS for the files of the release; the images are signed by the workflow that built them,
+and [CI/CD](ci-cd.md#verifying-an-image) says how to check them before you start the stack.
+
+What it does, in `~/libredi` unless `--dir` says otherwise:
+
+1. **Checks** Linux, the processor, Docker Engine 28+, Compose 2.24+, and that you may use Docker.
+2. **Gets the files** of the release (`compose.yaml`, the Caddy files, the scripts) from GitHub.
+3. **Creates `.env`** with `scripts/init-env.sh`: random passwords for PostgreSQL, for the login
+   role of each service and for the SFTP gateway, a secret shared by the api and the connectors,
+   a bootstrap admin token, and the user the services run as (yours). It also creates the
+   configuration folder `config/` and the archive `data/archive/`. **Nothing secret is printed**,
+   and `.env` is readable by you only.
+4. **Sets** the published images of the release (`COMPOSE_FILE=compose.yaml:compose.images.yaml`,
+   `LIBREDI_VERSION`), and what its options ask for: HTTPS for `--domain`, the address for Let's
+   Encrypt with `--email`, the SFTP gateway with `--sftp`, the port of the local proxy with `--port`.
+5. **Pulls** the images from `ghcr.io/imapanda` and **starts** the stack, waiting until every service
+   is healthy; the one-shot `migrate` runs the database migrations first.
+6. **Creates the first admin token**, for the test and production environments, valid 90 days, and
+   writes it to `first-admin-token`, readable by you only.
+
+It can run again: it keeps `.env`, the data and the token, and changes only the settings its options
+name. A run that failed is taken up where it stopped. Every `docker compose` command you run later
+in that folder uses the same images and profiles, from `.env`.
+
+| Option | What it does |
+| --- | --- |
+| `--version vX.Y.Z` | The release to install; the latest one if left out (pre-releases excluded) |
+| `--dir <folder>` | Where to install: `~/libredi` |
+| `--domain <name>` | HTTPS for that name with Let's Encrypt: publishes the ports 80 and 443 |
+| `--email <address>` | The address Let's Encrypt writes to before a certificate expires |
+| `--sftp` | Also starts the SFTP gateway for partners |
+| `--port <port>` | The port of the plain proxy, on `127.0.0.1` only: `8080` |
+| `--upgrade` | Moves the installation to another `--version`, after a backup ([Upgrades](#upgrades)) |
+| `--check`, `--dry-run` | Only check the prerequisites; say what would be done and change nothing |
+| `--source <checkout> --build` | Installs a checkout of the repository, building its images |
+
+## DNS and HTTPS
+
+Partners, people and programs reach Libredi over HTTPS, with a certificate from Let's Encrypt that
+Caddy gets and renews by itself:
+
+1. **DNS**: an `A` record (and `AAAA` for IPv6) of your name, such as `edi.example.org`, pointing
+   to the public address of the machine. Check it from elsewhere: `dig +short edi.example.org`.
+2. **Firewall**: the TCP ports **80** (Let's Encrypt's challenge, and the redirect to HTTPS) and
+   **443** open to the Internet in the security group of the cloud provider. On the machine,
+   Docker publishes them itself: `ufw` and other host firewalls do **not** filter the ports Docker
+   publishes, so the cloud's security group (or Docker's `DOCKER-USER` chain) is where to limit who
+   may connect.
+3. **The install**: `--domain edi.example.org --email ops@example.org`, at the first install or on
+   a later run. The certificate comes with the first request to `https://edi.example.org`;
+   `docker compose logs proxy-tls` shows the challenge.
+
+Then `https://edi.example.org` serves the console, `/api` the api and `/mcp` the MCP server. The
+api and the MCP server answer only with an API token, apart from their health checks; the console's
+pages are public files, and it signs in with a token to show any data. The plain proxy keeps
+listening on `127.0.0.1:8080` only, for you on the machine.
+
+A tunnel that terminates TLS (Cloudflare Tunnel, for example) is the other way, when the ports 80
+and 443 cannot be opened: point it at the plain proxy, add its host name to `LIBREDI_HOSTS`, and,
+if the tunnel's end is not on this machine, its addresses to `LIBREDI_TRUSTED_PROXIES`, or the rate
+limit counts every client as the tunnel.
+
+**Before partners reach it**, go through
+[Before exposing the stack](operations.md#before-exposing-the-stack): the certificate, the TLS
+versions, HSTS, and the rate limits and timeouts of the proxy and of the api, whose defaults suit a
+first exposure and can be changed in `.env`.
+
+### HTTPS with the `tls` profile
+
+What `--domain` sets in `.env`: `COMPOSE_PROFILES=tls`, `LIBREDI_DOMAIN` and
+`LIBREDI_TLS_BIND=0.0.0.0`. The profile starts a second proxy (Caddy, the same image as the plain
+one) that gets the certificate, renews it, redirects HTTP to HTTPS and routes as the plain proxy
+does.
+
+- **What it publishes**: the TCP ports 80 and 443, on `LIBREDI_TLS_BIND` (`127.0.0.1` unless
+  `--domain` set it). HTTP/3 is off.
+- **Only that name**: it answers to `LIBREDI_DOMAIN` and to nothing else (421).
+- **Certificates** are kept in the volume `libredi_caddy-data`: delete it and the next start asks
+  Let's Encrypt again, which limits how many certificates a domain gets per week.
+- **E-mail and staging**: `--email` writes `tls-extra.caddy` and points `LIBREDI_TLS_EXTRA` to it.
+  While you test, add `acme_ca https://acme-staging-v02.api.letsencrypt.org/directory` to that file
+  (the staging authority has no rate limit, and browsers do not trust it), then
+  `docker compose restart proxy-tls` (Caddy reads its files when it starts); remove the line when it
+  works.
+- **HSTS** (`Strict-Transport-Security`) is sent for a real domain, for a year
+  (`LIBREDI_HSTS_MAX_AGE` in `.env`), and never for `localhost`, where it would apply to every local
+  server of the same name. A browser keeps it until `max-age` runs out: before giving a domain up,
+  set `LIBREDI_HSTS_MAX_AGE=0` for a while.
+- **Try it without a name**: without `LIBREDI_DOMAIN`, and with the default bind, it answers
+  `https://localhost` with a certificate of Caddy's own authority
+  (`curl --insecure https://localhost/api/healthz`).
+
+## Sign in
+
+The install wrote the first admin token to `first-admin-token`. Open the console
+(`https://edi.example.org`, or `http://127.0.0.1:8080` on the machine) and sign in with it, and keep
+it in a password manager. It can do everything, in test and production, for 90 days: once the
+first partner is set up (the steps below read the file), create a narrower token for every day,
+revoke the first one if another admin token exists, and delete the file.
+
+Give each person and each program its own token, with the least it needs: **Tokens** in the
+console, or `POST /api/tokens`. A token acts on `test` only unless it is given `production` too,
+and a role (`viewer`, `operator`, `admin`) limits what it may do ([operations](operations.md#api-tokens)).
+The MCP server takes the same tokens ([MCP](mcp-remote.md)).
+
+## First partner over SFTP
+
+A partner uploads its files to Libredi's SFTP gateway (SFTPGo, unmodified,
+[design](sftp-gateway.md)), which hands each one to the connectors, which record it as a message of
+the partner; the worker translates it and delivers the result to the ERP. The steps below set up
+one partner in the `test` environment, in the folder of the installation (`~/libredi`). The mapping
+itself, and promoting the flow to production, are in [partner onboarding](partner-onboarding.md).
+
+**1. The gateway.** It runs when the installation was made with `--sftp`. Partners reach it on the
+port `LIBREDI_SFTP_PORT` (`2022`), published on `LIBREDI_SFTP_BIND`: set the public address of the
+machine (or `0.0.0.0`) in `.env`, then `docker compose up --detach --wait sftp-gateway`. Open that
+port in the cloud's security group to your partners' addresses only, when you know them: as for
+HTTPS, the host firewall does not filter it, and the gateway has no protection of its own against
+password guessing here (partners log in with keys). Give partners the fingerprint of its host key,
+which they pin: `ssh-keyscan -p 2022 127.0.0.1 2>/dev/null | ssh-keygen -lf -` (your port).
+
+**2. Its administrator.** SFTPGo is configured through its REST API, which stays on the machine.
+Add a password to `.env`, and replace the `services: {}` of `compose.override.yaml` (the file of
+your changes, which upgrades keep) with the block below, then
+`docker compose up --detach --wait sftp-gateway`:
+
+```bash
+echo "SFTPGO_ADMIN_PASSWORD=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')" >>.env
+```
+
+```yaml
+services:
+  sftp-gateway:
+    environment:
+      SFTPGO_DATA_PROVIDER__CREATE_DEFAULT_ADMIN: "true"
+      SFTPGO_DEFAULT_ADMIN_USERNAME: admin
+      SFTPGO_DEFAULT_ADMIN_PASSWORD: ${SFTPGO_ADMIN_PASSWORD:?}
+    ports:
+      - "127.0.0.1:8090:8080"
+```
+
+**3. The partner in Libredi**, with the endpoint `sftp-gateway` its files come through (the
+console's **Partners** and **Endpoints** pages do the same). The commands below need `jq`, and
+send your token from a file, so that it is not on a command line:
+
+```bash
+api=http://127.0.0.1:8080/api
+(umask 077 && printf 'Authorization: Bearer %s\n' "$(cat first-admin-token)" >.auth)
+post() { curl -sf -H @.auth -H 'content-type: application/json' -d "$2" "$api/$1"; }
+partner=$(post environments/test/partners \
+  '{"name":"Sample Retail","identifiers":[{"scheme":"gln","qualifier":"14","value":"5412345000013"}]}' | jq -r .id)
+post environments/test/endpoints \
+  "{\"name\":\"sftp-gateway\",\"kind\":\"sftp-folder\",\"partnerId\":\"$partner\"}" | jq -r .id
+```
+
+**4. The connectors.** They record each upload through the api, with a token of their own, and
+SFTPGo calls them with a password: both are files of `config/secrets/`. Then
+`config/connectors/connectors.json` says which partner each SFTPGo user is, and where the results
+go ([connectors](connectors.md)):
+
+```bash
+umask 077
+post tokens '{"name":"connectors intake","role":"operator","environments":["test"],"expiresInDays":365}' |
+  jq -r .secret >config/secrets/intake-token
+head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >config/secrets/sftpgo-hook-password
+```
+
+The intake token expires in a year: note the date, and rotate it before
+([operations](operations.md#api-tokens)). Production needs a token of its own, with
+`"environments":["production"]`, when the flow is promoted.
+
+```json
+{
+  "database": { "env": "LIBREDI_DATABASE_URL" },
+  "archiveDir": "/var/lib/libredi/archive",
+  "intake": {
+    "url": "http://api:8080",
+    "token": { "file": "/etc/libredi/secrets/intake-token" },
+    "environment": "test"
+  },
+  "deliver": { "queue": "connectors_deliver", "concurrency": 4 },
+  "sftpGateway": {
+    "username": "sftpgo",
+    "password": { "file": "/etc/libredi/secrets/sftpgo-hook-password" },
+    "partners": { "retail": "1" }
+  },
+  "endpoints": [{ "name": "erp-orders", "kind": "folder", "folder": { "dir": "/srv/erp/in" } }]
+}
+```
+
+`partners` maps the SFTPGo user (`retail`) to the id of the partner: replace `1` with the id that
+step 3 printed (`echo $partner`). `erp-orders` is the ERP's folder: mount it for the connectors, so
+that `compose.override.yaml` reads, whole:
+
+```yaml
+services:
+  sftp-gateway:
+    environment:
+      SFTPGO_DATA_PROVIDER__CREATE_DEFAULT_ADMIN: "true"
+      SFTPGO_DEFAULT_ADMIN_USERNAME: admin
+      SFTPGO_DEFAULT_ADMIN_PASSWORD: ${SFTPGO_ADMIN_PASSWORD:?}
+    ports:
+      - "127.0.0.1:8090:8080"
+  connectors:
+    volumes:
+      - ./data/erp:/srv/erp
+```
+
+Then restart the connectors and read what they say:
+
+```bash
+mkdir -p data/erp/in
+docker compose up --detach --wait connectors && docker compose logs --tail 20 connectors
+```
+
+**5. The partner's account on the gateway**: its SFTPGo user with its public key, and, once, the
+rule that hands every file uploaded under `in/` to the connectors and then moves it to
+`in/.processed/` (`infra/sftpgo/upload-rule.json`):
+
+```bash
+sftpgo=http://127.0.0.1:8090/api/v2
+token=$(printf 'user = "admin:%s"\n' "$(sed -n 's/^SFTPGO_ADMIN_PASSWORD=//p' .env)" |
+  curl -sf -K - "$sftpgo/token" | jq -r .access_token)
+(umask 077 && printf 'Authorization: Bearer %s\n' "$token" >.sftpgo-auth)
+call() { curl -sf -H @.sftpgo-auth -H 'content-type: application/json' -d @- "$sftpgo/$1"; }
+jq -n --arg key "$(cat retail.pub)" '{username: "retail", status: 1, home_dir: "/srv/sftpgo/retail",
+  public_keys: [$key], permissions: {"/": ["list", "upload", "create_dirs"]}}' | call users
+jq -c --rawfile pw config/secrets/sftpgo-hook-password \
+  '.event_actions[0].options.http_config.password.payload = $pw | .event_actions[]' \
+  infra/sftpgo/upload-rule.json | while IFS= read -r action; do printf '%s' "$action" | call eventactions; done
+jq -c '.event_rules[0]' infra/sftpgo/upload-rule.json | call eventrules
+```
+
+`retail.pub` is the partner's public SSH key, which it sends you. The partner logs in as `retail`
+with its key, creates `in/` once, and uploads into it; it may list and upload, nothing else. To
+limit it further, SFTPGo's user has `filters.allowed_ip` (the partner's addresses) and
+`max_sessions`.
+
+Then close the administrator's door until you need it again: `rm .sftpgo-auth`, remove the
+`sftp-gateway` part of `compose.override.yaml` and the line `SFTPGO_ADMIN_PASSWORD` of `.env` (keep
+the password in your password manager), both together, and
+`docker compose up --detach --wait sftp-gateway`. The admin stays in SFTPGo's database; to add a
+partner, put both back.
+
+**6. The flow**: the mapping and the flow in the api ([partner onboarding](partner-onboarding.md),
+step 7), and their files on the machine, which the worker reads. Copy the folder of the flow (its
+`flow.yaml`, mappings and ERP format: `examples/flows` has three to start from) to
+`config/flows/<folder>`, and add a `deliver.yaml` that names the connectors endpoint of the
+results. Then map the id the api gave the flow to its folder in `.env`, put the
+[registries](#the-edifact-registry) of your EDIFACT directories in `config/registries/`, and
+restart the worker (it reads them when it starts). The registries are built with the command line,
+on a workstation with Node.js (`libredi registry build --out <folder>`): copy the `.json` files it
+writes into `config/registries/`.
+
+```bash
+cp -r ~/retail-orders config/flows/retail-orders        # your flow's folder
+printf 'endpoint: erp-orders\n' >config/flows/retail-orders/deliver.yaml
+sed -i 's/^LIBREDI_FLOW_FOLDERS=.*/LIBREDI_FLOW_FOLDERS=1=retail-orders/' .env   # the flow's id
+docker compose up --detach --wait worker
+```
+
+**7. A test file.** The partner, or you with its private key (`retail` below), creates `in/` and
+uploads a file into it; the first connection asks to accept the host key, to compare with the
+fingerprint of step 1. The file moves to `in/.processed/`, the console's **Messages** page shows
+its message, from `received` to `delivered`, and the ERP's file is in `data/erp/in/`:
+
+```bash
+printf '%s\n' '-mkdir in' 'put po-0001.edi in/po-0001.edi' | sftp -b - -P 2022 -i retail retail@edi.example.org
+curl -sf -H @.auth "$api/messages?environment=test" | jq -r '.items[0].state'
+```
+
+A message that stops at `failed` says why on its page; [troubleshooting](troubleshooting.md) and
+[operations](operations.md) say what to do. When the flow works in test, promote it
+([partner onboarding](partner-onboarding.md), step 7). Last, `rm .auth`: it holds your admin token.
+
+## Email and webhooks
+
+Every transport is an endpoint of `config/connectors/connectors.json`, with its secrets in files of
+`config/secrets/`, and the same name as an endpoint of the api: [connectors](connectors.md) has
+every setting. After a change, `docker compose restart connectors` (they read the file when they
+start), then `docker compose logs --tail 20 connectors`: they refuse to start with a list of what is
+wrong.
+
+- **A partner's own SFTP or FTP server**, polled for its files and pushed the results:
+  `"kind": "sftp"` with the fingerprint of its host key (`hostKeyFingerprint`), which is required,
+  or `"kind": "ftp"` with `"tls": "explicit"`.
+- **Email**: `"kind": "imap"` polls a mailbox for attachments from `allowedSenders`; set
+  `requireAuthentication` to `dkim` or `dmarc`, with the `authServId` of your mail server, so that
+  only mail the server authenticated is taken. `"kind": "smtp"` sends files as attachments.
+- **Webhooks**: `"kind": "webhook"` posts each file to an HTTPS address of the ERP or of a partner,
+  signed with HMAC-SHA256 (`Libredi-Signature`) and with an `Idempotency-Key`. Libredi does not
+  receive webhooks yet: a partner sends files over SFTP or email.
+- **Destinations inside your network** (a private address) are refused unless listed in
+  `"egress": {"allow": [...]}`, so that a mistyped or hostile endpoint cannot reach the machine's
+  neighbours.
+
+The console tests a new endpoint step by step (**Endpoints**, *Test the connection*), before it is
+in `connectors.json`. On purpose, the test cannot read the secrets of `config/secrets/`: give it the
+secret of the endpoint under test in a folder of its own ([testing an
+endpoint](connectors.md#testing-an-endpoint)).
+
+## Configuration and data
+
+`scripts/init-env.sh` writes to `.env` the passwords of the services' login roles
+(`LIBREDI_API_DB_PASSWORD`, `LIBREDI_WORKER_DB_PASSWORD`, `LIBREDI_CONNECTORS_DB_PASSWORD`: 16 to
+128 letters, digits, `.`, `_`, `~` or `-`; keep them random) and the user they run as
+(`LIBREDI_UID`, `LIBREDI_GID`, never root), and creates two folders, which Git ignores:
+
+- **The archive**, `LIBREDI_ARCHIVE_PATH` (`./data/archive`): every file received and sent, shared
+  by the api, the worker, the translator and the connectors, which run as its owner. Back it up
+  with the database (`scripts/backup.sh --archive ./data/archive`, encrypted to your keys:
+  [backup and restore](backup.md)).
+- **The configuration**, `LIBREDI_CONFIG_PATH` (`./config`), read-only for the services:
+  `connectors/connectors.json` and `secrets/` for the connectors
+  ([connectors](connectors.md#in-compose)); `flows/` and `registries/` for the worker, with
+  `LIBREDI_FLOW_FOLDERS` mapping the id of each flow to its folder (`1=orders-to-csv`); and
+  `alerts/alerts.json`, who the worker tells of a failed or stuck message
+  ([alerts](operations.md#alerts)).
+
+At each `docker compose up`, the one-shot `migrate` service runs first: it applies the missing
+migrations, then creates the login role of each service (`libredi_api_login`...) or sets its
+password again from `.env`. It is the only container with the database owner's password; the
+services start once it has succeeded (`docker compose logs migrate` says why when it fails).
+
+`.env` holds every password of the installation: keep a copy of it apart from the backups, as
+safely; the master keys of the secrets of the endpoints will be there too
+([operations](operations.md#the-master-key-of-the-secrets)).
+Change the services through `compose.override.yaml`, not `compose.yaml`: an upgrade replaces the
+files of the release, and keeps `.env`, `config/`, `data/` and `compose.override.yaml`.
+
+## Backups
+
+The state is the PostgreSQL database and the archive. `scripts/backup.sh` backs them up, encrypted
+to age public keys whose private key is not on the machine, and signed; `scripts/verify-backup.sh`
+proves that a backup restores; `scripts/restore.sh` restores it, checking every file. Run them every
+night from cron, and keep the backups off the machine: [backup and restore](backup.md) has the keys,
+the crontab and the alerts.
+
+## Upgrades
+
+Read the release notes of every version between yours and the new one, then take `install.sh` from
+the tag of the new release and run it on the installation:
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/imapanda/libredi/v1.0.0/scripts/install.sh
+sh install.sh --upgrade --version v1.0.0 --dir ~/libredi \
+  --backup-recipients /etc/libredi/backup-recipients.txt
+```
+
+It backs up first (with `scripts/backup.sh`; add `--backup-sign-key`, or `--backup-plaintext` for a
+test machine), then gets the files of the new release, adds the settings it needs to `.env`, pulls
+its images and starts it: the migrations run before the services take work. If something fails,
+restore the backup with the earlier version ([upgrades](upgrades.md)).
+
+## Everyday commands
+
+In the folder of the installation (`.env` gives Compose the images, the profiles and the passwords):
+
+```bash
+docker compose ps                                       # state and health of each service
+docker compose logs --follow worker                     # the logs of a service (JSON lines)
+docker compose up --detach --wait --scale worker=3      # more workers
+docker compose restart connectors                       # after a change of connectors.json
+docker compose down                                     # stop; the data stays
+```
+
+[Operations](operations.md) is the guide of the person who runs it: queues, dead letters, replays,
+dashboards and alerts, storage, tokens, certificates and host keys.
+
+## Troubleshooting
+
+- The install script, Docker, HTTPS: [troubleshooting](troubleshooting.md#installing).
+- A service that is not healthy, a 421, a port in use: [the Compose
+  stack](troubleshooting.md#the-compose-stack). `docker compose logs <service>` says why, in JSON
+  lines; `migrate` first, when the services do not start.
+- A message that failed, a queue that does not drain: [operations](operations.md).
+- Still stuck: [support](../SUPPORT.md).
+
+## The stack with Docker Compose
+
+What runs, and how it is protected:
+
+- **The reverse proxy** (Caddy, built from its sources with the fixes of its libraries) is the only
+  container with a port on the host, `127.0.0.1:8080`; with `tls`, the second proxy publishes 80
+  and 443; with `sftp`, the gateway publishes its port. They route `/api` to the api, `/mcp` to the
+  MCP server and the rest to the console.
+- **The services** (`api`, `worker`, `translator`, `connectors`, `mcp`, `web`) run read-only,
+  without capabilities, as your user, with limits on memory, CPU and processes. Only the
+  connectors reach the Internet; the translator cannot reach the database. The `api` and the
+  `connectors` share the internal `db` network, and every call between them carries the shared
+  service secret (`CONNECTORS_API_SECRET`), which each side checks (decided on 2026-12-04).
+- **PostgreSQL** keeps its data in the volume `libredi_postgres-data`, and every service logs in
+  with a role of its own.
+
+To run it from a clone instead, for development: `scripts/init-env.sh`, then
+`docker compose up --build --wait` ([development](development.md)); or
+`sh scripts/install.sh --source . --build`.
 
 ## Command line
 
@@ -51,174 +490,21 @@ pnpm --filter @libredi/cli libredi registry build --out ~/.local/share/libredi/r
 The [registry generator](registry-generator.md) page explains the download, the checksums and the
 offline mode, for a machine without Internet access.
 
-## The stack with Docker Compose
+## Remove
 
-Requirements: a Linux server or a workstation with Docker Engine 28 or later and Compose v2, and
-Git. Older engines can expose a port published on `127.0.0.1` to other hosts of the same network.
-
-```bash
-git clone https://github.com/imapanda/libredi.git
-cd libredi
-scripts/init-env.sh                       # once: creates .env with a random database password
-docker compose up --build --wait          # builds the images, starts, waits until healthy
-curl http://127.0.0.1:8080/api/healthz    # {"status":"ok","service":"api"}
-```
-
-On a Linux server (amd64 or arm64), `scripts/install.sh` installs a release in one command, as a
-user allowed to use Docker (it never runs `sudo`): it checks Docker Engine 28 or later and Compose
-2.24 or later, downloads the files of the release, creates `.env` with random passwords (never
-printed), pulls the signed images of the release from GitHub Container Registry, starts the stack,
-and writes a first admin token to `first-admin-token`, readable by you only:
-
-```bash
-curl -fsSLO https://raw.githubusercontent.com/imapanda/libredi/v1.0.0/scripts/install.sh
-sh install.sh --check                                        # only check the prerequisites
-sh install.sh --version v1.0.0 --dry-run                     # say what it would do
-sh install.sh --version v1.0.0 --domain edi.example.org --email ops@example.org
-```
-
-Read the script before running it, and take it from the tag of the release you install, as above,
-not from `main`. It trusts GitHub's HTTPS for the files of the release; the images are signed, and
-[CI/CD](ci-cd.md#verifying-an-image) says how to check them before you start the stack.
-
-`--domain` turns on HTTPS with Let's Encrypt (the `tls` profile below, on the ports 80 and 443),
-`--sftp` the SFTP gateway, `--port` the port of the plain proxy on `127.0.0.1`, `--dir` the folder
-(`~/libredi`). It can run again: it keeps `.env`, the data and the token, and changes only the
-settings named by its options; a run that failed is taken up where it stopped.
-`--upgrade --version <newer> --backup-recipients <file>` backs up, encrypted to your age keys
-([backup](backup.md)), then replaces the files of the release (edit `.env`, not `compose.yaml`:
-your changes to the files of a release are not kept). `--source <checkout> --build`
-installs a checkout, building its images.
-
-The services talk over the networks of `compose.yaml`. The `api` and the `connectors` share the
-internal `db` network: the connectors need PostgreSQL for their pgmq queues, so they stay on it, and
-every call between the two carries the deployment's shared service secret
-(`CONNECTORS_API_SECRET`), which each side checks. This is deliberate (decided on 2026-12-04): do
-not move the connectors off `db`, and keep the secret set in `.env`.
-
-`scripts/init-env.sh` copies `.env.example` to `.env` with a random PostgreSQL password, and never
-overwrites an existing `.env`. Keep that file out of Git and backed up with the database: the
-password is needed to reach the data.
-
-| Setting in `.env` | Default | Meaning |
-| --- | --- | --- |
-| `POSTGRES_PASSWORD` | none: required | Password of the PostgreSQL user `libredi` |
-| `LIBREDI_PORT` | `8080` | Port of the reverse proxy, published on `127.0.0.1` only |
-| `LIBREDI_HOSTS` | `localhost 127.0.0.1` | Host names the proxy answers to; any other gets HTTP 421 |
-| `LIBREDI_TRUSTED_PROXIES` | `private_ranges` | Fronts whose `X-Forwarded-For` gives the client's address |
-
-Rate limits and timeouts of the proxy and of the api have defaults for a first exposure; each can
-be changed in `.env` ([Before exposing the stack](operations.md#before-exposing-the-stack)).
-
-What runs:
-
-- The reverse proxy (Caddy) is the only container with a port on the host, on `127.0.0.1`. It
-  routes `/api/*` to `api` and `/mcp/*` to `mcp`. Its image is built on your machine from the
-  sources of Caddy (a minute or two the first time), with the fixes of its libraries.
-- PostgreSQL keeps its data in the Compose volume `libredi_postgres-data`. The `translator` cannot
-  reach the database, and only `connectors` can reach the Internet; `scripts/smoke-compose.sh`
-  checks these rules.
-- The services of Libredi run read-only, without capabilities and as non-root users; every
-  container restarts unless stopped.
-
-Everyday commands:
-
-```bash
-docker compose ps                                       # state and health of each service
-docker compose logs --follow worker                     # the logs of a service (JSON lines)
-docker compose up --wait --scale worker=3 --scale translator=2
-docker compose down                                     # stop; the data volume stays
-```
-
-To update: `git pull`, `scripts/init-env.sh` (it adds the settings a new version needs; until then
-`docker compose` refuses to run), then `docker compose up --build --wait`.
-
-### Configuration and data
-
-`scripts/init-env.sh` writes to `.env` the passwords of the services' login roles
-(`LIBREDI_API_DB_PASSWORD`, `LIBREDI_WORKER_DB_PASSWORD`, `LIBREDI_CONNECTORS_DB_PASSWORD`: 16 to
-128 letters, digits, `.`, `_`, `~` or `-`; keep them random) and the user they run as
-(`LIBREDI_UID`, `LIBREDI_GID`, never root), and creates two folders, which Git ignores:
-
-- **The archive**, `LIBREDI_ARCHIVE_PATH` (`./data/archive`): every file received and sent, shared
-  by the api, the worker, the translator and the connectors, which run as its owner. Back it up
-  with the database (`scripts/backup.sh --archive ./data/archive`, encrypted to your keys:
-  [backup and restore](backup.md)).
-- **The configuration**, `LIBREDI_CONFIG_PATH` (`./config`), read-only for the services:
-  `connectors/connectors.json` and `secrets/` for the connectors
-  ([connectors](connectors.md#in-compose)); `flows/` and `registries/` for the worker, with
-  `LIBREDI_FLOW_FOLDERS` mapping the id of each flow to its folder (`1=orders-to-csv`); and
-  `alerts/alerts.json`, who the worker tells of a failed or stuck message
-  ([alerts](operations.md#alerts)).
-
-At each `docker compose up`, the one-shot `migrate` service runs first: it applies the missing
-migrations, then creates the login role of each service (`libredi_api_login`...) or sets its
-password again from `.env`. It is the only container with the database owner's password; the
-services start once it has succeeded (`docker compose logs migrate` says why when it fails).
-
-### Reaching it from another machine
-
-The proxy listens on `127.0.0.1` on purpose. To reach Libredi from elsewhere, put your own reverse
-proxy or tunnel in front of it, with TLS and access control, and add its host name to
-`LIBREDI_HOSTS`. If that front is not on this machine, list its addresses in
-`LIBREDI_TRUSTED_PROXIES`, or the rate limit counts every client as the front. There is no login
-yet: do not expose the stack to the Internet.
-
-### HTTPS with the `tls` profile
-
-When there is a login and you want partners to reach the stack, the `tls` profile starts a second
-proxy (Caddy, the same image as the plain proxy) that **gets a certificate from Let's Encrypt, renews
-it, redirects HTTP to HTTPS** and routes as the plain proxy does. It is off unless you ask for it,
-and it publishes nothing to the network until you say where:
-
-```bash
-# 1. In .env: the domain (its DNS record must point to this machine), and where to publish.
-LIBREDI_DOMAIN=edi.example.org
-LIBREDI_TLS_BIND=0.0.0.0        # 127.0.0.1 (default) publishes nothing outside this machine
-# 2. Start it, with the rest of the stack.
-COMPOSE_PROFILES=tls docker compose up --wait
-```
-
-- **What it publishes**: the TCP ports 80 (the challenge of Let's Encrypt, and the redirect) and 443,
-  on `LIBREDI_TLS_BIND`. HTTP/3 is off. The plain proxy keeps listening on `127.0.0.1` only.
-- **Try it first**: without `LIBREDI_DOMAIN`, and with the default bind, it answers
-  `https://localhost` with a certificate of Caddy's own authority (your browser will not trust it:
-  `curl --insecure https://localhost/api/healthz`).
-- **Only that name**: the profile answers to `LIBREDI_DOMAIN` and to nothing else (421), as the plain
-  proxy does for its host names.
-- **Certificates** are kept in the volume `libredi_caddy-data`: delete it and the next start asks
-  Let's Encrypt again, which limits how many certificates a domain gets per week.
-- **E-mail and staging**: Let's Encrypt writes to an address when a certificate is about to expire
-  (Caddy renews them long before). To give one, or to use the staging authority while you test,
-  copy `infra/caddy/tls-extra.default.caddy`, write the options in the copy, and set
-  `LIBREDI_TLS_EXTRA` in `.env` to its path.
-- **HSTS** (`Strict-Transport-Security`) is sent for a real domain, for a year
-  (`LIBREDI_HSTS_MAX_AGE` in `.env`), and never for `localhost`, where it would apply to every local
-  server of the same name. A browser keeps it until `max-age` runs out: before giving a domain up,
-  set `LIBREDI_HSTS_MAX_AGE=0` for a while.
-- **Before partners reach it**, go through the list of
-  [Before exposing the stack](operations.md#before-exposing-the-stack): the certificate, the TLS
-  versions, HSTS and the limits.
-- **Your own certificate**, or a tunnel that terminates TLS (Cloudflare Tunnel, for example), is
-  still the way when port 80 cannot be reached from the Internet: put it in front of the plain proxy.
-
-### Backup
-
-The state is the PostgreSQL database and the archive. `scripts/backup.sh` backs them up, encrypted
-and signed, `scripts/verify-backup.sh` proves a backup restores, and `scripts/restore.sh` restores
-it, checking every file: see [Backup and restore](backup.md).
-
-### Remove
+In the folder of the installation:
 
 ```bash
 docker compose down --volumes    # also deletes the database
 ```
 
-## Not yet
+Then delete the folder, after keeping what you need of `data/` (the archive) and the backups.
 
-- Processing messages end to end (receive, translate, deliver, acknowledge): milestone 3 onwards.
-- Partner transports (SFTP, AS2, HTTP, email) and the web console: milestones 4 and 5.
-- Several machines (Kubernetes, Helm), managed PostgreSQL and S3 archive in production: later
-  milestones; the services are built for it ([architecture](architecture.md#where-it-runs)), but
-  it is not documented or tested yet.
-- A hosted offer: not available.
+## Not in this release
+
+- **AS2** (M8), **French e-invoicing** through a *plateforme agréée* (M9), and **several machines**
+  with Kubernetes and Helm, a managed PostgreSQL or an S3 archive (M10): see the
+  [roadmap](roadmap.md). Libredi is not a *plateforme agréée* and does not act as one.
+- **Receiving webhooks**: partners send files over SFTP, FTP or email.
+- **The SFTP gateway's users from the console**: through SFTPGo's REST API, as above.
+- **A hosted offer**: not available.

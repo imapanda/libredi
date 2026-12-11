@@ -357,7 +357,10 @@ describe("a replica that cannot do the work", () => {
     const replica = await startReplica(archive);
     try {
       // Not the archive, whose failures are 503: something in the service itself.
-      vi.spyOn(replica.app.pool, "run").mockRejectedValue(new TypeError("secret detail"));
+      // An engine's error quotes the document: a price and a GLN (#400).
+      vi.spyOn(replica.app.pool, "run").mockRejectedValue(
+        new TypeError("price 12.50 of GLN 5412345000013 is not a number"),
+      );
       const { sha256 } = await archive.put(encode({}));
       const response = await post(replica, body(sha256), { traceparent: "not a trace" });
       expect(response.status).toBe(500);
@@ -367,10 +370,32 @@ describe("a replica that cannot do the work", () => {
         title: "Internal Server Error",
         status: 500,
       });
+      expect(errors.mock.calls).toHaveLength(1);
       const logged = JSON.parse(String(errors.mock.calls[0]?.[0])) as Record<string, unknown>;
-      expect(logged["error"]).toContain("secret detail");
+      expect(logged).toMatchObject({ level: "error", errorName: "TypeError" });
+      expect(JSON.stringify(logged)).not.toMatch(/12\.50|5412345000013/);
       expect(logged).not.toHaveProperty("traceparent");
     } finally {
+      await replica.stop();
+    }
+  });
+
+  it("logs the text of such a failure at debug only", async () => {
+    const errors = quiet();
+    vi.stubEnv("LOG_LEVEL", "debug");
+    const archive = memoryArchive();
+    const replica = await startReplica(archive);
+    try {
+      vi.spyOn(replica.app.pool, "run").mockRejectedValue(new TypeError("price 12.50"));
+      const { sha256 } = await archive.put(encode({}));
+      expect((await post(replica, body(sha256))).status).toBe(500);
+      const lines = errors.mock.calls.map(
+        (call) => JSON.parse(String(call[0])) as Record<string, unknown>,
+      );
+      expect(lines.map((line) => line["level"])).toEqual(["error", "debug"]);
+      expect(lines[1]).toMatchObject({ msg: "request failed", error: "price 12.50" });
+    } finally {
+      vi.unstubAllEnvs();
       await replica.stop();
     }
   });

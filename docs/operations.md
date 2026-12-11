@@ -25,7 +25,7 @@ clone, or the folder of `scripts/install.sh`).
 ## Before exposing the stack
 
 On `main` since #396. The stack listens on `127.0.0.1` until you publish it, with the `tls`
-profile or a front of your own ([install](install.md#reaching-it-from-another-machine)). Before
+profile or a front of your own ([install](install.md#dns-and-https)). Before
 partners or the Internet reach it, check these, on the machine itself:
 
 ```bash
@@ -113,6 +113,13 @@ docker compose logs -f worker connectors            # follow several
   docker compose logs --no-log-prefix api | grep '"level":"error"'
   docker compose logs --no-log-prefix api connectors | grep 01900000-0000-7000-8000-000000000042
   ```
+
+- **Logs are customer data** ([ADR 14](adr/0014-what-errors-logs-and-alerts-quote.md)): they name
+  partners and messages. An error is logged by its name, code and position; its text, which can
+  quote the file, is in the console. Compose keeps at most five files of 20 MB per container (of
+  10 MB for the proxies); ship them elsewhere only to a place kept as safely, and no longer than
+  the messages.
+  `LOG_LEVEL=debug` adds the text of errors: turn it on to find a bug, and off after.
 
 - Since #277, every line of every service that handles a message carries its
   `messageId` and the trace id (`traceparent`) that follows it across services, so one `grep`
@@ -436,10 +443,9 @@ the gauge `libredi_connector_certificate_days_left{endpoint}` shows the days lef
 
 ## API tokens
 
-On `main` (#264). Roles: viewer, operator, admin. A token expires after 90 days unless asked
-otherwise (up to 3,650). Tokens are kept in memory until the PostgreSQL storage (#327, in review):
-**restarting the api forgets every token** but the bootstrap one of `.env`, which works again for
-24 hours. Until then, run one api replica and recreate the tokens after a restart.
+Roles: viewer, operator, admin. A token expires after 90 days unless asked otherwise (up to
+3,650), and acts on `test` only unless it is given `production` too. Tokens are kept in PostgreSQL,
+so a restart keeps them.
 
 **Rotate a token**: create the new one, give it to its user or program, then revoke the old one.
 

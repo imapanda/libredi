@@ -1,6 +1,7 @@
 import { FilesystemArchive } from "@libredi/archive";
 import { PgMessageStore, PgReferences } from "@libredi/db";
-import { consume, type SqlClient } from "@libredi/queue";
+import { consume, type Outcome, type SqlClient } from "@libredi/queue";
+import { errorDetails, errorFields } from "@libredi/service-kit";
 import pg from "pg";
 import { createEventHandler, createPipeline } from "../pipeline/handlers.ts";
 import {
@@ -17,6 +18,7 @@ import { alertResult, createAlertSweep, loadAlertSettings } from "./alerts.ts";
 import { folderArchive } from "./archive.ts";
 import type { WorkerConfig } from "./config.ts";
 import { folderFlows, loadRegistries } from "./flows.ts";
+import { outcomeEntries } from "./log.ts";
 import { runScheduler } from "./schedules.ts";
 import { HttpTranslator } from "./translator.ts";
 import { Wakeup } from "./wakeup.ts";
@@ -111,8 +113,9 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
     log({ level: "info", msg: "consuming", queue: name });
     return start(client as unknown as SqlClient, heartbeat as unknown as SqlClient);
   };
-  const onOutcome = (queue: string) => (outcome: { msgId: string; result: string }) =>
-    log({ level: outcome.result === "done" ? "debug" : "info", msg: "job", queue, ...outcome });
+  const onOutcome = (queue: string) => (outcome: Outcome) => {
+    for (const entry of outcomeEntries(queue, outcome)) log(entry);
+  };
   const pipeline = createPipeline({ store, archive, translator, flows, references });
   // Woken by pgmq's notifications as soon as a job is sent; polling when they are off or lost.
   const wakeups = config.notify
@@ -169,7 +172,10 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
   });
   // A consumer that fails (the database went away) stops the service: the orchestrator restarts it.
   running.catch((error: unknown) => {
-    log({ level: "error", msg: "a consumer stopped", error: String(error) });
+    // The kind of error at error level; its text, which a handler's error could take from a
+    // document, at debug only (#400).
+    log({ level: "error", msg: "a consumer stopped", ...errorFields(error) });
+    log({ level: "debug", msg: "a consumer stopped", ...errorDetails(error) });
     process.exit(1);
   });
   return {
