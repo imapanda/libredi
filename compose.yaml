@@ -49,6 +49,18 @@ x-service: &service
   cpus: 1
   pids_limit: 256
 
+# Limits of both reverse proxies (#396): requests per client address, timeouts, the largest body of
+# the api. Unset or empty in .env: these defaults, the same as in infra/caddy. docs/operations.md
+# ("Before exposing the stack") says what each one does.
+x-proxy-limits: &proxy-limits
+  LIBREDI_PROXY_RATE_EVENTS: ${LIBREDI_PROXY_RATE_EVENTS:-100}
+  LIBREDI_PROXY_RATE_WINDOW: ${LIBREDI_PROXY_RATE_WINDOW:-5s}
+  LIBREDI_PROXY_HEADER_TIMEOUT: ${LIBREDI_PROXY_HEADER_TIMEOUT:-10s}
+  LIBREDI_PROXY_BODY_TIMEOUT: ${LIBREDI_PROXY_BODY_TIMEOUT:-30s}
+  LIBREDI_PROXY_WRITE_TIMEOUT: ${LIBREDI_PROXY_WRITE_TIMEOUT:-3m}
+  LIBREDI_PROXY_IDLE_TIMEOUT: ${LIBREDI_PROXY_IDLE_TIMEOUT:-2m}
+  LIBREDI_PROXY_API_MAX_BODY: ${LIBREDI_PROXY_API_MAX_BODY:-50MiB}
+
 # The archive of every file received and sent (@libredi/archive): a folder of the host, shared by
 # the services that read or write it, which run as the user who owns it. scripts/init-env.sh
 # creates it and scripts/backup.sh copies it. In ./data by default, which Git ignores: it holds
@@ -126,6 +138,13 @@ services:
       LIBREDI_ADMIN_TOKEN: ${LIBREDI_ADMIN_TOKEN:-}
       # Shared with the connectors, which the api calls for connection tests (empty: tests off).
       CONNECTORS_API_SECRET: ${CONNECTORS_API_SECRET:-}
+      # Limits of the api (#396); empty: the defaults of services/api/src/limits.ts.
+      LIBREDI_API_REQUESTS_PER_MINUTE: ${LIBREDI_API_REQUESTS_PER_MINUTE:-}
+      LIBREDI_API_REQUESTS_PER_MINUTE_PER_TOKEN: ${LIBREDI_API_REQUESTS_PER_MINUTE_PER_TOKEN:-}
+      LIBREDI_API_HEADERS_TIMEOUT_MS: ${LIBREDI_API_HEADERS_TIMEOUT_MS:-}
+      LIBREDI_API_REQUEST_TIMEOUT_MS: ${LIBREDI_API_REQUEST_TIMEOUT_MS:-}
+      LIBREDI_API_KEEP_ALIVE_TIMEOUT_MS: ${LIBREDI_API_KEEP_ALIVE_TIMEOUT_MS:-}
+      LIBREDI_API_ROUTE_TIMEOUT_MS: ${LIBREDI_API_ROUTE_TIMEOUT_MS:-}
     volumes:
       - *archive
     depends_on:
@@ -293,21 +312,34 @@ services:
     restart: unless-stopped
     networks: [edge]
     environment:
+      <<: *proxy-limits
       # Host names the proxy answers to; any other Host header gets 421 (DNS rebinding).
       LIBREDI_HOSTS: ${LIBREDI_HOSTS:-localhost 127.0.0.1}
+      # The proxies in front of this one (a tunnel, your own reverse proxy), whose X-Forwarded-For
+      # gives the address of the client; `private_ranges` covers one on this machine.
+      LIBREDI_TRUSTED_PROXIES: ${LIBREDI_TRUSTED_PROXIES:-private_ranges}
     read_only: true
     tmpfs: [/data, /config]
     cap_drop: [ALL]
     cap_add: [NET_BIND_SERVICE]
     security_opt: ["no-new-privileges:true"]
-    mem_limit: 128m
-    memswap_limit: 128m
+    # The counters of the rate limit take about 2.5 KiB per client address for 10 s: room for
+    # tens of thousands of addresses at once.
+    mem_limit: 256m
+    memswap_limit: 256m
     cpus: 0.5
     pids_limit: 128
+    # It logs every request it refuses: under a flood, the log must not fill the disk.
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "5"
     ports:
       - "127.0.0.1:${LIBREDI_PORT:-8080}:80"
     volumes:
       - ./infra/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./infra/caddy/server.caddy:/etc/caddy/server.caddy:ro
       - ./infra/caddy/routes.caddy:/etc/caddy/routes.caddy:ro
     depends_on:
       api:
@@ -339,18 +371,30 @@ services:
     networks: [edge]
     command: ["caddy", "run", "--config", "/etc/caddy/Caddyfile.tls", "--adapter", "caddyfile"]
     environment:
+      <<: *proxy-limits
       LIBREDI_DOMAIN: ${LIBREDI_DOMAIN:-localhost}
       # The only host name it answers to, as for the plain proxy (DNS rebinding).
       LIBREDI_HOSTS: ${LIBREDI_DOMAIN:-localhost}
+      # Strict-Transport-Security, in seconds, for a real domain (never for localhost): 0 tells the
+      # browsers to forget it.
+      LIBREDI_HSTS_MAX_AGE: ${LIBREDI_HSTS_MAX_AGE:-31536000}
     read_only: true
     tmpfs: [/config]
     cap_drop: [ALL]
     cap_add: [NET_BIND_SERVICE]
     security_opt: ["no-new-privileges:true"]
-    mem_limit: 128m
-    memswap_limit: 128m
+    # The counters of the rate limit take about 2.5 KiB per client address for 10 s: room for
+    # tens of thousands of addresses at once.
+    mem_limit: 256m
+    memswap_limit: 256m
     cpus: 0.5
     pids_limit: 128
+    # It logs every request it refuses: under a flood, the log must not fill the disk.
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "5"
     ports:
       - "${LIBREDI_TLS_BIND:-127.0.0.1}:80:80"
       - "${LIBREDI_TLS_BIND:-127.0.0.1}:443:443"
@@ -359,6 +403,7 @@ services:
       # would reach the limits of Let's Encrypt.
       - caddy-data:/data
       - ./infra/caddy/Caddyfile.tls:/etc/caddy/Caddyfile.tls:ro
+      - ./infra/caddy/server.caddy:/etc/caddy/server.caddy:ro
       - ./infra/caddy/routes.caddy:/etc/caddy/routes.caddy:ro
       - ${LIBREDI_TLS_EXTRA:-./infra/caddy/tls-extra.default.caddy}:/etc/caddy/tls-extra.caddy:ro
     depends_on:

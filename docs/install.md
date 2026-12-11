@@ -64,17 +64,31 @@ docker compose up --build --wait          # builds the images, starts, waits unt
 curl http://127.0.0.1:8080/api/healthz    # {"status":"ok","service":"api"}
 ```
 
-On a fresh Linux server (amd64 or arm64), `scripts/install.sh` does the same in one command, after
-checking Docker, Compose and Git, as a user allowed to use Docker (it never runs `sudo`):
+On a Linux server (amd64 or arm64), `scripts/install.sh` installs a release in one command, as a
+user allowed to use Docker (it never runs `sudo`): it checks Docker Engine 28 or later and Compose
+2.24 or later, downloads the files of the release, creates `.env` with random passwords (never
+printed), pulls the signed images of the release from GitHub Container Registry, starts the stack,
+and writes a first admin token to `first-admin-token`, readable by you only:
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/imapanda/libredi/main/scripts/install.sh
-sh install.sh --check                      # only check the prerequisites
-sh install.sh --dir ~/libredi --port 8080  # the latest release, or main while there is none
+curl -fsSLO https://raw.githubusercontent.com/imapanda/libredi/v1.0.0/scripts/install.sh
+sh install.sh --check                                        # only check the prerequisites
+sh install.sh --version v1.0.0 --dry-run                     # say what it would do
+sh install.sh --version v1.0.0 --domain edi.example.org --email ops@example.org
 ```
 
-Read the script before running it. It refuses a folder that exists, and `--version` installs a
-given tag or branch.
+Read the script before running it, and take it from the tag of the release you install, as above,
+not from `main`. It trusts GitHub's HTTPS for the files of the release; the images are signed, and
+[CI/CD](ci-cd.md#verifying-an-image) says how to check them before you start the stack.
+
+`--domain` turns on HTTPS with Let's Encrypt (the `tls` profile below, on the ports 80 and 443),
+`--sftp` the SFTP gateway, `--port` the port of the plain proxy on `127.0.0.1`, `--dir` the folder
+(`~/libredi`). It can run again: it keeps `.env`, the data and the token, and changes only the
+settings named by its options; a run that failed is taken up where it stopped.
+`--upgrade --version <newer> --backup-recipients <file>` backs up, encrypted to your age keys
+([backup](backup.md)), then replaces the files of the release (edit `.env`, not `compose.yaml`:
+your changes to the files of a release are not kept). `--source <checkout> --build`
+installs a checkout, building its images.
 
 The services talk over the networks of `compose.yaml`. The `api` and the `connectors` share the
 internal `db` network: the connectors need PostgreSQL for their pgmq queues, so they stay on it, and
@@ -91,6 +105,10 @@ password is needed to reach the data.
 | `POSTGRES_PASSWORD` | none: required | Password of the PostgreSQL user `libredi` |
 | `LIBREDI_PORT` | `8080` | Port of the reverse proxy, published on `127.0.0.1` only |
 | `LIBREDI_HOSTS` | `localhost 127.0.0.1` | Host names the proxy answers to; any other gets HTTP 421 |
+| `LIBREDI_TRUSTED_PROXIES` | `private_ranges` | Fronts whose `X-Forwarded-For` gives the client's address |
+
+Rate limits and timeouts of the proxy and of the api have defaults for a first exposure; each can
+be changed in `.env` ([Before exposing the stack](operations.md#before-exposing-the-stack)).
 
 What runs:
 
@@ -142,7 +160,9 @@ services start once it has succeeded (`docker compose logs migrate` says why whe
 
 The proxy listens on `127.0.0.1` on purpose. To reach Libredi from elsewhere, put your own reverse
 proxy or tunnel in front of it, with TLS and access control, and add its host name to
-`LIBREDI_HOSTS`. There is no login yet: do not expose the stack to the Internet.
+`LIBREDI_HOSTS`. If that front is not on this machine, list its addresses in
+`LIBREDI_TRUSTED_PROXIES`, or the rate limit counts every client as the front. There is no login
+yet: do not expose the stack to the Internet.
 
 ### HTTPS with the `tls` profile
 
@@ -172,9 +192,13 @@ COMPOSE_PROFILES=tls docker compose up --wait
   (Caddy renews them long before). To give one, or to use the staging authority while you test,
   copy `infra/caddy/tls-extra.default.caddy`, write the options in the copy, and set
   `LIBREDI_TLS_EXTRA` in `.env` to its path.
-- **HSTS** (`Strict-Transport-Security`) is not sent: a browser keeps it for months, and
-  for `localhost` it would apply to every local server of the same name. Add it with
-  `header Strict-Transport-Security "max-age=31536000"` in a copy of `routes.caddy` once you are sure.
+- **HSTS** (`Strict-Transport-Security`) is sent for a real domain, for a year
+  (`LIBREDI_HSTS_MAX_AGE` in `.env`), and never for `localhost`, where it would apply to every local
+  server of the same name. A browser keeps it until `max-age` runs out: before giving a domain up,
+  set `LIBREDI_HSTS_MAX_AGE=0` for a while.
+- **Before partners reach it**, go through the list of
+  [Before exposing the stack](operations.md#before-exposing-the-stack): the certificate, the TLS
+  versions, HSTS and the limits.
 - **Your own certificate**, or a tunnel that terminates TLS (Cloudflare Tunnel, for example), is
   still the way when port 80 cannot be reached from the Internet: put it in front of the plain proxy.
 
