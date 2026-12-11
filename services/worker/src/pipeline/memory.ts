@@ -13,6 +13,7 @@ import {
   MappingFailed,
   type MessageStore,
   type OutputFile,
+  type PartnerIdentifier,
   type References,
   type StoredMessage,
   type Translator,
@@ -118,6 +119,25 @@ export class MemoryMessageStore implements MessageStore {
         message.state === "delivered" &&
         message.sent !== undefined,
     );
+  }
+
+  async sentTo(
+    client: unknown,
+    environment: string,
+    partner: string,
+    references: readonly string[],
+  ): Promise<StoredMessage[]> {
+    return (await this.awaitingAcknowledgement(client, environment)).filter(
+      (message) =>
+        message.partner === partner && references.includes(message.sent?.reference ?? ""),
+    );
+  }
+
+  /** The identifiers of each partner, as a test gives them. */
+  readonly identifiers = new Map<string, PartnerIdentifier[]>();
+
+  async partnerIdentifiers(_client: unknown, partner: string): Promise<PartnerIdentifier[]> {
+    return this.identifiers.get(partner) ?? [];
   }
 
   /** The mapping versions each output was recorded with. */

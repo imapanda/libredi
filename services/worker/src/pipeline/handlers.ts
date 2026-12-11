@@ -4,12 +4,15 @@ import {
   correlate,
   DocumentError,
   type Message,
+  ParseError,
   parseInterchanges,
+  parseMessages,
   readContrl,
   readMessage,
   type SentInterchange,
   SerializeError,
   serializeData,
+  TokenizeError,
   type ValidationIssue,
   validate,
 } from "@libredi/edifact";
@@ -38,6 +41,7 @@ import {
   type MessageStore,
   type OutboundFlow,
   type OutputFile,
+  type PartnerIdentifier,
   type References,
   type StoredMessage,
   type Translator,
@@ -130,6 +134,31 @@ function messagesOf(bytes: Uint8Array): Message[] {
     ),
   );
 }
+
+/**
+ * The senders (UNB, identification and qualifier) of the CONTRL messages of a file, read as
+ * readContrl reads them: a damaged file does not throw, and gives the senders read before the
+ * damage. A CONTRL outside any interchange has an empty sender.
+ */
+function contrlSenders(bytes: Uint8Array): PartnerIdentifier[] {
+  const senders: PartnerIdentifier[] = [];
+  try {
+    for (const message of parseMessages(bytes)) {
+      if (message.unh.text(2, 1) !== "CONTRL") continue;
+      const unb = message.interchange.unb;
+      senders.push({ value: unb?.text(2, 1) ?? "", qualifier: unb?.text(2, 2) ?? "" });
+    }
+  } catch (error) {
+    if (!(error instanceof TokenizeError || error instanceof ParseError)) throw error;
+  }
+  return senders;
+}
+
+/** A sender as the console shows it: `value:qualifier`, or `(missing)`. */
+const senderText = (sender: PartnerIdentifier): string =>
+  sender.value === ""
+    ? "(missing)"
+    : `${sender.value}${sender.qualifier === "" ? "" : `:${sender.qualifier}`}`;
 
 /** Whether a file holds CONTRL messages: its first message is one. A file that cannot be read is not. */
 function isContrl(bytes: Uint8Array): boolean {
@@ -649,8 +678,8 @@ export function createPipeline(dependencies: PipelineDependencies) {
   }
 
   /**
-   * A CONTRL from a partner: matched with the interchanges sent and delivered in its environment
-   * (by reference and parties). An accepted one moves its message to `acknowledged`; a rejected
+   * A CONTRL from a partner: matched with the interchanges sent and delivered to that partner
+   * (by reference and parties), once its sender is known to be one of the partner's identifiers. An accepted one moves its message to `acknowledged`; a rejected
    * one, wholly or in part, to `failed` with the partner's reasons in plain words; one that only
    * says it was received changes nothing. The CONTRL itself is `acknowledged` once read, or
    * `failed` when it names nothing that was sent.
@@ -660,7 +689,8 @@ export function createPipeline(dependencies: PipelineDependencies) {
     if (contrlMessage === undefined)
       throw new PermanentError(`message ${job.messageId} is not known`);
     if (contrlMessage.state !== "received") return;
-    const reading = readContrl(await archive.get(contrlMessage.fileSha256));
+    const bytes = await archive.get(contrlMessage.fileSha256);
+    const reading = readContrl(bytes);
     if (reading.acknowledgements.length === 0) {
       await moved(client, contrlMessage.id, "received", "failed", {
         component,
@@ -672,7 +702,53 @@ export function createPipeline(dependencies: PipelineDependencies) {
       return;
     }
     await moved(client, contrlMessage.id, "received", "parsed", { component });
-    const awaiting = await store.awaitingAcknowledgement(client, contrlMessage.environment);
+    // A CONTRL answers for its own partner: the partner of the message, as the intake gave it
+    // (that of the endpoint it came through), whose identifier its sender (UNB) must be. It is
+    // matched only with the interchanges sent to that partner.
+    const partner = contrlMessage.partner;
+    if (partner === undefined) {
+      await moved(client, contrlMessage.id, "parsed", "failed", {
+        component,
+        error: {
+          code: "CONTRL_NO_PARTNER",
+          message:
+            "The CONTRL has no partner (it came through an endpoint of no partner): a CONTRL is matched only with the interchanges sent to its own partner.",
+        },
+      });
+      return;
+    }
+    const identifiers = await store.partnerIdentifiers(client, partner);
+    const senders = contrlSenders(bytes);
+    const strangers = senders.filter(
+      (sender) =>
+        !identifiers.some(
+          (known) =>
+            known.value === sender.value &&
+            (known.qualifier === "" || known.qualifier === sender.qualifier),
+        ),
+    );
+    if (senders.length === 0 || strangers.length > 0) {
+      const named = [...new Set(strangers.map(senderText))].join(", ") || "(missing)";
+      await moved(client, contrlMessage.id, "parsed", "failed", {
+        component,
+        error: {
+          code: "CONTRL_SENDER_NOT_PARTNER",
+          message:
+            `The sender of the CONTRL (UNB ${named}) is not an identifier of its partner: if it is the partner's, add it to the partner's identifiers, then replay the CONTRL.`.slice(
+              0,
+              2000,
+            ),
+        },
+      });
+      return;
+    }
+    // Only the interchanges the CONTRL names (#426): the cost does not grow with the history.
+    const awaiting = await store.sentTo(
+      client,
+      contrlMessage.environment,
+      partner,
+      reading.acknowledgements.map((acknowledgement) => acknowledgement.reference),
+    );
     const bySent = new Map(awaiting.map((message) => [message.sent as SentInterchange, message]));
     const { correlations } = correlate(reading.acknowledgements, [...bySent.keys()]);
     const problems: string[] = [];
@@ -747,6 +823,8 @@ export type AlertResult = (
   deliveryId: string,
   outcome: "delivered" | "failed",
   error: { code: string; message: string } | undefined,
+  /** The connection of the job's transaction, to record it. */
+  client: SqlClient,
 ) => Promise<void> | void;
 
 export function createEventHandler(
@@ -766,7 +844,7 @@ export function createEventHandler(
         outcome: "delivered" | "failed";
         error?: { code: string; message: string };
       };
-      await dependencies.alertResult?.(messageId, result.outcome, result.error);
+      await dependencies.alertResult?.(messageId, result.outcome, result.error, client);
       return;
     }
     const message = await store.get(client, messageId);

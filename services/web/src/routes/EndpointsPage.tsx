@@ -11,6 +11,7 @@ import { PageHeading } from "../PageHeading.tsx";
 import { ProblemMessage } from "../ProblemMessage.tsx";
 import { roleAllows, useMe, useSession } from "../session.tsx";
 import { EndpointConnectionTest, TESTABLE_KINDS } from "./EndpointConnectionTest.tsx";
+import { EndpointSecrets } from "./EndpointSecrets.tsx";
 
 type Kind = Components["schemas"]["EndpointKind"];
 const KINDS: readonly Kind[] = [
@@ -43,6 +44,7 @@ export function EndpointsPage() {
   const admin = roleAllows(role, "admin");
   const operator = roleAllows(role, "operator");
   const [testing, setTesting] = useState<string | undefined>(undefined);
+  const [sealing, setSealing] = useState<string | undefined>(undefined);
   const start = useStartEnvironment("test");
   const [environment, setEnvironment] = useState<EnvironmentKey>(start);
   const endpoints = useQuery({
@@ -64,6 +66,7 @@ export function EndpointsPage() {
         value={environment}
         onChange={(value) => {
           setTesting(undefined);
+          setSealing(undefined);
           setEnvironment(value);
         }}
       />
@@ -93,6 +96,7 @@ export function EndpointsPage() {
               <th scope="col">{t("endpoints.column.settings")}</th>
               <th scope="col">{t("endpoints.column.status")}</th>
               {operator && <th scope="col">{t("endpoints.column.connection")}</th>}
+              <th scope="col">{t("endpoints.column.secrets")}</th>
             </tr>
           </thead>
           <tbody>
@@ -124,7 +128,10 @@ export function EndpointsPage() {
                       <button
                         type="button"
                         aria-label={t("endpoints.testLabel", { name: endpoint.name })}
-                        onClick={() => setTesting(endpoint.id)}
+                        onClick={() => {
+                          setSealing(undefined);
+                          setTesting(endpoint.id);
+                        }}
                       >
                         {t("endpoints.test")}
                       </button>
@@ -133,6 +140,18 @@ export function EndpointsPage() {
                     )}
                   </td>
                 )}
+                <td>
+                  <button
+                    type="button"
+                    aria-label={t("endpoints.secretsLabel", { name: endpoint.name })}
+                    onClick={() => {
+                      setTesting(undefined);
+                      setSealing(endpoint.id);
+                    }}
+                  >
+                    {t("endpoints.secrets")}
+                  </button>
+                </td>
               </tr>
             ))}
           </tbody>
@@ -150,6 +169,17 @@ export function EndpointsPage() {
             />
           );
         })()}
+      {(() => {
+        const endpoint = endpoints.data?.items.find((item) => item.id === sealing);
+        return endpoint === undefined ? null : (
+          <EndpointSecrets
+            key={endpoint.id}
+            environment={environment}
+            endpoint={endpoint}
+            onClose={() => setSealing(undefined)}
+          />
+        );
+      })()}
     </section>
   );
 }

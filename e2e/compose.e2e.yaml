@@ -15,6 +15,8 @@ services:
     environment:
       LIBREDI_CONNECTORS_API_TOKEN: ${LIBREDI_ADMIN_TOKEN:?}
       LIBREDI_SFTPGO_HOOK_PASSWORD: ${E2E_HOOK_PASSWORD:?}
+      # SFTPGo's API key for the sweeper, made by the script once SFTPGo runs (#421).
+      LIBREDI_SFTPGO_API_KEY: ${E2E_SFTPGO_API_KEY:-}
     volumes:
       - ${E2E_DIR:?}/partner:/srv/partner
       - ${E2E_DIR:?}/erp:/srv/erp

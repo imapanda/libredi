@@ -30,6 +30,12 @@ export interface LibrediApi {
   createEndpoint(input: { params: { environment: string }; body: Schemas["NewEndpoint"] }, options?: CallOptions): Promise<Schemas["Endpoint"]>;
   /** Change an endpoint. */
   updateEndpoint(input: { params: { environment: string; id: string }; body: Schemas["EndpointUpdate"] }, options?: CallOptions): Promise<Schemas["Endpoint"]>;
+  /** Which secrets of an endpoint are stored. */
+  listEndpointSecrets(input: { params: { environment: string; id: string } }, options?: CallOptions): Promise<Schemas["EndpointSecretList"]>;
+  /** Store a secret of an endpoint, sealed. */
+  setEndpointSecret(input: { params: { environment: string; id: string; field: string }; body: Schemas["NewEndpointSecret"] }, options?: CallOptions): Promise<Schemas["EndpointSecret"]>;
+  /** Remove a secret of an endpoint. */
+  deleteEndpointSecret(input: { params: { environment: string; id: string; field: string } }, options?: CallOptions): Promise<void>;
   /** Test the connection to an endpoint. */
   testEndpoint(input: { params: { environment: string; id: string }; query?: { write?: "true" | "false" } }, options?: CallOptions): Promise<Schemas["EndpointTestResult"]>;
   /** List the flows of an environment. */
@@ -107,6 +113,9 @@ export function bindOperations(transport: Transport): LibrediApi {
     listEndpoints: (input, options) => transport.call({ method: "GET", path: "/environments/{environment}/endpoints", statuses: [200] }, input, options),
     createEndpoint: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/endpoints", statuses: [201] }, input, options),
     updateEndpoint: (input, options) => transport.call({ method: "PATCH", path: "/environments/{environment}/endpoints/{id}", statuses: [200] }, input, options),
+    listEndpointSecrets: (input, options) => transport.call({ method: "GET", path: "/environments/{environment}/endpoints/{id}/secrets", statuses: [200] }, input, options),
+    setEndpointSecret: (input, options) => transport.call({ method: "PUT", path: "/environments/{environment}/endpoints/{id}/secrets/{field}", statuses: [200] }, input, options),
+    deleteEndpointSecret: (input, options) => transport.call({ method: "DELETE", path: "/environments/{environment}/endpoints/{id}/secrets/{field}", statuses: [204] }, input, options),
     testEndpoint: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/endpoints/{id}/test", statuses: [200] }, input, options),
     listFlows: (input, options) => transport.call({ method: "GET", path: "/environments/{environment}/flows", statuses: [200] }, input, options),
     createFlow: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/flows", statuses: [201] }, input, options),

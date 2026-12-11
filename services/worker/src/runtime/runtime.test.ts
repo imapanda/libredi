@@ -18,7 +18,8 @@ import { type RunningWorker, startWorker } from "./start.ts";
  * `libredi flow import` records it. A message recorded as the api's intake does, and its first
  * job, end as a transport.deliver job for the connectors with the CSV the flow expects; the
  * connectors' result then moves it to delivered. A change of the flow's versions takes effect at
- * the next message, without a restart; production runs no draft.
+ * the next message, without a restart; production runs no draft. A message left received for two
+ * hours is alerted: the scheduler sends the sweep of its environment, which sends the alert (#420).
  */
 
 const repo = new URL("../../../../", import.meta.url);
@@ -133,6 +134,19 @@ describe.skipIf(TEST_DATABASE_URL === "")("the worker on PostgreSQL", () => {
       END IF;
     END $$`);
     scratch = await mkdtemp(join(tmpdir(), "libredi-worker-"));
+    await mkdir(join(scratch, "alerts"));
+    await writeFile(
+      join(scratch, "alerts", "alerts.json"),
+      JSON.stringify({
+        consoleUrl: "https://edi.example.org",
+        environments: {
+          test: {
+            stuckAfterMinutes: 60,
+            channels: [{ type: "email", to: ["edi-team@example.org"], endpoint: "alerts-mail" }],
+          },
+        },
+      }),
+    );
     await mkdir(join(scratch, "registries"));
     for (const [i, registry] of corpusRegistries.entries()) {
       await writeFile(join(scratch, "registries", `${i}.json`), JSON.stringify(registry));
@@ -196,6 +210,8 @@ describe.skipIf(TEST_DATABASE_URL === "")("the worker on PostgreSQL", () => {
         LIBREDI_DATABASE_URL: url.toString(),
         LIBREDI_ARCHIVE_DIR: join(scratch, "archive"),
         LIBREDI_REGISTRIES_DIR: join(scratch, "registries"),
+        LIBREDI_ALERTS_FILE: join(scratch, "alerts", "alerts.json"),
+        LIBREDI_WORKER_SCHEDULER_SECONDS: "1",
         // A variable of earlier versions, which the worker says it no longer reads.
         LIBREDI_FLOW_FOLDERS: "1=orders-to-csv",
       }),
@@ -280,6 +296,35 @@ describe.skipIf(TEST_DATABASE_URL === "")("the worker on PostgreSQL", () => {
       "mapped>delivered",
     ]);
     expect(new Set(history.map((row) => row.login_role))).toEqual(new Set(["libredi_test_worker"]));
+  }, 30_000);
+
+  it("alerts a message left received for two hours, through the scheduler and the sweep (#420)", async () => {
+    const stuck = (
+      await one(
+        "INSERT INTO api.messages (environment_id, direction, partner_id, received_at) VALUES ($1, 'inbound', $2, now() - interval '2 hours') RETURNING id",
+        [ids["test"], ids["test partner"]],
+      )
+    )["id"] as string;
+    // The sweep of `test` ran when the worker started; this is the next minute.
+    await owner.query("UPDATE worker.schedules SET next_run_at = now() WHERE name = 'alerts-test'");
+    const alerts = async () =>
+      (
+        await owner.query<{ message: { payload: Record<string, string> } }>(
+          "SELECT message FROM pgmq.q_connectors_deliver WHERE message -> 'payload' ->> 'endpoint' = 'alerts-mail'",
+        )
+      ).rows;
+    for (let i = 0; i < 100 && (await alerts()).length === 0; i++)
+      await new Promise((r) => setTimeout(r, 100));
+    const [alert] = await alerts();
+    expect(alert?.message.payload["fileName"]).toMatch(
+      /^\[Libredi\] Test: message .* received since/,
+    );
+    const archive = await folderArchive(join(scratch, "archive"));
+    const text = new TextDecoder().decode(
+      await archive.get(alert?.message.payload["archiveSha256"] as string),
+    );
+    expect(text).toContain(stuck);
+    expect(logs).toContainEqual(expect.objectContaining({ msg: "alert settings loaded" }));
   }, 30_000);
 
   it("runs a new version of the flow at the next message, without a restart", async () => {
