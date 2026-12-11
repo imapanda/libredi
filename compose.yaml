@@ -209,7 +209,8 @@ services:
       dockerfile: services/web/Dockerfile
 
   # Its endpoints are in connectors/connectors.json of the configuration folder (docs/connectors.md),
-  # and the secrets they name by file in its secrets/ folder, mounted at /run/secrets.
+  # and the secrets they name by file in its secrets/ folder, mounted at /etc/libredi/secrets: not
+  # /run/secrets, which connection tests may read, so that no test sends them to a host it names.
   connectors:
     <<: *service
     user: *archive-user
@@ -234,7 +235,7 @@ services:
           create_host_path: false
       - type: bind
         source: ${LIBREDI_CONFIG_PATH:-./config}/secrets
-        target: /run/secrets
+        target: /etc/libredi/secrets
         read_only: true
         bind:
           create_host_path: false

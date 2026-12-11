@@ -122,7 +122,9 @@ docker compose up --wait --scale worker=3 --scale translator=2
 docker compose down                                     # stop; the data volume stays
 ```
 
-To update: `git pull`, then `docker compose up --build --wait`.
+To update: `git pull`, `scripts/init-env.sh` (it adds the settings a new version needs: until
+then, `docker compose` refuses to run), then `docker compose up --build --wait`
+([upgrades](upgrades.md)).
 
 ### Configuration and data
 
@@ -133,7 +135,8 @@ What the stack keeps on this machine besides the database, all made by `scripts/
   `libredi_connectors_login`), a member of the group the migrations give the rights of its service
   ([packages/db](../packages/db/README.md#roles-and-schemas)). `migrate` creates the roles, or sets
   their passwords again: a password changed in `.env` applies at the next `docker compose up`. It
-  sends them hashed (SCRAM-SHA-256), so that no password reaches PostgreSQL's logs.
+  sends them hashed (SCRAM-SHA-256), so that no password in clear reaches PostgreSQL's logs; keep
+  them random, as `init-env.sh` makes them.
 - **The archive** holds every file received and sent, each named by its SHA-256. It is a folder of
   this machine, `./data/archive` by default (Git ignores `data/`): give it a disk with room, and
   back it up with the database ([backup](#backup)). The api, the worker, the translator and the
@@ -144,7 +147,7 @@ What the stack keeps on this machine besides the database, all made by `scripts/
 | Path | Read by | What |
 | --- | --- | --- |
 | `connectors/connectors.json` | connectors | The endpoints and their transports ([connectors](connectors.md#in-compose)); none at first |
-| `secrets/` | connectors, as `/run/secrets` | The files the endpoints name as secrets: keys, passwords, tokens. Owned by `LIBREDI_UID`, mode 600 |
+| `secrets/` | connectors, as `/etc/libredi/secrets` | The files the endpoints name as secrets: keys, passwords, tokens. Readable by `LIBREDI_UID` (the folder is mode 700) |
 | `flows/` | worker | A folder per flow, with its `flow.yaml` ([tutorial](tutorial-first-flow.md)), named in `LIBREDI_FLOW_FOLDERS` |
 | `registries/` | worker | The registries of the EDIFACT directories ([registry](#the-edifact-registry)) |
 

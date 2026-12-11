@@ -32,7 +32,7 @@ the file: each is `{"env": "NAME"}` or `{"file": "/run/secrets/name"}`.
 
 In [`compose.yaml`](../compose.yaml) the connectors read `connectors/connectors.json` of the
 configuration folder (`LIBREDI_CONFIG_PATH`, `./config` by default), mounted read-only, and its
-`secrets/` folder is their `/run/secrets`. They share the archive folder with the api and the
+`secrets/` folder is their `/etc/libredi/secrets`. They share the archive folder with the api and the
 worker, connect to PostgreSQL as `libredi_connectors_login` (`LIBREDI_DATABASE_URL`, set by
 Compose), and run as the owner of the folders, `LIBREDI_UID` ([install](install.md#configuration-and-data)).
 
@@ -44,12 +44,12 @@ have any. To add the first endpoint that polls, which needs the api's intake:
 1. Create an API token with the role `operator` for the environment the endpoints serve
    (`POST /api/tokens`, or the console), and write it to `config/secrets/intake-token`, mode 600.
 2. Add the intake and the endpoint to `config/connectors/connectors.json`, with every secret by
-   file under `/run/secrets`:
+   file under `/etc/libredi/secrets`:
 
    ```json
    "intake": {
      "url": "http://api:8080",
-     "token": { "file": "/run/secrets/intake-token" },
+     "token": { "file": "/etc/libredi/secrets/intake-token" },
      "environment": "test"
    },
    ```
@@ -57,8 +57,15 @@ have any. To add the first endpoint that polls, which needs the api's intake:
 3. `docker compose restart connectors`, then `docker compose logs connectors`: a configuration
    error stops the start with every problem listed.
 
-The connectors' `/run/secrets` holds only what their endpoints need, and they know no database
+The secrets folder holds only what the endpoints need, and the connectors know no database
 password but their own login's: the owner's stays with the `migrate` service.
+
+The secrets are not under `/run/secrets` on purpose: a [connection test](#testing-an-endpoint)
+reads the files its request names under `connectionTest.allowedDirs` (`/run/secrets` by default)
+and sends them to the host its request names, so a folder it may read is a folder whose secrets
+anyone allowed to run tests can send to a server of theirs. In Compose a test therefore cannot use
+the secrets of the configured endpoints by file. To test a new endpoint before configuring it, put
+its secret in a folder of its own, mount it, and list that folder in `allowedDirs`.
 
 ## Endpoints
 

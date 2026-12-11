@@ -138,6 +138,25 @@ describe.skipIf(TEST_DATABASE_URL === "")("ensureLogins, on PostgreSQL", () => {
     expect(await sqlState(() => withClient(loginUrl(login), async () => undefined))).toBe("28P01");
   });
 
+  it("takes back a right given to an existing role by hand", async () => {
+    database = await freshDatabase();
+    await migrate({ connection: database.url });
+    const login = testLogin(PASSWORD);
+    await withClient(database.url, async (client) => {
+      await client.query(`CREATE ROLE ${login.role} NOLOGIN CREATEROLE CREATEDB`);
+    });
+    await ensureLogins(database.url, [login]);
+    const flags = await withClient(database.url, async (client) => {
+      const { rows } = await client.query(
+        "SELECT rolcreaterole, rolcreatedb, rolcanlogin FROM pg_roles WHERE rolname = $1",
+        [login.role],
+      );
+      return rows[0];
+    });
+    expect(flags).toEqual({ rolcreaterole: false, rolcreatedb: false, rolcanlogin: true });
+    expect(await withClient(loginUrl(login), async () => "connected")).toBe("connected");
+  });
+
   it("changes nothing when a group is missing: the migrations come first", async () => {
     database = await freshDatabase();
     await migrate({ connection: database.url });

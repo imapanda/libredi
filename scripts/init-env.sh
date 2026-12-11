@@ -27,6 +27,7 @@ if [ "$uid" = 0 ]; then
 fi
 
 umask 077
+trap 'rm -f .env.new' EXIT
 
 if [ ! -e .env ]; then
   token_id=$(hex 8)
@@ -54,6 +55,8 @@ else
       cat .env.new >.env
       rm -f .env.new
     else
+      # A .env edited by hand may not end with a new line: the setting must not join the last one.
+      [ -z "$(tail -c 1 .env)" ] || echo >>.env
       printf '%s=%s\n' "$1" "$2" >>.env
     fi
     echo "Added $1 to .env."
@@ -65,9 +68,27 @@ else
   add LIBREDI_GID "$gid"
   echo ".env already exists: kept, with the settings it had."
 fi
+# It holds the passwords: only its owner reads it, whatever an earlier version or a copy left.
+chmod 600 .env
+
+# A setting of .env, without the quotes Compose would remove.
+setting() { sed -n "s/^$1=//p" .env | tail -n 1 | sed -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'\$/\\1/"; }
+
+# The services must not run as root: refuse ids that are not numbers, or 0.
+for name in LIBREDI_UID LIBREDI_GID; do
+  case "$(setting "$name")" in
+    '' | 0 | *[!0-9]*)
+      echo "$name in .env must be the number of a user other than root, not '$(setting "$name")'." >&2
+      exit 1
+      ;;
+  esac
+done
+if [ "$(id -u)" != 0 ] && [ "$(setting LIBREDI_UID)" != "$(id -u)" ]; then
+  echo "Warning: the services run as LIBREDI_UID=$(setting LIBREDI_UID), not as you ($(id -u)):" \
+    "the folders below must belong to that user." >&2
+fi
 
 # The folders, where .env says (the defaults of compose.yaml otherwise).
-setting() { sed -n "s/^$1=//p" .env | tail -n 1; }
 archive=$(setting LIBREDI_ARCHIVE_PATH)
 archive=${archive:-./data/archive}
 config=$(setting LIBREDI_CONFIG_PATH)

@@ -76,13 +76,47 @@ export function scramVerifier(password: string, salt = randomBytes(16), iteratio
   return `SCRAM-SHA-256$${iterations}:${salt.toString("base64")}$${storedKey.toString("base64")}:${serverKey.toString("base64")}`;
 }
 
-/** Serialises the runs of `ensureLogins`: roles belong to the whole server, not to a database. */
+/**
+ * Serialises the runs of `ensureLogins` on one database. Roles belong to the whole server while an
+ * advisory lock belongs to a database, so runs on two databases of one server can still meet: a
+ * role created by the other run in between is then updated instead (see `createOrAlter`).
+ */
 export const LOGINS_LOCK = 7230002n;
 
 /**
+ * What a login role may do besides logging in: nothing. Stated on every run, so that a right given
+ * to the role by hand since is taken back.
+ */
+const ATTRIBUTES = "LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS INHERIT";
+
+/** SQLSTATEs of a role created by another session at the same time. */
+const ROLE_EXISTS = new Set(["42710", "23505"]);
+
+/** Creates the role, or updates it when it exists, with the SCRAM verifier of its password. */
+async function createOrAlter(client: pg.Client, name: string, verifier: string): Promise<void> {
+  const role = pg.escapeIdentifier(name);
+  const password = pg.escapeLiteral(verifier);
+  const alter = `ALTER ROLE ${role} WITH ${ATTRIBUTES} PASSWORD ${password}`;
+  const exists = await client.query("SELECT FROM pg_roles WHERE rolname = $1", [name]);
+  if (exists.rowCount !== 0) {
+    await client.query(alter);
+    return;
+  }
+  await client.query("SAVEPOINT create_login");
+  try {
+    await client.query(`CREATE ROLE ${role} WITH ${ATTRIBUTES} PASSWORD ${password}`);
+    await client.query("RELEASE SAVEPOINT create_login");
+  } catch (error) {
+    if (!ROLE_EXISTS.has((error as { code?: string }).code ?? "")) throw error;
+    await client.query("ROLLBACK TO SAVEPOINT create_login");
+    await client.query(alter);
+  }
+}
+
+/**
  * Creates each login role that does not exist, as a member of its group, and sets its password
- * (again, for one that exists). Run as a role that may create roles: the owner of the database.
- * One transaction: either every login is ready, or none changed.
+ * and attributes (again, for one that exists). Run as a role that may create roles: the owner of
+ * the database. One transaction: either every login is ready, or none changed.
  */
 export async function ensureLogins(
   connection: string | pg.ClientConfig,
@@ -95,8 +129,6 @@ export async function ensureLogins(
     await client.query("BEGIN");
     await client.query("SELECT pg_advisory_xact_lock($1)", [LOGINS_LOCK.toString()]);
     for (const login of logins) {
-      const role = pg.escapeIdentifier(login.role);
-      const group = pg.escapeIdentifier(login.group);
       const groupExists = await client.query("SELECT FROM pg_roles WHERE rolname = $1", [
         login.group,
       ]);
@@ -105,14 +137,10 @@ export async function ensureLogins(
           `the group role ${login.group} does not exist: apply the migrations first`,
         );
       }
-      const password = pg.escapeLiteral(scramVerifier(login.password));
-      const exists = await client.query("SELECT FROM pg_roles WHERE rolname = $1", [login.role]);
+      await createOrAlter(client, login.role, scramVerifier(login.password));
       await client.query(
-        exists.rowCount === 0
-          ? `CREATE ROLE ${role} LOGIN PASSWORD ${password}`
-          : `ALTER ROLE ${role} WITH LOGIN PASSWORD ${password}`,
+        `GRANT ${pg.escapeIdentifier(login.group)} TO ${pg.escapeIdentifier(login.role)}`,
       );
-      await client.query(`GRANT ${group} TO ${role}`);
     }
     await client.query("COMMIT");
   } catch (error) {

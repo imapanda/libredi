@@ -147,20 +147,27 @@ SQL
 echo "$queued" | grep -qx world || fail "pgmq did not return the message it was sent: $queued"
 
 # The one-shot migrate service applied the migrations and gave each service its login role: the
-# api, the workers and the connectors are connected to PostgreSQL, each as its own role.
-[ "$(docker compose ps --all --format json migrate | jq -rs '.[0].ExitCode')" = 0 ] ||
+# api, the workers and the connectors are connected to PostgreSQL, each as its own role. The api
+# connects when it needs to: a well-formed token it does not know makes it look in its database,
+# and must get 401, not 500.
+[ "$(docker compose ps --all --format json migrate | jq -rs 'flatten | .[0].ExitCode')" = 0 ] ||
   fail "the migrate service did not end with exit code 0"
+unknown_token="libredi_0123456789abcdef_$(printf '%043d' 0)"
+expected="libredi_api_login libredi_connectors_login libredi_worker_login"
 logins=""
 tries=0
 while [ "$tries" -lt 15 ]; do
+  code=$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 5 \
+    --header "Authorization: Bearer $unknown_token" "$base/api/messages")
+  [ "$code" = 401 ] || fail "the api answered $code to an unknown token, expected 401"
   logins=$(docker compose exec -T postgres psql --username=libredi --dbname=libredi \
     --tuples-only --no-align --quiet --command="select string_agg(distinct usename, ' ' order by usename)
       from pg_stat_activity where usename like 'libredi\\_%\\_login'")
-  [ "$logins" = "libredi_api_login libredi_connectors_login libredi_worker_login" ] && break
+  [ "$logins" = "$expected" ] && break
   tries=$((tries + 1))
   sleep 1
 done
-[ "$logins" = "libredi_api_login libredi_connectors_login libredi_worker_login" ] ||
+[ "$logins" = "$expected" ] ||
   fail "expected the api, the connectors and the worker connected with their login roles, got: $logins"
 
 # Backup and restore: a table and an archive object survive their loss.
