@@ -72,7 +72,8 @@ configure. Libredi aims to be the simple, reliable one.
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for how changes are proposed, checked and released, and
-[SECURITY.md](SECURITY.md) to report a vulnerability privately.
+[SECURITY.md](SECURITY.md) to report a vulnerability privately. Everyone who takes part follows
+the [code of conduct](CODE_OF_CONDUCT.md).
 
 ## Third-party components
 

@@ -5,6 +5,7 @@
 | [Vision](vision.md) | Problem, principles, non-goals, first target user |
 | [Architecture](architecture.md) | As built: services, queues and contracts, an inbound and an outbound message, what is on `main` and what is in review |
 | [Roadmap](roadmap.md) | Milestones in order, with their epics |
+| [Code of conduct](../CODE_OF_CONDUCT.md) | Contributor Covenant 3.0: how we behave with each other, how to report a problem privately on GitHub, what the maintainers do about it |
 | [Tutorial: a first flow](tutorial-first-flow.md) | From a clean machine to an EDIFACT order converted to the CSV of an ERP with `libredi convert`, then reading and testing the mapping |
 | [Pilot exit criteria](pilot-exit-criteria.md) | When the shadow pilot with the current EDI provider ends (decided on 2026-12-04), how `libredi compare` checks it, and what is done with a difference |
 | [Architecture decisions](adr/) | The decisions of the project, one file each, numbered in the order they were accepted |

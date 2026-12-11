@@ -6,6 +6,9 @@ now are ideas, feedback and real-world EDI requirements in
 see [SUPPORT.md](SUPPORT.md). [GOVERNANCE.md](GOVERNANCE.md) explains how decisions are made
 and how to become a maintainer.
 
+Everyone taking part in Libredi's issues, pull requests and discussions follows the
+[code of conduct](CODE_OF_CONDUCT.md), which also says how to report a problem privately.
+
 ## Ground rules
 
 - **No real partner data, ever.** Messages, logs and samples must be anonymized: company
