@@ -23,6 +23,8 @@ export const bulkEn = {
   "bulk.confirmCount": "Messages to replay: {count}.",
   "bulk.confirmText":
     "With version {version} of the mapping “{mapping}”. Each becomes a new message, linked to its original; the action and each replay go to the audit log.",
+  "bulk.confirmFlow":
+    "With the mapping versions each message's flow runs now. Each becomes a new message, linked to its original; the action and each replay go to the audit log.",
   "bulk.confirm": "Replay now ({count})",
   "bulk.cancel": "Cancel",
   "bulk.error": "The messages could not be replayed.",

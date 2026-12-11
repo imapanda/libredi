@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useEffect, useId, useRef, useState } from "react";
 import { useI18n } from "../../i18n/i18n.tsx";
+import { VersionChoice, type VersionMode } from "../../routes/ReplayPanel.tsx";
 import { useSession } from "../../session.tsx";
 import { FileProblem } from "../message-detail/FileProblem.tsx";
 import { useBulkText } from "./messages.ts";
@@ -19,9 +20,10 @@ export const BULK_LIMIT = 100;
 interface Review {
   readonly key: string;
   readonly environment: string;
-  readonly mappingId: string;
-  readonly mappingName: string;
-  readonly version: number;
+  /** Undefined: each message runs the versions its flow runs now (#439). */
+  readonly mapping:
+    | { readonly id: string; readonly name: string; readonly version: number }
+    | undefined;
   readonly reason: string;
   readonly messages: readonly { readonly id: string; readonly name: string }[];
 }
@@ -56,7 +58,12 @@ export function BulkReplayPanel({
   const confirmTitle = useRef<HTMLHeadingElement>(null);
   const reviewButton = useRef<HTMLButtonElement>(null);
   const outcome = useRef<HTMLDivElement>(null);
-  const mappings = useQuery({ queryKey: ["mappings"], queryFn: () => api.listMappings() });
+  const [mode, setMode] = useState<VersionMode>("flow");
+  const mappings = useQuery({
+    queryKey: ["mappings"],
+    queryFn: () => api.listMappings(),
+    enabled: mode === "chosen",
+  });
   const [mappingId, setMappingId] = useState("");
   const [version, setVersion] = useState("");
   const [reason, setReason] = useState("");
@@ -75,7 +82,9 @@ export function BulkReplayPanel({
         body: {
           // Never empty: a review needs a selection.
           messageIds: order.messages.map((message) => message.id) as [string, ...string[]],
-          mappings: [{ mappingId: order.mappingId, version: order.version }],
+          ...(order.mapping === undefined
+            ? {}
+            : { mappings: [{ mappingId: order.mapping.id, version: order.mapping.version }] }),
           ...(order.reason === "" ? {} : { reason: order.reason }),
         },
       }),
@@ -119,9 +128,10 @@ export function BulkReplayPanel({
             setReview({
               key: `bulk-${crypto.randomUUID()}`,
               environment,
-              mappingId,
-              mappingName: chosen?.name ?? mappingId,
-              version: Number(version),
+              mapping:
+                mode === "flow"
+                  ? undefined
+                  : { id: mappingId, name: chosen?.name ?? mappingId, version: Number(version) },
               reason: reason.trim(),
               messages: selected.map((message) => ({
                 id: message.id,
@@ -131,38 +141,19 @@ export function BulkReplayPanel({
             setFocus("confirmation");
           }}
         >
-          <p>
-            <label htmlFor={`${id}-mapping`}>{t("replay.mapping")}</label>
-            <select
-              id={`${id}-mapping`}
-              value={mappingId}
-              required
-              onChange={(event) => {
-                setMappingId(event.target.value);
-                const found = mappings.data?.items.find((m) => m.id === event.target.value);
-                setVersion(found === undefined ? "" : String(found.latestVersion));
-              }}
-            >
-              <option value="">{t("replay.chooseMapping")}</option>
-              {mappings.data?.items.map((mapping) => (
-                <option key={mapping.id} value={mapping.id}>
-                  {mapping.name}
-                </option>
-              ))}
-            </select>
-          </p>
-          <p>
-            <label htmlFor={`${id}-version`}>{t("replay.version")}</label>
-            <input
-              id={`${id}-version`}
-              type="number"
-              min={1}
-              max={chosen?.latestVersion ?? undefined}
-              required
-              value={version}
-              onChange={(event) => setVersion(event.target.value)}
-            />
-          </p>
+          <VersionChoice
+            idPrefix={id}
+            mode={mode}
+            onMode={setMode}
+            mappings={mappings.data?.items}
+            mappingId={mappingId}
+            onMapping={(chosenId, latest) => {
+              setMappingId(chosenId);
+              setVersion(latest);
+            }}
+            version={version}
+            onVersion={setVersion}
+          />
           <p>
             <label htmlFor={`${id}-reason`}>{t("replay.reason")}</label>
             <input
@@ -190,8 +181,7 @@ export function BulkReplayPanel({
               type="submit"
               disabled={
                 selected.length === 0 ||
-                mappingId === "" ||
-                version === "" ||
+                (mode === "chosen" && (mappingId === "" || version === "")) ||
                 (redelivers && !confirmed)
               }
             >
@@ -209,10 +199,12 @@ export function BulkReplayPanel({
           </h3>
           <p>{bt("bulk.confirmCount", { count: String(review.messages.length) })}</p>
           <p>
-            {bt("bulk.confirmText", {
-              version: String(review.version),
-              mapping: review.mappingName,
-            })}
+            {review.mapping === undefined
+              ? bt("bulk.confirmFlow")
+              : bt("bulk.confirmText", {
+                  version: String(review.mapping.version),
+                  mapping: review.mapping.name,
+                })}
           </p>
           <p className="actions">
             <button type="button" disabled={replay.isPending} onClick={() => replay.mutate(review)}>

@@ -74,10 +74,12 @@ export const Message = z.strictObject({
 
 /** How a failed message is replayed: the mapping versions to run, and why. */
 export const MessageReplay = z.strictObject({
+  // Left out: the versions the message's flow runs now (#439).
   mappings: z
     .array(z.strictObject({ mappingId: z.string(), version: z.int().min(1) }))
     .min(1)
-    .max(10),
+    .max(10)
+    .optional(),
   reason: z.string().max(500).optional(),
 });
 

@@ -913,12 +913,15 @@ export interface MessageHistory {
  */
 export interface MessageReplay {
   /**
-   * The mapping versions to run, in the order they run; each must exist.
+   * The mapping versions to run, in the order they run; each must exist. Left out, the
+   * versions the message's flow runs now: what sends back a message whose processing
+   * stopped (#439).
+   *
    *
    * @minItems 1
    * @maxItems 10
    */
-  mappings:
+  mappings?:
     | [FlowMapping]
     | [FlowMapping, FlowMapping]
     | [FlowMapping, FlowMapping, FlowMapping]
@@ -974,12 +977,14 @@ export interface MessageBulkReplay {
    */
   messageIds: [string, ...string[]];
   /**
-   * The mapping versions to run, in the order they run; each must exist.
+   * The mapping versions to run, in the order they run; each must exist. Left out, each
+   * message runs the versions its own flow runs now.
+   *
    *
    * @minItems 1
    * @maxItems 10
    */
-  mappings:
+  mappings?:
     | [FlowMapping]
     | [FlowMapping, FlowMapping]
     | [FlowMapping, FlowMapping, FlowMapping]

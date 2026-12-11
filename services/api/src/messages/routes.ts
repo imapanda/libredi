@@ -25,6 +25,7 @@ export const INTAKE_LIMIT_BYTES = 50 * 1024 * 1024;
 const NO_REPLAY: ReplayPolicy = {
   isProduction: () => true,
   version: async () => undefined,
+  flowMappings: async () => undefined,
 };
 
 export function messageView(message: StoredMessage): z.input<typeof Message> {
@@ -319,23 +320,32 @@ export function registerMessageRoutes(
           targetId: order.id,
           outcome,
           details: {
-            versions: order.mappings.map((m) => `${m.mappingId}@${m.version}`),
+            // "flow": the versions of the message's flow, when they could not be read.
+            versions: order.mappings?.map((m) => `${m.mappingId}@${m.version}`) ?? "flow",
             reason: order.reason ?? null,
             ...details,
           },
         });
 
-  /** Replays one message, once the role is allowed, and audits it. Throws ReplayRefused. */
+  /**
+   * Replays one message, once the role is allowed, and audits it. Without mapping versions, with
+   * those its flow runs now ("send it back", #439). Throws ReplayRefused.
+   */
   const replayOne = async (
     request: FastifyRequest,
-    order: ReplayOrder,
+    asked: ReplayOrder,
   ): Promise<{ message: StoredMessage; replayed: boolean }> => {
+    let order = asked;
     try {
+      if (order.mappings === undefined) {
+        const mappings = await intake.flowVersions(order.environment, order.id, replayPolicy);
+        order = { ...order, mappings };
+      }
       const result = await intake.replay(
         {
           environment: order.environment,
           messageId: order.id,
-          mappings: order.mappings,
+          mappings: order.mappings ?? [],
           reason: order.reason,
           idempotencyKey: order.idempotencyKey,
           tokenId: request.token?.id ?? "",
@@ -415,7 +425,7 @@ export function registerMessageRoutes(
       const { mappings, reason } = request.body;
       // The same message twice in one action is replayed once.
       const ids = [...new Set(request.body.messageIds)];
-      const versions = mappings.map((m) => `${m.mappingId}@${m.version}`);
+      const versions = mappings?.map((m) => `${m.mappingId}@${m.version}`) ?? "flow";
       const summary = (outcome: "success" | "refused" | "error", details: AuditDetails) =>
         log === undefined
           ? undefined
@@ -519,7 +529,8 @@ function found(intake: IntakeService, id: string): Promise<StoredMessage | undef
 interface ReplayOrder {
   readonly environment: string;
   readonly id: string;
-  readonly mappings: readonly { readonly mappingId: string; readonly version: number }[];
+  /** Undefined: the versions its flow runs now. */
+  readonly mappings: readonly { readonly mappingId: string; readonly version: number }[] | undefined;
   readonly reason: string | undefined;
   readonly idempotencyKey: string | undefined;
 }

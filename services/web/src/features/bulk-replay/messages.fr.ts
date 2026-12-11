@@ -17,6 +17,8 @@ export const bulkFr: BulkMessages = {
   "bulk.confirmCount": "Messages à rejouer : {count}.",
   "bulk.confirmText":
     "Avec la version {version} du mapping « {mapping} ». Chacun devient un nouveau message, lié à son original ; l’action et chaque rejeu vont au journal d’audit.",
+  "bulk.confirmFlow":
+    "Avec les versions de mapping que le flux de chaque message exécute aujourd’hui. Chacun devient un nouveau message, lié à son original ; l’action et chaque rejeu vont au journal d’audit.",
   "bulk.confirm": "Rejouer maintenant ({count})",
   "bulk.cancel": "Annuler",
   "bulk.error": "Les messages n’ont pas pu être rejoués.",

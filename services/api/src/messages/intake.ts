@@ -86,6 +86,14 @@ export interface ReplayPolicy {
   isProduction(environment: string): boolean;
   /** The version as the configuration has it, or undefined when there is none. */
   version(mappingId: string, version: number): Promise<ReplayVersion | undefined>;
+  /** The mapping versions a flow runs now, in order, or undefined when there is no such flow. */
+  flowMappings(environment: string, flowId: string): Promise<readonly FlowStep[] | undefined>;
+}
+
+/** A mapping version to run, as a replay names it. */
+export interface FlowStep {
+  readonly mappingId: string;
+  readonly version: number;
 }
 
 /** The same idempotency key was sent with other bytes: a caller bug, never silently accepted. */
@@ -349,6 +357,33 @@ export class IntakeService {
    * deliberate resend. The worker reads the versions of the replay with the message, so the job
    * carries none.
    */
+  /**
+   * The mapping versions the flow of a message runs now: what "send it back" replays with, when
+   * the person does not choose. Refuses (ReplayRefused) a message that is not there in this
+   * environment (404), or whose flow is unknown or runs no mapping (422).
+   */
+  async flowVersions(
+    environment: string,
+    messageId: string,
+    policy: ReplayPolicy,
+  ): Promise<readonly FlowStep[]> {
+    const message = await this.#messages.findById(messageId);
+    if (message === undefined || message.environment !== environment) {
+      throw new ReplayRefused(404, "There is no message with this id in this environment.");
+    }
+    const flowId = await this.#messages.flowOf(messageId);
+    const steps = flowId == null ? undefined : await policy.flowMappings(environment, flowId);
+    if (steps === undefined || steps.length === 0) {
+      throw new ReplayRefused(
+        422,
+        flowId == null
+          ? "The message has no flow: choose the mapping versions to replay it with."
+          : `Flow ${flowId} runs no mapping in ${environment}: choose the mapping versions to replay the message with.`,
+      );
+    }
+    return steps;
+  }
+
   async replay(request: ReplayRequest, policy: ReplayPolicy): Promise<IntakeResult> {
     const versions: ReplayVersion[] = [];
     for (const step of request.mappings) {

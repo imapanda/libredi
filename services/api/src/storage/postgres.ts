@@ -321,6 +321,16 @@ export class PgMessageRepository implements MessageRepository {
     return (await this.#pool.query<MessageRow>(sql, values)).rows.map(toMessage);
   }
 
+  async flowOf(id: string): Promise<string | null | undefined> {
+    const [row] = (
+      await this.#pool.query<{ flow_id: string | null }>(
+        "SELECT flow_id::text AS flow_id FROM api.messages WHERE id = $1",
+        [id],
+      )
+    ).rows;
+    return row === undefined ? undefined : row.flow_id;
+  }
+
   /**
    * Reads what the worker recorded of a message (#122): api.transitions, the error of
    * api.messages, api.documents (migration 0015), api.outputs and their files, and the messages

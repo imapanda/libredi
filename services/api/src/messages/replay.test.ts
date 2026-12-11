@@ -196,7 +196,11 @@ describe("the replay rules of the intake", () => {
     const queue = new MemoryProcessingQueue();
     const intake = new IntakeService({ messages, queue });
     const version = { mappingId: "m1", version: 2, status: "promoted" as const };
-    const policy = { isProduction: () => true, version: async () => version };
+    const policy = {
+      isProduction: () => true,
+      version: async () => version,
+      flowMappings: async () => undefined,
+    };
     const request = {
       environment: "production",
       messageId: PRODUCTION,

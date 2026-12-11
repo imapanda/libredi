@@ -205,6 +205,9 @@ export const en = {
     "In production, an admin of production replays a message, with a promoted mapping version only.",
   "replay.redeliver":
     "This message was delivered: its file will be delivered again. I confirm the replay.",
+  "replay.versions": "Mapping versions",
+  "replay.fromFlow": "Those its flow runs now",
+  "replay.choose": "A version I choose",
   "replay.mapping": "Mapping",
   "replay.chooseMapping": "Choose a mapping",
   "replay.version": "Mapping version",

@@ -51,7 +51,8 @@ Everyone sees it.
   acknowledged message, and one to select every such message shown.
   - **Limit**: one action takes 100 messages at most; selecting all keeps the newest 100, and
     says so.
-  - **Choice**: a mapping version, the same for all, and a reason. When a delivered message is
+  - **Choice**: the versions each message's flow runs now (the default), or one mapping version
+    for all; and a reason. When a delivered message is
     selected, a box confirms that its files will be delivered again.
   - **Confirmation**: *Review the replay* sends nothing. It shows where and how many, with the
     mapping and version; only *Replay now* sends.
@@ -75,7 +76,10 @@ Everyone sees it; a token sees only the messages of its environments (#122).
 - **Why it failed**: the error the worker recorded, in plain language, with its code. When the
   file failed validation, *See where in the file* opens the file at its problems.
 - **Replay** (#370): a failed, delivered or acknowledged message is replayed as a new message
-  from the same file, linked to it, with the mapping version chosen and a reason. Operators replay
+  from the same file, linked to it, with a reason, and with the mapping versions its flow runs now
+  (the default, #439) or a mapping version chosen. A message whose processing stopped
+  (`PROCESSING_STOPPED`: the worker gave up after its retries) says so, and is sent back this way
+  once the cause is fixed. Operators replay
   in test; in production, admins of production, with promoted versions only. Replaying a
   delivered message delivers its file again, which the panel asks to confirm. The original keeps
   its state and history, and the replay is in the audit log.

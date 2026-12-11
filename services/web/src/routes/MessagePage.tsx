@@ -47,6 +47,9 @@ function Failure({
       <p>
         {dt("detail.failure.code")} <code>{error.code}</code>
       </p>
+      {error.code === "PROCESSING_STOPPED" && (
+        <p className="hint">{dt("detail.failure.stopped")}</p>
+      )}
       {error.issues.length > 0 && (
         <p>
           <button type="button" onClick={onWhere}>

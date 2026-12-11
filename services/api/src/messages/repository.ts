@@ -132,6 +132,11 @@ export interface MessageRepository {
    * error, its documents, its outputs and its replays. Undefined when there is no such message.
    */
   history(id: string): Promise<MessageHistory | undefined>;
+  /**
+   * The flow a message belongs to: the one intake or the worker gave it, null when it has none,
+   * undefined when there is no such message. A replay "with its flow's versions" reads it.
+   */
+  flowOf(id: string): Promise<string | null | undefined>;
 }
 
 /** A problem the worker found in the file, where it is (`api.messages.error`, issues). */
@@ -219,6 +224,17 @@ export class MemoryMessageRepository implements MessageRepository {
   readonly #messages = new Map<string, StoredMessage>();
   readonly #keys = new Map<string, string>();
   readonly #histories = new Map<string, RecordedHistory>();
+  readonly #flows = new Map<string, string>();
+
+  /** Gives a message of this repository its flow, as intake or the worker would (tests). */
+  setFlow(id: string, flowId: string): void {
+    this.#flows.set(id, flowId);
+  }
+
+  async flowOf(id: string): Promise<string | null | undefined> {
+    if (!this.#messages.has(id)) return undefined;
+    return this.#flows.get(id) ?? null;
+  }
 
   /** Records what the worker would have, for a message of this repository (tests). */
   recordHistory(id: string, history: RecordedHistory): void {

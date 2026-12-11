@@ -1207,7 +1207,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "messages"
         ],
         "summary": "Replay a message, as a new message",
-        "description": "Records a new message from the same archived file, linked to the original by `replayOf`,\nwith the mapping versions chosen, and starts its processing (decided for #98 on\n2026-12-04). The original stays as it is, with its history. A `failed`, `delivered` or\n`acknowledged` message is replayed (409 otherwise); a delivered one is delivered again.\nOperators replay in test; in production, admins of production, with promoted versions only\n(403 and 422 otherwise). Versions that do not exist: 422. The replay is in the audit log as\n`message.replay`. An `Idempotency-Key` makes a repeated request return the same replay\n(200); the key used for another message is refused (409). On PostgreSQL the versions must\nalso be those of the mappings of the message's flow, in order (`api.replay_message`).\n",
+        "description": "Records a new message from the same archived file, linked to the original by `replayOf`,\nwith the mapping versions chosen, and starts its processing (decided for #98 on\n2026-12-04). The original stays as it is, with its history. A `failed`, `delivered` or\n`acknowledged` message is replayed (409 otherwise); a delivered one is delivered again.\nOperators replay in test; in production, admins of production, with promoted versions only\n(403 and 422 otherwise). Versions that do not exist: 422. Without `mappings`, the versions\nthe message's flow runs now (422 when it has no flow, or a flow without mappings): the\nway to send back a message whose processing stopped (`PROCESSING_STOPPED`, #439). The replay is in the audit log as\n`message.replay`. An `Idempotency-Key` makes a repeated request return the same replay\n(200); the key used for another message is refused (409). On PostgreSQL the versions must\nalso be those of the mappings of the message's flow, in order (`api.replay_message`).\n",
         "x-libredi-role": "operator",
         "parameters": [
           {
@@ -3524,14 +3524,11 @@ export const openapi: { readonly [key: string]: unknown } = {
       "MessageReplay": {
         "type": "object",
         "description": "How a message is replayed.",
-        "required": [
-          "mappings"
-        ],
         "additionalProperties": false,
         "properties": {
           "mappings": {
             "type": "array",
-            "description": "The mapping versions to run, in the order they run; each must exist.",
+            "description": "The mapping versions to run, in the order they run; each must exist. Left out, the\nversions the message's flow runs now: what sends back a message whose processing\nstopped (#439).\n",
             "minItems": 1,
             "maxItems": 10,
             "items": {
@@ -3549,8 +3546,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "type": "object",
         "description": "Several messages to replay with the same mapping versions, and why.",
         "required": [
-          "messageIds",
-          "mappings"
+          "messageIds"
         ],
         "additionalProperties": false,
         "properties": {
@@ -3565,7 +3561,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           },
           "mappings": {
             "type": "array",
-            "description": "The mapping versions to run, in the order they run; each must exist.",
+            "description": "The mapping versions to run, in the order they run; each must exist. Left out, each\nmessage runs the versions its own flow runs now.\n",
             "minItems": 1,
             "maxItems": 10,
             "items": {

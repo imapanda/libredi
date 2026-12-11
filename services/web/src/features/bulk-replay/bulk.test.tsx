@@ -54,6 +54,7 @@ describe("replaying several messages from the list", () => {
     const panel = screen.getByRole("region", { name: "Replay the selected messages" });
     expect(within(panel).getByText("Selected: 2 of 100 at most per replay.")).toBeTruthy();
 
+    await user.click(within(panel).getByLabelText("A version I choose"));
     await user.selectOptions(within(panel).getByLabelText("Mapping"), "7");
     await user.type(within(panel).getByLabelText("Why (optional)"), "mapping fixed");
     const review = within(panel).getByRole("button", { name: "Review the replay (selected: 2)" });
@@ -95,12 +96,30 @@ describe("replaying several messages from the list", () => {
     expect(await audit()).toEqual([]);
   });
 
+  it("replays with the versions of each message's flow by default, sending none", async () => {
+    let failed = "";
+    const { api, user } = await open("operator", (api) => {
+      failed = api.addMessage({ fileName: "stopped.edi", state: "failed" });
+    });
+    await user.click(await screen.findByRole("checkbox", { name: "Select stopped.edi" }));
+    expect((screen.getByLabelText("Those its flow runs now") as HTMLInputElement).checked).toBe(
+      true,
+    );
+    expect(screen.queryByLabelText("Mapping")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Review the replay (selected: 1)" }));
+    expect(
+      screen.getByText(/^With the mapping versions each message's flow runs now/),
+    ).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Replay now (1)" }));
+    await screen.findByText(/^Replayed: 1\./);
+    expect(api.bulkReplays[0]?.body).toEqual({ messageIds: [failed] });
+  });
+
   it("sends nothing when the confirmation is cancelled", async () => {
     const { api, user } = await open("operator", (api) => {
       api.addMessage({ fileName: "failed.edi", state: "failed" });
     });
     await user.click(await screen.findByRole("checkbox", { name: "Select failed.edi" }));
-    await user.selectOptions(screen.getByLabelText("Mapping"), "7");
     await user.click(screen.getByRole("button", { name: "Review the replay (selected: 1)" }));
     await user.click(screen.getByRole("button", { name: "Cancel" }));
     // Back to the form, the focus on the button that opened the confirmation.
@@ -121,7 +140,6 @@ describe("replaying several messages from the list", () => {
         name: "Select every message shown that can be replayed",
       }),
     );
-    await user.selectOptions(screen.getByLabelText("Mapping"), "7");
     await user.click(screen.getByRole("button", { name: "Review the replay (selected: 2)" }));
     // Moved on in the meantime: the api finds it received, not failed.
     const moved = api.messages.find((message) => message.id === gone);
@@ -176,7 +194,6 @@ describe("replaying several messages from the list", () => {
       api.addMessage({ fileName: "prod.edi", state: "failed", environment: "production" });
     });
     await user.click(await screen.findByRole("checkbox", { name: "Select test.edi" }));
-    await user.selectOptions(screen.getByLabelText("Mapping"), "7");
     await user.click(screen.getByRole("button", { name: "Review the replay (selected: 1)" }));
     expect(screen.getByRole("heading", { name: "Confirm the replay in Test" })).toBeTruthy();
     await user.selectOptions(screen.getByLabelText("Environment"), "production");
@@ -194,7 +211,6 @@ describe("replaying several messages from the list", () => {
     await user.selectOptions(screen.getByLabelText("Environment"), "production");
     await user.click(screen.getByRole("button", { name: "Show" }));
     await user.click(await screen.findByRole("checkbox", { name: "Select prod.edi" }));
-    await user.selectOptions(screen.getByLabelText("Mapping"), "7");
     await user.click(screen.getByRole("button", { name: "Review the replay (selected: 1)" }));
     expect(screen.getByRole("heading", { name: "Confirm the replay in Production" })).toBeTruthy();
   });
