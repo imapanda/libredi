@@ -696,6 +696,11 @@ jobs:
       # The reverse proxy, the container that faces the network: Caddy built from its sources.
       - name: Scan the reverse proxy image for known vulnerabilities
         run: scripts/scan-image.sh proxy
+      # Its limits (#396) on the same image: requests per address, bodies, slow clients, headers, HSTS.
+      - name: Check the limits of the reverse proxy
+        run: scripts/check-proxy.sh
+        env:
+          PROXY_IMAGE: libredi/proxy:scan
 
   # The alert rules and the scrape configuration of infra/observability, with promtool at a pinned
   # version: no Prometheus is started. See docs/health-dashboards.md.

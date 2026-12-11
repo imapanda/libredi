@@ -2,7 +2,10 @@ module github.com/imapanda/libredi/infra/caddy
 
 go 1.27.4
 
-require github.com/caddyserver/caddy/v2 v2.11.9
+require (
+	github.com/caddyserver/caddy/v2 v2.11.9
+	github.com/mholt/caddy-ratelimit v0.1.1-0.20260612195517-5625512f24f6
+)
 
 require (
 	cel.dev/cel-go v0.32.0 // indirect
