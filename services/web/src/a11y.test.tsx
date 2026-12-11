@@ -1,9 +1,11 @@
 import { createMemoryHistory } from "@tanstack/react-router";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import axe from "axe-core";
 import { describe, expect, it } from "vitest";
 import { App } from "./App.tsx";
+import { BULK_MESSAGES } from "./features/bulk-replay/messages.ts";
+import { VALID } from "./features/errors/fixtures.ts";
 import { MAPPINGS_MESSAGES } from "./features/mappings/messages.ts";
 import { DETAIL_MESSAGES } from "./features/message-detail/messages.ts";
 import { LANGUAGES, type Language } from "./i18n/i18n.tsx";
@@ -81,9 +83,15 @@ const PAGES: {
   { path: "/about", heading: (t) => t["nav.about"], loads: false },
 ];
 
-async function signIn(language: Language, role: "admin" | "viewer", path: string) {
+async function signIn(
+  language: Language,
+  role: "admin" | "viewer" | "operator",
+  path: string,
+  prepare: (api: ReturnType<typeof fakeApi>) => void = () => {},
+) {
   const t = LANGUAGES[language];
   const api = seed();
+  prepare(api);
   const history = createMemoryHistory({ initialEntries: [path] });
   render(<App baseUrl="/api" fetch={api.fetch} history={history} language={language} />);
   const user = userEvent.setup();
@@ -146,6 +154,95 @@ describe.each(Object.keys(LANGUAGES) as Language[])("accessibility, %s", (langua
     expect(await audit()).toEqual([]);
     await user.click(screen.getByRole("tab", { name: d["detail.tab.raw"] }));
     await screen.findByRole("table", { name: t["message.raw"] });
+    expect(await audit()).toEqual([]);
+  });
+
+  it("the detail of a message, with each of its four tabs selected", async () => {
+    const d = DETAIL_MESSAGES[language];
+    const api = seed();
+    const id = api.addMessage({ fileName: "detail.edi", state: "delivered" }, VALID);
+    const tree = api.addFile('{"message":{"type":"ORDERS"},"BGM":{"documentNameCode":"220"}}');
+    const output = api.addFile("number;date\nPO1;2030-10-15\n");
+    api.histories.set(id, {
+      error: null,
+      transitions: [
+        {
+          from: "received",
+          to: "parsed",
+          at: "2030-10-15T08:00:01.000Z",
+          component: "worker",
+          flowId: "7",
+          mappingVersions: ["orders-in@2"],
+          error: null,
+        },
+      ],
+      documents: [
+        {
+          position: 1,
+          reference: "1",
+          messageType: "ORDERS",
+          messageVersion: "D.96A",
+          edifact: tree,
+          canonical: null,
+        },
+      ],
+      outputs: [
+        {
+          version: 1,
+          createdAt: "2030-10-15T08:00:03.000Z",
+          files: [{ fileName: "orders-1.csv", ...output, deliveredAt: "2030-10-15T08:00:04.000Z" }],
+        },
+      ],
+    });
+    const history = createMemoryHistory({ initialEntries: [`/messages/${id}`] });
+    render(<App baseUrl="/api" fetch={api.fetch} history={history} language={language} />);
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText(t["login.token"]), api.add("someone", "viewer"));
+    await user.click(screen.getByRole("button", { name: t["login.submit"] }));
+    await screen.findByRole("heading", { level: 1, name: "detail.edi" });
+
+    await screen.findByText(d["detail.event.received"]);
+    expect(await audit()).toEqual([]);
+
+    await user.click(screen.getByRole("tab", { name: d["detail.tab.raw"] }));
+    await screen.findByRole("table", { name: t["message.raw"] });
+    expect(await audit()).toEqual([]);
+
+    await user.click(screen.getByRole("tab", { name: d["detail.tab.documents"] }));
+    const documents = screen.getByRole("tabpanel", { name: d["detail.tab.documents"] });
+    // The only document is open at once: wait for it to be read.
+    await within(documents).findByRole("region", { name: d["detail.documents.edifactIn"] });
+    await waitFor(() =>
+      expect(within(documents).queryByText(d["detail.documents.loading"])).toBeNull(),
+    );
+    expect(await audit()).toEqual([]);
+
+    await user.click(screen.getByRole("tab", { name: d["detail.tab.outputs"] }));
+    const outputs = screen.getByRole("tabpanel", { name: d["detail.tab.outputs"] });
+    await user.click(
+      within(outputs).getByRole("button", {
+        name: d["detail.outputs.show"].replace("{name}", "orders-1.csv"),
+      }),
+    );
+    await waitFor(() => expect(outputs.querySelector("pre")).not.toBeNull());
+    expect(await audit()).toEqual([]);
+  });
+
+  it("the list of messages, for an operator, with a message selected and the replay to confirm", async () => {
+    const b = BULK_MESSAGES[language];
+    const { user } = await signIn(language, "operator", "/messages", (api) => {
+      api.addMessage({ fileName: "failed.edi", state: "failed" });
+    });
+    await user.click(
+      await screen.findByRole("checkbox", {
+        name: b["bulk.select"].replace("{name}", "failed.edi"),
+      }),
+    );
+    expect(await audit()).toEqual([]);
+    await user.click(
+      screen.getByRole("button", { name: b["bulk.review"].replace("{count}", "1") }),
+    );
+    await screen.findByRole("heading", { level: 3 });
     expect(await audit()).toEqual([]);
   });
 
