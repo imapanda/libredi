@@ -53,6 +53,13 @@ describe("the tls profile of compose.yaml", () => {
     expect(text(".env.example")).toMatch(/^LIBREDI_TLS_BIND=127\.0\.0\.1$/m);
   });
 
+  it("publishes the SFTP gateway on the machine itself too, until the operator says otherwise", () => {
+    const sftp = compose.services["sftp-gateway"] as Service;
+    expect(sftp.profiles).toEqual(["sftp"]);
+    expect(sftp.ports).toEqual(["${LIBREDI_SFTP_BIND:-127.0.0.1}:${LIBREDI_SFTP_PORT:-2022}:2022"]);
+    expect(text(".env.example")).toMatch(/^LIBREDI_SFTP_BIND=127\.0\.0\.1$/m);
+  });
+
   it("answers to the domain it has a certificate for, and to no other name", () => {
     expect(tls.environment?.["LIBREDI_DOMAIN"]).toBe("${LIBREDI_DOMAIN:-localhost}");
     expect(tls.environment?.["LIBREDI_HOSTS"]).toBe(tls.environment?.["LIBREDI_DOMAIN"]);

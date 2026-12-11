@@ -79,7 +79,9 @@ SQL
 ```
 
 No default admin is created: SFTPGo's own default would use well-known credentials. Users
-are added through SFTPGo's REST API from the private network, and later from the console.
+are added through SFTPGo's REST API from the private network, and later from the console; the
+[install guide](install.md#first-partner-over-sftp) creates an admin with a random password of
+`.env`, its API on `127.0.0.1` only, in `compose.override.yaml`.
 `scripts/smoke-compose.sh` starts the profile, and checks the health of SFTPGo, its SSH
 handshake on 127.0.0.1 and its tables in the `sftpgo` database.
 
@@ -169,9 +171,11 @@ into SFTPGo, replace the placeholder password with the hook's, then create the t
 the rule through SFTPGo's REST API (`POST /api/v2/eventactions`, then
 `POST /api/v2/eventrules`) with an SFTPGo admin token, from the private network.
 
-Files for a partner or the ERP travel the other way: the `connectors` service writes them
-into the user's `out/` folder through the shared storage, under a temporary name renamed
-at the end, and the partner downloads them.
+Files for a partner or the ERP are meant to travel the other way: the `connectors` service
+writing them into the user's `out/` folder through the shared storage, under a temporary name
+renamed at the end, for the partner to download. **Not built yet**: the connectors do not mount the
+gateway's storage and have no endpoint of that kind. Until then, files go out to a partner's own
+server (an `sftp` or `ftp` endpoint that pushes), by mail or by webhook ([connectors](connectors.md)).
 
 ## Not decided yet
 
