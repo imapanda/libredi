@@ -12,8 +12,8 @@
 #
 # The queries run inside the container of PostgreSQL, as its superuser over the local socket: no
 # role, password or port to add. Exits 1 when a figure is past its threshold (below), 2 when
-# PostgreSQL does not answer (then the metrics say libredi_postgres_up 0). COMPOSE_PROJECT_NAME
-# selects another project.
+# PostgreSQL does not answer (then the metrics say libredi_postgres_up 0) or a query fails.
+# COMPOSE_PROJECT_NAME selects another project.
 set -eu
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
@@ -44,16 +44,28 @@ xid_age=1000000000          # half of the 2^31 transaction ids before wraparound
 queue_seconds=600           # the oldest job of a queue, as LibrediQueueStuck
 
 work=$(mktemp)
-trap 'rm -f "$work"' EXIT
+trap 'rm -f "$work" "$work".*' EXIT
+
+# Runs SQL inside the container of PostgreSQL; what it prints goes to $1, its errors to $1.err.
+psql_into() {
+  docker compose --file "$repo/compose.yaml" exec -T postgres psql --username=libredi \
+    --dbname=libredi --set=ON_ERROR_STOP=1 --quiet --tuples-only --no-align >"$1" 2>"$1.err"
+}
+up=1
+status=0
+if ! echo "SELECT 1;" | psql_into "$work.ping"; then
+  echo "check-postgres: PostgreSQL does not answer: $(tail -n 1 "$work.ping.err")" >&2
+  up=0
+  status=2
+fi
 
 # One line per figure: `name{labels} value`, the names of the metrics without libredi_postgres_.
-# Every label value is a name of PostgreSQL: quotes and backslashes are escaped.
-status=0
-if ! docker compose --file "$repo/compose.yaml" exec -T postgres psql --username=libredi \
-  --dbname=libredi --set=ON_ERROR_STOP=1 --quiet --tuples-only --no-align >"$work" 2>&1 <<'SQL'; then
+# Every label value is a name of PostgreSQL, with its quotes and backslashes removed. A query that
+# fails says so (exit 2) without making PostgreSQL look down.
+if [ "$up" -eq 1 ] && ! psql_into "$work.server" <<'SQL'; then
 SELECT 'connections_used ' || count(*) FROM pg_stat_activity WHERE backend_type = 'client backend';
 SELECT 'connections_max ' || (current_setting('max_connections')::int - current_setting('superuser_reserved_connections')::int);
-SELECT format('connections{state="%s"} %s', replace(coalesce(state, 'unknown'), '"', ''), count(*))
+SELECT format('connections{state="%s"} %s', translate(coalesce(state, 'unknown'), '"\', ''), count(*))
   FROM pg_stat_activity WHERE backend_type = 'client backend' GROUP BY state;
 SELECT 'longest_transaction_seconds ' || coalesce(round(max(extract(epoch FROM now() - xact_start))), 0)
   FROM pg_stat_activity
@@ -61,31 +73,44 @@ SELECT 'longest_transaction_seconds ' || coalesce(round(max(extract(epoch FROM n
 SELECT 'longest_idle_in_transaction_seconds ' || coalesce(round(max(extract(epoch FROM now() - state_change))), 0)
   FROM pg_stat_activity WHERE state LIKE 'idle in transaction%';
 SELECT 'xid_age ' || max(age(datfrozenxid)) FROM pg_database;
-SELECT format('database_size_bytes{database="%s"} %s', replace(datname, '"', ''), pg_database_size(datname))
+SELECT format('database_size_bytes{database="%s"} %s', translate(datname, '"\', ''), pg_database_size(datname))
   FROM pg_database WHERE NOT datistemplate;
-SELECT format('deadlocks_total{database="%s"} %s', replace(datname, '"', ''), deadlocks)
+SELECT format('deadlocks_total{database="%s"} %s', translate(datname, '"\', ''), deadlocks)
   FROM pg_stat_database WHERE datname IS NOT NULL AND datname NOT LIKE 'template%';
 SELECT 'wal_bytes ' || coalesce(sum(size), 0) FROM pg_ls_waldir();
 SELECT 'replication_slots_inactive ' || count(*) FILTER (WHERE NOT active) FROM pg_replication_slots;
+SQL
+  echo "check-postgres: cannot read the figures of PostgreSQL: $(tail -n 1 "$work.server.err")" >&2
+  status=2
+fi
+# The queues, apart: before the first migration there is no pgmq to read.
+if [ "$up" -eq 1 ] && ! psql_into "$work.queues" <<'SQL'; then
 SELECT format('queue_length{queue="%s"} %s', queue_name, queue_length) FROM pgmq.metrics_all();
 SELECT format('queue_oldest_message_age_seconds{queue="%s"} %s', queue_name, coalesce(oldest_msg_age_sec, 0))
   FROM pgmq.metrics_all();
 SQL
-  echo "check-postgres: PostgreSQL does not answer: $(tail -n 1 "$work")" >&2
-  : >"$work"
+  echo "check-postgres: cannot read the queues: $(tail -n 1 "$work.queues.err")" >&2
   status=2
 fi
-grep -v '^$' "$work" >"$work.figures" 2>/dev/null || true
-mv "$work.figures" "$work"
-value() { sed -n "s/^$1 //p" "$work" | head -n 1; }
+# Only lines shaped like a figure: a warning of docker compose must not reach the metrics.
+cat "$work.server" "$work.queues" 2>/dev/null |
+  grep -E '^[a-z_]+(\{[a-z_]+="[^"\\]*"\})? -?[0-9]+(\.[0-9]+)?$' >"$work" || true
+# A figure, or 0 when it is missing (its query failed, which was said).
+value() {
+  figure=$(sed -n "s/^$1 //p" "$work" | head -n 1)
+  echo "${figure:-0}"
+}
 
+# Past a threshold: exit 1, unless a query failed already (exit 2).
+say_status() { [ "$status" -ne 0 ] || status=1; }
 say() {
   echo "check-postgres: WARNING: $*" >&2
-  [ "$status" -ne 0 ] || status=1
+  say_status
 }
-if [ "$status" -eq 0 ]; then
+if [ "$up" -eq 1 ]; then
   used=$(value connections_used)
   max=$(value connections_max)
+  [ "$max" -gt 0 ] || max=1
   [ "$((used * 100))" -lt "$((max * connections_ratio))" ] ||
     say "$used connections of $max: past $connections_ratio %"
   longest=$(value longest_transaction_seconds)
@@ -104,14 +129,16 @@ if [ "$status" -eq 0 ]; then
     while read -r queue length; do
       echo "check-postgres: WARNING: $length jobs in the dead-letter queue $queue (docs/operations.md#the-dead-letter-queue)" >&2
     done
-  [ -z "$(sed -n 's/^queue_length{queue=".*_dlq"} [1-9].*/x/p' "$work")" ] || status=1
+  [ -z "$(sed -n 's/^queue_length{queue=".*_dlq"} [1-9].*/x/p' "$work")" ] || say_status
   sed -n 's/^queue_oldest_message_age_seconds{queue="\(.*\)"} \([0-9]*\).*$/\1 \2/p' "$work" |
+    grep -v '_dlq ' |
     while read -r queue seconds; do
       [ "$seconds" -lt "$queue_seconds" ] ||
         echo "check-postgres: WARNING: the oldest job of $queue has waited $seconds s (docs/operations.md#a-queue-that-does-not-drain)" >&2
     done
-  [ -z "$(sed -n 's/^queue_oldest_message_age_seconds{queue=".*"} \([0-9]*\).*$/\1/p' "$work" |
-    awk -v limit="$queue_seconds" '$1 >= limit')" ] || status=1
+  [ -z "$(grep -v '_dlq"' "$work" |
+    sed -n 's/^queue_oldest_message_age_seconds{queue=".*"} \([0-9]*\).*$/\1/p' |
+    awk -v limit="$queue_seconds" '$1 >= limit')" ] || say_status
   if [ -n "$verbose" ] && [ "$status" -eq 0 ]; then
     echo "check-postgres: $used connections of $max, longest transaction $longest s, idle in a transaction $idle s, transaction ids $age old"
     sed -n 's/^queue_length{queue="\(.*\)"} \(.*\)$/check-postgres: queue \1: \2 jobs/p' "$work"
@@ -128,7 +155,7 @@ if [ -n "$metrics" ]; then
     done
     echo "# HELP libredi_postgres_up 1 when scripts/check-postgres.sh could query PostgreSQL."
     echo "# TYPE libredi_postgres_up gauge"
-    echo "libredi_postgres_up $([ "$status" -eq 2 ] && echo 0 || echo 1)"
+    echo "libredi_postgres_up $up"
     echo "# HELP libredi_postgres_check_timestamp_seconds When scripts/check-postgres.sh last ran."
     echo "# TYPE libredi_postgres_check_timestamp_seconds gauge"
     echo "libredi_postgres_check_timestamp_seconds $(date +%s)"

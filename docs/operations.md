@@ -330,14 +330,15 @@ docker compose exec postgres psql -U libredi -d libredi -c "SELECT pid, usename,
 | `LibrediPostgresLongTransaction` | A transaction has run for more than 15 minutes | The query above: a job that hangs, a person's `psql` left open. `SELECT pg_cancel_backend(<pid>)`, then `pg_terminate_backend` if it does not stop |
 | `LibrediPostgresIdleInTransaction` | A session has been idle in a transaction for more than 5 minutes | The same: it holds its locks and stops vacuum |
 | `LibrediPostgresWraparound` (critical) | Transaction ids are more than a billion old | Vacuum does not keep up: `VACUUM (FREEZE, VERBOSE)` the largest tables, and look for what stops it (a long transaction, a slot) |
-| `LibrediPostgresReplicationSlotInactive` | A replication slot that no replica uses | Libredi uses none: `SELECT slot_name FROM pg_replication_slots;` then `SELECT pg_drop_replication_slot('<name>');` |
+| `LibrediPostgresReplicationSlotInactive` | A replication slot that no replica uses | Libredi uses none: `SELECT slot_name, plugin FROM pg_replication_slots;`. If you added a replica or a tool that reads the changes (CDC), check with it first; otherwise `SELECT pg_drop_replication_slot('<name>');` |
 | `LibrediPostgresDeadlocks` | Deadlocks broken in the last hour | Each job is tried again; many of them are a bug: the PostgreSQL log has the statements |
 | `LibrediDeadLetters` | Jobs wait in a dead-letter queue | [The dead-letter queue](#the-dead-letter-queue) |
 | `LibrediQueueStuck` | The oldest job of a queue waits for more than 10 minutes, now for every queue | [A queue that does not drain](#a-queue-that-does-not-drain) |
 | `LibrediHostDiskFilling` | A disk of the machine is more than 85 % full | [Storage](#storage): Docker's own files count too |
 
-The script also exits 1 and prints a line for each of them, so that cron mails it without
-Prometheus.
+Without Prometheus, cron mails what the script prints: a line, and exit 1, for connections,
+transactions, transaction ids, replication slots, dead letters and queues not drained; exit 2 when
+PostgreSQL does not answer or a query fails. Deadlocks and the disks of the machine need Prometheus.
 
 ## Upgrades
 
