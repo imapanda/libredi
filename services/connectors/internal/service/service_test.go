@@ -70,6 +70,10 @@ func TestLoadReportsMistakes(t *testing.T) {
 		"gateway without intake": `{"archiveDir":"/a","endpoints":[],"sftpGateway":{"username":"sftpgo","password":{"env":"P"}}}`,
 		"gateway without user":   `{"archiveDir":"/a","intake":{"url":"http://api","environment":"test","token":{"env":"T"}},"endpoints":[],"sftpGateway":{"password":{"env":"P"}}}`,
 		"gateway without secret": `{"archiveDir":"/a","intake":{"url":"http://api","environment":"test","token":{"env":"T"}},"endpoints":[],"sftpGateway":{"username":"sftpgo"}}`,
+		"sweep without url":      `{"archiveDir":"/a","intake":{"url":"http://api","environment":"test","token":{"env":"T"}},"endpoints":[],"sftpGateway":{"username":"sftpgo","password":{"env":"P"},"sweep":{"apiKey":{"env":"K"}}}}`,
+		"sweep without key":      `{"archiveDir":"/a","intake":{"url":"http://api","environment":"test","token":{"env":"T"}},"endpoints":[],"sftpGateway":{"username":"sftpgo","password":{"env":"P"},"sweep":{"url":"http://sftp-gateway:8080"}}}`,
+		"sweep too early":        `{"archiveDir":"/a","intake":{"url":"http://api","environment":"test","token":{"env":"T"}},"endpoints":[],"sftpGateway":{"username":"sftpgo","password":{"env":"P"},"sweep":{"url":"http://sftp-gateway:8080","apiKey":{"env":"K"},"after":"1s"}}}`,
+		"sweep user with a dot":  `{"archiveDir":"/a","intake":{"url":"http://api","environment":"test","token":{"env":"T"}},"endpoints":[],"sftpGateway":{"username":"sftpgo","password":{"env":"P"},"partners":{"acme.fr":"1"},"sweep":{"url":"http://sftp-gateway:8080","apiKey":{"env":"K"}}}}`,
 	}
 	for name, body := range cases {
 		path := filepath.Join(t.TempDir(), "c.json")
@@ -473,5 +477,16 @@ func TestEndpointEnvsAreTheVariablesOfTheEndpoints(t *testing.T) {
 	}
 	if !slices.Contains(envs, "LIBREDI_ERP_WEBHOOK_SECRET") {
 		t.Errorf("the webhook's secret is missing: %v", envs)
+	}
+}
+
+// The configuration of the E2E (e2e/connectors.json), with the sweeper of #421, is valid.
+func TestTheE2EConfigurationIsValid(t *testing.T) {
+	cfg, err := Load(filepath.Join("..", "..", "..", "..", "e2e", "connectors.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g := cfg.SFTPGateway; g == nil || g.Sweep == nil || !slices.Equal(sweepUsers(g), []string{"retail"}) {
+		t.Fatalf("sftpGateway %+v: want a sweep of the user retail", cfg.SFTPGateway)
 	}
 }
