@@ -1,9 +1,12 @@
 import { readFileSync } from "node:fs";
 import { openapi } from "@libredi/contracts/openapi";
+import { keyringFrom } from "@libredi/secrets";
 import { describe, expect, it } from "vitest";
 import { buildApp } from "../app.ts";
 import { InMemoryTokenRepository } from "../auth/repository.ts";
 import { TokenService } from "../auth/service.ts";
+import { EndpointSecretService } from "../configuration/secrets.ts";
+import { ConfigurationService } from "../configuration/service.ts";
 import { AUDIT_ACTIONS, MemoryAuditLog } from "./log.ts";
 
 /*
@@ -94,7 +97,17 @@ describe("the audit log covers every write (#149)", () => {
       await tokens.create({ name: "root", role: "admin", environments: ["test", "production"] })
     ).secret;
     const log = new MemoryAuditLog();
-    const app = buildApp({ tokens, audit: log });
+    const configuration = new ConfigurationService();
+    // A fictitious master key, for tests only.
+    const keyring = keyringFrom(
+      `test-1:${Buffer.from(Array.from({ length: 32 }, (_, i) => i + 7)).toString("base64")}`,
+    );
+    const app = buildApp({
+      tokens,
+      audit: log,
+      configuration,
+      endpointSecrets: new EndpointSecretService({ configuration, keyring }),
+    });
     const recorded = new Set<string>();
     /** Calls an operation, and checks that the log gained the one entry it declares. */
     const call = async (
@@ -135,6 +148,15 @@ describe("the audit log covers every write (#149)", () => {
     await call("updateEndpoint", "PATCH", `/environments/test/endpoints/${endpoint.id}`, {
       enabled: false,
     });
+    const remote = await call("createEndpoint", "POST", "/environments/test/endpoints", {
+      partnerId: partner.id,
+      name: "retailer sftp",
+      kind: "sftp-remote",
+      settings: { host: "sftp.example.com", user: "edi", password: { stored: "password" } },
+    });
+    const secret = `/environments/test/endpoints/${remote.id}/secrets/password`;
+    await call("setEndpointSecret", "PUT", secret, { value: "Fict1tious-p4ssword" });
+    await call("deleteEndpointSecret", "DELETE", secret);
     const mapping = await call("createMapping", "POST", "/mappings", { name: "orders" });
     await call("createMappingVersion", "POST", `/mappings/${mapping.id}/versions`, {
       document: MAPPING,
