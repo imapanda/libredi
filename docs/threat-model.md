@@ -215,6 +215,7 @@ gap with the issue that tracks it. A row without a gap has none known today.
 | I | A tenant reads another tenant's data | One instance per customer today | Row-level security per tenant (#175) |
 | I | The text of an error quotes partner data (a price, a GLN, a name) | Logs keep the name, code and position of an error; its text only at debug level and in the dead-letter row (#277) | Decide what an error may quote, and whether logs are customer data (#400) |
 | D | Expensive queries, large uploads | Pagination, a size limit on uploads (50 MiB), requests limited per client | Timeouts per route (#396) |
+| I | A viewer of production reads the mapping drafts and fixtures made in test | Mappings are shared by the environments by design ([permissions](permissions.md)); fixtures are fictitious or anonymized samples | Limit drafts to tokens of test if fixtures ever hold real data |
 | E | A role reaches an action it should not | Role per route from the contract (#264); every role × environments × route tested (#361); every operation and MCP tool declares its role and environments, in a [matrix](permissions.md) the tests write (#149) | |
 
 ### `worker`

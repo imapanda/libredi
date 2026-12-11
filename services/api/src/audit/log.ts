@@ -1,5 +1,5 @@
 import type { FastifyRequest } from "fastify";
-import type { Role } from "../auth/roles.ts";
+import { type Role, TOKEN_ENVIRONMENTS } from "../auth/roles.ts";
 import { uuidv7 } from "../messages/uuid.ts";
 
 export const AUDIT_ACTIONS = [
@@ -141,11 +141,7 @@ export class MemoryAuditLog implements AuditLog {
       if (query.tokenId !== undefined && entry.tokenId !== query.tokenId) continue;
       if (query.environment !== undefined && entry.environment !== query.environment) continue;
       if (query.via !== undefined && entry.via !== query.via) continue;
-      if (
-        query.visibleEnvironments !== undefined &&
-        entry.environment !== null &&
-        !query.visibleEnvironments.includes(entry.environment)
-      ) {
+      if (query.visibleEnvironments !== undefined && !visibleTo(entry, query.visibleEnvironments)) {
         continue;
       }
       if (items.length === query.limit) {
@@ -155,6 +151,24 @@ export class MemoryAuditLog implements AuditLog {
     }
     return { items, nextCursor: null };
   }
+}
+
+/**
+ * Whether a reader whose token has `environments` may see an entry (#274, #149): one of an
+ * environment, if it has that environment; one of a token, if it has every environment of that
+ * token, as the list of tokens does; an MCP call that named no environment (a message read by its
+ * id), only if it has every environment; the others, such as mappings, which belong to none.
+ */
+function visibleTo(entry: AuditEntry, environments: readonly string[]): boolean {
+  if (entry.environment !== null) return environments.includes(entry.environment);
+  const named = entry.details["environments"];
+  if (Array.isArray(named)) {
+    return named.every((environment) => environments.includes(String(environment)));
+  }
+  if (entry.action === "mcp.call") {
+    return TOKEN_ENVIRONMENTS.every((environment) => environments.includes(environment));
+  }
+  return true;
 }
 
 /** How the request came: the console and the MCP server say so in a header; informative only. */

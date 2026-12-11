@@ -1,8 +1,10 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import type { LibrediApi } from "@libredi/api-client";
 import { openapi } from "@libredi/contracts/openapi";
 import { describe, expect, it } from "vitest";
-import { TOOL_OPERATIONS } from "./permissions.ts";
+import { restrictedTo, TOOL_OPERATIONS, UndeclaredOperation } from "./permissions.ts";
+import { createReadTools } from "./tools.ts";
 
 /*
  * The permissions of the remote MCP server's tools (#149): each declares the API operations it
@@ -33,17 +35,43 @@ const byId = new Map<string, Operation & { method: string }>(
   ),
 );
 
-/** The tools registered in tools.ts, and the API operations each one's code calls. */
+/** The code of tools.ts without its comments, which may name the api freely. */
+const CODE = SOURCE.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+
+/**
+ * The tools registered in tools.ts, and the API operations each one's handler calls: the code from
+ * its `guarded("<tool>")(` to the next one, or to the end of createReadTools.
+ */
 function registered(): Map<string, Set<string>> {
+  const registeredNames = [...CODE.matchAll(/server\.registerTool\(\s*"([a-z_]+)"/g)].map(
+    (m) => m[1],
+  );
+  const end = CODE.indexOf("\n  return server;");
+  const starts = [...CODE.matchAll(/guarded\("([a-z_]+)"\)\(/g)];
   const tools = new Map<string, Set<string>>();
-  const blocks = SOURCE.split("server.registerTool(").slice(1);
-  for (const block of blocks) {
-    const name = /^\s*"([a-z_]+)"/.exec(block)?.[1];
-    if (name === undefined) throw new Error("a tool whose name is not a string literal");
-    tools.set(name, new Set([...block.matchAll(/\bapi\.([a-zA-Z]+)\(/g)].map((m) => m[1] ?? "")));
-  }
+  starts.forEach((match, i) => {
+    const handler = CODE.slice(match.index, starts[i + 1]?.index ?? end);
+    const calls = [...handler.matchAll(/\bapi\.([a-zA-Z]+)\(/g)].map((m) => m[1] ?? "");
+    tools.set(match[1] ?? "", new Set(calls));
+  });
+  expect(starts.map((m) => m[1]).sort(), "each tool runs through guarded()").toEqual(
+    registeredNames.sort(),
+  );
   return tools;
 }
+
+/**
+ * Where tools.ts may name `api` without calling an operation: the plumbing of guarded() and the
+ * parameter of each handler. Any other use (an alias, `api["x"]`, a helper given the client)
+ * could call an operation this test does not see, so it fails, saying what to do.
+ */
+const PLUMBING = [
+  /^api: LibrediApi\)/,
+  /^api = restrictedTo\(apiFor\(tool\), tool\)/,
+  /^api\);/,
+  /^api\) =>/,
+  /^api\.[a-zA-Z]+\(/,
+];
 
 function roleOf(operations: readonly string[]): string {
   const rank = (role: string | undefined) => ROLES.indexOf(role as (typeof ROLES)[number]);
@@ -85,6 +113,22 @@ describe("the permissions of the remote MCP tools (#149)", () => {
     expect([...registered().keys()].sort()).toEqual(Object.keys(TOOL_OPERATIONS).sort());
   });
 
+  it("sees every call of the API: tools.ts uses the client only as api.<operation>(...)", () => {
+    const uses = [...CODE.matchAll(/(?<![-@/])\bapi\b(?!-)/g)].map((m) =>
+      CODE.slice(m.index, m.index + 40),
+    );
+    const odd = uses.filter((use) => !PLUMBING.some((form) => form.test(use)));
+    expect(
+      odd,
+      "call the API as api.<operation>(...) inside the tool's guarded handler, and declare it in permissions.ts",
+    ).toEqual([]);
+    const calls = CODE.match(/\bapi\.[a-zA-Z]+\(/g)?.length ?? 0;
+    const inHandlers = [...registered().values()].reduce((n, set) => n + set.size, 0);
+    expect(calls, "an API call outside a tool's handler").toBeGreaterThanOrEqual(inHandlers);
+    const outside = CODE.slice(0, CODE.indexOf('guarded("')).match(/\bapi\.[a-zA-Z]+\(/g) ?? [];
+    expect(outside, "an API call outside a tool's handler").toEqual([]);
+  });
+
   it.each(Object.entries(TOOL_OPERATIONS))(
     "%s calls the API operations it declares, which the contract has with a role",
     (tool, declared) => {
@@ -95,6 +139,33 @@ describe("the permissions of the remote MCP tools (#149)", () => {
     },
   );
 
+  it("gives each tool a client with its declared operations only, whatever the code does", async () => {
+    const called: string[] = [];
+    const api = new Proxy({} as LibrediApi, {
+      get: (_target, property) => async () => {
+        called.push(String(property));
+        return { items: [] };
+      },
+    });
+    const flows = restrictedTo(api, "list_flows");
+    await flows.listFlows({ params: { environment: "test" } });
+    expect(called).toEqual(["listFlows"]);
+    expect(() => flows.listMessages).toThrow(UndeclaredOperation);
+    // An alias or a destructuring goes through the same check.
+    expect(() => {
+      const { getMessage } = flows;
+      return getMessage;
+    }).toThrow(/does not declare/);
+    expect(() => restrictedTo(api, "write_everything")).toThrow(/declares no API operation/);
+    // The server's tools are built with it: every tool name it registers is declared.
+    const asked: string[] = [];
+    createReadTools((tool) => {
+      asked.push(tool);
+      return api;
+    });
+    expect(asked.sort()).toEqual(Object.keys(TOOL_OPERATIONS).sort());
+  });
+
   it("is the table of docs/permissions.md", () => {
     const page = readFileSync(DOC, "utf8");
     const from = page.indexOf(START);
@@ -103,6 +174,9 @@ describe("the permissions of the remote MCP tools (#149)", () => {
     expect(to).toBeGreaterThan(from);
     const written = `${page.slice(0, from + START.length)}\n\n${mcpMatrix()}\n\n${page.slice(to)}`;
     if (process.env["LIBREDI_UPDATE_DOCS"] === "1") writeFileSync(DOC, written);
-    expect(readFileSync(DOC, "utf8")).toBe(written);
+    expect(
+      readFileSync(DOC, "utf8"),
+      "docs/permissions.md is out of date: LIBREDI_UPDATE_DOCS=1 pnpm --filter @libredi/mcp exec vitest run src/permissions.test.ts",
+    ).toBe(written);
   });
 });

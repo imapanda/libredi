@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { ApiError, type LibrediApi } from "@libredi/api-client";
 import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
+import { restrictedTo } from "./permissions.ts";
 
 type SampleBody = Parameters<LibrediApi["validateSample"]>[0]["body"];
 
@@ -61,7 +62,8 @@ const guardedFor =
   (apiFor: (tool: string) => LibrediApi) =>
   (tool: string) =>
   <Input>(handler: (input: Input, api: LibrediApi) => Promise<ToolResult>) => {
-    const api = apiFor(tool);
+    // Only the operations the tool declares (permissions.ts), checked when it is registered.
+    const api = restrictedTo(apiFor(tool), tool);
     return async (input: Input): Promise<ToolResult> => {
       try {
         return await handler(input, api);

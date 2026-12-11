@@ -14,8 +14,8 @@ import { buildApp } from "./app.ts";
  */
 
 const DOC = fileURLToPath(new URL("../../../docs/permissions.md", import.meta.url));
-export const API_START = "<!-- api-matrix: written by services/api/src/permissions.test.ts -->";
-export const API_END = "<!-- api-matrix end -->";
+const API_START = "<!-- api-matrix: written by services/api/src/permissions.test.ts -->";
+const API_END = "<!-- api-matrix end -->";
 
 const METHODS = ["get", "post", "put", "patch", "delete"] as const;
 
@@ -45,7 +45,7 @@ const contract = openapi as unknown as {
   paths: Record<string, Partial<Record<(typeof METHODS)[number], Operation>>>;
 };
 
-export const ROWS: readonly Row[] = Object.entries(contract.paths).flatMap(([path, item]) =>
+const ROWS: readonly Row[] = Object.entries(contract.paths).flatMap(([path, item]) =>
   METHODS.flatMap((method) => {
     const operation = item[method];
     return operation === undefined ? [] : [{ method: method.toUpperCase(), path, operation }];
@@ -62,9 +62,13 @@ function environments(operation: Operation): string | undefined {
   const besides = also.length === 0 ? "" : `, and ${also.join(" and ")} too`;
   if (parameter?.in === "path") return `The one of the path${besides}`;
   if (parameter?.in === "query") {
-    return operation["x-libredi-environment-filter"] === true
-      ? "A filter: the entries of the token's environments only"
-      : `The one of the query${besides}`;
+    if (operation["x-libredi-environment-filter"] === true) {
+      return (
+        operation["x-libredi-environment-scope"]?.replace(/\.$/, "") ??
+        "A filter: the entries of the token's environments only"
+      );
+    }
+    return `The one of the query${besides}`;
   }
   return operation["x-libredi-environment-scope"]?.replace(/\.$/, "");
 }
@@ -77,7 +81,7 @@ function role(operation: Operation): string {
 }
 
 /** The table of the api's operations, as docs/permissions.md has it. */
-export function apiMatrix(): string {
+function apiMatrix(): string {
   const cell = (text: string) => text.replaceAll("|", "\\|");
   return [
     "| Operation | Method and path | Role | Environments of the token |",
@@ -92,7 +96,7 @@ export function apiMatrix(): string {
 }
 
 /** Replaces what lies between two markers of a page. */
-export function between(page: string, start: string, end: string, content: string): string {
+function between(page: string, start: string, end: string, content: string): string {
   const from = page.indexOf(start);
   const to = page.indexOf(end);
   if (from === -1 || to < from) throw new Error(`the page has no ${start} ... ${end}`);
@@ -131,6 +135,9 @@ describe("the permission matrix of the api (#149)", () => {
     const page = readFileSync(DOC, "utf8");
     const written = between(page, API_START, API_END, apiMatrix());
     if (process.env["LIBREDI_UPDATE_DOCS"] === "1") writeFileSync(DOC, written);
-    expect(readFileSync(DOC, "utf8")).toBe(written);
+    expect(
+      readFileSync(DOC, "utf8"),
+      "docs/permissions.md is out of date: LIBREDI_UPDATE_DOCS=1 pnpm --filter @libredi/api exec vitest run src/permissions.test.ts",
+    ).toBe(written);
   });
 });

@@ -1611,6 +1611,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "summary": "List the audit log",
         "description": "Who changed what, when, newest first, a page at a time: tokens created and revoked,\nconfiguration changed, flows promoted (or refused), alert settings saved and tested, and\nevery call the MCP server made for an assistant (`mcp.call`: the route, its short\nparameters, the tool, the status). Entries never hold a secret or the content of a file.\nNothing writes to the log but the api itself.\n",
         "x-libredi-role": "admin",
+        "x-libredi-environment-scope": "A filter. The entries of the token's environments, those of the tokens whose environments it has, and those of none (mappings); an MCP read by id, which names no environment, only for a token of every environment.",
         "x-libredi-environment-filter": true,
         "parameters": [
           {
@@ -1817,7 +1818,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "usage"
         ],
         "summary": "Usage counters per day, environment and direction",
-        "description": "What the instance did, counted per day (UTC), environment and direction: files received,\nduplicates, messages delivered and failed, bytes archived, translation time. Counters\nonly: nothing about partners or files. For the cost of 1,000 messages (ADR 10, section 7);\nit measures, and billing is not its business. `from` and `to` are days (`YYYY-MM-DD`),\nthe last 30 days by default, 366 at most. In memory until the M3 schema has a table.\nDelivered, failed and translation time are counted once the api records the results of\nprocessing; until then they stay at 0.\n",
+        "description": "What the instance did, counted per day (UTC), environment and direction: files received,\nduplicates, messages delivered and failed, bytes archived, translation time. Counters\nonly: nothing about partners or files. For the cost of 1,000 messages (ADR 10, section 7);\nit measures, and billing is not its business. `from` and `to` are days (`YYYY-MM-DD`),\nthe last 30 days by default, 366 at most. In memory until the M3 schema has a table.\nDelivered, failed and translation time are counted once the api records the results of\nprocessing; until then they stay at 0.\nThe rows and the totals are those of the environments of the token only.\n",
         "x-libredi-role": "admin",
         "x-libredi-environment-scope": "The rows of the token's environments only.",
         "parameters": [

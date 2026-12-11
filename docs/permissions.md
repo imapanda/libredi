@@ -3,7 +3,13 @@
 Who may do what in Libredi (#149): the role and the environments an API token needs for each
 operation of the api, and for each tool of the remote MCP server. The two tables below are written
 from [the contract](../contracts/openapi/api.yaml) and from the tools' code by the tests that check
-them; edit those, never the tables.
+them; edit those, never the tables. After a change, and to settle a merge conflict in a table,
+write them again, one package after the other (both write this page):
+
+```bash
+LIBREDI_UPDATE_DOCS=1 pnpm --filter @libredi/api exec vitest run src/permissions.test.ts
+LIBREDI_UPDATE_DOCS=1 pnpm --filter @libredi/mcp exec vitest run src/permissions.test.ts
+```
 
 ## Roles and environments
 
@@ -16,7 +22,15 @@ them; edit those, never the tables.
   A request that names an environment the token does not have is refused (403); a record asked by
   id in another environment is not found (404); a list or a report holds the records of the
   token's environments only. Partners, endpoints and flows belong to one environment; mappings are
-  shared and reach production by promotion only.
+  shared, drafts and fixtures included, and reach production by promotion only.
+- **The audit log** shows an admin the entries of its environments, those of the tokens it could
+  list, and those of no environment (mappings); an MCP read by id, which names no environment,
+  only to an admin of every environment.
+- **Alert settings**: anyone signed in reads them, without the secrets of the webhooks; only an
+  admin reads the whole address of a webhook, others where it goes (`https://host/…`).
+- **The archive** is shared by the environments (a file is stored once): recording a file by its
+  hash answers the same whether another environment holds it or not, and its content is served
+  only through a message of the token's environments.
 - **Denied by default.** A route of the api cannot be declared without a role (the api does not
   start); every route is an operation of the contract with the same role
   (`services/api/src/contract.test.ts`); for each operation, every role with every set of
@@ -70,7 +84,7 @@ Under `/api` behind the proxy. *Public* operations need no token.
 | `receiveArchivedMessage` | `POST /messages/archived` | operator | The one of the body (403 when the token does not have it) |
 | `getMessage` | `GET /messages/{id}` | viewer | The message's: 404 when the token does not have it |
 | `getMessageContent` | `GET /messages/{id}/content` | viewer | The message's: 404 when the token does not have it |
-| `listAuditEntries` | `GET /audit` | admin | A filter: the entries of the token's environments only |
+| `listAuditEntries` | `GET /audit` | admin | A filter. The entries of the token's environments, those of the tokens whose environments it has, and those of none (mappings); an MCP read by id, which names no environment, only for a token of every environment |
 | `getAlertSettings` | `GET /environments/{environment}/alert-settings` | viewer | The one of the path |
 | `saveAlertSettings` | `PUT /environments/{environment}/alert-settings` | admin | The one of the path |
 | `sendTestAlert` | `POST /environments/{environment}/alert-settings/test` | admin | The one of the path |
@@ -84,8 +98,10 @@ Under `/api` behind the proxy. *Public* operations need no token.
 the API token of the connection, so it needs the role and the environments of the operations it
 calls, and the api records each call in its audit log under that token. No tool writes, sends,
 replays or promotes; the two that call a `POST` try something in a test environment and keep
-nothing. `services/mcp/src/permissions.test.ts` fails when a tool is not declared in
-`services/mcp/src/permissions.ts`, or calls an operation it does not declare.
+nothing. Each tool gets an API client that has the operations declared for it in
+`services/mcp/src/permissions.ts` and nothing else, however its code reaches them;
+`services/mcp/src/permissions.test.ts` fails when a tool is not declared there, or when its code
+calls an operation it does not declare.
 
 <!-- mcp-matrix: written by services/mcp/src/permissions.test.ts -->
 
