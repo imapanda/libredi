@@ -48,6 +48,10 @@ anything.
   against the partner of the endpoint it came through (#485): a file whose UNB sender is not one
   of that partner's identifiers is refused (`SENDER_NOT_PARTNER`). [Upgrades](https://github.com/imapanda/libredi/blob/v1.0.0-rc.1/docs/upgrades.md)
   has the step, and a check that lists the partners without identifiers before you upgrade.
+- **Import the flows configured from files.** The worker now runs only the flows the api stores
+  (#478): a message of a flow configured from a folder of `config/flows` (`LIBREDI_FLOW_FOLDERS`)
+  fails `FLOW_NOT_CONFIGURED` until that flow is imported with `libredi flow import`
+  ([upgrades](https://github.com/imapanda/libredi/blob/v1.0.0-rc.1/docs/upgrades.md#flows-from-files-to-the-database-452)).
 - **Set the master keys of the endpoints' secrets.** The passwords, keys and webhook secrets of the
   endpoints are now stored sealed (#475), under the master keys `LIBREDI_MASTER_KEYS` of `.env`:
   `scripts/init-env.sh`, which `install.sh` runs, adds one. Keep a copy of it apart from the
@@ -227,5 +231,5 @@ Every change since the beginning of the project, by milestone of the [roadmap](h
 
 ### Also in this release
 
-29 documentation, 17 tests, 7 continuous integration, 2 refactoring, 2 build, 1 features without a milestone, and 16 dependency updates.
+29 documentation, 17 tests, 7 continuous integration, 2 features without a milestone, 2 refactoring, 2 build, and 16 dependency updates.
 
