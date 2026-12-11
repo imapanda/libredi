@@ -1220,9 +1220,10 @@ type MessageState string
 
 // MessageBulkReplay Several messages to replay with the same mapping versions, and why.
 type MessageBulkReplay struct {
-	// Mappings The mapping versions to run, in the order they run; each must exist.
-	Mappings   []FlowMapping `json:"mappings"`
-	MessageIds []string      `json:"messageIds"`
+	// Mappings The mapping versions to run, in the order they run; each must exist. Left out, each
+	// message runs the versions its own flow runs now.
+	Mappings   *[]FlowMapping `json:"mappings,omitempty"`
+	MessageIds []string       `json:"messageIds"`
 
 	// Reason Why they are replayed, for the people who read their history.
 	Reason *string `json:"reason,omitempty"`
@@ -1353,8 +1354,10 @@ type MessageOutputFile struct {
 
 // MessageReplay How a message is replayed.
 type MessageReplay struct {
-	// Mappings The mapping versions to run, in the order they run; each must exist.
-	Mappings []FlowMapping `json:"mappings"`
+	// Mappings The mapping versions to run, in the order they run; each must exist. Left out, the
+	// versions the message's flow runs now: what sends back a message whose processing
+	// stopped (#439).
+	Mappings *[]FlowMapping `json:"mappings,omitempty"`
 
 	// Reason Why it is replayed, for the people who read its history.
 	Reason *string `json:"reason,omitempty"`
