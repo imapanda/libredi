@@ -6,8 +6,9 @@ Grafana dashboards and Prometheus alerts for a running Libredi, on the metrics t
 
 | File | Shows |
 | --- | --- |
-| [`prometheus.yml`](../infra/observability/prometheus/prometheus.yml) | A scrape configuration for the Compose stack: every replica of each service, labelled `service` |
-| [`alerts.yml`](../infra/observability/prometheus/alerts.yml) | A service down, a queue not drained, failing jobs, dead-lettered jobs, more than 5 % server errors; and, once the worker exposes them, failed messages and overdue acknowledgements |
+| [`prometheus.yml`](../infra/observability/prometheus/prometheus.yml) | A scrape configuration for the Compose stack: every replica of each service, labelled `service`; and node_exporter on the machine (job `libredi-host`) |
+| [`alerts.yml`](../infra/observability/prometheus/alerts.yml) | A service down, a queue not drained, failing jobs, dead-lettered jobs, more than 5 % server errors; and, once the worker exposes them, failed messages and overdue acknowledgements. Storage filling up and backups missing or not checked ([backup alerts](backup.md#alerts)) |
+| [`alerts.test.yml`](../infra/observability/prometheus/alerts.test.yml) | Unit tests of the alerts on storage and backups (`promtool test rules`) |
 | [`libredi-services.json`](../infra/observability/grafana/libredi-services.json) | Replicas up, requests per second, server errors, latency, requests in flight, CPU, memory, heap, event loop lag and spans, by service |
 | [`libredi-messages.json`](../infra/observability/grafana/libredi-messages.json) | Queues (depth, oldest job, wait, outcome and duration of jobs) and, once exposed, messages, translation and transports |
 
@@ -56,11 +57,12 @@ The same rules as for the metrics of `service-kit`: no partner, message, file or
 
 ## Checks
 
-`scripts/check-observability.sh` runs `promtool check rules` on `alerts.yml` and `promtool check
-config` on `prometheus.yml`: the syntax, the PromQL of every alert and the templates of their
-annotations. It downloads promtool from the release of Prometheus, at a pinned version and checksum,
+`scripts/check-observability.sh` runs `promtool check rules` on `alerts.yml`, `promtool test rules`
+on `alerts.test.yml` and `promtool check config` on `prometheus.yml`: the syntax, the PromQL of
+every alert and the templates of their annotations, and when the alerts on storage and backups
+fire. It downloads promtool from the release of Prometheus, at a pinned version and checksum,
 and needs no Docker. CI runs it when `infra/observability` or the script changes.
 
 Not checked yet: the queries of the dashboards (promtool does not read Grafana files), the import
-into a real Grafana, and the alerts against real series. The stack has no Prometheus or Grafana
-add-on; running them is a choice of the deployment.
+into a real Grafana, and the alerts of the services against real series. The stack has no
+Prometheus or Grafana add-on; running them is a choice of the deployment.

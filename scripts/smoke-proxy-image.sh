@@ -24,6 +24,7 @@ fi
 container=$(docker run --detach --read-only --tmpfs /data --tmpfs /config \
   --cap-drop ALL --cap-add NET_BIND_SERVICE --security-opt no-new-privileges \
   --volume "$root/infra/caddy/Caddyfile:/etc/caddy/Caddyfile:ro" \
+  --volume "$root/infra/caddy/server.caddy:/etc/caddy/server.caddy:ro" \
   --volume "$root/infra/caddy/routes.caddy:/etc/caddy/routes.caddy:ro" "$tag")
 trap 'docker rm --force "$container" >/dev/null' EXIT
 
