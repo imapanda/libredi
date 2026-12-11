@@ -575,7 +575,8 @@ jobs:
       - name: Start SFTPGo (SFTP and FTP) for the tests
         working-directory: .
         run: |
-          image=$(sed -n 's/^ *image: \(drakkan\/sftpgo:.*\)$/\1/p' compose.yaml)
+          image=$(sed -n 's/^ *image: \(drakkan\/sftpgo:.*\)$/\1/p' compose.yaml | head -n 1)
+          [ -n "$image" ] || { echo "::error::No SFTPGo image in compose.yaml"; exit 1; }
           docker run --detach --name libredi-sftpgo-test \
             --env SFTPGO_DATA_PROVIDER__DRIVER=memory \
             --env SFTPGO_DATA_PROVIDER__CREATE_DEFAULT_ADMIN=true \
