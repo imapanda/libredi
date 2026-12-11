@@ -97,7 +97,7 @@ E2E_SFTPGO_API_PORT=$(free_port)
 # their endpoints, and the registries of the corpus.
 config="$work/config"
 mkdir -p "$config/connectors" "$config/secrets" "$config/flows" "$config/registries" "$config/alerts" \
-  "$work/partner/out" "$work/partner/in" "$work/erp/in" "$work/erp/out" "$work/archive"
+  "$config/retention" "$work/partner/out" "$work/partner/in" "$work/erp/in" "$work/erp/out" "$work/archive"
 cp e2e/connectors.json "$config/connectors/connectors.json"
 cp -r examples/flows/orders-to-csv "$config/flows/orders-to-csv"
 printf 'endpoint: erp-orders\n' >"$config/flows/orders-to-csv/deliver.yaml"

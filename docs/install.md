@@ -371,7 +371,8 @@ endpoint](connectors.md#testing-an-endpoint)).
   ([connectors](connectors.md#in-compose)); `flows/` and `registries/` for the worker, with
   `LIBREDI_FLOW_FOLDERS` mapping the id of each flow to its folder (`1=orders-to-csv`); and
   `alerts/alerts.json`, who the worker tells of a failed or stuck message
-  ([alerts](operations.md#alerts)).
+  ([alerts](operations.md#alerts)); and `retention/retention.json`, how long each environment keeps
+  its messages and files ([retention](operations.md#retention), Libredi's defaults without it).
 
 At each `docker compose up`, the one-shot `migrate` service runs first: it applies the missing
 migrations, then creates the login role of each service (`libredi_api_login`...) or sets its

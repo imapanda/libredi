@@ -32,6 +32,16 @@ export interface WorkerConfig {
    * it, nobody is told of a failed, stuck or unacknowledged message, and the worker says so.
    */
   readonly alertsFile: string;
+  /**
+   * The retention policy (contracts/retention, #456): a JSON file of the configuration folder.
+   * Without it, Libredi's defaults apply (production: 6 years, 10 for invoices; test: 90 days).
+   */
+  readonly retentionFile: string;
+  /**
+   * Remove what is past its retention (LIBREDI_RETENTION_APPLY=on); off by default, a dry run that
+   * only reports it.
+   */
+  readonly retentionApply: boolean;
   /** How often each replica looks for due schedules (worker.schedules), in seconds. */
   readonly schedulerSeconds: number;
 }
@@ -79,6 +89,10 @@ export function readConfig(env: Readonly<Record<string, string | undefined>>): W
     throw new ConfigError("LIBREDI_WORKER_NOTIFY is on or off");
   }
   const notify = notifySetting === "on";
+  const retentionApply = env["LIBREDI_RETENTION_APPLY"] || "off";
+  if (retentionApply !== "on" && retentionApply !== "off") {
+    throw new ConfigError("LIBREDI_RETENTION_APPLY is on or off");
+  }
   const schedulerSeconds = Number(env["LIBREDI_WORKER_SCHEDULER_SECONDS"] ?? "30");
   if (!Number.isInteger(schedulerSeconds) || schedulerSeconds < 1 || schedulerSeconds > 3600) {
     throw new ConfigError("LIBREDI_WORKER_SCHEDULER_SECONDS is a whole number from 1 to 3600");
@@ -94,6 +108,8 @@ export function readConfig(env: Readonly<Record<string, string | undefined>>): W
     concurrency,
     notify,
     alertsFile: env["LIBREDI_ALERTS_FILE"] || "/etc/libredi/alerts/alerts.json",
+    retentionFile: env["LIBREDI_RETENTION_FILE"] || "/etc/libredi/retention/retention.json",
+    retentionApply: retentionApply === "on",
     schedulerSeconds,
   };
 }

@@ -32,7 +32,7 @@ export LIBREDI_UID LIBREDI_GID LIBREDI_ARCHIVE_PATH="$run/archive" LIBREDI_CONFI
 LIBREDI_UID=$(id -u)
 LIBREDI_GID=$(id -g)
 mkdir -p "$run/archive" "$run/config/connectors" "$run/config/secrets" "$run/config/flows" \
-  "$run/config/registries" "$run/config/alerts"
+  "$run/config/registries" "$run/config/alerts" "$run/config/retention"
 cp services/connectors/connectors.compose.json "$run/config/connectors/connectors.json"
 
 cleanup() {

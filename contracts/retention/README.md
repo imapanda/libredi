@@ -37,5 +37,12 @@ counted on the calendar in UTC from the moment the file was archived.
   charge of your legal obligations, and for other countries.
 - **Shorter than the defaults is allowed, with a warning** in the plan, so that a person decides.
 - **An environment with no policy keeps everything**, and the plan says so.
-- **Dry run first.** The retention job computes a plan and reports it; files are removed only
-  when it is run again without the dry run.
+- **Dry run first.** The worker sweeps each environment every hour and only reports what is past
+  its retention until `LIBREDI_RETENTION_APPLY=on`
+  ([operations](../../docs/operations.md#retention)).
+- **What goes is the message.** A record is a message: its retention counts from when it was
+  received, by the type of its messages (`ORDERS` and `850` are `order`, `ORDRSP` and `855`
+  `orderResponse`, `DESADV` and `856` `despatchAdvice`, `INVOIC` and `810` `invoice`), the longest
+  when it has several. A message past its retention goes from the database with its history, and
+  its files go when no other message refers to them. A message on legal hold
+  (`api.messages.legal_hold`) stays. The audit log stays.

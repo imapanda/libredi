@@ -17,11 +17,14 @@ check and stops cleanly; with a database (below) it runs the pipeline of `src/pi
 | `LIBREDI_WORKER_CONCURRENCY` | 4 | Jobs of the pipeline handled at the same time (ADR 12): as many consumers of `messages`, each with its own connection and heartbeat connection |
 | `LIBREDI_WORKER_BATCH` | 1 | Jobs each consumer reads at once; more than one leases jobs that wait behind the one in hand |
 | `LIBREDI_ALERTS_FILE` | `/etc/libredi/alerts/alerts.json` | Who is told of a failed, stuck or unacknowledged message, per environment ([`alerts.example.json`](alerts.example.json), [operations](../../docs/operations.md#alerts)). Without it nobody is, and the worker says so; a file it cannot use stops it at start |
+| `LIBREDI_RETENTION_FILE` | `/etc/libredi/retention/retention.json` | The [retention policy](../../contracts/retention/README.md) of each environment. Without it, Libredi's defaults (production: 6 years, 10 for invoices; test: 90 days); a file that is not a valid policy stops the worker at start |
+| `LIBREDI_RETENTION_APPLY` | `off` | `on`: remove every hour what is past its retention; `off`: only report it ([operations](../../docs/operations.md#retention)) |
 | `LIBREDI_WORKER_SCHEDULER_SECONDS` | 30 | How often each replica looks for the due jobs of `worker.schedules` |
 
 With a database, it consumes `messages` (the pipeline, with `LIBREDI_WORKER_CONCURRENCY`
 consumers), `worker_events` (results of deliveries, one consumer) and `worker_schedules` (the
-scheduled jobs: the alert sweep of each environment, every minute, #420), each consumer on its own
+scheduled jobs: the alert sweep of each environment every minute, #420, and the retention sweep
+every hour, #456), each consumer on its own
 connection with a heartbeat connection for the leases, with the
 stores of `packages/db` (#318), whose functions are all the worker may call. On SIGTERM each
 consumer finishes the job in hand and hands the others back; a consumer whose database goes away
@@ -50,6 +53,37 @@ incidents a sweep, one sweep at a time per environment (an advisory lock). A `tr
 says an alert failed marks it `failed`; the next sweep sends it again after 5 minutes, while the
 incident lasts, up to 6 attempts. Each replica also removes, every hour, the temporary files that
 interrupted writes left in the archive's `tmp/`.
+
+## Retention (#456)
+
+`retention.sweep`, one per environment every hour (migration `0021`), applies the policy of
+`LIBREDI_RETENTION_FILE` (`src/runtime/retention.ts`), one sweep at a time per environment (an
+advisory lock):
+
+- **Dry run** (`LIBREDI_RETENTION_APPLY=off`, the default): `api.worker_retention_report` counts
+  the messages past their retention and the oldest; the sweep logs them, and removes nothing.
+- **Applied**: first, the files that left the database at least an hour ago go from the archive
+  with `applyRetention` of [`@libredi/archive`](../../packages/archive/README.md), by batches of
+  100 that `api.worker_archive_removals_due` checks just before (a file that something refers to
+  again stays). Then `api.worker_retention_apply` removes up to 10,000 messages past their
+  retention, oldest first, with what hangs on them, keeps an original while a duplicate of it
+  stays, removes the rows of `api.archive_objects` that nothing refers to any more and plans their
+  files in `worker.archive_removals`, and writes one entry in the audit log. The database counts on
+  its own clock and refuses a retention under a day, whatever the worker passes.
+
+A policy is written by document type (`invoice`); the database knows message types (`INVOIC`):
+`MESSAGE_TYPES` maps one to the other, for EDIFACT and X12. A message's retention counts from when
+it was received, the longest of its types (its flow's and its documents'), the default otherwise;
+a message on legal hold (`api.messages.legal_hold`) stays.
+
+`src/runtime/retention.test.ts` checks the policy file and what it gives the database, then a sweep
+on PostgreSQL as the worker's login role: the dry run reports and removes nothing; applied, an
+order past 90 days goes with its transitions and its rendered CSV, while its recent replay (and the
+file they share), a recent order, an invoice and an order holding an invoice (a year), a message on
+legal hold, the file a recent message shares, and two originals with a recent duplicate (of the
+message, of its interchange) stay; the files leave the archive an hour later, not before, except
+one stored again meanwhile; the originals go with their duplicates; a retention under a day is
+refused, and the worker cannot plan a file itself.
 
 ## The pipeline of an inbound message
 

@@ -285,6 +285,29 @@ by side (#122), so the worker records both.
   after the message moves on. `api.messages.error` also carries up to 10 issues, with their offset
   in the file, tag, element and component, for the console to point at them.
 
+### Retention ([`0021`](migrations/0021_retention.sql))
+
+The worker applies the [retention policy](../../contracts/retention/README.md) every hour to each
+environment (#456, [operations](../../docs/operations.md#retention)); these functions are its part.
+
+- `api.messages.legal_hold`: a message on hold stays, with its files, whatever its age.
+- `api.worker_retention_report(environment, policy..., limit)` counts the messages past their
+  retention now (a dry run); `api.worker_retention_apply(...)` removes up to `limit` of them (10,000
+  at most), oldest first, with what cascades from them, and keeps an original while a duplicate of
+  it stays (of the message, or of one of its interchanges). The policy comes as a default and
+  message types, each with an ISO 8601 duration of a day at least: the clock is the database's, so
+  the worker cannot reach a message younger than a day. A message's retention counts from
+  `received_at`, in UTC, the longest of its types (its flow's and its documents'), the default
+  otherwise. The messages are locked and their legal hold read again before they go.
+- The rows of `api.archive_objects` that nothing refers to any more go in the same transaction,
+  and their files to `worker.archive_removals`, which the worker can read and empty but not write.
+  `api.worker_archive_removals_due` gives them to the worker an hour later, by batches, leaving out
+  a file that something refers to again by then (a service that stored the same bytes meanwhile).
+  Indexes on every column that refers to an archived file make those checks cheap.
+- Each run that removes something writes one entry in the audit log (`retention.apply`).
+- Retention deletes rows in batches, as a pilot needs. Partitioning (question 2 below) would make
+  it a `DROP` at a larger scale.
+
 ## What the load test of PR #201 changed
 
 The exploratory load test (`docs/research/pgmq-load-test.md`, draft PR #201) measured a throwaway

@@ -347,11 +347,17 @@ describe.skipIf(TEST_DATABASE_URL === "")("the alert sweep on PostgreSQL", () =>
       await client.query("COMMIT");
       expect(await deliveries()).toHaveLength(0);
 
-      // The migration put one sweep per environment in worker.schedules, due at once.
+      // The migrations put one alert sweep and one retention sweep (0021) per environment in
+      // worker.schedules, due at once.
       const { rows } = await client.query<{ schedule: string }>(
         "SELECT schedule FROM worker.run_due_schedules() ORDER BY schedule",
       );
-      expect(rows.map((row) => row.schedule)).toEqual(["alerts-production", "alerts-test"]);
+      expect(rows.map((row) => row.schedule)).toEqual([
+        "alerts-production",
+        "alerts-test",
+        "retention-production",
+        "retention-test",
+      ]);
       const jobs = (
         await owner.query<{ message: Job }>(
           "SELECT message FROM pgmq.q_worker_schedules ORDER BY msg_id",
@@ -360,6 +366,8 @@ describe.skipIf(TEST_DATABASE_URL === "")("the alert sweep on PostgreSQL", () =>
       expect(jobs.map((job) => `${job.type} ${job.environment}`).sort()).toEqual([
         "alerts.sweep production",
         "alerts.sweep test",
+        "retention.sweep production",
+        "retention.sweep test",
       ]);
       expect(
         (await client.query("SELECT count(*)::int AS n FROM worker.run_due_schedules()")).rows[0].n,

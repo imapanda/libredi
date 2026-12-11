@@ -178,6 +178,9 @@ services:
       LIBREDI_FLOWS_DIR: /etc/libredi/flows
       LIBREDI_FLOW_FOLDERS: ${LIBREDI_FLOW_FOLDERS:-}
       LIBREDI_REGISTRIES_DIR: /etc/libredi/registries
+      # on: remove every hour what is past its retention (docs/operations.md, "Retention"); off,
+      # the default: only report it.
+      LIBREDI_RETENTION_APPLY: ${LIBREDI_RETENTION_APPLY:-off}
     volumes:
       - *archive
       - type: bind
@@ -196,6 +199,14 @@ services:
       - type: bind
         source: ${LIBREDI_CONFIG_PATH:-./config}/alerts
         target: /etc/libredi/alerts
+        read_only: true
+        bind:
+          create_host_path: false
+      # retention.json: how long each environment keeps what (contracts/retention); without it,
+      # Libredi's defaults.
+      - type: bind
+        source: ${LIBREDI_CONFIG_PATH:-./config}/retention
+        target: /etc/libredi/retention
         read_only: true
         bind:
           create_host_path: false

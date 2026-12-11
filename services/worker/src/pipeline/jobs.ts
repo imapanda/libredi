@@ -99,18 +99,19 @@ export const eventJobs = new JobTypes([
 export const SCHEDULES_QUEUE = "worker_schedules";
 
 /**
- * The jobs of worker.schedules (packages/db, 0007 and 0016). `alerts.sweep` finds the messages of
- * its environment that alert and sends their alerts; `scheduledFor` is the moment of its period.
+ * The jobs of worker.schedules (packages/db, 0007, 0016 and 0021). `alerts.sweep` finds the
+ * messages of its environment that alert and sends their alerts; `retention.sweep` applies the
+ * retention policy to its environment (#456); `scheduledFor` is the moment of its period.
  */
-export const scheduleJobs = new JobTypes([
-  {
-    type: "alerts.sweep",
+export const scheduleJobs = new JobTypes(
+  ["alerts.sweep", "retention.sweep"].map((type) => ({
+    type,
     version: 1,
-    messageId: "none",
+    messageId: "none" as const,
     payloadSchema: {
       type: "object",
       properties: { scheduledFor: { type: "string", format: "date-time" } },
       additionalProperties: false,
     },
-  },
-]);
+  })),
+);
