@@ -20,7 +20,7 @@ and an expiry (`POST /api/tokens`, see [Development](development.md)). Revoke it
 no longer needs it.
 
 - A request without a token, or with one the api does not know, gets HTTP 401 with
-  `WWW-Authenticate: Bearer`.
+  `WWW-Authenticate: Bearer`. The service checks the token before it reads the request.
 - The service passes the token on to the api for every call: **the api's roles decide** what the
   assistant may read. It keeps no credential of its own.
 - It is stateless: each request gets a fresh MCP server, so any number of `mcp` replicas can serve
@@ -58,8 +58,22 @@ reached.
 Every call a tool makes to the api is recorded in the api's audit log, under the assistant's token:
 the service marks it (`Libredi-Client: mcp`, `Libredi-Mcp-Tool: <tool>`) and the api records the
 route, its short parameters, the tool and the status. Nothing is written to the log but by the api.
-A token may make 300 such calls a minute (the api answers 429 beyond). Administrators see them on
-the console's Audit log page, or with `GET /api/audit?via=mcp`.
+Administrators see them on the console's Audit log page, or with `GET /api/audit?via=mcp`.
+
+## Limits
+
+- The service passes on to the api the address of each client, as the reverse proxy found it: the
+  api's limit per address (`LIBREDI_API_REQUESTS_PER_MINUTE`) counts each client of the service on
+  its own, not the service as one client.
+- A token may make 300 tool calls a minute, and every request counts against the api's limit per
+  token (`LIBREDI_API_REQUESTS_PER_MINUTE_PER_TOKEN`). Beyond, a tool answers an error with the
+  api's explanation, and a request the api limits before the tools gets 429 with the api's
+  `Retry-After`.
+- The service remembers for 30 seconds a token the api refused, and refuses it again without asking
+  the api; a client that retries a revoked token is checked once every 30 seconds. An address
+  whose tokens the api refused 20 times in a minute gets 429 until the minute is over, whatever
+  token it sends. The service counts an IPv6 address by its /56, as the reverse proxy does, so
+  clients behind one IPv4 address or one IPv6 /56 share that count.
 
 ## Data from partners is not instructions
 

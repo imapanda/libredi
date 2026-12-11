@@ -252,7 +252,7 @@ gap with the issue that tracks it. A row without a gap has none known today.
 | T | A file steers the assistant (prompt injection) | Text from files and users between untrusted-content markers that the text cannot close; read tools only (#334); write tools only in test, promotion is human (ADR 8) | Action tools come with #141, each reviewed against this row |
 | R | An assistant's action cannot be traced | Every call recorded under the caller's token (#345, #344, in review) | Durable storage (#237, in review) |
 | I | Partner data reaches the model provider | The user's own model and key; privacy notes ([local MCP server](mcp-local.md)); private ingestion on the machine (#343, in review) | |
-| D | An assistant floods the api | 300 MCP calls a minute per token (#344, in review) | |
+| D | An assistant floods the api | 300 MCP calls a minute per token (#344, in review); the api counts each client of the MCP server by its own address, and the server refuses again, without asking the api, a token the api refused | |
 | E | An assistant reads files outside its scope through the local server | Folders given at start, links resolved, registry folders checked file by file | |
 
 ### `web`
