@@ -165,6 +165,10 @@ comes first ([architecture](architecture.md), "Archive first"):
    creating a second one: an upload produces one message, even with retries. The sweeper of
    the connectors sends again the files left in `in/` ([below](#files-left-in-in)).
 
+The hook writes the uploaded file to the archive as it reads it, never holding it whole, and
+handles 8 uploads at once; the others wait for their turn as long as SFTPGo waits for them. A file
+over 50 MiB is refused (413) as soon as it passes the limit, and the archive keeps nothing of it.
+
 The hook may take up to 75 seconds to read the upload and answer, more than the 60 seconds
 SFTPGo waits: a slow api makes SFTPGo count a failure, and the sweeper finds the file, rather
 than the connectors losing an answer SFTPGo was still waiting for.

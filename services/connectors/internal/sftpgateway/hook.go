@@ -13,7 +13,6 @@
 package sftpgateway
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -25,6 +24,7 @@ import (
 	"net/http"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
@@ -44,8 +44,6 @@ type Upload struct {
 	Ref            archive.Ref // where the bytes are in the shared archive
 	Size           int64
 	IdempotencyKey string // the same for every attempt of one upload
-
-	body []byte // read from the request, until it is archived
 }
 
 // Intake records a received file as a message, idempotently on Upload.IdempotencyKey, and
@@ -66,6 +64,13 @@ type Hook struct {
 	Username string
 	Password []byte
 	MaxSize  int64 // largest file accepted, 50 MiB when zero (the intake's limit)
+	// MaxConcurrent bounds the uploads handled at once, 8 when zero: a request waits for a
+	// slot as long as SFTPGo waits for it. Each streams its file to the archive, so memory
+	// does not grow with the size of the uploads.
+	MaxConcurrent int
+
+	slotsOnce sync.Once
+	slots     chan struct{}
 }
 
 // Form fields the SFTPGo action sends (infra/sftpgo/upload-rule.json).
@@ -95,25 +100,29 @@ func (h *Hook) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusUnauthorized)
 		return
 	}
+	h.slotsOnce.Do(func() {
+		n := h.MaxConcurrent
+		if n <= 0 {
+			n = 8
+		}
+		h.slots = make(chan struct{}, n)
+	})
+	select {
+	case h.slots <- struct{}{}:
+		defer func() { <-h.slots }()
+	case <-r.Context().Done():
+		problem(w, http.StatusServiceUnavailable) // SFTPGo gave up: the sweeper sends it again
+		return
+	}
 	limit := h.MaxSize
 	if limit <= 0 {
 		limit = 50 << 20
 	}
-	u, status := readUpload(http.MaxBytesReader(w, r.Body, limit+1<<20), r.Header.Get("Content-Type"), limit)
+	u, status := h.readUpload(r.Context(), http.MaxBytesReader(w, r.Body, limit+1<<20), r.Header.Get("Content-Type"), limit)
 	if status != 0 {
 		problem(w, status)
 		return
 	}
-	ref, size, err := h.Archive.Put(r.Context(), bytes.NewReader(u.body))
-	switch {
-	case errors.Is(err, archive.ErrTooLarge):
-		problem(w, http.StatusRequestEntityTooLarge)
-		return
-	case err != nil:
-		problem(w, http.StatusServiceUnavailable)
-		return
-	}
-	u.Ref, u.Size, u.body = ref, size, nil
 	id, err := h.Intake.Receive(r.Context(), u)
 	switch {
 	case errors.Is(err, ErrRejected):
@@ -127,8 +136,10 @@ func (h *Hook) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"messageId": id})
 }
 
-// readUpload parses the multipart form. It returns a non-zero HTTP status on failure.
-func readUpload(body io.Reader, contentType string, limit int64) (Upload, int) {
+// readUpload parses the multipart form, and writes the file part to the archive as it comes,
+// through AtMost: the hook holds a few kilobytes of an upload, whatever its size. It returns a
+// non-zero HTTP status on failure.
+func (h *Hook) readUpload(ctx context.Context, body io.Reader, contentType string, limit int64) (Upload, int) {
 	if !strings.HasPrefix(contentType, "multipart/form-data") {
 		return Upload{}, http.StatusUnsupportedMediaType
 	}
@@ -159,15 +170,21 @@ func readUpload(body io.Reader, contentType string, limit int64) (Upload, int) {
 				u.Path = string(v)
 			}
 		case FieldFile:
-			var buf bytes.Buffer
-			n, err := io.Copy(&buf, io.LimitReader(part, limit+1))
-			if err != nil {
-				return Upload{}, statusOf(err)
+			if gotFile {
+				return Upload{}, http.StatusBadRequest // one file per upload
 			}
-			if n > limit {
+			ref, size, err := h.Archive.Put(ctx, archive.AtMost(part, limit))
+			switch {
+			case errors.Is(err, archive.ErrTooLarge):
 				return Upload{}, http.StatusRequestEntityTooLarge
+			case err != nil && statusOf(err) == http.StatusRequestEntityTooLarge:
+				return Upload{}, http.StatusRequestEntityTooLarge
+			case err != nil && errors.Is(err, io.ErrUnexpectedEOF):
+				return Upload{}, http.StatusBadRequest // a body cut short
+			case err != nil:
+				return Upload{}, http.StatusServiceUnavailable
 			}
-			u.body, gotFile = buf.Bytes(), true
+			u.Ref, u.Size, gotFile = ref, size, true
 		}
 		_ = part.Close()
 	}
@@ -175,16 +192,16 @@ func readUpload(body io.Reader, contentType string, limit int64) (Upload, int) {
 		return Upload{}, http.StatusBadRequest
 	}
 	u.FileName = path.Base(u.Path)
-	u.IdempotencyKey = uploadKey(u.User, u.Path, u.body)
+	u.IdempotencyKey = uploadKey(u.User, u.Path, string(u.Ref))
 	return u, 0
 }
 
-// uploadKey is the idempotency key of an upload: the user, the path and the content. The
-// hook and the sweeper use it both, so that a file the sweeper sends again after a failed
-// hook gives the message the hook may have recorded.
-func uploadKey(user, path string, body []byte) string {
-	sum := sha256.Sum256(body)
-	key := sha256.Sum256([]byte(user + "\x00" + path + "\x00" + hex.EncodeToString(sum[:])))
+// uploadKey is the idempotency key of an upload: the user, the path and the content, by its
+// SHA-256 in hexadecimal (its archive reference). The hook and the sweeper use it both, so that
+// a file the sweeper sends again after a failed hook gives the message the hook may have
+// recorded. The key is the one of earlier versions, which hashed the bytes themselves.
+func uploadKey(user, path, sha256Hex string) string {
+	key := sha256.Sum256([]byte(user + "\x00" + path + "\x00" + sha256Hex))
 	return "sftp:" + hex.EncodeToString(key[:])
 }
 

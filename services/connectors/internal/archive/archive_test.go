@@ -3,6 +3,7 @@ package archive
 import (
 	"errors"
 	"io"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -29,4 +30,35 @@ func TestMemoryStoresOnceBySHA256(t *testing.T) {
 	if Ref("ABC").Valid() {
 		t.Fatal("bad reference accepted")
 	}
+}
+
+func TestAtMostStopsAStreamOverItsLimit(t *testing.T) {
+	a := &Filesystem{Root: t.TempDir()}
+	if _, size, err := a.Put(t.Context(), AtMost(strings.NewReader("12345"), 5)); err != nil || size != 5 {
+		t.Fatalf("a file of the limit: %d, %v", size, err)
+	}
+	var read countingReader
+	_, _, err := a.Put(t.Context(), AtMost(&read, 1<<20)) // an endless stream
+	if !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("an endless stream: %v, want ErrTooLarge", err)
+	}
+	if read.n > 1<<20+64<<10 {
+		t.Fatalf("read %d bytes of an endless stream with a limit of 1 MiB", read.n)
+	}
+	objects, _ := filepath.Glob(filepath.Join(a.Root, "objects", "*", "*", "*"))
+	if len(objects) != 1 {
+		t.Fatalf("the archive holds %d objects, want the one of the limit only", len(objects))
+	}
+	if parts, _ := filepath.Glob(filepath.Join(a.Root, "tmp", "*")); len(parts) != 0 {
+		t.Fatalf("parts left behind: %v", parts)
+	}
+}
+
+// countingReader is an endless stream of zeros that counts what was read of it.
+type countingReader struct{ n int64 }
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	clear(p)
+	c.n += int64(len(p))
+	return len(p), nil
 }

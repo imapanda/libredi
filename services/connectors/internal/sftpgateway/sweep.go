@@ -1,7 +1,6 @@
 package sftpgateway
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -178,27 +177,28 @@ func (s *Sweeper) resend(ctx context.Context, user string, e Entry, now time.Tim
 	if e.Size > limit {
 		return true, s.setAside(ctx, user, e, now, dirs, log, "larger than the intake accepts")
 	}
-	body, err := s.API.Download(ctx, user, file, limit)
+	// Streamed from SFTPGo to the archive, never more than the size listed: the sweeper holds a
+	// few kilobytes of a file, and a file that grew is left for a later sweep.
+	body, err := s.API.Open(ctx, user, file)
 	var status *StatusError
 	switch {
-	case errors.Is(err, ErrTooLarge):
-		return true, s.setAside(ctx, user, e, now, dirs, log, "larger than the intake accepts")
 	case errors.As(err, &status) && status.Status == 404:
 		return false, errGone // moved meanwhile, or a name SFTPGo's listing could not render
 	case err != nil:
 		return false, err
-	case int64(len(body)) != e.Size:
+	}
+	ref, size, err := s.Archive.Put(ctx, archive.AtMost(body, e.Size))
+	_ = body.Close()
+	switch {
+	case errors.Is(err, archive.ErrTooLarge):
+		return false, errChanged // more than listed: still being written
+	case err != nil:
+		return false, err
+	case size != e.Size:
 		return false, errChanged
 	}
-	ref, size, err := s.Archive.Put(ctx, bytes.NewReader(body))
-	if errors.Is(err, archive.ErrTooLarge) {
-		return true, s.setAside(ctx, user, e, now, dirs, log, "larger than the archive accepts")
-	}
-	if err != nil {
-		return false, err
-	}
 	u := Upload{User: user, Path: file, FileName: e.Name, Ref: ref, Size: size,
-		IdempotencyKey: uploadKey(user, file, body)}
+		IdempotencyKey: uploadKey(user, file, string(ref))}
 	id, err := s.Intake.Receive(ctx, u)
 	if errors.Is(err, ErrRejected) {
 		return true, s.setAside(ctx, user, e, now, dirs, log, "refused by the intake")

@@ -75,7 +75,7 @@ type Options struct {
 }
 
 type serviceMetrics struct {
-	received, delivered, pollErrors, depth, oldest, certDays, swept *obs.Metric
+	received, delivered, pollErrors, depth, oldest, certDays, swept, tooLarge *obs.Metric
 }
 
 func newServiceMetrics(r *obs.Registry) *serviceMetrics {
@@ -91,6 +91,7 @@ func newServiceMetrics(r *obs.Registry) *serviceMetrics {
 		oldest:     r.Gauge("libredi_queue_oldest_message_age_seconds", "Age of the oldest message waiting in a queue", "queue"),
 		certDays:   r.Gauge("libredi_connector_certificate_days_left", "Days before the TLS certificate of an endpoint expires", "endpoint"),
 		swept:      r.Counter("libredi_sftp_gateway_swept_total", "Files a failed hook call left in an in folder of the SFTP gateway, by what the sweeper did", "outcome"),
+		tooLarge:   r.Counter("libredi_connector_files_too_large_total", "Files over the maxFileBytes of their endpoint, left at their source", "endpoint"),
 	}
 }
 
@@ -103,7 +104,13 @@ func (m *serviceMetrics) inc(c func(*serviceMetrics) *obs.Metric, label string) 
 // New builds the service: it reads every secret and checks every endpoint now, so a
 // configuration mistake stops the start-up instead of failing hours later.
 func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog.Logger, opt Options) (*Service, error) {
-	s := &Service{log: log, senders: map[string]sender{}, archive: &archive.Filesystem{Root: cfg.ArchiveDir}, now: time.Now,
+	// The archive takes no file larger than the largest an endpoint or the SFTP gateway may take:
+	// a writer that forgets its own limit still cannot fill the disk with one file.
+	largest := int64(DefaultMaxFileBytes)
+	for _, e := range cfg.Endpoints {
+		largest = max(largest, e.MaxFile())
+	}
+	s := &Service{log: log, senders: map[string]sender{}, archive: &archive.Filesystem{Root: cfg.ArchiveDir, MaxSize: largest}, now: time.Now,
 		metrics: newServiceMetrics(opt.Metrics)}
 	owner := cfg.ReplicaID
 	if owner == "" {
@@ -242,6 +249,14 @@ func (s *Service) addEndpoint(e Endpoint, getenv func(string) string, in *intake
 		log.Debug("file received", "remoteName", remoteName, "archiveSha256", string(ref))
 		return nil
 	}
+	// A file over the endpoint's maximum stays at its source, reported once until it changes.
+	tooLarge := func(remotePath string, size int64) {
+		s.metrics.inc(func(m *serviceMetrics) *obs.Metric { return m.tooLarge }, e.Name)
+		s.log.Error("a file over the maximum of its endpoint is left at its source", "endpoint", e.Name,
+			"size", size, "maxFileBytes", e.MaxFile())
+		s.log.Debug("a file over the maximum of its endpoint is left at its source", "endpoint", e.Name,
+			"remoteName", remotePath)
+	}
 	onError := func(err error) {
 		s.metrics.inc(func(m *serviceMetrics) *obs.Metric { return m.pollErrors }, e.Name)
 		obs.LogError(context.Background(), s.log, "poll failed", err, "endpoint", e.Name)
@@ -260,7 +275,8 @@ func (s *Service) addEndpoint(e Endpoint, getenv func(string) string, in *intake
 		}
 		if p := e.Poll; p != nil {
 			poller := &remote.Poller{Endpoint: e.Name, Dial: dial, Dir: p.Dir, Pattern: p.Pattern, MoveTo: p.MoveTo,
-				Archive: s.archive, Leases: leaser, Owner: owner,
+				Archive: archive.Limit(s.archive, e.MaxFile()), MaxSize: e.MaxFile(), TooLarge: tooLarge,
+				Leases: leaser, Owner: owner,
 				Deliver: func(ctx context.Context, r remote.Received) error {
 					return received(ctx, r.RemotePath, r.Ref, r.Size)
 				}}
@@ -281,7 +297,7 @@ func (s *Service) addEndpoint(e Endpoint, getenv func(string) string, in *intake
 	case KindFolder:
 		folder := *e.Folder
 		if p := e.Poll; p != nil {
-			w := &dropfolder.Watcher{Config: folder, Archive: s.archive, Leases: leaser, Owner: owner,
+			w := &dropfolder.Watcher{Config: folder, Archive: archive.Limit(s.archive, e.MaxFile()), Leases: leaser, Owner: owner,
 				Deliver: func(ctx context.Context, r dropfolder.Received) error {
 					return received(ctx, filepath.Join(r.Dir, r.Name), r.Ref, r.Size)
 				}}
@@ -294,7 +310,7 @@ func (s *Service) addEndpoint(e Endpoint, getenv func(string) string, in *intake
 		if err != nil {
 			return err
 		}
-		p.Archive, p.Leases, p.Owner = s.archive, leaser, owner
+		p.Archive, p.Leases, p.Owner = archive.Limit(s.archive, e.MaxFile()), leaser, owner
 		p.Deliver = func(ctx context.Context, r email.Received) error { return received(ctx, r.Filename, r.Ref, r.Size) }
 		p.Rejected = func(from, id string) {
 			s.log.Warn("mail refused: sender not allowed", "endpoint", e.Name)

@@ -161,17 +161,21 @@ const (
 // sections is set. Poll makes it a source (sftp, ftp, folder, imap); Push makes an sftp
 // or ftp endpoint a destination; folder, smtp and webhook endpoints are destinations too.
 type Endpoint struct {
-	Name    string             `json:"name"`
-	Kind    string             `json:"kind"`
-	Partner string             `json:"partner,omitempty"` // partner id given to the intake
-	SFTP    *remote.SFTPConfig `json:"sftp,omitempty"`
-	FTP     *remote.FTPConfig  `json:"ftp,omitempty"`
-	Folder  *dropfolder.Config `json:"folder,omitempty"`
-	IMAP    *email.IMAPConfig  `json:"imap,omitempty"`
-	SMTP    *SMTPEndpoint      `json:"smtp,omitempty"`
-	Webhook *webhook.Config    `json:"webhook,omitempty"`
-	Poll    *PollConfig        `json:"poll,omitempty"`
-	Push    *PushConfig        `json:"push,omitempty"`
+	Name    string `json:"name"`
+	Kind    string `json:"kind"`
+	Partner string `json:"partner,omitempty"` // partner id given to the intake
+	// MaxFileBytes is the largest file the endpoint takes in, when it polls: a larger one is
+	// left at its source, reported once, and never downloaded past the limit.
+	// DefaultMaxFileBytes when zero, as the api's intake.
+	MaxFileBytes int64              `json:"maxFileBytes,omitempty"`
+	SFTP         *remote.SFTPConfig `json:"sftp,omitempty"`
+	FTP          *remote.FTPConfig  `json:"ftp,omitempty"`
+	Folder       *dropfolder.Config `json:"folder,omitempty"`
+	IMAP         *email.IMAPConfig  `json:"imap,omitempty"`
+	SMTP         *SMTPEndpoint      `json:"smtp,omitempty"`
+	Webhook      *webhook.Config    `json:"webhook,omitempty"`
+	Poll         *PollConfig        `json:"poll,omitempty"`
+	Push         *PushConfig        `json:"push,omitempty"`
 }
 
 // PollConfig makes an endpoint a source.
@@ -315,9 +319,27 @@ func (c *Config) Validate() error {
 	return errors.Join(errs...)
 }
 
+// DefaultMaxFileBytes is the largest file an endpoint takes in without a maxFileBytes of its own:
+// the default of the api's intake (LIBREDI_PARTNER_MAX_FILE_BYTES), 50 MiB.
+const DefaultMaxFileBytes = 50 << 20
+
+// maxFileBytesCeiling bounds maxFileBytes: a file goes through the archive and the intake whole.
+const maxFileBytesCeiling = 1 << 30
+
+// MaxFile is the largest file e takes in.
+func (e Endpoint) MaxFile() int64 {
+	if e.MaxFileBytes > 0 {
+		return e.MaxFileBytes
+	}
+	return DefaultMaxFileBytes
+}
+
 func (e *Endpoint) validate() error {
 	if !endpointName.MatchString(e.Name) {
 		return errors.New("name must be lower case letters, digits, '.', '_' or '-'")
+	}
+	if e.MaxFileBytes < 0 || e.MaxFileBytes > maxFileBytesCeiling {
+		return fmt.Errorf("maxFileBytes must be from 1 to %d", maxFileBytesCeiling)
 	}
 	set := 0
 	for _, p := range []bool{e.SFTP != nil, e.FTP != nil, e.Folder != nil, e.IMAP != nil, e.SMTP != nil, e.Webhook != nil} {

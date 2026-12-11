@@ -82,6 +82,13 @@ optionally a `partner` id passed to the intake.
 
 Durations are strings such as `"30s"` or `"2m"`.
 
+An endpoint that polls takes no file over its `maxFileBytes` (50 MiB by default, the default of
+the api's intake). A larger file is left at its source, never downloaded, and reported once at
+the `error` level and in `libredi_connector_files_too_large_total`, until it changes. Whatever
+the limit, a download stops at the size the server listed: a server that sends more is cut
+there, and the archive keeps nothing of it. The archive itself takes no file over the largest
+`maxFileBytes` of the configuration.
+
 ## Files in
 
 Every source runs under a lease named after it, so among N replicas one polls it at a
@@ -217,6 +224,7 @@ The connectors follow the conventions of the TypeScript services (`docs/observab
 | `libredi_connector_files_received_total` | counter | `endpoint` |
 | `libredi_connector_files_delivered_total` | counter | `endpoint` |
 | `libredi_connector_poll_errors_total` | counter | `endpoint` |
+| `libredi_connector_files_too_large_total` | counter | `endpoint` |
 | `libredi_sftp_gateway_swept_total` | counter | `outcome` (`recorded`, `rejected`, `failed`) |
 | `process_uptime_seconds`, `process_resident_memory_bytes`, `go_goroutines`, `go_heap_inuse_bytes` | gauge | |
 

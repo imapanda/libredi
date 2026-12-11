@@ -66,6 +66,8 @@ func TestLoadReportsMistakes(t *testing.T) {
 		"kind and section":       `{"archiveDir":"/a","endpoints":[{"name":"f","kind":"sftp","folder":{"dir":"/f"}}]}`,
 		"sftp without hostkey":   `{"archiveDir":"/a","endpoints":[{"name":"s","kind":"sftp","sftp":{"host":"h","user":"u","password":{"env":"P"}},"push":{"dir":"/in"}}]}`,
 		"bad name":               `{"archiveDir":"/a","endpoints":[{"name":"Bad Name","kind":"folder","folder":{"dir":"/f"}}]}`,
+		"maxFileBytes too large": `{"archiveDir":"/a","endpoints":[{"name":"f","kind":"folder","maxFileBytes":2147483648,"folder":{"dir":"/f"}}]}`,
+		"maxFileBytes negative":  `{"archiveDir":"/a","endpoints":[{"name":"f","kind":"folder","maxFileBytes":-1,"folder":{"dir":"/f"}}]}`,
 		"interval not string":    `{"archiveDir":"/a","endpoints":[{"name":"f","kind":"folder","folder":{"dir":"/f"},"poll":{"interval":30}}]}`,
 		"gateway without intake": `{"archiveDir":"/a","endpoints":[],"sftpGateway":{"username":"sftpgo","password":{"env":"P"}}}`,
 		"gateway without user":   `{"archiveDir":"/a","intake":{"url":"http://api","environment":"test","token":{"env":"T"}},"endpoints":[],"sftpGateway":{"password":{"env":"P"}}}`,
