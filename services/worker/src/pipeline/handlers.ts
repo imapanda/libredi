@@ -126,16 +126,22 @@ function isContrl(bytes: Uint8Array): boolean {
 }
 
 /**
- * Issues an error keeps, for the console to point at them: api.messages.error holds at most 16384
- * bytes, and ten issues bounded as below stay far under it.
+ * Issues an error keeps, for the console to point at them. api.messages.error holds at most 16384
+ * bytes of JSON: the issues are cut to fit {@link MOST_ERROR_BYTES}, a margin under it, since the
+ * values they quote from the file can grow when written as JSON (a control character takes six
+ * bytes, \u0001) or as UTF-8.
  */
 const MOST_ISSUES_KEPT = 10;
+const MOST_ERROR_BYTES = 12_000;
+
+const encoder8 = new TextEncoder();
+const bytesOf = (value: unknown) => encoder8.encode(JSON.stringify(value)).length;
 
 /** The error of a failed message, from the first issues of a validation. */
 export function validationError(issues: readonly ValidationIssue[], count: number) {
   const [first] = issues;
   const more = count > 1 ? ` (and ${count - 1} more)` : "";
-  return {
+  const error = {
     code: first?.code ?? "INVALID",
     message: `${first?.message ?? "The file is not valid."}${more}`.slice(0, 2000),
     issues: issues.slice(0, MOST_ISSUES_KEPT).map(
@@ -153,6 +159,8 @@ export function validationError(issues: readonly ValidationIssue[], count: numbe
     ),
     issueCount: count,
   };
+  while (error.issues.length > 0 && bytesOf(error) > MOST_ERROR_BYTES) error.issues.pop();
+  return error;
 }
 
 export function createPipeline(dependencies: PipelineDependencies) {

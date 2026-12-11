@@ -219,6 +219,33 @@ describe("the pipeline of the worker", () => {
     expect(new TextEncoder().encode(JSON.stringify(error)).length).toBeLessThan(16384);
   });
 
+  it("keeps the error under the column's bytes when the file's values grow as JSON or UTF-8", () => {
+    // A control character is six bytes in JSON (\u0001), an accented letter two in UTF-8.
+    const grows = "\u0001é".repeat(2500);
+    const issues = Array.from({ length: 20 }, (_, i) => ({
+      code: "INVALID_CHARACTER" as const,
+      severity: "error" as const,
+      layer: "tokenizer" as const,
+      position: { segment: i, tag: "NAD", element: 3, component: null, repetition: null },
+      expected: grows,
+      found: grows,
+      message: grows,
+      hint: grows,
+      offset: i,
+      line: 1,
+      column: i + 1,
+    }));
+    const error = validationError(issues, 20);
+    const bytes = new TextEncoder().encode(JSON.stringify(error)).length;
+    expect(bytes).toBeLessThanOrEqual(12_000);
+    // Room for a few issues all the same, the first ones, in order.
+    expect(error.issues.length).toBeGreaterThan(0);
+    expect(error.issues.map((issue) => issue.offset)).toEqual(
+      error.issues.map((_, i) => i),
+    );
+    expect(error.issueCount).toBe(20);
+  });
+
   it("does each step once, however often its job is delivered", async () => {
     const id = await receive("examples/flows/orders-to-csv/fixtures/po-0100.edi");
     await work();
