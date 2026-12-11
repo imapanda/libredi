@@ -38,10 +38,9 @@ notes say which version to upgrade through first.
    aside. Do not delete the backup before the new version has run for a while.
 3. **Upgrade the code**: `git fetch --tags && git checkout v<version>` (the images will come from
    the registry once releases publish them).
-4. **Start**: `scripts/init-env.sh` (it adds the settings and folders the new version needs, and
-   changes none), then `docker compose up --build --wait`. The `migrate` service applies the
-   migrations before the services start ([database migrations](#database-migrations)); `--wait`
-   returns once every service is healthy.
+4. **Start**: `docker compose up --build --wait`. The migrations run before the services take
+   work ([database migrations](#database-migrations)); `--wait` returns once every service is
+   healthy.
 5. **Check**: `docker compose ps`, the health routes, and a test message through a test flow.
 
 If a step fails, stop the services, restore the backup, and start the earlier version again. A
