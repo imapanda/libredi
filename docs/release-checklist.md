@@ -48,8 +48,8 @@ the tag cannot be moved or deleted afterwards, so the checks come first.
 - [ ] The run of `images.yml` for the tag is green: the eight images are on GitHub Container
       Registry under `X.Y.Z` for amd64 and arm64, and
       `gh attestation verify oci://ghcr.io/imapanda/libredi-api:X.Y.Z --repo imapanda/libredi`
-      passes ([CI/CD](ci-cd.md#verifying-an-image)). The first time, each package is set to public
-      by its owner ([why](ci-cd.md#visibility-of-the-packages)).
+      passes ([CI/CD](ci-cd.md#verifying-an-image)), and the images can be pulled without a login
+      ([visibility](ci-cd.md#visibility-of-the-packages)).
 - [ ] The release is announced in the discussions, with the upgrade notes.
 
 ## If something is wrong

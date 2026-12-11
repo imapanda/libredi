@@ -218,12 +218,13 @@ listed: `pnpm-lock.yaml` at the same commit is the list of them.
 
 #### Visibility of the packages
 
-A package that GitHub Container Registry creates is **private**, and its visibility can only be
-changed by its owner, in its settings on GitHub; no token of a workflow can. After the first
-publication of an image, set its package to public once: **Package settings**, **Danger Zone**,
-**Change visibility**, **Public**. Until then, pulling it needs a login. The packages are linked to
-this repository by the `org.opencontainers.image.source` label, and the workflow of the repository
-keeps its write access to them.
+The eight packages are **public**: anyone pulls the images without a login. They are linked to this
+public repository by the `org.opencontainers.image.source` label, and the workflow of the
+repository keeps its write access to them. Checked after the first publication, on 2026-12-11:
+anonymous pulls of `edge` work for every image, and `gh attestation verify` and `cosign verify`
+pass. A package that ever shows as private can only be made public by its owner, in its settings
+on GitHub (**Package settings**, **Danger Zone**, **Change visibility**); no token of a workflow
+can change it.
 
 ### Install
 
