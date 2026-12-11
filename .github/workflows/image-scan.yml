@@ -1,7 +1,7 @@
-# Weekly scan of the images of every service for known vulnerabilities, with the database of the day.
-# A pull request scans the images it changes (ci.yml); this run catches what is published after a
-# merge: a new vulnerability, or a fix, in a package of a base image that nobody touched. Each image
-# is built here, from the sources of main, and read; nothing is pushed or published.
+# Weekly scan of the published images of every service for known vulnerabilities, with the database of
+# the day. A pull request scans the images it changes (ci.yml); this run reads what users pull from
+# GitHub Container Registry (images.yml publishes it) and catches what is found after a release: a new
+# vulnerability, or a fix, in a package of a base image that nobody touched. Nothing is pushed.
 # See docs/ci-cd.md and scripts/scan-image.sh.
 name: Image scan
 
@@ -9,6 +9,11 @@ on:
   schedule:
     - cron: "42 5 * * 1" # Mondays 05:42 UTC
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag of the published images to scan: edge (main), or a version such as 1.0.0"
+        required: true
+        default: edge
 
 permissions: {}
 
@@ -23,15 +28,21 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
+      packages: read # to pull the images, also while a package is still private
     strategy:
       fail-fast: false
       matrix:
         image: [api, worker, translator, mcp, web, connectors, postgres, proxy]
     env:
       IMAGE: ${{ matrix.image }}
+      TAG: ${{ inputs.tag || 'edge' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Build the image and scan it (fails on a high or critical vulnerability with a fix)
-        run: scripts/scan-image.sh "$IMAGE"
+      - name: Log in to GitHub Container Registry
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      - name: Pull the published image and scan it (fails on a high or critical vulnerability with a fix)
+        run: scripts/scan-image.sh "$IMAGE" "ghcr.io/imapanda/libredi-$IMAGE:$TAG"

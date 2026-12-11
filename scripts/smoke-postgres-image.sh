@@ -5,12 +5,19 @@
 # alone, for an architecture that Compose is not run on. Used by CI and by developers.
 #
 #   scripts/smoke-postgres-image.sh
+#
+# With LIBREDI_SMOKE_PREBUILT=1, it builds nothing and tests the image libredi/postgres:smoke that is
+# already there (images.yml builds it with Buildx, as for scripts/smoke-image.sh).
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 tag="libredi/postgres:smoke"
 
-docker build --tag "$tag" "$root/infra/postgres"
+if [ "${LIBREDI_SMOKE_PREBUILT:-}" = 1 ]; then
+  docker image inspect "$tag" >/dev/null
+else
+  docker build --tag "$tag" "$root/infra/postgres"
+fi
 
 # Not a secret: it protects a container that lives for a minute and publishes no port.
 password=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')

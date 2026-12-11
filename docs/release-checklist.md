@@ -40,8 +40,11 @@ the tag cannot be moved or deleted afterwards, so the checks come first.
 
 - [ ] The tag `vX.Y.Z` and the GitHub Release exist, with the notes.
 - [ ] `scripts/install.sh --version vX.Y.Z` on a fresh server installs the tagged version.
-- [ ] Container images, once they are published by the release (multi-architecture, signed, with
-      a software bill of materials), are pulled and started from the registry.
+- [ ] The run of `images.yml` for the tag is green: the eight images are on GitHub Container
+      Registry under `X.Y.Z` for amd64 and arm64, and
+      `gh attestation verify oci://ghcr.io/imapanda/libredi-api:X.Y.Z --repo imapanda/libredi`
+      passes ([CI/CD](ci-cd.md#verifying-an-image)). The first time, each package is set to public
+      by its owner ([why](ci-cd.md#visibility-of-the-packages)).
 - [ ] The release is announced in the discussions, with the upgrade notes.
 
 ## If something is wrong
