@@ -1,0 +1,231 @@
+import { createHash } from "node:crypto";
+import { cp, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import pg from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { migrate } from "./migrate.ts";
+import { freshDatabase, TEST_DATABASE_URL, type TestDatabase } from "./testing.ts";
+
+/*
+ * scripts/upgrade-checks/senders.sql, the check run before the upgrade that brings migration 0019
+ * (the worker refuses an inbound file whose sender is not one of its partner's identifiers). It
+ * runs on the database of the version upgraded from, so it is tried on the schema before 0019,
+ * then after it.
+ */
+
+const MIGRATIONS = fileURLToPath(new URL("../migrations/", import.meta.url));
+const CHECK = fileURLToPath(
+  new URL("../../../scripts/upgrade-checks/senders.sql", import.meta.url),
+);
+
+describe.skipIf(TEST_DATABASE_URL === "")("the pre-upgrade check of senders", () => {
+  let database: TestDatabase;
+  let pool: pg.Pool;
+  let before: string;
+  let made = 0;
+
+  const one = async <T extends Record<string, unknown>>(sql: string, values: unknown[] = []) =>
+    (await pool.query<T>(sql, values)).rows[0] as T;
+
+  const environment = async (key: string) =>
+    Number(
+      (
+        await one<{ id: number }>(
+          "INSERT INTO api.environments (key, name) VALUES ($1, $1) RETURNING id",
+          [key],
+        )
+      ).id,
+    );
+
+  const partner = async (env: number, name: string, identifiers: [string, string][] = []) => {
+    const id = (
+      await one<{ id: string }>(
+        "INSERT INTO api.partners (environment_id, name) VALUES ($1, $2) RETURNING id",
+        [env, name],
+      )
+    ).id;
+    for (const [value, qualifier] of identifiers) {
+      await pool.query(
+        "INSERT INTO api.partner_identifiers (environment_id, partner_id, scheme, qualifier, value) VALUES ($1, $2, 'edifact', $3, $4)",
+        [env, id, qualifier, value],
+      );
+    }
+    return id;
+  };
+
+  const flow = (env: number, partnerId: string, direction: "inbound" | "outbound") =>
+    pool.query(
+      "INSERT INTO api.flows (environment_id, partner_id, name, direction, message_type, message_version) VALUES ($1, $2, $3, $4, 'ORDERS', 'D96A')",
+      [env, partnerId, `flow ${made++}`, direction],
+    );
+
+  /** An inbound file of `daysAgo` days, with an interchange from each of `senders`. */
+  const file = async (
+    env: number,
+    partnerId: string | null,
+    senders: [string, string][],
+    daysAgo = 1,
+    endpointId: string | null = null,
+  ) => {
+    const sha = createHash("sha256").update(`upgrade check ${made++}`).digest();
+    await pool.query("INSERT INTO api.archive_objects (sha256, size) VALUES ($1, 1)", [sha]);
+    const id = (
+      await one<{ id: string }>(
+        `INSERT INTO api.messages (environment_id, direction, partner_id, endpoint_id, file_sha256, received_at)
+         VALUES ($1, 'inbound', $2, $3, $4, now() - make_interval(days => $5)) RETURNING id`,
+        [env, partnerId, endpointId, sha, daysAgo],
+      )
+    ).id;
+    for (const [position, [value, qualifier]] of senders.entries()) {
+      await pool.query(
+        "INSERT INTO api.interchanges (message_id, position, environment_id, direction, sender_id, sender_qualifier, recipient_id, control_reference) VALUES ($1, $2, $3, 'inbound', $4, $5, 'US', $6)",
+        [id, position + 1, env, value, qualifier, String(made++)],
+      );
+    }
+  };
+
+  const endpoint = async (env: number, name: string, partnerId: string | null) =>
+    (
+      await one<{ id: string }>(
+        "INSERT INTO api.endpoints (environment_id, partner_id, name, kind) VALUES ($1, $2, $3, 'sftp-folder') RETURNING id",
+        [env, partnerId, name],
+      )
+    ).id;
+
+  const check = async () => {
+    const sql = await readFile(CHECK, "utf8");
+    const client = await pool.connect();
+    try {
+      // As scripts/check-upgrade.sh runs it: in a transaction that may not write.
+      await client.query("BEGIN READ ONLY");
+      const { rows } = await client.query<Record<string, string>>(sql);
+      await client.query("ROLLBACK");
+      return rows.map((row) => [row["environment"], row["partner"], row["problem"], row["detail"]]);
+    } finally {
+      client.release();
+    }
+  };
+
+  beforeAll(async () => {
+    database = await freshDatabase();
+    // The schema of the version upgraded from: every migration before 0019.
+    before = await mkdtemp(join(tmpdir(), "libredi-before-0019-"));
+    for (const name of await readdir(MIGRATIONS)) {
+      if (name.endsWith(".sql") && name < "0019")
+        await cp(join(MIGRATIONS, name), join(before, name));
+    }
+    await migrate({ connection: database.url, directory: before });
+    pool = new pg.Pool({ connectionString: database.url, max: 2 });
+
+    const test = await environment("test");
+    const production = await environment("production");
+    // A: an inbound flow and no identifier.
+    await flow(test, await partner(test, "Partner A"), "inbound");
+    // B: one identifier, qualified 14. Its files say it, or another sender (twice lately, once
+    // long ago), or its value under another qualifier or none, or it in one interchange of two.
+    const b = await partner(test, "Partner B", [["5412345000013", "14"]]);
+    await file(test, b, [["5412345000013", "14"]]);
+    await file(test, b, [["OTHER", "ZZ"]]);
+    await file(test, b, [["OTHER", "ZZ"]], 10);
+    await file(test, b, [["OLD", "ZZ"]], 120);
+    await file(test, b, [["5412345000013", "ZZ"]]);
+    await file(test, b, [["5412345000013", ""]]);
+    await file(test, b, [
+      ["5412345000013", "14"],
+      ["TWO", "ZZ"],
+    ]);
+    // C: an identifier without qualifier matches the value under any qualifier, in its case only.
+    const c = await partner(production, "Partner C", [["C-ID", ""]]);
+    await file(production, c, [["C-ID", "ZZ"]]);
+    await file(production, c, [["c-id", "ZZ"]]);
+    // D: no identifier and an outbound flow: its acknowledgements come back.
+    await flow(test, await partner(test, "Partner D"), "outbound");
+    // E: no identifier and no flow, but files lately.
+    await file(test, await partner(test, "Partner E"), [["E-ID", ""]]);
+    // F: no identifier and an inbound flow, but no longer active: nothing comes from it.
+    const f = await partner(test, "Partner F");
+    await flow(test, f, "inbound");
+    await pool.query("UPDATE api.partners SET active = false WHERE id = $1", [f]);
+    // G: no identifier and only an endpoint.
+    await endpoint(test, "g-in", await partner(test, "Partner G"));
+    // H: no identifier and a flow that is disabled.
+    const h = await partner(test, "Partner H");
+    await flow(test, h, "inbound");
+    await pool.query("UPDATE api.flows SET enabled = false WHERE partner_id = $1", [h]);
+    // Files from no partner: posted to the api, or through an endpoint of the ERP.
+    await file(test, null, [["X", ""]]);
+    await file(test, null, []);
+    await file(production, null, [["Y", ""]], 1, await endpoint(production, "gateway", null));
+  });
+
+  afterAll(async () => {
+    await pool?.end();
+    await database?.drop();
+    if (before !== undefined) await rm(before, { recursive: true, force: true });
+  });
+
+  const NO_IDENTIFIERS = "add the identifier its interchanges give as sender (UNB)";
+  const EXPECTED = [
+    [
+      "production",
+      "",
+      "inbound files without a partner",
+      "1 files of the last 90 days, through endpoint gateway",
+    ],
+    [
+      "production",
+      "Partner C",
+      "a sender that is none of its identifiers",
+      "sender c-id (qualifier ZZ), in 1 files of the last 90 days",
+    ],
+    [
+      "test",
+      "",
+      "inbound files without a partner",
+      "2 files of the last 90 days, posted to the api without partnerId",
+    ],
+    ["test", "Partner A", "no identifiers", NO_IDENTIFIERS],
+    [
+      "test",
+      "Partner B",
+      "a sender that is none of its identifiers",
+      "sender 5412345000013 (qualifier ZZ), in 1 files of the last 90 days",
+    ],
+    [
+      "test",
+      "Partner B",
+      "a sender that is none of its identifiers",
+      "sender 5412345000013, in 1 files of the last 90 days",
+    ],
+    [
+      "test",
+      "Partner B",
+      "a sender that is none of its identifiers",
+      "sender OTHER (qualifier ZZ), in 2 files of the last 90 days",
+    ],
+    [
+      "test",
+      "Partner B",
+      "a sender that is none of its identifiers",
+      "sender TWO (qualifier ZZ), in 1 files of the last 90 days",
+    ],
+    ["test", "Partner D", "no identifiers", NO_IDENTIFIERS],
+    ["test", "Partner E", "no identifiers", NO_IDENTIFIERS],
+    ["test", "Partner G", "no identifiers", NO_IDENTIFIERS],
+  ];
+  // The order of the rows is the collation's: compared as a set.
+  const sorted = (rows: unknown[][]) => rows.map((row) => JSON.stringify(row)).sort();
+
+  it("lists, on the schema before 0019, what the worker will refuse after it", async () => {
+    expect(sorted(await check())).toEqual(sorted(EXPECTED));
+  });
+
+  // 0019 changes none of the tables the check reads: this keeps a later migration from doing so
+  // without the check being looked at again.
+  it("reads the same once the database is migrated to the latest version", async () => {
+    await migrate({ connection: database.url });
+    expect(sorted(await check())).toEqual(sorted(EXPECTED));
+  });
+});
