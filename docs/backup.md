@@ -55,10 +55,14 @@ bucket, object lock) is a second layer.
 
 ## Back up
 
+Run the scripts from the folder of the stack, as the user that owns the archive (`LIBREDI_UID` of
+`.env`, which the services run as), so that they read and write its objects; the archive is
+`LIBREDI_ARCHIVE_PATH` (`./data/archive` by default).
+
 ```bash
 scripts/backup.sh --recipients /etc/libredi/backup-recipients.txt \
   --sign-key /etc/libredi/backup-signing.key \
-  --out /backups/libredi-2030-10-15 --archive /var/lib/libredi/archive
+  --out /backups/libredi-2030-10-15 --archive ./data/archive
 ```
 
 The stack must be running. The script writes a new folder (by default
@@ -116,7 +120,7 @@ container: `docker rm -f $(docker ps -aq --filter label=org.libredi.verify-backu
 ```bash
 docker compose stop api worker connectors
 scripts/restore.sh /backups/libredi-2030-10-15 --signer ~/backup-signing.key.pub \
-  --identity ~/libredi-backup.key --archive /var/lib/libredi/archive --yes
+  --identity ~/libredi-backup.key --archive ./data/archive --yes
 docker compose up --wait
 ```
 
@@ -149,9 +153,9 @@ is wrong or done:
 ```cron
 MAILTO=ops@example.org
 # Every night: back up, then copy off the machine with your usual tool.
-15 2 * * * cd /srv/libredi && scripts/backup.sh --recipients /etc/libredi/backup-recipients.txt --sign-key /etc/libredi/backup-signing.key --out /backups/libredi-$(date +\%F) --archive /var/lib/libredi/archive --metrics /var/lib/node_exporter/textfile >/dev/null
+15 2 * * * cd /srv/libredi && scripts/backup.sh --recipients /etc/libredi/backup-recipients.txt --sign-key /etc/libredi/backup-signing.key --out /backups/libredi-$(date +\%F) --archive ./data/archive --metrics /var/lib/node_exporter/textfile >/dev/null
 # Every 10 minutes: how full the volumes are.
-*/10 * * * * cd /srv/libredi && scripts/check-storage.sh --archive /var/lib/libredi/archive --backups /backups --metrics /var/lib/node_exporter/textfile
+*/10 * * * * cd /srv/libredi && scripts/check-storage.sh --archive ./data/archive --backups /backups --metrics /var/lib/node_exporter/textfile
 ```
 
 And, every week, **on the machine that holds the private key** (with a clone of Libredi for the

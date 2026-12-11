@@ -52,10 +52,6 @@ if [ -n "$metrics" ]; then
   [ -d "$metrics" ] && [ -w "$metrics" ] || fail "cannot write in the metrics folder $metrics"
 fi
 
-# The image of the stack's PostgreSQL; the stack's .env is not needed to name or build it.
-compose() {
-  POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-unused}" docker compose --file "$repo/compose.yaml" "$@"
-}
 
 umask 077
 work=$(mktemp -d)
@@ -101,8 +97,13 @@ else
 fi
 (cd "$backup" && sha256sum --check --quiet SHA256SUMS) || fail "the checksums do not match: the backup is damaged"
 
-image=$(compose config --images postgres)
-docker image inspect "$image" >/dev/null 2>&1 || compose build --quiet postgres >&2
+# The image of the stack's PostgreSQL when this machine runs the stack; elsewhere (no .env, no
+# stack), the same image built from infra/postgres.
+if ! image=$(docker compose --file "$repo/compose.yaml" config --images postgres 2>/dev/null) ||
+  ! docker image inspect "$image" >/dev/null 2>&1; then
+  image=libredi-postgres:verify-backup
+  docker build --quiet --tag "$image" "$repo/infra/postgres" >/dev/null
+fi
 
 # Writes a file of the backup on its output, decrypted with age when the backup is encrypted (as in
 # scripts/restore.sh). A step of a pipeline that fails is written to $work/failed.

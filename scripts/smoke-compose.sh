@@ -1,7 +1,8 @@
 #!/bin/sh
 # Starts the whole stack with three workers and checks the acceptance criteria:
 # everything healthy, no service port on the host, routes through the proxy, network
-# isolation, pgmq working, an encrypted backup checked and restored.
+# isolation, pgmq working, the services on PostgreSQL with their login roles, an encrypted backup
+# checked and restored.
 # Runs in its own Compose project, so it never touches a developer's data.
 #
 #   scripts/smoke-compose.sh            (WORKERS=5 LIBREDI_PORT=18081 to change the defaults)
@@ -19,6 +20,21 @@ export SFTPGO_DB_PASSWORD="${SFTPGO_DB_PASSWORD:-$(head -c 16 /dev/urandom | od 
 workers="${WORKERS:-3}"
 base="http://127.0.0.1:$LIBREDI_PORT"
 
+# What scripts/init-env.sh prepares for an installation, in a folder of this run: the passwords of
+# the services' login roles, the user the services run as, the archive and the configuration.
+random() { head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
+run=$(mktemp -d "${TMPDIR:-/tmp}/libredi-smoke.XXXXXX")
+export LIBREDI_API_DB_PASSWORD LIBREDI_WORKER_DB_PASSWORD LIBREDI_CONNECTORS_DB_PASSWORD
+LIBREDI_API_DB_PASSWORD=$(random)
+LIBREDI_WORKER_DB_PASSWORD=$(random)
+LIBREDI_CONNECTORS_DB_PASSWORD=$(random)
+export LIBREDI_UID LIBREDI_GID LIBREDI_ARCHIVE_PATH="$run/archive" LIBREDI_CONFIG_PATH="$run/config"
+LIBREDI_UID=$(id -u)
+LIBREDI_GID=$(id -g)
+mkdir -p "$run/archive" "$run/config/connectors" "$run/config/secrets" "$run/config/flows" \
+  "$run/config/registries"
+cp services/connectors/connectors.compose.json "$run/config/connectors/connectors.json"
+
 cleanup() {
   status=$?
   if [ "$status" -ne 0 ]; then
@@ -26,6 +42,7 @@ cleanup() {
     docker compose logs --no-color --tail 40 >&2 || true
   fi
   docker compose down --volumes --remove-orphans >/dev/null 2>&1 || true
+  rm -rf "$run"
   exit "$status"
 }
 trap cleanup EXIT
@@ -130,6 +147,30 @@ SQL
 )
 echo "$queued" | grep -qx world || fail "pgmq did not return the message it was sent: $queued"
 
+# The one-shot migrate service applied the migrations and gave each service its login role: the
+# api, the workers and the connectors are connected to PostgreSQL, each as its own role. The api
+# connects when it needs to: a well-formed token it does not know makes it look in its database,
+# and must get 401, not 500.
+[ "$(docker compose ps --all --format json migrate | jq -rs 'flatten | .[0].ExitCode')" = 0 ] ||
+  fail "the migrate service did not end with exit code 0"
+unknown_token="libredi_0123456789abcdef_$(printf '%043d' 0)"
+expected="libredi_api_login libredi_connectors_login libredi_worker_login"
+logins=""
+tries=0
+while [ "$tries" -lt 15 ]; do
+  code=$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 5 \
+    --header "Authorization: Bearer $unknown_token" "$base/api/messages")
+  [ "$code" = 401 ] || fail "the api answered $code to an unknown token, expected 401"
+  logins=$(docker compose exec -T postgres psql --username=libredi --dbname=libredi \
+    --tuples-only --no-align --quiet --command="select string_agg(distinct usename, ' ' order by usename)
+      from pg_stat_activity where usename like 'libredi\\_%\\_login'")
+  [ "$logins" = "$expected" ] && break
+  tries=$((tries + 1))
+  sleep 1
+done
+[ "$logins" = "$expected" ] ||
+  fail "expected the api, the connectors and the worker connected with their login roles, got: $logins"
+
 # Backup, check and restore: a table and an archive object survive their loss. The backup is
 # encrypted to a key of this run only, made with the age of the PostgreSQL image, and signed with
 # an SSH key of this run.
@@ -158,6 +199,8 @@ scripts/verify-backup.sh "$saved/backup" --signer "$saved/key/sign.pub" \
   fail "scripts/verify-backup.sh failed"
 psql_smoke --command="drop table smoke_backup;"
 rm "$object"
+# As docs/backup.md says: the services that write stop during a restore.
+docker compose stop api worker connectors >/dev/null 2>&1
 scripts/restore.sh "$saved/backup" --signer "$saved/key/sign.pub" \
   --identity "$saved/key/identity.txt" --archive "$saved/archive" --yes >/dev/null ||
   fail "scripts/restore.sh failed"
@@ -166,4 +209,4 @@ scripts/restore.sh "$saved/backup" --signer "$saved/key/sign.pub" \
 [ "$(cat "$object")" = 'UNB+UNOA:3' ] || fail "the restored archive lacks its object"
 chmod -R u+w "$saved" && rm -r "$saved"
 
-echo "OK: $workers workers healthy, no service port on the host, routes, isolation, pgmq, encrypted backup checked and restored"
+echo "OK: $workers workers healthy, no service port on the host, routes, isolation, pgmq, login roles, encrypted backup checked and restored"

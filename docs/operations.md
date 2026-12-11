@@ -185,7 +185,7 @@ On `main` (#270, encrypted and checked since #402). Full reference, with the cro
 ```bash
 scripts/backup.sh --recipients /etc/libredi/backup-recipients.txt \
   --sign-key /etc/libredi/backup-signing.key \
-  --out /backups/libredi-$(date +%F) --archive /var/lib/libredi/archive
+  --out /backups/libredi-$(date +%F) --archive ./data/archive
 scripts/verify-backup.sh /backups/libredi-2030-10-15 --signer ~/backup-signing.key.pub \
   --identity ~/libredi-backup.key
 ```
@@ -203,7 +203,7 @@ scripts/verify-backup.sh /backups/libredi-2030-10-15 --signer ~/backup-signing.k
   ```bash
   docker compose stop api worker connectors
   scripts/restore.sh /backups/libredi-2030-10-15 --signer ~/backup-signing.key.pub \
-    --identity ~/libredi-backup.key --archive /var/lib/libredi/archive --yes
+    --identity ~/libredi-backup.key --archive ./data/archive --yes
   docker compose up --wait
   ```
 
@@ -217,10 +217,10 @@ database, the archive folder and the backup target, in space and in files (inode
 one is past 80 % or 90 % ([backup alerts](backup.md#alerts)).
 
 ```bash
-scripts/check-storage.sh --archive /var/lib/libredi/archive --backups /backups --verbose
+scripts/check-storage.sh --archive ./data/archive --backups /backups --verbose
 docker compose exec postgres psql -U libredi -d libredi -c "SELECT pg_size_pretty(pg_database_size('libredi'));"
 docker compose exec postgres psql -U libredi -d libredi -c "SELECT relid::regclass, pg_size_pretty(pg_total_relation_size(relid)) FROM pg_stat_user_tables ORDER BY pg_total_relation_size(relid) DESC LIMIT 10;"
-du -sh /var/lib/libredi/archive /backups
+du -sh ./data/archive /backups
 docker system df
 ```
 
@@ -240,8 +240,11 @@ Docker's own files (images, build cache, logs of the containers) share the disk 
 On `main`: [upgrades and migrations](upgrades.md) (#272) has the policy and the steps.
 
 ```bash
-scripts/backup.sh --out /backups/libredi-before-upgrade --archive /var/lib/libredi/archive
+scripts/backup.sh --recipients /etc/libredi/backup-recipients.txt \
+  --sign-key /etc/libredi/backup-signing.key --out /backups/libredi-before-upgrade \
+  --archive ./data/archive
 git fetch --tags && git checkout v<version>
+scripts/init-env.sh                                  # adds the settings the new version needs
 docker compose up --build --wait
 docker compose ps
 ```
