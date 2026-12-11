@@ -10,6 +10,7 @@ an answer given in a discussion helps the next person with the same question.
 | Ask about a partner's format or share a mapping | [Discussions, Partner formats & mappings](https://github.com/imapanda/libredi/discussions/categories/partner-formats-mappings) |
 | Report a bug                                    | [A new issue](https://github.com/imapanda/libredi/issues/new/choose)                                                           |
 | Report a security vulnerability                 | The [security policy](SECURITY.md), privately: never in a public issue or discussion                                           |
+| Report a code of conduct problem                | The [code of conduct](CODE_OF_CONDUCT.md#reporting-an-issue), privately                                                        |
 | Propose a change or a fix                       | [CONTRIBUTING.md](CONTRIBUTING.md)                                                                                             |
 
 ## Before you ask
