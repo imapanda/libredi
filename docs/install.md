@@ -120,7 +120,28 @@ docker compose up --wait --scale worker=3 --scale translator=2
 docker compose down                                     # stop; the data volume stays
 ```
 
-To update: `git pull`, then `docker compose up --build --wait`.
+To update: `git pull`, `scripts/init-env.sh` (it adds the settings a new version needs; until then
+`docker compose` refuses to run), then `docker compose up --build --wait`.
+
+### Configuration and data
+
+`scripts/init-env.sh` writes to `.env` the passwords of the services' login roles
+(`LIBREDI_API_DB_PASSWORD`, `LIBREDI_WORKER_DB_PASSWORD`, `LIBREDI_CONNECTORS_DB_PASSWORD`: 16 to
+128 letters, digits, `.`, `_`, `~` or `-`; keep them random) and the user they run as
+(`LIBREDI_UID`, `LIBREDI_GID`, never root), and creates two folders, which Git ignores:
+
+- **The archive**, `LIBREDI_ARCHIVE_PATH` (`./data/archive`): every file received and sent, shared
+  by the api, the worker, the translator and the connectors, which run as its owner. Back it up
+  with the database (`scripts/backup.sh --archive ./data/archive`).
+- **The configuration**, `LIBREDI_CONFIG_PATH` (`./config`), read-only for the services:
+  `connectors/connectors.json` and `secrets/` for the connectors
+  ([connectors](connectors.md#in-compose)); `flows/` and `registries/` for the worker, with
+  `LIBREDI_FLOW_FOLDERS` mapping the id of each flow to its folder (`1=orders-to-csv`).
+
+At each `docker compose up`, the one-shot `migrate` service runs first: it applies the missing
+migrations, then creates the login role of each service (`libredi_api_login`...) or sets its
+password again from `.env`. It is the only container with the database owner's password; the
+services start once it has succeeded (`docker compose logs migrate` says why when it fails).
 
 ### Reaching it from another machine
 

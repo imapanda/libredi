@@ -37,6 +37,24 @@ func TestTheExampleConfigurationIsValid(t *testing.T) {
 	}
 }
 
+// scripts/init-env.sh copies connectors.compose.json into the configuration folder of a new
+// Compose installation: the connectors must start with it, before any endpoint is added.
+func TestTheComposeConfigurationIsValidAndDeliversWithoutEndpoints(t *testing.T) {
+	cfg, err := Load(filepath.Join("..", "..", "connectors.compose.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Database.IsZero() || cfg.Deliver == nil {
+		t.Error("the Compose configuration must take transport.deliver jobs from the database")
+	}
+	if cfg.ArchiveDir != "/var/lib/libredi/archive" {
+		t.Errorf("archiveDir = %q, not the folder compose.yaml mounts", cfg.ArchiveDir)
+	}
+	if len(cfg.Endpoints) != 0 || cfg.Intake != nil {
+		t.Error("the Compose configuration has no endpoint, so it needs no intake token")
+	}
+}
+
 func TestLoadReportsMistakes(t *testing.T) {
 	cases := map[string]string{
 		"unknown key":            `{"archiveDir":"/a","endpoints":[],"archive_dir":"/b"}`,
