@@ -16,13 +16,17 @@ import type {
 } from "../messages/ports.ts";
 import {
   ContentTaken,
+  HISTORY_LIMITS,
   IdempotencyKeyTaken,
   type MessageFilter,
+  type MessageHistory,
   type MessageRepository,
   type MessageState,
   type ReplayRecord,
   ReplayRefused,
+  type StoredIssue,
   type StoredMessage,
+  type StoredOutput,
 } from "../messages/repository.ts";
 import { PgConfigurationRepository } from "./configuration.ts";
 
@@ -316,6 +320,186 @@ export class PgMessageRepository implements MessageRepository {
     const sql = `${SELECT} WHERE ${where.join(" AND ")} ORDER BY m.id DESC LIMIT ${limit}`;
     return (await this.#pool.query<MessageRow>(sql, values)).rows.map(toMessage);
   }
+
+  /**
+   * Reads what the worker recorded of a message (#122): api.transitions, the error of
+   * api.messages, api.documents (migration 0015), api.outputs and their files, and the messages
+   * that replay it. Five small queries on the indexes of message_id, none of them a scan.
+   */
+  async history(id: string): Promise<MessageHistory | undefined> {
+    const [message] = (
+      await this.#pool.query<{ error: unknown }>("SELECT error FROM api.messages WHERE id = $1", [
+        id,
+      ])
+    ).rows;
+    if (message === undefined) return undefined;
+    const transitions = (
+      await this.#pool.query<{
+        from_state: MessageState;
+        to_state: MessageState;
+        at: Date;
+        component: string;
+        flow_id: string | null;
+        mapping_version_ids: string[] | null;
+        detail: unknown;
+      }>(
+        `SELECT from_state, to_state, at, component, flow_id::text AS flow_id,
+            mapping_version_ids::text[] AS mapping_version_ids, detail
+          FROM api.transitions WHERE message_id = $1 ORDER BY id LIMIT $2`,
+        [id, HISTORY_LIMITS.transitions + 1],
+      )
+    ).rows;
+    const documents = (
+      await this.#pool.query<{
+        position: number;
+        reference: string | null;
+        message_type: string | null;
+        message_version: string | null;
+        edifact_sha256: string | null;
+        edifact_size: string | null;
+        canonical_sha256: string | null;
+        canonical_size: string | null;
+      }>(
+        `SELECT d.position, d.reference, d.message_type, d.message_version,
+            encode(d.edifact_sha256, 'hex') AS edifact_sha256, ea.size::text AS edifact_size,
+            encode(d.canonical_sha256, 'hex') AS canonical_sha256, ca.size::text AS canonical_size
+          FROM api.documents d
+          LEFT JOIN api.archive_objects ea ON ea.sha256 = d.edifact_sha256
+          LEFT JOIN api.archive_objects ca ON ca.sha256 = d.canonical_sha256
+          WHERE d.message_id = $1 ORDER BY d.position LIMIT $2`,
+        [id, HISTORY_LIMITS.documents],
+      )
+    ).rows;
+    const files = (
+      await this.#pool.query<{
+        version: number;
+        created_at: Date;
+        file_name: string;
+        sha256: string;
+        size: string;
+        delivered_at: Date | null;
+      }>(
+        `SELECT o.version, o.created_at, f.file_name, encode(f.sha256, 'hex') AS sha256,
+            a.size::text AS size, f.delivered_at
+          FROM api.outputs o
+          JOIN api.output_files f ON f.output_id = o.id
+          JOIN api.archive_objects a ON a.sha256 = f.sha256
+          WHERE o.message_id = $1 ORDER BY o.version, f.file_name LIMIT $2`,
+        [id, HISTORY_LIMITS.outputFiles],
+      )
+    ).rows;
+    const replays = (
+      await this.#pool.query<{ id: string; state: MessageState; received_at: Date }>(
+        `SELECT id, state, received_at FROM api.messages WHERE replay_of = $1
+          ORDER BY id DESC LIMIT $2`,
+        [id, HISTORY_LIMITS.replays],
+      )
+    ).rows;
+    const outputs: StoredOutput[] = [];
+    for (const file of files) {
+      let output = outputs.at(-1);
+      if (output?.version !== file.version) {
+        output = { version: file.version, createdAt: new Date(file.created_at), files: [] };
+        outputs.push(output);
+      }
+      (output.files as StoredOutput["files"][number][]).push({
+        fileName: file.file_name,
+        sha256: file.sha256,
+        size: Number(file.size),
+        deliveredAt: file.delivered_at === null ? null : new Date(file.delivered_at),
+      });
+    }
+    const archived = (sha256: string | null, size: string | null) =>
+      sha256 === null ? null : { sha256, size: Number(size ?? 0) };
+    return {
+      error: storedError(message.error),
+      transitions: transitions.slice(0, HISTORY_LIMITS.transitions).map((row) => {
+        const detail = jsonObject(row.detail);
+        return {
+          from: row.from_state,
+          to: row.to_state,
+          at: new Date(row.at),
+          component: row.component,
+          flowId: row.flow_id,
+          // The worker names the versions it ran in the detail (`orders-in@3`) when they are not
+          // ids of api.mapping_versions.
+          mappingVersions: row.mapping_version_ids ?? strings(detail?.["mappingVersions"]),
+          error: codeAndMessage(detail?.["error"]),
+        };
+      }),
+      transitionsTruncated: transitions.length > HISTORY_LIMITS.transitions,
+      documents: documents.map((row) => ({
+        position: row.position,
+        reference: row.reference,
+        messageType: row.message_type,
+        messageVersion: row.message_version,
+        edifact: archived(row.edifact_sha256, row.edifact_size),
+        canonical: archived(row.canonical_sha256, row.canonical_size),
+      })),
+      outputs,
+      replays: replays.map((row) => ({
+        id: row.id,
+        state: row.state,
+        receivedAt: new Date(row.received_at),
+      })),
+    };
+  }
+}
+
+/*
+ * The jsonb the worker writes (api.messages.error, api.transitions.detail), read defensively: a
+ * value of another shape is left out rather than failing the page that shows it.
+ */
+
+const jsonObject = (value: unknown): Record<string, unknown> | undefined =>
+  value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+
+const strings = (value: unknown): string[] =>
+  Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+
+const text = (value: unknown): string | null => (typeof value === "string" ? value : null);
+
+const count = (value: unknown, min: number): number | null =>
+  Number.isSafeInteger(value) && (value as number) >= min ? (value as number) : null;
+
+function codeAndMessage(value: unknown): { code: string; message: string } | null {
+  const object = jsonObject(value);
+  const code = text(object?.["code"]);
+  const message = text(object?.["message"]);
+  return code === null || message === null ? null : { code, message };
+}
+
+function storedIssue(value: unknown): StoredIssue | undefined {
+  const issue = jsonObject(value);
+  const offset = count(issue?.["offset"], 0);
+  const severity = issue?.["severity"];
+  const known = codeAndMessage(issue);
+  if (issue === undefined || known === null || offset === null) return undefined;
+  if (severity !== "error" && severity !== "warning") return undefined;
+  return {
+    ...known,
+    severity,
+    expected: text(issue["expected"]),
+    found: text(issue["found"]),
+    tag: text(issue["tag"]),
+    element: count(issue["element"], 1),
+    component: count(issue["component"], 1),
+    offset,
+  };
+}
+
+function storedError(value: unknown): MessageHistory["error"] {
+  const known = codeAndMessage(value);
+  if (known === null) return null;
+  const error = jsonObject(value);
+  const issues = Array.isArray(error?.["issues"]) ? (error["issues"] as unknown[]) : [];
+  return {
+    ...known,
+    issues: issues.map(storedIssue).filter((issue) => issue !== undefined),
+    issueCount: count(error?.["issueCount"], 0),
+  };
 }
 
 /**
