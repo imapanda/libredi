@@ -1,0 +1,61 @@
+import type { DetailMessages } from "./messages.ts";
+
+export const detailFr: DetailMessages = {
+  "detail.tabs": "Vues du message",
+  "detail.tab.timeline": "Ce qui s’est passé",
+  "detail.tab.raw": "Fichier tel que reçu",
+  "detail.tab.documents": "Documents",
+  "detail.tab.outputs": "Sorties",
+  "detail.history.loading": "Chargement de ce qui est arrivé au message…",
+  "detail.history.error": "Ce qui est arrivé au message n’a pas pu être chargé.",
+  "detail.failure.title": "Pourquoi il a échoué",
+  "detail.failure.code": "Code",
+  "detail.failure.where": "Voir où dans le fichier",
+  "detail.replays": "Rejoué comme",
+  "detail.event.received": "Reçu.",
+  "detail.event.duplicate": "Enregistré comme doublon : non traité.",
+  "detail.event.from": "depuis {state}",
+  "detail.event.by": "par le service {component}",
+  "detail.event.versions": "Versions de mapping : {versions}.",
+  "detail.event.output": "Sortie {version} écrite : {files}.",
+  "detail.event.delivered": "Fichier {file} livré.",
+  "detail.event.replayed": "Rejoué comme un nouveau message :",
+  "detail.timeline.waiting": "Le worker n’a pas encore traité le message.",
+  "detail.timeline.truncated":
+    "Seuls les {count} premiers passages sont affichés : le message en a d’autres, dans la base de données.",
+  "detail.worker.scope":
+    "Trouvés par le worker, avec les règles du flux, quand il a traité le message.",
+  "detail.documents.none":
+    "Aucun document enregistré pour l’instant : ils apparaissent une fois le fichier lu par le worker.",
+  "detail.documents.intro":
+    "Chaque document du fichier sous ses deux formes, côte à côte : ouvrez-en un pour le charger.",
+  "detail.documents.heading": "Document {position}",
+  "detail.documents.edifactIn": "Message EDIFACT, lu dans le fichier",
+  "detail.documents.canonicalIn": "Document canonique, donné par les mappings",
+  "detail.documents.canonicalOut": "Document canonique, lu dans le fichier de l’ERP",
+  "detail.documents.edifactOut": "Message EDIFACT, écrit par les mappings",
+  "detail.documents.reference": "référence {reference}",
+  "detail.documents.missing":
+    "Non enregistré : l’étape qui le produit n’a pas tourné ou n’a pas abouti.",
+  "detail.documents.loading": "Chargement du document…",
+  "detail.documents.error": "Le document n’a pas pu être chargé.",
+  "detail.documents.notJson": "Ce document n’est pas du JSON : il est affiché comme texte.",
+  "detail.download": "Télécharger {name}",
+  "detail.outputs.none":
+    "Pas encore de sortie : les fichiers apparaissent une fois les mappings exécutés.",
+  "detail.outputs.heading": "Sortie {version}, écrite le {date}",
+  "detail.outputs.file": "Fichier",
+  "detail.outputs.size": "Taille",
+  "detail.outputs.delivered": "Livré",
+  "detail.outputs.notDelivered": "Pas encore",
+  "detail.outputs.actions": "Actions",
+  "detail.outputs.show": "Afficher {name}",
+  "detail.outputs.hide": "Masquer {name}",
+  "detail.outputs.loading": "Chargement du fichier…",
+  "detail.outputs.error": "Le fichier n’a pas pu être chargé.",
+  "detail.text.truncated":
+    "Seuls les {count} premiers caractères sont affichés : téléchargez le fichier pour le voir en entier.",
+  "detail.tree.label": "{name}, en arbre",
+  "detail.tree.tooLarge":
+    "La suite n’est pas affichée ici : téléchargez le document pour le voir en entier.",
+};

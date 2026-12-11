@@ -1,3 +1,50 @@
 # Reviewers requested automatically on each pull request.
 # Add owners per directory as the team grows; the last matching rule wins.
 * @imapanda
+
+# Sensitive paths: a change to one of them always needs a maintainer's review, whoever wrote it
+# (CONTRIBUTING.md, "Pull requests from outside"). They stay at the end of the file, so that an
+# owner added above for a whole directory never takes them over. Keep the list in step with
+# CONTRIBUTING.md.
+
+# What runs in CI and on the release: workflows, their scripts, Dependabot, these owners, the
+# release configuration and the Node.js version that CI and the images use.
+/.github/ @imapanda
+/release-please-config.json @imapanda
+/.release-please-manifest.json @imapanda
+/.nvmrc @imapanda
+
+# What is built into the images and how they run.
+Dockerfile @imapanda
+.dockerignore @imapanda
+/compose.yaml @imapanda
+/infra/ @imapanda
+
+# Dependencies: manifests and lockfiles, npm and Go.
+package.json @imapanda
+pnpm-lock.yaml @imapanda
+/pnpm-workspace.yaml @imapanda
+go.mod @imapanda
+go.sum @imapanda
+
+# The database schema: one migration at a time, never edited once released.
+/packages/db/migrations/ @imapanda
+
+# Secrets, tokens and access control.
+/packages/secrets/ @imapanda
+/contracts/secrets/ @imapanda
+/services/api/src/auth/ @imapanda
+/services/connectors/internal/secret/ @imapanda
+/services/connectors/internal/email/auth.go @imapanda
+/.env.example @imapanda
+
+# Scripts: some run on an operator's server with its secrets (install, environment, tokens,
+# backups), others are gates of CI (pins, image scan, end to end).
+/scripts/ @imapanda
+
+# Licence, policies and the rules of the project.
+/LICENSE @imapanda
+/SECURITY.md @imapanda
+/GOVERNANCE.md @imapanda
+/CODE_OF_CONDUCT.md @imapanda
+/CONTRIBUTING.md @imapanda
