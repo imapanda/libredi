@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -71,31 +73,46 @@ func TestConsumerCompletesADeliveredJobAgainWithTheSameClaim(t *testing.T) {
 	}
 }
 
+// logged is a logger whose lines a test can wait for.
+func logged(buf *safeBuffer) func(*Options) {
+	return func(o *Options) {
+		fastCompletion(o)
+		o.Logger = slog.New(slog.NewJSONHandler(buf, nil))
+	}
+}
+
 // The retries end when the claim is lost: another replica has the job, and it is its turn.
 func TestConsumerStopsCompletingWhenTheClaimIsLost(t *testing.T) {
 	q := &unreliable{Memory: &Memory{}}
 	q.down.Store(true)
+	defer q.down.Store(false)
 	send(t, q, `{}`)
-	c := consumer(t, q, func(context.Context, ClaimedJob, JobContext) error { return nil }, fastCompletion)
+	var buf safeBuffer
+	c := consumer(t, q, func(context.Context, ClaimedJob, JobContext) error { return nil }, logged(&buf))
 	c.Start()
 	defer c.Stop(time.Second)
 	eventually(t, "a few completion attempts", func() bool { return q.completes.Load() >= 3 })
 	q.lost.Store(true)
-	time.Sleep(50 * time.Millisecond) // the heartbeat sees the loss
+	eventually(t, "the completion given up", func() bool {
+		return strings.Contains(buf.String(), "job done but not completed, and its lease is lost")
+	})
 	before := q.completes.Load()
-	time.Sleep(100 * time.Millisecond)
+	time.Sleep(50 * time.Millisecond)
 	if after := q.completes.Load(); after != before {
 		t.Fatalf("Complete called %d more times after the claim was lost", after-before)
 	}
 }
 
 // A stopping consumer does not give back a job it delivered and could not complete yet: the job
-// would be sent again at once by another replica. It is left to its lease.
+// would be sent again at once by another replica. It is left to its lease, and the completion
+// gives up once Stop has returned.
 func TestStopDoesNotGiveBackADeliveredJob(t *testing.T) {
 	q := &unreliable{Memory: &Memory{}}
 	q.down.Store(true)
+	defer q.down.Store(false)
 	send(t, q, `{}`)
-	c := consumer(t, q, func(context.Context, ClaimedJob, JobContext) error { return nil }, fastCompletion)
+	var buf safeBuffer
+	c := consumer(t, q, func(context.Context, ClaimedJob, JobContext) error { return nil }, logged(&buf))
 	c.Start()
 	eventually(t, "a completion attempt", func() bool { return q.completes.Load() >= 1 })
 	report := c.Stop(50 * time.Millisecond)
@@ -105,4 +122,27 @@ func TestStopDoesNotGiveBackADeliveredJob(t *testing.T) {
 	if jobs, _ := q.Claim(t.Context(), "deliver", 5, time.Second); len(jobs) != 0 {
 		t.Fatalf("the delivered job is ready again: %+v", jobs)
 	}
+	eventually(t, "the completion given up", func() bool {
+		return strings.Contains(buf.String(), "job done but not completed, and the consumer has stopped")
+	})
+}
+
+// Without a heartbeat nothing keeps the lease: the completion is tried until the lease it was
+// claimed with runs out, not for ever.
+func TestCompletionWithoutAHeartbeatEndsWithTheLease(t *testing.T) {
+	q := &unreliable{Memory: &Memory{}}
+	q.down.Store(true)
+	defer q.down.Store(false)
+	send(t, q, `{}`)
+	var buf safeBuffer
+	c := consumer(t, q, func(context.Context, ClaimedJob, JobContext) error { return nil }, func(o *Options) {
+		logged(&buf)(o)
+		o.Heartbeat = -1
+		o.Lease = 100 * time.Millisecond
+	})
+	c.Start()
+	defer c.Stop(time.Second)
+	eventually(t, "the completion given up", func() bool {
+		return strings.Contains(buf.String(), "job done but not completed, and its lease has run out")
+	})
 }

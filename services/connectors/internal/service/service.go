@@ -489,7 +489,8 @@ func (s *Service) Run(ctx context.Context, grace time.Duration) {
 	<-ctx.Done()
 	if s.consumer != nil {
 		report := s.consumer.Stop(grace)
-		s.log.Info("jobs stopped", "finished", report.Finished, "released", report.Released)
+		s.log.Info("jobs stopped", "finished", report.Finished, "released", report.Released,
+			"completing", report.Completing)
 	}
 	wg.Wait()
 	s.Close()
