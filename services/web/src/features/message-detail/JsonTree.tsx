@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import { useDetailText } from "./messages.ts";
 
 /** One entry of a JSON document as the tree shows it. */
@@ -88,7 +89,7 @@ function Node({ node, depth }: { node: TreeNode; depth: number }) {
  */
 export function JsonTree({ value, name }: { value: unknown; name: string }) {
   const dt = useDetailText();
-  const { nodes, truncated } = treeOf(value);
+  const { nodes, truncated } = useMemo(() => treeOf(value), [value]);
   return (
     <>
       <ul className="json-tree" aria-label={dt("detail.tree.label", { name })}>

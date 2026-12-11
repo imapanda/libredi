@@ -1,6 +1,6 @@
 import type { Components } from "@libredi/contracts/api";
 import { useQuery } from "@tanstack/react-query";
-import { useId, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { saveBytes } from "../../download.ts";
 import { decodeFile } from "../../segments.ts";
 import { useSession } from "../../session.tsx";
@@ -51,7 +51,10 @@ function DocumentForm({
     staleTime: Number.POSITIVE_INFINITY,
   });
   const name = `${message.id}-${document.position}.${form}.json`;
-  const read = content.data === undefined ? undefined : readDocument(content.data);
+  const read = useMemo(
+    () => (content.data === undefined ? undefined : readDocument(content.data)),
+    [content.data],
+  );
   return (
     <section aria-labelledby={`${id}-title`} className="document-form">
       <h3 id={`${id}-title`}>{title}</h3>
@@ -95,6 +98,8 @@ function DocumentItem({
 }) {
   const dt = useDetailText();
   const [open, setOpen] = useState(initiallyOpen);
+  // Once opened, kept: closing and opening again keeps what was unfolded in its trees.
+  const [opened, setOpened] = useState(initiallyOpen);
   const about = [
     [document.messageType, document.messageVersion].filter((part) => part !== null).join(" "),
     document.reference === null
@@ -103,13 +108,19 @@ function DocumentItem({
   ].filter((part) => part !== "");
   return (
     <li>
-      <details open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <details
+        open={open}
+        onToggle={(event) => {
+          setOpen(event.currentTarget.open);
+          if (event.currentTarget.open) setOpened(true);
+        }}
+      >
         <summary>
           {dt("detail.documents.heading", { position: String(document.position) })}
           {about.length > 0 && ` (${about.join(", ")})`}
         </summary>
         {/* Loaded once opened: a file can have hundreds of documents. */}
-        {open && (
+        {opened && (
           <div className="side-by-side">
             {forms.map(([form, title]) => (
               <DocumentForm

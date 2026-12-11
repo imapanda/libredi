@@ -205,7 +205,12 @@ export interface MessageHistory {
 }
 
 /** The most a history holds: a message with more is one to look at in the database. */
-export const HISTORY_LIMITS = { transitions: 500, documents: 1000, replays: 100 } as const;
+export const HISTORY_LIMITS = {
+  transitions: 500,
+  documents: 1000,
+  outputFiles: 1000,
+  replays: 100,
+} as const;
 
 /** What the worker would have recorded, for the in-memory repository (tests, no database). */
 export type RecordedHistory = Partial<Omit<MessageHistory, "replays" | "transitionsTruncated">>;

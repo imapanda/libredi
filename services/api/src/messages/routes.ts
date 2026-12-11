@@ -225,7 +225,7 @@ export function registerMessageRoutes(
       },
     },
     async (request, reply) => {
-      const message = await intake.get(request.params.id);
+      const message = await found(intake, request.params.id);
       const history =
         message === undefined || !visible(request, message.environment)
           ? undefined
@@ -247,21 +247,21 @@ export function registerMessageRoutes(
       },
     },
     async (request, reply) => {
-      const message = await intake.get(request.params.id);
-      const found =
+      const message = await found(intake, request.params.id);
+      const file =
         message === undefined || !visible(request, message.environment)
           ? undefined
           : await intake.file(message.id, request.params.sha256);
-      if (found === undefined) {
+      if (file === undefined) {
         return sendProblem(request, reply, 404, {
           detail: "This message has no document or output file with this SHA-256.",
         });
       }
       return reply
         .type("application/octet-stream")
-        .header("content-disposition", attachment(found.name))
+        .header("content-disposition", attachment(file.name))
         .header("cache-control", "private, no-store")
-        .send(Buffer.from(found.bytes));
+        .send(Buffer.from(file.bytes));
     },
   );
 
@@ -342,6 +342,13 @@ export function registerMessageRoutes(
       return messageView(message);
     },
   );
+}
+
+const MESSAGE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** The message of an id, or undefined: an id that is not a UUID names none, without a query. */
+function found(intake: IntakeService, id: string): Promise<StoredMessage | undefined> {
+  return MESSAGE_ID.test(id) ? intake.get(id) : Promise.resolve(undefined);
 }
 
 /** Whether the caller's token has the environment of a record it asks for by id. */

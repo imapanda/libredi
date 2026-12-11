@@ -5,5 +5,6 @@ export function saveBytes(bytes: Uint8Array<ArrayBuffer>, name: string): void {
   link.href = url;
   link.download = name;
   link.click();
-  URL.revokeObjectURL(url);
+  // Later: some browsers cancel a download whose URL is revoked at once.
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }

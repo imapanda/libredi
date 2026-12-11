@@ -384,8 +384,8 @@ export class PgMessageRepository implements MessageRepository {
           FROM api.outputs o
           JOIN api.output_files f ON f.output_id = o.id
           JOIN api.archive_objects a ON a.sha256 = f.sha256
-          WHERE o.message_id = $1 ORDER BY o.version, f.file_name`,
-        [id],
+          WHERE o.message_id = $1 ORDER BY o.version, f.file_name LIMIT $2`,
+        [id, HISTORY_LIMITS.outputFiles],
       )
     ).rows;
     const replays = (

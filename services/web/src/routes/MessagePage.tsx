@@ -1,7 +1,7 @@
 import type { Components } from "@libredi/contracts/api";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
-import { lazy, Suspense, useEffect, useId, useState } from "react";
+import { lazy, Suspense, useEffect, useId, useMemo, useState } from "react";
 import { saveBytes } from "../download.ts";
 import { checkFile } from "../features/errors/check.ts";
 import { ProblemMark, rowsWithProblems, segmentRowId } from "../features/errors/rows.tsx";
@@ -79,10 +79,15 @@ function WithHistory({
  * in their two forms side by side, and its outputs.
  */
 export function MessagePage() {
+  const { id } = useParams({ from: "/messages/$id" });
+  // A page of its own per message: going to a replay or an original starts from its first tab.
+  return <MessageDetail key={id} id={id} />;
+}
+
+function MessageDetail({ id }: { id: string }) {
   const { t, language } = useI18n();
   const dt = useDetailText();
   const { api } = useSession();
-  const { id } = useParams({ from: "/messages/$id" });
   const tabsId = useId();
   const [tab, setTab] = useState<TabId>("timeline");
   // Set by "See where in the file": the panel of the file takes the focus once shown.
@@ -119,18 +124,28 @@ export function MessagePage() {
     unitDisplay: "long",
   });
 
+  // Kept across renders: a tab change must not split and mark 2,000 segments again.
+  const segments = useMemo(
+    () => (content.data === undefined ? [] : splitSegments(decodeFile(content.data), SHOWN + 1)),
+    [content.data],
+  );
+  const rows = useMemo(
+    () => ({
+      starts: segments.map((segment) => segment.offset),
+      shown: Math.min(segments.length, SHOWN),
+    }),
+    [segments],
+  );
+  // What the worker found, with the rules of the flow, is more than this browser can check.
+  const found = useMemo(() => workerCheck(history.data?.error ?? null), [history.data]);
+  const marked = useMemo(
+    () => rowsWithProblems(found ?? check.data, rows),
+    [found, check.data, rows],
+  );
+
   if (message.isPending) return <p role="status">{t("message.loading")}</p>;
   if (message.isError) return <ProblemMessage error={message.error} message="message.error" />;
   const m = message.data;
-  const segments =
-    content.data === undefined ? [] : splitSegments(decodeFile(content.data), SHOWN + 1);
-  const rows = {
-    starts: segments.map((segment) => segment.offset),
-    shown: Math.min(segments.length, SHOWN),
-  };
-  // What the worker found, with the rules of the flow, is more than this browser can check.
-  const found = workerCheck(history.data?.error ?? null);
-  const marked = rowsWithProblems(found ?? check.data, rows);
   const replays = history.data?.replays ?? [];
 
   const raw = (

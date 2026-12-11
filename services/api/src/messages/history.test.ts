@@ -217,6 +217,9 @@ describe("the history of a message", () => {
     );
     expect((await get(`/messages/${PRODUCTION}/history`)).statusCode).toBe(404);
     expect((await get(`/messages/${PRODUCTION}/history`, both)).statusCode).toBe(200);
+    // Not a UUID: no message, and no query that the database would refuse.
+    expect((await get("/messages/not-a-uuid/history")).statusCode).toBe(404);
+    expect((await get(`/messages/not-a-uuid/files/${"a".repeat(64)}`)).statusCode).toBe(404);
   });
 
   it("needs a token", async () => {
