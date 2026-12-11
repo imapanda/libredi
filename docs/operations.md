@@ -25,7 +25,7 @@ clone, or the folder of `scripts/install.sh`).
 ## Before exposing the stack
 
 On `main` since #396. The stack listens on `127.0.0.1` until you publish it, with the `tls`
-profile or a front of your own ([install](install.md#reaching-it-from-another-machine)). Before
+profile or a front of your own ([install](install.md#dns-and-https)). Before
 partners or the Internet reach it, check these, on the machine itself:
 
 ```bash
@@ -375,10 +375,9 @@ the gauge `libredi_connector_certificate_days_left{endpoint}` shows the days lef
 
 ## API tokens
 
-On `main` (#264). Roles: viewer, operator, admin. A token expires after 90 days unless asked
-otherwise (up to 3,650). Tokens are kept in memory until the PostgreSQL storage (#327, in review):
-**restarting the api forgets every token** but the bootstrap one of `.env`, which works again for
-24 hours. Until then, run one api replica and recreate the tokens after a restart.
+Roles: viewer, operator, admin. A token expires after 90 days unless asked otherwise (up to
+3,650), and acts on `test` only unless it is given `production` too. Tokens are kept in PostgreSQL,
+so a restart keeps them.
 
 **Rotate a token**: create the new one, give it to its user or program, then revoke the old one.
 
