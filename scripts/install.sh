@@ -1,8 +1,9 @@
 #!/bin/sh
 # Installs Libredi on a Linux server with Docker Compose, from a release: checks what it needs, gets
-# the files of the release (the Compose bundle), prepares .env with random passwords, configures
-# HTTPS for a domain, pulls the signed images of the release from GitHub Container Registry, starts
-# the stack, and creates the first admin token. See docs/install.md.
+# the files of the release (libredi-<version>.tar.gz, checked against the release's SHA256SUMS, and
+# that file against its signature when cosign is installed), prepares .env with random passwords,
+# configures HTTPS for a domain, pulls the signed images of the release from GitHub Container
+# Registry, starts the stack, and creates the first admin token. See docs/install.md.
 #
 #   sh install.sh [--version vX.Y.Z] [--dir <folder>] [--domain <name>] [--email <address>]
 #                 [--port <port>] [--sftp] [--source <checkout>] [--build] [--upgrade]
@@ -169,7 +170,7 @@ case "$(uname -m)" in
   x86_64 | amd64 | aarch64 | arm64) ;;
   *) fail "unsupported processor $(uname -m): Libredi is built for amd64 and arm64" ;;
 esac
-for tool in curl tar docker od; do
+for tool in curl tar docker od sha256sum; do
   command -v "$tool" >/dev/null 2>&1 || fail "$tool is missing: install it first"
 done
 docker_version=$(docker version --format '{{.Server.Version}}' 2>/dev/null) ||
@@ -268,15 +269,36 @@ install_files() {
     fi
     return
   fi
-  url="https://github.com/$repository/archive/refs/tags/$version.tar.gz"
+  # The files of the release, made and signed by .github/workflows/bundle.yml (docs/ci-cd.md).
+  base="https://github.com/$repository/releases/download/$version"
+  archive="libredi-$image_tag.tar.gz"
   if [ -n "$dry" ]; then
-    echo "    would download $url into $dir"
+    echo "    would download $base/$archive, check it against SHA256SUMS and its signature,"
+    echo "    and copy its files into $dir"
     return
   fi
-  curl --fail --silent --show-error --location --max-time 300 --output "$work/bundle.tar.gz" "$url" ||
-    fail "cannot download $version from $url: is it a release of $repository?"
+  for file in "$archive" SHA256SUMS SHA256SUMS.sigstore.json; do
+    curl --fail --silent --show-error --location --max-time 300 --output "$work/$file" "$base/$file" ||
+      fail "cannot download $file of $version from $base: is it a release of $repository?"
+  done
+  expected=$(awk -v name="$archive" '$2 == name { print $1 }' "$work/SHA256SUMS")
+  actual=$(sha256sum "$work/$archive" | cut -d ' ' -f 1)
+  [ -n "$expected" ] && [ "$actual" = "$expected" ] ||
+    fail "$archive does not match SHA256SUMS (${actual} instead of ${expected:-nothing}): not installed"
+  # SHA256SUMS comes from the same release: its signature says who made it, the workflow that
+  # builds the releases of this repository, certified by Sigstore.
+  if command -v cosign >/dev/null 2>&1; then
+    cosign verify-blob --bundle "$work/SHA256SUMS.sigstore.json" \
+      --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+      --certificate-identity "https://github.com/$repository/.github/workflows/bundle.yml@refs/heads/main" \
+      "$work/SHA256SUMS" >/dev/null 2>&1 ||
+      fail "the signature of SHA256SUMS of $version is not the one of $repository's release workflow: not installed"
+    echo "    $archive matches SHA256SUMS, signed by $repository's release workflow (cosign)"
+  else
+    echo "    $archive matches SHA256SUMS; install cosign to check the signature of SHA256SUMS too"
+  fi
   mkdir "$work/bundle"
-  tar -xzf "$work/bundle.tar.gz" -C "$work/bundle" --strip-components=1
+  tar -xzf "$work/$archive" -C "$work/bundle" --strip-components=1
   [ -f "$work/bundle/compose.yaml" ] && [ -f "$work/bundle/compose.images.yaml" ] ||
     fail "$version has no compose.images.yaml: this script installs releases from v1.0.0-rc.1 on"
   mkdir -p "$dir"

@@ -36,6 +36,7 @@ flowchart LR
 | [`image-scan.yml`](../.github/workflows/image-scan.yml)       | weekly                         | Vulnerabilities in the published images       |
 | [`images.yml`](../.github/workflows/images.yml)               | images PRs, `main`, `v*` tags  | Images on amd64 and arm64, published to GHCR  |
 | [`install.yml`](../.github/workflows/install.yml)             | install PRs, weekly, on demand | `scripts/install.sh` on a fresh machine       |
+| [`bundle.yml`](../.github/workflows/bundle.yml)               | on demand, before a release    | The signed files of a release                 |
 | [`staedi-oracle.yml`](../.github/workflows/staedi-oracle.yml) | nightly, on demand             | The EDIFACT engine against StAEDI             |
 
 `ci.yml` runs these jobs in parallel:
@@ -244,6 +245,38 @@ token are readable by their owner only, and that no password or token of `.env` 
 The unit test of the script (`packages/service-kit/src/install.script.test.ts`, with stand-ins for
 `docker` and `curl`) runs in **Workspace** on every pull request: options, prerequisites, dry run,
 and the folders it refuses.
+
+### The files of a release
+
+A release carries the files that [`scripts/install.sh`](../scripts/install.sh) downloads, made
+and signed by [`bundle.yml`](../.github/workflows/bundle.yml) with
+[`bundle.sh`](../.github/scripts/bundle.sh):
+
+| File | What it is |
+| --- | --- |
+| `libredi-X.Y.Z.tar.gz` | The repository at the commit of the release (`git archive`): Compose files, Caddy files, scripts, examples, documentation |
+| `install.sh` | `scripts/install.sh` at that commit |
+| `SHA256SUMS` | The SHA-256 of both |
+| `SHA256SUMS.sigstore.json` | The signature of `SHA256SUMS`: cosign, keyless, by `bundle.yml` on `main` |
+
+Releases are **immutable once published**: no file can be added to one afterwards. So the files
+are made first, by hand (**Actions**, **Bundle**, *Run workflow* on `main`, with the version), at
+the commit the release will be tagged on, and attached when the release is created: `gh release
+create` uploads them to a draft and publishes it only then ([release checklist](release-checklist.md)).
+The run also signs a provenance attestation of the archive and of `install.sh`, and checks the
+signature and the checksums as `install.sh` does. Nothing is published by the workflow.
+
+`install.sh` checks the archive against `SHA256SUMS` before it uses a file of it, and, when cosign
+is installed, `SHA256SUMS` against its signature, pinned to the identity of `bundle.yml` on `main`.
+To check them by hand:
+
+```sh
+cosign verify-blob --bundle SHA256SUMS.sigstore.json SHA256SUMS \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity https://github.com/imapanda/libredi/.github/workflows/bundle.yml@refs/heads/main
+sha256sum --check SHA256SUMS
+gh attestation verify libredi-1.0.0.tar.gz --repo imapanda/libredi
+```
 
 ### DCO sign-off
 

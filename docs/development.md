@@ -225,6 +225,7 @@ only. Business logic comes with the milestones of the [roadmap](roadmap.md).
 | `scripts/check-observability.sh` | Check the alert rules, their unit tests and the scrape configuration of `infra/observability` with `promtool`, which it downloads at a pinned version; nothing is started ([Health dashboards](health-dashboards.md)). |
 | `scripts/smoke-proxy-image.sh` | Build the reverse proxy image, start it read-only, check its health check and its shutdown. |
 | `.github/scripts/build-image.sh`, `publish-image.sh`, `image-tags.sh` | How `images.yml` builds, tags and publishes the images to GitHub Container Registry ([CI/CD](ci-cd.md#publishing)); `test-image-tags.sh` tests the tags. |
+| `.github/scripts/bundle.sh vX.Y.Z <folder>` | The files of a release that `install.sh` downloads, and their `SHA256SUMS`, which `bundle.yml` signs ([CI/CD](ci-cd.md#the-files-of-a-release)). |
 | `scripts/chaos-queue.sh` | The chaos test of the queue: worker replicas on a real PostgreSQL with pgmq (needs `docker`), killed, stopped and restarted at random; fails if a job is lost, applied twice or dead-lettered ([queue README](../packages/queue/README.md)). |
 | `scripts/test-archive-s3.sh` | Run the archive conformance suite against a real S3-compatible server, Versity S3 Gateway in a container (needs `docker`): see the [archive README](../packages/archive/README.md). |
 
