@@ -63,9 +63,10 @@ and before recording it sends it again after the lease. Every alert carries the 
 `id` of the event: `Libredi-Event-Id` in emails, `Idempotency-Key` in webhooks), so a receiver
 can drop the repeat.
 
-`MemoryAlertStore` is the rules in memory. The worker's store will be a table of PostgreSQL (one
-row per incident and channel, claimed with `INSERT ... ON CONFLICT DO NOTHING` and
-`FOR UPDATE SKIP LOCKED`), with the data model of [#77](https://github.com/imapanda/libredi/issues/77).
+`MemoryAlertStore` is the rules in memory. The worker's store is the table `worker.alert_sends`
+(migration `0016`, `PgAlertStore` of the worker, #420): one row per incident and channel, claimed
+with `INSERT ... ON CONFLICT DO UPDATE ... WHERE` in a savepoint of the sweep's transaction, so
+that the claim, the job that carries the alert and its `sent` commit together.
 
 ## How alerts leave
 
@@ -101,6 +102,7 @@ speak SMTP.
   `acknowledgementWithinMinutes` per partner or per flow.
 - A digest (one email for many incidents at once) would help on a bad day; today each incident is
   one email.
-- Where the settings live (a table of the api, edited in the console's alert screen,
-  [#135](https://github.com/imapanda/libredi/issues/135)) and how the worker gets the SMTP
-  credentials (encrypted secrets, [#147](https://github.com/imapanda/libredi/issues/147)).
+- Where the settings live: the worker reads them from `alerts/alerts.json` of the configuration
+  folder (#420, [operations](../../docs/operations.md#alerts)); a table of the api, edited in the
+  console's alert screen, is [#135](https://github.com/imapanda/libredi/issues/135). The SMTP and
+  webhook credentials are those of the connectors' endpoints.
