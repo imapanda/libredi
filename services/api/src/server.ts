@@ -132,6 +132,8 @@ export async function createApiServer(
     readiness: { database: databaseCheck(env) },
     limits,
     ...(intake === undefined ? {} : { intake }),
+    // In the database when there is one (#468): kept across restarts, one log for every replica.
+    ...(storage === undefined ? {} : { audit: storage.audit }),
     configuration,
   });
   await app.ready();
