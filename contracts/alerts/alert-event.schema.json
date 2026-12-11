@@ -79,7 +79,7 @@
           "maxLength": 200
         },
         "error": {
-          "description": "Why it failed, for kind failed: the code and the message in plain language.",
+          "description": "Why it failed, for kind failed: the code, and a message that points to the console. The text of the error, which can quote values of the file (a price, a GLN), is never in an alert (ADR 14).",
           "type": "object",
           "required": ["code", "message"],
           "properties": {

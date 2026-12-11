@@ -578,6 +578,9 @@ importers:
 
   packages/queue:
     dependencies:
+      '@libredi/service-kit':
+        specifier: workspace:*
+        version: link:../service-kit
       ajv:
         specifier: 'catalog:'
         version: 8.20.0
@@ -878,6 +881,9 @@ importers:
 
   services/worker:
     dependencies:
+      '@libredi/alerts':
+        specifier: workspace:*
+        version: link:../../packages/alerts
       '@libredi/archive':
         specifier: workspace:*
         version: link:../../packages/archive
@@ -912,9 +918,6 @@ importers:
       '@electric-sql/pglite':
         specifier: 'catalog:'
         version: 0.6.1
-      '@libredi/alerts':
-        specifier: workspace:*
-        version: link:../../packages/alerts
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.11

@@ -1,0 +1,380 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { migrate } from "@libredi/db";
+import { freshDatabase, TEST_DATABASE_URL, type TestDatabase } from "@libredi/db/testing";
+import type { Job } from "@libredi/queue";
+import pg from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { alertDeliveryId } from "../pipeline/alerts.ts";
+import { MemoryArchive } from "../pipeline/memory.ts";
+import {
+  ALERT_ATTEMPTS,
+  AlertSettingsError,
+  alertResult,
+  createAlertSweep,
+  loadAlertSettings,
+  parseAlertSettings,
+} from "./alerts.ts";
+
+/*
+ * Who is told when a message needs a person (#420): the settings file, and the sweep of an
+ * environment on PostgreSQL, as the worker's login role, with its store of the alerts sent.
+ * Fictitious data only.
+ */
+
+const example = {
+  consoleUrl: "https://edi.example.org",
+  environments: {
+    production: {
+      stuckAfterMinutes: 30,
+      acknowledgementWithinMinutes: 1440,
+      channels: [
+        { type: "email", to: ["edi-team@example.org"], endpoint: "alerts-mail" },
+        { type: "webhook", url: "https://hooks.example.org/edi", endpoint: "alerts-hook" },
+      ],
+    },
+    test: { failed: false, stuckAfterMinutes: null, channels: [] },
+  },
+};
+
+describe("the alert settings file", () => {
+  it("gives the settings of each environment, with the defaults of what it does not say", () => {
+    const settings = parseAlertSettings(example);
+    expect(settings.get("production")).toEqual({
+      environment: "production",
+      failed: true,
+      stuckAfterMinutes: 30,
+      acknowledgementWithinMinutes: 1440,
+      consoleUrl: "https://edi.example.org",
+      channels: [
+        { type: "email", to: ["edi-team@example.org"], endpoint: "alerts-mail" },
+        // The worker never signs: the connectors' endpoint holds the secret.
+        {
+          type: "webhook",
+          url: "https://hooks.example.org/edi",
+          secret: "",
+          endpoint: "alerts-hook",
+        },
+      ],
+    });
+    expect(settings.get("test")).toMatchObject({ failed: false, stuckAfterMinutes: null });
+  });
+
+  it("says every problem at once, in plain language", () => {
+    const run = () =>
+      parseAlertSettings({
+        consoleUrl: "https://edi.example.org",
+        colour: "red",
+        environments: {
+          staging: {},
+          production: {
+            stuckAfterMinutes: 0,
+            channels: [
+              { type: "email", to: ["not an address"], endpoint: "alerts-mail" },
+              { type: "webhook", url: "http://hooks.example.org/edi", endpoint: "alerts-hook" },
+              { type: "email", to: ["edi-team@example.org"] },
+              { type: "sms", endpoint: "alerts-sms" },
+            ],
+          },
+        },
+      });
+    expect(run).toThrow(AlertSettingsError);
+    const message = (() => {
+      try {
+        run();
+      } catch (error) {
+        return (error as Error).message;
+      }
+    })();
+    for (const part of [
+      'unknown setting "colour"',
+      "environments.staging: the environments are test and production",
+      "stuckAfterMinutes",
+      "not an address",
+      "https",
+      "channels[2]: endpoint names the connectors' outbound endpoint",
+      "channels[3]: type is email or webhook",
+    ]) {
+      expect(message).toContain(part);
+    }
+  });
+
+  it("reads the example of the repository", async () => {
+    const settings = await loadAlertSettings(
+      new URL("../../alerts.example.json", import.meta.url).pathname,
+    );
+    expect([...(settings?.keys() ?? [])]).toEqual(["production", "test"]);
+  });
+
+  it("is optional: without the file nobody is told, and a file that is not JSON is refused", async () => {
+    const folder = await mkdtemp(join(tmpdir(), "libredi-alerts-"));
+    try {
+      expect(await loadAlertSettings(join(folder, "alerts.json"))).toBeUndefined();
+      await writeFile(join(folder, "alerts.json"), "{ not json");
+      await expect(loadAlertSettings(join(folder, "alerts.json"))).rejects.toThrow(/not JSON/);
+      await writeFile(join(folder, "alerts.json"), JSON.stringify(example));
+      expect((await loadAlertSettings(join(folder, "alerts.json")))?.size).toBe(2);
+    } finally {
+      await rm(folder, { recursive: true, force: true });
+    }
+  });
+});
+
+describe.skipIf(TEST_DATABASE_URL === "")("the alert sweep on PostgreSQL", () => {
+  let database: TestDatabase;
+  let owner: pg.Pool;
+  let worker: pg.Pool;
+  let environment: number;
+  let partner: number;
+  const logs: Record<string, unknown>[] = [];
+  const settings = parseAlertSettings(example);
+  const archive = new MemoryArchive();
+  const T0 = new Date("2030-10-15T10:00:00Z");
+
+  beforeAll(async () => {
+    database = await freshDatabase();
+    await migrate({ connection: database.url });
+    owner = new pg.Pool({ connectionString: database.url, max: 2 });
+    await owner.query(
+      "CREATE ROLE libredi_test_alerts LOGIN PASSWORD 'test-only-password' IN ROLE libredi_worker",
+    );
+    const url = new URL(database.url);
+    url.username = "libredi_test_alerts";
+    url.password = "test-only-password";
+    worker = new pg.Pool({ connectionString: url.toString(), max: 3 });
+    environment = (
+      await owner.query(
+        "INSERT INTO api.environments (key, name) VALUES ('production', 'Production') RETURNING id",
+      )
+    ).rows[0].id;
+    partner = (
+      await owner.query(
+        "INSERT INTO api.partners (environment_id, name) VALUES ($1, 'Sample Retail') RETURNING id",
+        [environment],
+      )
+    ).rows[0].id;
+  }, 30_000);
+  afterAll(async () => {
+    await worker?.end();
+    await owner?.end();
+    await database?.drop();
+  });
+
+  /** A message received at `received`, failed at `failedAt` when given. */
+  const message = async (received: Date, failedAt?: Date): Promise<string> => {
+    const id = (
+      await owner.query(
+        "INSERT INTO api.messages (environment_id, direction, partner_id, received_at) VALUES ($1, 'inbound', $2, $3) RETURNING id",
+        [environment, partner, received],
+      )
+    ).rows[0].id as string;
+    if (failedAt !== undefined) {
+      await owner.query(
+        "SELECT api.try_transition($1, 'received', 'failed', 'worker', NULL, NULL, NULL, $2::jsonb)",
+        [id, JSON.stringify({ code: "SYNTAX", message: "UNB is missing." })],
+      );
+      await owner.query("UPDATE api.transitions SET at = $2 WHERE message_id = $1", [id, failedAt]);
+    }
+    return id;
+  };
+  /** One sweep job, as a replica takes it: in a transaction, as the worker's login role. */
+  const sweep = async (now: Date) => {
+    const handler = createAlertSweep({
+      settings,
+      archive,
+      log: (e) => logs.push(e),
+      now: () => now,
+    });
+    const client = await worker.connect();
+    try {
+      await client.query("BEGIN");
+      const job: Job = {
+        type: "alerts.sweep",
+        version: 1,
+        environment: "production",
+        enqueuedAt: now.toISOString(),
+        payload: {},
+      };
+      await handler(job, client);
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  };
+  const deliveries = async () =>
+    (
+      await owner.query<{ message: { messageId: string; payload: Record<string, string> } }>(
+        "SELECT message FROM pgmq.q_connectors_deliver ORDER BY msg_id",
+      )
+    ).rows.map((row) => row.message);
+  const clear = () => owner.query("DELETE FROM pgmq.q_connectors_deliver");
+
+  it("sends a failed and a stuck message to each channel once, however many replicas sweep", async () => {
+    await clear();
+    await message(new Date(T0.getTime() - 3_600_000), new Date(T0.getTime() - 600_000));
+    await message(new Date(T0.getTime() - 2 * 3_600_000)); // received two hours ago, still there
+    await message(new Date(T0.getTime() - 60_000)); // received a minute ago: not stuck yet
+
+    await Promise.all([sweep(T0), sweep(T0), sweep(T0)]);
+    const sent = await deliveries();
+    // Two incidents, two channels: four alerts, each a job of the connectors.
+    expect(sent).toHaveLength(4);
+    expect(new Set(sent.map((job) => job.payload["endpoint"]))).toEqual(
+      new Set(["alerts-mail", "alerts-hook"]),
+    );
+    const recorded = await owner.query("SELECT key FROM worker.alert_sends WHERE status = 'sent'");
+    expect(recorded.rows).toHaveLength(4);
+    const email = await archive.get(
+      sent.find((job) => job.payload["endpoint"] === "alerts-mail")?.payload[
+        "archiveSha256"
+      ] as string,
+    );
+    expect(new TextDecoder().decode(email)).toMatch(/Production: message .*Sample Retail/);
+    expect(sent.some((job) => job.messageId === undefined)).toBe(false);
+
+    // The next minutes find the same incidents: nothing more.
+    await sweep(new Date(T0.getTime() + 60_000));
+    expect(await deliveries()).toHaveLength(4);
+  });
+
+  it("sends again an alert the connectors could not deliver, after the retry delay", async () => {
+    await clear();
+    // On the clock of the database, which records the connectors' result.
+    const now = Date.now();
+    await message(new Date(now - 3_600_000), new Date(now - 300_000));
+    await sweep(new Date(now));
+    const mail = (await deliveries()).find(
+      (delivery) => delivery.payload["endpoint"] === "alerts-mail",
+    );
+    expect(mail).toBeDefined();
+    const deliveryId = mail?.messageId as string;
+    expect(deliveryId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-8/);
+
+    // The SMTP server refused it: the connectors say so.
+    const client = await worker.connect();
+    try {
+      await client.query("BEGIN");
+      await alertResult((e) => logs.push(e))(
+        deliveryId,
+        "failed",
+        { code: "SMTP_REFUSED", message: "550 mailbox unavailable" },
+        client,
+      );
+      await client.query("COMMIT");
+    } finally {
+      client.release();
+    }
+    expect(
+      (
+        await owner.query("SELECT status, reason FROM worker.alert_sends WHERE delivery_id = $1", [
+          deliveryId,
+        ])
+      ).rows[0],
+    ).toEqual({ status: "failed", reason: "SMTP_REFUSED: 550 mailbox unavailable" });
+
+    await clear();
+    await sweep(new Date(now + 60_000)); // too soon after the failure: not yet
+    expect(await deliveries()).toHaveLength(0);
+    await sweep(new Date(now + 6 * 60_000));
+    const again = await deliveries();
+    expect(again.map((delivery) => delivery.messageId)).toEqual([deliveryId]);
+  });
+
+  it("gives an alert up after its last attempt, and says so", async () => {
+    await clear();
+    const now = Date.now();
+    await message(new Date(now - 3_600_000), new Date(now - 200_000));
+    await sweep(new Date(now));
+    const mail = (await deliveries()).find(
+      (delivery) => delivery.payload["endpoint"] === "alerts-mail",
+    );
+    const deliveryId = mail?.messageId as string;
+    const refuse = async () => {
+      const client = await worker.connect();
+      try {
+        await client.query("BEGIN");
+        await alertResult((e) => logs.push(e))(
+          deliveryId,
+          "failed",
+          { code: "SMTP_AUTH", message: "535 authentication failed" },
+          client,
+        );
+        await client.query("COMMIT");
+      } finally {
+        client.release();
+      }
+    };
+    // Each attempt fails; each sweep 6 minutes later sends it again, until the last.
+    for (let attempt = 2; attempt <= ALERT_ATTEMPTS; attempt++) {
+      await refuse();
+      await clear();
+      await sweep(new Date(now + attempt * 6 * 60_000));
+      expect((await deliveries()).map((delivery) => delivery.messageId)).toEqual([deliveryId]);
+    }
+    await refuse();
+    await clear();
+    await sweep(new Date(now + (ALERT_ATTEMPTS + 1) * 6 * 60_000));
+    expect(await deliveries()).toHaveLength(0);
+    expect(logs).toContainEqual(
+      expect.objectContaining({
+        level: "error",
+        deliveryId,
+        msg: expect.stringMatching(/given up/),
+      }),
+    );
+  });
+
+  it("sends nothing for an environment without channels, and the schedules sweep each environment every minute", async () => {
+    await clear();
+    const handler = createAlertSweep({ settings: new Map(), archive, log: () => {} });
+    const client = await worker.connect();
+    try {
+      await client.query("BEGIN");
+      await handler(
+        {
+          type: "alerts.sweep",
+          version: 1,
+          environment: "production",
+          enqueuedAt: T0.toISOString(),
+          payload: {},
+        },
+        client,
+      );
+      await client.query("COMMIT");
+      expect(await deliveries()).toHaveLength(0);
+
+      // The migration put one sweep per environment in worker.schedules, due at once.
+      const { rows } = await client.query<{ schedule: string }>(
+        "SELECT schedule FROM worker.run_due_schedules() ORDER BY schedule",
+      );
+      expect(rows.map((row) => row.schedule)).toEqual(["alerts-production", "alerts-test"]);
+      const jobs = (
+        await owner.query<{ message: Job }>(
+          "SELECT message FROM pgmq.q_worker_schedules ORDER BY msg_id",
+        )
+      ).rows.map((row) => row.message);
+      expect(jobs.map((job) => `${job.type} ${job.environment}`).sort()).toEqual([
+        "alerts.sweep production",
+        "alerts.sweep test",
+      ]);
+      expect(
+        (await client.query("SELECT count(*)::int AS n FROM worker.run_due_schedules()")).rows[0].n,
+      ).toBe(0);
+    } finally {
+      client.release();
+    }
+  });
+
+  it("gives every alert the delivery id that the connectors' result names", () => {
+    const channel = example.environments.production.channels[0] as {
+      type: "email";
+      to: string[];
+      endpoint: string;
+    };
+    expect(alertDeliveryId("a".repeat(64), channel)).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-8/);
+  });
+});
