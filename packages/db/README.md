@@ -70,6 +70,14 @@ service cannot read or delete the jobs of a queue it was not given.
   [`ensureLogins`](src/logins.ts) creates `libredi_<service>_login`, or sets its password again,
   in one transaction, and sends the SCRAM-SHA-256 verifier rather than the password.
 
+- **The runner creates the environments.** The migrations create the table `environments` only;
+  [`ensureEnvironments`](src/environments.ts) adds `test` and `production` (the latter marked as
+  production) when they are missing, at each run (#419). It keeps the name of a row that is there,
+  marks `production` as production when an older setup left the flag off (the protections of
+  promotion and replay read it), and never takes the flag off. The api writes every row of
+  configuration and every message for an environment named by its key, and refuses with 503 a
+  write for one the database does not have.
+
 - **The worker never reads the tables of the api.** It changes a message through
   `api.record_transition` and numbers through `api.allocate_reference`. These are `SECURITY
   DEFINER` functions owned by `libredi_owner` (not a superuser), with a fixed `search_path`. They
@@ -259,6 +267,23 @@ Every call takes the connection it is given: the one of the job's or the request
   a retry of an MCP client) gives back the message it made, even at the same moment; a key used for
   another message is refused (`unique_violation`). The key is kept as the new message's
   `idempotency_key`, unique per environment as at intake. Without a key, each call is a replay.
+
+### Documents of a message ([`0015`](migrations/0015_message_documents.sql))
+
+The console shows each document of a message with its EDIFACT tree and its canonical document side
+by side (#122), so the worker records both.
+
+- `api.documents.edifact_sha256` is the EDIFACT message as a tree (the JSON of `readMessage`), in
+  the archive; `canonical_sha256` (0003) is the canonical document next to it.
+- `api.worker_record_documents(message, form, documents)` records one form, `edifact` or
+  `canonical`, in order from position 1. Recording the same form again replaces it; a position
+  keeps its other form. `PgMessageStore.setDocuments` calls it, in the transaction of the step.
+- Inbound, the worker records the trees when it validates the file and the canonical documents
+  when the mappings have run. Outbound, it records the canonical documents when it reads the ERP
+  file and the trees when the mappings have run. A failed mapping records no output.
+- The history keeps each error: `api.transitions.detail.error` holds its code and message, even
+  after the message moves on. `api.messages.error` also carries up to 10 issues, with their offset
+  in the file, tag, element and component, for the console to point at them.
 
 ## What the load test of PR #201 changed
 

@@ -5,7 +5,7 @@ import { migrate } from "./migrate.ts";
 import { PgDuplicateStore, recordIntake } from "./stores/duplicates.ts";
 import { PgMessageStore, PgReferences, type TransitionRecord } from "./stores/messages.ts";
 import { PgTokenRepository, type TokenRecord } from "./stores/tokens.ts";
-import { freshDatabase, TEST_DATABASE_URL, type TestDatabase } from "./testing.ts";
+import { freshDatabase, sqlState, TEST_DATABASE_URL, type TestDatabase } from "./testing.ts";
 
 /*
  * The stores of the services on the schema, each as the role of its service: the worker's message
@@ -43,7 +43,10 @@ describe.skipIf(TEST_DATABASE_URL === "")("the stores of the services", () => {
   }
 
   /** A message of the flow, received, as the intake of the api records it. */
-  async function message(direction: "inbound" | "outbound" = "inbound"): Promise<string> {
+  async function message(
+    direction: "inbound" | "outbound" = "inbound",
+    of: { partner: number; flow: number } = { partner, flow },
+  ): Promise<string> {
     const content = hex(`message ${made++}`);
     await pool.query(
       "INSERT INTO api.archive_objects (sha256, size) VALUES (decode($1, 'hex'), 1)",
@@ -53,7 +56,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the stores of the services", () => {
       (
         await one(
           "INSERT INTO api.messages (environment_id, direction, partner_id, flow_id, file_sha256, file_name) VALUES ($1, $2, $3, $4, decode($5, 'hex'), 'file.edi') RETURNING id",
-          [environment, direction, partner, flow, content],
+          [environment, direction, of.partner, of.flow, content],
         )
       ).id,
     );
@@ -156,6 +159,126 @@ describe.skipIf(TEST_DATABASE_URL === "")("the stores of the services", () => {
       ).toEqual({ code: "X", message: "No." });
     });
 
+    it("keeps the error of a failed move in the history, and its issues in the message", async () => {
+      const id = await message();
+      const issues = [
+        {
+          code: "UNT_COUNT_MISMATCH",
+          severity: "error" as const,
+          message: "The count is wrong.",
+          expected: "12",
+          found: "11",
+          tag: "UNT",
+          element: 1,
+          component: null,
+          offset: 412,
+        },
+      ];
+      await as("libredi_worker", async (client) => {
+        await store.record(client, id, move("received", "parsed"));
+        await store.record(
+          client,
+          id,
+          move("parsed", "failed", {
+            error: {
+              code: "UNT_COUNT_MISMATCH",
+              message: "The count is wrong.",
+              issues,
+              issueCount: 1,
+            },
+          }),
+        );
+      });
+      const detail = (
+        await pool.query(
+          "SELECT detail FROM api.transitions WHERE message_id = $1 AND to_state = 'failed'",
+          [id],
+        )
+      ).rows[0]?.detail;
+      expect(detail.error).toEqual({ code: "UNT_COUNT_MISMATCH", message: "The count is wrong." });
+      expect(detail.at).toEqual(expect.any(String));
+      expect((await one("SELECT error FROM api.messages WHERE id = $1", [id])).error).toEqual({
+        code: "UNT_COUNT_MISMATCH",
+        message: "The count is wrong.",
+        issues,
+        issueCount: 1,
+      });
+    });
+
+    it("records the documents of a message form by form, at their positions, and replaces a form recorded again", async () => {
+      const id = await message();
+      const doc = (text: string, extra = {}) => ({
+        sha256: hex(text),
+        size: text.length,
+        ...extra,
+      });
+      await as("libredi_worker", async (client) => {
+        await store.setDocuments(client, id, "edifact", [
+          doc("tree 1", { reference: "1", messageType: "ORDERS", messageVersion: "D.96A" }),
+          doc("tree 2", { reference: "2", messageType: "ORDERS", messageVersion: "D.96A" }),
+        ]);
+        await store.setDocuments(client, id, "canonical", [doc("canonical 1"), doc("canonical 2")]);
+      });
+      const rows = async () =>
+        (
+          await pool.query(
+            `SELECT position::int AS position, reference, message_type, message_version,
+                    encode(edifact_sha256, 'hex') AS edifact, encode(canonical_sha256, 'hex') AS canonical
+              FROM api.documents WHERE message_id = $1 ORDER BY position`,
+            [id],
+          )
+        ).rows;
+      expect(await rows()).toEqual(
+        [
+          {
+            position: 1,
+            reference: "1",
+            message_type: "ORDERS",
+            message_version: "D.96A",
+            edifact: hex("tree 1"),
+            canonical: hex("canonical 1"),
+          },
+          {
+            position: 2,
+            reference: "2",
+            message_type: "ORDERS",
+            message_version: "D.96A",
+            edifact: hex("tree 2"),
+            canonical: hex("canonical 2"),
+          },
+        ].valueOf(),
+      );
+      const archived = await pool.query(
+        "SELECT size FROM api.archive_objects WHERE sha256 = decode($1, 'hex')",
+        [hex("tree 1")],
+      );
+      expect(Number(archived.rows[0]?.size)).toBe("tree 1".length);
+      await as("libredi_worker", (client) =>
+        store.setDocuments(client, id, "canonical", [doc("canonical again")]),
+      );
+      const after = await rows();
+      expect(after[0]?.canonical).toBe(hex("canonical again"));
+      expect(after[0]?.edifact).toBe(hex("tree 1"));
+      expect(after[1]?.canonical).toBe(hex("canonical 2"));
+    });
+
+    it("refuses an unknown form, and a document without its size", async () => {
+      const id = await message();
+      const call = (form: string, documents: unknown) =>
+        sqlState(() =>
+          as("libredi_worker", (client) =>
+            client.query("SELECT api.worker_record_documents($1, $2, $3::jsonb)", [
+              id,
+              form,
+              JSON.stringify(documents),
+            ]),
+          ),
+        );
+      expect(await call("pdf", [{ sha256: hex("a"), size: 1 }])).toBe("22023");
+      expect(await call("edifact", [{ sha256: hex("a") }])).toBe("22023");
+      expect(await call("edifact", [{ sha256: "nope", size: 1 }])).toBe("22023");
+    });
+
     it("reads a replay with the message it repeats and the mapping versions chosen for it", async () => {
       const original = await message();
       const replay = String(
@@ -256,6 +379,121 @@ describe.skipIf(TEST_DATABASE_URL === "")("the stores of the services", () => {
       );
       expect(
         await as("libredi_worker", (client) => store.awaitingAcknowledgement(client, "test")),
+      ).toEqual([]);
+    });
+
+    it("finds only the interchanges a CONTRL of a partner names, sent to that partner, in one query (#426)", async () => {
+      // A second partner, with its own flow.
+      const other = Number(
+        (
+          await one(
+            "INSERT INTO api.partners (environment_id, name) VALUES ($1, 'Other Retail') RETURNING id",
+            [environment],
+          )
+        ).id,
+      );
+      const otherFlow = Number(
+        (
+          await one(
+            "INSERT INTO api.flows (environment_id, partner_id, name, direction, message_type, message_version) VALUES ($1, $2, 'despatches', 'outbound', 'DESADV', 'D.96A') RETURNING id",
+            [environment, other],
+          )
+        ).id,
+      );
+      const sent = async (
+        reference: string,
+        recipient = "9520000000011",
+        of: { partner: number; flow: number } = { partner, flow },
+      ) => {
+        const id = await message("outbound", of);
+        await as("libredi_worker", async (client) => {
+          for (const [from, to] of [
+            ["received", "parsed"],
+            ["parsed", "validated"],
+            ["validated", "mapped"],
+            ["mapped", "delivered"],
+          ] as const) {
+            await store.record(client, id, move(from, to));
+          }
+          await store.setSent(client, id, { reference, sender: "9520000000035", recipient });
+        });
+        return id;
+      };
+      const of = (environmentKey: "test" | "production", who: number, references: string[]) =>
+        as("libredi_worker", async (client) =>
+          (await store.sentTo(client, environmentKey, String(who), references)).map((m) => m.id),
+        );
+      const named = await sent("IC000951");
+      for (const reference of ["IC000952", "IC000953", "IC000954"]) await sent(reference);
+      // A message that sent again keeps only its last interchange: it is not found by the first.
+      const resent = await sent("IC000955");
+      await as("libredi_worker", (client) =>
+        store.setSent(client, resent, {
+          reference: "IC000956",
+          sender: "9520000000035",
+          recipient: "9520000000011",
+        }),
+      );
+      const queries: string[] = [];
+      const found = await as("libredi_worker", (client) =>
+        store.sentTo(
+          {
+            query: (text: string, values?: unknown[]) => {
+              queries.push(text);
+              return client.query(text, values);
+            },
+          } as typeof client,
+          "test",
+          String(partner),
+          ["IC000951", "IC000955", "IC009999", "IC000951"],
+        ),
+      );
+      expect(found.map((m) => [m.id, m.state, m.partner, m.sent])).toEqual([
+        [
+          named,
+          "delivered",
+          String(partner),
+          { reference: "IC000951", sender: "9520000000035", recipient: "9520000000011" },
+        ],
+      ]);
+      expect(queries).toHaveLength(1);
+      expect(await of("test", partner, ["IC000956"])).toEqual([resent]);
+
+      // An interchange sent to the other partner, with a reference the first one also has: each
+      // partner finds its own only.
+      const theirs = await sent("IC000952", "9520000000099", { partner: other, flow: otherFlow });
+      expect(await of("test", other, ["IC000952"])).toEqual([theirs]);
+      expect(await of("test", partner, ["IC000952"])).not.toContain(theirs);
+      expect(await of("test", other, ["IC000951"])).toEqual([]);
+      // Of another environment, or not delivered any more: not found.
+      expect(await of("production", partner, ["IC000951"])).toEqual([]);
+      await as("libredi_worker", (client) =>
+        store.record(client, named, move("delivered", "acknowledged")),
+      );
+      expect(await of("test", partner, ["IC000951"])).toEqual([]);
+    });
+
+    it("gives the identifiers of a partner, and only its own", async () => {
+      await pool.query(
+        "INSERT INTO api.partner_identifiers (environment_id, partner_id, scheme, qualifier, value) VALUES ($1, $2, 'gln', '14', '9520000000011'), ($1, $2, 'edifact', 'ZZ', 'RETAIL')",
+        [environment, partner],
+      );
+      expect(
+        await as("libredi_worker", (client) => store.partnerIdentifiers(client, String(partner))),
+      ).toEqual([
+        { value: "9520000000011", qualifier: "14" },
+        { value: "RETAIL", qualifier: "ZZ" },
+      ]);
+      const stranger = Number(
+        (
+          await one(
+            "INSERT INTO api.partners (environment_id, name) VALUES ($1, 'Third Retail') RETURNING id",
+            [environment],
+          )
+        ).id,
+      );
+      expect(
+        await as("libredi_worker", (client) => store.partnerIdentifiers(client, String(stranger))),
       ).toEqual([]);
     });
   });

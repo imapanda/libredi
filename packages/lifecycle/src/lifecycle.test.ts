@@ -72,6 +72,29 @@ describe("the lifecycle", () => {
     });
   });
 
+  it("keeps the positions of the validation issues in the error of a move to failed", () => {
+    const issues = [
+      {
+        code: "UNT_COUNT_MISMATCH",
+        severity: "error" as const,
+        message: "The count is wrong.",
+        expected: "12",
+        found: "11",
+        tag: "UNT",
+        element: 1,
+        component: null,
+        offset: 412,
+      },
+    ];
+    const error = {
+      code: "UNT_COUNT_MISMATCH",
+      message: "The count is wrong.",
+      issues,
+      issueCount: 3,
+    };
+    expect(move("parsed", "failed", { component: "worker", error }).error).toEqual(error);
+  });
+
   it("needs an error to fail, an original to be a duplicate, and neither otherwise", () => {
     expect(() => move("parsed", "failed", { component: "worker" })).toThrow(
       "an error goes with a move to failed",

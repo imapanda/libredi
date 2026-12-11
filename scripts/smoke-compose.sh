@@ -32,7 +32,7 @@ export LIBREDI_UID LIBREDI_GID LIBREDI_ARCHIVE_PATH="$run/archive" LIBREDI_CONFI
 LIBREDI_UID=$(id -u)
 LIBREDI_GID=$(id -g)
 mkdir -p "$run/archive" "$run/config/connectors" "$run/config/secrets" "$run/config/flows" \
-  "$run/config/registries"
+  "$run/config/registries" "$run/config/alerts"
 cp services/connectors/connectors.compose.json "$run/config/connectors/connectors.json"
 
 cleanup() {
@@ -200,7 +200,7 @@ scripts/verify-backup.sh "$saved/backup" --signer "$saved/key/sign.pub" \
 psql_smoke --command="drop table smoke_backup;"
 rm "$object"
 # As docs/backup.md says: the services that write stop during a restore.
-docker compose stop api worker connectors >/dev/null 2>&1
+docker compose stop api worker connectors sftp-gateway >/dev/null 2>&1
 scripts/restore.sh "$saved/backup" --signer "$saved/key/sign.pub" \
   --identity "$saved/key/identity.txt" --archive "$saved/archive" --yes >/dev/null ||
   fail "scripts/restore.sh failed"

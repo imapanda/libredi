@@ -1,0 +1,270 @@
+package sftpgateway
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log/slog"
+	"path"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/imapanda/libredi/services/connectors/internal/archive"
+)
+
+// Folders of a user's in folder, the same as the rule's (infra/sftpgo/upload-rule.json).
+const (
+	InDir        = "/in"
+	ProcessedDir = "/in/.processed"
+	RejectedDir  = "/in/.rejected" // files the intake refuses for good, set aside for a person
+)
+
+// Sweeper sends again the files an upload left in a user's in folder (#421). The rule of
+// SFTPGo posts each upload to the Hook once; on any answer but 2xx (the api or the
+// connectors restarting, PostgreSQL unavailable, a call slower than SFTPGo's timeout) it
+// stops, and the file stays in /in. The sweeper lists /in of each user, and every file
+// older than After goes through the same steps as the hook: the archive, then the intake
+// with the same idempotency key, so that a file the hook did record gives the same message.
+// The file then moves to /in/.processed, as the rule would have moved it; a file the intake
+// refuses for good, or one too large, moves to /in/.rejected, and is logged as an error.
+//
+// A file that fails MaxTries sweeps in a row is left alone until the service restarts, and
+// logged once more: a person must look at it.
+type Sweeper struct {
+	API      *API
+	Users    []string
+	After    time.Duration // a file this old was not handled by the hook; 10 min when zero
+	Intake   Intake
+	Archive  archive.Archive
+	MaxSize  int64        // as the hook's; 50 MiB when zero
+	MaxFiles int          // files handled per user and sweep; 100 when zero
+	MaxTries int          // failed sweeps before a file is left alone; 3 when zero
+	Log      *slog.Logger // where each file left in /in is reported
+	Now      func() time.Time
+
+	mu    sync.Mutex
+	tries map[string]map[string]int // user -> file -> failed sweeps
+}
+
+// SweepReport counts what a sweep did, for the metrics.
+type SweepReport struct {
+	Recorded int // files sent again and recorded, moved to /in/.processed
+	Rejected int // files refused for good, moved to /in/.rejected
+	Failed   int // files left in /in for the next sweep
+}
+
+// Sweep looks at the in folder of every user once. The error joins what failed; the files
+// that did not fail are handled whatever happened to the others.
+func (s *Sweeper) Sweep(ctx context.Context) (SweepReport, error) {
+	var report SweepReport
+	var errs []error
+	for _, user := range s.Users {
+		if ctx.Err() != nil {
+			errs = append(errs, ctx.Err())
+			break
+		}
+		if err := s.sweepUser(ctx, user, &report); err != nil {
+			errs = append(errs, fmt.Errorf("user %q: %w", user, err))
+		}
+	}
+	return report, errors.Join(errs...)
+}
+
+// Errors of one file that are not failures: it is looked at again on the next sweep.
+var (
+	errGone    = errors.New("the file is no longer there")
+	errChanged = errors.New("the file changed since it was listed: still being written")
+)
+
+func (s *Sweeper) sweepUser(ctx context.Context, user string, report *SweepReport) error {
+	entries, err := s.API.List(ctx, user, InDir)
+	var status *StatusError
+	if errors.As(err, &status) && status.Status == 404 {
+		return nil // no in folder yet: nothing was uploaded
+	}
+	if err != nil {
+		return err
+	}
+	slices.SortFunc(entries, func(a, b Entry) int { return strings.Compare(a.Name, b.Name) })
+	dirs := map[string]bool{}
+	for _, e := range entries {
+		if e.Dir() {
+			dirs[path.Join(InDir, e.Name)] = true
+		}
+	}
+	now := time.Now
+	if s.Now != nil {
+		now = s.Now
+	}
+	after := cmp(s.After, 10*time.Minute)
+	maxFiles, maxTries := cmp(s.MaxFiles, 100), cmp(s.MaxTries, 3)
+
+	s.mu.Lock()
+	previous := s.tries[user]
+	s.mu.Unlock()
+	tries := map[string]int{} // the files of this listing that failed: the others are forgotten
+	var errs []error
+	handled := 0
+	for _, e := range entries {
+		// Hidden files are SFTPGo's own (.processed, uploads in progress) and the sweeper's.
+		if !e.Regular() || strings.HasPrefix(e.Name, ".") || CheckName(e.Name) != nil ||
+			now().Sub(e.LastModified) < after {
+			continue
+		}
+		id := e.Name + "\x00" + strconv.FormatInt(e.Size, 10) + "\x00" + e.LastModified.String()
+		failed := previous[id]
+		if failed >= maxTries {
+			tries[id] = failed // left alone: logged when it was given up
+			continue
+		}
+		if handled == maxFiles || ctx.Err() != nil {
+			break // the next sweep takes the others
+		}
+		handled++
+		rejected, err := s.resend(ctx, user, e, now(), dirs, failed)
+		switch {
+		case errors.Is(err, errGone), errors.Is(err, errChanged):
+			s.Log.Warn("an upload left in the in folder was not taken", "user", user, "file", path.Join(InDir, e.Name),
+				"reason", err.Error())
+		case err != nil:
+			report.Failed++
+			tries[id] = failed + 1
+			errs = append(errs, err)
+			if failed+1 == maxTries {
+				s.Log.Error("an upload left in the in folder keeps failing: left alone until a restart, a person must look",
+					"user", user, "file", path.Join(InDir, e.Name), "tries", failed+1)
+			}
+		case rejected:
+			report.Rejected++
+		default:
+			report.Recorded++
+		}
+	}
+	s.mu.Lock()
+	if s.tries == nil {
+		s.tries = map[string]map[string]int{}
+	}
+	s.tries[user] = tries
+	s.mu.Unlock()
+	return errors.Join(errs...)
+}
+
+func cmp[T int | int64 | time.Duration](v, otherwise T) T {
+	if v <= 0 {
+		return otherwise
+	}
+	return v
+}
+
+// resend handles one file left in /in. rejected is true when it was set aside. failed is
+// how many sweeps failed on it before: the first finding is an error in the logs, the
+// next ones a warning.
+func (s *Sweeper) resend(ctx context.Context, user string, e Entry, now time.Time, dirs map[string]bool, failed int) (rejected bool, err error) {
+	file := path.Join(InDir, e.Name)
+	log := s.Log.With("user", user, "file", file, "ageSeconds", int(now.Sub(e.LastModified).Seconds()))
+	if failed == 0 {
+		log.Error("an upload was left in the in folder, its hook call having failed: sending it again")
+	} else {
+		log.Warn("an upload left in the in folder is still not recorded: trying again", "tries", failed)
+	}
+	limit := cmp(s.MaxSize, 50<<20)
+	if e.Size > limit {
+		return true, s.setAside(ctx, user, e, now, dirs, log, "larger than the intake accepts")
+	}
+	body, err := s.API.Download(ctx, user, file, limit)
+	var status *StatusError
+	switch {
+	case errors.Is(err, ErrTooLarge):
+		return true, s.setAside(ctx, user, e, now, dirs, log, "larger than the intake accepts")
+	case errors.As(err, &status) && status.Status == 404:
+		return false, errGone // moved meanwhile, or a name SFTPGo's listing could not render
+	case err != nil:
+		return false, err
+	case int64(len(body)) != e.Size:
+		return false, errChanged
+	}
+	ref, size, err := s.Archive.Put(ctx, bytes.NewReader(body))
+	if errors.Is(err, archive.ErrTooLarge) {
+		return true, s.setAside(ctx, user, e, now, dirs, log, "larger than the archive accepts")
+	}
+	if err != nil {
+		return false, err
+	}
+	u := Upload{User: user, Path: file, FileName: e.Name, Ref: ref, Size: size,
+		IdempotencyKey: uploadKey(user, file, body)}
+	id, err := s.Intake.Receive(ctx, u)
+	if errors.Is(err, ErrRejected) {
+		return true, s.setAside(ctx, user, e, now, dirs, log, "refused by the intake")
+	}
+	if err != nil {
+		return false, err
+	}
+	// Recorded: a failed move leaves the file for the next sweep, which gets the same message.
+	if err := s.moveTo(ctx, user, e, ProcessedDir, now, dirs); err != nil {
+		return false, fmt.Errorf("recorded as message %s, then: %w", id, err)
+	}
+	log.Info("an upload left in the in folder is recorded", "messageId", id)
+	return false, nil
+}
+
+func (s *Sweeper) setAside(ctx context.Context, user string, e Entry, now time.Time, dirs map[string]bool, log *slog.Logger, why string) error {
+	if err := s.moveTo(ctx, user, e, RejectedDir, now, dirs); err != nil {
+		return err
+	}
+	log.Error("an upload left in the in folder is set aside in "+RejectedDir, "reason", why)
+	return nil
+}
+
+// moveTo moves a file of /in to dir under a unique name, as the rule does: "<unix
+// nanoseconds>-<name>", the name shortened when it is long. A file already gone (the rule
+// moved it meanwhile, its hook call having succeeded after all) counts as moved.
+func (s *Sweeper) moveTo(ctx context.Context, user string, e Entry, dir string, now time.Time, dirs map[string]bool) error {
+	if !dirs[dir] {
+		if err := s.API.Mkdir(ctx, user, dir); err != nil {
+			return err
+		}
+		dirs[dir] = true
+	}
+	err := s.API.Move(ctx, user, path.Join(InDir, e.Name), path.Join(dir, strconv.FormatInt(now.UnixNano(), 10)+"-"+shortName(e.Name)))
+	var status *StatusError
+	if errors.As(err, &status) && status.Status == 404 {
+		return nil
+	}
+	return err
+}
+
+// shortName keeps a name under 200 bytes once prefixed with a time, so that the move does
+// not fail on the 255 bytes most file systems allow: a long name keeps its beginning, cut
+// on a character, and a hash of the whole.
+func shortName(name string) string {
+	if len(name) <= 180 {
+		return name
+	}
+	cut := 150
+	for cut > 0 && !utf8.RuneStart(name[cut]) {
+		cut--
+	}
+	sum := sha256.Sum256([]byte(name))
+	return name[:cut] + "-" + hex.EncodeToString(sum[:8])
+}
+
+// CheckName accepts a plain file name of SFTPGo's listing: no path, no control character.
+func CheckName(name string) error {
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\") || !utf8.ValidString(name) ||
+		strings.ContainsRune(name, utf8.RuneError) {
+		return fmt.Errorf("invalid file name %q", name)
+	}
+	for _, r := range name {
+		if r < 0x20 || (r >= 0x7f && r < 0xa0) {
+			return fmt.Errorf("invalid file name %q", name)
+		}
+	}
+	return nil
+}

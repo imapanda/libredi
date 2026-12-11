@@ -12,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/imapanda/libredi/services/connectors/internal/dropfolder"
@@ -101,6 +103,35 @@ type SFTPGatewayConfig struct {
 	Username string            `json:"username"`
 	Password secret.Ref        `json:"password"`
 	Partners map[string]string `json:"partners,omitempty"` // SFTPGo user -> partner id
+	// Sweep sends again the files a failed hook call left in the users' in folders (#421).
+	Sweep *SweepConfig `json:"sweep,omitempty"`
+}
+
+// sweepUsers are the users whose in folder the sweeper looks at: those of the partners and
+// the others Sweep names, once each, sorted.
+func sweepUsers(g *SFTPGatewayConfig) []string {
+	users := make([]string, 0, len(g.Partners))
+	for user := range g.Partners {
+		users = append(users, user)
+	}
+	if g.Sweep != nil {
+		users = append(users, g.Sweep.Users...)
+	}
+	slices.Sort(users)
+	return slices.Compact(users)
+}
+
+// SweepConfig sets the sweeper of the SFTP gateway (internal/sftpgateway.Sweeper).
+type SweepConfig struct {
+	// URL is SFTPGo's REST API on the private network, such as http://sftp-gateway:8080.
+	URL string `json:"url"`
+	// APIKey is an SFTPGo API key of the user scope bound to no user; each user it acts as
+	// needs "allow_api_key_auth" (docs/sftp-gateway.md).
+	APIKey secret.Ref `json:"apiKey"`
+	// Users whose in folder is swept besides those of partners (an ERP's user, for example).
+	Users    []string `json:"users,omitempty"`
+	After    Duration `json:"after,omitempty"`    // a file in /in this old is sent again; 10m
+	Interval Duration `json:"interval,omitempty"` // how often; 5m
 }
 
 // IntakeConfig points at the api's POST /messages.
@@ -224,6 +255,23 @@ func (c *Config) Validate() error {
 			errs = append(errs, errors.New("sftpGateway needs username"))
 		}
 		errs = append(errs, g.Password.Validate())
+		if sw := g.Sweep; sw != nil {
+			if u, err := url.Parse(sw.URL); sw.URL == "" || err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+				errs = append(errs, errors.New("sftpGateway.sweep.url must be an http or https URL"))
+			}
+			errs = append(errs, sw.APIKey.Validate())
+			if sw.After != 0 && sw.After < Duration(10*time.Second) {
+				errs = append(errs, errors.New("sftpGateway.sweep.after must be at least 10s: the hook may still be running"))
+			}
+			if sw.Interval != 0 && sw.Interval < Duration(10*time.Second) {
+				errs = append(errs, errors.New("sftpGateway.sweep.interval must be at least 10s"))
+			}
+			for _, user := range sweepUsers(g) {
+				if user == "" || strings.ContainsAny(user, ".\x00\r\n/") {
+					errs = append(errs, fmt.Errorf("sftpGateway.sweep: user %q: SFTPGo user names for the sweep have no dot, slash or control character", user))
+				}
+			}
+		}
 	}
 	if t := c.ConnectionTest; t != nil {
 		for _, d := range t.AllowedDirs {

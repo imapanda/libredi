@@ -27,7 +27,31 @@ export interface TransitionRecord {
     readonly flowId: string;
     readonly mappingVersionIds: readonly string[];
   };
-  readonly error?: { readonly code: string; readonly message: string };
+  readonly error?: {
+    readonly code: string;
+    readonly message: string;
+    readonly issues?: readonly {
+      readonly code: string;
+      readonly severity: "error" | "warning";
+      readonly message: string;
+      readonly expected: string | null;
+      readonly found: string | null;
+      readonly tag: string | null;
+      readonly element: number | null;
+      readonly component: number | null;
+      readonly offset: number;
+    }[];
+    readonly issueCount?: number;
+  };
+}
+
+/** One document of a message, as the console shows it: what the archive holds of it. */
+export interface DocumentRecord {
+  readonly sha256: string;
+  readonly size: number;
+  readonly reference?: string;
+  readonly messageType?: string;
+  readonly messageVersion?: string;
 }
 
 export interface OutputFileRecord {
@@ -68,6 +92,11 @@ export interface WorkerMessage {
 function configuration(transition: TransitionRecord) {
   const ids = transition.configuration?.mappingVersionIds ?? [];
   const numeric = ids.every((id) => /^[1-9][0-9]{0,18}$/.test(id));
+  // The error stays in the history, without its issues: the message keeps those in its own error.
+  const error =
+    transition.error === undefined
+      ? {}
+      : { error: { code: transition.error.code, message: transition.error.message } };
   return {
     flowId:
       transition.configuration === undefined
@@ -76,8 +105,8 @@ function configuration(transition: TransitionRecord) {
     mappingVersionIds: transition.configuration === undefined || !numeric ? null : ids,
     detail:
       transition.configuration !== undefined && !numeric
-        ? { mappingVersions: ids, at: transition.at.toISOString() }
-        : { at: transition.at.toISOString() },
+        ? { mappingVersions: ids, at: transition.at.toISOString(), ...error }
+        : { at: transition.at.toISOString(), ...error },
   };
 }
 
@@ -148,6 +177,27 @@ export class PgMessageStore {
     return row?.moved === true;
   }
 
+  /** One form of the documents of the message, in order; the same form again replaces it. */
+  async setDocuments(
+    client: SqlClient,
+    id: string,
+    form: "edifact" | "canonical",
+    documents: readonly DocumentRecord[],
+  ): Promise<void> {
+    const records = documents.map((d) => ({
+      sha256: d.sha256,
+      size: d.size,
+      ...(d.reference === undefined ? {} : { reference: d.reference }),
+      ...(d.messageType === undefined ? {} : { messageType: d.messageType }),
+      ...(d.messageVersion === undefined ? {} : { messageVersion: d.messageVersion }),
+    }));
+    await client.query("SELECT api.worker_record_documents($1, $2, $3::jsonb)", [
+      id,
+      form,
+      JSON.stringify(records),
+    ]);
+  }
+
   /** The output of the message, once. */
   async setOutputs(
     client: SqlClient,
@@ -189,6 +239,69 @@ export class PgMessageStore {
     ]);
   }
 
+  /**
+   * The delivered outbound messages sent to `partner` in an environment whose interchange has one
+   * of `references` (what a CONTRL of that partner names), in one query (#426), with the
+   * interchange they sent.
+   */
+  async sentTo(
+    client: SqlClient,
+    environment: "test" | "production",
+    partner: string,
+    references: readonly string[],
+  ): Promise<WorkerMessage[]> {
+    const rows = (
+      await client.query<{
+        id: string;
+        flow_id: string | null;
+        partner_id: string | null;
+        file_sha256: string;
+        file_name: string | null;
+        since: Date;
+        sender_id: string;
+        sender_qualifier: string;
+        recipient_id: string;
+        recipient_qualifier: string;
+        control_reference: string;
+      }>("SELECT * FROM api.worker_awaiting_acknowledgement_of($1, $2, $3)", [
+        environment,
+        bigintId(partner, "partner"),
+        [...new Set(references)],
+      ])
+    ).rows;
+    return rows.map((row) => ({
+      id: row.id,
+      environment,
+      flowId: row.flow_id === null ? "" : String(row.flow_id),
+      state: "delivered",
+      fileSha256: row.file_sha256,
+      since: new Date(row.since),
+      ...(row.file_name === null ? {} : { fileName: row.file_name }),
+      ...(row.partner_id === null ? {} : { partner: String(row.partner_id) }),
+      sent: {
+        reference: row.control_reference,
+        sender: row.sender_id,
+        recipient: row.recipient_id,
+        ...(row.sender_qualifier === "" ? {} : { senderQualifier: row.sender_qualifier }),
+        ...(row.recipient_qualifier === "" ? {} : { recipientQualifier: row.recipient_qualifier }),
+      },
+    }));
+  }
+
+  /** The identifiers of a partner (value and qualifier, empty when the scheme has none). */
+  async partnerIdentifiers(
+    client: SqlClient,
+    partner: string,
+  ): Promise<{ value: string; qualifier: string }[]> {
+    return (
+      await client.query<{ value: string; qualifier: string }>(
+        "SELECT value, qualifier FROM api.worker_partner_identifiers($1)",
+        [bigintId(partner, "partner")],
+      )
+    ).rows.map((row) => ({ value: row.value, qualifier: row.qualifier }));
+  }
+
+  /** The delivered outbound messages of an environment, with the interchange they sent. */
   async awaitingAcknowledgement(
     client: SqlClient,
     environment: "test" | "production",
