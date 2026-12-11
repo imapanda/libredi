@@ -60,6 +60,11 @@ export interface DuplicateIntake {
   readonly environment: string;
   readonly direction: "inbound" | "outbound";
   readonly partnerId: string | null;
+  /**
+   * The endpoint the file came through. A file of the ERP has no partner at intake, and is
+   * recorded with the partner of its endpoint's flow (#427): the check must look for that one.
+   */
+  readonly endpointId?: string | null;
   readonly contentSha256: Sha256;
   /** Empty at intake: interchanges are claimed once the worker has read the file. */
   readonly interchanges: readonly never[];

@@ -314,6 +314,7 @@ export class IntakeService {
             environment: file.environment,
             direction: file.direction,
             partnerId,
+            endpointId: file.endpointId ?? null,
             contentSha256: file.sha256,
             interchanges: [],
           });
