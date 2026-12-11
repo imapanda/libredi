@@ -125,14 +125,35 @@ describe.skipIf(TEST_DATABASE_URL === "")("the audit log on PostgreSQL", () => {
     await log.record(
       entry({ action: "mapping.create", environment: null, targetType: "mapping", targetId: "m" }),
     );
-    // An environment the table does not have keeps its key, and its visibility.
+    // An environment that is not one is no environment, and the name it gave is kept.
     await log.record(entry({ environment: "staging", targetId: "staging" }));
+    // An MCP call that named a made-up environment cannot hide from admins of every environment.
+    await log.record(
+      entry({ action: "mcp.call", environment: "zzz", targetType: "tool", targetId: "made-up" }),
+    );
+    // Only the entries of a token say who may read them by the environments in their details.
+    await log.record(
+      entry({
+        environment: null,
+        targetId: "not-a-token",
+        details: { environments: ["production"] },
+      }),
+    );
 
     const seen = async (visibleEnvironments: string[]) =>
       (await log.list({ limit: 20, visibleEnvironments })).items.map((item) => item.targetId);
-    expect(await seen(["test"])).toEqual(["m", "test-token", "test"]);
-    expect(await seen(["production"])).toEqual(["m", "production-token", "production"]);
+    expect(await seen(["test"])).toEqual(["not-a-token", "staging", "m", "test-token", "test"]);
+    expect(await seen(["production"])).toEqual([
+      "not-a-token",
+      "staging",
+      "m",
+      "production-token",
+      "production",
+    ]);
     expect(await seen(["test", "production"])).toEqual([
+      "not-a-token",
+      "made-up",
+      "staging",
       "m",
       "by-id",
       "test-token",
@@ -141,7 +162,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the audit log on PostgreSQL", () => {
       "test",
     ]);
     const staging = (await log.list({ limit: 20 })).items.find((i) => i.targetId === "staging");
-    expect(staging?.environment).toBe("staging");
+    expect(staging).toMatchObject({ environment: null, details: { environmentAsked: "staging" } });
   });
 
   it("serves the api's own entries, not the rows the database functions write", async () => {
@@ -162,6 +183,27 @@ describe.skipIf(TEST_DATABASE_URL === "")("the audit log on PostgreSQL", () => {
     for (const sql of ["UPDATE api.audit_log SET actor = 'x'", "DELETE FROM api.audit_log"]) {
       await expect(api.query(sql)).rejects.toMatchObject({ code: "42501" });
     }
+  });
+
+  it("records what PostgreSQL would refuse, rather than lose the entry", async () => {
+    const log = new PgAuditLog(api);
+    // A NUL and a lone surrogate, as a caller can put them in the arguments of an MCP call.
+    const odd = await log.record(
+      entry({
+        action: "mcp.call",
+        targetId: "a\u0000b",
+        details: { arguments: { q: "x\u0000y", s: "\ud800" } },
+      }),
+    );
+    expect(odd).toMatchObject({
+      targetId: "a\ufffdb",
+      details: { arguments: { q: "x\ufffdy", s: "\ufffd" } },
+    });
+    const huge = await log.record(entry({ details: { text: "x".repeat(20_000) } }));
+    expect(huge.details).toEqual({ truncated: true });
+    const [last, first] = (await log.list({ limit: 2 })).items;
+    expect(first?.targetId).toBe("a\ufffdb");
+    expect(last?.details).toEqual({ truncated: true });
   });
 
   it("clips what an entry is about to what the table keeps", async () => {

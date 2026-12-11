@@ -20,6 +20,9 @@ import { TOKEN_ENVIRONMENTS } from "../auth/roles.ts";
  * token, the channel, the outcome, the details) is in the row's `details`, under `recordedBy: "api"`.
  * The database functions write rows of their own (a replay, a late delivery, ADR 12): kept in the
  * table as evidence, they are not served here, as the contract of `GET /audit` does not have them.
+ *
+ * Ids are given when a row is inserted, not when it is committed: a reader that pages backwards
+ * while entries are added may miss one committed late with a lower id; the first page always has it.
  */
 
 interface Row {
@@ -41,9 +44,36 @@ interface Row {
   };
 }
 
+/** The largest details kept, in bytes of JSON: past it, the details are replaced by a mark. */
+export const MAX_DETAILS_BYTES = 16_384;
+const CURSOR = /^[1-9][0-9]{0,17}$/;
+/** The actions whose details name the environments of a token, which say who may read them. */
+const TOKEN_ACTIONS = ["token.create", "token.revoke", "token.rotate"];
+
+/**
+ * Text PostgreSQL keeps as it is: a NUL and a lone surrogate, which jsonb and text refuse, become
+ * U+FFFD. Without this, a caller who put one in an argument would make its entry fail to record.
+ */
+function storable(text: string): string {
+  return text.replace(
+    /\u0000|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g,
+    "�",
+  );
+}
+
+function storableDetails(value: unknown): unknown {
+  if (typeof value === "string") return storable(value);
+  if (Array.isArray(value)) return value.map(storableDetails);
+  if (value !== null && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [storable(key), storableDetails(item)]),
+    );
+  }
+  return value;
+}
+
 /** What the table holds: 1 to 64 characters for what an entry is about. */
-const clip = (text: string) => (text === "" ? "-" : text.slice(0, 64));
-const CURSOR = /^[1-9][0-9]{0,18}$/;
+const clip = (text: string) => (text === "" ? "-" : storable(text).slice(0, 64));
 
 const entryOf = (row: Row): AuditEntry => ({
   id: row.id,
@@ -53,17 +83,12 @@ const entryOf = (row: Row): AuditEntry => ({
   role: row.details.role,
   via: row.details.via,
   action: row.action as AuditEntry["action"],
-  // The key the api recorded, also when the environment is not (or no longer) in the table.
   environment: row.environment ?? row.details.environment,
   targetType: row.entity_type,
   targetId: row.entity_id,
   outcome: row.details.outcome,
   details: row.details.details,
 });
-
-const SELECT = `SELECT a.id::text AS id, a.at, e.key AS environment, a.actor, a.action, a.entity_type,
-    a.entity_id, a.details
-  FROM api.audit_log a LEFT JOIN api.environments e ON e.id = a.environment_id`;
 
 export class PgAuditLog implements AuditLog {
   readonly #pool: pg.Pool;
@@ -73,44 +98,69 @@ export class PgAuditLog implements AuditLog {
   }
 
   async record(entry: NewAuditEntry): Promise<AuditEntry> {
-    const details = {
-      recordedBy: "api",
-      environment: entry.environment,
-      tokenName: entry.tokenName,
-      role: entry.role,
-      via: entry.via,
-      outcome: entry.outcome,
-      details: entry.details,
-    };
-    const { rows } = await this.#pool.query<{ id: string; at: Date }>(
-      `INSERT INTO api.audit_log (environment_id, actor_kind, actor, action, entity_type, entity_id, details)
-        VALUES ((SELECT id FROM api.environments WHERE key = $1), 'token', $2, $3, $4, $5, $6::jsonb)
-        RETURNING id::text AS id, at`,
-      [
-        entry.environment,
-        entry.tokenId,
-        entry.action,
-        clip(entry.targetType),
-        clip(entry.targetId),
-        JSON.stringify(details),
-      ],
-    );
-    const row = rows[0];
-    if (row === undefined) throw new Error("the audit entry was not recorded");
-    return {
+    // An environment that is not one is no environment: a call that named "zzz" must not hide its
+    // entry from every admin. What it asked for is kept in the details.
+    const known =
+      entry.environment !== null &&
+      (TOKEN_ENVIRONMENTS as readonly string[]).includes(entry.environment);
+    const asked =
+      known || entry.environment === null ? {} : { environmentAsked: entry.environment };
+    let details = storableDetails({ ...entry.details, ...asked }) as AuditDetails;
+    if (Buffer.byteLength(JSON.stringify(details)) > MAX_DETAILS_BYTES) {
+      details = { truncated: true };
+    }
+    const saved: NewAuditEntry = {
       ...entry,
+      tokenId: storable(entry.tokenId).slice(0, 200) || "-",
+      tokenName: storable(entry.tokenName),
+      environment: known ? entry.environment : null,
       targetType: clip(entry.targetType),
       targetId: clip(entry.targetId),
-      id: row.id,
-      at: row.at,
+      details,
     };
+    const insert = (row: NewAuditEntry) =>
+      this.#pool.query<{ id: string; at: Date }>(
+        `INSERT INTO api.audit_log (environment_id, actor_kind, actor, action, entity_type, entity_id, details)
+          VALUES ((SELECT id FROM api.environments WHERE key = $1), 'token', $2, $3, $4, $5, $6::jsonb)
+          RETURNING id::text AS id, at`,
+        [
+          row.environment,
+          row.tokenId,
+          row.action,
+          row.targetType,
+          row.targetId,
+          JSON.stringify({
+            recordedBy: "api",
+            environment: row.environment,
+            tokenName: row.tokenName,
+            role: row.role,
+            via: row.via,
+            outcome: row.outcome,
+            details: row.details,
+          }),
+        ],
+      );
+    let rows: { id: string; at: Date }[];
+    let kept = saved;
+    try {
+      ({ rows } = await insert(saved));
+    } catch {
+      // Whatever the database refused in what was recorded, who did what stays: the entry again,
+      // with its details replaced by a mark. Only a database that refuses this too fails the entry.
+      kept = { ...saved, details: { dropped: true } };
+      ({ rows } = await insert(kept));
+    }
+    const row = rows[0];
+    if (row === undefined) throw new Error("the audit entry was not recorded");
+    return { ...kept, id: row.id, at: row.at };
   }
 
   /**
-   * Newest first. Who sees what (#274, #149): an entry of an environment, a reader that has it; an
-   * entry of a token, one that has every environment of that token, as the list of tokens does; an
-   * MCP call that named no environment (a message read by its id), one that has every environment;
-   * the others (mappings, which belong to none), every admin.
+   * Newest first, a page at a time by the primary key. Who sees what (#274, #149): an entry of an
+   * environment, a reader that has it; an entry of a token, one that has every environment of that
+   * token, as the list of tokens does; an MCP call that named no environment (a message read by
+   * its id), one that has every environment; the others (partners, mappings: none or their own
+   * environment), every admin.
    */
   async list(query: AuditQuery): Promise<AuditPage> {
     if (query.cursor !== undefined) {
@@ -129,39 +179,42 @@ export class PgAuditLog implements AuditLog {
     const visible = query.visibleEnvironments;
     const everyEnvironment =
       visible === undefined || TOKEN_ENVIRONMENTS.every((key) => visible.includes(key));
-    const values: unknown[] = [
-      [...AUDIT_ACTIONS],
-      query.action ?? null,
-      query.tokenId ?? null,
-      query.environment ?? null,
-      query.via ?? null,
-      query.cursor ?? null,
-      visible === undefined ? null : [...visible],
-      everyEnvironment,
-      query.limit + 1,
-    ];
     const { rows } = await this.#pool.query<Row>(
-      `SELECT * FROM (${SELECT}) a
+      `SELECT a.id::text AS id, a.at, coalesce(e.key, a.details->>'environment') AS environment,
+          a.actor, a.action, a.entity_type, a.entity_id, a.details
+        FROM api.audit_log a LEFT JOIN api.environments e ON e.id = a.environment_id
         WHERE a.details->>'recordedBy' = 'api'
           AND a.action = ANY($1::text[])
           AND ($2::text IS NULL OR a.action = $2)
           AND ($3::text IS NULL OR a.actor = $3)
-          AND ($4::text IS NULL OR coalesce(a.environment, a.details->>'environment') = $4)
+          AND ($4::text IS NULL OR coalesce(e.key, a.details->>'environment') = $4)
           AND ($5::text IS NULL OR a.details->>'via' = $5)
-          AND ($6::text IS NULL OR a.id::bigint < $6::bigint)
+          AND ($6::bigint IS NULL OR a.id < $6::bigint)
           AND ($7::text[] IS NULL OR CASE
-            WHEN coalesce(a.environment, a.details->>'environment') IS NOT NULL
-              THEN coalesce(a.environment, a.details->>'environment') = ANY($7::text[])
-            WHEN jsonb_typeof(a.details->'details'->'environments') = 'array'
+            WHEN coalesce(e.key, a.details->>'environment') IS NOT NULL
+              THEN coalesce(e.key, a.details->>'environment') = ANY($7::text[])
+            WHEN a.action = ANY($10::text[])
+              AND jsonb_typeof(a.details->'details'->'environments') = 'array'
               THEN NOT EXISTS (
                 SELECT FROM jsonb_array_elements_text(a.details->'details'->'environments') t(key)
                 WHERE t.key <> ALL($7::text[]))
             WHEN a.action = 'mcp.call' THEN $8::boolean
             ELSE true
           END)
-        ORDER BY a.id::bigint DESC
+        ORDER BY a.id DESC
         LIMIT $9`,
-      values,
+      [
+        [...AUDIT_ACTIONS],
+        query.action ?? null,
+        query.tokenId ?? null,
+        query.environment ?? null,
+        query.via ?? null,
+        query.cursor ?? null,
+        visible === undefined ? null : [...visible],
+        everyEnvironment,
+        query.limit + 1,
+        TOKEN_ACTIONS,
+      ],
     );
     const items = rows.slice(0, query.limit).map(entryOf);
     return {
