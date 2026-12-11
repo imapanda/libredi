@@ -810,8 +810,9 @@ describe("message detail", () => {
     expect(document.activeElement).toBe(heading);
     expect(document.title).toBe("Message – Libredi");
     expect(
-      screen.getByText("Recorded as a duplicate: not processed.", { exact: false }),
+      await screen.findByText("Recorded as a duplicate: not processed.", { exact: false }),
     ).toBeTruthy();
+    await user.click(screen.getByRole("tab", { name: "File as received" }));
     const table = await screen.findByRole("table", { name: "File as received" });
     // The UNB of this file lacks its mandatory elements: the error panel marks its row.
     await screen.findByText(/^Errors: /);
@@ -837,6 +838,7 @@ describe("message detail", () => {
     const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
     renderApp(api, `/messages/${id}`);
     const user = await signIn(api.add("reader", "viewer"));
+    await user.click(await screen.findByRole("tab", { name: "File as received" }));
     await user.click(await screen.findByRole("button", { name: "Download the file" }));
     expect(click).toHaveBeenCalled();
     expect(await created[0]?.text()).toBe("UNB'");

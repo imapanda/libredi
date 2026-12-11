@@ -44,6 +44,15 @@ export interface OutputFile {
   readonly delivered?: boolean;
 }
 
+/** One document of a message, as recorded for the console (#122). */
+export interface DocumentRecord {
+  readonly sha256: string;
+  readonly size: number;
+  readonly reference?: string;
+  readonly messageType?: string;
+  readonly messageVersion?: string;
+}
+
 export interface MessageStore {
   get(client: SqlClient, id: string): Promise<StoredMessage | undefined>;
   /**
@@ -51,6 +60,16 @@ export interface MessageStore {
    * it is not (another attempt moved it already), and then nothing is recorded.
    */
   record(client: SqlClient, id: string, transition: Transition): Promise<boolean>;
+  /**
+   * Records one form of the documents of a message, in order (the first is position 1): `edifact`,
+   * the EDIFACT messages as trees, or `canonical`. Recording the same form again replaces it.
+   */
+  setDocuments(
+    client: SqlClient,
+    id: string,
+    form: "edifact" | "canonical",
+    documents: readonly DocumentRecord[],
+  ): Promise<void>;
   /** Records the ERP files of a mapped message, once: false when it has them already. */
   setOutputs(client: SqlClient, id: string, outputs: readonly OutputFile[]): Promise<boolean>;
   /**

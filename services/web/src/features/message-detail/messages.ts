@@ -1,0 +1,79 @@
+import { useCallback } from "react";
+import { format, type Language, useI18n } from "../../i18n/i18n.tsx";
+import { detailFr } from "./messages.fr.ts";
+
+/*
+ * The texts of the detail page of a message (#122), kept with the feature; the French ones are in
+ * messages.fr.ts. The rules of src/i18n apply, and messages.test.ts checks them.
+ */
+
+export const detailEn = {
+  "detail.tabs": "Views of the message",
+  "detail.tab.timeline": "What happened",
+  "detail.tab.raw": "File as received",
+  "detail.tab.documents": "Documents",
+  "detail.tab.outputs": "Outputs",
+  "detail.history.loading": "Loading what happened to the message…",
+  "detail.history.error": "What happened to the message could not be loaded.",
+  "detail.failure.title": "Why it failed",
+  "detail.failure.code": "Code",
+  "detail.failure.where": "See where in the file",
+  "detail.replays": "Replayed as",
+  "detail.event.received": "Received.",
+  "detail.event.duplicate": "Recorded as a duplicate: not processed.",
+  "detail.event.from": "from {state}",
+  "detail.event.by": "by the {component}",
+  "detail.event.versions": "Mapping versions: {versions}.",
+  "detail.event.output": "Output {version} written: {files}.",
+  "detail.event.delivered": "File {file} delivered.",
+  "detail.event.replayed": "Replayed as a new message:",
+  "detail.timeline.waiting": "The worker has not processed the message yet.",
+  "detail.timeline.truncated":
+    "Only the first {count} moves are shown: the message has more, in the database.",
+  "detail.worker.scope":
+    "Found by the worker, with the rules of the flow, when it processed the message.",
+  "detail.documents.none":
+    "No document recorded yet: they appear once the worker has read the file.",
+  "detail.documents.intro":
+    "Each document of the file in its two forms, side by side: open one to load it.",
+  "detail.documents.heading": "Document {position}",
+  "detail.documents.edifactIn": "EDIFACT message, read from the file",
+  "detail.documents.canonicalIn": "Canonical document, given by the mappings",
+  "detail.documents.canonicalOut": "Canonical document, read from the ERP file",
+  "detail.documents.edifactOut": "EDIFACT message, written by the mappings",
+  "detail.documents.reference": "reference {reference}",
+  "detail.documents.missing":
+    "Not recorded: the step that makes it has not run or did not succeed.",
+  "detail.documents.loading": "Loading the document…",
+  "detail.documents.error": "The document could not be loaded.",
+  "detail.documents.notJson": "This document is not JSON: it is shown as text.",
+  "detail.download": "Download {name}",
+  "detail.outputs.none": "No output yet: files appear once the mappings have run.",
+  "detail.outputs.heading": "Output {version}, written on {date}",
+  "detail.outputs.file": "File",
+  "detail.outputs.size": "Size",
+  "detail.outputs.delivered": "Delivered",
+  "detail.outputs.notDelivered": "Not yet",
+  "detail.outputs.actions": "Actions",
+  "detail.outputs.show": "Show {name}",
+  "detail.outputs.hide": "Hide {name}",
+  "detail.outputs.loading": "Loading the file…",
+  "detail.outputs.error": "The file could not be loaded.",
+  "detail.text.truncated":
+    "Only the first {count} characters are shown: download the file to see it all.",
+  "detail.tree.label": "{name}, as a tree",
+  "detail.tree.tooLarge": "The rest is not shown here: download the document to see it all.",
+} as const;
+
+export type DetailKey = keyof typeof detailEn;
+export type DetailMessages = Record<DetailKey, string>;
+
+export const DETAIL_MESSAGES: Record<Language, DetailMessages> = { en: detailEn, fr: detailFr };
+
+export type DetailTranslate = (key: DetailKey, values?: Record<string, string>) => string;
+
+/** The texts of the page, in the language of the console. */
+export function useDetailText(): DetailTranslate {
+  const { language } = useI18n();
+  return useCallback((key, values) => format(DETAIL_MESSAGES[language][key], values), [language]);
+}
