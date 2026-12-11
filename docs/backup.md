@@ -1,9 +1,10 @@
 # Backup and restore
 
 How to back up, check and restore what Libredi keeps on one machine: the PostgreSQL database of
-the [Compose stack](install.md#the-stack-with-docker-compose) with its roles, and the folder of a
-filesystem archive when you have one (`@libredi/archive`). Four scripts do it; the acceptance test
-of the stack (`scripts/smoke-compose.sh`) runs an encrypted backup, its check and a restore in CI.
+the [Compose stack](install.md#the-stack-with-docker-compose) with its roles, the state of the SFTP
+gateway, and the folder of the archive (`@libredi/archive`). Four scripts do it. The acceptance test
+of the stack (`scripts/smoke-compose.sh`) runs an encrypted backup, its check and a restore in CI,
+and the [restore drill](#the-restore-drill) loses and restores a whole stack every night.
 
 | Script | Does |
 | --- | --- |
@@ -73,6 +74,7 @@ exists, and removes what it wrote if it fails half-way:
 | --- | --- |
 | `database.dump.age` | `pg_dump` of the database, in its custom format (compressed, restored object by object), with the owner of each object |
 | `roles.sql.age` | The roles of the database (the groups of the services and their login roles, with their password verifiers, not the superuser of `.env`), which `pg_dump` leaves out: a backup restores into a new PostgreSQL. Saved: login, inherit, connection limit, password and memberships; other attributes (`CREATEDB`, `VALID UNTIL`, `ALTER ROLE ... SET`), which Libredi's roles do not use, are not |
+| `sftpgo.dump.age`, `sftpgo-keys.tar.age`, `sftpgo-folders.tar.age` | The SFTP gateway, when the stack has one (profile `sftp`): its database (the partners' users, their keys, the upload rule); its host keys, which partners pin (a server restored with new host keys would be refused by every partner); and the folders of its files, without the files, because SFTPGo refuses a partner whose home folder is missing |
 | `archive.tar.age` | The objects of the archive, when `--archive` is given. Each object is named by the SHA-256 of its bytes: the script checks every one first and refuses to back up a damaged archive |
 | `backup.txt` | When, the version of PostgreSQL, the latest migration, the number of objects, the public keys it is encrypted to, and the fingerprint of the key that signed it |
 | `SHA256SUMS` | The checksums of the files above as written, so a backup is checked without its key |
@@ -118,7 +120,7 @@ container: `docker rm -f $(docker ps -aq --filter label=org.libredi.verify-backu
 ## Restore
 
 ```bash
-docker compose stop api worker connectors
+docker compose stop api worker connectors sftp-gateway
 scripts/restore.sh /backups/libredi-2030-10-15 --signer ~/backup-signing.key.pub \
   --identity ~/libredi-backup.key --archive ./data/archive --yes
 docker compose up --wait
@@ -134,7 +136,9 @@ docker compose up --wait
 3. **The roles** that are missing are created; a role that exists is not changed.
 4. **The database is replaced** by the one of the backup, in a single transaction
    (`pg_restore --clean --single-transaction --exit-on-error`), with its owners: if anything fails,
-   the data is left as it was (the roles that were missing stay created).
+   the data is left as it was (the roles that were missing stay created). Then the SFTP gateway's,
+   the same way; its host keys replace those of its volume, and its folders are made again. Its
+   volumes must exist (start the gateway once on a new machine) and not be in use.
 5. **The archive gets back the objects it lacks**, and the ones whose bytes no longer match their
    name, each written under a temporary name and then renamed. The others are left alone: an
    object never changes. If one cannot be written, the script says so and fails: run it again once
@@ -221,8 +225,30 @@ read the running machine; that is what the backups' encryption is for, once they
   S3-compatible stores.
 - **Backups** are encrypted by `backup.sh` above, wherever they are copied.
 
+## The restore drill
+
+`E2E_DRILL=1 scripts/e2e-compose.sh` runs the end-to-end test of the stack (an order over SFTP to
+the ERP, a despatch back with its CONTRL), then loses everything and restores it
+([`e2e/restore-drill.sh`](../e2e/restore-drill.sh)):
+
+1. The services stop; `backup.sh` takes an encrypted, signed backup with keys of the run, and
+   `verify-backup.sh` checks it.
+2. Every volume of the stack is destroyed (database, SFTP gateway) and the archive emptied.
+3. The stack starts again from nothing, as on a new machine, the services stop, and `restore.sh`
+   brings the backup back.
+4. The messages, their transitions, the audit log, the archive objects, the numbering, the queues
+   and the migrations must be the same row for row, and the archive files byte for byte.
+5. The stack works again: the partner sends a new order with a client that refuses any host key
+   but the one it saw before, and it reaches the ERP; the next despatch is interchange `IC000902`,
+   not a second `IC000901`.
+
+It runs every night in CI ([end to end](ci-cd.md#end-to-end)), and on a pull request that changes
+the backup scripts or the drill. Do the same with your own backups, on another machine, from time
+to time: the drill is the procedure of this page, written down.
+
 ## Not yet
 
-Point-in-time recovery (continuous archiving of PostgreSQL), the database and host keys of the SFTP
-gateway (SFTPGo) in the backup, and an archive kept in a Docker volume rather than a folder of the
-host. A hosted PostgreSQL has its own backups.
+Point-in-time recovery (continuous archiving of PostgreSQL), the files partners leave in the SFTP
+gateway before Libredi takes them (its `sftpgo-data` volume: they are in the archive once taken),
+and an archive kept in a Docker volume rather than a folder of the host. A hosted PostgreSQL has its
+own backups.
