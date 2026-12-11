@@ -6,6 +6,7 @@
 #
 #   sh install.sh [--version vX.Y.Z] [--dir <folder>] [--domain <name>] [--email <address>]
 #                 [--port <port>] [--sftp] [--source <checkout>] [--build] [--upgrade]
+#                 [--backup-recipients <file>] [--backup-sign-key <file>] [--backup-plaintext]
 #                 [--check] [--dry-run]
 #
 #   --version   the release to install (default: the latest release, pre-releases excluded)
@@ -17,7 +18,10 @@
 #   --sftp      also start the SFTP gateway for partners (docs/sftp-gateway.md)
 #   --source    take the files from this checkout instead of downloading a release
 #   --build     build the images from the files instead of pulling them (with --source)
-#   --upgrade   move an installation to another --version, after a backup (docs/upgrades.md)
+#   --upgrade   move an installation to another --version, after a backup (docs/upgrades.md),
+#               encrypted to the age public keys of --backup-recipients <file> (default:
+#               $LIBREDI_BACKUP_RECIPIENTS), signed with --backup-sign-key <file> (default:
+#               $LIBREDI_BACKUP_SIGNING_KEY), or --backup-plaintext (docs/backup.md)
 #   --check     only check the prerequisites
 #   --dry-run   say what it would do, and change nothing
 #
@@ -39,6 +43,9 @@ sftp=""
 source_dir=""
 build=""
 upgrade=""
+backup_recipients=${LIBREDI_BACKUP_RECIPIENTS:-}
+backup_sign_key=${LIBREDI_BACKUP_SIGNING_KEY:-}
+backup_plaintext=""
 check_only=""
 dry=""
 
@@ -46,7 +53,8 @@ usage() {
   cat >&2 <<'EOF'
 usage: sh install.sh [--version vX.Y.Z] [--dir <folder>] [--domain <name>] [--email <address>]
                       [--port <port>] [--sftp] [--source <checkout>] [--build] [--upgrade]
-                      [--check] [--dry-run]
+                      [--backup-recipients <file>] [--backup-sign-key <file>]
+                      [--backup-plaintext] [--check] [--dry-run]
 See the head of this script, or docs/install.md.
 EOF
   exit 2
@@ -69,9 +77,11 @@ run() {
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --version | --dir | --domain | --email | --port | --source)
+    --version | --dir | --domain | --email | --port | --source | --backup-recipients | --backup-sign-key)
       [ $# -ge 2 ] || usage
       case "$1" in
+        --backup-recipients) backup_recipients=$2 ;;
+        --backup-sign-key) backup_sign_key=$2 ;;
         --version) version=$2 ;;
         --dir) dir=$2 ;;
         --domain) domain=$2 ;;
@@ -84,6 +94,7 @@ while [ $# -gt 0 ]; do
     --sftp) sftp=1; shift ;;
     --build) build=1; shift ;;
     --upgrade) upgrade=1; shift ;;
+    --backup-plaintext) backup_plaintext=1; shift ;;
     --check) check_only=1; shift ;;
     --dry-run) dry=1; shift ;;
     -h | --help) usage ;;
@@ -129,6 +140,20 @@ if [ -n "$source_dir" ]; then
   source_dir=$(cd "$source_dir" && pwd)
   [ -n "$build" ] || [ -n "$version" ] ||
     fail "--source needs --build, or a --version whose published images to run"
+fi
+# The files of the backup before an upgrade, by absolute path: the backup runs in --dir.
+absolute() { case "$1" in /*) echo "$1" ;; *) echo "$(pwd)/$1" ;; esac; }
+if [ -n "$upgrade" ]; then
+  if [ -n "$backup_recipients" ]; then
+    [ -r "$backup_recipients" ] || fail "--backup-recipients $backup_recipients cannot be read"
+    backup_recipients=$(absolute "$backup_recipients")
+  elif [ -z "$backup_plaintext" ]; then
+    fail "--upgrade backs up first, encrypted: give --backup-recipients <file of age public keys> (docs/backup.md), or --backup-plaintext"
+  fi
+  if [ -n "$backup_sign_key" ]; then
+    [ -r "$backup_sign_key" ] || fail "--backup-sign-key $backup_sign_key cannot be read"
+    backup_sign_key=$(absolute "$backup_sign_key")
+  fi
 fi
 case "$dir" in
   "" | /) fail "--dir must name a folder" ;;
@@ -261,7 +286,13 @@ if [ -n "$installed" ] && [ -z "$same" ]; then
   # --upgrade: the backup comes first, with the scripts of the version that made the data.
   step "Backing up Libredi $installed before replacing it with the $origin"
   archive_path=$(sed -n 's/^LIBREDI_ARCHIVE_PATH=//p' "$dir/.env" 2>/dev/null | tail -n 1)
-  set -- --out "backups/before-${version:-source}-$(date -u +%Y%m%dT%H%M%SZ)"
+  if [ -n "$backup_recipients" ]; then
+    set -- --recipients "$backup_recipients"
+  else
+    set -- --plaintext
+  fi
+  [ -z "$backup_sign_key" ] || set -- "$@" --sign-key "$backup_sign_key"
+  set -- "$@" --out "backups/before-${version:-source}-$(date -u +%Y%m%dT%H%M%SZ)"
   [ -z "$archive_path" ] || set -- "$@" --archive "$archive_path"
   if [ -n "$dry" ]; then
     echo "    would run: scripts/backup.sh $*, in $dir"

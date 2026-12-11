@@ -20,8 +20,9 @@ the tag cannot be moved or deleted afterwards, so the checks come first.
       contract, no long lock.
 - [ ] **Upgrade from the previous release**, on a scratch machine: install the previous version
       (`scripts/install.sh --version vX.Y.Z`), put some data in, then upgrade it to the release
-      candidate (`--source <checkout of main> --build --upgrade`, which backs up first), check that
-      the data is there and the stack healthy. (Manual until an upgrade test runs in CI.)
+      candidate (`--source <checkout of main> --build --upgrade --backup-plaintext`, which backs up
+      first), check that the data is there and the stack healthy. (Manual until an upgrade test
+      runs in CI.)
 - [ ] **Fresh install of `main`**: the last run of
       [`install.yml`](../.github/workflows/install.yml) passed on **amd64** and **arm64** (a fresh
       machine, the install run twice, the first admin token, no secret printed). Run it by hand

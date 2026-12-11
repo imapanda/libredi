@@ -196,12 +196,35 @@ describe("scripts/install.sh", () => {
     expect(again.status).toBe(0);
     expect(again.out).toContain("The files of Libredi v1.0.0 are already in");
 
-    const upgrade = install(["--dir", installed, "--version", "v1.1.0", "--upgrade", "--dry-run"]);
+    // The backup before an upgrade is encrypted (scripts/backup.sh): keys, or plaintext by choice.
+    const unkeyed = install(["--dir", installed, "--version", "v1.1.0", "--upgrade", "--dry-run"]);
+    expect(unkeyed.status).toBe(1);
+    expect(unkeyed.err).toContain("--upgrade backs up first, encrypted: give --backup-recipients");
+    expect(unkeyed.calls).toEqual([]);
+
+    const keys = join(folder, "backup-recipients.txt");
+    writeFileSync(keys, "age1example\n");
+    const upgrade = install(["--dir", installed, "--version", "v1.1.0", "--upgrade", "--dry-run"], {
+      LIBREDI_BACKUP_RECIPIENTS: keys,
+    });
     expect(upgrade.status).toBe(0);
     expect(upgrade.out).toContain(
       "Backing up Libredi v1.0.0 before replacing it with the release v1.1.0",
     );
-    expect(upgrade.out).toContain("would run: scripts/backup.sh --out backups/before-v1.1.0-");
+    expect(upgrade.out).toContain(
+      `would run: scripts/backup.sh --recipients ${keys} --out backups/before-v1.1.0-`,
+    );
+
+    const plaintext = install([
+      "--dir",
+      installed,
+      "--version",
+      "v1.1.0",
+      "--upgrade",
+      "--backup-plaintext",
+      "--dry-run",
+    ]);
+    expect(plaintext.out).toContain("would run: scripts/backup.sh --plaintext --out backups/");
   });
 
   it("replaces a release with a checkout only with --upgrade, after a backup", () => {
@@ -221,10 +244,13 @@ describe("scripts/install.sh", () => {
       root,
       "--build",
       "--upgrade",
+      "--backup-plaintext",
       "--dry-run",
     ]);
     expect(upgrade.status).toBe(0);
-    expect(upgrade.out).toContain("would run: scripts/backup.sh --out backups/before-source-");
+    expect(upgrade.out).toContain(
+      "would run: scripts/backup.sh --plaintext --out backups/before-source-",
+    );
     expect(upgrade.out).toContain(`would copy the files of ${root} into ${installed}`);
   });
 

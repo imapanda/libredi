@@ -85,8 +85,9 @@ not from `main`. It trusts GitHub's HTTPS for the files of the release; the imag
 `--sftp` the SFTP gateway, `--port` the port of the plain proxy on `127.0.0.1`, `--dir` the folder
 (`~/libredi`). It can run again: it keeps `.env`, the data and the token, and changes only the
 settings named by its options; a run that failed is taken up where it stopped.
-`--upgrade --version <newer>` backs up, then replaces the files of the release (edit `.env`, not
-`compose.yaml`: your changes to the files of a release are not kept). `--source <checkout> --build`
+`--upgrade --version <newer> --backup-recipients <file>` backs up, encrypted to your age keys
+([backup](backup.md)), then replaces the files of the release (edit `.env`, not `compose.yaml`:
+your changes to the files of a release are not kept). `--source <checkout> --build`
 installs a checkout, building its images.
 
 The services talk over the networks of `compose.yaml`. The `api` and the `connectors` share the
