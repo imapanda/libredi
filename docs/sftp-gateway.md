@@ -173,6 +173,28 @@ Files for a partner or the ERP travel the other way: the `connectors` service wr
 into the user's `out/` folder through the shared storage, under a temporary name renamed
 at the end, and the partner downloads them.
 
+## Partners kept apart
+
+Each partner's account sees its own home folder as `/`, and nothing above it. CI proves it at every
+change of the gateway (`scripts/test-sftp-isolation.sh`, #399): PostgreSQL and SFTPGo of
+`compose.yaml` in a project of their own, two partners created as an installation creates them
+(their own home folder, every permission inside it, a key each), and the second one tries to
+reach the first one's files:
+
+| Way in | Tried |
+| --- | --- |
+| Up the tree | `ls`, `cd`, `get`, `put`, `rename`, `rm`, `mkdir`, `chmod` through `..` and `../..` |
+| Absolute paths | `/srv/sftpgo/alpha/...` (the folder on the server's disk), `/alpha/...` |
+| Symbolic links | links to `/`, to `..`, to the other folder and to its file, then reads through them |
+| Another account | the second partner's key on the first one's account |
+| SSH commands | `cat`, `sha1sum`, `md5sum`, `scp -f`, `ls` on the other folder |
+
+The test fails if any output or download of the second partner holds the first one's file (its
+content, its checksums, or the name of a file no command names), if the first one's folder
+changed, if anything was written next to the partners' folders, or if a key opens another
+account. The second partner's own uploads and downloads must work, so that a broken account
+cannot pass for a safe one.
+
 ## Not decided yet
 
 - Whether the SFTPGo web admin is exposed at all, or every user and folder is managed from

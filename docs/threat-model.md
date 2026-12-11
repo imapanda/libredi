@@ -202,7 +202,7 @@ gap with the issue that tracks it. A row without a gap has none known today.
 | T | A file is changed in transit or after receipt | AS2 signature and MIC in the MDN (ADR 13, in review); archived by SHA-256 before acknowledgement (#273), checked on every read (#229) | |
 | T | A file is processed twice (an AS2 resend, a poll that repeats) | Deduplication by SHA-256 at the intake (#273, #376); OpenAS2 does not detect duplicates, so this stays the guarantee (ADR 13) | |
 | R | A partner denies sending, or we cannot prove we delivered | Archive of raw files, signed MDN, CONTRL; audit log (#344, in review) | Durable, append-only audit log in the M3 schema (#237, in review) |
-| I | A partner reads another partner's folder | One SFTPGo account per partner, limited to its folder (#289) | A test that proves it (#399) |
+| I | A partner reads another partner's folder | One SFTPGo account per partner, limited to its folder (#289); a test in CI tries every way in, through `..`, absolute paths, links, another account and SSH commands ([SFTP gateway](sftp-gateway.md#partners-kept-apart), #399) | |
 | I | A file is attributed to the wrong partner, or test changes production's partners | Attributed to the partner of the endpoint, never to one named in the request (#326, #331); partners per environment (#389, in review) | |
 | I | Secrets of an endpoint leak from the database or a backup | The sealing mechanism (#301); the connection test passes secrets by reference and never reads the service's own variables (#349) | Store sealed secrets and open them only in the connectors (#397) |
 | D | Huge or endless uploads, too many connections, a file that fails on every poll | Container limits (#306) | Size, rate and quotas per partner (#398); quarantine of poison files (#275) |
@@ -299,7 +299,7 @@ the hosted offer.
 | P2 | **Quarantine poison files** (#275) and limit what a partner can send (#398) | Open |
 | P2 | **Workers in processes** for the mappings | Pool merged (#247); the translator's default in review (#381) |
 | P2 | **Neutralise formulas in CSV cells** written for the ERP | Done (#352) |
-| P2 | **Prove the SFTP isolation** between partners (#399) and **validate jobs on read** (#401) | Open |
+| P2 | **Prove the SFTP isolation** between partners (#399) and **validate jobs on read** (#401) | SFTP isolation proved (#399); jobs open |
 | P3 | **Container limits and readiness**: limits are in place (#306); a readiness that stops routing to a replica that is full is not | Half done |
 | P3 | Encrypt and verify backups and the archive (#402); row-level security per tenant (#175); SBOM and signed images (#18); review rules for outside contributors (#403) | Open |
 
