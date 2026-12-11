@@ -47,6 +47,7 @@ const (
 	AuditActionMappingRun           AuditAction = "mapping.run"
 	AuditActionMappingVersionCreate AuditAction = "mapping-version.create"
 	AuditActionMcpCall              AuditAction = "mcp.call"
+	AuditActionMessageBulkReplay    AuditAction = "message.bulk-replay"
 	AuditActionMessageReplay        AuditAction = "message.replay"
 	AuditActionPartnerCreate        AuditAction = "partner.create"
 	AuditActionPartnerUpdate        AuditAction = "partner.update"
@@ -81,6 +82,8 @@ func (e AuditAction) Valid() bool {
 	case AuditActionMappingVersionCreate:
 		return true
 	case AuditActionMcpCall:
+		return true
+	case AuditActionMessageBulkReplay:
 		return true
 	case AuditActionMessageReplay:
 		return true
@@ -420,6 +423,27 @@ func (e MessageState) Valid() bool {
 	case MessageStateReceived:
 		return true
 	case MessageStateValidated:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for MessageBulkReplayItemOutcome.
+const (
+	MessageBulkReplayItemOutcomeAlreadyReplayed MessageBulkReplayItemOutcome = "already-replayed"
+	MessageBulkReplayItemOutcomeRefused         MessageBulkReplayItemOutcome = "refused"
+	MessageBulkReplayItemOutcomeReplayed        MessageBulkReplayItemOutcome = "replayed"
+)
+
+// Valid indicates whether the value is a known member of the MessageBulkReplayItemOutcome enum.
+func (e MessageBulkReplayItemOutcome) Valid() bool {
+	switch e {
+	case MessageBulkReplayItemOutcomeAlreadyReplayed:
+		return true
+	case MessageBulkReplayItemOutcomeRefused:
+		return true
+	case MessageBulkReplayItemOutcomeReplayed:
 		return true
 	default:
 		return false
@@ -1193,6 +1217,41 @@ type MessageDirection string
 
 // MessageState Where the message is in its processing (docs/architecture.md). The intake records `received` or `duplicate`.
 type MessageState string
+
+// MessageBulkReplay Several messages to replay with the same mapping versions, and why.
+type MessageBulkReplay struct {
+	// Mappings The mapping versions to run, in the order they run; each must exist.
+	Mappings   []FlowMapping `json:"mappings"`
+	MessageIds []string      `json:"messageIds"`
+
+	// Reason Why they are replayed, for the people who read their history.
+	Reason *string `json:"reason,omitempty"`
+}
+
+// MessageBulkReplayItem What became of one message of a bulk replay.
+type MessageBulkReplayItem struct {
+	// Detail For a refusal, why.
+	Detail    *string                      `json:"detail"`
+	MessageId string                       `json:"messageId"`
+	Outcome   MessageBulkReplayItemOutcome `json:"outcome"`
+
+	// ReplayId The new message, when it was replayed now or by an earlier send.
+	ReplayId *string `json:"replayId"`
+
+	// Status For a refusal, the status a single replay would have had (404, 409, 422).
+	Status *int `json:"status"`
+}
+
+// MessageBulkReplayItemOutcome defines model for MessageBulkReplayItem.Outcome.
+type MessageBulkReplayItemOutcome string
+
+// MessageBulkReplayResult defines model for MessageBulkReplayResult.
+type MessageBulkReplayResult struct {
+	AlreadyReplayed int                     `json:"alreadyReplayed"`
+	Items           []MessageBulkReplayItem `json:"items"`
+	Refused         int                     `json:"refused"`
+	Replayed        int                     `json:"replayed"`
+}
 
 // MessageDocument A document of a message, in its two forms. Inbound, the EDIFACT message read from the file
 // and the canonical document the mappings gave; outbound, the canonical document read from
