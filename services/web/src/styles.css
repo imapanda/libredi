@@ -6,10 +6,16 @@
   --color-text: #1b1f24;
   --color-muted: #4d5560;
   --color-border: #c9ced6;
+  /* Decoration (rules, the timeline) keeps --color-border. The boundary of a control is drawn with
+   * this one, 3:1 against the page and the surface (WCAG 1.4.11). */
+  --color-field-border: #868e9b;
   --color-accent: #0b5cad;
   --color-accent-text: #ffffff;
   --color-danger: #a4161a;
-  --color-focus: #f2a900;
+  /* The outline of the focus needs 3:1 against the page and the surface (WCAG 2.4.11): the bright
+   * amber it had (#f2a900, 2:1 on white) became a dark amber in the light theme; the dark theme
+   * keeps the bright one, which is above 8:1 on its surface. */
+  --color-focus: #b57500;
   --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --font-mono: ui-monospace, "SFMono-Regular", Menlo, monospace;
   --space-1: 0.25rem;
@@ -26,6 +32,8 @@
   --color-text: #e6e9ee;
   --color-muted: #a9b1bc;
   --color-border: #3a414c;
+  --color-field-border: #7a8391;
+  --color-focus: #f2a900;
   --color-accent: #6cb4ff;
   --color-accent-text: #0b1420;
   --color-danger: #ff8a8a;
@@ -39,6 +47,8 @@
     --color-text: #e6e9ee;
     --color-muted: #a9b1bc;
     --color-border: #3a414c;
+    --color-field-border: #7a8391;
+    --color-focus: #f2a900;
     --color-accent: #6cb4ff;
     --color-accent-text: #0b1420;
     --color-danger: #ff8a8a;
@@ -104,6 +114,7 @@ a {
 
 .app-header nav ul {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--space-3);
   margin: 0;
   padding: 0;
@@ -124,6 +135,8 @@ a {
 }
 
 main {
+  /* Wide content (tables, the file by segment) scrolls here, not the page (reflow at 320 px). */
+  overflow-x: auto;
   max-width: 72rem;
   margin: 0 auto;
   padding: var(--space-4) var(--space-3);
@@ -155,10 +168,11 @@ label.inline {
 
 input,
 select,
+textarea,
 button {
   font: inherit;
   padding: var(--space-1) var(--space-2);
-  border: 1px solid var(--color-border);
+  border: 1px solid var(--color-field-border);
   border-radius: var(--radius);
   background: var(--color-bg);
   color: var(--color-text);
@@ -305,7 +319,7 @@ tr.changed td {
 }
 
 .tab-list [role="tab"] {
-  border: 1px solid var(--color-border);
+  border: 1px solid var(--color-field-border);
   border-bottom: none;
   border-radius: var(--radius) var(--radius) 0 0;
   background: var(--color-surface);
