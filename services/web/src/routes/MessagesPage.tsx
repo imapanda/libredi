@@ -92,8 +92,10 @@ export function MessagesPage() {
   });
   const toggle = (messageId: string) => {
     setCapped(false);
+    // Only the messages still shown and replayable count towards the limit.
+    const shown = new Set(replayable.map((message) => message.id));
     setSelection((current) => {
-      const next = new Set(current);
+      const next = new Set([...current].filter((id) => shown.has(id)));
       if (next.has(messageId)) next.delete(messageId);
       else if (next.size < BULK_LIMIT) next.add(messageId);
       return next;
@@ -200,7 +202,7 @@ export function MessagesPage() {
                             name: message.fileName ?? message.id,
                           })}
                           checked={selection.has(message.id)}
-                          disabled={!selection.has(message.id) && selection.size >= BULK_LIMIT}
+                          disabled={!selection.has(message.id) && selected.length >= BULK_LIMIT}
                           onChange={() => toggle(message.id)}
                         />
                       )}
@@ -232,14 +234,17 @@ export function MessagesPage() {
             </button>
           )}
           {replays && replayable.length > 0 && (
-            <>
-              {capped && <p role="status">{bt("bulk.limit", { limit: String(BULK_LIMIT) })}</p>}
-              <BulkReplayPanel
-                environment={filters.environment}
-                selected={selected}
-                onClear={clear}
-              />
-            </>
+            // A panel per environment: what was reviewed in one is never sent to another.
+            <BulkReplayPanel
+              key={filters.environment}
+              environment={filters.environment}
+              selected={selected}
+              capped={capped}
+              onClear={clear}
+              onReplayed={(ids) =>
+                setSelection((current) => new Set([...current].filter((id) => !ids.includes(id))))
+              }
+            />
           )}
         </>
       )}

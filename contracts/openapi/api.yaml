@@ -889,7 +889,8 @@ paths:
         log as `message.replay`, and the action as `message.bulk-replay`, with the messages named
         and the replays made. The `Idempotency-Key` is required: each message is replayed with
         `<key>:<its id>`, so the same action sent again gives back the replays it made
-        (`already-replayed`) and makes only those that are missing.
+        (`already-replayed`) and makes only those that are missing. A token asks for 30 of these
+        actions a minute at most (429 past them, with `Retry-After`).
       x-libredi-role: operator
       parameters:
         - name: environment

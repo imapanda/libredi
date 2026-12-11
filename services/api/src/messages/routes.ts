@@ -91,6 +91,9 @@ const IntakeHeaders = z.looseObject({
     .optional(),
 });
 
+/** Bulk replays one token may ask for per minute (each up to 100 messages). */
+export const BULK_REPLAYS_PER_MINUTE = 30;
+
 /**
  * A bulk replay needs its key, so that sending it again never replays twice. Each message gets
  * `<key>:<its id>`, which must fit the 255 characters of a key: the action's has 200 at most.
@@ -293,6 +296,13 @@ export function registerMessageRoutes(
       : undefined;
   };
 
+  // Its own counts, apart from the api's limit per address (app.ts), which counted the request.
+  const bulkLimit = app.createRateLimit({
+    max: BULK_REPLAYS_PER_MINUTE,
+    timeWindow: 60_000,
+    keyGenerator: (request) => request.token?.id ?? request.ip,
+  });
+
   /** Audits the replay of one message (`message.replay`): made, or refused and why. */
   const auditReplay = (
     request: FastifyRequest,
@@ -391,6 +401,15 @@ export function registerMessageRoutes(
       },
     },
     async (request, reply) => {
+      // One request is up to 100 replays: far fewer of them than of other requests, per token.
+      const limit = await bulkLimit(request);
+      // `isAllowed` is true only for an allow list; the limit is `isExceeded`.
+      if (!limit.isAllowed && limit.isExceeded) {
+        reply.header("retry-after", String(limit.ttlInSeconds));
+        return sendProblem(request, reply, 429, {
+          detail: `A token asks for ${BULK_REPLAYS_PER_MINUTE} bulk replays a minute at most. Try again in ${limit.ttlInSeconds} s.`,
+        });
+      }
       const { environment } = request.params;
       const key = request.headers["idempotency-key"];
       const { mappings, reason } = request.body;
@@ -445,7 +464,13 @@ export function registerMessageRoutes(
           }
         }
       } catch (error) {
-        await summary("error", { done: items.length });
+        // What was done stays done: the entry says what, and the same key resumes the rest.
+        await summary("error", {
+          done: items.length,
+          replayIds: items.flatMap((item) =>
+            item.outcome === "replayed" ? [item.replayId ?? ""] : [],
+          ),
+        });
         throw error;
       }
       const count = (outcome: string) => items.filter((item) => item.outcome === outcome).length;

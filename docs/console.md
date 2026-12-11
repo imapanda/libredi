@@ -62,7 +62,8 @@ Everyone sees it.
     instead of making new ones.
   - **Audit log**: each replay, and the action with its messages and replays
     (*Messages replayed together*).
-  - **Api**: `POST /environments/{environment}/messages/replays`.
+  - **Api**: `POST /environments/{environment}/messages/replays`, 30 actions a minute per token
+    at most.
 
 ### The detail of a message
 

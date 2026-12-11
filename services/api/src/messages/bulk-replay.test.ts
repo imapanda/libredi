@@ -195,6 +195,18 @@ describe("replaying several messages at once", () => {
     expect(queue.sent).toEqual([]);
   });
 
+  it("takes 30 actions a minute from one token, far fewer than other requests", async () => {
+    const { bulk, chosen } = await setup();
+    for (let i = 0; i < 30; i++) {
+      expect(
+        (await bulk("test", { ...chosen, messageIds: [FAILED] }, `bulk-${i}`)).statusCode,
+      ).toBe(200);
+    }
+    expect((await bulk("test", { ...chosen, messageIds: [FAILED] }, "bulk-30")).statusCode).toBe(
+      429,
+    );
+  });
+
   it("lets only an admin of production act there, and an operator elsewhere", async () => {
     const { bulk, chosen, admin, viewer, queue, audit } = await setup();
     const operator = await bulk("production", { ...chosen, messageIds: [PRODUCTION] });

@@ -70,11 +70,11 @@ describe("replaying several messages from the list", () => {
     expect(await audit()).toEqual([]);
 
     await user.click(within(panel).getByRole("button", { name: "Replay now (2)" }));
-    expect(
-      await within(panel).findByText(
-        "Replayed: 2. Already replayed by this action: 0. Refused: 0.",
-      ),
-    ).toBeTruthy();
+    const done = await within(panel).findByText(
+      "Replayed: 2. Already replayed by this action: 0. Refused: 0.",
+    );
+    // The outcome takes the focus, so that it is read out.
+    expect(document.activeElement?.contains(done)).toBe(true);
     expect(api.bulkReplays).toEqual([
       {
         environment: "test",
@@ -103,7 +103,10 @@ describe("replaying several messages from the list", () => {
     await user.selectOptions(screen.getByLabelText("Mapping"), "7");
     await user.click(screen.getByRole("button", { name: "Review the replay (selected: 1)" }));
     await user.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(screen.getByRole("button", { name: "Review the replay (selected: 1)" })).toBeTruthy();
+    // Back to the form, the focus on the button that opened the confirmation.
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Review the replay (selected: 1)" }),
+    );
     expect(api.bulkReplays).toEqual([]);
   });
 
@@ -145,9 +148,10 @@ describe("replaying several messages from the list", () => {
       name: "Select every message shown that can be replayed",
     });
     await user.click(all);
-    expect(screen.getByText("Selected: 100 of 100 at most per replay.")).toBeTruthy();
     expect(
-      screen.getByText("A replay takes 100 messages at most: the others were not selected."),
+      screen.getByText(
+        "Selected: 100 of 100 at most per replay. A replay takes 100 messages at most: the others were not selected.",
+      ),
     ).toBeTruthy();
     // The newest 100: the oldest five stay out, and cannot be added past the limit.
     const oldest = screen.getByRole("checkbox", { name: "Select f-0.edi" }) as HTMLInputElement;
@@ -164,6 +168,23 @@ describe("replaying several messages from the list", () => {
     await screen.findByRole("link", { name: "failed.edi" });
     expect(screen.queryByRole("checkbox")).toBeNull();
     expect(screen.queryByRole("region", { name: "Replay the selected messages" })).toBeNull();
+  });
+
+  it("forgets a confirmation when the list moves to another environment", async () => {
+    const { api, user } = await open("admin", (api) => {
+      api.addMessage({ fileName: "test.edi", state: "failed" });
+      api.addMessage({ fileName: "prod.edi", state: "failed", environment: "production" });
+    });
+    await user.click(await screen.findByRole("checkbox", { name: "Select test.edi" }));
+    await user.selectOptions(screen.getByLabelText("Mapping"), "7");
+    await user.click(screen.getByRole("button", { name: "Review the replay (selected: 1)" }));
+    expect(screen.getByRole("heading", { name: "Confirm the replay in Test" })).toBeTruthy();
+    await user.selectOptions(screen.getByLabelText("Environment"), "production");
+    await user.click(screen.getByRole("button", { name: "Show" }));
+    await screen.findByRole("link", { name: "prod.edi" });
+    expect(screen.queryByRole("heading", { name: /^Confirm the replay/ })).toBeNull();
+    expect(screen.getByText("Selected: 0 of 100 at most per replay.")).toBeTruthy();
+    expect(api.bulkReplays).toEqual([]);
   });
 
   it("is offered to an admin in production, for production", async () => {
