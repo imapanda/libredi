@@ -89,7 +89,7 @@ func newServiceMetrics(r *obs.Registry) *serviceMetrics {
 		pollErrors: r.Counter("libredi_connector_poll_errors_total", "Polls or scans of an endpoint that failed", "endpoint"),
 		depth:      r.Gauge("libredi_queue_depth", "Messages waiting in a queue", "queue"),
 		oldest:     r.Gauge("libredi_queue_oldest_message_age_seconds", "Age of the oldest message waiting in a queue", "queue"),
-		certDays:   r.Gauge("libredi_connector_certificate_days_left", "Days before the TLS certificate of an endpoint expires", "endpoint"),
+		certDays:   r.Gauge("libredi_connector_certificate_days_left", "Days before the TLS certificate of an endpoint expires", "endpoint", "environment"),
 		swept:      r.Counter("libredi_sftp_gateway_swept_total", "Files a failed hook call left in an in folder of the SFTP gateway, by what the sweeper did", "outcome"),
 	}
 }
@@ -262,7 +262,8 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 			return err
 		}
 		if p := e.Poll; p != nil {
-			poller := &remote.Poller{Endpoint: e.Name, Dial: dial, Dir: p.Dir, Pattern: p.Pattern, MoveTo: p.MoveTo,
+			// The lease is the endpoint's in its environment: a name may be used in both.
+			poller := &remote.Poller{Endpoint: senderKey(env, e.Name), Dial: dial, Dir: p.Dir, Pattern: p.Pattern, MoveTo: p.MoveTo,
 				Archive: s.archive, Leases: leaser, Owner: owner,
 				Deliver: func(ctx context.Context, r remote.Received) error {
 					return received(ctx, r.RemotePath, r.Ref, r.Size)
@@ -293,7 +294,7 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 			s.senders[senderKey(env, e.Name)] = func(ctx context.Context, d Delivery) error { return s.writeFolder(ctx, folder, d) }
 		}
 	case KindIMAP:
-		p, err := email.NewPoller(e.Name, *e.IMAP, getenv)
+		p, err := email.NewPoller(senderKey(env, e.Name), *e.IMAP, getenv)
 		if err != nil {
 			return err
 		}

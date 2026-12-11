@@ -82,7 +82,8 @@ type Checker struct {
 	Owner       string
 	Log         *slog.Logger
 	Now         func() time.Time
-	// Expiry, when set, receives the days left of each certificate.
+	// Expiry, when set, receives the days left of each certificate, by endpoint and
+	// environment: two endpoints may share a name in two environments.
 	Expiry *obs.Metric
 
 	mu   sync.Mutex
@@ -140,7 +141,11 @@ func (c *Checker) check(ctx context.Context, t Target) error {
 	}
 	days := int(f.NotAfter.Sub(now).Hours() / 24)
 	if c.Expiry != nil {
-		c.Expiry.Set(float64(days), t.Endpoint)
+		env := t.Environment
+		if env == "" {
+			env = c.Environment
+		}
+		c.Expiry.Set(float64(days), t.Endpoint, env)
 	}
 	thresholds := c.Thresholds
 	if thresholds == nil {

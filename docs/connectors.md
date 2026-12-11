@@ -96,7 +96,12 @@ the connectors keep them apart (#437):
 - A file received at an endpoint is recorded in the endpoint's environment, and an upload to
   the SFTP gateway in its user's (`sftpGateway.environments`). The intake token must be
   allowed both environments when the endpoints serve both.
-- Certificate and host key alerts name the endpoint's environment.
+- Certificate and host key alerts name the endpoint's environment, and so does the gauge of
+  the days left; each poller holds the lease of its endpoint in its environment. The other
+  metrics and the logs name an endpoint by its name only: two endpoints sharing a name share
+  their series. One folder cannot be polled by two endpoints.
+- Without `intake`, every endpoint must name its `environment`: a configuration of
+  destinations only that names none no longer loads.
 
 One connectors deployment (with as many replicas as needed) serves every environment of a
 database: two deployments with different endpoints would take each other's jobs from the
@@ -229,7 +234,7 @@ endpoint in the console) and the kinds
 `certificate-expiring`, `certificate-expired`, `certificate-untrusted` and
 `host-key-changed`; they are written as error log lines until
 the alerts of the platform take endpoint incidents. `libredi_connector_certificate_days_left`
-gives the days left per endpoint.
+gives the days left per endpoint and environment.
 
 ## Observability
 

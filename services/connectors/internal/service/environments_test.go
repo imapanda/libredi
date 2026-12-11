@@ -53,6 +53,10 @@ func TestEndpointsServeOneEnvironment(t *testing.T) {
 			`environment "staging" is not test or production`},
 		"an intake of another environment": {`{"archiveDir":"/a","intake":{"url":"http://api","environment":"prod","token":{"env":"T"}},"endpoints":[]}`,
 			"intake.environment must be test or production"},
+		"one folder polled by two endpoints": {`{"archiveDir":"/a",` + intake + `"endpoints":[
+			{"name":"erp-out","kind":"folder","folder":{"dir":"/srv/erp/out"},"poll":{"interval":"10s"}},
+			{"name":"erp-out","environment":"production","kind":"folder","folder":{"dir":"/srv/erp/out/"},"poll":{"interval":"10s"}}]}`,
+			"poll the same folder /srv/erp/out"},
 		"a gateway user of another environment": {`{"archiveDir":"/a",` + intake + `"endpoints":[],
 			"sftpGateway":{"username":"sftpgo","password":{"env":"P"},"environments":{"retail":"prod"}}}`,
 			`user "retail": "prod" is not test or production`},

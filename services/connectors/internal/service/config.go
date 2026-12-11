@@ -314,6 +314,7 @@ func (c *Config) Validate() error {
 	}
 	sources := 0
 	seen := map[string]bool{}
+	polled := map[string]string{} // drop folder -> the endpoint that polls it
 	for i := range c.Endpoints {
 		e := &c.Endpoints[i]
 		if err := e.validate(); err != nil {
@@ -330,6 +331,15 @@ func (c *Config) Validate() error {
 			errs = append(errs, fmt.Errorf("endpoint %q is defined twice in the environment %s", e.Name, env))
 		}
 		seen[env+"/"+e.Name] = true
+		// One folder polled by two endpoints would record each file in whichever environment
+		// scans it first.
+		if e.Folder != nil && e.Poll != nil {
+			dir := filepath.Clean(e.Folder.Dir)
+			if other, ok := polled[dir]; ok {
+				errs = append(errs, fmt.Errorf("endpoints %q and %q poll the same folder %s", other, e.Name, dir))
+			}
+			polled[dir] = e.Name
+		}
 		if e.Poll != nil {
 			sources++
 		}
