@@ -207,6 +207,7 @@ describe("queues on pgmq", () => {
         msgId: "1",
         result: "retry",
         delaySeconds: 10,
+        errorName: "Error",
         error: "Error: the translator did not answer",
       },
     ]);
@@ -236,13 +237,42 @@ describe("queues on pgmq", () => {
     expect((await db.query(`SELECT msg_id FROM pgmq.a_${QUEUE}`)).rows).toEqual([]);
   });
 
+  it("names the error of an outcome by its kind and code only, never by what it quotes", async () => {
+    await sendJob(db, types, QUEUE, job(5));
+    const quoting = Object.assign(new PermanentError("price 12.50 for GLN 5412345000013"), {
+      code: "INVALID_PRICE",
+    });
+    const [outcome] = await processJobs(db, types, QUEUE, async () => {
+      throw quoting;
+    });
+    expect(outcome).toMatchObject({ errorName: "PermanentError", errorCode: "INVALID_PRICE" });
+    const { error: _text, ...loggable } = outcome as { error: string };
+    expect(JSON.stringify(loggable)).not.toMatch(/12\.50|5412345000013/);
+
+    await sendJob(db, types, QUEUE, job(6));
+    const odd = Object.assign(new Error("x"), { code: "a code with 12.50 in it" });
+    Object.defineProperty(odd, "name", { value: "Name with 5412345000013 in it" });
+    const [other] = await processJobs(db, types, QUEUE, async () => {
+      throw odd;
+    });
+    expect(other).toMatchObject({ result: "retry", errorName: "Error" });
+    expect(other).not.toHaveProperty("errorCode");
+  });
+
   it("dead-letters a permanent failure at once, and a job that is not valid without handling it", async () => {
     await sendJob(db, types, QUEUE, job(4));
     expect(
       await processJobs(db, types, QUEUE, async () => {
         throw new PermanentError("the mapping refuses this order");
       }),
-    ).toMatchObject([{ result: "dead", error: "PermanentError: the mapping refuses this order" }]);
+    ).toMatchObject([
+      {
+        result: "dead",
+        // What a log line may carry: the kind of error, never its text (#400).
+        errorName: "PermanentError",
+        error: "PermanentError: the mapping refuses this order",
+      },
+    ]);
     // Sent by another service, bypassing the schema.
     await db.query("SELECT pgmq.send($1, $2::jsonb)", [
       QUEUE,
