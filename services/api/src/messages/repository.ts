@@ -127,11 +127,103 @@ export interface MessageRepository {
   findByIdempotencyKey(environment: string, key: string): Promise<StoredMessage | undefined>;
   /** At most `limit` messages that match, newest first. */
   list(filter: MessageFilter): Promise<StoredMessage[]>;
+  /**
+   * What happened to a message since it was received, as the worker recorded it: its moves, its
+   * error, its documents, its outputs and its replays. Undefined when there is no such message.
+   */
+  history(id: string): Promise<MessageHistory | undefined>;
 }
+
+/** A problem the worker found in the file, where it is (`api.messages.error`, issues). */
+export interface StoredIssue {
+  readonly code: string;
+  readonly severity: "error" | "warning";
+  readonly message: string;
+  readonly expected: string | null;
+  readonly found: string | null;
+  readonly tag: string | null;
+  readonly element: number | null;
+  readonly component: number | null;
+  /** Offset in the file of the byte at fault, from 0. */
+  readonly offset: number;
+}
+
+export interface StoredTransition {
+  readonly from: MessageState;
+  readonly to: MessageState;
+  readonly at: Date;
+  readonly component: string;
+  readonly flowId: string | null;
+  /** The mapping versions the move ran with, as the worker named them (`orders-in@3`). */
+  readonly mappingVersions: readonly string[];
+  /** For a move to `failed`: why, as it was then (a later move clears the message's error). */
+  readonly error: { readonly code: string; readonly message: string } | null;
+}
+
+export interface ArchivedObjectRef {
+  readonly sha256: string;
+  readonly size: number;
+}
+
+/** A document of a message, in its two forms: the EDIFACT message as a tree, and canonical. */
+export interface StoredDocument {
+  readonly position: number;
+  readonly reference: string | null;
+  readonly messageType: string | null;
+  readonly messageVersion: string | null;
+  readonly edifact: ArchivedObjectRef | null;
+  readonly canonical: ArchivedObjectRef | null;
+}
+
+export interface StoredOutput {
+  readonly version: number;
+  readonly createdAt: Date;
+  readonly files: readonly {
+    readonly fileName: string;
+    readonly sha256: string;
+    readonly size: number;
+    readonly deliveredAt: Date | null;
+  }[];
+}
+
+export interface MessageHistory {
+  readonly error: {
+    readonly code: string;
+    readonly message: string;
+    readonly issues: readonly StoredIssue[];
+    /** Every problem found, when the worker counted them; `issues` holds the first ones. */
+    readonly issueCount: number | null;
+  } | null;
+  /** Oldest first, at most {@link HISTORY_LIMITS}.transitions. */
+  readonly transitions: readonly StoredTransition[];
+  readonly transitionsTruncated: boolean;
+  readonly documents: readonly StoredDocument[];
+  /** Oldest first: a replay of the mappings gives an output of a new version. */
+  readonly outputs: readonly StoredOutput[];
+  /** The messages that replay this one, newest first. */
+  readonly replays: readonly Pick<StoredMessage, "id" | "state" | "receivedAt">[];
+}
+
+/** The most a history holds: a message with more is one to look at in the database. */
+export const HISTORY_LIMITS = {
+  transitions: 500,
+  documents: 1000,
+  outputFiles: 1000,
+  replays: 100,
+} as const;
+
+/** What the worker would have recorded, for the in-memory repository (tests, no database). */
+export type RecordedHistory = Partial<Omit<MessageHistory, "replays" | "transitionsTruncated">>;
 
 export class MemoryMessageRepository implements MessageRepository {
   readonly #messages = new Map<string, StoredMessage>();
   readonly #keys = new Map<string, string>();
+  readonly #histories = new Map<string, RecordedHistory>();
+
+  /** Records what the worker would have, for a message of this repository (tests). */
+  recordHistory(id: string, history: RecordedHistory): void {
+    this.#histories.set(id, { ...this.#histories.get(id), ...history });
+  }
 
   async insert(message: StoredMessage, idempotencyKey?: string): Promise<void> {
     if (this.#messages.has(message.id)) throw new Error(`message ${message.id} already exists`);
@@ -231,5 +323,23 @@ export class MemoryMessageRepository implements MessageRepository {
       )
       .sort((a, b) => (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
       .slice(0, filter.limit);
+  }
+
+  async history(id: string): Promise<MessageHistory | undefined> {
+    if (!this.#messages.has(id)) return undefined;
+    const recorded = this.#histories.get(id) ?? {};
+    const transitions = recorded.transitions ?? [];
+    return {
+      error: recorded.error ?? null,
+      transitions: transitions.slice(0, HISTORY_LIMITS.transitions),
+      transitionsTruncated: transitions.length > HISTORY_LIMITS.transitions,
+      documents: (recorded.documents ?? []).slice(0, HISTORY_LIMITS.documents),
+      outputs: recorded.outputs ?? [],
+      replays: [...this.#messages.values()]
+        .filter((message) => message.replayOf === id)
+        .sort((a, b) => (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
+        .slice(0, HISTORY_LIMITS.replays)
+        .map(({ id, state, receivedAt }) => ({ id, state, receivedAt })),
+    };
   }
 }

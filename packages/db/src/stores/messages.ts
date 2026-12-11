@@ -27,7 +27,31 @@ export interface TransitionRecord {
     readonly flowId: string;
     readonly mappingVersionIds: readonly string[];
   };
-  readonly error?: { readonly code: string; readonly message: string };
+  readonly error?: {
+    readonly code: string;
+    readonly message: string;
+    readonly issues?: readonly {
+      readonly code: string;
+      readonly severity: "error" | "warning";
+      readonly message: string;
+      readonly expected: string | null;
+      readonly found: string | null;
+      readonly tag: string | null;
+      readonly element: number | null;
+      readonly component: number | null;
+      readonly offset: number;
+    }[];
+    readonly issueCount?: number;
+  };
+}
+
+/** One document of a message, as the console shows it: what the archive holds of it. */
+export interface DocumentRecord {
+  readonly sha256: string;
+  readonly size: number;
+  readonly reference?: string;
+  readonly messageType?: string;
+  readonly messageVersion?: string;
 }
 
 export interface OutputFileRecord {
@@ -68,6 +92,11 @@ export interface WorkerMessage {
 function configuration(transition: TransitionRecord) {
   const ids = transition.configuration?.mappingVersionIds ?? [];
   const numeric = ids.every((id) => /^[1-9][0-9]{0,18}$/.test(id));
+  // The error stays in the history, without its issues: the message keeps those in its own error.
+  const error =
+    transition.error === undefined
+      ? {}
+      : { error: { code: transition.error.code, message: transition.error.message } };
   return {
     flowId:
       transition.configuration === undefined
@@ -76,8 +105,8 @@ function configuration(transition: TransitionRecord) {
     mappingVersionIds: transition.configuration === undefined || !numeric ? null : ids,
     detail:
       transition.configuration !== undefined && !numeric
-        ? { mappingVersions: ids, at: transition.at.toISOString() }
-        : { at: transition.at.toISOString() },
+        ? { mappingVersions: ids, at: transition.at.toISOString(), ...error }
+        : { at: transition.at.toISOString(), ...error },
   };
 }
 
@@ -146,6 +175,27 @@ export class PgMessageStore {
       )
     ).rows;
     return row?.moved === true;
+  }
+
+  /** One form of the documents of the message, in order; the same form again replaces it. */
+  async setDocuments(
+    client: SqlClient,
+    id: string,
+    form: "edifact" | "canonical",
+    documents: readonly DocumentRecord[],
+  ): Promise<void> {
+    const records = documents.map((d) => ({
+      sha256: d.sha256,
+      size: d.size,
+      ...(d.reference === undefined ? {} : { reference: d.reference }),
+      ...(d.messageType === undefined ? {} : { messageType: d.messageType }),
+      ...(d.messageVersion === undefined ? {} : { messageVersion: d.messageVersion }),
+    }));
+    await client.query("SELECT api.worker_record_documents($1, $2, $3::jsonb)", [
+      id,
+      form,
+      JSON.stringify(records),
+    ]);
   }
 
   /** The output of the message, once. */

@@ -19,6 +19,30 @@ import type { ConfigurationRepository } from "../configuration/repository.ts";
 
 const hex = (bytes: Buffer) => bytes.toString("hex");
 
+/**
+ * A write for an environment the database does not have (#419). Every row of configuration and
+ * every message selects its environment by key, so without the row it writes nothing, and the
+ * caller would be told it was stored. The migrate service creates `test` and `production`; until
+ * it has run, the api refuses (503) rather than answer 201 for nothing.
+ */
+export class EnvironmentMissing extends Error {
+  override readonly name = "EnvironmentMissing";
+  readonly statusCode = 503;
+  /** The message is for the caller (see problem.ts): it says what the operator must do. */
+  readonly expose = true;
+
+  constructor(environment: string) {
+    super(
+      `The database has no environment "${environment}": nothing was stored. Run the migrations (the migrate service of compose.yaml), which create it.`,
+    );
+  }
+}
+
+/** Throws EnvironmentMissing when a write that selects its environment wrote no row. */
+export function wroteRow(result: { rowCount: number | null }, environment: string): void {
+  if (result.rowCount === 0) throw new EnvironmentMissing(environment);
+}
+
 export class PgConfigurationRepository implements ConfigurationRepository {
   readonly #pool: pg.Pool;
   readonly #current = new AsyncLocalStorage<pg.PoolClient>();
@@ -94,7 +118,7 @@ export class PgConfigurationRepository implements ConfigurationRepository {
   async savePartner(partner: Partner) {
     await this.transaction(async () => {
       const db = this.#db();
-      await db.query(
+      const saved = await db.query(
         `INSERT INTO api.partners (id, environment_id, name, active, created_at, updated_at)
           OVERRIDING SYSTEM VALUE
           SELECT $1::bigint, e.id, $3, $4, $5, $6 FROM api.environments e WHERE e.key = $2
@@ -108,6 +132,7 @@ export class PgConfigurationRepository implements ConfigurationRepository {
           partner.updatedAt,
         ],
       );
+      wroteRow(saved, partner.environment);
       await db.query("DELETE FROM api.partner_identifiers WHERE partner_id = $1::bigint", [
         partner.id,
       ]);
@@ -164,7 +189,7 @@ export class PgConfigurationRepository implements ConfigurationRepository {
   }
 
   async saveEndpoint(endpoint: Endpoint) {
-    await this.#db().query(
+    const saved = await this.#db().query(
       `INSERT INTO api.endpoints (id, environment_id, partner_id, name, kind, settings, enabled, created_at, updated_at)
         OVERRIDING SYSTEM VALUE
         SELECT $1::bigint, e.id, $3::bigint, $4, $5, $6::jsonb, $7, $8, $9 FROM api.environments e WHERE e.key = $2
@@ -182,6 +207,7 @@ export class PgConfigurationRepository implements ConfigurationRepository {
         endpoint.updatedAt,
       ],
     );
+    wroteRow(saved, endpoint.environment);
   }
 
   // Mappings and their versions, newest version first as in memory.
@@ -315,7 +341,7 @@ export class PgConfigurationRepository implements ConfigurationRepository {
   async saveFlow(flow: Flow) {
     await this.transaction(async () => {
       const db = this.#db();
-      await db.query(
+      const saved = await db.query(
         `INSERT INTO api.flows (id, environment_id, partner_id, name, direction, syntax, message_type,
             message_version, association_code, source_endpoint_id, destination_endpoint_id, validation,
             acknowledgement, settings, enabled, created_at, updated_at)
@@ -346,6 +372,7 @@ export class PgConfigurationRepository implements ConfigurationRepository {
           flow.updatedAt,
         ],
       );
+      wroteRow(saved, flow.environment);
       await db.query("DELETE FROM api.flow_mappings WHERE flow_id = $1::bigint", [flow.id]);
       for (const [index, link] of flow.mappings.entries()) {
         await db.query(

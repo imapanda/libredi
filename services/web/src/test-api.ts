@@ -15,6 +15,9 @@ export function fakeApi() {
   /** The replays asked, with their idempotency key and body. */
   const replays: { id: string; key: string | null; body: unknown }[] = [];
   const contents = new Map<string, Uint8Array<ArrayBuffer>>();
+  /** What the worker recorded of each message (#122), and the archived files they name. */
+  const histories = new Map<string, Partial<Schemas["MessageHistory"]>>();
+  const files = new Map<string, Uint8Array<ArrayBuffer>>();
   const config = {
     partners: [] as Schemas["Partner"][],
     endpoints: [] as Schemas["Endpoint"][],
@@ -157,11 +160,41 @@ export function fakeApi() {
       });
       return json(201, replay);
     }
-    const messageRoute = /^\/messages\/([\w-]+)(\/content)?$/.exec(path);
+    const messageRoute =
+      /^\/messages\/([\w-]+)(\/content|\/history|\/files\/([0-9a-f]{64}))?$/.exec(path);
     if (messageRoute !== null && method === "GET") {
       const found = messages.find((m) => m.id === messageRoute[1]);
       if (found === undefined) return problem(404, "Not Found");
       if (messageRoute[2] === undefined) return json(200, found);
+      const recorded = histories.get(found.id) ?? {};
+      if (messageRoute[2] === "/history") {
+        return json(200, {
+          error: null,
+          transitions: [],
+          transitionsTruncated: false,
+          documents: [],
+          outputs: [],
+          ...recorded,
+          replays: messages
+            .filter((m) => m.replayOf === found.id)
+            .sort((a, b) => (a.id < b.id ? 1 : -1))
+            .map(({ id, state, receivedAt }) => ({ id, state, receivedAt })),
+        });
+      }
+      const sha256 = messageRoute[3];
+      if (sha256 !== undefined) {
+        // Like the api: only a file the history of the message names.
+        const named =
+          (recorded.documents ?? []).some(
+            (d) => d.edifact?.sha256 === sha256 || d.canonical?.sha256 === sha256,
+          ) || (recorded.outputs ?? []).some((o) => o.files.some((f) => f.sha256 === sha256));
+        const bytes = files.get(sha256);
+        if (!named || bytes === undefined) return problem(404, "Not Found");
+        return new Response(bytes, {
+          status: 200,
+          headers: { "content-type": "application/octet-stream" },
+        });
+      }
       return new Response(contents.get(found.id) ?? new Uint8Array(), {
         status: 200,
         headers: { "content-type": "application/octet-stream" },
@@ -419,10 +452,19 @@ export function fakeApi() {
     return `01900000-0000-7000-8000-${n}`;
   };
 
+  /** Archives a file and gives the SHA-256 to name it by (not a real digest: a counter). */
+  const addFile = (text: string) => {
+    const sha256 = String(files.size + 1).padStart(64, "f");
+    files.set(sha256, new TextEncoder().encode(text));
+    return { sha256, size: new TextEncoder().encode(text).length };
+  };
+
   return {
     fetch,
     calls,
     replays,
+    histories,
+    addFile,
     clients,
     config,
     add,
