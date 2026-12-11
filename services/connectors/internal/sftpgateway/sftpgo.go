@@ -33,6 +33,9 @@ type Entry struct {
 // (the type bits of Go's fs.FileMode, which SFTPGo sends).
 func (e Entry) Regular() bool { return e.Mode&0x8F280000 == 0 }
 
+// Dir reports whether the entry is a folder.
+func (e Entry) Dir() bool { return e.Mode&0x80000000 != 0 }
+
 // StatusError is an answer of SFTPGo other than 2xx. Its text holds the status only: the
 // body could quote a path.
 type StatusError struct {
@@ -49,7 +52,8 @@ func (a *API) client() *http.Client {
 	if a.Client != nil {
 		return a.Client
 	}
-	return &http.Client{Timeout: 30 * time.Second}
+	return &http.Client{Timeout: 30 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
 
 // call sends one request as user. The caller closes the body of a 2xx answer.
@@ -83,7 +87,10 @@ func (a *API) List(ctx context.Context, user, dir string) ([]Entry, error) {
 	}
 	defer func() { _ = resp.Body.Close() }()
 	var entries []Entry
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(&entries); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxListing)).Decode(&entries); err != nil {
+		if errors.Is(err, io.ErrUnexpectedEOF) {
+			return nil, fmt.Errorf("sftpgo: list: the listing is larger than %d MiB: too many files to sweep", maxListing>>20)
+		}
 		return nil, fmt.Errorf("sftpgo: list: %w", err)
 	}
 	return entries, nil
@@ -106,15 +113,13 @@ func (a *API) Download(ctx context.Context, user, file string, limit int64) ([]b
 	return body, nil
 }
 
-// Mkdir creates a folder of user and its parents; a folder that exists is not an error.
+// maxListing bounds the JSON of one listing: about 100 000 files.
+const maxListing = 16 << 20
+
+// Mkdir creates a folder of user and its parents.
 func (a *API) Mkdir(ctx context.Context, user, dir string) error {
 	resp, err := a.call(ctx, "mkdir", user, http.MethodPost, "dirs", url.Values{"path": {dir}, "mkdir_parents": {"true"}})
 	if err != nil {
-		// SFTPGo refuses a folder that exists; the move that follows says whether it is there.
-		var status *StatusError
-		if errors.As(err, &status) && status.Status < 500 {
-			return nil
-		}
 		return err
 	}
 	return resp.Body.Close()

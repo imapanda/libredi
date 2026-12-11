@@ -181,6 +181,13 @@ rule would have moved it. A file the intake refuses for good, or one over 50 MiB
 (`an upload was left in the in folder`), and `libredi_sftp_gateway_swept_total` counts what
 the sweeper did by `outcome`: `recorded`, `rejected`, or `failed` (left for the next sweep).
 
+- A sweep takes at most 100 files per user; the next one takes the others.
+- A file whose download is not the size listed is still being written, and is left.
+- A file that fails three sweeps in a row (for example one recorded that cannot be moved) is
+  left alone until the connectors restart, with a last `error` line: a person must look.
+- A long name is shortened in `in/.processed/` (its beginning and a hash), so that the move
+  fits in 255 bytes. Names with control characters are not swept.
+
 The sweeper reads and moves the users' files through SFTPGo's REST API, as each user, with an
 API key of the user scope bound to no user:
 

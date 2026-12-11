@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -21,16 +22,21 @@ import (
 
 // fakeSFTPGo serves the user APIs the sweeper calls, over files kept in memory per user.
 type fakeSFTPGo struct {
-	mu    sync.Mutex
-	key   string
-	files map[string]map[string]fakeFile // user -> path -> file
-	calls []string
+	mu      sync.Mutex
+	key     string
+	files   map[string]map[string]fakeFile // user -> path -> file
+	calls   []string
+	headers []string
+	// moveStatus, when set, is the answer to every move: 500 for a failure, 404 for a file
+	// the rule moved first.
+	moveStatus int
 }
 
 type fakeFile struct {
 	body     string
 	modified time.Time
 	dir      bool
+	listed   int // the size the listing gives, when not that of body (a file still written)
 }
 
 func (f *fakeSFTPGo) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -45,6 +51,7 @@ func (f *fakeSFTPGo) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	files := f.files[user]
 	p := r.URL.Query().Get("path")
 	f.calls = append(f.calls, r.Method+" "+r.URL.Path+" "+user+" "+p)
+	f.headers = append(f.headers, key)
 	switch r.Method + " " + r.URL.Path {
 	case "GET /api/v2/user/dirs":
 		if d, ok := files[p]; !ok || !d.dir {
@@ -60,7 +67,11 @@ func (f *fakeSFTPGo) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if file.dir {
 				mode = 0x80000000 | 0o755
 			}
-			entries = append(entries, map[string]any{"name": path.Base(name), "size": len(file.body),
+			size := len(file.body)
+			if file.listed != 0 {
+				size = file.listed
+			}
+			entries = append(entries, map[string]any{"name": path.Base(name), "size": size,
 				"mode": mode, "last_modified": file.modified.Format(time.RFC3339)})
 		}
 		_ = json.NewEncoder(w).Encode(entries)
@@ -79,6 +90,10 @@ func (f *fakeSFTPGo) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		files[p] = fakeFile{dir: true}
 		w.WriteHeader(http.StatusCreated)
 	case "POST /api/v2/user/file-actions/move":
+		if f.moveStatus != 0 {
+			w.WriteHeader(f.moveStatus)
+			return
+		}
 		target := r.URL.Query().Get("target")
 		file, ok := files[p]
 		if _, dirOK := files[path.Dir(target)]; !ok || !dirOK {
@@ -241,9 +256,9 @@ func TestSweepActsAsEachUser(t *testing.T) {
 	if _, err := s.Sweep(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	for _, call := range fake.calls {
-		if !strings.Contains(call, " retail ") && !strings.Contains(call, " erp ") {
-			t.Fatalf("call %q made as nobody", call)
+	for _, header := range fake.headers {
+		if header != "apikeyid.apikeysecret.retail" && header != "apikeyid.apikeysecret.erp" {
+			t.Fatalf("call made with the key %q, not the key and a user", header)
 		}
 	}
 	s.API.Key = []byte("wrong")
@@ -280,6 +295,82 @@ func TestHookAnswersASlowIntakeBeyondTheServerTimeout(t *testing.T) {
 	}
 }
 
-type intakeFunc func(context.Context, Upload) (string, error)
+// A file recorded but that cannot be moved is tried again with the same key (the api gives the
+// same message), then left alone after MaxTries sweeps, with a last error line.
+func TestSweepGivesUpOnAFileThatCannotBeMoved(t *testing.T) {
+	fake, in, s, logs := sweepSetup(t)
+	delete(fake.files["retail"], "/in/refused.edi")
+	fake.moveStatus = http.StatusInternalServerError
+	for sweep := 1; sweep <= 3; sweep++ {
+		if report, err := s.Sweep(t.Context()); err == nil || report.Failed != 1 {
+			t.Fatalf("sweep %d: %+v, %v; want a failure", sweep, report, err)
+		}
+	}
+	if report, err := s.Sweep(t.Context()); err != nil || report != (SweepReport{}) {
+		t.Fatalf("fourth sweep: %+v, %v; want the file left alone", report, err)
+	}
+	if len(in.received) != 3 || in.received[0].IdempotencyKey != in.received[2].IdempotencyKey {
+		t.Fatalf("intake got %d calls; want 3 with one key", len(in.received))
+	}
+	if strings.Count(logs.String(), "keeps failing: left alone until a restart") != 1 {
+		t.Fatalf("want one line giving up:\n%s", logs)
+	}
+	if strings.Count(logs.String(), "its hook call having failed: sending it again") != 1 {
+		t.Fatalf("want one error line when the file is first found, warnings after:\n%s", logs)
+	}
+}
 
-func (f intakeFunc) Receive(ctx context.Context, u Upload) (string, error) { return f(ctx, u) }
+// The rule may move the file first (its hook call succeeded after all): a move that finds
+// no file counts as done.
+func TestSweepCountsAFileTheRuleMovedAsRecorded(t *testing.T) {
+	fake, _, s, _ := sweepSetup(t)
+	delete(fake.files["retail"], "/in/refused.edi")
+	fake.moveStatus = http.StatusNotFound
+	if report, err := s.Sweep(t.Context()); err != nil || report != (SweepReport{Recorded: 1}) {
+		t.Fatalf("report %+v, %v", report, err)
+	}
+}
+
+// A file whose download is not the size listed is still being written: it is not taken.
+func TestSweepSkipsAFileStillBeingWritten(t *testing.T) {
+	fake, in, s, _ := sweepSetup(t)
+	delete(fake.files["retail"], "/in/refused.edi")
+	f := fake.files["retail"]["/in/po-0100.edi"]
+	f.listed = 1000
+	fake.files["retail"]["/in/po-0100.edi"] = f
+	if report, err := s.Sweep(t.Context()); err != nil || report != (SweepReport{}) || len(in.received) != 0 {
+		t.Fatalf("report %+v, %v, received %v", report, err, in.received)
+	}
+}
+
+// Names a partner chooses: control characters and backslashes are left in place, a long
+// name is shortened in the target so that the move fits, and one sweep takes MaxFiles.
+func TestSweepNamesAndLimits(t *testing.T) {
+	fake, in, s, _ := sweepSetup(t)
+	old := now.Add(-time.Hour)
+	long := strings.Repeat("é", 120) + ".edi" // 244 bytes
+	for _, name := range []string{"bad\nname.edi", `a\b.edi`, "bidi‮.edi", long} {
+		fake.files["retail"]["/in/"+name] = fakeFile{body: "UNB'", modified: old}
+	}
+	delete(fake.files["retail"], "/in/refused.edi")
+	s.MaxFiles = 1
+	for range 3 {
+		if _, err := s.Sweep(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(in.received) != 3 {
+		t.Fatalf("intake got %d files, want 3 over three sweeps of one", len(in.received))
+	}
+	left := fake.in("retail", "/in")
+	for _, name := range []string{"bad\nname.edi", `a\b.edi`} {
+		if !slices.Contains(left, name) {
+			t.Errorf("%q was taken", name)
+		}
+	}
+	for _, name := range fake.in("retail", ProcessedDir) {
+		if len(name) > 200 {
+			t.Errorf("a target name of %d bytes", len(name))
+		}
+	}
+}

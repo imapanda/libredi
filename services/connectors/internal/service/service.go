@@ -151,14 +151,15 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 		if err != nil {
 			return nil, fmt.Errorf("sftpGateway: %w", err)
 		}
+		gatewayIntake := &sftpgateway.APIIntake{Client: in, Partners: g.Partners}
 		s.hook = &sftpgateway.Hook{
-			Intake:   &sftpgateway.APIIntake{Client: in, Partners: g.Partners},
+			Intake:   gatewayIntake,
 			Archive:  s.archive,
 			Username: g.Username,
 			Password: password,
 		}
 		if sw := g.Sweep; sw != nil {
-			if err := s.addSweeper(g, sw, getenv, leaser, owner); err != nil {
+			if err := s.addSweeper(g, sw, gatewayIntake, getenv, leaser, owner); err != nil {
 				return nil, err
 			}
 		}
@@ -517,17 +518,23 @@ func (s *Service) Close() {
 const sweepLease = "sftp-gateway-sweep"
 
 // addSweeper adds the sweeper of the SFTP gateway to the pollers (#421).
-func (s *Service) addSweeper(g *SFTPGatewayConfig, sw *SweepConfig, getenv func(string) string, leaser lease.Leaser, owner string) error {
+func (s *Service) addSweeper(g *SFTPGatewayConfig, sw *SweepConfig, in sftpgateway.Intake, getenv func(string) string, leaser lease.Leaser, owner string) error {
 	key, err := sw.APIKey.Resolve(getenv)
 	if err != nil {
 		return fmt.Errorf("sftpGateway.sweep: %w", err)
 	}
+	key = bytes.TrimSpace(key) // a key read from a file usually ends with a new line
+	client := &http.Client{
+		Timeout: 2 * time.Minute,
+		// The key is a header of every request: a redirect must not carry it elsewhere.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 	sweeper := &sftpgateway.Sweeper{
 		// SFTPGo is on the private network, like the api: not a partner's destination.
-		API:     &sftpgateway.API{URL: sw.URL, Key: key, Client: &http.Client{Timeout: 2 * time.Minute}},
+		API:     &sftpgateway.API{URL: sw.URL, Key: key, Client: client},
 		Users:   sweepUsers(g),
 		After:   time.Duration(sw.After),
-		Intake:  s.hook.Intake,
+		Intake:  in,
 		Archive: s.archive,
 		Log:     s.log.With("component", "sftp-gateway-sweep"),
 	}
