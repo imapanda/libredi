@@ -530,7 +530,9 @@ interface ReplayOrder {
   readonly environment: string;
   readonly id: string;
   /** Undefined: the versions its flow runs now. */
-  readonly mappings: readonly { readonly mappingId: string; readonly version: number }[] | undefined;
+  readonly mappings:
+    | readonly { readonly mappingId: string; readonly version: number }[]
+    | undefined;
   readonly reason: string | undefined;
   readonly idempotencyKey: string | undefined;
 }
