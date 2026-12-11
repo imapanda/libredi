@@ -34,8 +34,8 @@ Where the text of a document may appear:
 
 - **Logs are customer data**, at every level: even without values, a line names partners,
   references and what happened to their messages. They are kept as the messages are, and no longer.
-  Compose rotates the logs of every container by size (5 files of 20 MB); a log collector, if the
-  installation has one, keeps them no longer than the messages. Debug is turned on to find a bug,
+  Compose rotates the logs of every container by size (at most 5 files of 20 MB); a log collector,
+  if the installation has one, keeps them no longer than the messages. Debug is turned on to find a bug,
   and off once found. Logs are not in the backups.
 - **The message store and the dead-letter queues are customer data in the database**: protected,
   backed up and deleted with it, under the retention of the messages.

@@ -312,7 +312,6 @@ services:
   # and scanned in CI like the services: it is the container that faces the network.
   proxy:
     build: ./infra/caddy
-    logging: *logging
     restart: unless-stopped
     networks: [edge]
     environment:
@@ -371,7 +370,6 @@ services:
     profiles: [tls]
     # The same image as the plain proxy: Caddy built from its sources (infra/caddy/Dockerfile).
     build: ./infra/caddy
-    logging: *logging
     restart: unless-stopped
     networks: [edge]
     command: ["caddy", "run", "--config", "/etc/caddy/Caddyfile.tls", "--adapter", "caddyfile"]

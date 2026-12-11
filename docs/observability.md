@@ -59,9 +59,9 @@ collector. Do the same in new code: `logger.error("...", errorFields(error))`, a
 through `logger.debug("...", errorDetails(error))`.
 
 **Logs are customer data**, at every level ([ADR 14](adr/0014-what-errors-logs-and-alerts-quote.md)):
-Compose rotates the logs of each container by size (5 files of 20 MB), and a collector, if there is
-one, keeps them no longer than the messages. The alerts follow the same rule as the logs: the code
-of an error and a link to the console, never its text.
+Compose rotates the logs of each container by size (at most 5 files of 20 MB), and a collector, if
+there is one, keeps them no longer than the messages. The alerts follow the same rule as the logs:
+the code of an error and a link to the console, never its text.
 
 ## Metrics
 

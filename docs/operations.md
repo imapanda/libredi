@@ -116,8 +116,9 @@ docker compose logs -f worker connectors            # follow several
 
 - **Logs are customer data** ([ADR 14](adr/0014-what-errors-logs-and-alerts-quote.md)): they name
   partners and messages. An error is logged by its name, code and position; its text, which can
-  quote the file, is in the console. Compose keeps at most five files of 20 MB per container; ship
-  them elsewhere only to a place kept as safely, and no longer than the messages.
+  quote the file, is in the console. Compose keeps at most five files of 20 MB per container (of
+  10 MB for the proxies); ship them elsewhere only to a place kept as safely, and no longer than
+  the messages.
   `LOG_LEVEL=debug` adds the text of errors: turn it on to find a bug, and off after.
 
 - Since #277, every line of every service that handles a message carries its
