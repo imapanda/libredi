@@ -51,6 +51,21 @@ describe("the alert event", () => {
     );
   });
 
+  it("never quotes the text of an error, which can hold values of the file (#400)", () => {
+    const quoting = message({
+      error: { code: "INVALID_PRICE", message: "Price 12.50 of GLN 5412345000013 is not valid." },
+    });
+    const [incident] = findIncidents([quoting], settings, NOW);
+    const event = alertEvent(incident as NonNullable<typeof incident>, settings);
+    expect(event).toMatchObject({ error: { code: "INVALID_PRICE" } });
+    const email = alertEmail(event, ["edi-team@example.com"]);
+    for (const text of [JSON.stringify(event), email.subject, email.text]) {
+      expect(text).not.toMatch(/12\.50|5412345000013/);
+    }
+    expect(email.text).toContain("INVALID_PRICE");
+    expect(email.text).toContain(`Open it in Libredi: ${settings.consoleUrl}/messages/`);
+  });
+
   it("links to the console under its path, with or without a trailing slash", () => {
     expect(messageLink("https://example.com/libredi", "m1")).toBe(
       "https://example.com/libredi/messages/m1",
