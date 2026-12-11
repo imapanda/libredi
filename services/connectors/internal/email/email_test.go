@@ -448,18 +448,37 @@ func TestIMAPPollSendsAMailWithARefusedFileToTheErrorMailbox(t *testing.T) {
 		t.Fatalf("%d messages left unseen", n)
 	}
 
-	// Run goes on after it: onError ends it, and a permanent error would have been returned.
-	cfg2, _ := startIMAP(t, message(t, "orders@partner.test", "3@partner.test", map[string]string{"big.edi": "UNH+4"}))
+	var c refusedFile
+	if !errors.As(err, &c) || c.Code() != "FILE_REFUSED" {
+		t.Fatalf("no FILE_REFUSED code for the logs in %v", err)
+	}
+
+	// Run goes on after it: a mail that arrives after the refusal is polled.
+	cfg2, user2 := startIMAP(t, message(t, "orders@partner.test", "3@partner.test", map[string]string{"big.edi": "UNH+4"}))
 	p2, err := NewPoller("mailbox-2", cfg2, env)
 	if err != nil {
 		t.Fatal(err)
 	}
-	p2.Archive, p2.Leases, p2.Owner, p2.Deliver = &archive.Memory{}, &lease.Memory{}, "r1", p.Deliver
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
+	later := message(t, "orders@partner.test", "4@partner.test", map[string]string{"later.edi": "UNH+5"})
+	p2.Archive, p2.Leases, p2.Owner = &archive.Memory{}, &lease.Memory{}, "r1"
+	p2.Deliver = func(ctx context.Context, r Received) error {
+		if r.Filename == "later.edi" {
+			cancel()
+		}
+		return p.Deliver(ctx, r)
+	}
 	reported := 0
-	if err := p2.Run(ctx, 10*time.Millisecond, func(error) { reported++; cancel() }); err != nil || reported != 1 {
-		t.Fatalf("Run stopped with %v after %d errors", err, reported)
+	err = p2.Run(ctx, 10*time.Millisecond, func(err error) {
+		if reported++; reported == 1 {
+			if _, err := user2.Append("INBOX", literal{bytes.NewReader(later)}, &imap.AppendOptions{}); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	if err != nil || reported != 1 || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		t.Fatalf("Run returned %v after %d errors (%v): the later mail was not polled", err, reported, ctx.Err())
 	}
 }
 

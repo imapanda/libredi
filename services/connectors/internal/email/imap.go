@@ -305,7 +305,7 @@ func (p *Poller) process(ctx context.Context, client *imapclient.Client, h *leas
 		got = append(got, r)
 	}
 	if err := h.Confirm(ctx); err != nil {
-		return got, err
+		return got, errors.Join(append(refused, err)...)
 	}
 	if len(refused) > 0 {
 		return got, errors.Join(append(refused, fmt.Errorf("%d of the files refused for good; %s", len(refused), where),
@@ -316,10 +316,13 @@ func (p *Poller) process(ctx context.Context, client *imapclient.Client, h *leas
 
 // refusedFile is a file Deliver refused for good. It does not unwrap, so that its permanence
 // stays the file's and never stops the poller, as a permanent error of the endpoint itself (a
-// refused login, a token refused by the api) still does.
+// refused login, a token refused by the api) still does. Its code reaches the logs instead.
 type refusedFile struct{ err error }
 
 func (r refusedFile) Error() string { return r.err.Error() }
+
+// Code is the errorCode of the logs (obs.Coder).
+func (r refusedFile) Code() string { return "FILE_REFUSED" }
 
 // maxFilesPerMail bounds what one mail can create: an EDI mail carries a few files, and a mail of
 // many small parts would otherwise make as many messages.
