@@ -55,8 +55,59 @@ echo $?   # 0: identical; 1: differences; 2, 3 or 4: the check itself did not ru
 - **The JSON reports are kept** for the whole pilot: they are the evidence. Criterion 4 is the
   `onlyOurs` and `onlyTheirs` counts of the summary; criterion 5 is every `different` and
   `unreadable` file being in the log of differences.
-- The exit status only says whether the day is clean. Running the comparison every day, and
-  collecting the reports, is part of operating the pilot, not of the command.
+- The exit status only says whether the day is clean. `libredi pilot day`, below, runs the
+  comparison of every flow each day and keeps the reports.
+
+### Every day: `libredi pilot day`
+
+A pilot file, in the private environment, names the flows of the pilot, the two folders of each
+and the rules, each with its reason (a rule without one is refused, as criterion 5 wants). The
+names below are fictitious:
+
+```yaml
+reports: reports              # where the reports of each day go
+timeZone: Europe/Paris        # which day a file belongs to
+flows:
+  - name: supplier-invoices
+    flow: flows/supplier-invoices/flow.yaml
+    ours: libredi/supplier-invoices     # the folder Libredi delivers to, in the pilot
+    theirs: provider/supplier-invoices  # the copy of what the provider delivered
+    pairBy: header.INVOICE_NO
+    sort:
+      - { records: line=LINE, reason: the provider numbers lines from 0 }
+    ignore:
+      - { column: header.CREATED, reason: the time of creation differs by nature }
+```
+
+Each morning, cron compares the day before:
+
+```text
+30 6 * * * cd /srv/pilot && pnpm --dir /opt/libredi --filter @libredi/cli --silent libredi pilot day /srv/pilot/pilot.yaml
+```
+
+- **The files of a day** are those of `<folder>/<date>/` when the folder has one, else the files of
+  the folder last modified that day, in the time zone of the pilot file. They are copied into
+  `reports/<date>/<flow>/ours/` and `theirs/`, as they were compared, and compared with
+  `libredi compare` and the rules of the flow.
+- **The reports of the day**: `reports/<date>/<flow>.json` (the report of `libredi compare --json`,
+  the evidence of criteria 4 and 5), and `summary.json` and `summary.md`: for each flow, the
+  counts, the rules and their reasons, and **the working days in a row without a difference**,
+  this one included, which criterion 5 needs to reach 10. Saturdays and Sundays do not count; a
+  working day with no summary ends the run; a day without any file on either side (a public
+  holiday, or nothing delivered) proves nothing: it neither counts nor ends the run, and its
+  summary says to check that both sides delivered.
+- **The exit status** is 0 when every flow is identical, 1 when one differs, 3 when the pilot file
+  cannot be read or a flow could not be compared (its folders are missing, its flow is not valid):
+  `summary.json` says why. The command writes the summary of the day, which cron mails: counts and
+  rules only, so the reason, which can name a file, stays in `summary.json`. Run one at a time: a
+  run replaces the reports of its day.
+- **A day is compared again** with `--date 2030-10-15`, once a late file has come in or a fix is
+  made (the category *Timing*, or *Libredi is wrong*): its reports are replaced, and the count of
+  clean days of the next days follows.
+
+The summary holds counts and the rules, never a value of a file; the reports of each flow hold the
+values, and stay in the private environment. The folders compared may not be inside the reports
+folder.
 
 ## What is done with a difference
 
