@@ -1,0 +1,204 @@
+import { spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterAll, describe, expect, it } from "vitest";
+
+/*
+ * scripts/install.sh with stand-ins for docker, curl and uname: its options, its prerequisites, its
+ * dry run and what it does with a folder that is already there. The real install, on a fresh
+ * machine, is scripts/test-install.sh (CI: install.yml).
+ */
+
+const root = fileURLToPath(new URL("../../../", import.meta.url)).replace(/\/$/, "");
+const script = join(root, "scripts/install.sh");
+const folder = mkdtempSync(join(tmpdir(), "libredi-install-"));
+afterAll(() => rmSync(folder, { recursive: true, force: true }));
+const bin = join(folder, "bin");
+mkdirSync(bin);
+
+function executable(name: string, body: string): void {
+  const path = join(bin, name);
+  writeFileSync(path, `#!/bin/sh\n${body}\n`);
+  chmodSync(path, 0o755);
+}
+
+// Records every call; answers the version questions from STUB_* variables.
+executable(
+  "docker",
+  `echo "docker $*" >>"$CALLS"
+case "$*" in
+  "version --format {{.Server.Version}}") [ -n "\${STUB_NO_DOCKER:-}" ] && exit 1; echo "\${STUB_DOCKER:-29.1.3}" ;;
+  "compose version --short") echo "\${STUB_COMPOSE:-2.40.3}" ;;
+esac
+exit 0`,
+);
+executable(
+  "curl",
+  `echo "curl $*" >>"$CALLS"
+case "$*" in
+  *api.github.com*) [ -n "\${STUB_LATEST:-}" ] || exit 22; printf '{\\n  "tag_name": "%s",\\n  "name": "x"\\n}\\n' "$STUB_LATEST" ;;
+esac
+exit 0`,
+);
+executable(
+  "uname",
+  `case "$1" in -s) echo "\${STUB_UNAME_S:-Linux}" ;; -m) echo "\${STUB_UNAME_M:-x86_64}" ;; esac`,
+);
+
+function install(args: string[], env: Record<string, string> = {}) {
+  const calls = join(folder, `calls-${Math.random().toString(36).slice(2)}`);
+  writeFileSync(calls, "");
+  const result = spawnSync("sh", [script, ...args], {
+    encoding: "utf8",
+    cwd: folder,
+    env: { PATH: `${bin}:${process.env["PATH"] ?? ""}`, HOME: folder, CALLS: calls, ...env },
+  });
+  return {
+    status: result.status,
+    out: result.stdout,
+    err: result.stderr,
+    calls: readFileSync(calls, "utf8").trim().split("\n").filter(Boolean),
+  };
+}
+
+/** The calls that change something: anything but the questions about versions. */
+function changes(calls: string[]): string[] {
+  return calls.filter(
+    (call) => !/^docker (version|compose version)|^curl .*api\.github/.test(call),
+  );
+}
+
+describe("scripts/install.sh", () => {
+  it("checks the prerequisites and stops there with --check", () => {
+    const ok = install(["--check"]);
+    expect([ok.status, ok.err]).toEqual([0, ""]);
+    expect(ok.out).toContain("Docker 29.1.3, Compose 2.40.3");
+    expect(ok.out).toContain("Everything Libredi needs is here.");
+    expect(changes(ok.calls)).toEqual([]);
+  });
+
+  it.each([
+    [{ STUB_DOCKER: "27.5.1" }, "Docker 27.5.1 is too old: Libredi needs Docker Engine 28"],
+    [{ STUB_COMPOSE: "2.20.3" }, "Docker Compose 2.20.3 is too old: Libredi needs 2.24"],
+    [{ STUB_NO_DOCKER: "1" }, "cannot talk to Docker"],
+    [{ STUB_UNAME_S: "Darwin" }, "this script installs on Linux"],
+    [{ STUB_UNAME_M: "riscv64" }, "unsupported processor riscv64"],
+  ])("refuses a machine without what it needs (%o)", (env, message) => {
+    const result = install(["--check"], env);
+    expect(result.status).toBe(1);
+    expect(result.err).toContain(message);
+  });
+
+  it.each([
+    [["--port", "0"], "--port must be between 1 and 65535"],
+    [["--port", "80a"], "--port expects a number"],
+    [["--version", "1.0"], "--version expects a release such as v1.0.0"],
+    [["--version", "v1.0.0;id"], "--version expects a release"],
+    [["--domain", "edi example.org"], "--domain expects a host name"],
+    [["--domain", "localhost"], "--domain expects a host name"],
+    [["--email", "ops@example.org\nacme_ca http://x"], "--email expects an address"],
+    [["--build"], "--build needs --source"],
+    [["--source", "/nowhere"], "is not a checkout of Libredi"],
+    [["--source", root], "--source needs --build, or a --version"],
+    [["--dir", "/"], "--dir must name a folder"],
+  ])("refuses the options %j before it does anything", (args, message) => {
+    const result = install(args);
+    expect(result.status).toBe(1);
+    expect(result.err).toContain(message);
+    expect(result.calls).toEqual([]);
+  });
+
+  it("refuses an option it does not know", () => {
+    const result = install(["--yes"]);
+    expect(result.status).toBe(2);
+    expect(result.err).toContain("unknown argument --yes");
+  });
+
+  it("says what it would do with --dry-run, and changes nothing", () => {
+    const dir = join(folder, "dry");
+    const result = install([
+      "--source",
+      root,
+      "--build",
+      "--dir",
+      dir,
+      "--domain",
+      "EDI.Example.org",
+      "--email",
+      "ops@example.org",
+      "--sftp",
+      "--dry-run",
+    ]);
+    expect([result.status, result.err]).toEqual([0, ""]);
+    expect(existsSync(dir)).toBe(false);
+    expect(changes(result.calls)).toEqual([]);
+    for (const line of [
+      `would copy the files of ${root} into ${dir}`,
+      "would run scripts/init-env.sh",
+      "would set SFTPGO_DB_PASSWORD in .env",
+      "would set LIBREDI_DOMAIN in .env",
+      "would set LIBREDI_TLS_BIND in .env",
+      "would write tls-extra.caddy",
+      "would set COMPOSE_PROFILES in .env",
+      `would run: docker compose up --build --detach --wait --wait-timeout 900, in ${dir}`,
+      `would create an admin token (test and production, 90 days) into ${dir}/first-admin-token`,
+      "Dry run: nothing was changed.",
+    ]) {
+      expect(result.out).toContain(line);
+    }
+  });
+
+  it("installs the latest release by default, and its published images", () => {
+    const dir = join(folder, "latest");
+    const result = install(["--dir", dir, "--dry-run"], { STUB_LATEST: "v1.2.3" });
+    expect(result.status).toBe(0);
+    expect(result.out).toContain(
+      `would download https://github.com/imapanda/libredi/archive/refs/tags/v1.2.3.tar.gz into ${dir}`,
+    );
+    expect(result.out).toContain("would set LIBREDI_VERSION in .env");
+    expect(result.out).toContain("Pulling the images of Libredi v1.2.3 from ghcr.io/imapanda");
+    expect(result.out).toContain(`would run: docker compose pull --quiet, in ${dir}`);
+  });
+
+  it("asks for a --version while there is no release", () => {
+    const result = install(["--dir", join(folder, "none"), "--dry-run"]);
+    expect(result.status).toBe(1);
+    expect(result.err).toContain("no release found: choose one with --version");
+  });
+
+  it("refuses a folder that holds something else, and another version without --upgrade", () => {
+    const other = join(folder, "other");
+    mkdirSync(other);
+    writeFileSync(join(other, "notes.txt"), "mine");
+    const taken = install(["--dir", other, "--version", "v1.0.0", "--dry-run"]);
+    expect(taken.status).toBe(1);
+    expect(taken.err).toContain(`${other} exists and is not a Libredi installation`);
+
+    const installed = join(folder, "installed");
+    mkdirSync(installed);
+    writeFileSync(join(installed, ".libredi-install"), "version=v1.0.0\nfrom=release\n");
+    const newer = install(["--dir", installed, "--version", "v1.1.0", "--dry-run"]);
+    expect(newer.status).toBe(1);
+    expect(newer.err).toContain("Libredi v1.0.0 (release) is installed");
+    expect(newer.err).toContain("run again with --upgrade");
+
+    const again = install(["--dir", installed, "--version", "v1.0.0", "--dry-run"]);
+    expect(again.status).toBe(0);
+    expect(again.out).toContain("The files of Libredi v1.0.0 are already in");
+
+    const upgrade = install(["--dir", installed, "--version", "v1.1.0", "--upgrade", "--dry-run"]);
+    expect(upgrade.status).toBe(0);
+    expect(upgrade.out).toContain("Backing up Libredi v1.0.0 before the upgrade to v1.1.0");
+    expect(upgrade.out).toContain("would run: scripts/backup.sh --out backups/before-v1.1.0-");
+  });
+});

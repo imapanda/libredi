@@ -1,21 +1,54 @@
 #!/bin/sh
-# Installs Libredi on a fresh Linux server, with Docker Compose: checks what it needs, gets the
-# code, creates .env, builds and starts the stack, and checks that it answers.
+# Installs Libredi on a Linux server with Docker Compose, from a release: checks what it needs, gets
+# the files of the release (the Compose bundle), prepares .env with random passwords, configures
+# HTTPS for a domain, pulls the signed images of the release from GitHub Container Registry, starts
+# the stack, and creates the first admin token. See docs/install.md.
 #
-#   sh install.sh [--dir <folder>] [--version <tag or branch>] [--port <port>] [--check]
+#   sh install.sh [--version vX.Y.Z] [--dir <folder>] [--domain <name>] [--email <address>]
+#                 [--port <port>] [--sftp] [--source <checkout>] [--build] [--upgrade]
+#                 [--check] [--dry-run]
 #
-# --check only checks the prerequisites. Nothing is installed system-wide and nothing runs as
-# root: install Docker first, and run this as a user allowed to use it. See docs/install.md.
+#   --version   the release to install (default: the latest release, pre-releases excluded)
+#   --dir       where to install (default: ~/libredi)
+#   --domain    HTTPS for this name, with a certificate from Let's Encrypt: publishes the ports 80
+#               and 443 of this machine. Its DNS record must point here.
+#   --email     the address Let's Encrypt writes to before a certificate expires
+#   --port      the port of the plain proxy, on 127.0.0.1 only (default 8080)
+#   --sftp      also start the SFTP gateway for partners (docs/sftp-gateway.md)
+#   --source    take the files from this checkout instead of downloading a release
+#   --build     build the images from the files instead of pulling them (with --source)
+#   --upgrade   move an installation to another --version, after a backup (docs/upgrades.md)
+#   --check     only check the prerequisites
+#   --dry-run   say what it would do, and change nothing
+#
+# It can run again: what is done is kept (.env, its passwords, the data, the admin token), and the
+# options given change only the settings they name. It never runs sudo and installs nothing
+# system-wide: install Docker Engine 28 or later first, and run this as a user allowed to use it.
+# No password or token is printed: they stay in .env and in first-admin-token, readable by their
+# owner only.
 set -eu
 
-repository="https://github.com/imapanda/libredi.git"
-dir="$HOME/libredi"
+repository=imapanda/libredi
+registry=ghcr.io/imapanda
+dir="${HOME:-}/libredi"
 version=""
+domain=""
+email=""
 port=""
+sftp=""
+source_dir=""
+build=""
+upgrade=""
 check_only=""
+dry=""
 
 usage() {
-  echo "Usage: sh install.sh [--dir <folder>] [--version <tag or branch>] [--port <port>] [--check]" >&2
+  cat >&2 <<'EOF'
+usage: sh install.sh [--version vX.Y.Z] [--dir <folder>] [--domain <name>] [--email <address>]
+                      [--port <port>] [--sftp] [--source <checkout>] [--build] [--upgrade]
+                      [--check] [--dry-run]
+See the head of this script, or docs/install.md.
+EOF
   exit 2
 }
 fail() {
@@ -25,84 +58,372 @@ fail() {
 step() {
   echo "==> $*"
 }
+# A command that changes something: shown, not run, with --dry-run.
+run() {
+  if [ -n "$dry" ]; then
+    echo "    would run: $*"
+  else
+    "$@"
+  fi
+}
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --dir) [ $# -ge 2 ] || usage; dir=$2; shift 2 ;;
-    --version) [ $# -ge 2 ] || usage; version=$2; shift 2 ;;
-    --port) [ $# -ge 2 ] || usage; port=$2; shift 2 ;;
+    --version | --dir | --domain | --email | --port | --source)
+      [ $# -ge 2 ] || usage
+      case "$1" in
+        --version) version=$2 ;;
+        --dir) dir=$2 ;;
+        --domain) domain=$2 ;;
+        --email) email=$2 ;;
+        --port) port=$2 ;;
+        --source) source_dir=$2 ;;
+      esac
+      shift 2
+      ;;
+    --sftp) sftp=1; shift ;;
+    --build) build=1; shift ;;
+    --upgrade) upgrade=1; shift ;;
     --check) check_only=1; shift ;;
+    --dry-run) dry=1; shift ;;
     -h | --help) usage ;;
     *) echo "install: unknown argument $1" >&2; usage ;;
   esac
 done
 
+# --- The options, checked before anything is done -------------------------------------------------
+
+matches() { printf '%s\n' "$1" | grep -Eq "$2"; }
+# Characters a value of .env or of a Caddyfile may hold here: no space, quote, brace or new line.
+plain() { case "$1" in *[!A-Za-z0-9._@+-]* | "") return 1 ;; esac; }
+
+if [ -n "$version" ]; then
+  version=v${version#v}
+  if ! { plain "$version" && matches "$version" \
+    '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'; }; then
+    fail "--version expects a release such as v1.0.0 or v1.0.0-rc.1, not '$version'"
+  fi
+fi
 if [ -n "$port" ]; then
-  case "$port" in
-    '' | *[!0-9]*) fail "--port expects a number, not $port" ;;
-  esac
+  case "$port" in '' | *[!0-9]*) fail "--port expects a number, not '$port'" ;; esac
   [ "$port" -ge 1 ] && [ "$port" -le 65535 ] || fail "--port must be between 1 and 65535"
 fi
+if [ -n "$domain" ]; then
+  domain=$(printf '%s' "$domain" | tr '[:upper:]' '[:lower:]')
+  if ! { plain "$domain" && [ ${#domain} -le 253 ] && matches "$domain" \
+    '^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$'; }; then
+    fail "--domain expects a host name such as edi.example.org, not '$domain'"
+  fi
+fi
+if [ -n "$email" ]; then
+  if ! { plain "$email" && matches "$email" '^[A-Za-z0-9._+-]+@([A-Za-z0-9-]+\.)+[A-Za-z]{2,}$'; }; then
+    fail "--email expects an address such as ops@example.org, not '$email'"
+  fi
+fi
+[ -z "$build" ] || [ -n "$source_dir" ] || fail "--build needs --source: a release runs its published images"
+if [ -n "$source_dir" ]; then
+  [ -f "$source_dir/compose.yaml" ] && [ -f "$source_dir/scripts/init-env.sh" ] ||
+    fail "--source $source_dir is not a checkout of Libredi (no compose.yaml)"
+  source_dir=$(cd "$source_dir" && pwd)
+  [ -n "$build" ] || [ -n "$version" ] ||
+    fail "--source needs --build, or a --version whose published images to run"
+fi
+case "$dir" in
+  "" | /) fail "--dir must name a folder" ;;
+  /*) ;;
+  *) dir=$(pwd)/$dir ;;
+esac
 
-# 1. Prerequisites.
+# --- 1. Prerequisites (nothing is changed) --------------------------------------------------------
+
 step "Checking the prerequisites"
 [ "$(uname -s)" = Linux ] || fail "this script installs on Linux; see docs/development.md for other systems"
 case "$(uname -m)" in
   x86_64 | amd64 | aarch64 | arm64) ;;
   *) fail "unsupported processor $(uname -m): Libredi is built for amd64 and arm64" ;;
 esac
-for tool in git curl docker; do
+for tool in curl tar docker od; do
   command -v "$tool" >/dev/null 2>&1 || fail "$tool is missing: install it first"
 done
 docker_version=$(docker version --format '{{.Server.Version}}' 2>/dev/null) ||
   fail "cannot talk to Docker: is it running, and may this user use it (group docker)?"
 docker_major=${docker_version%%.*}
-case "$docker_major" in
-  '' | *[!0-9]*) fail "cannot read the version of Docker: $docker_version" ;;
-esac
+case "$docker_major" in '' | *[!0-9]*) fail "cannot read the version of Docker: $docker_version" ;; esac
 [ "$docker_major" -ge 28 ] ||
   fail "Docker $docker_version is too old: Libredi needs Docker Engine 28 or later"
-docker compose version >/dev/null 2>&1 || fail "Docker Compose v2 is missing (docker compose)"
-echo "Linux $(uname -m), Docker $docker_version, $(docker compose version --short 2>/dev/null || echo 'Compose v2')"
+compose_version=$(docker compose version --short 2>/dev/null) ||
+  fail "Docker Compose v2 is missing (the plugin docker compose)"
+compose_version=${compose_version#v}
+compose_major=${compose_version%%.*}
+compose_minor=${compose_version#*.}
+compose_minor=${compose_minor%%.*}
+case "$compose_major.$compose_minor" in
+  *[!0-9.]* | .* | *.) fail "cannot read the version of Docker Compose: $compose_version" ;;
+esac
+# compose.images.yaml uses `!reset`, which Compose reads from 2.24 on.
+[ "$compose_major" -gt 2 ] || { [ "$compose_major" -eq 2 ] && [ "$compose_minor" -ge 24 ]; } ||
+  fail "Docker Compose $compose_version is too old: Libredi needs 2.24 or later"
+echo "Linux $(uname -m), Docker $docker_version, Compose $compose_version"
 if [ -n "$check_only" ]; then
   echo "Everything Libredi needs is here."
   exit 0
 fi
 
-# 2. The code.
-[ ! -e "$dir" ] || fail "$dir already exists: choose another --dir, or upgrade it (docs/upgrades.md)"
-if [ -z "$version" ]; then
-  # The latest release, or main while there is none.
-  version=$(git ls-remote --tags --refs --sort=-v:refname "$repository" 'v*' 2>/dev/null |
-    head -n 1 | sed 's#.*refs/tags/##')
-  [ -n "$version" ] || version=main
+# --- 2. The release -------------------------------------------------------------------------------
+
+if [ -z "$version" ] && [ -z "$source_dir" ]; then
+  latest=$(curl --fail --silent --show-error --location --max-time 30 \
+    "https://api.github.com/repos/$repository/releases/latest" 2>/dev/null |
+    sed -n 's/^ *"tag_name": *"\(v[0-9A-Za-z.-]*\)".*/\1/p' | head -n 1) || latest=""
+  [ -n "$latest" ] || fail "no release found: choose one with --version (https://github.com/$repository/releases)"
+  version=$latest
 fi
-step "Getting Libredi $version into $dir"
-git clone --quiet --depth 1 --branch "$version" "$repository" "$dir" ||
-  fail "cannot get version $version of $repository"
-cd "$dir"
-
-# 3. Configuration.
-step "Creating .env"
-scripts/init-env.sh
-if [ -n "$port" ]; then
-  sed "s/^LIBREDI_PORT=.*/LIBREDI_PORT=$port/" .env >.env.new && mv .env.new .env
+image_tag=${version#v}
+if [ -n "$source_dir" ]; then
+  origin="source $source_dir"
+else
+  origin="release $version"
 fi
-chmod 600 .env
 
-# 4. Start.
-step "Building and starting the stack (the first build takes several minutes)"
-docker compose up --build --detach --wait --wait-timeout 600 ||
-  fail "the stack did not start: docker compose logs, in $dir, says why"
-listen=$(sed -n 's/^LIBREDI_PORT=//p' .env)
-curl --fail --silent --show-error --max-time 10 "http://127.0.0.1:${listen:-8080}/api/healthz" >/dev/null ||
-  fail "the stack started but the API does not answer on port ${listen:-8080}"
+# What is in --dir: nothing yet, this installation again, or another version of it.
+marker="$dir/.libredi-install"
+installed=""
+installed_from=""
+if [ -f "$marker" ]; then
+  installed=$(sed -n 's/^version=//p' "$marker" | head -n 1)
+  installed_from=$(sed -n 's/^from=//p' "$marker" | head -n 1)
+  if [ -n "$source_dir" ]; then
+    : # a checkout is copied again, whatever is installed
+  elif [ "$installed" != "$version" ] || [ "$installed_from" = source ]; then
+    [ -n "$upgrade" ] ||
+      fail "Libredi $installed ($installed_from) is installed in $dir: to move it to $version, run again with --upgrade (docs/upgrades.md)"
+  fi
+elif [ -e "$dir" ] && [ -n "$(ls -A "$dir" 2>/dev/null)" ]; then
+  fail "$dir exists and is not a Libredi installation: choose another --dir"
+fi
+[ -n "$installed" ] || [ -z "$upgrade" ] || fail "--upgrade needs an installation in $dir"
 
+# --- 3. The files ---------------------------------------------------------------------------------
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+chmod 700 "$work"
+
+# Copies the files of a release or of a checkout into --dir. What the installation keeps (.env, the
+# configuration and the data, the admin token) is not in either, so it is never overwritten.
+install_files() {
+  if [ -n "$source_dir" ]; then
+    run mkdir -p "$dir"
+    if [ -n "$dry" ]; then
+      echo "    would copy the files of $source_dir into $dir"
+    else
+      tar -C "$source_dir" --exclude=.git --exclude=node_modules --exclude=.env --exclude=./data \
+        --exclude=./config --exclude=./backups --exclude=./.claude --exclude=first-admin-token \
+        -cf - . | tar -C "$dir" -xf -
+    fi
+    return
+  fi
+  url="https://github.com/$repository/archive/refs/tags/$version.tar.gz"
+  if [ -n "$dry" ]; then
+    echo "    would download $url into $dir"
+    return
+  fi
+  curl --fail --silent --show-error --location --max-time 300 --output "$work/bundle.tar.gz" "$url" ||
+    fail "cannot download $version from $url: is it a release of $repository?"
+  mkdir "$work/bundle"
+  tar -xzf "$work/bundle.tar.gz" -C "$work/bundle" --strip-components=1
+  [ -f "$work/bundle/compose.yaml" ] && [ -f "$work/bundle/compose.images.yaml" ] ||
+    fail "$version has no compose.images.yaml: this script installs releases from v1.0.0-rc.1 on"
+  mkdir -p "$dir"
+  cp -R "$work/bundle/." "$dir/"
+}
+
+if [ -n "$upgrade" ] && { [ "$installed" != "$version" ] || [ "$installed_from" = source ]; }; then
+  step "Backing up Libredi $installed before the upgrade to $version"
+  archive_path=$(sed -n 's/^LIBREDI_ARCHIVE_PATH=//p' "$dir/.env" 2>/dev/null | tail -n 1)
+  set -- --out "backups/before-$version-$(date -u +%Y%m%dT%H%M%SZ)"
+  [ -z "$archive_path" ] || set -- "$@" --archive "$archive_path"
+  if [ -n "$dry" ]; then
+    echo "    would run: scripts/backup.sh $*, in $dir"
+  else
+    (cd "$dir" && mkdir -p backups && sh scripts/backup.sh "$@") ||
+      fail "the backup failed, so nothing was upgraded: is the stack running (docker compose ps)?"
+  fi
+fi
+if [ -z "$installed" ] || [ -n "$source_dir" ] || [ "$installed" != "$version" ] ||
+  [ "$installed_from" = source ]; then
+  step "Getting the files of the $origin into $dir"
+  install_files
+else
+  step "The files of Libredi $version are already in $dir"
+fi
+
+# --- 4. The configuration -------------------------------------------------------------------------
+
+# A setting of .env: the last line that sets it.
+env_get() { sed -n "s/^$1=//p" "$dir/.env" 2>/dev/null | tail -n 1; }
+# Sets a setting of .env, in place (the file keeps its owner and its mode); the value is never shown.
+env_set() {
+  [ "$(env_get "$1")" != "$2" ] || return 0
+  if [ -n "$dry" ]; then
+    echo "    would set $1 in .env"
+    return
+  fi
+  (
+    umask 077
+    if grep -q "^$1=" "$dir/.env"; then
+      KEY=$1 VALUE=$2 awk 'index($0, ENVIRON["KEY"] "=") == 1 { print ENVIRON["KEY"] "=" ENVIRON["VALUE"]; next }
+        { print }' "$dir/.env" >"$work/env"
+    else
+      cp "$dir/.env" "$work/env"
+      [ -z "$(tail -c 1 "$work/env")" ] || echo >>"$work/env"
+      printf '%s=%s\n' "$1" "$2" >>"$work/env"
+    fi
+    cat "$work/env" >"$dir/.env"
+  )
+}
+random_hex() { head -c "$1" /dev/urandom | od -An -tx1 | tr -d ' \n'; }
+
+step "Preparing .env"
+if [ -n "$dry" ]; then
+  if [ -f "$dir/.env" ]; then
+    echo "    would run scripts/init-env.sh, which keeps .env and adds the settings it lacks"
+  else
+    echo "    would run scripts/init-env.sh: .env with random passwords and a bootstrap admin token"
+  fi
+else
+  # Random passwords, the bootstrap admin token, the folders: never printed, never overwritten.
+  sh "$dir/scripts/init-env.sh"
+  chmod 600 "$dir/.env"
+fi
+if [ -z "$(env_get SFTPGO_DB_PASSWORD)" ]; then
+  # Read when PostgreSQL first starts: set now, so that the SFTP gateway can be turned on later.
+  env_set SFTPGO_DB_PASSWORD "$(random_hex 24)"
+fi
+if [ -n "$build" ]; then
+  env_set COMPOSE_FILE compose.yaml
+else
+  # Every `docker compose` in this folder then runs the published images of this version.
+  env_set COMPOSE_FILE compose.yaml:compose.images.yaml
+  env_set LIBREDI_VERSION "$image_tag"
+fi
+[ -z "$port" ] || env_set LIBREDI_PORT "$port"
+
+profiles=$(env_get COMPOSE_PROFILES)
+add_profile() {
+  case ",$profiles," in *",$1,"*) ;; *) profiles=${profiles:+$profiles,}$1 ;; esac
+}
+if [ -n "$domain" ]; then
+  add_profile tls
+  env_set LIBREDI_DOMAIN "$domain"
+  # Let's Encrypt must reach the port 80 of this machine.
+  env_set LIBREDI_TLS_BIND 0.0.0.0
+fi
+if [ -n "$email" ]; then
+  if [ -n "$dry" ]; then
+    echo "    would write tls-extra.caddy (the address for Let's Encrypt) and set LIBREDI_TLS_EXTRA"
+  else
+    printf '# Written by scripts/install.sh --email: the address Let'\''s Encrypt writes to.\nemail %s\n' \
+      "$email" >"$dir/tls-extra.caddy"
+  fi
+  env_set LIBREDI_TLS_EXTRA ./tls-extra.caddy
+fi
+[ -z "$sftp" ] || add_profile sftp
+[ -z "$profiles" ] || env_set COMPOSE_PROFILES "$profiles"
+
+# --- 5. Start -------------------------------------------------------------------------------------
+
+compose() {
+  if [ -n "$dry" ]; then
+    echo "    would run: docker compose $*, in $dir"
+  else
+    (cd "$dir" && docker compose "$@")
+  fi
+}
+if [ -n "$build" ]; then
+  step "Building the images and starting the stack (the first build takes several minutes)"
+  compose up --build --detach --wait --wait-timeout 900 ||
+    fail "the stack did not start: 'docker compose logs', in $dir, says why"
+else
+  step "Pulling the images of Libredi $version from $registry"
+  compose pull --quiet ||
+    fail "cannot pull the images of $version from $registry"
+  step "Starting the stack"
+  compose up --detach --wait --wait-timeout 600 ||
+    fail "the stack did not start: 'docker compose logs', in $dir, says why"
+fi
+
+listen=$(env_get LIBREDI_PORT)
+listen=${listen:-${port:-8080}}
+base="http://127.0.0.1:$listen"
+if [ -z "$dry" ]; then
+  curl --fail --silent --show-error --max-time 10 "$base/api/healthz" >/dev/null ||
+    fail "the stack started but the api does not answer on $base/api/healthz"
+fi
+
+# --- 6. The first admin token ---------------------------------------------------------------------
+
+# The bootstrap token of .env creates a named admin token, which revokes it. The secret goes to a
+# file only its owner reads; it is never printed.
+token_file="$dir/first-admin-token"
+step "Creating the first admin token"
+if [ -f "$token_file" ]; then
+  echo "    already created: $token_file"
+elif [ -n "$dry" ]; then
+  echo "    would create an admin token (test and production, 90 days) into $token_file"
+else
+  bootstrap=$(env_get LIBREDI_ADMIN_TOKEN)
+  if [ -z "$bootstrap" ]; then
+    echo "    skipped: LIBREDI_ADMIN_TOKEN is empty in .env (scripts/new-admin-token.sh makes one)"
+  else
+    (umask 077 && printf 'Authorization: Bearer %s\n' "$bootstrap" >"$work/authorization")
+    status=$(curl --silent --show-error --max-time 15 --output "$work/token.json" \
+      --write-out '%{http_code}' --header @"$work/authorization" \
+      --header 'Content-Type: application/json' \
+      --data '{"name":"first admin (install.sh)","role":"admin","environments":["test","production"]}' \
+      "$base/api/tokens") || status=000
+    secret=$(sed -n 's/.*"secret": *"\(libredi_[0-9a-f]\{16\}_[A-Za-z0-9_-]\{43\}\)".*/\1/p' \
+      "$work/token.json" 2>/dev/null | head -n 1)
+    if [ "$status" = 201 ] && [ -n "$secret" ]; then
+      (umask 077 && printf '%s\n' "$secret" >"$token_file")
+      echo "    created, in $token_file (only you can read it)"
+    elif [ "$status" = 401 ] || [ "$status" = 403 ]; then
+      echo "    skipped: the bootstrap token is used up or expired; run scripts/new-admin-token.sh," \
+        "restart the api, and run this again" >&2
+    else
+      fail "the api answered $status to the creation of the admin token"
+    fi
+  fi
+fi
+
+# --- Done -----------------------------------------------------------------------------------------
+
+if [ -z "$dry" ]; then
+  if [ -n "$source_dir" ]; then from=source; else from=release; fi
+  printf 'version=%s\nfrom=%s\n' "${version:-source}" "$from" >"$marker"
+else
+  echo
+  echo "Dry run: nothing was changed."
+  exit 0
+fi
+
+https=$(env_get LIBREDI_DOMAIN)
 cat <<EOF
 
-Libredi $version is running in $dir, on http://127.0.0.1:${listen:-8080} (this machine only).
+Libredi ${version:-from $source_dir} is running in $dir.
+  - On this machine: $base (the console, /api, /mcp).
+EOF
+if [ -n "$https" ] && [ "$https" != localhost ]; then
+  cat <<EOF
+  - From elsewhere: https://$https once its DNS record points here and the ports 80 and 443 are
+    open; the certificate comes at the first request (docker compose logs proxy-tls).
+EOF
+fi
+cat <<EOF
 Next:
-  - keep a copy of $dir/.env: it holds the database password;
-  - back up with scripts/backup.sh (docs/backup.md);
-  - to reach it from elsewhere, put a proxy with TLS in front (docs/install.md).
+  - sign in to the console with the token in $token_file, keep it in a password
+    manager, then delete the file;
+  - keep a copy of $dir/.env: it holds the passwords of the database;
+  - back up with scripts/backup.sh (docs/backup.md); upgrade with --upgrade (docs/upgrades.md);
+  - add a partner: docs/install.md, "First partner".
 EOF

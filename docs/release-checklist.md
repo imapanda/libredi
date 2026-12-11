@@ -18,11 +18,14 @@ the tag cannot be moved or deleted afterwards, so the checks come first.
       (`docs/upgrades.md`, #272).
 - [ ] **Migrations** follow the rules of that page: none changed once merged, expand before
       contract, no long lock.
-- [ ] **Upgrade from the previous release**, on a scratch machine: install the previous version,
-      put some data in, back up, upgrade to the release candidate (`main`), check that the data is
-      there and the stack healthy. (Manual until an upgrade test runs in CI.)
-- [ ] **Fresh install** with `scripts/install.sh --version main` on a new **amd64** server and a
-      new **arm64** server: the script finishes and `/api/healthz` answers.
+- [ ] **Upgrade from the previous release**, on a scratch machine: install the previous version
+      (`scripts/install.sh --version vX.Y.Z`), put some data in, then upgrade it to the release
+      candidate (`--source <checkout of main> --build --upgrade`, which backs up first), check that
+      the data is there and the stack healthy. (Manual until an upgrade test runs in CI.)
+- [ ] **Fresh install of `main`**: the last run of
+      [`install.yml`](../.github/workflows/install.yml) passed on **amd64** and **arm64** (a fresh
+      machine, the install run twice, the first admin token, no secret printed). Run it by hand
+      from the Actions tab if `main` changed since.
 - [ ] **Reference flows against the real directories**: the tests run the flows of
       `examples/flows` against the hand-written registry of the corpus, not against UN/EDIFACT. Build
       the registries (`libredi registry build`), then convert the fixture of each flow with them
@@ -39,7 +42,9 @@ the tag cannot be moved or deleted afterwards, so the checks come first.
 ## After merging
 
 - [ ] The tag `vX.Y.Z` and the GitHub Release exist, with the notes.
-- [ ] `scripts/install.sh --version vX.Y.Z` on a fresh server installs the tagged version.
+- [ ] **Fresh install of the release**: run [`install.yml`](../.github/workflows/install.yml) by
+      hand with the version `vX.Y.Z`: it downloads the release and pulls its published images, on
+      amd64 and arm64, as a user would (`scripts/install.sh --version vX.Y.Z`).
 - [ ] The run of `images.yml` for the tag is green: the eight images are on GitHub Container
       Registry under `X.Y.Z` for amd64 and arm64, and
       `gh attestation verify oci://ghcr.io/imapanda/libredi-api:X.Y.Z --repo imapanda/libredi`

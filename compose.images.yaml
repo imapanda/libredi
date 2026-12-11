@@ -1,0 +1,35 @@
+# The published images of a release, instead of builds from the sources: added to compose.yaml by
+# COMPOSE_FILE=compose.yaml:compose.images.yaml, which scripts/install.sh writes to .env with
+# LIBREDI_VERSION (such as 1.0.0), so that every `docker compose` of the installation runs the images
+# of that version. They are built, tested, signed and attested by .github/workflows/images.yml
+# (docs/ci-cd.md, "Verifying an image"). Every service of compose.yaml that is built has its image
+# here: packages/contracts/src/compose-images.test.ts checks it. `!reset` needs Compose 2.24.
+
+services:
+  postgres:
+    build: !reset null
+    image: ghcr.io/imapanda/libredi-postgres:${LIBREDI_VERSION:?LIBREDI_VERSION is missing from .env}
+  api:
+    build: !reset null
+    image: ghcr.io/imapanda/libredi-api:${LIBREDI_VERSION:?LIBREDI_VERSION is missing from .env}
+  worker:
+    build: !reset null
+    image: ghcr.io/imapanda/libredi-worker:${LIBREDI_VERSION:?LIBREDI_VERSION is missing from .env}
+  translator:
+    build: !reset null
+    image: ghcr.io/imapanda/libredi-translator:${LIBREDI_VERSION:?LIBREDI_VERSION is missing from .env}
+  mcp:
+    build: !reset null
+    image: ghcr.io/imapanda/libredi-mcp:${LIBREDI_VERSION:?LIBREDI_VERSION is missing from .env}
+  web:
+    build: !reset null
+    image: ghcr.io/imapanda/libredi-web:${LIBREDI_VERSION:?LIBREDI_VERSION is missing from .env}
+  connectors:
+    build: !reset null
+    image: ghcr.io/imapanda/libredi-connectors:${LIBREDI_VERSION:?LIBREDI_VERSION is missing from .env}
+  proxy:
+    build: !reset null
+    image: ghcr.io/imapanda/libredi-proxy:${LIBREDI_VERSION:?LIBREDI_VERSION is missing from .env}
+  proxy-tls:
+    build: !reset null
+    image: ghcr.io/imapanda/libredi-proxy:${LIBREDI_VERSION:?LIBREDI_VERSION is missing from .env}

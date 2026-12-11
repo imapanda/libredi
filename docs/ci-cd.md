@@ -35,6 +35,7 @@ flowchart LR
 | [`links.yml`](../.github/workflows/links.yml)                 | weekly                         | External links in the documentation           |
 | [`image-scan.yml`](../.github/workflows/image-scan.yml)       | weekly                         | Vulnerabilities in the published images       |
 | [`images.yml`](../.github/workflows/images.yml)               | images PRs, `main`, `v*` tags  | Images on amd64 and arm64, published to GHCR  |
+| [`install.yml`](../.github/workflows/install.yml)             | install PRs, weekly, on demand | `scripts/install.sh` on a fresh machine       |
 | [`staedi-oracle.yml`](../.github/workflows/staedi-oracle.yml) | nightly, on demand             | The EDIFACT engine against StAEDI             |
 
 `ci.yml` runs these jobs in parallel:
@@ -223,6 +224,25 @@ publication of an image, set its package to public once: **Package settings**, *
 **Change visibility**, **Public**. Until then, pulling it needs a login. The packages are linked to
 this repository by the `org.opencontainers.image.source` label, and the workflow of the repository
 keeps its write access to them.
+
+### Install
+
+[`install.yml`](../.github/workflows/install.yml) runs
+[`scripts/test-install.sh`](../scripts/test-install.sh) on amd64 and arm64: `scripts/install.sh` on
+a fresh machine, a privileged Docker-in-Docker container with Docker Engine and Compose only. It
+checks that the stack is healthy, that the first admin token answers `GET /api/tokens`, that a
+second run changes neither `.env` nor the token, that a dry run changes nothing, that `.env` and the
+token are readable by their owner only, and that no password or token of `.env` was printed.
+
+- **Pull requests that touch the install** (the script, `init-env.sh`, the Compose files,
+  `.env.example`, the Caddyfiles) and every Monday: this commit, with `--source --build`, so its
+  images are built in the machine (about fifteen minutes). Not part of `CI result`.
+- **By hand with a version** (`vX.Y.Z`): that release, downloaded and run from its published
+  images, as a user installs it; a step of the [release checklist](release-checklist.md).
+
+The unit test of the script (`packages/service-kit/src/install.script.test.ts`, with stand-ins for
+`docker` and `curl`) runs in **Workspace** on every pull request: options, prerequisites, dry run,
+and the folders it refuses.
 
 ### DCO sign-off
 
