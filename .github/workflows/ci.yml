@@ -291,6 +291,7 @@ jobs:
               - '.github/workflows/ci.yml'
               - 'compose.yaml'
               - 'infra/postgres/**'
+              - 'infra/sftpgo/**'
               - 'e2e/compose.sftp.yaml'
               - 'scripts/test-sftp-isolation.sh'
             database:

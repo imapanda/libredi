@@ -227,7 +227,7 @@ only. Business logic comes with the milestones of the [roadmap](roadmap.md).
 | `.github/scripts/build-image.sh`, `publish-image.sh`, `image-tags.sh` | How `images.yml` builds, tags and publishes the images to GitHub Container Registry ([CI/CD](ci-cd.md#publishing)); `test-image-tags.sh` tests the tags. |
 | `scripts/chaos-queue.sh` | The chaos test of the queue: worker replicas on a real PostgreSQL with pgmq (needs `docker`), killed, stopped and restarted at random; fails if a job is lost, applied twice or dead-lettered ([queue README](../packages/queue/README.md)). |
 | `scripts/test-archive-s3.sh` | Run the archive conformance suite against a real S3-compatible server, Versity S3 Gateway in a container (needs `docker`): see the [archive README](../packages/archive/README.md). |
-| `scripts/test-sftp-isolation.sh` | Prove that a partner's SFTP account cannot reach another partner's folder: PostgreSQL and SFTPGo of `compose.yaml`, two partners, and every way in the second one tries (needs `docker`, `ssh`, `sftp`, `node`): see the [SFTP gateway](sftp-gateway.md#partners-kept-apart). |
+| `scripts/test-sftp-isolation.sh` | Prove that a partner's SFTP account cannot reach another partner's folder: PostgreSQL and SFTPGo of `compose.yaml`, three partners, and every way in two of them try into the third one's folder (needs `docker`, `ssh`, `sftp`, `scp`, `node`): see the [SFTP gateway](sftp-gateway.md#partners-kept-apart). |
 
 Go, from `services/connectors`:
 

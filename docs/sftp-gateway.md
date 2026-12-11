@@ -177,23 +177,39 @@ at the end, and the partner downloads them.
 
 Each partner's account sees its own home folder as `/`, and nothing above it. CI proves it at every
 change of the gateway (`scripts/test-sftp-isolation.sh`, #399): PostgreSQL and SFTPGo of
-`compose.yaml` in a project of their own, two partners created as an installation creates them
-(their own home folder, every permission inside it, a key each), and the second one tries to
-reach the first one's files:
+`compose.yaml` in a project of their own, and three partners, each with a home folder of its own, a
+key, and every permission inside its folder (the most a partner could be given): `alpha`, whose
+files are the target, `beta`, and `al`, whose folder `/srv/sftpgo/al` is a prefix of alpha's (a
+check that compares paths as strings would let it through). Beta and al try to reach alpha's files:
 
 | Way in | Tried |
 | --- | --- |
-| Up the tree | `ls`, `cd`, `get`, `put`, `rename`, `rm`, `mkdir`, `chmod` through `..` and `../..` |
-| Absolute paths | `/srv/sftpgo/alpha/...` (the folder on the server's disk), `/alpha/...` |
-| Symbolic links | links to `/`, to `..`, to the other folder and to its file, then reads through them |
-| Another account | the second partner's key on the first one's account |
-| SSH commands | `cat`, `sha1sum`, `md5sum`, `scp -f`, `ls` on the other folder |
+| Up the tree | `ls`, `cd`, `get`, `put`, `rename` (a file, a folder), `rm`, `mkdir`, `chmod` through `..` |
+| Other spellings | absolute paths (`/srv/sftpgo/alpha`, `/alpha`), `./../`, `//`, `\`, `%2e%2e`, upper case, full-width dots and slash |
+| Symbolic links | links planted on disk in their folders (to `../alpha`, to `/srv/sftpgo/alpha`, to alpha's file, to `/`), and links they make themselves, then reads and writes through them |
+| Hard links | `ln` (`hardlink@openssh.com`) to alpha's file, by `..` and by absolute path |
+| Another account | their key on alpha's account |
+| SSH commands | `cat`, `sha1sum`, `md5sum`, `sha256sum`, `sha512sum`, `cd`, `scp -f`, `ls`; and `scp -O` both ways |
 
-The test fails if any output or download of the second partner holds the first one's file (its
-content, its checksums, or the name of a file no command names), if the first one's folder
-changed, if anything was written next to the partners' folders, or if a key opens another
-account. The second partner's own uploads and downloads must work, so that a broken account
-cannot pass for a safe one.
+The test fails if any output or download of beta or al holds alpha's file (its content, its
+checksums, or the name of a file no command names), if anything outside their own folders changed
+(type, mode, owner, links, size, time, link target or content), or if a key opens another
+account. Their own uploads and downloads must work before and after, so that a broken or banned
+account cannot pass for a safe one; a copy of the test that gives beta the parent folder fails.
+
+Not covered by the test: FTP and WebDAV, off in SFTPGo by default and not published by Compose,
+and SFTPGo's REST API, which Compose does not publish either (only port 2022 is).
+
+**Partners' accounts in production**: one home folder per partner, never shared by two accounts
+(SFTPGo allows it) and never through a virtual folder; the local file system; and the least
+permissions, not `*`:
+
+```json
+{ "/": ["list"], "/in": ["list", "upload", "overwrite", "create_dirs", "rename"],
+  "/out": ["list", "download"] }
+```
+
+No `create_symlinks`, `chmod`, `chown`, `chtimes` or `delete` unless a partner needs it.
 
 ## Not decided yet
 
