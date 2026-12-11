@@ -564,6 +564,162 @@ export const openapi: { readonly [key: string]: unknown } = {
         }
       }
     },
+    "/environments/{environment}/endpoints/{id}/secrets": {
+      "get": {
+        "operationId": "listEndpointSecrets",
+        "tags": [
+          "configuration"
+        ],
+        "summary": "Which secrets of an endpoint are stored",
+        "description": "The fields of the endpoint whose secret is stored, sealed (#397), with the master key that\nseals each and when an admin last set it. Never a value: the api cannot read them, sealed\nor not, and only the connectors open them when they connect.\n",
+        "x-libredi-role": "viewer",
+        "parameters": [
+          {
+            "name": "environment",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,31}$"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The stored secrets of the endpoint, without their values.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EndpointSecretList"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/environments/{environment}/endpoints/{id}/secrets/{field}": {
+      "put": {
+        "operationId": "setEndpointSecret",
+        "tags": [
+          "configuration"
+        ],
+        "summary": "Store a secret of an endpoint, sealed",
+        "description": "Seals the value (envelope encryption under the current master key of\n`LIBREDI_MASTER_KEYS`, bound to `endpoint:<id>:<field>`) and stores it, replacing the one\nbefore. The value is in this request only: no answer, log or audit entry ever contains it.\nThe endpoint's settings name it as `{\"stored\": \"<field>\"}`; the connectors open it when\nthey connect, and read it again when they restart. 503 when the api has no master key.\n",
+        "x-libredi-role": "admin",
+        "x-libredi-audit": "endpoint-secret.set",
+        "parameters": [
+          {
+            "name": "environment",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,31}$"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "field",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-zA-Z0-9-]{0,31}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewEndpointSecret"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The secret is stored; its value is not returned.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EndpointSecret"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteEndpointSecret",
+        "tags": [
+          "configuration"
+        ],
+        "summary": "Remove a secret of an endpoint",
+        "description": "The connectors stop at their next start-up if their configuration still names it: remove a\nsecret once no setting names it.\n",
+        "x-libredi-role": "admin",
+        "x-libredi-audit": "endpoint-secret.delete",
+        "parameters": [
+          {
+            "name": "environment",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,31}$"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "field",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-zA-Z0-9-]{0,31}$"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Removed."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
     "/environments/{environment}/endpoints/{id}/test": {
       "post": {
         "operationId": "testEndpoint",
@@ -571,7 +727,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "configuration"
         ],
         "summary": "Test the connection to an endpoint",
-        "description": "Asks the connectors, the only service that reaches partners (ADR 10), to reach the endpoint\nas a transfer would, step by step: name resolution, TCP, TLS (certificate and its expiry)\nor the SSH host key, authentication, listing the folder (a number of files, never their\nnames) and, with `write=true`, the right to write (a temporary file created then removed).\nThe steps are those of the connectors' answer, as is. A failed test is a 200 with `ok`\nfalse: the call worked, the endpoint did not. Errors are a code and a generic message, never\nwhat a server answered, and nothing secret. The test is in the audit log.\n\n`sftp-folder` (the SFTP gateway's folders) and `as2` cannot be tested: 422. So is an\nendpoint the connectors refuse to test (their 400): settings that do not fit its kind, or a\nsecret they may not read for a test, a variable neither their endpoints use nor with a\nprefix of `connectionTest.allowedEnvPrefixes`, or a file outside `connectionTest.allowedDirs`.\nWhen the connectors cannot be reached, answer late (12 seconds), or are not configured for\nit: 503.\n",
+        "description": "Asks the connectors, the only service that reaches partners (ADR 10), to reach the endpoint\nas a transfer would, step by step: name resolution, TCP, TLS (certificate and its expiry)\nor the SSH host key, authentication, listing the folder (a number of files, never their\nnames) and, with `write=true`, the right to write (a temporary file created then removed).\nThe steps are those of the connectors' answer, as is. A failed test is a 200 with `ok`\nfalse: the call worked, the endpoint did not. Errors are a code and a generic message, never\nwhat a server answered, and nothing secret. The test is in the audit log.\n\n`sftp-folder` (the SFTP gateway's folders) and `as2` cannot be tested: 422. So is an\nendpoint the connectors refuse to test (their 400): settings that do not fit its kind, or a\nsecret they may not read for a test, a variable neither their endpoints use nor with a\nprefix of `connectionTest.allowedEnvPrefixes`, a file outside `connectionTest.allowedDirs`,\nor a stored secret (`{\"stored\": \"<field>\"}`, #397) of an endpoint their configuration does\nnot have or reaches another way (host, port, user, TLS mode, CA, SSH host key): a stored\nsecret only goes where, and as, their configuration sends it.\nWhen the connectors cannot be reached, answer late (12 seconds), or are not configured for\nit: 503.\n",
         "x-libredi-role": "operator",
         "parameters": [
           {
@@ -2435,6 +2591,59 @@ export const openapi: { readonly [key: string]: unknown } = {
           }
         }
       },
+      "EndpointSecret": {
+        "type": "object",
+        "required": [
+          "field",
+          "keyId",
+          "updatedAt"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "type": "string",
+            "description": "The setting the secret fills, such as `password`, `privateKey` or `secret`."
+          },
+          "keyId": {
+            "type": "string",
+            "description": "The master key that seals it; another than the current one until a rewrap."
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "EndpointSecretList": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EndpointSecret"
+            }
+          }
+        }
+      },
+      "NewEndpointSecret": {
+        "type": "object",
+        "required": [
+          "value"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "value": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 16384,
+            "description": "The secret, such as a password or a private key file: at most 16,384 bytes in UTF-8.\nNever returned.\n"
+          }
+        }
+      },
       "Mapping": {
         "type": "object",
         "required": [
@@ -3952,6 +4161,8 @@ export const openapi: { readonly [key: string]: unknown } = {
           "endpoint.create",
           "endpoint.update",
           "endpoint.test",
+          "endpoint-secret.set",
+          "endpoint-secret.delete",
           "mapping.create",
           "mapping.run",
           "mapping-version.create",
