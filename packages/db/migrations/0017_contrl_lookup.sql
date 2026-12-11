@@ -11,7 +11,8 @@ CREATE INDEX interchanges_sent_reference ON api.interchanges (environment_id, co
   WHERE direction = 'outbound';
 
 -- The delivered outbound messages of an environment whose interchange has one of `p_references`,
--- with that interchange, and what the worker needs of the message (as api.worker_message).
+-- with that interchange, and what the worker needs of the message (as api.worker_message). As in
+-- api.worker_awaiting_acknowledgement, a message is known by its last interchange: one row each.
 CREATE FUNCTION api.worker_awaiting_acknowledgement_of(p_environment text, p_references text[])
 RETURNS TABLE (
   id uuid, flow_id bigint, partner_id bigint, file_sha256 text, file_name text, since timestamptz,
@@ -30,6 +31,8 @@ AS $$
     AND i.control_reference = ANY (p_references)
   JOIN api.messages m ON m.id = i.message_id AND m.state = 'delivered'
   WHERE e.key = p_environment
+    AND i.position = (SELECT max(last.position) FROM api.interchanges last
+      WHERE last.message_id = m.id)
   ORDER BY m.id
 $$;
 REVOKE ALL ON FUNCTION api.worker_awaiting_acknowledgement_of(text, text[]) FROM PUBLIC;

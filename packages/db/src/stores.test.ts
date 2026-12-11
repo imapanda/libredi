@@ -281,6 +281,15 @@ describe.skipIf(TEST_DATABASE_URL === "")("the stores of the services", () => {
       };
       const named = await sent("IC000951");
       for (const reference of ["IC000952", "IC000953", "IC000954"]) await sent(reference);
+      // A message that sent again keeps only its last interchange: it is not found by the first.
+      const resent = await sent("IC000955");
+      await as("libredi_worker", (client) =>
+        store.setSent(client, resent, {
+          reference: "IC000956",
+          sender: "9520000000035",
+          recipient: "9520000000011",
+        }),
+      );
       const queries: string[] = [];
       const found = await as("libredi_worker", (client) =>
         store.awaitingAcknowledgement(
@@ -291,7 +300,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the stores of the services", () => {
             },
           } as typeof client,
           "test",
-          ["IC000951", "IC009999"],
+          ["IC000951", "IC000955", "IC009999", "IC000951"],
         ),
       );
       expect(found.map((m) => [m.id, m.state, m.sent])).toEqual([
@@ -302,6 +311,24 @@ describe.skipIf(TEST_DATABASE_URL === "")("the stores of the services", () => {
         ],
       ]);
       expect(queries).toHaveLength(1);
+      expect(
+        (
+          await as("libredi_worker", (client) =>
+            store.awaitingAcknowledgement(client, "test", ["IC000956"]),
+          )
+        ).map((m) => m.id),
+      ).toEqual([resent]);
+      // Two partners may use the same reference: both are candidates, and the parties of the
+      // CONTRL tell them apart (correlate).
+      const other = await sent("IC000952");
+      expect(
+        (
+          await as("libredi_worker", (client) =>
+            store.awaitingAcknowledgement(client, "test", ["IC000952"]),
+          )
+        ).length,
+      ).toBe(2);
+      expect(other).toBeDefined();
       // Of another environment, or not delivered any more: not found.
       expect(
         await as("libredi_worker", (client) =>

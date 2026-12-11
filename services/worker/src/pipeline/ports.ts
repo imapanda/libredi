@@ -64,7 +64,6 @@ export interface MessageStore {
   ): Promise<"unknown" | "already" | "some" | "all">;
   /** Records what an outbound message sent, for the acknowledgement to come. */
   setSent(client: SqlClient, id: string, sent: SentInterchange): Promise<void>;
-  /** The delivered messages of an environment that wait for an acknowledgement. */
   /**
    * The delivered outbound messages of an environment, with what they sent: those whose
    * interchange has one of `references` (what a CONTRL names), or all of them without.
