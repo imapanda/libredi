@@ -1016,7 +1016,9 @@ paths:
         For services that write the file to the shared archive themselves (connectors, the SFTP
         gateway), so that the bytes do not travel twice (ADR 10). The api checks that the archive
         holds the object with this size (422 otherwise), then records the message exactly as
-        `POST /messages` does: duplicates, idempotency, state `received`.
+        `POST /messages` does: duplicates, idempotency, state `received`. A file of a partner over
+        what that partner may send is refused: 413 for its size, 429 with `Retry-After` for a
+        rate or a daily quota (#398).
       x-libredi-role: operator
       requestBody:
         required: true
@@ -2447,7 +2449,7 @@ components:
           minimum: 0
     AuditAction:
       type: string
-      enum: [token.create, token.revoke, partner.create, partner.update, endpoint.create, endpoint.update, endpoint.test, mapping.create, mapping.run, mapping-version.create, flow.create, flow.update, flow.promote, alert-settings.save, alert-settings.test, sample.validate, mcp.call, message.replay]
+      enum: [token.create, token.revoke, partner.create, partner.update, endpoint.create, endpoint.update, endpoint.test, mapping.create, mapping.run, mapping-version.create, flow.create, flow.update, flow.promote, alert-settings.save, alert-settings.test, sample.validate, mcp.call, message.replay, message.refused]
     AuditVia:
       type: string
       enum: [api, console, mcp]

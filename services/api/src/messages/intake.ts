@@ -29,6 +29,11 @@ import {
 
 export { ReplayRefused } from "./repository.ts";
 
+import {
+  checkPartnerLimits,
+  DEFAULT_PARTNER_LIMITS,
+  type PartnerLimits,
+} from "./partner-limits.ts";
 import { uuidv7 } from "./uuid.ts";
 
 export interface IntakeRequest {
@@ -108,6 +113,8 @@ export interface IntakeDependencies {
   readonly endpoints?: EndpointDirectory;
   /** Counts what is received and archived (#177); none by default. */
   readonly usage?: UsageMeter;
+  /** What one partner may send (#398); DEFAULT_PARTNER_LIMITS by default. */
+  readonly partnerLimits?: PartnerLimits;
   /**
    * Claims, records and enqueues together. By default, the memory unit of work over the ports
    * above; the PostgreSQL one brings its own ports in one transaction.
@@ -142,6 +149,7 @@ export class IntakeService {
   readonly #queue: ProcessingQueue;
   readonly #endpoints: EndpointDirectory;
   readonly #usage: UsageMeter | undefined;
+  readonly #limits: PartnerLimits;
   readonly #unit: IntakeUnitOfWork;
   readonly #now: () => Date;
 
@@ -152,6 +160,7 @@ export class IntakeService {
     this.#queue = dependencies.queue ?? new MemoryProcessingQueue();
     this.#endpoints = dependencies.endpoints ?? NO_ENDPOINTS;
     this.#usage = dependencies.usage;
+    this.#limits = dependencies.partnerLimits ?? DEFAULT_PARTNER_LIMITS;
     this.#unit =
       dependencies.unitOfWork ??
       new MemoryIntakeUnitOfWork({
@@ -167,6 +176,13 @@ export class IntakeService {
     const sha256 = sha256Of(request.bytes);
     const earlier = await this.#earlier(request.environment, request.idempotencyKey, sha256);
     if (earlier !== undefined) return earlier;
+    // What the partner may send, before its bytes take room in the archive.
+    await this.#limit({
+      environment: request.environment,
+      direction: "inbound",
+      partnerId: request.partnerId,
+      size: request.bytes.byteLength,
+    });
     // 1. The bytes, before anything refers to them.
     const stored = await this.#archive.put(request.bytes, { expectedSha256: sha256 });
     // 2. The record. Without an endpoint, a file sent to the api is a partner's: inbound.
@@ -201,7 +217,42 @@ export class IntakeService {
         `The archive object ${request.sha256} has ${stat.size} bytes, not ${request.size}.`,
       );
     }
-    return this.#record({ ...request, ...(await this.#origin(request)) });
+    const { maxFileBytes, ...origin } = await this.#origin(request);
+    await this.#limit({
+      environment: request.environment,
+      size: request.size,
+      ...origin,
+      // The partner the message is recorded with: the endpoint's, or the caller's without one.
+      partnerId: origin.partnerId ?? request.partnerId,
+      maxFileBytes,
+    });
+    return this.#record({ ...request, ...origin });
+  }
+
+  /**
+   * Refuses an inbound file of a partner that would go over what the partner may send (#398):
+   * PartnerLimitReached. A file of the ERP, or of no partner, is not limited here. A retry of a
+   * file already recorded never reaches this: its idempotency key gives back its message first.
+   */
+  async #limit(file: {
+    readonly environment: string;
+    readonly direction: "inbound" | "outbound";
+    readonly partnerId?: string | undefined;
+    readonly endpointId?: string | undefined;
+    readonly maxFileBytes?: number | undefined;
+    readonly size: number;
+  }): Promise<void> {
+    const partnerId = file.partnerId;
+    if (file.direction !== "inbound" || partnerId === undefined) return;
+    await checkPartnerLimits({
+      limits: this.#limits,
+      partnerId,
+      endpointId: file.endpointId,
+      endpointMaxFileBytes: file.maxFileBytes,
+      size: file.size,
+      now: this.#now(),
+      usage: (day, recent) => this.#messages.partnerUsage(file.environment, partnerId, day, recent),
+    });
   }
 
   /**
@@ -214,6 +265,8 @@ export class IntakeService {
     partnerId?: string | undefined;
     /** The id of the endpoint, also when the caller named it: what the record keeps. */
     endpointId?: string | undefined;
+    /** The largest file the endpoint takes, when it says (#398). */
+    maxFileBytes?: number | undefined;
   }> {
     if (request.endpointId === undefined) return { direction: "inbound" };
     const endpoint = await this.#endpoints.endpoint(request.environment, request.endpointId);
@@ -230,7 +283,12 @@ export class IntakeService {
         `Endpoint ${request.endpointId} belongs to partner ${endpoint.partnerId}, not ${request.partnerId}.`,
       );
     }
-    return { direction: "inbound", partnerId: endpoint.partnerId, endpointId: endpoint.id };
+    return {
+      direction: "inbound",
+      partnerId: endpoint.partnerId,
+      endpointId: endpoint.id,
+      maxFileBytes: endpoint.maxFileBytes,
+    };
   }
 
   /** The message an idempotency key already recorded, if any; 409 when its bytes differ. */

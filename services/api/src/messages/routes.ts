@@ -1,4 +1,4 @@
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { type AuditLog, audit } from "../audit/log.ts";
 import { roleAllows } from "../auth/roles.ts";
@@ -7,6 +7,7 @@ import { ArchivedFile, Message, MessageHistory, MessageList, MessageReplay } fro
 import { traceparentOf } from "../tracing.ts";
 import type { ZodTypeProvider } from "../zod.ts";
 import type { IntakeService, ReplayPolicy } from "./intake.ts";
+import { PartnerLimitReached } from "./partner-limits.ts";
 import { type MessageHistory as History, ReplayRefused, type StoredMessage } from "./repository.ts";
 
 /** Largest file the intake accepts. EDI files are small; a larger file is most likely an error. */
@@ -82,12 +83,72 @@ const IntakeHeaders = z.looseObject({
     .optional(),
 });
 
+/** How often one partner's refusals for one reason are noted in the log and the audit log. */
+const NOTE_EVERY_MS = 60_000;
+
+/**
+ * Runs an intake, and answers a file refused by what its partner may send (#398): 413 for a file
+ * too large, 429 with Retry-After for a rate or a quota. The first refusal of a partner for a
+ * reason in a minute is noted, a warning in the log and an entry in the audit log, with the codes
+ * and ids only; the next ones of that minute are not, or a partner at its limit, and the connectors
+ * that try its files again, would fill the audit log the limit protects.
+ */
+async function limited<T>(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  environment: string,
+  log: AuditLog | undefined,
+  noted: Map<string, number>,
+  work: () => Promise<T>,
+): Promise<T | FastifyReply> {
+  try {
+    return await work();
+  } catch (error) {
+    if (!(error instanceof PartnerLimitReached)) throw error;
+    const key = JSON.stringify([environment, error.partnerId, error.code]);
+    const now = Date.now();
+    const fresh = now - (noted.get(key) ?? Number.NEGATIVE_INFINITY) >= NOTE_EVERY_MS;
+    const fields = {
+      code: error.code,
+      partnerId: error.partnerId,
+      endpointId: error.endpointId ?? null,
+      environment,
+    };
+    if (!fresh) {
+      request.log.debug(fields, "file refused: a limit of its partner");
+    } else {
+      noted.set(key, now);
+      // Forget the old ones now and then: one entry per partner and reason at most.
+      if (noted.size > 10_000) {
+        for (const [old, at] of noted) if (now - at >= NOTE_EVERY_MS) noted.delete(old);
+      }
+      request.log.warn(fields, "file refused: a limit of its partner");
+    }
+    if (fresh && log !== undefined) {
+      await audit(log, request, {
+        action: "message.refused",
+        environment,
+        targetType: "partner",
+        targetId: error.partnerId,
+        outcome: "refused",
+        details: { code: error.code, endpointId: error.endpointId ?? null },
+      });
+    }
+    if (error.retryAfterSeconds !== undefined) {
+      reply.header("retry-after", String(error.retryAfterSeconds));
+    }
+    return sendProblem(request, reply, error.statusCode, { detail: error.message });
+  }
+}
+
 export function registerMessageRoutes(
   app: FastifyInstance,
   intake: IntakeService,
   replayPolicy: ReplayPolicy = NO_REPLAY,
   log?: AuditLog,
 ): void {
+  // When each partner's refusals for each reason were last noted (#398).
+  const noted = new Map<string, number>();
   // Its own scope: the body of an intake is the file, whatever its content type, read as bytes.
   // Loaded with the application (app.ready or the first request), like any Fastify plugin.
   void app.register((scope, _options, done) => {
@@ -117,14 +178,17 @@ export function registerMessageRoutes(
             detail: "The body must be the file: it is empty.",
           });
         }
-        const result = await intake.receive({
-          environment: request.query.environment,
-          partnerId: request.query.partnerId,
-          fileName: request.query.fileName,
-          idempotencyKey: request.headers["idempotency-key"],
-          traceparent: traceparentOf(request.traceContext),
-          bytes,
-        });
+        const result = await limited(request, reply, request.query.environment, log, noted, () =>
+          intake.receive({
+            environment: request.query.environment,
+            partnerId: request.query.partnerId,
+            fileName: request.query.fileName,
+            idempotencyKey: request.headers["idempotency-key"],
+            traceparent: traceparentOf(request.traceContext),
+            bytes,
+          }),
+        );
+        if (!("message" in result)) return result;
         request.log.info(
           {
             messageId: result.message.id,
@@ -149,17 +213,20 @@ export function registerMessageRoutes(
     },
     async (request, reply) => {
       const file = request.body;
-      const result = await intake.receiveArchived({
-        environment: file.environment,
-        sha256: file.archiveSha256,
-        size: file.size,
-        receivedAt: new Date(file.receivedAt),
-        idempotencyKey: file.idempotencyKey,
-        endpointId: file.endpointId,
-        partnerId: file.partnerId,
-        fileName: file.remoteName,
-        traceparent: traceparentOf(request.traceContext),
-      });
+      const result = await limited(request, reply, file.environment, log, noted, () =>
+        intake.receiveArchived({
+          environment: file.environment,
+          sha256: file.archiveSha256,
+          size: file.size,
+          receivedAt: new Date(file.receivedAt),
+          idempotencyKey: file.idempotencyKey,
+          endpointId: file.endpointId,
+          partnerId: file.partnerId,
+          fileName: file.remoteName,
+          traceparent: traceparentOf(request.traceContext),
+        }),
+      );
+      if (!("message" in result)) return result;
       request.log.info(
         { messageId: result.message.id, state: result.message.state, replayed: result.replayed },
         "archived message recorded",

@@ -166,6 +166,8 @@ export class MemoryIntakeUnitOfWork implements IntakeUnitOfWork {
           this.#ports.messages.findByIdempotencyKey(environment, key),
         list: (filter) => this.#ports.messages.list(filter),
         history: (id) => this.#ports.messages.history(id),
+        partnerUsage: (environment, partnerId, day, recent) =>
+          this.#ports.messages.partnerUsage(environment, partnerId, day, recent),
       },
       queue: {
         send: async (queue, job) => {
@@ -214,13 +216,18 @@ export class MemoryProcessingQueue implements ProcessingQueue {
  */
 export interface EndpointDirectory {
   /**
-   * The endpoint named by its id or, as the connectors name endpoints, by its name: its id and its
-   * partner (null for the ERP). Undefined when it does not exist in that environment.
+   * The endpoint named by its id or, as the connectors name endpoints, by its name: its id, its
+   * partner (null for the ERP), and the largest file it takes when its settings say
+   * (`maxFileBytes`, #398). Undefined when it does not exist in that environment.
    */
-  endpoint(
-    environment: string,
-    idOrName: string,
-  ): Promise<{ id: string; partnerId: string | null } | undefined>;
+  endpoint(environment: string, idOrName: string): Promise<KnownEndpoint | undefined>;
+}
+
+/** An endpoint as the intake needs it. */
+export interface KnownEndpoint {
+  readonly id: string;
+  readonly partnerId: string | null;
+  readonly maxFileBytes?: number | undefined;
 }
 
 /** No configuration: every endpoint is unknown. */

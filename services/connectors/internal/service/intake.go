@@ -3,9 +3,12 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/intake"
+	"github.com/imapanda/libredi/services/connectors/internal/remote"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
 
@@ -31,6 +34,12 @@ func receive(ctx context.Context, in *intake.Client, endpoint, partner, remoteNa
 	})
 	var refused *intake.StatusError
 	if errors.As(err, &refused) && refused.Permanent() {
+		// A refusal of this file (over what its partner may send, #398; an object of another
+		// size) is the file's, and a poller leaves it in place; any other (a token refused, a
+		// role missing) is the endpoint's, and stops its poller as before.
+		if refused.StatusCode == http.StatusRequestEntityTooLarge || refused.StatusCode == http.StatusUnprocessableEntity {
+			return retry.Permanent(fmt.Errorf("%w: %w", remote.ErrRefused, err))
+		}
 		return retry.Permanent(err)
 	}
 	return err

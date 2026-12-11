@@ -166,6 +166,66 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
       expect(await messages.findById(value.id)).toBeUndefined();
     });
 
+    it("counts what a partner sent since a moment: its inbound files, and the bytes of the originals (#398)", async () => {
+      const messages = new PgMessageRepository(api);
+      const other = String(
+        (
+          await owner.query(
+            "INSERT INTO api.partners (environment_id, name) VALUES ((SELECT id FROM api.environments WHERE key = 'test'), 'Usage Retail') RETURNING id",
+          )
+        ).rows[0].id,
+      );
+      const since = new Date("2030-01-01T00:00:00Z");
+      const at = (minutes: number) => new Date(since.getTime() + minutes * 60_000);
+      const original = message({ partnerId: other, size: 100, receivedAt: at(1) });
+      await messages.insert(original);
+      // The same bytes again: a file, but no new bytes.
+      await messages.insert(
+        message({
+          partnerId: other,
+          fileSha256: original.fileSha256,
+          size: 100,
+          state: "duplicate",
+          duplicateOf: original.id,
+          receivedAt: at(2),
+        }),
+      );
+      await messages.insert(message({ partnerId: other, size: 50, receivedAt: at(3) }));
+      // Before the moment, outbound, or another partner's: not counted.
+      await messages.insert(message({ partnerId: other, size: 7, receivedAt: at(-1) }));
+      await messages.insert(
+        message({ partnerId: other, direction: "outbound", size: 7, receivedAt: at(4) }),
+      );
+      await messages.insert(message({ size: 7, receivedAt: at(5) }));
+      // The day from `since`; the recent window from minute 2, and from before the day.
+      expect(await messages.partnerUsage("test", other, since, at(2))).toEqual({
+        files: 3,
+        bytes: 150,
+        recentFiles: 2,
+      });
+      expect(await messages.partnerUsage("test", other, since, at(-2))).toEqual({
+        files: 3,
+        bytes: 150,
+        recentFiles: 4,
+      });
+      expect(await messages.partnerUsage("test", other, at(10), at(10))).toEqual({
+        files: 0,
+        bytes: 0,
+        recentFiles: 0,
+      });
+      expect(await messages.partnerUsage("production", other, since, since)).toEqual({
+        files: 0,
+        bytes: 0,
+        recentFiles: 0,
+      });
+      // An id no bigint holds is no partner's.
+      expect(await messages.partnerUsage("test", "9999999999999999999", since, since)).toEqual({
+        files: 0,
+        bytes: 0,
+        recentFiles: 0,
+      });
+    });
+
     it("falls back to the only flow of the partner in the direction given, without an endpoint", async () => {
       const messages = new PgMessageRepository(api);
       const value = message({ direction: "outbound" });
@@ -512,6 +572,22 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
       } finally {
         await owner.query("UPDATE api.endpoints SET enabled = true WHERE name = 'erp-despatch'");
       }
+    });
+
+    it("gives the largest file an endpoint takes, when its settings say (#398)", async () => {
+      const endpoints = new PgEndpointDirectory(api);
+      await owner.query(
+        `UPDATE api.endpoints SET settings = '{"maxFileBytes": 2048}' WHERE name = 'partner-drop'`,
+      );
+      try {
+        expect(await endpoints.endpoint("test", "partner-drop")).toMatchObject({
+          partnerId: partner,
+          maxFileBytes: 2048,
+        });
+      } finally {
+        await owner.query(`UPDATE api.endpoints SET settings = '{}' WHERE name = 'partner-drop'`);
+      }
+      expect((await endpoints.endpoint("test", "partner-drop"))?.maxFileBytes).toBeUndefined();
     });
   });
 

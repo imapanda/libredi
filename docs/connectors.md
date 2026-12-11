@@ -97,7 +97,11 @@ The pollers and the SFTP gateway hook record files through one client
 (`services/connectors/internal/intake`), built on the Go client generated from
 `contracts/openapi/api.yaml`, so the request, the headers (bearer token, `traceparent`) and the
 reading of the answers are written once: a 4xx other than 408 and 429 is a refusal that retrying
-will not change (422: the object is missing or of another size), anything else is tried again.
+will not change (422: the object is missing or of another size; 413: over what the partner may
+send, #398), anything else is tried again (429: a rate or a quota of the partner, later). A file
+of a remote server refused for good (413 or 422) stays in place and is not downloaded again until
+it changes, or for an hour; it does not stop the polling of its endpoint. Any other refusal (a
+token refused, a role missing) is the endpoint's, and stops its poller, which says why.
 
 ## Files out
 

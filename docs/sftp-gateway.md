@@ -164,6 +164,10 @@ comes first ([architecture](architecture.md), "Archive first"):
    the same idempotency key, so the api returns the message it already recorded instead of
    creating a second one: an upload produces one message, even with retries. Re-sending the
    files left in `in/` on a schedule is a follow-up.
+6. A file over what its partner may send (#398) is one of those: over its size, for good (the
+   hook answers 422); over a rate or a daily quota, until it frees (503, the file is sent again
+   later). See [what a partner may send](operations.md#what-a-partner-may-send). SFTPGo can also
+   stop a large upload before it ends: the `max_upload_file_size` filter of the user.
 
 The hook talks to the api's intake through the `Intake` interface; `APIIntake`, its HTTP
 implementation, follows the contract of `POST /messages/archived` (#273, #292). To load the rule

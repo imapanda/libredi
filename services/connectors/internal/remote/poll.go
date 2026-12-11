@@ -62,6 +62,24 @@ type Poller struct {
 
 	mu   sync.Mutex
 	seen map[string]Entry // previous listing, for the stability check
+	// refused holds the files Deliver refused for good (ErrRefused: a file over what its
+	// partner may send, an object of another size), with when: left in place, they are not
+	// downloaded again until they change or RefusedRetry has passed (a limit may have been
+	// raised meanwhile), and they do not stop the poller.
+	refused map[string]refusal
+	now     func() time.Time // time.Now unless a test sets it
+}
+
+// RefusedRetry is how long a file refused for good is left alone before it is tried again.
+const RefusedRetry = time.Hour
+
+// ErrRefused marks, in the error Deliver returns, a refusal of the file itself rather than of the
+// endpoint: the file stays in place and the poller goes on with the others.
+var ErrRefused = errors.New("the file is refused")
+
+type refusal struct {
+	entry Entry
+	at    time.Time
 }
 
 // PollOnce takes the endpoint's lease, then downloads, delivers and removes (or moves)
@@ -111,6 +129,12 @@ func (p *Poller) poll(ctx context.Context, h *lease.Held) ([]Received, error) {
 
 	previous := p.seen
 	p.seen = make(map[string]Entry, len(entries))
+	refused := p.refused
+	p.refused = make(map[string]refusal)
+	now := time.Now
+	if p.now != nil {
+		now = p.now
+	}
 	var received []Received
 	var errs []error
 	for _, e := range entries {
@@ -132,10 +156,21 @@ func (p *Poller) poll(ctx context.Context, h *lease.Held) ([]Received, error) {
 			errs = append(errs, fmt.Errorf("%s: %d bytes, over the %d limit: left in place", path.Join(p.Dir, e.Name), e.Size, p.MaxSize))
 			continue
 		}
+		if before, ok := refused[e.Name]; ok && sameFile(before.entry, e) && now().Sub(before.at) < RefusedRetry {
+			p.refused[e.Name] = before // reported when it was refused; taken again once it changes
+			continue
+		}
 		r, err := p.fetch(ctx, s, h, e)
 		if r.Ref != "" {
 			received = append(received, r)
 			delete(p.seen, e.Name)
+		}
+		var refused refusedFile
+		if errors.As(err, &refused) {
+			// One file refused for good is that file's problem, not the endpoint's: it stays
+			// in place and the poller goes on.
+			p.refused[e.Name] = refusal{entry: e, at: now()}
+			err = fmt.Errorf("%s: refused, left in place until it changes: %w", path.Join(p.Dir, e.Name), refused)
 		}
 		if err != nil {
 			errs = append(errs, err)
@@ -145,6 +180,13 @@ func (p *Poller) poll(ctx context.Context, h *lease.Held) ([]Received, error) {
 }
 
 func sameFile(a, b Entry) bool { return a.Size == b.Size && a.ModTime.Equal(b.ModTime) }
+
+// refusedFile is a file Deliver refused for good: the intake said retrying cannot help. It does
+// not unwrap, so that its permanence stays the file's and never stops the poller, as a permanent
+// error of the endpoint itself (a refused login, a missing folder) still does.
+type refusedFile struct{ err error }
+
+func (r refusedFile) Error() string { return r.err.Error() }
 
 func (p *Poller) fetch(ctx context.Context, s Session, h *lease.Held, e Entry) (Received, error) {
 	remotePath := path.Join(p.Dir, e.Name)
@@ -168,6 +210,9 @@ func (p *Poller) fetch(ctx context.Context, s Session, h *lease.Held, e Entry) (
 	}
 	got := Received{Endpoint: p.Endpoint, RemotePath: remotePath, Ref: ref, Size: size, ModTime: e.ModTime}
 	if err := p.Deliver(ctx, got); err != nil {
+		if errors.Is(err, ErrRefused) {
+			return Received{}, refusedFile{fmt.Errorf("deliver %s: %w", remotePath, err)}
+		}
 		return Received{}, fmt.Errorf("deliver %s: %w", remotePath, err)
 	}
 	// Irreversible step: check the file again, and that this replica still holds the lease.

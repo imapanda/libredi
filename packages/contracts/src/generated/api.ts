@@ -36,7 +36,8 @@ export type AuditAction =
   | "alert-settings.test"
   | "sample.validate"
   | "mcp.call"
-  | "message.replay";
+  | "message.replay"
+  | "message.refused";
 /**
  * How the action came: the console or the MCP server (which say so in a `Libredi-Client`
  * header, `console` or `mcp`), or the api called directly. Informative: the token is what

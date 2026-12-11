@@ -1477,7 +1477,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "messages"
         ],
         "summary": "Record a file already in the archive",
-        "description": "For services that write the file to the shared archive themselves (connectors, the SFTP\ngateway), so that the bytes do not travel twice (ADR 10). The api checks that the archive\nholds the object with this size (422 otherwise), then records the message exactly as\n`POST /messages` does: duplicates, idempotency, state `received`.\n",
+        "description": "For services that write the file to the shared archive themselves (connectors, the SFTP\ngateway), so that the bytes do not travel twice (ADR 10). The api checks that the archive\nholds the object with this size (422 otherwise), then records the message exactly as\n`POST /messages` does: duplicates, idempotency, state `received`. A file of a partner over\nwhat that partner may send is refused: 413 for its size, 429 with `Retry-After` for a\nrate or a daily quota (#398).\n",
         "x-libredi-role": "operator",
         "requestBody": {
           "required": true,
@@ -3962,7 +3962,8 @@ export const openapi: { readonly [key: string]: unknown } = {
           "alert-settings.test",
           "sample.validate",
           "mcp.call",
-          "message.replay"
+          "message.replay",
+          "message.refused"
         ]
       },
       "AuditVia": {

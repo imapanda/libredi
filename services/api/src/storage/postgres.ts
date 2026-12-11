@@ -4,6 +4,7 @@ import { PgTokenRepository } from "@libredi/db";
 import pg from "pg";
 import type { StoredToken, TokenRepository } from "../auth/repository.ts";
 import type { ConfigurationRepository } from "../configuration/repository.ts";
+import { endpointMaxFileBytes, type PartnerUsage } from "../messages/partner-limits.ts";
 import type {
   DuplicateCheck,
   DuplicateIntake,
@@ -12,6 +13,7 @@ import type {
   IntakeArchive,
   IntakePorts,
   IntakeUnitOfWork,
+  KnownEndpoint,
   ProcessingQueue,
 } from "../messages/ports.ts";
 import {
@@ -99,6 +101,10 @@ const containing = (text: string) =>
  * a unit of work (PgIntakeUnitOfWork), inside its transaction.
  */
 type Db = pg.Pool | pg.PoolClient;
+
+/** Whether an id can be one of a bigint column: digits, at most 2^63 - 1. */
+const isRowId = (id: string) =>
+  /^[1-9][0-9]{0,18}$/.test(id) && BigInt(id) <= 9_223_372_036_854_775_807n;
 
 /**
  * The partner a message is recorded with, as SQL over the parameters named: the intake's, or, for a
@@ -361,6 +367,35 @@ export class PgMessageRepository implements MessageRepository {
    * api.messages, api.documents (migration 0015), api.outputs and their files, and the messages
    * that replay it. Five small queries on the indexes of message_id, none of them a scan.
    */
+  async partnerUsage(
+    environment: string,
+    partnerId: string,
+    day: Date,
+    recent: Date,
+  ): Promise<PartnerUsage> {
+    if (!isRowId(partnerId)) return { files: 0, bytes: 0, recentFiles: 0 };
+    // One query for both windows, on the index (environment_id, received_at): the messages of the
+    // environment since the earlier of the two. An index with the partner needs a migration.
+    const [row] = (
+      await this.#pool.query<{ files: string; bytes: string; recent: string }>(
+        `SELECT count(*) FILTER (WHERE m.received_at >= $3)::text AS files,
+            coalesce(sum(a.size) FILTER (WHERE m.received_at >= $3 AND m.duplicate_of IS NULL), 0)::text AS bytes,
+            count(*) FILTER (WHERE m.received_at >= $4)::text AS recent
+          FROM api.messages m
+          JOIN api.environments e ON e.id = m.environment_id
+          LEFT JOIN api.archive_objects a ON a.sha256 = m.file_sha256
+          WHERE e.key = $1 AND m.partner_id = $2::bigint AND m.direction = 'inbound'
+            AND m.replay_of IS NULL AND m.received_at >= least($3::timestamptz, $4::timestamptz)`,
+        [environment, partnerId, day, recent],
+      )
+    ).rows;
+    return {
+      files: Number(row?.files ?? 0),
+      bytes: Number(row?.bytes ?? 0),
+      recentFiles: Number(row?.recent ?? 0),
+    };
+  }
+
   async history(id: string): Promise<MessageHistory | undefined> {
     const [message] = (
       await this.#pool.query<{ error: unknown }>("SELECT error FROM api.messages WHERE id = $1", [
@@ -594,20 +629,27 @@ export class PgEndpointDirectory implements EndpointDirectory {
     this.#pool = pool;
   }
 
-  async endpoint(
-    environment: string,
-    endpointId: string,
-  ): Promise<{ id: string; partnerId: string | null } | undefined> {
+  async endpoint(environment: string, endpointId: string): Promise<KnownEndpoint | undefined> {
     const [row] = (
-      await this.#pool.query<{ id: string; partner_id: string | null }>(
-        `SELECT en.id::text AS id, en.partner_id::text AS partner_id
+      await this.#pool.query<{
+        id: string;
+        partner_id: string | null;
+        settings: Record<string, unknown> | null;
+      }>(
+        `SELECT en.id::text AS id, en.partner_id::text AS partner_id, en.settings
           FROM api.endpoints en JOIN api.environments e ON e.id = en.environment_id
           WHERE e.key = $1 AND (en.name = $2 OR en.id::text = $2) AND en.enabled
           ORDER BY en.name = $2 DESC LIMIT 1`,
         [environment, endpointId],
       )
     ).rows;
-    return row === undefined ? undefined : { id: row.id, partnerId: row.partner_id };
+    return row === undefined
+      ? undefined
+      : {
+          id: row.id,
+          partnerId: row.partner_id,
+          maxFileBytes: endpointMaxFileBytes(row.settings ?? {}),
+        };
   }
 }
 

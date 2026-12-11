@@ -205,7 +205,7 @@ gap with the issue that tracks it. A row without a gap has none known today.
 | I | A partner reads another partner's folder | One SFTPGo account per partner, limited to its folder (#289) | A test that proves it (#399) |
 | I | A file is attributed to the wrong partner, or test changes production's partners | Attributed to the partner of the endpoint, never to one named in the request (#326, #331); partners per environment (#389, in review) | |
 | I | Secrets of an endpoint leak from the database or a backup | The sealing mechanism (#301); the connection test passes secrets by reference and never reads the service's own variables (#349) | Store sealed secrets and open them only in the connectors (#397) |
-| D | Huge or endless uploads, too many connections, a file that fails on every poll | Container limits (#306) | Size, rate and quotas per partner (#398); quarantine of poison files (#275) |
+| D | Huge or endless uploads, too many connections, a file that fails on every poll | Container limits (#306); per partner at the intake, whatever the transport: file size (per endpoint too), files per minute, files and bytes per day, refusals in the audit log (#398); a remote file refused for good no longer stops its poller | A partner's own limits and an alert when one is reached (#398 follow-ups); the same for a mailbox's poller (#477); quarantine of poison files (#275) |
 | E | `connectors` reaches an address chosen by a user or a partner (SSRF): a webhook, a remote server, the connection test, the URL an AS2 message names for its MDN | Every outbound connection checked after resolution, internal ranges refused unless allowed, no redirects (#358); AS2 MDNs only to the configured URL (#342, ADR 13) | |
 
 ### `api`
