@@ -319,7 +319,7 @@ func (t *Tester) mailbox(r *run, req Request) error {
 	if ok, err := t.openStored(r, req, &s, imapDestination(s.Server)); err != nil || !ok {
 		return err
 	}
-	ref, err := t.allowRef(s.Password)
+	ref, err := t.allowRef(s.Password, imapDestination(s.Server))
 	if err != nil {
 		return err
 	}

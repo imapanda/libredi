@@ -13,6 +13,7 @@ import (
 	"github.com/imapanda/libredi/services/connectors/internal/dropfolder"
 	"github.com/imapanda/libredi/services/connectors/internal/email"
 	"github.com/imapanda/libredi/services/connectors/internal/remote"
+	"github.com/imapanda/libredi/services/connectors/internal/secret"
 	"github.com/imapanda/libredi/services/connectors/internal/service"
 	"github.com/imapanda/libredi/services/connectors/internal/webhook"
 )
@@ -231,5 +232,66 @@ func TestDestinationsFromTheConfiguration(t *testing.T) {
 	// A webhook is the same destination only with the same scheme.
 	if want["7"].same(want["8"]) || !want["7"].same(Destination{Kind: "webhook", Scheme: "https", Host: "ERP.example", Port: 443}) {
 		t.Error("webhook destinations")
+	}
+}
+
+// The configuration holds the endpoints of every environment: a test of an endpoint made in
+// one environment must not send another endpoint's secret anywhere but where that endpoint
+// connects, with its user and its protection.
+func TestAVariableOfAnEndpointGoesOnlyWhereThatEndpointConnects(t *testing.T) {
+	p, fp := startSFTP(t)
+	cfg := &service.Config{
+		Endpoints: []service.Endpoint{{Name: "retail", Kind: "sftp", SFTP: &remote.SFTPConfig{
+			Host: "127.0.0.1", Port: p, User: "edi", Password: secret.Ref{Env: "RETAIL_PW"},
+			HostKeyFingerprint: fp,
+		}}},
+		// A prefix that covers the variable does not open it: it names an endpoint.
+		ConnectionTest: &service.ConnectionTestConfig{AllowedEnvPrefixes: []string{"RETAIL_", "LIBREDI_ENDPOINT_"}},
+	}
+	read := 0
+	tt := tester()
+	tt.AllowedEnvs = nil
+	tt.Getenv = func(name string) string {
+		read++
+		return map[string]string{"RETAIL_PW": password, "LIBREDI_ENDPOINT_NEW_PW": password}[name]
+	}
+	tt.Configure(cfg)
+	withPassword := func(name string, change func(map[string]any)) Request {
+		s := sftpSettings(p, fp, name)
+		if change != nil {
+			change(s)
+		}
+		return Request{Kind: "sftp-remote", Settings: settings(t, s)}
+	}
+
+	// Where the endpoint connects, as it connects: the test runs, with the secret.
+	res, err := tt.Run(t.Context(), withPassword("RETAIL_PW", nil))
+	if err != nil || !res.OK {
+		t.Fatalf("the endpoint's own destination: %s, %v", steps(res), err)
+	}
+	read = 0
+	for name, change := range map[string]func(map[string]any){
+		"another port":     func(s map[string]any) { s["port"] = p + 1 },
+		"another host":     func(s map[string]any) { s["host"] = "localhost" },
+		"another user":     func(s map[string]any) { s["user"] = "someone" },
+		"another host key": func(s map[string]any) { s["hostKeyFingerprint"] = "SHA256:" + strings.Repeat("B", 43) },
+	} {
+		_, err := tt.Run(t.Context(), withPassword("RETAIL_PW", change))
+		if !errors.Is(err, ErrBadRequest) || !strings.Contains(err.Error(), "environment variable") {
+			t.Errorf("%s: %v, want the refusal of a variable", name, err)
+		}
+	}
+	if read != 0 {
+		t.Fatalf("the variable was read %d times for a refused test", read)
+	}
+	// Another kind of endpoint, with the same variable: refused too.
+	_, err = tt.Run(t.Context(), Request{Kind: "ftp-remote", Settings: settings(t, map[string]any{
+		"host": "127.0.0.1", "port": p, "user": "edi", "password": map[string]string{"env": "RETAIL_PW"}, "tls": "none"})})
+	if !errors.Is(err, ErrBadRequest) {
+		t.Errorf("an FTP test with the SFTP endpoint's variable: %v", err)
+	}
+	// A variable no endpoint names, opened by a prefix, for an endpoint not configured yet.
+	if res, err := tt.Run(t.Context(), withPassword("LIBREDI_ENDPOINT_NEW_PW", nil)); err != nil || !res.OK {
+		t.Errorf("a variable of a new endpoint: %s, %v", steps(res), err)
 	}
 }

@@ -129,7 +129,9 @@ func run(args []string, getenv func(string) string, stdout io.Writer) int {
 		// Every outbound connection of the endpoints goes through the destination guard:
 		// no loopback, private, link-local or metadata address unless the configuration
 		// allows it (validated by Load).
-		tester.AllowedEnvs = cfg.EndpointEnvs()
+		// The endpoints' variables, each for its own endpoints' destinations only, and the
+		// prefixes and folders of connectionTest.
+		tester.Configure(cfg)
 		// The endpoints' sealed secrets: opened at start-up, and by the connection test for
 		// the endpoints the configuration names, and only for their own destination.
 		store, closeStore, err := service.NewSecretStore(ctx, cfg, getenv)
@@ -143,10 +145,6 @@ func run(args []string, getenv func(string) string, stdout io.Writer) int {
 		if store != nil {
 			tester.Opener, tester.Endpoints = store, conntest.DestinationsFrom(cfg)
 			opts.Secrets = store
-		}
-		if cfg.ConnectionTest != nil {
-			tester.AllowedDirs = cfg.ConnectionTest.AllowedDirs
-			tester.AllowedEnvPrefixes = cfg.ConnectionTest.AllowedEnvPrefixes
 		}
 		policy, _ := cfg.EgressPolicy()
 		egress.SetDefault(policy)

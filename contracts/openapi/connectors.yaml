@@ -83,8 +83,9 @@ components:
         env:
           type: string
           description: >-
-            An environment variable of the connectors service: one its endpoints use, or with an
-            allowed prefix (`connectionTest.allowedEnvPrefixes`).
+            An environment variable of the connectors service: one an endpoint of their
+            configuration uses, for a test of that endpoint's own destination only, or one no
+            endpoint uses with an allowed prefix (`connectionTest.allowedEnvPrefixes`).
         file:
           type: string
           description: A file the connectors service can read, such as a mounted Docker secret.

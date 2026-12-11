@@ -31,11 +31,20 @@ func (t *Tester) allowedDirs() []string {
 // same whether the variable is set or not, and never shows a value.
 var errEnv = fmt.Errorf("%w: a secret of the test names an environment variable that connection tests may not read", ErrBadRequest)
 
-// envAllowed reports whether a test may read the environment variable: one the loaded
-// configuration already uses for an endpoint, or one with an allowed prefix; never the
-// variables of the service itself (its database, its service secret).
-func (t *Tester) envAllowed(name string) bool {
+// envAllowed reports whether a test that connects to dest may read the environment
+// variable: one an endpoint of the configuration names, only for that endpoint's own
+// destination; one no endpoint names, if allowed by name or prefix; never the variables of
+// the service itself (its database, its service secret).
+func (t *Tester) envAllowed(name string, dest Destination) bool {
 	if forbiddenEnv(name) {
+		return false
+	}
+	if destinations, named := t.EnvDestinations[name]; named {
+		for _, d := range destinations {
+			if d.same(dest) {
+				return true
+			}
+		}
 		return false
 	}
 	for _, n := range t.AllowedEnvs {
@@ -135,10 +144,11 @@ func (t *Tester) optionalPath(p string) (string, error) {
 	return t.allowedPath(p)
 }
 
-// allowRef returns a copy of r whose file, if any, is allowed and resolved. The copy is
-// what the test reads: never the reference as the request gave it.
-func (t *Tester) allowRef(r secret.Ref) (secret.Ref, error) {
-	if r.Env != "" && !t.envAllowed(r.Env) {
+// allowRef returns a copy of r whose file, if any, is allowed and resolved, for a test that
+// connects to dest. The copy is what the test reads: never the reference as the request gave
+// it.
+func (t *Tester) allowRef(r secret.Ref, dest Destination) (secret.Ref, error) {
+	if r.Env != "" && !t.envAllowed(r.Env, dest) {
 		return secret.Ref{}, errEnv
 	}
 	file, err := t.optionalPath(r.File)
@@ -152,11 +162,12 @@ func (t *Tester) allowRef(r secret.Ref) (secret.Ref, error) {
 
 // sftpConfig rebuilds c with its files allowed and resolved.
 func (t *Tester) sftpConfig(c remote.SFTPConfig) (remote.SFTPConfig, error) {
-	password, err := t.allowRef(c.Password)
+	dest := sftpDestination(c)
+	password, err := t.allowRef(c.Password, dest)
 	if err != nil {
 		return remote.SFTPConfig{}, err
 	}
-	key, err := t.allowRef(c.PrivateKey)
+	key, err := t.allowRef(c.PrivateKey, dest)
 	if err != nil {
 		return remote.SFTPConfig{}, err
 	}
@@ -171,7 +182,7 @@ func (t *Tester) sftpConfig(c remote.SFTPConfig) (remote.SFTPConfig, error) {
 
 // ftpConfig rebuilds c with its files allowed and resolved.
 func (t *Tester) ftpConfig(c remote.FTPConfig) (remote.FTPConfig, error) {
-	password, err := t.allowRef(c.Password)
+	password, err := t.allowRef(c.Password, ftpDestination(c))
 	if err != nil {
 		return remote.FTPConfig{}, err
 	}

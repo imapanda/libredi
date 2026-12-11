@@ -104,6 +104,9 @@ func ParseAllow(entries []string) (Policy, error) {
 
 // Allowed reports whether ip may be connected to.
 func (p Policy) Allowed(ip netip.Addr) bool {
+	// A zone (fe80::1%eth0) names an interface: the address is the same, and a prefix never
+	// contains an address that has one, so it is checked without it.
+	ip = ip.WithZone("")
 	ip = ip.Unmap()         // ::ffff:127.0.0.1 is 127.0.0.1
 	if nat64.Contains(ip) { // 64:ff9b::a.b.c.d reaches a.b.c.d through a NAT64 gateway
 		b := ip.As16()

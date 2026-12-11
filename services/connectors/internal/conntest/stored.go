@@ -135,25 +135,61 @@ func webhookDestination(raw string) (Destination, bool) {
 func DestinationsFrom(cfg *service.Config) map[string]Destination {
 	out := map[string]Destination{}
 	for _, e := range cfg.Endpoints {
-		if e.ID == "" {
-			continue
-		}
-		switch {
-		case e.SFTP != nil:
-			out[e.ID] = sftpDestination(*e.SFTP)
-		case e.FTP != nil:
-			out[e.ID] = ftpDestination(*e.FTP)
-		case e.IMAP != nil:
-			out[e.ID] = imapDestination(e.IMAP.Server)
-		case e.SMTP != nil:
-			out[e.ID] = smtpDestination(e.SMTP.Server)
-		case e.Webhook != nil:
-			if d, ok := webhookDestination(e.Webhook.URL); ok {
-				out[e.ID] = d
-			}
+		if d, ok := destinationOf(e); ok && e.ID != "" {
+			out[e.ID] = d
 		}
 	}
 	return out
+}
+
+// destinationOf is where, and how, the configuration has an endpoint connect; false for an
+// endpoint that connects nowhere (a drop folder).
+func destinationOf(e service.Endpoint) (Destination, bool) {
+	switch {
+	case e.SFTP != nil:
+		return sftpDestination(*e.SFTP), true
+	case e.FTP != nil:
+		return ftpDestination(*e.FTP), true
+	case e.IMAP != nil:
+		return imapDestination(e.IMAP.Server), true
+	case e.SMTP != nil:
+		return smtpDestination(e.SMTP.Server), true
+	case e.Webhook != nil:
+		return webhookDestination(e.Webhook.URL)
+	}
+	return Destination{}, false
+}
+
+// EnvDestinationsFrom maps each environment variable the endpoints of the configuration name
+// to where, and how, those endpoints connect: the only places a connection test may send its
+// value. The configuration holds the endpoints of every environment: without this, a test of
+// an endpoint made in one environment could send the secret of another environment's partner
+// to a server of its choice.
+func EnvDestinationsFrom(cfg *service.Config) map[string][]Destination {
+	out := map[string][]Destination{}
+	for _, e := range cfg.Endpoints {
+		d, ok := destinationOf(e)
+		for _, name := range secret.EnvNames(e) {
+			if !ok {
+				// Named by an endpoint that connects nowhere: no test may send it anywhere.
+				out[name] = append(out[name], Destination{Kind: "none"})
+				continue
+			}
+			out[name] = append(out[name], d)
+		}
+	}
+	return out
+}
+
+// Configure sets, from the connectors' configuration, the secrets and files a test may read:
+// the variables of the endpoints for their own destinations only, the prefixes and folders of
+// connectionTest. The stored secrets (Opener, Endpoints) are set apart, with the store.
+func (t *Tester) Configure(cfg *service.Config) {
+	t.EnvDestinations = EnvDestinationsFrom(cfg)
+	if cfg.ConnectionTest != nil {
+		t.AllowedDirs = cfg.ConnectionTest.AllowedDirs
+		t.AllowedEnvPrefixes = cfg.ConnectionTest.AllowedEnvPrefixes
+	}
 }
 
 var endpointIDPattern = regexp.MustCompile(`^[1-9][0-9]{0,18}$`)
