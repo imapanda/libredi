@@ -13,7 +13,8 @@ shows every kind of endpoint, and a test keeps it valid.
 The file is read and checked when the service starts: an unknown key, a missing section,
 an endpoint without host key verification or an unreadable secret stops the start-up with
 exit code 2 and every problem listed, instead of failing hours later. Secrets are never in
-the file: each is `{"env": "NAME"}` or `{"file": "/run/secrets/name"}`.
+the file: each is `{"env": "NAME"}`, `{"file": "/run/secrets/name"}` or, for an endpoint
+only, `{"stored": "password"}` ([stored secrets](#stored-secrets)).
 
 | Key | Meaning |
 | --- | --- |
@@ -70,7 +71,8 @@ its secret in a folder of its own, mount it, and list that folder in `allowedDir
 ## Endpoints
 
 Each endpoint has a `name` (the one jobs use), a `kind`, the section of that kind, and
-optionally a `partner` id passed to the intake.
+optionally a `partner` id passed to the intake, and its `id` in the api (the number the
+console shows; digits, no leading zero), which an endpoint with a stored secret needs.
 
 | Kind | Brings files in with `poll` | Sends files out |
 | --- | --- | --- |
@@ -88,6 +90,54 @@ the `error` level and in `libredi_connector_files_too_large_total`, until it cha
 the limit, a download stops at the size the server listed: a server that sends more is cut
 there, and the archive keeps nothing of it. The archive itself takes no file over the largest
 `maxFileBytes` of the configuration.
+
+## Stored secrets
+
+An admin can enter an endpoint's password, private key or webhook secret in the console: the
+api seals it and keeps it in the database (`api.endpoint_secrets`), and the connectors are
+the only service that opens it ([format](../contracts/secrets/README.md)). In the
+configuration, the endpoint names it with `{"stored": "<field>"}` where it would put `env` or
+`file`, and gives its `id`:
+
+```json
+{
+  "id": "12",
+  "name": "acme-sftp",
+  "kind": "sftp",
+  "sftp": { "host": "sftp.acme.example", "user": "libredi", "password": { "stored": "password" },
+            "hostKeyFingerprint": "SHA256:..." },
+  "push": { "dir": "/in" }
+}
+```
+
+- The field (`password`, `privateKey`, `secret`) is the one the console stored, and the
+  secret is the one sealed for this endpoint id: a value copied to another endpoint does not open.
+  Any stored field of the endpoint may fill any of its secret settings: what binds a secret is
+  its endpoint, and so its destination.
+- Only endpoints may have one. `database`, `intake.token` and `sftpGateway.password` stay `env` or
+  `file`: they are what opens the stored ones. The configuration also needs `database`, and
+  the service `LIBREDI_MASTER_KEYS` (`id:base64key` pairs, the first one current), the same
+  value as the api.
+- The secrets are read once, at start-up, like the others: a missing keyring, a field never
+  stored, a value that does not open (`UNKNOWN_KEY`, `TAMPERED`, `MALFORMED`) stops the
+  start-up with exit code 2, naming the endpoint, the field and the code, never the value.
+  After a change in the console, restart the service.
+- The connectors' database role reads one value at a time, through functions of its own
+  (migration `endpoint_secrets`), and cannot read the table.
+
+**Rotating the master keys**: put the new key first in `LIBREDI_MASTER_KEYS`, keep the old
+ones after it, restart the api and the connectors, then run
+
+```sh
+docker compose run --rm connectors rewrap-secrets
+```
+
+It needs the same `CONNECTORS_CONFIG` (for its `database`) and `LIBREDI_MASTER_KEYS` as
+the service, listens on no port, and seals again every value under an old key, with a new data
+key. A value an admin sets at the same moment is left alone (counted as `changedMeanwhile`).
+It logs one line with the counts and, for a value that does not open, its endpoint id, field and
+code; the exit code is 0 when nothing failed, 1 when a value or the database failed, 2 for a bad
+configuration. Remove an old key once a run reports nothing left.
 
 ## Files in
 
@@ -241,9 +291,10 @@ the internal network, with the deployment's shared service secret as a bearer to
 services. Without it, the route refuses every call.
 
 The request is the endpoint's kind and settings, secrets by reference, plus `write` to
-also check the right to write. The connectors run the steps a transfer would, and stop at
-the first failure: `dns`, `tcp`, then `tls` (certificate trusted, its expiry and days
-left) or `ssh-host-key` (the fingerprint presented, against the pinned one),
+also check the right to write, and `endpointId` (the api's id) when a secret is `stored`.
+The connectors run the steps a transfer would, and stop at the first failure: `dns`, `tcp`,
+then `tls` (certificate trusted, its expiry and days left) or `ssh-host-key` (the
+fingerprint presented, against the pinned one),
 `authentication`, `list` (the number of files, never their names), and `write` (a
 `.libredi-test-*` file created then removed). Each step has its duration and, when it
 fails, a code and a generic message; the whole test takes at most 10 seconds. Webhook
@@ -267,6 +318,18 @@ The variables of the service itself are always refused, whatever the lists say:
 request could send the database URL or the service secret, as a password, to a server it
 names. A refused variable is never read; the 400 is the same whether it is set or not, and
 no value is ever logged.
+
+A stored secret (`{"stored": "password"}`) lets the console test an endpoint without ever
+seeing its password, but a request must not be able to send it elsewhere. It is opened only if
+the request has an `endpointId` and the connectors' configuration has an endpoint with that `id`,
+and only if the request reaches that endpoint the way the configuration does: the same kind,
+host (ASCII, case and a final dot aside) and port, the same user, the same TLS mode and CA file,
+and for SFTP the same pinned host key settings (for a webhook, the same scheme too), so that a
+request cannot turn TLS off or pin another key. Anything else is a 400 with the same generic
+text, so a caller cannot send a stored password to a server of its choice, nor learn which
+endpoints and fields exist. A secret that is not stored for that field, or does not open, is the
+step `authentication` failing with `SECRET_UNAVAILABLE`. Without `LIBREDI_MASTER_KEYS` and
+`database`, every request with a stored secret is refused.
 
 ## Stopping
 
