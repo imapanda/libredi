@@ -107,10 +107,7 @@ func TestDeliveriesGoOnlyToAnEndpointOfTheirEnvironment(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := cfg.Validate(); err != nil {
-		t.Fatal(err)
-	}
-	queue := &jobs.Memory{}
+	queue := &jobs.Memory{} // instead of a database: Validate would want one for deliver
 	svc, err := New(t.Context(), cfg, func(string) string { return "tok" }, slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Options{Queue: queue})
 	if err != nil {
