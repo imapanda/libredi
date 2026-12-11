@@ -174,6 +174,32 @@ describe("the outbound pipeline of the worker", () => {
     },
   );
 
+  it("records the canonical documents at validated and the EDIFACT trees at mapped", async () => {
+    const flow = await referenceFlow("csv-to-ordrsp", "ORDRSP");
+    const references = new MemoryReferences({ first: 900 });
+    const input = new Uint8Array(await read("examples/flows/csv-to-ordrsp/fixtures/ors-1000.csv"));
+    const { id } = await run(
+      flow,
+      references,
+      new Date("2030-10-16T09:00Z"),
+      input,
+      "order-confirmation.csv",
+    );
+    const documents = store.documents.get(id) ?? [];
+    expect(documents.length).toBeGreaterThan(0);
+    for (const document of documents) {
+      expect(document.canonical).toMatch(/^[0-9a-f]{64}$/);
+      expect(document.edifact).toMatch(/^[0-9a-f]{64}$/);
+      expect(document.sizes["canonical"]).toBe(
+        (await archive.get(document.canonical as string)).length,
+      );
+      expect(document.sizes["edifact"]).toBe(
+        (await archive.get(document.edifact as string)).length,
+      );
+      JSON.parse(new TextDecoder().decode(await archive.get(document.edifact as string)));
+    }
+  });
+
   it("numbers the interchanges one after the other, and spends no number on a job delivered again", async () => {
     const flow = await referenceFlow("csv-to-ordrsp", "ORDRSP");
     const references = new MemoryReferences({ first: 900 });

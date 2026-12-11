@@ -51,6 +51,62 @@ Everyone taking part in Libredi's issues, pull requests and discussions follows 
 Releases are automated: merged changes accumulate in a release pull request, and merging that
 pull request publishes the version.
 
+## Pull requests from outside
+
+How a maintainer reviews a pull request from someone without write access to the repository,
+which usually comes from a fork. Maintainers hold their own pull requests to the same rules.
+
+### Who reviews and merges
+
+- Only a maintainer ([GOVERNANCE.md](GOVERNANCE.md)) merges, after reading the whole diff and
+  approving the pull request on GitHub. The ruleset does not require an approval yet, because the
+  single maintainer cannot approve their own pull requests
+  ([CI/CD](docs/ci-cd.md#repository-protection)), but a pull request from outside always gets one.
+- [`CODEOWNERS`](.github/CODEOWNERS) names the reviewer of every path. The sensitive paths of the
+  table below are listed one by one at its end, so that an owner added later for a directory
+  never takes them over.
+- Green checks are needed but are not enough: a pull request runs its own version of the
+  workflows and of the checks. On a pull request that changes `.github/`, a green `CI result`
+  proves nothing until the maintainer has read that change.
+- Your commits need a DCO sign-off, not a cryptographic signature: `main` only accepts signed
+  commits, and the squash commit that GitHub creates when merging is signed by GitHub.
+
+### Before CI runs
+
+GitHub waits for a maintainer to approve the workflow runs of a first-time contributor. Before
+approving, the maintainer reads what CI would execute: the workflows and `.github/scripts`, the
+`scripts` of each `package.json`, the tests and their fixtures, the Dockerfiles and Compose
+files, the build configuration. CI runs that code with a read-only token and no secret, but it
+still runs it. A pull request that downloads or runs something it does not explain, or adds an
+opaque binary or minified file, is closed without running it. Dependabot's pull requests run
+without that approval, with a read-only token and no Actions secret.
+
+### Workflows never run with secrets on a pull request
+
+- A pull request starts workflows only through `pull_request`. For a fork, its token is
+  read-only and it receives no secret. `pull_request_target` and `workflow_run`, which run with write
+  access and secrets on events a fork can cause, are not allowed.
+- The jobs that publish (images, the documentation site, releases) run only on a push to `main`
+  or on a tag of this repository, never on a pull request.
+- Every workflow starts with `permissions: {}`, each job lists only what it needs (never
+  `read-all` or `write-all`), and `actions/checkout` never keeps the token.
+- Actions are pinned to a full commit SHA, and the repository refuses any other reference. The
+  default token is read-only, and workflows cannot approve pull requests.
+
+[`check-workflows.sh`](.github/scripts/check-workflows.sh), zizmor and actionlint check these
+rules in `CI result` ([CI/CD](docs/ci-cd.md#conventions-enforced-by-the-workflows)).
+
+### What each kind of change needs
+
+| Change | What the review checks, on top of the usual tests and docs |
+| --- | --- |
+| Workflows, anything in `.github/` | Every line. Actions from known publishers, pinned. The fewest permissions. No untrusted value (`github.event.*`, branch names, titles) expanded inside `run:`: only through `env:`. No new secret. A change to a check is reviewed like the check itself. |
+| Dockerfiles, `compose.yaml`, `infra/` | Base images pinned by digest. Nothing downloaded without a pinned version and a checksum. A service that runs as a non-root user, read-only or with limits keeps doing so. The image tests and the scan pass. |
+| Dependencies: `package.json`, `pnpm-lock.yaml`, `go.mod`, `go.sum` | A new dependency is explained in the pull request: what it does that the current ones do not, a licence compatible with the AGPL-3.0, who maintains it. npm versions come from the catalog of `pnpm-workspace.yaml` and are at least 7 days old, and install scripts stay refused. The lockfile changes only as the manifests do. Dependency review passes (no known vulnerability of moderate severity or more). Version bumps are left to Dependabot. |
+| Database migrations (`packages/db/migrations`) | One migration, numbered after the last one on `main`; a merged migration is never edited. No long lock or data loss on a large table. The [upgrade notes](docs/upgrades.md). |
+| Secrets, tokens, roles, `scripts/` (install, environment, tokens, backups, CI gates) | A security review against the [threat model](docs/threat-model.md), updated by the pull request if it moves a trust boundary. |
+| The licence, the policies, the rules of the project | A maintainer's decision ([GOVERNANCE.md](GOVERNANCE.md)). |
+
 ## Sign off your commits
 
 Add `-s` when you commit:
@@ -115,6 +171,7 @@ docker run --rm -v "$PWD:/check" -w /check mstruebing/editorconfig-checker:4.0.2
 docker run --rm -v "$PWD:/repo" -w /repo lycheeverse/lychee --offline --include-fragments --no-progress "./**/*.md"
 uvx zizmor@1.31.1 .
 docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12
+bash .github/scripts/check-workflows.sh
 ```
 
 Before you push, check your sign-offs the way the `DCO` check does (after `git fetch origin`):

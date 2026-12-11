@@ -4,12 +4,15 @@ import {
   correlate,
   DocumentError,
   type Message,
+  ParseError,
   parseInterchanges,
+  parseMessages,
   readContrl,
   readMessage,
   type SentInterchange,
   SerializeError,
   serializeData,
+  TokenizeError,
   type ValidationIssue,
   validate,
 } from "@libredi/edifact";
@@ -22,13 +25,14 @@ import {
   renderJson,
   renderXml,
 } from "@libredi/erp-formats";
-import { move, type State } from "@libredi/lifecycle";
+import { type ErrorIssue, move, type State } from "@libredi/lifecycle";
 import { type Delivery, type Job, PermanentError, type SqlClient, sendJob } from "@libredi/queue";
 import { refusal } from "./acknowledgements.ts";
 import { isAlertDelivery } from "./alerts.ts";
 import { DELIVER_QUEUE, deliverJobs, MESSAGES_QUEUE, pipelineJobs } from "./jobs.ts";
 import {
   type Archive,
+  type DocumentRecord,
   type Flow,
   type Flows,
   type InboundFlow,
@@ -36,6 +40,7 @@ import {
   type MessageStore,
   type OutboundFlow,
   type OutputFile,
+  type PartnerIdentifier,
   type References,
   type StoredMessage,
   type Translator,
@@ -115,6 +120,31 @@ function messagesOf(bytes: Uint8Array): Message[] {
   );
 }
 
+/**
+ * The senders (UNB, identification and qualifier) of the CONTRL messages of a file, read as
+ * readContrl reads them: a damaged file does not throw, and gives the senders read before the
+ * damage. A CONTRL outside any interchange has an empty sender.
+ */
+function contrlSenders(bytes: Uint8Array): PartnerIdentifier[] {
+  const senders: PartnerIdentifier[] = [];
+  try {
+    for (const message of parseMessages(bytes)) {
+      if (message.unh.text(2, 1) !== "CONTRL") continue;
+      const unb = message.interchange.unb;
+      senders.push({ value: unb?.text(2, 1) ?? "", qualifier: unb?.text(2, 2) ?? "" });
+    }
+  } catch (error) {
+    if (!(error instanceof TokenizeError || error instanceof ParseError)) throw error;
+  }
+  return senders;
+}
+
+/** A sender as the console shows it: `value:qualifier`, or `(missing)`. */
+const senderText = (sender: PartnerIdentifier): string =>
+  sender.value === ""
+    ? "(missing)"
+    : `${sender.value}${sender.qualifier === "" ? "" : `:${sender.qualifier}`}`;
+
 /** Whether a file holds CONTRL messages: its first message is one. A file that cannot be read is not. */
 function isContrl(bytes: Uint8Array): boolean {
   try {
@@ -124,14 +154,42 @@ function isContrl(bytes: Uint8Array): boolean {
   }
 }
 
+/**
+ * Issues an error keeps, for the console to point at them. api.messages.error holds at most 16384
+ * bytes of JSON: the issues are cut to fit {@link MOST_ERROR_BYTES}, a margin under it, since the
+ * values they quote from the file can grow when written as JSON (a control character takes six
+ * bytes, \u0001) or as UTF-8.
+ */
+const MOST_ISSUES_KEPT = 10;
+const MOST_ERROR_BYTES = 12_000;
+
+const encoder8 = new TextEncoder();
+const bytesOf = (value: unknown) => encoder8.encode(JSON.stringify(value)).length;
+
 /** The error of a failed message, from the first issues of a validation. */
-function validationError(issues: readonly ValidationIssue[], count: number) {
+export function validationError(issues: readonly ValidationIssue[], count: number) {
   const [first] = issues;
   const more = count > 1 ? ` (and ${count - 1} more)` : "";
-  return {
+  const error = {
     code: first?.code ?? "INVALID",
     message: `${first?.message ?? "The file is not valid."}${more}`.slice(0, 2000),
+    issues: issues.slice(0, MOST_ISSUES_KEPT).map(
+      (issue): ErrorIssue => ({
+        code: issue.code,
+        severity: issue.severity,
+        message: issue.message.slice(0, 300),
+        expected: issue.expected?.slice(0, 100) ?? null,
+        found: issue.found?.slice(0, 100) ?? null,
+        tag: issue.position.tag,
+        element: issue.position.element,
+        component: issue.position.component,
+        offset: issue.offset,
+      }),
+    ),
+    issueCount: count,
   };
+  while (error.issues.length > 0 && bytesOf(error) > MOST_ERROR_BYTES) error.issues.pop();
+  return error;
 }
 
 export function createPipeline(dependencies: PipelineDependencies) {
@@ -244,7 +302,14 @@ export function createPipeline(dependencies: PipelineDependencies) {
       return;
     }
     const archived: string[] = [];
-    for (const document of documents) archived.push(await archive.put(json(document)));
+    const records: DocumentRecord[] = [];
+    for (const document of documents) {
+      const canonical = json(document);
+      const sha256 = await archive.put(canonical);
+      archived.push(sha256);
+      records.push({ sha256, size: canonical.length });
+    }
+    await store.setDocuments(client, message.id, "canonical", records);
     await moved(client, message.id, "parsed", "validated", { component });
     await next(client, job, "message.map", { documents: archived });
   }
@@ -337,6 +402,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
     }
     const expected = `${flow.message.type} ${flow.message.version}.${flow.message.release} (${flow.message.agency})`;
     const documents: string[] = [];
+    const records: DocumentRecord[] = [];
     for (const unit of messagesOf(bytes)) {
       const id = [1, 2, 3, 4].map((c) => unit.unh.text(2, c) ?? "");
       const found = `${id[0]} ${id[1]}.${id[2]} (${id[3]})`;
@@ -350,8 +416,18 @@ export function createPipeline(dependencies: PipelineDependencies) {
         });
         return;
       }
-      documents.push(await archive.put(json(readMessage(unit, [...flow.registries]))));
+      const tree = json(readMessage(unit, [...flow.registries]));
+      const sha256 = await archive.put(tree);
+      documents.push(sha256);
+      records.push({
+        sha256,
+        size: tree.length,
+        ...(unit.unh.text(1) ? { reference: unit.unh.text(1) as string } : {}),
+        ...(id[0] ? { messageType: id[0] } : {}),
+        ...(id[1] && id[2] ? { messageVersion: `${id[1]}.${id[2]}` } : {}),
+      });
     }
+    await store.setDocuments(client, message.id, "edifact", records);
     await moved(client, message.id, "parsed", "validated", { component });
     await next(client, job, "message.map", { documents });
   }
@@ -383,6 +459,17 @@ export function createPipeline(dependencies: PipelineDependencies) {
       }
       outputs.push(current);
     }
+    // What the mappings gave: canonical documents inbound, the EDIFACT messages' trees outbound.
+    const records: DocumentRecord[] = [];
+    for (const sha256 of outputs) {
+      records.push({ sha256, size: (await archive.get(sha256)).byteLength });
+    }
+    await store.setDocuments(
+      client,
+      message.id,
+      flow.direction === "inbound" ? "canonical" : "edifact",
+      records,
+    );
     await moved(client, message.id, "validated", "mapped", {
       component,
       configuration: {
@@ -432,10 +519,14 @@ export function createPipeline(dependencies: PipelineDependencies) {
     const documents = await Promise.all(
       (job.payload["outputs"] as string[]).map((sha) => parsed(archive, sha)),
     );
-    const fail = (code: string, text: string) =>
+    const fail = (code: string, text: string, issueCount?: number) =>
       moved(client, message.id, "mapped", "failed", {
         component,
-        error: { code, message: text.slice(0, 2000) },
+        error: {
+          code,
+          message: text.slice(0, 2000),
+          ...(issueCount === undefined ? {} : { issueCount }),
+        },
       });
     const at = preparedAt(dependencies.now?.() ?? new Date());
     const write = (reference: string) =>
@@ -456,8 +547,9 @@ export function createPipeline(dependencies: PipelineDependencies) {
       const report = validate(write("PROVISIONAL"), { registries: [...flow.registries] });
       if (!report.valid) {
         const errors = report.issues.filter((issue) => issue.severity === "error");
-        const { code, message: text } = validationError(errors, report.errorCount);
-        return fail(code, `The EDIFACT file built is not valid: ${text}`);
+        const { code, message: text, issueCount } = validationError(errors, report.errorCount);
+        // The offsets are in the file built, not in the one received: only the count is kept.
+        return fail(code, `The EDIFACT file built is not valid: ${text}`, issueCount);
       }
     } catch (error) {
       if (error instanceof DocumentError) {
@@ -534,8 +626,8 @@ export function createPipeline(dependencies: PipelineDependencies) {
   }
 
   /**
-   * A CONTRL from a partner: matched with the interchanges sent and delivered in its environment
-   * (by reference and parties). An accepted one moves its message to `acknowledged`; a rejected
+   * A CONTRL from a partner: matched with the interchanges sent and delivered to that partner
+   * (by reference and parties), once its sender is known to be one of the partner's identifiers. An accepted one moves its message to `acknowledged`; a rejected
    * one, wholly or in part, to `failed` with the partner's reasons in plain words; one that only
    * says it was received changes nothing. The CONTRL itself is `acknowledged` once read, or
    * `failed` when it names nothing that was sent.
@@ -545,7 +637,8 @@ export function createPipeline(dependencies: PipelineDependencies) {
     if (contrlMessage === undefined)
       throw new PermanentError(`message ${job.messageId} is not known`);
     if (contrlMessage.state !== "received") return;
-    const reading = readContrl(await archive.get(contrlMessage.fileSha256));
+    const bytes = await archive.get(contrlMessage.fileSha256);
+    const reading = readContrl(bytes);
     if (reading.acknowledgements.length === 0) {
       await moved(client, contrlMessage.id, "received", "failed", {
         component,
@@ -557,7 +650,53 @@ export function createPipeline(dependencies: PipelineDependencies) {
       return;
     }
     await moved(client, contrlMessage.id, "received", "parsed", { component });
-    const awaiting = await store.awaitingAcknowledgement(client, contrlMessage.environment);
+    // A CONTRL answers for its own partner: the partner of the message, as the intake gave it
+    // (that of the endpoint it came through), whose identifier its sender (UNB) must be. It is
+    // matched only with the interchanges sent to that partner.
+    const partner = contrlMessage.partner;
+    if (partner === undefined) {
+      await moved(client, contrlMessage.id, "parsed", "failed", {
+        component,
+        error: {
+          code: "CONTRL_NO_PARTNER",
+          message:
+            "The CONTRL has no partner (it came through an endpoint of no partner): a CONTRL is matched only with the interchanges sent to its own partner.",
+        },
+      });
+      return;
+    }
+    const identifiers = await store.partnerIdentifiers(client, partner);
+    const senders = contrlSenders(bytes);
+    const strangers = senders.filter(
+      (sender) =>
+        !identifiers.some(
+          (known) =>
+            known.value === sender.value &&
+            (known.qualifier === "" || known.qualifier === sender.qualifier),
+        ),
+    );
+    if (senders.length === 0 || strangers.length > 0) {
+      const named = [...new Set(strangers.map(senderText))].join(", ") || "(missing)";
+      await moved(client, contrlMessage.id, "parsed", "failed", {
+        component,
+        error: {
+          code: "CONTRL_SENDER_NOT_PARTNER",
+          message:
+            `The sender of the CONTRL (UNB ${named}) is not an identifier of its partner: if it is the partner's, add it to the partner's identifiers, then replay the CONTRL.`.slice(
+              0,
+              2000,
+            ),
+        },
+      });
+      return;
+    }
+    // Only the interchanges the CONTRL names (#426): the cost does not grow with the history.
+    const awaiting = await store.sentTo(
+      client,
+      contrlMessage.environment,
+      partner,
+      reading.acknowledgements.map((acknowledgement) => acknowledgement.reference),
+    );
     const bySent = new Map(awaiting.map((message) => [message.sent as SentInterchange, message]));
     const { correlations } = correlate(reading.acknowledgements, [...bySent.keys()]);
     const problems: string[] = [];
@@ -632,6 +771,8 @@ export type AlertResult = (
   deliveryId: string,
   outcome: "delivered" | "failed",
   error: { code: string; message: string } | undefined,
+  /** The connection of the job's transaction, to record it. */
+  client: SqlClient,
 ) => Promise<void> | void;
 
 export function createEventHandler(
@@ -651,7 +792,7 @@ export function createEventHandler(
         outcome: "delivered" | "failed";
         error?: { code: string; message: string };
       };
-      await dependencies.alertResult?.(messageId, result.outcome, result.error);
+      await dependencies.alertResult?.(messageId, result.outcome, result.error, client);
       return;
     }
     const message = await store.get(client, messageId);

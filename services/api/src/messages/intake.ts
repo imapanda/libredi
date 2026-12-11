@@ -20,6 +20,7 @@ import {
   IdempotencyKeyTaken,
   MemoryMessageRepository,
   type MessageFilter,
+  type MessageHistory,
   type MessageRepository,
   ReplayRefused,
   type ReplayVersion,
@@ -305,6 +306,7 @@ export class IntakeService {
             environment: file.environment,
             direction: file.direction,
             partnerId,
+            endpointId: file.endpointId ?? null,
             contentSha256: file.sha256,
             interchanges: [],
           });
@@ -410,8 +412,43 @@ export class IntakeService {
     return this.#messages.findById(id);
   }
 
+  /** What happened to a message since it was received (#122). */
+  history(id: string): Promise<MessageHistory | undefined> {
+    return this.#messages.history(id);
+  }
+
+  /**
+   * A file of a message, from the archive: a form of one of its documents, or a file of one of its
+   * outputs, with the name it is downloaded under. Undefined when the message has no such file:
+   * a SHA-256 alone never reads the archive.
+   */
+  async file(
+    id: string,
+    sha256: string,
+  ): Promise<{ message: StoredMessage; name: string; bytes: Uint8Array } | undefined> {
+    const message = await this.#messages.findById(id);
+    const history = message === undefined ? undefined : await this.#messages.history(id);
+    if (message === undefined || history === undefined) return undefined;
+    const name = fileNameIn(history, id, sha256);
+    if (name === undefined) return undefined;
+    return { message, name, bytes: await this.#archive.get(sha256) };
+  }
+
   #replay(earlier: StoredMessage, sha256: string): IntakeResult {
     if (earlier.fileSha256 !== sha256) throw new IdempotencyConflict(earlier.id);
     return { message: earlier, replayed: true };
   }
+}
+
+/** The name a file of a message is downloaded under, or undefined when it is not one of its own. */
+function fileNameIn(history: MessageHistory, id: string, sha256: string): string | undefined {
+  for (const document of history.documents) {
+    if (document.edifact?.sha256 === sha256) return `${id}-${document.position}.edifact.json`;
+    if (document.canonical?.sha256 === sha256) return `${id}-${document.position}.canonical.json`;
+  }
+  for (const output of history.outputs) {
+    const file = output.files.find((candidate) => candidate.sha256 === sha256);
+    if (file !== undefined) return file.fileName;
+  }
+  return undefined;
 }

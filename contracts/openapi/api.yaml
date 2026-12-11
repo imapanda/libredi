@@ -1083,6 +1083,68 @@ paths:
                 format: binary
         default:
           $ref: "#/components/responses/Problem"
+  /messages/{id}/history:
+    get:
+      operationId: getMessageHistory
+      tags: [messages]
+      summary: Read what happened to a message
+      description: |
+        What the worker recorded since the message was received: every move between states
+        (oldest first, with the component, the flow, the mapping versions and, for a move to
+        `failed`, the error as it was then), the current error with the positions in the file of
+        the first problems, the documents of the file in their two forms (the EDIFACT message as
+        a tree and the canonical document), the outputs and their files, and the messages that
+        replay it (newest first). A message of an environment the token does not have is not
+        found.
+      x-libredi-role: viewer
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The history of the message.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageHistory"
+        default:
+          $ref: "#/components/responses/Problem"
+  /messages/{id}/files/{sha256}:
+    get:
+      operationId: getMessageFile
+      tags: [messages]
+      summary: Read a document or an output file of a message
+      description: |
+        The bytes of one form of a document of the message (a JSON tree or canonical document) or
+        of a file of one of its outputs, from the archive, under the name it is downloaded with.
+        Only the files the history of the message names are served: any other SHA-256 is not
+        found.
+      x-libredi-role: viewer
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: sha256
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^[0-9a-f]{64}$"
+      responses:
+        "200":
+          description: The file.
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        default:
+          $ref: "#/components/responses/Problem"
   /audit:
     get:
       operationId: listAuditEntries
@@ -1879,6 +1941,210 @@ components:
         receivedAt:
           type: string
           format: date-time
+    MessageErrorIssue:
+      type: object
+      description: A problem the worker found in the file, and where it is.
+      required: [code, severity, message, expected, found, tag, element, component, offset]
+      additionalProperties: false
+      properties:
+        code:
+          type: string
+          description: The code of the validator (docs/validation-errors.md).
+        severity:
+          type: string
+          enum: [error, warning]
+        message:
+          type: string
+        expected:
+          type: [string, "null"]
+        found:
+          type: [string, "null"]
+        tag:
+          type: [string, "null"]
+          description: The tag of the segment at fault.
+        element:
+          type: [integer, "null"]
+          minimum: 1
+        component:
+          type: [integer, "null"]
+          minimum: 1
+        offset:
+          type: integer
+          minimum: 0
+          description: Offset in the file of the byte at fault, from 0.
+    MessageTransition:
+      type: object
+      description: A move of a message from one state to another, never changed afterwards.
+      required: [from, to, at, component, flowId, mappingVersions, error]
+      additionalProperties: false
+      properties:
+        from:
+          type: string
+          enum: [received, duplicate, parsed, validated, mapped, delivered, acknowledged, failed]
+        to:
+          type: string
+          enum: [received, duplicate, parsed, validated, mapped, delivered, acknowledged, failed]
+        at:
+          type: string
+          format: date-time
+        component:
+          type: string
+          description: What moved it (`worker`, `api`).
+        flowId:
+          type: [string, "null"]
+        mappingVersions:
+          type: array
+          description: The mapping versions the move ran with.
+          items:
+            type: string
+        error:
+          description: For a move to `failed`, why, as it was then.
+          type: [object, "null"]
+          required: [code, message]
+          additionalProperties: false
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+    MessageDocument:
+      type: object
+      description: |
+        A document of a message, in its two forms. Inbound, the EDIFACT message read from the file
+        and the canonical document the mappings gave; outbound, the canonical document read from
+        the ERP file and the EDIFACT message the mappings wrote.
+      required: [position, reference, messageType, messageVersion, edifact, canonical]
+      additionalProperties: false
+      properties:
+        position:
+          type: integer
+          minimum: 1
+        reference:
+          type: [string, "null"]
+          description: UNH 0062, inbound.
+        messageType:
+          type: [string, "null"]
+        messageVersion:
+          type: [string, "null"]
+        edifact:
+          description: The EDIFACT message as a JSON tree, in the archive.
+          type: [object, "null"]
+          required: [sha256, size]
+          additionalProperties: false
+          properties:
+            sha256:
+              type: string
+              pattern: "^[0-9a-f]{64}$"
+            size:
+              type: integer
+              minimum: 0
+        canonical:
+          description: The canonical document, in the archive.
+          type: [object, "null"]
+          required: [sha256, size]
+          additionalProperties: false
+          properties:
+            sha256:
+              type: string
+              pattern: "^[0-9a-f]{64}$"
+            size:
+              type: integer
+              minimum: 0
+    MessageOutputFile:
+      type: object
+      required: [fileName, sha256, size, deliveredAt]
+      additionalProperties: false
+      properties:
+        fileName:
+          type: string
+        sha256:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+        size:
+          type: integer
+          minimum: 0
+        deliveredAt:
+          type: [string, "null"]
+          format: date-time
+          description: When the connectors said it was delivered.
+    MessageOutput:
+      type: object
+      description: The files a run of the mappings of a message gave.
+      required: [version, createdAt, files]
+      additionalProperties: false
+      properties:
+        version:
+          type: integer
+          minimum: 1
+        createdAt:
+          type: string
+          format: date-time
+        files:
+          type: array
+          items:
+            $ref: "#/components/schemas/MessageOutputFile"
+    MessageReplayLink:
+      type: object
+      description: A message that replays this one.
+      required: [id, state, receivedAt]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        state:
+          type: string
+          enum: [received, duplicate, parsed, validated, mapped, delivered, acknowledged, failed]
+        receivedAt:
+          type: string
+          format: date-time
+    MessageHistory:
+      type: object
+      description: What happened to a message since it was received.
+      required: [error, transitions, transitionsTruncated, documents, outputs, replays]
+      additionalProperties: false
+      properties:
+        error:
+          description: Why the message failed, in plain language, while it is failed.
+          type: [object, "null"]
+          required: [code, message, issues, issueCount]
+          additionalProperties: false
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+            issues:
+              type: array
+              description: The first problems of a file that failed validation, with their positions.
+              items:
+                $ref: "#/components/schemas/MessageErrorIssue"
+            issueCount:
+              type: [integer, "null"]
+              minimum: 0
+              description: Every problem found, when the worker counted them.
+        transitions:
+          type: array
+          description: Oldest first, at most 500.
+          items:
+            $ref: "#/components/schemas/MessageTransition"
+        transitionsTruncated:
+          type: boolean
+          description: True when the message has more moves than those given.
+        documents:
+          type: array
+          description: In the order of the file, at most 1,000.
+          items:
+            $ref: "#/components/schemas/MessageDocument"
+        outputs:
+          type: array
+          description: Oldest first.
+          items:
+            $ref: "#/components/schemas/MessageOutput"
+        replays:
+          type: array
+          description: The messages that replay this one, newest first, at most 100.
+          items:
+            $ref: "#/components/schemas/MessageReplayLink"
     MessageReplay:
       type: object
       description: How a message is replayed.

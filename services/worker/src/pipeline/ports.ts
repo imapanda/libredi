@@ -44,6 +44,15 @@ export interface OutputFile {
   readonly delivered?: boolean;
 }
 
+/** One document of a message, as recorded for the console (#122). */
+export interface DocumentRecord {
+  readonly sha256: string;
+  readonly size: number;
+  readonly reference?: string;
+  readonly messageType?: string;
+  readonly messageVersion?: string;
+}
+
 export interface MessageStore {
   get(client: SqlClient, id: string): Promise<StoredMessage | undefined>;
   /**
@@ -51,6 +60,16 @@ export interface MessageStore {
    * it is not (another attempt moved it already), and then nothing is recorded.
    */
   record(client: SqlClient, id: string, transition: Transition): Promise<boolean>;
+  /**
+   * Records one form of the documents of a message, in order (the first is position 1): `edifact`,
+   * the EDIFACT messages as trees, or `canonical`. Recording the same form again replaces it.
+   */
+  setDocuments(
+    client: SqlClient,
+    id: string,
+    form: "edifact" | "canonical",
+    documents: readonly DocumentRecord[],
+  ): Promise<void>;
   /** Records the ERP files of a mapped message, once: false when it has them already. */
   setOutputs(client: SqlClient, id: string, outputs: readonly OutputFile[]): Promise<boolean>;
   /**
@@ -64,11 +83,29 @@ export interface MessageStore {
   ): Promise<"unknown" | "already" | "some" | "all">;
   /** Records what an outbound message sent, for the acknowledgement to come. */
   setSent(client: SqlClient, id: string, sent: SentInterchange): Promise<void>;
-  /** The delivered messages of an environment that wait for an acknowledgement. */
+  /** The delivered outbound messages of an environment, with what they sent. */
   awaitingAcknowledgement(
     client: SqlClient,
     environment: "test" | "production",
   ): Promise<StoredMessage[]>;
+  /**
+   * The delivered outbound messages sent to `partner` whose interchange has one of `references`:
+   * what a CONTRL of that partner may answer.
+   */
+  sentTo(
+    client: SqlClient,
+    environment: "test" | "production",
+    partner: string,
+    references: readonly string[],
+  ): Promise<StoredMessage[]>;
+  /** The identifiers of a partner, with their qualifier (empty when the scheme has none). */
+  partnerIdentifiers(client: SqlClient, partner: string): Promise<readonly PartnerIdentifier[]>;
+}
+
+/** An identifier of a partner, as its settings give it: what its interchanges say it is. */
+export interface PartnerIdentifier {
+  readonly value: string;
+  readonly qualifier: string;
 }
 
 /** The content-addressed archive: bytes in, their SHA-256 out (#229). */

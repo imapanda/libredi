@@ -1,6 +1,7 @@
 #!/bin/sh
-# Backs up what Libredi keeps: the PostgreSQL database of the Compose stack, its roles and, when
-# given, the folder of a filesystem archive. Everything is encrypted with age
+# Backs up what Libredi keeps: the PostgreSQL database of the Compose stack, its roles, the state of
+# the SFTP gateway when the stack has one (its database and its host keys) and, when given, the
+# folder of a filesystem archive. Everything is encrypted with age
 # (https://age-encryption.org) to public keys: the machine that backs up cannot read its backups,
 # only the holder of a private key can. Writes a new folder; never overwrites one.
 #
@@ -187,12 +188,54 @@ if [ -n "$archive" ]; then
   fi
 fi
 
+# The SFTP gateway (profile sftp), when this stack has one: its database (the partners' users,
+# their keys and the upload rule), its host keys, which partners pin (a server restored with new
+# host keys would be refused by every partner), and the folders of its files, without the files:
+# SFTPGo refuses a partner whose home folder is missing, and the files it keeps are copies of what
+# is in the archive. The volumes are found by the labels Compose gives them, and read by root with
+# no other right than reading.
+sftpgo=""
+if [ "$(psql_stack --command="SELECT count(*) FROM pg_catalog.pg_database WHERE datname = 'sftpgo'")" = 1 ]; then
+  {
+    compose exec -T postgres pg_dump --username=libredi --dbname=sftpgo --format=custom ||
+      echo "pg_dump of sftpgo" >>"$work/failed"
+  } | store sftpgo.dump
+  sftpgo="its database"
+fi
+project=$(docker inspect --format '{{ index .Config.Labels "com.docker.compose.project" }}' \
+  "$(compose ps --quiet postgres)") || fail "cannot find the Compose project of the database"
+volume() {
+  docker volume ls --quiet --filter "label=com.docker.compose.project=$project" \
+    --filter "label=com.docker.compose.volume=$1"
+}
+# Writes the tar of a volume (all of it, or its folders only) on the output. The list is written
+# first, so that a failing find fails the step.
+volume_tar() {
+  docker run --rm --network none --read-only --tmpfs /tmp --cap-drop ALL --cap-add DAC_READ_SEARCH \
+    --security-opt no-new-privileges:true --user 0:0 --volume "$1:/volume:ro" --entrypoint sh \
+    "$image" -c "cd /volume && $2 >/tmp/list && tar --numeric-owner --no-recursion -T /tmp/list -cf -"
+}
+keys=$(volume sftpgo-keys)
+if [ -n "$keys" ]; then
+  { volume_tar "$keys" "find ." || echo "tar of the SFTP gateway's host keys" >>"$work/failed"; } |
+    store sftpgo-keys.tar
+  sftpgo="${sftpgo:+$sftpgo, }its host keys"
+fi
+data=$(volume sftpgo-data)
+if [ -n "$data" ]; then
+  { volume_tar "$data" "find . -type d" || echo "tar of the SFTP gateway's folders" >>"$work/failed"; } |
+    store sftpgo-folders.tar
+  sftpgo="${sftpgo:+$sftpgo, }its folders"
+fi
+[ ! -s "$work/failed" ] || fail "$(tr '\n' ' ' <"$work/failed")failed"
+
 {
   echo "Libredi backup"
   echo "created: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
   echo "database: $version"
   echo "latest migration: $migration"
   echo "archive objects: $objects"
+  echo "SFTP gateway: ${sftpgo:-none}"
   if [ -n "$plaintext" ]; then
     echo "encryption: none"
   else
