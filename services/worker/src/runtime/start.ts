@@ -1,15 +1,25 @@
+import { FilesystemArchive } from "@libredi/archive";
 import { PgMessageStore, PgReferences } from "@libredi/db";
 import { consume, type Outcome, type SqlClient } from "@libredi/queue";
 import { errorDetails, errorFields } from "@libredi/service-kit";
 import pg from "pg";
 import { createEventHandler, createPipeline } from "../pipeline/handlers.ts";
-import { EVENTS_QUEUE, eventJobs, MESSAGES_QUEUE, pipelineJobs } from "../pipeline/jobs.ts";
+import {
+  EVENTS_QUEUE,
+  eventJobs,
+  MESSAGES_QUEUE,
+  pipelineJobs,
+  SCHEDULES_QUEUE,
+  scheduleJobs,
+} from "../pipeline/jobs.ts";
 import { LocalTranslator } from "../pipeline/memory.ts";
 import type { MessageStore, References } from "../pipeline/ports.ts";
+import { alertResult, createAlertSweep, loadAlertSettings } from "./alerts.ts";
 import { folderArchive } from "./archive.ts";
 import type { WorkerConfig } from "./config.ts";
 import { folderFlows, loadRegistries } from "./flows.ts";
 import { outcomeEntries } from "./log.ts";
+import { runScheduler } from "./schedules.ts";
 import { HttpTranslator } from "./translator.ts";
 import { Wakeup } from "./wakeup.ts";
 
@@ -23,9 +33,11 @@ export interface RunningWorker {
 }
 
 /**
- * Starts the pipeline: the consumers of the `messages` and `worker_events` queues, each on its own
- * connection (and a heartbeat connection for the leases), with the PostgreSQL stores of
- * packages/db. Without a database it starts nothing and says why: the queues are in PostgreSQL.
+ * Starts the pipeline: the consumers of the `messages`, `worker_events` and `worker_schedules`
+ * queues, each on its own connection (and a heartbeat connection for the leases), with the
+ * PostgreSQL stores of packages/db; the scheduler, which sends the jobs of worker.schedules (the
+ * alert sweeps); and, every hour, the clean-up of what interrupted writes left in the archive.
+ * Without a database it starts nothing and says why: the queues are in PostgreSQL.
  */
 export async function startWorker(config: WorkerConfig, log: Log): Promise<RunningWorker> {
   if (config.databaseUrl === undefined) {
@@ -36,6 +48,25 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
     return { stop() {}, closed: async () => {} };
   }
   const archive = await folderArchive(config.archiveDir);
+  const alertSettings = await loadAlertSettings(config.alertsFile);
+  if (alertSettings === undefined) {
+    log({
+      level: "warn",
+      msg: "no alert settings: nobody is told of a failed, stuck or unacknowledged message (docs/operations.md#alerts)",
+      file: config.alertsFile,
+    });
+  } else {
+    log({
+      level: "info",
+      msg: "alert settings loaded",
+      channels: Object.fromEntries(
+        [...alertSettings].map(([environment, settings]) => [
+          environment,
+          settings.channels.length,
+        ]),
+      ),
+    });
+  }
   const registries = await loadRegistries(config.registriesDir);
   const flows = await folderFlows(config.flowsDir, config.flowFolders, registries);
   log({ level: "info", msg: "flows loaded", flows: flows.ids, registries: registries.length });
@@ -46,6 +77,22 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
   if (config.translatorUrl === undefined) {
     log({ level: "warn", msg: "no LIBREDI_TRANSLATOR_URL: mappings run in the worker's process" });
   }
+
+  // The temporary files of writes that a stopped process left in the archive: every replica can
+  // remove them, so every replica does, now and every hour.
+  const leftovers = await FilesystemArchive.open(config.archiveDir);
+  const removeLeftovers = () =>
+    leftovers
+      .removeLeftovers()
+      .then((removed) => {
+        if (removed > 0) log({ level: "info", msg: "removed leftovers of the archive", removed });
+      })
+      .catch((error: unknown) =>
+        log({ level: "warn", msg: "cannot clean the archive's tmp/", error: String(error) }),
+      );
+  void removeLeftovers();
+  const cleaning = setInterval(removeLeftovers, 3_600_000);
+  cleaning.unref();
 
   const stop = new AbortController();
   const store: MessageStore = new PgMessageStore();
@@ -81,7 +128,8 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
     const wakeup = wakeups.get(queue);
     return wakeup === undefined ? {} : { wait: wakeup.wait };
   };
-  const events = createEventHandler({ store });
+  const events = createEventHandler({ store, alertResult: alertResult(log) });
+  const sweep = createAlertSweep({ settings: alertSettings ?? new Map(), archive, log });
   const running = Promise.all([
     // `concurrency` jobs of the pipeline at a time, one per consumer and connection (ADR 12).
     ...Array.from({ length: config.concurrency }, () =>
@@ -105,7 +153,23 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
         onOutcome: onOutcome(EVENTS_QUEUE),
       }),
     ),
+    // One job every minute per environment: polling is enough.
+    run(SCHEDULES_QUEUE, (client, heartbeat) =>
+      consume(client, scheduleJobs, SCHEDULES_QUEUE, sweep, {
+        signal: stop.signal,
+        batch: 1,
+        heartbeat,
+        idleMs: 2000,
+        onOutcome: onOutcome(SCHEDULES_QUEUE),
+      }),
+    ),
   ]);
+  const scheduler = runScheduler({
+    connect,
+    log,
+    signal: stop.signal,
+    intervalMs: config.schedulerSeconds * 1000,
+  });
   // A consumer that fails (the database went away) stops the service: the orchestrator restarts it.
   running.catch((error: unknown) => {
     // The kind of error at error level; its text, which a handler's error could take from a
@@ -117,10 +181,12 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
   return {
     stop: () => {
       stop.abort();
+      clearInterval(cleaning);
       for (const wakeup of wakeups.values()) void wakeup.close();
     },
     closed: async () => {
       await running.catch(() => undefined);
+      await scheduler;
       await Promise.all([...wakeups.values()].map((wakeup) => wakeup.close()));
       await Promise.all(clients.map((client) => client.end().catch(() => undefined)));
     },

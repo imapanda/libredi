@@ -75,7 +75,7 @@ type Options struct {
 }
 
 type serviceMetrics struct {
-	received, delivered, pollErrors, depth, oldest, certDays *obs.Metric
+	received, delivered, pollErrors, depth, oldest, certDays, swept *obs.Metric
 }
 
 func newServiceMetrics(r *obs.Registry) *serviceMetrics {
@@ -90,6 +90,7 @@ func newServiceMetrics(r *obs.Registry) *serviceMetrics {
 		depth:      r.Gauge("libredi_queue_depth", "Messages waiting in a queue", "queue"),
 		oldest:     r.Gauge("libredi_queue_oldest_message_age_seconds", "Age of the oldest message waiting in a queue", "queue"),
 		certDays:   r.Gauge("libredi_connector_certificate_days_left", "Days before the TLS certificate of an endpoint expires", "endpoint"),
+		swept:      r.Counter("libredi_sftp_gateway_swept_total", "Files a failed hook call left in an in folder of the SFTP gateway, by what the sweeper did", "outcome"),
 	}
 }
 
@@ -150,11 +151,17 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 		if err != nil {
 			return nil, fmt.Errorf("sftpGateway: %w", err)
 		}
+		gatewayIntake := &sftpgateway.APIIntake{Client: in, Partners: g.Partners}
 		s.hook = &sftpgateway.Hook{
-			Intake:   &sftpgateway.APIIntake{Client: in, Partners: g.Partners},
+			Intake:   gatewayIntake,
 			Archive:  s.archive,
 			Username: g.Username,
 			Password: password,
+		}
+		if sw := g.Sweep; sw != nil {
+			if err := s.addSweeper(g, sw, gatewayIntake, getenv, leaser, owner); err != nil {
+				return nil, err
+			}
 		}
 	}
 
@@ -521,6 +528,50 @@ func (s *Service) Close() {
 		c()
 	}
 	s.closers = nil
+}
+
+// sweepLease is the lease the sweeper of the SFTP gateway runs under: one replica sweeps.
+const sweepLease = "sftp-gateway-sweep"
+
+// addSweeper adds the sweeper of the SFTP gateway to the pollers (#421).
+func (s *Service) addSweeper(g *SFTPGatewayConfig, sw *SweepConfig, in sftpgateway.Intake, getenv func(string) string, leaser lease.Leaser, owner string) error {
+	key, err := sw.APIKey.Resolve(getenv)
+	if err != nil {
+		return fmt.Errorf("sftpGateway.sweep: %w", err)
+	}
+	key = bytes.TrimSpace(key) // a key read from a file usually ends with a new line
+	client := &http.Client{
+		Timeout: 2 * time.Minute,
+		// The key is a header of every request: a redirect must not carry it elsewhere.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	sweeper := &sftpgateway.Sweeper{
+		// SFTPGo is on the private network, like the api: not a partner's destination.
+		API:     &sftpgateway.API{URL: sw.URL, Key: key, Client: client},
+		Users:   sweepUsers(g),
+		After:   time.Duration(sw.After),
+		Intake:  in,
+		Archive: s.archive,
+		Log:     s.log.With("component", "sftp-gateway-sweep"),
+	}
+	interval := time.Duration(sw.Interval)
+	if interval <= 0 {
+		interval = 5 * time.Minute
+	}
+	ttl := max(2*interval, time.Minute)
+	sweep := func(ctx context.Context) ([]dropfolder.Received, error) {
+		return nil, lease.Hold(ctx, leaser, sweepLease, owner, ttl, func(ctx context.Context, _ *lease.Held) error {
+			report, err := sweeper.Sweep(ctx)
+			for outcome, n := range map[string]int{"recorded": report.Recorded, "rejected": report.Rejected, "failed": report.Failed} {
+				for range n {
+					s.metrics.inc(func(m *serviceMetrics) *obs.Metric { return m.swept }, outcome)
+				}
+			}
+			return err
+		})
+	}
+	s.pollers = append(s.pollers, func(ctx context.Context) { s.every(ctx, interval, "sftp-gateway", sweep) })
+	return nil
 }
 
 // HookPath is where SFTPGo's upload action posts (infra/sftpgo/upload-rule.json).
