@@ -1,0 +1,285 @@
+package sftpgateway
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"path"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/imapanda/libredi/services/connectors/internal/archive"
+)
+
+// fakeSFTPGo serves the user APIs the sweeper calls, over files kept in memory per user.
+type fakeSFTPGo struct {
+	mu    sync.Mutex
+	key   string
+	files map[string]map[string]fakeFile // user -> path -> file
+	calls []string
+}
+
+type fakeFile struct {
+	body     string
+	modified time.Time
+	dir      bool
+}
+
+func (f *fakeSFTPGo) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	key := r.Header.Get("X-SFTPGO-API-KEY")
+	user, ok := strings.CutPrefix(key, f.key+".")
+	if !ok || f.files[user] == nil {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	files := f.files[user]
+	p := r.URL.Query().Get("path")
+	f.calls = append(f.calls, r.Method+" "+r.URL.Path+" "+user+" "+p)
+	switch r.Method + " " + r.URL.Path {
+	case "GET /api/v2/user/dirs":
+		if d, ok := files[p]; !ok || !d.dir {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		entries := []map[string]any{}
+		for name, file := range files {
+			if path.Dir(name) != p || name == p {
+				continue
+			}
+			mode := uint32(0o644)
+			if file.dir {
+				mode = 0x80000000 | 0o755
+			}
+			entries = append(entries, map[string]any{"name": path.Base(name), "size": len(file.body),
+				"mode": mode, "last_modified": file.modified.Format(time.RFC3339)})
+		}
+		_ = json.NewEncoder(w).Encode(entries)
+	case "GET /api/v2/user/files":
+		file, ok := files[p]
+		if !ok || file.dir {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_, _ = io.WriteString(w, file.body)
+	case "POST /api/v2/user/dirs":
+		if _, ok := files[p]; ok {
+			w.WriteHeader(http.StatusBadRequest) // SFTPGo refuses a folder that exists
+			return
+		}
+		files[p] = fakeFile{dir: true}
+		w.WriteHeader(http.StatusCreated)
+	case "POST /api/v2/user/file-actions/move":
+		target := r.URL.Query().Get("target")
+		file, ok := files[p]
+		if _, dirOK := files[path.Dir(target)]; !ok || !dirOK {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		delete(files, p)
+		files[target] = file
+	default:
+		w.WriteHeader(http.StatusNotFound)
+	}
+}
+
+// in lists the names of the files of a folder of user.
+func (f *fakeSFTPGo) in(user, dir string) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var names []string
+	for name, file := range f.files[user] {
+		if path.Dir(name) == dir && !file.dir {
+			names = append(names, path.Base(name))
+		}
+	}
+	return names
+}
+
+// recordingIntake records what it receives; refuse names files it refuses for good, and
+// down makes every call fail.
+type recordingIntake struct {
+	mu       sync.Mutex
+	received []Upload
+	refuse   map[string]bool
+	down     bool
+}
+
+func (r *recordingIntake) Receive(_ context.Context, u Upload) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.down {
+		return "", errors.New("api unavailable")
+	}
+	if r.refuse[u.FileName] {
+		return "", ErrRejected
+	}
+	r.received = append(r.received, u)
+	return "msg-" + u.FileName, nil
+}
+
+var now = time.Date(2026, 12, 11, 23, 0, 0, 0, time.UTC)
+
+func sweepSetup(t *testing.T) (*fakeSFTPGo, *recordingIntake, *Sweeper, *bytes.Buffer) {
+	t.Helper()
+	old := now.Add(-time.Hour)
+	fake := &fakeSFTPGo{key: "apikeyid.apikeysecret", files: map[string]map[string]fakeFile{
+		"retail": {
+			"/in":                  {dir: true},
+			"/in/po-0100.edi":      {body: "UNB+UNOA:3+RETAIL'", modified: old},
+			"/in/po-0101.edi":      {body: "UNB+UNOA:3+FRESH'", modified: now.Add(-time.Minute)},
+			"/in/.upload.tmp":      {body: "partial", modified: old},
+			"/in/.processed":       {dir: true},
+			"/in/sub":              {dir: true},
+			"/in/refused.edi":      {body: "not edifact", modified: old},
+			"/in/.processed/a.edi": {body: "done before", modified: old},
+		},
+		"erp": {}, // no in folder yet
+	}}
+	srv := httptest.NewServer(fake)
+	t.Cleanup(srv.Close)
+	in := &recordingIntake{refuse: map[string]bool{"refused.edi": true}}
+	var logs bytes.Buffer
+	s := &Sweeper{
+		API:     &API{URL: srv.URL, Key: []byte("apikeyid.apikeysecret")},
+		Users:   []string{"retail", "erp"},
+		After:   10 * time.Minute,
+		Intake:  in,
+		Archive: &archive.Memory{},
+		Log:     slog.New(slog.NewJSONHandler(&logs, nil)),
+		Now:     func() time.Time { return now },
+	}
+	return fake, in, s, &logs
+}
+
+// #421: a file the hook did not get recorded is sent again with the hook's idempotency
+// key, then moved as the rule moves it; a fresh upload, hidden files and folders are left.
+func TestSweepSendsAgainWhatTheHookLeftInTheInFolder(t *testing.T) {
+	fake, in, s, logs := sweepSetup(t)
+	report, err := s.Sweep(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report != (SweepReport{Recorded: 1, Rejected: 1}) {
+		t.Fatalf("report %+v", report)
+	}
+	if len(in.received) != 1 {
+		t.Fatalf("intake got %+v, want po-0100.edi alone", in.received)
+	}
+	got := in.received[0]
+	if got.User != "retail" || got.Path != "/in/po-0100.edi" || got.FileName != "po-0100.edi" ||
+		got.IdempotencyKey != uploadKey("retail", "/in/po-0100.edi", []byte("UNB+UNOA:3+RETAIL'")) ||
+		got.Size != int64(len("UNB+UNOA:3+RETAIL'")) || !got.Ref.Valid() {
+		t.Fatalf("intake got %+v", got)
+	}
+	if b, err := s.Archive.Get(t.Context(), got.Ref); err != nil {
+		t.Fatal(err)
+	} else {
+		_ = b.Close()
+	}
+	left := strings.Join(fake.in("retail", "/in"), ",")
+	if left != ".upload.tmp,po-0101.edi" && left != "po-0101.edi,.upload.tmp" {
+		t.Fatalf("left in /in: %s", left)
+	}
+	processed := fake.in("retail", ProcessedDir)
+	if len(processed) != 2 || !(strings.HasSuffix(processed[0], "-po-0100.edi") || strings.HasSuffix(processed[1], "-po-0100.edi")) {
+		t.Fatalf("in /in/.processed: %v", processed)
+	}
+	if rejected := fake.in("retail", RejectedDir); len(rejected) != 1 || !strings.HasSuffix(rejected[0], "-refused.edi") {
+		t.Fatalf("in /in/.rejected: %v", rejected)
+	}
+	for _, want := range []string{`"level":"ERROR","msg":"an upload was left in the in folder`, `"file":"/in/po-0100.edi"`,
+		`set aside in /in/.rejected`} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("no %s in the logs:\n%s", want, logs)
+		}
+	}
+	// The next sweep finds nothing more to do.
+	if report, err := s.Sweep(t.Context()); err != nil || report != (SweepReport{}) {
+		t.Fatalf("second sweep: %+v, %v", report, err)
+	}
+}
+
+// When the intake still fails, the file stays where it is, for the next sweep.
+func TestSweepLeavesTheFileWhenTheIntakeFails(t *testing.T) {
+	fake, in, s, _ := sweepSetup(t)
+	in.down = true
+	report, err := s.Sweep(t.Context())
+	if err == nil || report.Failed != 2 || report.Recorded != 0 {
+		t.Fatalf("report %+v, err %v; want two failures", report, err)
+	}
+	if left := fake.in("retail", "/in"); len(left) != 4 {
+		t.Fatalf("left in /in: %v, want every file", left)
+	}
+}
+
+// A file larger than the intake takes is set aside rather than downloaded again and again.
+func TestSweepSetsAsideAFileTooLarge(t *testing.T) {
+	fake, in, s, _ := sweepSetup(t)
+	s.MaxSize = 5
+	report, err := s.Sweep(t.Context())
+	if err != nil || report.Rejected != 2 || len(in.received) != 0 {
+		t.Fatalf("report %+v, err %v, received %v", report, err, in.received)
+	}
+	if rejected := fake.in("retail", RejectedDir); len(rejected) != 2 {
+		t.Fatalf("in /in/.rejected: %v", rejected)
+	}
+}
+
+// Every call is made as the user whose folder it reads, with the key and ".<user>".
+func TestSweepActsAsEachUser(t *testing.T) {
+	fake, _, s, _ := sweepSetup(t)
+	if _, err := s.Sweep(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, call := range fake.calls {
+		if !strings.Contains(call, " retail ") && !strings.Contains(call, " erp ") {
+			t.Fatalf("call %q made as nobody", call)
+		}
+	}
+	s.API.Key = []byte("wrong")
+	if _, err := s.Sweep(t.Context()); err == nil {
+		t.Fatal("a refused key gave no error")
+	}
+}
+
+// The hook answers even when the intake takes longer than the server's write timeout.
+func TestHookAnswersASlowIntakeBeyondTheServerTimeout(t *testing.T) {
+	slow := intakeFunc(func(context.Context, Upload) (string, error) {
+		time.Sleep(300 * time.Millisecond)
+		return "msg-1", nil
+	})
+	h := &Hook{Intake: slow, Archive: &archive.Memory{}, Username: "sftpgo", Password: []byte("secret")}
+	srv := &http.Server{Handler: h, ReadTimeout: 100 * time.Millisecond, WriteTimeout: 100 * time.Millisecond}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+	body, contentType := form(t, "retail", "/in/orders.edi", "UNB+UNOA:3'")
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+ln.Addr().String()+"/hooks/sftpgo/upload", body)
+	req.Header.Set("Content-Type", contentType)
+	req.SetBasicAuth("sftpgo", "secret")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("the answer was lost: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+}
+
+type intakeFunc func(context.Context, Upload) (string, error)
+
+func (f intakeFunc) Receive(ctx context.Context, u Upload) (string, error) { return f(ctx, u) }
