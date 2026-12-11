@@ -124,17 +124,17 @@ func (c *Checker) check(ctx context.Context, t Target) error {
 	switch {
 	case t.Protocol == ProtoSSH:
 		if f.HostKeyChanged {
-			return c.emit(ctx, Event{Kind: KindHostKeyChanged, EndpointID: t.Endpoint, HostKeyFingerprint: f.HostKey,
+			return c.emit(ctx, Event{Environment: t.Environment, Kind: KindHostKeyChanged, EndpointID: t.Endpoint, HostKeyFingerprint: f.HostKey,
 				Summary: fmt.Sprintf("The SFTP server of endpoint %s presents a host key that is not the pinned one (%s): check with the partner before trusting it.", t.Endpoint, f.HostKey)},
 				t.Endpoint, KindHostKeyChanged, f.HostKey)
 		}
 		return nil
 	case f.Expired:
-		return c.emit(ctx, Event{Kind: KindCertificateExpired, EndpointID: t.Endpoint, NotAfter: &f.NotAfter,
+		return c.emit(ctx, Event{Environment: t.Environment, Kind: KindCertificateExpired, EndpointID: t.Endpoint, NotAfter: &f.NotAfter,
 			Summary: fmt.Sprintf("The certificate of endpoint %s expired on %s.", t.Endpoint, f.NotAfter.UTC().Format(time.DateOnly))},
 			t.Endpoint, KindCertificateExpired, f.Serial)
 	case f.Invalid != nil:
-		return c.emit(ctx, Event{Kind: KindCertificateUntrusted, EndpointID: t.Endpoint,
+		return c.emit(ctx, Event{Environment: t.Environment, Kind: KindCertificateUntrusted, EndpointID: t.Endpoint,
 			Summary: fmt.Sprintf("The certificate of endpoint %s is not trusted (%s).", t.Endpoint, reason(f.Invalid))},
 			t.Endpoint, KindCertificateUntrusted, f.Serial, reason(f.Invalid))
 	}
@@ -157,7 +157,7 @@ func (c *Checker) check(ctx context.Context, t Target) error {
 	if crossed == -1 {
 		return nil
 	}
-	return c.emit(ctx, Event{Kind: KindCertificateExpiring, EndpointID: t.Endpoint, NotAfter: &f.NotAfter, DaysLeft: &days,
+	return c.emit(ctx, Event{Environment: t.Environment, Kind: KindCertificateExpiring, EndpointID: t.Endpoint, NotAfter: &f.NotAfter, DaysLeft: &days,
 		Summary: fmt.Sprintf("The certificate of endpoint %s expires in %d days, on %s.", t.Endpoint, days, f.NotAfter.UTC().Format(time.DateOnly))},
 		t.Endpoint, KindCertificateExpiring, f.Serial, fmt.Sprint(crossed))
 }
@@ -178,7 +178,11 @@ func reason(err error) string {
 
 // emit sends e once per incident, the incident being named by parts.
 func (c *Checker) emit(ctx context.Context, e Event, parts ...string) error {
-	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
+	if e.Environment == "" {
+		e.Environment = c.Environment
+	}
+	// The environment is part of the id: two endpoints may share a name in two environments.
+	sum := sha256.Sum256([]byte(strings.Join(append([]string{e.Environment}, parts...), "\x00")))
 	e.ID = hex.EncodeToString(sum[:])
 	c.mu.Lock()
 	if c.sent == nil {
@@ -189,10 +193,10 @@ func (c *Checker) emit(ctx context.Context, e Event, parts ...string) error {
 	if already {
 		return nil
 	}
-	e.Type, e.Version, e.Environment, e.Since = "libredi.alert", 1, c.Environment, c.now().UTC()
+	e.Type, e.Version, e.Since = "libredi.alert", 1, c.now().UTC()
 	e.Link = strings.TrimSuffix(c.ConsoleURL, "/") + "/endpoints/" + url.PathEscape(e.EndpointID)
-	if c.Environment != "" {
-		e.Summary = strings.ToUpper(c.Environment[:1]) + c.Environment[1:] + ": " + strings.ToLower(e.Summary[:1]) + e.Summary[1:]
+	if e.Environment != "" {
+		e.Summary = strings.ToUpper(e.Environment[:1]) + e.Environment[1:] + ": " + strings.ToLower(e.Summary[:1]) + e.Summary[1:]
 	}
 	if err := c.Alerts.Emit(ctx, e); err != nil {
 		return err

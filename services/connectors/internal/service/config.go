@@ -103,6 +103,9 @@ type SFTPGatewayConfig struct {
 	Username string            `json:"username"`
 	Password secret.Ref        `json:"password"`
 	Partners map[string]string `json:"partners,omitempty"` // SFTPGo user -> partner id
+	// Environments gives the environment of an SFTPGo user's uploads, test or production
+	// (#437); a user absent from it uploads to intake.environment.
+	Environments map[string]string `json:"environments,omitempty"`
 	// Sweep sends again the files a failed hook call left in the users' in folders (#421).
 	Sweep *SweepConfig `json:"sweep,omitempty"`
 }
@@ -161,17 +164,23 @@ const (
 // sections is set. Poll makes it a source (sftp, ftp, folder, imap); Push makes an sftp
 // or ftp endpoint a destination; folder, smtp and webhook endpoints are destinations too.
 type Endpoint struct {
-	Name    string             `json:"name"`
-	Kind    string             `json:"kind"`
-	Partner string             `json:"partner,omitempty"` // partner id given to the intake
-	SFTP    *remote.SFTPConfig `json:"sftp,omitempty"`
-	FTP     *remote.FTPConfig  `json:"ftp,omitempty"`
-	Folder  *dropfolder.Config `json:"folder,omitempty"`
-	IMAP    *email.IMAPConfig  `json:"imap,omitempty"`
-	SMTP    *SMTPEndpoint      `json:"smtp,omitempty"`
-	Webhook *webhook.Config    `json:"webhook,omitempty"`
-	Poll    *PollConfig        `json:"poll,omitempty"`
-	Push    *PushConfig        `json:"push,omitempty"`
+	Name string `json:"name"`
+	Kind string `json:"kind"`
+	// Environment is the environment the endpoint serves, test or production (#437): a
+	// delivery job of an environment goes only through an endpoint of that environment, and
+	// a file received at the endpoint is recorded in it. intake.environment when empty. Two
+	// endpoints may share a name in two environments: a test flow and its production copy
+	// name the same endpoint, and each reaches its own.
+	Environment string             `json:"environment,omitempty"`
+	Partner     string             `json:"partner,omitempty"` // partner id given to the intake
+	SFTP        *remote.SFTPConfig `json:"sftp,omitempty"`
+	FTP         *remote.FTPConfig  `json:"ftp,omitempty"`
+	Folder      *dropfolder.Config `json:"folder,omitempty"`
+	IMAP        *email.IMAPConfig  `json:"imap,omitempty"`
+	SMTP        *SMTPEndpoint      `json:"smtp,omitempty"`
+	Webhook     *webhook.Config    `json:"webhook,omitempty"`
+	Poll        *PollConfig        `json:"poll,omitempty"`
+	Push        *PushConfig        `json:"push,omitempty"`
 }
 
 // PollConfig makes an endpoint a source.
@@ -291,8 +300,17 @@ func (c *Config) Validate() error {
 	if c.Intake != nil {
 		if c.Intake.URL == "" || c.Intake.Environment == "" {
 			errs = append(errs, errors.New("intake needs url and environment"))
+		} else if !validEnvironment(c.Intake.Environment) {
+			errs = append(errs, errors.New("intake.environment must be test or production"))
 		}
 		errs = append(errs, c.Intake.Token.Validate())
+	}
+	if g := c.SFTPGateway; g != nil {
+		for user, env := range g.Environments {
+			if !validEnvironment(env) {
+				errs = append(errs, fmt.Errorf("sftpGateway.environments: user %q: %q is not test or production", user, env))
+			}
+		}
 	}
 	sources := 0
 	seen := map[string]bool{}
@@ -301,10 +319,17 @@ func (c *Config) Validate() error {
 		if err := e.validate(); err != nil {
 			errs = append(errs, fmt.Errorf("endpoint %q: %w", e.Name, err))
 		}
-		if seen[e.Name] {
-			errs = append(errs, fmt.Errorf("endpoint %q is defined twice", e.Name))
+		env := c.EndpointEnvironment(*e)
+		switch {
+		case env == "":
+			errs = append(errs, fmt.Errorf("endpoint %q: needs an environment, test or production (or intake.environment as the default)", e.Name))
+		case !validEnvironment(env):
+			errs = append(errs, fmt.Errorf("endpoint %q: environment %q is not test or production", e.Name, env))
 		}
-		seen[e.Name] = true
+		if seen[env+"/"+e.Name] {
+			errs = append(errs, fmt.Errorf("endpoint %q is defined twice in the environment %s", e.Name, env))
+		}
+		seen[env+"/"+e.Name] = true
 		if e.Poll != nil {
 			sources++
 		}
@@ -313,6 +338,31 @@ func (c *Config) Validate() error {
 		errs = append(errs, errors.New("endpoints that poll need intake: received files must go somewhere"))
 	}
 	return errors.Join(errs...)
+}
+
+// Environments a configuration names: those of the api's environments table (#274).
+func validEnvironment(env string) bool { return env == "test" || env == "production" }
+
+// EndpointEnvironment is the environment an endpoint serves: its own, or else the intake's.
+func (c *Config) EndpointEnvironment(e Endpoint) string {
+	if e.Environment != "" {
+		return e.Environment
+	}
+	if c.Intake != nil {
+		return c.Intake.Environment
+	}
+	return ""
+}
+
+// GatewayEnvironment is the environment of an SFTPGo user's uploads.
+func (c *Config) GatewayEnvironment(user string) string {
+	if g := c.SFTPGateway; g != nil && g.Environments[user] != "" {
+		return g.Environments[user]
+	}
+	if c.Intake != nil {
+		return c.Intake.Environment
+	}
+	return ""
 }
 
 func (e *Endpoint) validate() error {

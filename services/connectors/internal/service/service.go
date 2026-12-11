@@ -48,7 +48,7 @@ type Service struct {
 	consumer *jobs.Consumer
 	queue    jobs.Queue
 	queueNm  string
-	senders  map[string]sender
+	senders  map[string]sender // by senderKey: an endpoint is reached in its environment only
 	archive  archive.Archive
 	closers  []func()
 	now      func() time.Time
@@ -151,7 +151,7 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 		if err != nil {
 			return nil, fmt.Errorf("sftpGateway: %w", err)
 		}
-		gatewayIntake := &sftpgateway.APIIntake{Client: in, Partners: g.Partners}
+		gatewayIntake := &sftpgateway.APIIntake{Client: in, Partners: g.Partners, Environment: cfg.GatewayEnvironment}
 		s.hook = &sftpgateway.Hook{
 			Intake:   gatewayIntake,
 			Archive:  s.archive,
@@ -167,7 +167,7 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 
 	var errs []error
 	for _, e := range cfg.Endpoints {
-		if err := s.addEndpoint(e, getenv, in, leaser, owner); err != nil {
+		if err := s.addEndpoint(e, cfg.EndpointEnvironment(e), getenv, in, leaser, owner); err != nil {
 			errs = append(errs, fmt.Errorf("endpoint %q: %w", e.Name, err))
 		}
 	}
@@ -177,7 +177,7 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 	}
 
 	if cc := cfg.CertificateCheck; cc == nil || !cc.Off {
-		targets, err := certTargets(cfg.Endpoints)
+		targets, err := certTargets(cfg)
 		if err != nil {
 			s.Close()
 			return nil, err
@@ -228,12 +228,15 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 	return s, nil
 }
 
-func (s *Service) addEndpoint(e Endpoint, getenv func(string) string, in *intake.Client, leaser lease.Leaser, owner string) error {
+// senderKey names a destination: its environment and its name (#437).
+func senderKey(environment, name string) string { return environment + "/" + name }
+
+func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string, in *intake.Client, leaser lease.Leaser, owner string) error {
 	received := func(ctx context.Context, remoteName string, ref archive.Ref, size int64) error {
 		// A file found on a partner's server starts a trace, which the intake continues.
 		trace := obs.NewTrace()
 		log := s.log.With(obs.WorkFields(trace, "", "")...).With("endpoint", e.Name)
-		if err := receive(obs.WithTrace(ctx, trace), in, e.Name, e.Partner, remoteName, ref, size); err != nil {
+		if err := receive(obs.WithTrace(ctx, trace), in, env, e.Name, e.Partner, remoteName, ref, size); err != nil {
 			obs.LogWarn(ctx, log, "the intake did not record the file: it stays for the next poll", err)
 			return err
 		}
@@ -273,7 +276,7 @@ func (s *Service) addEndpoint(e Endpoint, getenv func(string) string, in *intake
 		if e.Push != nil {
 			pusher := &remote.Pusher{Dial: dial, Dir: e.Push.Dir, Archive: s.archive,
 				Retry: retry.Policy{MaxAttempts: 2, Initial: time.Second, Max: 5 * time.Second}} // the job retries too
-			s.senders[e.Name] = func(ctx context.Context, d Delivery) error {
+			s.senders[senderKey(env, e.Name)] = func(ctx context.Context, d Delivery) error {
 				_, err := pusher.Push(ctx, d.FileName, archive.Ref(d.Ref))
 				return err
 			}
@@ -287,7 +290,7 @@ func (s *Service) addEndpoint(e Endpoint, getenv func(string) string, in *intake
 				}}
 			s.pollers = append(s.pollers, func(ctx context.Context) { s.every(ctx, time.Duration(p.Interval), e.Name, w.Scan) })
 		} else {
-			s.senders[e.Name] = func(ctx context.Context, d Delivery) error { return s.writeFolder(ctx, folder, d) }
+			s.senders[senderKey(env, e.Name)] = func(ctx context.Context, d Delivery) error { return s.writeFolder(ctx, folder, d) }
 		}
 	case KindIMAP:
 		p, err := email.NewPoller(e.Name, *e.IMAP, getenv)
@@ -312,7 +315,7 @@ func (s *Service) addEndpoint(e Endpoint, getenv func(string) string, in *intake
 			return err
 		}
 		smtpEndpoint := *e.SMTP
-		s.senders[e.Name] = func(ctx context.Context, d Delivery) error {
+		s.senders[senderKey(env, e.Name)] = func(ctx context.Context, d Delivery) error {
 			m, err := s.mail(ctx, smtpEndpoint, d)
 			if err != nil {
 				return err
@@ -325,7 +328,7 @@ func (s *Service) addEndpoint(e Endpoint, getenv func(string) string, in *intake
 		if err != nil {
 			return err
 		}
-		s.senders[e.Name] = func(ctx context.Context, d Delivery) error {
+		s.senders[senderKey(env, e.Name)] = func(ctx context.Context, d Delivery) error {
 			body, err := s.read(ctx, d.Ref)
 			if err != nil {
 				return err
@@ -462,12 +465,18 @@ func decode(message []byte) (genjobs.JobEnvelope, Delivery, error) {
 
 // handle runs one transport.deliver job.
 func (s *Service) handle(ctx context.Context, job jobs.ClaimedJob, _ jobs.JobContext) error {
-	_, d, err := decode(job.Message)
+	env, d, err := decode(job.Message)
 	if err != nil {
 		return retry.Permanent(err)
 	}
-	send, ok := s.senders[d.Endpoint]
+	// Only an endpoint of the job's environment: a test message never reaches production's.
+	send, ok := s.senders[senderKey(string(env.Environment), d.Endpoint)]
 	if !ok {
+		for _, other := range []string{"test", "production"} {
+			if _, elsewhere := s.senders[senderKey(other, d.Endpoint)]; elsewhere {
+				return retry.Permanent(fmt.Errorf("%w: %q is not an endpoint of %s", errWrongEnvironment, d.Endpoint, env.Environment))
+			}
+		}
 		return retry.Permanent(fmt.Errorf("%w: %q", errUnknownEndpoint, d.Endpoint))
 	}
 	if err := send(ctx, d); err != nil {

@@ -24,10 +24,10 @@ func newIntake(c *IntakeConfig, getenv func(string) string) (*intake.Client, err
 // content, so a file received again (a poll that crashed before removing it) gives the same
 // message. A refusal that retrying cannot change (422: the object is missing or of another
 // size) is permanent.
-func receive(ctx context.Context, in *intake.Client, endpoint, partner, remoteName string, ref archive.Ref, size int64) error {
+func receive(ctx context.Context, in *intake.Client, environment, endpoint, partner, remoteName string, ref archive.Ref, size int64) error {
 	_, err := in.Record(ctx, intake.File{
 		Ref: ref, Size: size, IdempotencyKey: "connectors:" + endpoint + ":" + string(ref),
-		EndpointID: endpoint, RemoteName: remoteName, PartnerID: partner,
+		EndpointID: endpoint, RemoteName: remoteName, PartnerID: partner, Environment: environment,
 	})
 	var refused *intake.StatusError
 	if errors.As(err, &refused) && refused.Permanent() {
