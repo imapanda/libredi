@@ -211,6 +211,7 @@ image_tag=${version#v}
 [ -z "$images" ] || image_tag=$images
 if [ -n "$source_dir" ]; then
   origin="source $source_dir"
+  [ -z "$images" ] || origin="$origin with the images $images"
 else
   origin="release $version"
 fi
@@ -219,6 +220,9 @@ fi
 # failed), or another one, which only --upgrade replaces.
 marker="$dir/.libredi-install"
 if [ -n "$source_dir" ]; then from=source; else from=release; fi
+# What is installed, as the marker records it: the release, or the images run with a checkout
+# (images:<tag>), or `source` for a checkout built here, which is copied again at every run.
+if [ -n "$images" ]; then label="images:$images"; else label=${version:-source}; fi
 installed=""
 installed_from=""
 installed_state=""
@@ -234,8 +238,8 @@ if [ -f "$marker" ]; then
   # An upgrade under way: the version it replaces, and its backup once taken.
   previous=$(sed -n 's/^previous=//p' "$marker" | head -n 1)
   backup_done=$(sed -n 's/^backup=//p' "$marker" | head -n 1)
-  # The same release again, or a checkout again whatever its version.
-  if [ "$installed_from" = "$from" ] && { [ "$from" = source ] || [ "$installed" = "$version" ]; }; then
+  # The same release again, or the same images again, or a checkout built here again.
+  if [ "$installed_from" = "$from" ] && [ "$installed" = "$label" ]; then
     same=1
   elif [ -z "$upgrade" ]; then
     fail "Libredi $installed ($installed_from) is installed in $dir: to replace it with the $origin, run again with --upgrade (docs/upgrades.md)"
@@ -266,7 +270,7 @@ fi
 # are copied leaves state=incomplete, and the next run takes it up again.
 write_marker() {
   [ -z "$dry" ] || return 0
-  printf 'version=%s\nfrom=%s\nstate=%s\n' "${version:-source}" "$from" "$1" >"$marker"
+  printf 'version=%s\nfrom=%s\nstate=%s\n' "$label" "$from" "$1" >"$marker"
   [ -z "$token_done" ] || printf 'token=%s\n' "$token_done" >>"$marker"
   [ -z "$previous" ] || printf 'previous=%s\n' "$previous" >>"$marker"
   [ -z "$backup_done" ] || printf 'backup=%s\n' "$backup_done" >>"$marker"
@@ -453,7 +457,7 @@ if [ -n "$previous" ] && [ -z "$backup_done" ]; then
   fi
   takers="api worker connectors"
   case ",$(env_get COMPOSE_PROFILES)," in *,sftp,*) takers="$takers sftp-gateway" ;; esac
-  backup_dir="backups/before-${version:-source}-$(date -u +%Y%m%dT%H%M%SZ)"
+  backup_dir="backups/before-${version:-${images:-source}}-$(date -u +%Y%m%dT%H%M%SZ)"
   archive_path=$(env_get LIBREDI_ARCHIVE_PATH)
   if [ -n "$backup_recipients" ]; then
     set -- --recipients "$backup_recipients"

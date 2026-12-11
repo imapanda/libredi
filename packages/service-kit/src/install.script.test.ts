@@ -231,8 +231,10 @@ describe("scripts/install.sh", () => {
     // The backup before an upgrade is encrypted (scripts/backup.sh): keys, or plaintext by choice.
     const unkeyed = install(["--dir", installed, "--version", "v1.1.0", "--upgrade", "--dry-run"]);
     expect(unkeyed.status).toBe(1);
-    expect(unkeyed.err).toContain("--upgrade backs up first, encrypted: give --backup-recipients");
-    expect(unkeyed.calls).toEqual([]);
+    expect(unkeyed.err).toContain(
+      "the upgrade from Libredi v1.0.0 (release) backs up first, encrypted: give --backup-recipients",
+    );
+    expect(changes(unkeyed.calls)).toEqual([]);
 
     const keys = join(folder, "backup-recipients.txt");
     writeFileSync(keys, "age1example\n");
@@ -241,7 +243,7 @@ describe("scripts/install.sh", () => {
     });
     expect(upgrade.status).toBe(0);
     expect(upgrade.out).toContain(
-      "Backing up Libredi v1.0.0 before replacing it with the release v1.1.0",
+      "Stopping the services that take files (api worker connectors), and backing up Libredi v1.0.0 (release)",
     );
     expect(upgrade.out).toContain(
       `would run: scripts/backup.sh --recipients ${keys} --out backups/before-v1.1.0-`,
@@ -257,6 +259,60 @@ describe("scripts/install.sh", () => {
       "--dry-run",
     ]);
     expect(plaintext.out).toContain("would run: scripts/backup.sh --plaintext --out backups/");
+  });
+
+  it("upgrades in the order of docs/upgrades.md, and keeps a pending backup", () => {
+    const dir = join(folder, "upgrade-order");
+    mkdirSync(dir);
+    writeFileSync(
+      join(dir, ".libredi-install"),
+      "version=images:sha-1111111\nfrom=source\nstate=complete\n",
+    );
+    writeFileSync(
+      join(dir, ".env"),
+      "POSTGRES_PASSWORD=x\nCOMPOSE_PROFILES=tls,sftp\nLIBREDI_ADMIN_TOKEN=\n",
+    );
+    const args = ["--source", root, "--images", "sha-2222222", "--dir", dir, "--dry-run"];
+    // Other images than the installed ones: an upgrade, with its backup.
+    const refused = install(args);
+    expect(refused.status).toBe(1);
+    expect(refused.err).toContain("Libredi images:sha-1111111 (source) is installed");
+    const upgrade = install([...args, "--upgrade", "--backup-plaintext"]);
+    expect([upgrade.status, upgrade.err]).toEqual([0, ""]);
+    const order = [
+      `would copy the files of ${root} into ${dir}`,
+      "Pulling the images sha-2222222, while Libredi images:sha-1111111 (source) runs",
+      `would run: docker compose pull --quiet, in ${dir}`,
+      "Stopping the services that take files (api worker connectors sftp-gateway)",
+      `would run: docker compose stop api worker connectors sftp-gateway, in ${dir}`,
+      "would run: scripts/backup.sh --plaintext --out backups/before-sha-2222222-",
+      "Starting the stack",
+    ].map((line) => upgrade.out.indexOf(line));
+    expect(order.every((at) => at >= 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+
+    // An upgrade whose backup was not taken yet: the next run takes it, without --upgrade.
+    writeFileSync(
+      join(dir, ".libredi-install"),
+      "version=images:sha-2222222\nfrom=source\nstate=incomplete\nprevious=images:sha-1111111 (source)\n",
+    );
+    const unkeyed = install(args.filter((arg) => arg !== "--upgrade"));
+    expect(unkeyed.status).toBe(1);
+    expect(unkeyed.err).toContain(
+      "the upgrade from Libredi images:sha-1111111 (source) backs up first",
+    );
+    const resumed = install([...args, "--backup-plaintext"]);
+    expect(resumed.status).toBe(0);
+    expect(resumed.out).toContain("and backing up Libredi images:sha-1111111 (source)");
+
+    // Once the backup is taken, it is not taken again.
+    writeFileSync(
+      join(dir, ".libredi-install"),
+      "version=images:sha-2222222\nfrom=source\nstate=incomplete\nprevious=images:sha-1111111 (source)\nbackup=backups/before-x\n",
+    );
+    const after = install(args);
+    expect(after.status).toBe(0);
+    expect(after.out).not.toContain("backing up");
   });
 
   it("replaces a release with a checkout only with --upgrade, after a backup", () => {

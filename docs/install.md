@@ -424,10 +424,25 @@ sh install.sh --upgrade --version v1.0.0 --dir ~/libredi \
   --backup-recipients /etc/libredi/backup-recipients.txt
 ```
 
-It backs up first (with `scripts/backup.sh`; add `--backup-sign-key`, or `--backup-plaintext` for a
-test machine), then gets the files of the new release, adds the settings it needs to `.env`, pulls
-its images and starts it: the migrations run before the services take work. If something fails,
-restore the backup with the earlier version ([upgrades](upgrades.md)).
+It follows the order of [upgrades](upgrades.md), and the flows stop only from the backup to the
+start:
+
+1. **The new release**: it downloads and checks its files, puts them in place (your `.env`,
+   `config/`, `data/` and `compose.override.yaml` stay), and adds to `.env` the settings the new
+   version needs. The old version keeps running.
+2. **Its images**: pulled while the old version runs.
+3. **The backup**: the services that take files stop (`api`, `worker`, `connectors`, and the SFTP
+   gateway), and `scripts/backup.sh` of the new release backs up the database and the archive,
+   encrypted to your keys (`--backup-recipients`, plus `--backup-sign-key`; `--backup-plaintext`
+   for a test machine), into `backups/before-<version>-<time>/`: the last state of the old version.
+4. **The start**: the one-shot `migrate` applies the new migrations first, then the services start;
+   the jobs that waited in the queues go on.
+
+If the backup fails, the services that were stopped start again and nothing is migrated: fix the
+cause and run the same command again. A run stopped after the backup takes up where it was, without
+backing up twice. To go back to the earlier version, restore that backup into a fresh database of
+the earlier version ([upgrades](upgrades.md)): migrations never run backwards. Keep the backup until
+the new version has run for a while.
 
 ## Everyday commands
 

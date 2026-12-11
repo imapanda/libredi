@@ -7,6 +7,10 @@
 #   scripts/test-install.sh --version vX.Y.Z      installs that release with its published images
 #   scripts/test-install.sh --images <tag>        installs this checkout with the published images
 #                                                 of that tag (edge, sha-<commit>)
+#   scripts/test-install.sh --upgrade-from <tag> [--images <tag>]
+#       instead: installs this checkout with the published images of the first tag, adds a partner,
+#       then upgrades it (install.sh --upgrade) to the images of --images, or to images built from
+#       this checkout, and checks that the partner and a backup are there after
 #
 # It installs, checks that the stack is healthy and that the first admin token works, runs the
 # install again and checks that nothing changed (.env, the token), checks that a dry run changes
@@ -21,18 +25,24 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 vm=libredi-test-install-$$
 version=""
 images=""
-usage="usage: scripts/test-install.sh [--version vX.Y.Z | --images <tag>]"
+upgrade_from=""
+usage="usage: scripts/test-install.sh [--version vX.Y.Z | --images <tag>] [--upgrade-from <tag>]"
 
-case "${1:-}" in
-  "") ;;
-  --version) version=${2:?$usage} ;;
-  --images) images=${2:?$usage} ;;
-  *) echo "$usage" >&2; exit 2 ;;
-esac
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --version) version=${2:?$usage}; shift 2 ;;
+    --images) images=${2:?$usage}; shift 2 ;;
+    --upgrade-from) upgrade_from=${2:?$usage}; shift 2 ;;
+    *) echo "$usage" >&2; exit 2 ;;
+  esac
+done
+[ -z "$upgrade_from" ] || [ -z "$version" ] || { echo "$usage" >&2; exit 2; }
 # They go into a command line of the test machine: letters, digits, '.', '_' and '-' only.
-case "$version$images" in
-  *[!0-9A-Za-z._-]* | -*) echo "test-install: '$version$images' is not a version or a tag" >&2; exit 2 ;;
-esac
+for value in "$version" "$images" "$upgrade_from"; do
+  case "$value" in
+    *[!0-9A-Za-z._-]* | -*) echo "test-install: '$value' is not a version or a tag" >&2; exit 2 ;;
+  esac
+done
 
 fail() {
   echo "test-install: $*" >&2
@@ -82,6 +92,33 @@ else
   options="--source /src --build --dir /root/libredi --port 8080"
 fi
 
+# The upgrade, on this fresh machine: the images of before, a partner, then the upgrade.
+if [ -n "$upgrade_from" ]; then
+  echo "--- install the images $upgrade_from, then put a partner in"
+  run_install --source /src --images "$upgrade_from" --dir /root/libredi --port 8080
+  # shellcheck disable=SC2016 # expanded on the test machine
+  code=$(on_vm 'printf "Authorization: Bearer %s\n" "$(cat /root/libredi/first-admin-token)" >/tmp/h &&
+    curl --silent --output /tmp/partner.json --write-out "%{http_code}" --header @/tmp/h \
+      --header "content-type: application/json" --data "{\"name\":\"Before the upgrade\"}" \
+      http://127.0.0.1:8080/api/environments/test/partners')
+  [ "$code" = 201 ] || { on_vm 'cat /tmp/partner.json' >&2; fail "adding a partner before the upgrade answered $code"; }
+  echo "--- upgrade to $options"
+  # shellcheck disable=SC2086
+  run_install $options --upgrade --backup-plaintext
+  on_vm 'cd /root/libredi && docker compose ps --format "{{.Service}}: {{.State}} {{.Health}}"'
+  on_vm 'curl --silent --fail --header @/tmp/h "http://127.0.0.1:8080/api/environments/test/partners" |
+    grep -q "Before the upgrade"' || fail "the partner of before the upgrade is gone"
+  on_vm 'cd /root/libredi && grep -q "^state=complete$" .libredi-install && ! grep -q "^previous=" .libredi-install' ||
+    fail "the upgrade did not complete"
+  # shellcheck disable=SC2016
+  on_vm 'ls -d /root/libredi/backups/before-*/ && test -n "$(ls -A /root/libredi/backups/before-*/)"' ||
+    fail "no backup was taken before the upgrade"
+  on_vm 'cd /root/libredi && docker compose logs migrate 2>&1 | tail -n 5'
+  on_vm 'cd /root/libredi && docker compose down --volumes >/dev/null 2>&1'
+  echo "test-install: upgraded from the images $upgrade_from to $options, with its data and a backup"
+  exit 0
+fi
+
 echo "--- install"
 # shellcheck disable=SC2086 # the options are words
 run_install $options
@@ -107,7 +144,7 @@ run_install $options --domain edi.example.org --sftp --dry-run
 unchanged "the dry run"
 
 echo "--- no secret was printed"
-secrets=$(on_vm 'cd /root/libredi && { sed -nE "s/^[A-Z_]*(PASSWORD|TOKEN|SECRET|KEY)=//p" .env; cat first-admin-token; } | grep -v "^$"')
+secrets=$(on_vm 'cd /root/libredi && { sed -nE "s/^[A-Z_]*(PASSWORD|TOKEN|SECRET|KEYS?)=//p" .env; cat first-admin-token; } | grep -v "^$"')
 [ -n "$secrets" ] || fail "found no secret in .env to look for"
 for secret in $secrets; do
   if grep -qF -e "$secret" "$out"; then

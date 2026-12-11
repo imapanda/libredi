@@ -34,6 +34,10 @@ on:
         description: "Without a version: the tag of the published images to run with this commit's files (edge, sha-<commit>); empty: build them"
         required: false
         type: string
+      upgrade_from:
+        description: "Instead: install the published images of this tag first, add data, then upgrade to the above (an upgrade test)"
+        required: false
+        type: string
 
 permissions: {}
 
@@ -65,9 +69,14 @@ jobs:
         env:
           VERSION: ${{ inputs.version }}
           IMAGES: ${{ inputs.images }}
-          GHCR_TOKEN: ${{ (inputs.version != '' || inputs.images != '') && secrets.GITHUB_TOKEN || '' }}
+          UPGRADE_FROM: ${{ inputs.upgrade_from }}
+          GHCR_TOKEN: ${{ (inputs.version != '' || inputs.images != '' || inputs.upgrade_from != '') && secrets.GITHUB_TOKEN || '' }}
         run: |
-          if [ -n "$VERSION" ]; then
+          if [ -n "$UPGRADE_FROM" ]; then
+            set -- --upgrade-from "$UPGRADE_FROM"
+            [ -z "$IMAGES" ] || set -- "$@" --images "$IMAGES"
+            GHCR_USER=$GITHUB_ACTOR scripts/test-install.sh "$@"
+          elif [ -n "$VERSION" ]; then
             GHCR_USER=$GITHUB_ACTOR scripts/test-install.sh --version "$VERSION"
           elif [ -n "$IMAGES" ]; then
             GHCR_USER=$GITHUB_ACTOR scripts/test-install.sh --images "$IMAGES"
