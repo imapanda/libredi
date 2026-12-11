@@ -79,7 +79,9 @@ SQL
 ```
 
 No default admin is created: SFTPGo's own default would use well-known credentials. Users
-are added through SFTPGo's REST API from the private network, and later from the console.
+are added through SFTPGo's REST API from the private network, and later from the console; the
+[install guide](install.md#first-partner-over-sftp) creates an admin with a random password of
+`.env`, its API on `127.0.0.1` only, in `compose.override.yaml`.
 `scripts/smoke-compose.sh` starts the profile, and checks the health of SFTPGo, its SSH
 handshake on 127.0.0.1 and its tables in the `sftpgo` database.
 
@@ -160,8 +162,55 @@ comes first ([architecture](architecture.md), "Archive first"):
    the event time.
 5. On any other answer (`stop_on_failure`), the file stays in `in/`. Sending it again gives
    the same idempotency key, so the api returns the message it already recorded instead of
-   creating a second one: an upload produces one message, even with retries. Re-sending the
-   files left in `in/` on a schedule is a follow-up.
+   creating a second one: an upload produces one message, even with retries. The sweeper of
+   the connectors sends again the files left in `in/` ([below](#files-left-in-in)).
+
+The hook may take up to 75 seconds to read the upload and answer, more than the 60 seconds
+SFTPGo waits: a slow api makes SFTPGo count a failure, and the sweeper finds the file, rather
+than the connectors losing an answer SFTPGo was still waiting for.
+
+### Files left in in
+
+SFTPGo calls the hook once per upload. When the call fails (the api or the connectors
+restarting, PostgreSQL unavailable, an api slower than SFTPGo's timeout), the rule stops and
+the partner's file stays in `in/`, while the partner believes it delivered. The **sweeper** of
+the connectors (`sftpGateway.sweep`, under a lease so that one replica sweeps) lists the `in/`
+folder of each user every `interval` (5 minutes by default), and each file older than `after`
+(10 minutes by default; at least 10 seconds) goes through the steps of the hook: the archive,
+then the intake with the same idempotency key. It is then moved to `in/.processed/`, as the
+rule would have moved it. A file the intake refuses for good, or one over 50 MiB, goes to
+`in/.rejected/` for a person to look at. Each file found is logged at the `error` level
+(`an upload was left in the in folder`), and `libredi_sftp_gateway_swept_total` counts what
+the sweeper did by `outcome`: `recorded`, `rejected`, or `failed` (left for the next sweep).
+
+- A sweep takes at most 100 files per user; the next one takes the others.
+- A file whose download is not the size listed is still being written, and is left.
+- A file that fails three sweeps in a row (for example one recorded that cannot be moved) is
+  left alone until the connectors restart, with a last `error` line: a person must look.
+- A long name is shortened in `in/.processed/` (its beginning and a hash), so that the move
+  fits in 255 bytes. Names with control characters are not swept.
+
+The sweeper reads and moves the users' files through SFTPGo's REST API, as each user, with an
+API key of the user scope bound to no user:
+
+1. Create the key with an SFTPGo admin token: `POST /api/v2/apikeys` with
+   `{"name": "libredi-sweep", "scope": 2}`. The answer is the only time SFTPGo shows the key:
+   write it to `config/secrets/sftpgo-api-key`, mode 600.
+2. Give each user the sweeper looks at `"filters": {"allow_api_key_auth": true}`. Their names
+   must have no dot: the key acts as a user through `<key>.<user>`.
+3. Add the sweep to the connectors' `sftpGateway`, then `docker compose restart connectors`:
+
+   ```json
+   "sweep": {
+     "url": "http://sftp-gateway:8080",
+     "apiKey": { "file": "/etc/libredi/secrets/sftpgo-api-key" },
+     "after": "10m",
+     "users": ["erp"]
+   }
+   ```
+
+The users are those of `partners`, plus `users`. The key can act as any user that allows it:
+keep it with the connectors' secrets, and give the option only to the users of the gateway.
 
 The hook talks to the api's intake through the `Intake` interface; `APIIntake`, its HTTP
 implementation, follows the contract of `POST /messages/archived` (#273, #292). To load the rule
@@ -169,9 +218,11 @@ into SFTPGo, replace the placeholder password with the hook's, then create the t
 the rule through SFTPGo's REST API (`POST /api/v2/eventactions`, then
 `POST /api/v2/eventrules`) with an SFTPGo admin token, from the private network.
 
-Files for a partner or the ERP travel the other way: the `connectors` service writes them
-into the user's `out/` folder through the shared storage, under a temporary name renamed
-at the end, and the partner downloads them.
+Files for a partner or the ERP are meant to travel the other way: the `connectors` service
+writing them into the user's `out/` folder through the shared storage, under a temporary name
+renamed at the end, for the partner to download. **Not built yet**: the connectors do not mount the
+gateway's storage and have no endpoint of that kind. Until then, files go out to a partner's own
+server (an `sftp` or `ftp` endpoint that pushes), by mail or by webhook ([connectors](connectors.md)).
 
 ## Not decided yet
 

@@ -1,5 +1,5 @@
 export { acknowledgementSnapshots, refusal } from "./acknowledgements.ts";
-export { alertDeliveryId, alertSenders, isAlertDelivery } from "./alerts.ts";
+export { alertDeliveryId, alertDeliveryIdOfKey, alertSenders, isAlertDelivery } from "./alerts.ts";
 export {
   type AlertResult,
   createEventHandler,
@@ -14,6 +14,8 @@ export {
   eventJobs,
   MESSAGES_QUEUE,
   pipelineJobs,
+  SCHEDULES_QUEUE,
+  scheduleJobs,
 } from "./jobs.ts";
 export {
   LocalTranslator,
