@@ -239,6 +239,19 @@ export class PgMessageStore {
     ]);
   }
 
+  /** The identifiers of the partner of a message, in its environment (migration 0016). */
+  async senders(
+    client: SqlClient,
+    id: string,
+  ): Promise<{ readonly qualifier: string; readonly value: string }[]> {
+    return (
+      await client.query<{ qualifier: string; value: string }>(
+        "SELECT qualifier, value FROM api.worker_partner_identifiers($1)",
+        [id],
+      )
+    ).rows.map((row) => ({ qualifier: row.qualifier, value: row.value }));
+  }
+
   async awaitingAcknowledgement(
     client: SqlClient,
     environment: "test" | "production",

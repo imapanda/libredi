@@ -202,6 +202,69 @@ describe.skipIf(TEST_DATABASE_URL === "")("the stores of the services", () => {
       });
     });
 
+    it("gives the identifiers of the partner of a message only, and audits a file refused for its sender", async () => {
+      const id = await message();
+      // The partner's identifiers, another partner's, and the same partner's name in production.
+      const other = Number(
+        (
+          await one(
+            "INSERT INTO api.partners (environment_id, name) VALUES ($1, 'Other Retail') RETURNING id",
+            [environment],
+          )
+        ).id,
+      );
+      await pool.query(
+        `INSERT INTO api.partner_identifiers (environment_id, partner_id, scheme, qualifier, value)
+          VALUES ($1, $2, 'gln', '14', '9520000000011'), ($1, $2, 'other', '', 'SAMPLE-RETAIL'),
+                 ($1, $3, 'gln', '14', '9520000000059')`,
+        [environment, partner, other],
+      );
+      expect(await as("libredi_worker", (client) => store.senders(client, id))).toEqual([
+        { qualifier: "14", value: "9520000000011" },
+        { qualifier: "", value: "SAMPLE-RETAIL" },
+      ]);
+      // A message without a partner has none to give.
+      const orphan = await message();
+      await pool.query("UPDATE api.messages SET partner_id = NULL WHERE id = $1", [orphan]);
+      expect(await as("libredi_worker", (client) => store.senders(client, orphan))).toEqual([]);
+
+      const audited = async (message: string) =>
+        (
+          await pool.query(
+            "SELECT actor_kind, actor, action, entity_type, details FROM api.audit_log WHERE entity_id = $1",
+            [message],
+          )
+        ).rows;
+      await as("libredi_worker", (client) =>
+        store.record(
+          client,
+          id,
+          move("received", "failed", {
+            error: { code: "SENDER_NOT_PARTNER", message: "The sender is not the partner's." },
+          }),
+        ),
+      );
+      expect(await audited(id)).toEqual([
+        {
+          actor_kind: "service",
+          actor: "worker",
+          action: "message.sender-refused",
+          entity_type: "message",
+          details: { transitionId: expect.any(Number), partnerId: partner, endpointId: null },
+        },
+      ]);
+      // Any other failure is in the message's history only.
+      const failed = await message();
+      await as("libredi_worker", (client) =>
+        store.record(
+          client,
+          failed,
+          move("received", "failed", { error: { code: "UNT_COUNT_MISMATCH", message: "x" } }),
+        ),
+      );
+      expect(await audited(failed)).toEqual([]);
+    });
+
     it("records the documents of a message form by form, at their positions, and replaces a form recorded again", async () => {
       const id = await message();
       const doc = (text: string, extra = {}) => ({

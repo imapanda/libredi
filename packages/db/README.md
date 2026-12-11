@@ -285,6 +285,20 @@ by side (#122), so the worker records both.
   after the message moves on. `api.messages.error` also carries up to 10 issues, with their offset
   in the file, tag, element and component, for the console to point at them.
 
+### The sender of an inbound interchange ([`0016`](migrations/0016_interchange_sender.sql))
+
+An inbound interchange comes from the partner of its endpoint: before anything reads the file, the
+worker checks that its sender (UNB) is one of that partner's identifiers in the environment, and
+fails the message with `SENDER_NOT_PARTNER` otherwise
+([validation errors](../../docs/validation-errors.md#sender_not_partner)).
+
+- `api.worker_partner_identifiers(message)` gives the qualifier and value of each identifier of the
+  partner of that message, in its environment: the worker reads no table of the api, and learns
+  the identifiers of no other partner. `PgMessageStore.senders` calls it.
+- A move to `failed` with the error code `SENDER_NOT_PARTNER` adds an entry to the audit log
+  (`message.sender-refused`, with the transition, the partner and the endpoint), written by a
+  trigger whoever makes the move, as for a late delivery (0008).
+
 ## What the load test of PR #201 changed
 
 The exploratory load test (`docs/research/pgmq-load-test.md`, draft PR #201) measured a throwaway

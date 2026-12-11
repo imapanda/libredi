@@ -125,6 +125,9 @@ compose exec -T postgres psql --quiet --username=libredi --dbname=libredi --set 
 -- The migrate service created the environments, test first (id 1), then production (#419).
 -- A partner belongs to one environment.
 INSERT INTO api.partners (environment_id, name) VALUES (1, 'Sample Retail');
+-- The sender its interchanges give (UNB): the worker refuses an inbound file from anyone else.
+INSERT INTO api.partner_identifiers (environment_id, partner_id, scheme, qualifier, value)
+  VALUES (1, 1, 'gln', '14', '9520000000011');
 INSERT INTO api.endpoints (environment_id, partner_id, name, kind) VALUES
   (1, 1, 'partner-drop', 'local-folder'),
   (1, NULL, 'erp-despatch', 'local-folder'),

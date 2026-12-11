@@ -31,8 +31,15 @@ export interface StoredMessage {
   readonly since?: Date;
   /** Outbound: what was sent, to recognise its acknowledgement (CONTRL). */
   readonly sent?: SentInterchange;
-  /** Outbound: the partner, for alerts. */
+  /** The partner the file came from (inbound) or goes to (outbound). */
   readonly partner?: string;
+}
+
+/** An identifier of a partner, as configured: UNB gives it as identification and qualifier. */
+export interface PartnerIdentifier {
+  /** The EDIFACT qualifier (14 for a GLN, ZZ...), empty when the identifier has none. */
+  readonly qualifier: string;
+  readonly value: string;
 }
 
 export interface OutputFile {
@@ -83,6 +90,11 @@ export interface MessageStore {
   ): Promise<"unknown" | "already" | "some" | "all">;
   /** Records what an outbound message sent, for the acknowledgement to come. */
   setSent(client: SqlClient, id: string, sent: SentInterchange): Promise<void>;
+  /**
+   * The identifiers of the partner of a message, in its environment: an inbound interchange must
+   * come from one of them. Empty for a message without a partner, or a partner without any.
+   */
+  senders(client: SqlClient, id: string): Promise<readonly PartnerIdentifier[]>;
   /** The delivered messages of an environment that wait for an acknowledgement. */
   awaitingAcknowledgement(
     client: SqlClient,

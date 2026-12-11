@@ -10,6 +10,7 @@ import {
   MappingFailed,
   type MessageStore,
   type OutputFile,
+  type PartnerIdentifier,
   type References,
   type StoredMessage,
   type Translator,
@@ -106,6 +107,14 @@ export class MemoryMessageStore implements MessageStore {
   async setSent(_client: unknown, id: string, sent: SentInterchange): Promise<void> {
     const message = this.messages.get(id);
     if (message !== undefined) this.messages.set(id, { ...message, sent });
+  }
+
+  /** The identifiers of each partner, by partner id: what api.partner_identifiers holds. */
+  readonly identifiers = new Map<string, PartnerIdentifier[]>();
+
+  async senders(_client: unknown, id: string): Promise<readonly PartnerIdentifier[]> {
+    const partner = this.messages.get(id)?.partner;
+    return partner === undefined ? [] : (this.identifiers.get(partner) ?? []);
   }
 
   async awaitingAcknowledgement(_client: unknown, environment: string): Promise<StoredMessage[]> {

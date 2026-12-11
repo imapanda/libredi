@@ -3,6 +3,7 @@ import {
   buildInterchange,
   correlate,
   DocumentError,
+  type InterchangeSummary,
   type Message,
   parseInterchanges,
   readContrl,
@@ -293,10 +294,44 @@ export function createPipeline(dependencies: PipelineDependencies) {
     // apart, the worker can, from UNH. An ERP file is never one.
     if (isContrl(bytes)) return receiveContrl(job, client);
     if (flow.direction === "outbound") return parseErpFile(job, client, message, flow);
-    await checkEdifact(job, client, message, flow, bytes);
+    // A file whose interchanges are not from the partner of its endpoint gets no CONTRL: the
+    // acknowledgement would answer for a sender the file did not come from.
+    if ((await checkEdifact(job, client, message, flow, bytes)) === "refused") return;
     // Whatever the check found, the partner gets the CONTRL its interchange asks for, in the same
     // transaction: it exists if and only if the step committed.
     await answer(job, client, message, flow, bytes);
+  }
+
+  /**
+   * Why the interchanges of an inbound file are not the partner's: an interchange comes from the
+   * partner of the endpoint it came through, so its sender (UNB, identification and qualifier)
+   * must be one of that partner's identifiers in the environment. Null when they all are. The
+   * reason quotes no value of the file (ADR 14): the operator has the file and the partner.
+   */
+  async function notFromPartner(
+    client: SqlClient,
+    message: StoredMessage,
+    interchanges: readonly InterchangeSummary[],
+  ): Promise<string | null> {
+    if (message.partner === undefined) {
+      return "The file came from no partner, so the sender of its interchanges cannot be checked: it is not processed.";
+    }
+    const identifiers = await store.senders(client, message.id);
+    if (identifiers.length === 0) {
+      return "The partner the file came from has no identifiers, so the sender of its interchanges cannot be checked: it is not processed. Add to the partner the identifier its interchanges give as sender (UNB).";
+    }
+    for (const interchange of interchanges) {
+      const [id, qualifier = ""] = interchange.sender ?? [];
+      const known = identifiers.some(
+        (identifier) =>
+          identifier.value === id &&
+          (identifier.qualifier === "" || identifier.qualifier === qualifier),
+      );
+      if (!known) {
+        return `The sender of interchange ${interchange.index + 1} of the file (UNB) is not one of the identifiers of the partner it came from: the file is not processed, and gets no acknowledgement.`;
+      }
+    }
+    return null;
   }
 
   /**
@@ -350,8 +385,24 @@ export function createPipeline(dependencies: PipelineDependencies) {
     message: StoredMessage,
     flow: InboundFlow,
     bytes: Uint8Array,
-  ) {
-    const report = validate(bytes, { registries: [...flow.registries] });
+  ): Promise<"refused" | "checked"> {
+    // The summary of each interchange gives its sender (UNB).
+    const report = validate(bytes, { registries: [...flow.registries], summary: true });
+    // Before anything else reads the file, even a file that cannot be read whole: that it comes
+    // from the partner of its endpoint. Every interchange whose UNB names a sender is checked, so
+    // that a damaged file from another sender gets no acknowledgement either.
+    const refusal = await notFromPartner(
+      client,
+      message,
+      report.interchanges.filter((interchange) => interchange.sender !== null),
+    );
+    if (refusal !== null) {
+      await moved(client, message.id, "received", "failed", {
+        component,
+        error: { code: "SENDER_NOT_PARTNER", message: refusal },
+      });
+      return "refused";
+    }
     const errors = report.issues.filter((issue) => issue.severity === "error");
     const unreadable = errors.filter(
       (issue) => issue.layer === "tokenizer" || issue.layer === "envelope",
@@ -361,7 +412,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
         component,
         error: validationError(unreadable, unreadable.length),
       });
-      return;
+      return "checked";
     }
     await moved(client, message.id, "received", "parsed", { component });
     if (!report.valid) {
@@ -369,7 +420,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
         component,
         error: validationError(errors, report.errorCount),
       });
-      return;
+      return "checked";
     }
     const expected = `${flow.message.type} ${flow.message.version}.${flow.message.release} (${flow.message.agency})`;
     const documents: string[] = [];
@@ -385,7 +436,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
             message: `Message ${unit.unh.text(1) ?? "?"} is ${found}; the flow reads ${expected}.`,
           },
         });
-        return;
+        return "checked";
       }
       const tree = json(readMessage(unit, [...flow.registries]));
       const sha256 = await archive.put(tree);
@@ -401,6 +452,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
     await store.setDocuments(client, message.id, "edifact", records);
     await moved(client, message.id, "parsed", "validated", { component });
     await next(client, job, "message.map", { documents });
+    return "checked";
   }
 
   async function map(job: Job, client: SqlClient): Promise<void> {
