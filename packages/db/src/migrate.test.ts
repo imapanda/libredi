@@ -9,7 +9,7 @@ describe("readMigrations", () => {
   it("reads the migrations of the package in order, with their checksums", async () => {
     const migrations = await readMigrations();
     expect(migrations.map((m) => m.version)).toEqual([
-      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 19,
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 20,
     ]);
     expect(migrations[0]?.name).toBe("roles_and_schemas");
     expect(migrations[0]?.checksum).toMatch(/^[0-9a-f]{64}$/);

@@ -2,7 +2,7 @@ import type pg from "pg";
 
 export type Log = (entry: Record<string, unknown>) => void;
 
-/** The channel a change of configuration notifies when it commits (migration 0019). */
+/** The channel a change of configuration notifies when it commits (migration 0020). */
 export const CONFIGURATION_CHANNEL = "libredi_configuration";
 
 /**

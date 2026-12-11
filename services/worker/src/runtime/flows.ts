@@ -23,7 +23,7 @@ import {
 /*
  * The flows the worker runs are those the api stores (#452): the flow of a message in its
  * environment (api.flows), the mapping versions it chains (api.flow_mappings, or those a replay
- * chose), and the names of its endpoints, read through api.worker_flow (migration 0019) on the
+ * chose), and the names of its endpoints, read through api.worker_flow (migration 0020) on the
  * connection of the job. Besides its columns, a flow keeps in `settings` what the worker needs
  * that a column does not say (contracts/flow, "In the database"):
  *
@@ -300,7 +300,7 @@ type Cached =
 
 /**
  * The stored flows, kept in memory between messages. A change of configuration notifies the
- * workers (migration 0019), whose listener calls {@link invalidate}: a promotion takes effect at
+ * workers (migration 0020), whose listener calls {@link invalidate}: a promotion takes effect at
  * the next step of a message, without a restart. An entry also expires after `maxAgeMs`, for a
  * notification lost while the listener reconnected. A flow read while a change commits is not
  * kept: the generation tells that a notification came in between. The jobs' transactions are READ

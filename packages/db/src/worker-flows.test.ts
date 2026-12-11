@@ -4,7 +4,7 @@ import { migrate } from "./migrate.ts";
 import { freshDatabase, sqlState, TEST_DATABASE_URL, type TestDatabase } from "./testing.ts";
 
 /*
- * The flows the worker runs (#452, migration 0019): api.worker_flow gives the worker, and only it,
+ * The flows the worker runs (#452, migration 0020): api.worker_flow gives the worker, and only it,
  * the flow of a message with its mapping versions and the names of its endpoints; a change of
  * configuration notifies libredi_configuration when it commits.
  */

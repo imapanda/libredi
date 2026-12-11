@@ -32,7 +32,7 @@ worker stops cleanly.
 ## The flows it runs
 
 The worker runs the flows the api stores (#452), never files: the flow of each message in its
-environment, read through `api.worker_flow` (migration `0019`) on the connection of the job, with
+environment, read through `api.worker_flow` (migration `0020`) on the connection of the job, with
 its mapping versions in order and the names of its endpoints. What the columns of a flow do not
 say is in its `settings` ([contracts/flow](../../contracts/flow/README.md#in-the-database)): the
 ERP format, the envelope of an outbound flow, the endpoint of the CONTRLs. The ERP files go to its
@@ -44,7 +44,7 @@ destination endpoint.
 | A replay runs the versions recorded on it when it was replayed (`replay_mapping_version_ids`), not those of the flow | An operator who replays with a fixed version gets that version |
 | Production runs no draft: a flow whose chain holds one fails its messages | Only a promotion, after the fixtures pass, freezes versions for production |
 | A flow that cannot run fails the message with `FLOW_NOT_CONFIGURED` and the reason, from the step it was at | A configuration error is visible in the console, and fixed by a person; no dead letter |
-| Flows are kept in memory, and forgotten when the configuration changes | A trigger notifies `libredi_configuration` on each change (migration `0019`); each worker listens on a connection of its own. A flow is read again once it is a minute old in any case: a notification lost while the listener reconnected, or data a restore loaded, take effect within a minute |
+| Flows are kept in memory, and forgotten when the configuration changes | A trigger notifies `libredi_configuration` on each change (migration `0020`); each worker listens on a connection of its own. A flow is read again once it is a minute old in any case: a notification lost while the listener reconnected, or data a restore loaded, take effect within a minute |
 
 `LIBREDI_FLOWS_DIR` and `LIBREDI_FLOW_FOLDERS`, which earlier versions read, are ignored, with a
 warning at start: import those folders with `libredi flow import`

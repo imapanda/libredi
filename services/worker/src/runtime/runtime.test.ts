@@ -283,7 +283,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the worker on PostgreSQL", () => {
   }, 30_000);
 
   it("runs a new version of the flow at the next message, without a restart", async () => {
-    // The worker keeps the flow it read; the change notifies it (migration 0019).
+    // The worker keeps the flow it read; the change notifies it (migration 0020).
     ids["v2"] = await newVersion(2);
     await owner.query("UPDATE api.flow_mappings SET mapping_version_id = $1 WHERE flow_id = $2", [
       ids["v2"],
