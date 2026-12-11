@@ -260,7 +260,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the stores of the services", () => {
     });
 
     it("finds only the interchanges a CONTRL names, in one query, whatever was delivered before (#426)", async () => {
-      const sent = async (reference: string) => {
+      const sent = async (reference: string, recipient = "9520000000011") => {
         const id = await message("outbound");
         await as("libredi_worker", async (client) => {
           for (const [from, to] of [
@@ -271,11 +271,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the stores of the services", () => {
           ] as const) {
             await store.record(client, id, move(from, to));
           }
-          await store.setSent(client, id, {
-            reference,
-            sender: "9520000000035",
-            recipient: "9520000000011",
-          });
+          await store.setSent(client, id, { reference, sender: "9520000000035", recipient });
         });
         return id;
       };
@@ -318,9 +314,9 @@ describe.skipIf(TEST_DATABASE_URL === "")("the stores of the services", () => {
           )
         ).map((m) => m.id),
       ).toEqual([resent]);
-      // Two partners may use the same reference: both are candidates, and the parties of the
+      // Two partners may get the same reference: both are candidates, and the parties of the
       // CONTRL tell them apart (correlate).
-      const other = await sent("IC000952");
+      const other = await sent("IC000952", "9520000000099");
       expect(
         (
           await as("libredi_worker", (client) =>
