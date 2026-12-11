@@ -200,7 +200,7 @@ scripts/verify-backup.sh "$saved/backup" --signer "$saved/key/sign.pub" \
 psql_smoke --command="drop table smoke_backup;"
 rm "$object"
 # As docs/backup.md says: the services that write stop during a restore.
-docker compose stop api worker connectors >/dev/null 2>&1
+docker compose stop api worker connectors sftp-gateway >/dev/null 2>&1
 scripts/restore.sh "$saved/backup" --signer "$saved/key/sign.pub" \
   --identity "$saved/key/identity.txt" --archive "$saved/archive" --yes >/dev/null ||
   fail "scripts/restore.sh failed"

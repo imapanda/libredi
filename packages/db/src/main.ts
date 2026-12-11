@@ -1,14 +1,16 @@
 #!/usr/bin/env node
 /*
  * Applies the migrations to the database of LIBREDI_DATABASE_URL, as a role that may create
- * schemas and roles (the owner of the database), then gives each service whose password is set
- * its login role (src/logins.ts): LIBREDI_API_DB_PASSWORD, LIBREDI_WORKER_DB_PASSWORD,
- * LIBREDI_CONNECTORS_DB_PASSWORD.
+ * schemas and roles (the owner of the database), creates the environments `test` and
+ * `production` when they are missing (src/environments.ts), then gives each service whose
+ * password is set its login role (src/logins.ts): LIBREDI_API_DB_PASSWORD,
+ * LIBREDI_WORKER_DB_PASSWORD, LIBREDI_CONNECTORS_DB_PASSWORD.
  *
  *   LIBREDI_DATABASE_URL=postgres://libredi:...@localhost:5432/libredi pnpm --filter @libredi/db migrate
  *
  * compose.yaml runs it as its `migrate` service, from the image of the api, before the services.
  */
+import { ensureEnvironments } from "./environments.ts";
 import { ensureLogins, LoginError, loginsFromEnv } from "./logins.ts";
 import { MigrationError, migrate } from "./migrate.ts";
 
@@ -37,6 +39,11 @@ try {
     process.stdout.write(
       `the database also has ${result.unknown.join(", ")}, from a newer release\n`,
     );
+  }
+  const environments = await ensureEnvironments(url);
+  for (const key of environments.created) process.stdout.write(`environment ${key} created\n`);
+  for (const key of environments.markedProduction) {
+    process.stdout.write(`environment ${key} marked as production, as the api treats it\n`);
   }
   await ensureLogins(url, logins);
   for (const login of logins) process.stdout.write(`login role ${login.role} ready\n`);
