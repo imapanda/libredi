@@ -108,8 +108,14 @@ Then `https://edi.example.org` serves the console, `/api` the api and `/mcp` the
 api and the MCP server answer only with an API token, apart from their health checks, and the
 console signs in with one. The plain proxy keeps listening on `127.0.0.1:8080` only, for you on
 the machine. A tunnel that terminates TLS (Cloudflare Tunnel, for example) is the other way, when
-the ports 80 and 443 cannot be opened: point it at the plain proxy, and add its host name to
-`LIBREDI_HOSTS`.
+the ports 80 and 443 cannot be opened: point it at the plain proxy, add its host name to
+`LIBREDI_HOSTS`, and, if the tunnel's end is not on this machine, its addresses to
+`LIBREDI_TRUSTED_PROXIES`, or the rate limit counts every client as the tunnel.
+
+**Before partners reach it**, go through
+[Before exposing the stack](operations.md#before-exposing-the-stack): the certificate, the TLS
+versions, HSTS, and the rate limits and timeouts of the proxy and of the api, whose defaults suit a
+first exposure and can be changed in `.env`.
 
 ### HTTPS with the `tls` profile
 
@@ -127,9 +133,10 @@ does.
   While you test, add `acme_ca https://acme-staging-v02.api.letsencrypt.org/directory` to that file
   (the staging authority has no rate limit, and browsers do not trust it), then
   `docker compose up --detach --wait proxy-tls`; remove the line when it works.
-- **HSTS** (`Strict-Transport-Security`) is not sent: a browser keeps it for months. Add it with
-  `header Strict-Transport-Security "max-age=31536000"` in a copy of `routes.caddy` once you are
-  sure.
+- **HSTS** (`Strict-Transport-Security`) is sent for a real domain, for a year
+  (`LIBREDI_HSTS_MAX_AGE` in `.env`), and never for `localhost`, where it would apply to every local
+  server of the same name. A browser keeps it until `max-age` runs out: before giving a domain up,
+  set `LIBREDI_HSTS_MAX_AGE=0` for a while.
 - **Try it without a name**: without `LIBREDI_DOMAIN`, and with the default bind, it answers
   `https://localhost` with a certificate of Caddy's own authority
   (`curl --insecure https://localhost/api/healthz`).
