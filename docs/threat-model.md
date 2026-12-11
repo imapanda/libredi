@@ -197,7 +197,7 @@ gap with the issue that tracks it. A row without a gap has none known today.
 
 | | Threat | Mitigation | Gap |
 | --- | --- | --- | --- |
-| S | Someone sends files as a partner | SFTP keys per partner (SFTPGo, #289, #292); mail only with an aligned DKIM or DMARC pass of the receiving server (#308); AS2 messages refused unless signed with the partner's certificate (ADR 13, #394, in review) | AS2 certificate management and rotation (#169), the OpenAS2 gateway itself (#168) |
+| S | Someone sends files as a partner | SFTP keys per partner (SFTPGo, #289, #292), keys only by default, an address banned after 10 refused keys or 4 unknown user names (#464); mail only with an aligned DKIM or DMARC pass of the receiving server (#308); AS2 messages refused unless signed with the partner's certificate (ADR 13, #394, in review) | AS2 certificate management and rotation (#169), the OpenAS2 gateway itself (#168) |
 | S | A partner's certificate expires or its SFTP host key changes unnoticed | Alerts before expiry and on a changed host key (#329) | |
 | T | A file is changed in transit or after receipt | AS2 signature and MIC in the MDN (ADR 13, in review); archived by SHA-256 before acknowledgement (#273), checked on every read (#229) | |
 | T | A file is processed twice (an AS2 resend, a poll that repeats) | Deduplication by SHA-256 at the intake (#273, #376); OpenAS2 does not detect duplicates, so this stays the guarantee (ADR 13) | |
@@ -205,7 +205,7 @@ gap with the issue that tracks it. A row without a gap has none known today.
 | I | A partner reads another partner's folder | One SFTPGo account per partner, limited to its folder (#289) | A test that proves it (#399) |
 | I | A file is attributed to the wrong partner, or test changes production's partners | Attributed to the partner of the endpoint, never to one named in the request (#326, #331); partners per environment (#389, in review) | |
 | I | Secrets of an endpoint leak from the database or a backup | The sealing mechanism (#301); the connection test passes secrets by reference and never reads the service's own variables (#349) | Store sealed secrets and open them only in the connectors (#397) |
-| D | Huge or endless uploads, too many connections, a file that fails on every poll | Container limits (#306) | Size, rate and quotas per partner (#398); quarantine of poison files (#275) |
+| D | Huge or endless uploads, too many connections, a file that fails on every poll | Container limits (#306); on the SFTP gateway, 20 connections at once per address, 200 in all, 10 new ones a second, idle sessions closed after 5 minutes (#464) | Size, rate and quotas per partner (#398); quarantine of poison files (#275) |
 | E | `connectors` reaches an address chosen by a user or a partner (SSRF): a webhook, a remote server, the connection test, the URL an AS2 message names for its MDN | Every outbound connection checked after resolution, internal ranges refused unless allowed, no redirects (#358); AS2 MDNs only to the configured URL (#342, ADR 13) | |
 
 ### `api`

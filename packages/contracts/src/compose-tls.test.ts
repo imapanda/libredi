@@ -60,6 +60,24 @@ describe("the tls profile of compose.yaml", () => {
     expect(text(".env.example")).toMatch(/^LIBREDI_SFTP_BIND=127\.0\.0\.1$/m);
   });
 
+  it("publishes an SFTP gateway that bans failed logins and caps connections (#464)", () => {
+    const env = (compose.services["sftp-gateway"] as Service).environment ?? {};
+    expect(env["SFTPGO_COMMON__DEFENDER__ENABLED"]).toBe("true");
+    expect(env["SFTPGO_COMMON__DEFENDER__THRESHOLD"]).toBe("${LIBREDI_SFTP_BAN_SCORE:-10}");
+    expect(env["SFTPGO_COMMON__MAX_PER_HOST_CONNECTIONS"]).toBe(
+      "${LIBREDI_SFTP_CONNECTIONS_PER_ADDRESS:-20}",
+    );
+    expect(env["SFTPGO_COMMON__MAX_TOTAL_CONNECTIONS"]).toBe("${LIBREDI_SFTP_CONNECTIONS:-200}");
+    expect(env["SFTPGO_COMMON__RATE_LIMITERS__0__AVERAGE"]).toBe("10");
+    expect(env["SFTPGO_COMMON__RATE_LIMITERS__0__PROTOCOLS"]).toBe("SSH");
+    expect(env["SFTPGO_COMMON__RATE_LIMITERS__0__GENERATE_DEFENDER_EVENTS"]).toBe("true");
+    // Keys only unless the operator says otherwise: no password to guess.
+    expect(env["SFTPGO_SFTPD__PASSWORD_AUTHENTICATION"]).toBe(
+      "${LIBREDI_SFTP_PASSWORD_LOGIN:-false}",
+    );
+    expect(env["SFTPGO_SFTPD__KEYBOARD_INTERACTIVE_AUTHENTICATION"]).toBe("false");
+  });
+
   it("answers to the domain it has a certificate for, and to no other name", () => {
     expect(tls.environment?.["LIBREDI_DOMAIN"]).toBe("${LIBREDI_DOMAIN:-localhost}");
     expect(tls.environment?.["LIBREDI_HOSTS"]).toBe(tls.environment?.["LIBREDI_DOMAIN"]);
