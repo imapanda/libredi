@@ -8,7 +8,10 @@
 # - in a .env made by an earlier version, the required settings it lacks, generated the same way
 #   (a setting it has is left as it is);
 # - the archive folder and the configuration folder, with a configuration of the connectors that
-#   has no endpoint yet (services/connectors/connectors.compose.json).
+#   has no endpoint yet (services/connectors/connectors.compose.json);
+# - for compose.monitoring.yaml (docs/monitoring.md): the configuration of Alertmanager, from
+#   infra/observability/alertmanager/alertmanager.example.yml, its data folder, and the folder that
+#   node_exporter reads the scripts' figures from.
 #
 # Run it again after an upgrade: it only adds what is missing.
 set -eu
@@ -105,5 +108,21 @@ if [ "$(id -u)" = 0 ]; then
   # The archive keeps its content's owners: only its folder is given.
   chown "$owner" "$archive"
   chown -R "$owner" "$config"
+fi
+
+# For compose.monitoring.yaml. Its data is the user's, like the archive.
+alertmanager_data=$(setting LIBREDI_ALERTMANAGER_DATA_PATH)
+alertmanager_data=${alertmanager_data:-./data/alertmanager}
+metrics=$(setting LIBREDI_METRICS_PATH)
+metrics=${metrics:-./data/metrics}
+mkdir -p "$config/alertmanager" "$alertmanager_data" "$metrics"
+if [ ! -e "$config/alertmanager/alertmanager.yml" ]; then
+  cp infra/observability/alertmanager/alertmanager.example.yml "$config/alertmanager/alertmanager.yml"
+  echo "Created $config/alertmanager/alertmanager.yml: set its receivers to use compose.monitoring.yaml (docs/monitoring.md)."
+fi
+# Its secrets, beside it, stay the user's: the folder is closed to the others.
+chmod 700 "$config/alertmanager"
+if [ "$(id -u)" = 0 ]; then
+  chown -R "$owner" "$alertmanager_data" "$config/alertmanager" "$metrics"
 fi
 echo "The archive is in $archive and the configuration in $config."
