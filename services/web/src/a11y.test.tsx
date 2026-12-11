@@ -5,6 +5,7 @@ import axe from "axe-core";
 import { describe, expect, it } from "vitest";
 import { App } from "./App.tsx";
 import { MAPPINGS_MESSAGES } from "./features/mappings/messages.ts";
+import { DETAIL_MESSAGES } from "./features/message-detail/messages.ts";
 import { LANGUAGES, type Language } from "./i18n/i18n.tsx";
 import { fakeApi } from "./test-api.ts";
 
@@ -132,6 +133,7 @@ describe.each(Object.keys(LANGUAGES) as Language[])("accessibility, %s", (langua
   });
 
   it("the detail of a message, with its file segment by segment", async () => {
+    const d = DETAIL_MESSAGES[language];
     const api = seed();
     const id = api.addMessage({ fileName: "detail.edi" }, "UNB+UNOC:3+A+B'UNZ+0+1'");
     const history = createMemoryHistory({ initialEntries: [`/messages/${id}`] });
@@ -140,6 +142,9 @@ describe.each(Object.keys(LANGUAGES) as Language[])("accessibility, %s", (langua
     await user.type(screen.getByLabelText(t["login.token"]), api.add("someone", "viewer"));
     await user.click(screen.getByRole("button", { name: t["login.submit"] }));
     await screen.findByRole("heading", { level: 1, name: "detail.edi" });
+    await screen.findByText(d["detail.event.received"]);
+    expect(await audit()).toEqual([]);
+    await user.click(screen.getByRole("tab", { name: d["detail.tab.raw"] }));
     await screen.findByRole("table", { name: t["message.raw"] });
     expect(await audit()).toEqual([]);
   });
