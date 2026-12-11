@@ -357,9 +357,9 @@ describe.skipIf(TEST_DATABASE_URL === "")("the alert sweep on PostgreSQL", () =>
           "SELECT message FROM pgmq.q_worker_schedules ORDER BY msg_id",
         )
       ).rows.map((row) => row.message);
-      expect(jobs.map((job) => [job.type, job.environment])).toEqual([
-        ["alerts.sweep", "production"],
-        ["alerts.sweep", "test"],
+      expect(jobs.map((job) => `${job.type} ${job.environment}`).sort()).toEqual([
+        "alerts.sweep production",
+        "alerts.sweep test",
       ]);
       expect(
         (await client.query("SELECT count(*)::int AS n FROM worker.run_due_schedules()")).rows[0].n,

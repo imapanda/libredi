@@ -197,6 +197,8 @@ describe.skipIf(TEST_DATABASE_URL === "")("the worker on PostgreSQL", () => {
         [environment, partner],
       )
     ).rows[0].id as string;
+    // The sweep of `test` ran when the worker started; this is the next minute.
+    await owner.query("UPDATE worker.schedules SET next_run_at = now() WHERE name = 'alerts-test'");
     const alerts = async () =>
       (await deliveries()).filter((job) => job.message.payload["endpoint"] === "alerts-mail");
     for (let i = 0; i < 100 && (await alerts()).length === 0; i++)

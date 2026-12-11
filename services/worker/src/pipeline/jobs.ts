@@ -106,6 +106,7 @@ export const scheduleJobs = new JobTypes([
   {
     type: "alerts.sweep",
     version: 1,
+    messageId: "none",
     payloadSchema: {
       type: "object",
       properties: { scheduledFor: { type: "string", format: "date-time" } },
