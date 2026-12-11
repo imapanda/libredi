@@ -92,7 +92,7 @@ E2E_SFTPGO_API_PORT=$(free_port)
 # partner's and the ERP's folders of the run), and what the worker reads: the reference flows with
 # their endpoints, and the registries of the corpus.
 config="$work/config"
-mkdir -p "$config/connectors" "$config/secrets" "$config/flows" "$config/registries" \
+mkdir -p "$config/connectors" "$config/secrets" "$config/flows" "$config/registries" "$config/alerts" \
   "$work/partner/out" "$work/partner/in" "$work/erp/in" "$work/erp/out" "$work/archive"
 cp e2e/connectors.json "$config/connectors/connectors.json"
 cp -r examples/flows/orders-to-csv "$config/flows/orders-to-csv"

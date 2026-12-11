@@ -632,6 +632,8 @@ export type AlertResult = (
   deliveryId: string,
   outcome: "delivered" | "failed",
   error: { code: string; message: string } | undefined,
+  /** The connection of the job's transaction, to record it. */
+  client: SqlClient,
 ) => Promise<void> | void;
 
 export function createEventHandler(
@@ -651,7 +653,7 @@ export function createEventHandler(
         outcome: "delivered" | "failed";
         error?: { code: string; message: string };
       };
-      await dependencies.alertResult?.(messageId, result.outcome, result.error);
+      await dependencies.alertResult?.(messageId, result.outcome, result.error, client);
       return;
     }
     const message = await store.get(client, messageId);

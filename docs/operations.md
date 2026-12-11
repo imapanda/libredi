@@ -15,8 +15,8 @@ clone, or the folder of `scripts/install.sh`).
 
 1. **The services are up**: `docker compose ps` shows every service `healthy` (below).
 2. **No message waits for a person**: in the console, *Messages*, filter on the state `failed`.
-3. **No alert is open** (once the alerts run, #276): the dashboards, or wherever the alerts are
-   sent.
+3. **No alert is open**: the emails and webhooks of the worker ([below](#alerts)), and the
+   dashboards if you run Prometheus.
 4. **During the pilot, the comparison of the day** is clean ([below](#comparing-with-the-provider-during-the-pilot)).
 5. **The backup of the night** is there, and the one of the week was checked by
    `verify-backup.sh` ([below](#backups-and-restore)); no volume is filling up
@@ -76,10 +76,71 @@ The storage and backups have alerts of their own (`LibrediStorageFilling`,
 `LibrediBackupMissing`...), fed by the scripts through node_exporter: [storage](#storage) and
 [backup alerts](backup.md#alerts).
 
-Thresholds are starting points: tune them in `alerts.yml` to your traffic. The rule that sends an
-alert by email or signed webhook, once per incident, is the `@libredi/alerts` package (#281, on
-`main`); their delivery by the connectors (#360) and their settings per environment (#336) are in
-review.
+Thresholds are starting points: tune them in `alerts.yml` to your traffic. Prometheus is optional;
+the emails and webhooks below are not.
+
+## Alerts
+
+On `main` (#420): the worker tells people when a message needs one, by email and by signed webhook,
+**once per incident and channel**, whatever the number of worker replicas. Without settings it
+tells no one, and says so at start (`no alert settings` in `docker compose logs worker`).
+
+| Alert | When |
+| --- | --- |
+| `failed` | A message is `failed` |
+| `stuck` | A message has stayed in `received`, `parsed`, `validated` or `mapped` for `stuckAfterMinutes` |
+| `missing-acknowledgement` | A message has been `delivered` for `acknowledgementWithinMinutes` and no CONTRL or MDN acknowledged it |
+
+**Set them up** in `alerts/alerts.json` of the configuration folder (`./config` by default), from
+[`alerts.example.json`](../services/worker/alerts.example.json), then restart the worker
+(`docker compose up --detach worker`):
+
+```json
+{
+  "consoleUrl": "https://edi.example.org",
+  "environments": {
+    "production": {
+      "failed": true, "stuckAfterMinutes": 60, "acknowledgementWithinMinutes": 1440,
+      "channels": [
+        { "type": "email", "to": ["edi-team@example.org"], "endpoint": "alerts-mail" },
+        { "type": "webhook", "url": "https://hooks.example.org/libredi", "endpoint": "alerts-hook" }
+      ]
+    }
+  }
+}
+```
+
+- **Each channel names an outbound endpoint of the connectors** (`connectors/connectors.json`):
+  an `smtp` endpoint for an email, a `webhook` endpoint for a webhook. The endpoint holds the
+  server, its credentials, the recipients (`to` of the SMTP endpoint: list the same addresses in
+  the channel) and the secret that signs the webhook ([connectors](connectors.md#endpoints)). Only
+  the connectors reach the Internet.
+- `null` turns an alert off (`"stuckAfterMinutes": null`); a missing setting takes its default
+  (failed: true, stuck after 60 minutes, no acknowledgement alert). The worker refuses to start on
+  a file it cannot use, and says every problem at once.
+- **How it runs**: every replica of the worker looks every 30 seconds for the schedules that are
+  due (`worker.schedules`); each minute gives one sweep per environment, which one replica takes
+  (queue `worker_schedules`), one at a time per environment. The sweep looks at the messages
+  received in the last 9 days, sends at most 100 incidents (the others the next minute, oldest
+  ids first), and records each alert in `worker.alert_sends`, in the same transaction as the job
+  that carries it to the connectors.
+- **An alert that could not be delivered** (the SMTP server refused it, the webhook answered an
+  error) is sent again 5 minutes later, up to 6 attempts while the incident lasts; the worker logs
+  `an alert was not delivered`, then, at the last, an error that it gave the alert up: check the
+  endpoint of the channel. Each alert carries the incident's id (`Libredi-Event-Id`,
+  `Idempotency-Key`), so a receiver can drop a repeat. A channel is known by its recipients or its
+  URL: changing only its `endpoint` sends nothing again.
+- **Check** what was sent:
+
+  ```bash
+  docker compose logs worker | grep -E '"alerts sent"|not delivered|no alert settings'
+  docker compose exec postgres psql -U libredi -d libredi -c "SELECT status, count(*), max(at) FROM worker.alert_sends GROUP BY status;"
+  ```
+
+The console's alert screen does not save to this file yet: the file is what the worker uses. The
+certificate and host key alerts of the connectors (#329) are in their logs and their gauge
+`libredi_connector_certificate_days_left` ([below](#a-certificate-or-a-host-key)), not in these
+emails yet.
 
 ## A queue that does not drain
 
