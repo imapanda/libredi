@@ -253,6 +253,22 @@ export const EndpointUpdate = z.strictObject({
   settings: JsonObject.optional(),
   enabled: z.boolean().optional(),
 });
+export const EndpointSecret = z.strictObject({
+  field: z.string(),
+  keyId: z.string(),
+  updatedAt: DateTime,
+});
+export const EndpointSecretList = list(EndpointSecret);
+export const NewEndpointSecret = z.strictObject({
+  value: z
+    .string()
+    .min(1)
+    .max(16_384)
+    // What is sealed is the UTF-8 bytes, and what is stored is bounded.
+    .refine((value) => Buffer.byteLength(value, "utf8") <= 16_384, {
+      message: "The secret is longer than 16384 bytes in UTF-8.",
+    }),
+});
 
 export const Mapping = z.strictObject({
   id: z.string(),
@@ -483,6 +499,8 @@ export const AuditAction = z.enum([
   "endpoint.create",
   "endpoint.update",
   "endpoint.test",
+  "endpoint-secret.set",
+  "endpoint-secret.delete",
   "mapping.create",
   "mapping.run",
   "mapping-version.create",
@@ -570,6 +588,9 @@ export const COMPONENTS = {
   EndpointList,
   NewEndpoint,
   EndpointUpdate,
+  EndpointSecret,
+  EndpointSecretList,
+  NewEndpointSecret,
   Mapping,
   MappingList,
   NewMapping,

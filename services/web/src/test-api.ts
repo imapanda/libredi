@@ -31,6 +31,12 @@ export function fakeApi() {
     /** What the connection test answers, and the queries it was called with. */
     endpointTest: { ok: true, durationMs: 10, steps: [] } as Schemas["EndpointTestResult"],
     endpointTests: [] as string[],
+    /** Sealed secrets by "environment/endpointId": what the list answers, never a value. */
+    secrets: new Map<string, Schemas["EndpointSecret"][]>(),
+    /** The PUTs of sealed secrets, as sent (the value included, so a test can check it). */
+    secretPuts: [] as { path: string; body: unknown }[],
+    /** True when the api has no master keys: every secret route answers 503. */
+    secretsUnavailable: false,
     /** What sample validation answers, and the bodies it received. */
     sampleLibrary: { registries: [], overrides: [] } as Schemas["SampleLibraryView"],
     sampleReport: undefined as Schemas["SampleValidationResult"] | undefined,
@@ -237,6 +243,38 @@ export function fakeApi() {
       if (me.role === "viewer") return problem(403, "Forbidden");
       config.samples.push(body());
       return json(200, config.sampleReport);
+    }
+    const secretRoute = /^\/environments\/(\w+)\/endpoints\/(\w+)\/secrets(?:\/([\w-]+))?$/.exec(
+      path,
+    );
+    if (secretRoute !== null) {
+      const key = `${secretRoute[1]}/${secretRoute[2]}`;
+      const field = secretRoute[3];
+      const stored = config.secrets.get(key) ?? [];
+      if (method !== "GET" && me.role !== "admin") return problem(403, "Forbidden");
+      if (config.secretsUnavailable) {
+        return json(503, {
+          type: "about:blank",
+          title: "Service Unavailable",
+          status: 503,
+          detail: "Set LIBREDI_MASTER_KEYS to store secrets.",
+        });
+      }
+      if (field === undefined && method === "GET") return json(200, { items: stored });
+      if (field !== undefined && method === "PUT") {
+        config.secretPuts.push({ path, body: body() });
+        const entry = { field, keyId: "test-1", updatedAt: "2026-11-02T09:30:00.000Z" };
+        config.secrets.set(key, [...stored.filter((s) => s.field !== field), entry]);
+        return json(200, entry);
+      }
+      if (field !== undefined && method === "DELETE") {
+        if (!stored.some((s) => s.field === field)) return problem(404, "Not Found");
+        config.secrets.set(
+          key,
+          stored.filter((s) => s.field !== field),
+        );
+        return json(204);
+      }
     }
     const endpointTest = /^\/environments\/\w+\/endpoints\/\w+\/test$/.exec(path);
     if (endpointTest !== null && method === "POST") {
