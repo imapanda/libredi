@@ -1,10 +1,14 @@
 #!/bin/sh
 # Scans the image of one service for known vulnerabilities with Grype, and fails when it holds a high
 # or critical one that a newer package fixes. Nothing is pushed or published: the image is built
-# (when it is not there yet) and read on this machine. Used by CI, on pull requests and every week
+# (when it is not there yet), or pulled when a reference is given, and read on this machine. Used by
+# CI, on pull requests (ci.yml) and every week on the published images
 # (.github/workflows/image-scan.yml), and by developers:
 #
-#   scripts/scan-image.sh api|worker|translator|mcp|web|connectors|postgres|proxy
+#   scripts/scan-image.sh api|worker|translator|mcp|web|connectors|postgres|proxy [<image>]
+#
+# <image> is a published image to pull and scan instead of a local build, for example
+# ghcr.io/imapanda/libredi-api:edge.
 #
 # The image is the one that scripts/smoke-image.sh builds and tests (libredi/<service>:smoke), so
 # that CI scans what it has just run; the PostgreSQL image of infra/postgres and the reverse proxy
@@ -26,7 +30,9 @@ GRYPE_SHA256_LINUX_ARM64=819e5be3d9516432fedb7b6b56df7306c3a16607606dfc05826eefb
 GRYPE_SHA256_DARWIN_AMD64=8063aef11b52e6da342068aa6980e92f40b28849eff990c8375a0a8e6b6dfbc5
 GRYPE_SHA256_DARWIN_ARM64=8bbb3c01695d1e954875cf9f7403c5d3cdb652caf763867955fad520e3cd6c00
 
-service=${1:?usage: scripts/scan-image.sh api|worker|translator|mcp|web|connectors|postgres|proxy}
+usage="usage: scripts/scan-image.sh api|worker|translator|mcp|web|connectors|postgres|proxy [<image>]"
+service=${1:?$usage}
+published=${2:-}
 root=$(cd "$(dirname "$0")/.." && pwd)
 
 case "$service" in
@@ -46,8 +52,18 @@ for tool in docker jq curl; do
   }
 done
 
+if [ -n "$published" ]; then
+  # A registry, a repository and a tag or a digest: nothing that a shell or Grype would read as more.
+  case "$published" in
+    *[!A-Za-z0-9./_:@-]* | -* | "")
+      echo "scan-image: '$published' is not an image reference" >&2
+      exit 2
+      ;;
+  esac
+  tag=$published
+  docker pull --quiet "$tag" >/dev/null
 # The image that the smoke test built, or else the same build.
-if ! docker image inspect "$tag" >/dev/null 2>&1; then
+elif ! docker image inspect "$tag" >/dev/null 2>&1; then
   case "$service" in
     connectors) docker build --tag "$tag" "$root/services/connectors" ;;
     postgres) docker build --tag "$tag" "$root/infra/postgres" ;;
@@ -101,7 +117,7 @@ GRYPE_CHECK_FOR_APP_UPDATE=false "$grype" "docker:$tag" --output json --file "$f
 fixable='[.matches[] | select((.vulnerability.severity == "High" or .vulnerability.severity == "Critical") and .vulnerability.fix.state == "fixed")]'
 to_fix=$(jq "$fixable | length" "$findings")
 {
-  echo "### Image libredi/$service"
+  echo "### Image ${published:-libredi/$service}"
   echo
   echo "Scanned with Grype $GRYPE_VERSION, database of $(jq -r '.descriptor.db.status.built // "unknown"' "$findings" | cut -c 1-10)."
   echo
