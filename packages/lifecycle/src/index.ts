@@ -1,5 +1,6 @@
 export {
   canMove,
+  type ErrorIssue,
   FINAL_STATES,
   IllegalTransitionError,
   isState,
