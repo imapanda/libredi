@@ -84,6 +84,8 @@ Under `/api` behind the proxy. *Public* operations need no token.
 | `receiveArchivedMessage` | `POST /messages/archived` | operator | The one of the body (403 when the token does not have it) |
 | `getMessage` | `GET /messages/{id}` | viewer | The message's: 404 when the token does not have it |
 | `getMessageContent` | `GET /messages/{id}/content` | viewer | The message's: 404 when the token does not have it |
+| `getMessageHistory` | `GET /messages/{id}/history` | viewer | The message's: 404 when the token does not have it |
+| `getMessageFile` | `GET /messages/{id}/files/{sha256}` | viewer | The message's: 404 when the token does not have it |
 | `listAuditEntries` | `GET /audit` | admin | A filter. The entries of the token's environments, those of the tokens whose environments it has, and those of none (mappings); an MCP read by id, which names no environment, only for a token of every environment |
 | `getAlertSettings` | `GET /environments/{environment}/alert-settings` | viewer | The one of the path |
 | `saveAlertSettings` | `PUT /environments/{environment}/alert-settings` | admin | The one of the path |

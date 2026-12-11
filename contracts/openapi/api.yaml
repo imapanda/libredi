@@ -1111,6 +1111,7 @@ paths:
         replay it (newest first). A message of an environment the token does not have is not
         found.
       x-libredi-role: viewer
+      x-libredi-environment-scope: "The message's: 404 when the token does not have it."
       parameters:
         - name: id
           in: path
@@ -1137,6 +1138,7 @@ paths:
         Only the files the history of the message names are served: any other SHA-256 is not
         found.
       x-libredi-role: viewer
+      x-libredi-environment-scope: "The message's: 404 when the token does not have it."
       parameters:
         - name: id
           in: path

@@ -1611,6 +1611,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "summary": "Read what happened to a message",
         "description": "What the worker recorded since the message was received: every move between states\n(oldest first, with the component, the flow, the mapping versions and, for a move to\n`failed`, the error as it was then), the current error with the positions in the file of\nthe first problems, the documents of the file in their two forms (the EDIFACT message as\na tree and the canonical document), the outputs and their files, and the messages that\nreplay it (newest first). A message of an environment the token does not have is not\nfound.\n",
         "x-libredi-role": "viewer",
+        "x-libredi-environment-scope": "The message's: 404 when the token does not have it.",
         "parameters": [
           {
             "name": "id",
@@ -1647,6 +1648,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "summary": "Read a document or an output file of a message",
         "description": "The bytes of one form of a document of the message (a JSON tree or canonical document) or\nof a file of one of its outputs, from the archive, under the name it is downloaded with.\nOnly the files the history of the message names are served: any other SHA-256 is not\nfound.\n",
         "x-libredi-role": "viewer",
+        "x-libredi-environment-scope": "The message's: 404 when the token does not have it.",
         "parameters": [
           {
             "name": "id",
