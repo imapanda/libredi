@@ -15,6 +15,7 @@ export {
   type Delivery,
   deadLetterQueue,
   type Outcome,
+  type OutcomeError,
   PermanentError,
   type ProcessOptions,
   processJobs,

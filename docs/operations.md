@@ -15,8 +15,8 @@ clone, or the folder of `scripts/install.sh`).
 
 1. **The services are up**: `docker compose ps` shows every service `healthy` (below).
 2. **No message waits for a person**: in the console, *Messages*, filter on the state `failed`.
-3. **No alert is open** (once the alerts run, #276): the dashboards, or wherever the alerts are
-   sent.
+3. **No alert is open**: the emails and webhooks of the worker ([below](#alerts)), and the
+   dashboards if you run Prometheus.
 4. **During the pilot, the comparison of the day** is clean ([below](#comparing-with-the-provider-during-the-pilot)).
 5. **The backup of the night** is there, and the one of the week was checked by
    `verify-backup.sh` ([below](#backups-and-restore)); no volume is filling up
@@ -25,7 +25,7 @@ clone, or the folder of `scripts/install.sh`).
 ## Before exposing the stack
 
 On `main` since #396. The stack listens on `127.0.0.1` until you publish it, with the `tls`
-profile or a front of your own ([install](install.md#reaching-it-from-another-machine)). Before
+profile or a front of your own ([install](install.md#dns-and-https)). Before
 partners or the Internet reach it, check these, on the machine itself:
 
 ```bash
@@ -114,6 +114,13 @@ docker compose logs -f worker connectors            # follow several
   docker compose logs --no-log-prefix api connectors | grep 01900000-0000-7000-8000-000000000042
   ```
 
+- **Logs are customer data** ([ADR 14](adr/0014-what-errors-logs-and-alerts-quote.md)): they name
+  partners and messages. An error is logged by its name, code and position; its text, which can
+  quote the file, is in the console. Compose keeps at most five files of 20 MB per container (of
+  10 MB for the proxies); ship them elsewhere only to a place kept as safely, and no longer than
+  the messages.
+  `LOG_LEVEL=debug` adds the text of errors: turn it on to find a bug, and off after.
+
 - Since #277, every line of every service that handles a message carries its
   `messageId` and the trace id (`traceparent`) that follows it across services, so one `grep`
   gives the whole path of a message.
@@ -148,10 +155,71 @@ The storage and backups have alerts of their own (`LibrediStorageFilling`,
 `LibrediBackupMissing`...), fed by the scripts through node_exporter: [storage](#storage) and
 [backup alerts](backup.md#alerts).
 
-Thresholds are starting points: tune them in `alerts.yml` to your traffic. The rule that sends an
-alert by email or signed webhook, once per incident, is the `@libredi/alerts` package (#281, on
-`main`); their delivery by the connectors (#360) and their settings per environment (#336) are in
-review.
+Thresholds are starting points: tune them in `alerts.yml` to your traffic. Prometheus is optional;
+the emails and webhooks below are not.
+
+## Alerts
+
+On `main` (#420): the worker tells people when a message needs one, by email and by signed webhook,
+**once per incident and channel**, whatever the number of worker replicas. Without settings it
+tells no one, and says so at start (`no alert settings` in `docker compose logs worker`).
+
+| Alert | When |
+| --- | --- |
+| `failed` | A message is `failed` |
+| `stuck` | A message has stayed in `received`, `parsed`, `validated` or `mapped` for `stuckAfterMinutes` |
+| `missing-acknowledgement` | A message has been `delivered` for `acknowledgementWithinMinutes` and no CONTRL or MDN acknowledged it |
+
+**Set them up** in `alerts/alerts.json` of the configuration folder (`./config` by default), from
+[`alerts.example.json`](../services/worker/alerts.example.json), then restart the worker
+(`docker compose up --detach worker`):
+
+```json
+{
+  "consoleUrl": "https://edi.example.org",
+  "environments": {
+    "production": {
+      "failed": true, "stuckAfterMinutes": 60, "acknowledgementWithinMinutes": 1440,
+      "channels": [
+        { "type": "email", "to": ["edi-team@example.org"], "endpoint": "alerts-mail" },
+        { "type": "webhook", "url": "https://hooks.example.org/libredi", "endpoint": "alerts-hook" }
+      ]
+    }
+  }
+}
+```
+
+- **Each channel names an outbound endpoint of the connectors** (`connectors/connectors.json`):
+  an `smtp` endpoint for an email, a `webhook` endpoint for a webhook. The endpoint holds the
+  server, its credentials, the recipients (`to` of the SMTP endpoint: list the same addresses in
+  the channel) and the secret that signs the webhook ([connectors](connectors.md#endpoints)). Only
+  the connectors reach the Internet.
+- `null` turns an alert off (`"stuckAfterMinutes": null`); a missing setting takes its default
+  (failed: true, stuck after 60 minutes, no acknowledgement alert). The worker refuses to start on
+  a file it cannot use, and says every problem at once.
+- **How it runs**: every replica of the worker looks every 30 seconds for the schedules that are
+  due (`worker.schedules`); each minute gives one sweep per environment, which one replica takes
+  (queue `worker_schedules`), one at a time per environment. The sweep looks at the messages
+  received in the last 9 days, sends at most 100 incidents (the others the next minute, oldest
+  ids first), and records each alert in `worker.alert_sends`, in the same transaction as the job
+  that carries it to the connectors.
+- **An alert that could not be delivered** (the SMTP server refused it, the webhook answered an
+  error) is sent again 5 minutes later, up to 6 attempts while the incident lasts; the worker logs
+  `an alert was not delivered`, then, at the last, an error that it gave the alert up: check the
+  endpoint of the channel. Each alert carries the incident's id (`Libredi-Event-Id`,
+  `Idempotency-Key`), so a receiver can drop a repeat. A channel is known by its recipients or its
+  URL: changing only its `endpoint` sends nothing again.
+- **Check** what was sent:
+
+  ```bash
+  docker compose logs worker | grep -E '"alerts sent"|not delivered|no alert settings'
+  docker compose exec postgres psql -U libredi -d libredi -c "SELECT status, count(*), max(at) FROM worker.alert_sends GROUP BY status;"
+  ```
+
+The console's alert screen does not save to this file yet: the file is what the worker uses. The
+certificate and host key alerts of the connectors (#329) are in their logs and their gauge
+`libredi_connector_certificate_days_left` ([below](#a-certificate-or-a-host-key)), not in these
+emails yet.
 
 ## A queue that does not drain
 
@@ -375,10 +443,9 @@ the gauge `libredi_connector_certificate_days_left{endpoint}` shows the days lef
 
 ## API tokens
 
-On `main` (#264). Roles: viewer, operator, admin. A token expires after 90 days unless asked
-otherwise (up to 3,650). Tokens are kept in memory until the PostgreSQL storage (#327, in review):
-**restarting the api forgets every token** but the bootstrap one of `.env`, which works again for
-24 hours. Until then, run one api replica and recreate the tokens after a restart.
+Roles: viewer, operator, admin. A token expires after 90 days unless asked otherwise (up to
+3,650), and acts on `test` only unless it is given `production` too. Tokens are kept in PostgreSQL,
+so a restart keeps them.
 
 **Rotate a token**: create the new one, give it to its user or program, then revoke the old one.
 
@@ -403,21 +470,45 @@ grep LIBREDI_ADMIN_TOKEN .env
 
 ## The master key of the secrets
 
-On `main` (#301, the `@libredi/secrets` package): endpoint passwords and keys are sealed with
-envelope encryption under master keys given in `LIBREDI_MASTER_KEYS`, as `id:base64key` pairs
-separated by commas, the first one current. Storing sealed values, and sealing and opening them in
-the services, come next (#147).
+On `main` (#301, #397): endpoint passwords, private keys and webhook secrets are stored sealed,
+with envelope encryption under the master keys of `LIBREDI_MASTER_KEYS` (`id:base64key` pairs
+separated by commas, the first one current), which the api and the connectors read.
+`scripts/init-env.sh` puts a first key in `.env`. The api seals what an admin stores and cannot
+read it back; only the connectors open a value, when they start.
 
-- **A new key**: `openssl rand -base64 32`, with an id that says when, such as `2030-12`.
+- **Store a secret**: on the console's *Endpoints* page (*Secrets*), or with the api (the value is
+  in this request only; no answer, log or audit entry shows it). The endpoint's settings, and its
+  entry in the connectors' configuration (with the endpoint's `id`), name it as
+  `{"stored": "password"}`. Restart the connectors to use a new value:
+
+  ```bash
+  curl -s -X PUT -H "Authorization: Bearer $ADMIN_TOKEN" -H 'content-type: application/json' \
+    -d '{"value":"<the password>"}' \
+    http://127.0.0.1:8080/api/environments/test/endpoints/<id>/secrets/password
+  docker compose restart connectors
+  ```
+
+- **A new key**: `head -c 32 /dev/urandom | base64` (or `openssl rand -base64 32`), with an id
+  that says when, such as `2030-12`.
 - **Rotation**:
   1. Put the new key first and keep the old ones after it:
      `LIBREDI_MASTER_KEYS=2030-12:<new>,2030-06:<old>`. Values sealed before still open.
-  2. Restart the services that use secrets (`docker compose up --detach api connectors`).
-  3. Seal every stored value again under the new key (`rewrap`); the command belongs to the api
-     and comes with the storage of sealed values (#147).
-  4. Remove the old key from `LIBREDI_MASTER_KEYS` only then, and restart again.
+  2. Restart the services that use them: `docker compose up --detach api connectors`.
+  3. Seal every stored value again under the new key, with the connectors' own configuration
+     (the `CONNECTORS_CONFIG` and its file that your Compose override gives the service, for its
+     `database`): `docker compose run --rm connectors rewrap-secrets`. It says how many it
+     rewrapped, and names any that does not open (exit code 1); a value an admin changed
+     meanwhile is kept, already under the new key. Run it again until it rewraps nothing.
+  4. Check that no value names the old key: the *Secrets* panel (or
+     `GET .../endpoints/<id>/secrets`) gives the key of each. Then remove the old key from
+     `LIBREDI_MASTER_KEYS` and restart again.
 - **The keys are in `.env`, not in the backups**: a backup without its keys cannot open its
-  secrets. Keep them apart from the backups, as safely.
+  secrets. Keep them apart from the backups, as safely. A lost key means storing every secret
+  again.
+- **Without keys** the api answers 503 to storing a secret, and the connectors stop at start-up
+  if an endpoint names a stored secret. So do they when an endpoint of their configuration names a
+  secret that was never stored or was removed: store it before naming it, and remove a secret
+  only once the configuration no longer names it.
 
 ## Comparing with the provider during the pilot
 
