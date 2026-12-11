@@ -192,6 +192,13 @@ services:
         read_only: true
         bind:
           create_host_path: false
+      # alerts.json: who is told of a failed, stuck or unacknowledged message (docs/operations.md).
+      - type: bind
+        source: ${LIBREDI_CONFIG_PATH:-./config}/alerts
+        target: /etc/libredi/alerts
+        read_only: true
+        bind:
+          create_host_path: false
     depends_on:
       migrate:
         condition: service_completed_successfully
