@@ -88,10 +88,13 @@ export interface WorkerMessage {
   readonly mappingVersionIds?: readonly string[];
 }
 
+/** The id of a row of api.mapping_versions. */
+const VERSION_ID = /^[1-9][0-9]{0,18}$/;
+
 /** The mapping versions of a move: ids of api.mapping_versions, or kept as detail when they are not. */
 function configuration(transition: TransitionRecord) {
   const ids = transition.configuration?.mappingVersionIds ?? [];
-  const numeric = ids.every((id) => /^[1-9][0-9]{0,18}$/.test(id));
+  const numeric = ids.every((id) => VERSION_ID.test(id));
   // The error stays in the history, without its issues: the message keeps those in its own error.
   const error =
     transition.error === undefined
@@ -198,21 +201,28 @@ export class PgMessageStore {
     ]);
   }
 
-  /** The output of the message, once. */
+  /**
+   * The output of the message, once, with the mapping versions that made it (ids of
+   * api.mapping_versions; none are recorded when one is not such an id).
+   */
   async setOutputs(
     client: SqlClient,
     id: string,
     outputs: readonly OutputFileRecord[],
+    mappingVersionIds?: readonly string[],
   ): Promise<boolean> {
     const files = outputs.map((file) => ({
       sha256: file.sha256,
       fileName: file.name,
       ...(file.size === undefined ? {} : { size: file.size }),
     }));
+    const versions = mappingVersionIds?.every((v) => VERSION_ID.test(v))
+      ? [...mappingVersionIds]
+      : null;
     const [row] = (
       await client.query<{ recorded: boolean }>(
-        "SELECT api.worker_record_output($1, NULL, $2::jsonb) AS recorded",
-        [id, JSON.stringify(files)],
+        "SELECT api.worker_record_output($1, $2::bigint[], $3::jsonb) AS recorded",
+        [id, versions, JSON.stringify(files)],
       )
     ).rows;
     return row?.recorded === true;

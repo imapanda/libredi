@@ -6,6 +6,9 @@ import {
   type Archive,
   type DocumentRecord,
   type Flow,
+  type FlowMapping,
+  FlowNotConfigured,
+  type FlowRequest,
   type Flows,
   MappingFailed,
   type MessageStore,
@@ -117,23 +120,47 @@ export class MemoryMessageStore implements MessageStore {
     );
   }
 
-  async setOutputs(_client: unknown, id: string, outputs: readonly OutputFile[]): Promise<boolean> {
+  /** The mapping versions each output was recorded with. */
+  readonly outputVersions = new Map<string, readonly string[] | undefined>();
+
+  async setOutputs(
+    _client: unknown,
+    id: string,
+    outputs: readonly OutputFile[],
+    mappingVersionIds?: readonly string[],
+  ): Promise<boolean> {
     const message = this.messages.get(id);
     if (message === undefined || message.outputs !== undefined) return false;
     this.messages.set(id, { ...message, outputs });
+    this.outputVersions.set(id, mappingVersionIds);
     return true;
   }
 }
 
+/**
+ * Flows in memory, and the mapping versions a replay may choose, by id: a replay's versions run
+ * instead of the flow's, as api.worker_flow gives them.
+ */
 export class MemoryFlows implements Flows {
   readonly #flows: Map<string, Flow>;
+  readonly #versions: ReadonlyMap<string, FlowMapping>;
 
-  constructor(flows: readonly Flow[]) {
+  constructor(flows: readonly Flow[], versions: ReadonlyMap<string, FlowMapping> = new Map()) {
     this.#flows = new Map(flows.map((flow) => [flow.id, flow]));
+    this.#versions = versions;
   }
 
-  async get(id: string): Promise<Flow | undefined> {
-    return this.#flows.get(id);
+  async get(id: string, request?: FlowRequest): Promise<Flow | undefined> {
+    const flow = this.#flows.get(id);
+    const chosen = request?.mappingVersionIds;
+    if (flow === undefined || chosen === undefined) return flow;
+    const mappings = chosen.map((versionId) => {
+      const found = this.#versions.get(versionId);
+      if (found === undefined)
+        throw new FlowNotConfigured(`Mapping version ${versionId} does not exist.`);
+      return found;
+    });
+    return { ...flow, mappings } as Flow;
   }
 }
 

@@ -146,8 +146,9 @@ To update: `git pull`, `scripts/init-env.sh` (it adds the settings a new version
   [backup and restore](backup.md)).
 - **The configuration**, `LIBREDI_CONFIG_PATH` (`./config`), read-only for the services:
   `connectors/connectors.json` and `secrets/` for the connectors
-  ([connectors](connectors.md#in-compose)); `flows/` and `registries/` for the worker, with
-  `LIBREDI_FLOW_FOLDERS` mapping the id of each flow to its folder (`1=orders-to-csv`).
+  ([connectors](connectors.md#in-compose)); `registries/` for the worker. The flows are not
+  files: the worker runs those the api stores, which you create in the console or import with
+  `libredi flow import` ([partner onboarding](partner-onboarding.md)).
 
 At each `docker compose up`, the one-shot `migrate` service runs first: it applies the missing
 migrations, then creates the login role of each service (`libredi_api_login`...) or sets its

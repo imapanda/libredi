@@ -131,30 +131,34 @@ the validator on the EDIFACT side. The reference flows of `examples/flows` show 
 
 ## 7. Put it in test, and promote it
 
-An administrator adds the mapping to the api, as a new mapping or a new version of one. The api
-takes the document as JSON, checks it against the mapping contract and compiles its expressions:
+The worker runs the flows the api stores, in each environment, never files (#452). In test:
 
-```bash
-curl -s -H "Authorization: Bearer $ADMIN_TOKEN" -H 'content-type: application/json' \
-  -d '{"name":"retailer orders"}' http://127.0.0.1:8080/api/mappings          # once: its id
-pnpm --silent --filter @libredi/cli exec node --input-type=module -e "import {readFileSync} from 'node:fs'; import {parse} from 'yaml'; process.stdout.write(JSON.stringify({document: parse(readFileSync(process.argv[1], 'utf8'))}))" "$PWD/mappings/retailer-orders.mapping.yaml" > version.json
-curl -s -H "Authorization: Bearer $ADMIN_TOKEN" -H 'content-type: application/json' \
-  -d @version.json http://127.0.0.1:8080/api/mappings/<id>/versions         # a draft version
-```
+1. **Partners**, in the console: the partner and its identifiers.
+2. **Endpoints**, in the console: how its files come and go, secrets by name only, and the endpoint
+   the worker delivers to (the ERP's folder for an inbound flow, the partner's for an outbound one).
+   Their names are those of the connectors' endpoints.
+3. **Import the flow**: an administrator imports the flow file, its mappings and its ERP format
+   through the api. Each mapping becomes a new version, unless one has the same document; the flow
+   of the same partner and message is updated, or created. `--acknowledgements <endpoint>` sends
+   the CONTRLs the partner asks for to that endpoint:
 
-Then, in the console:
+   ```bash
+   LIBREDI_API_TOKEN=$ADMIN_TOKEN pnpm --filter @libredi/cli libredi flow import \
+     "$PWD/flows/retailer-orders/flow.yaml" --api http://127.0.0.1:8080/api \
+     --partner 'Sample Retail' --source retailer-sftp --destination erp-orders
+   ```
 
-1. **Partners**: the partner and its identifiers.
-2. **Endpoints**, in test: how its files come and go, secrets by name only.
-3. **Flows**, in test: *New flow*, with the partner, the message, the endpoints and the mapping at
-   its new version. Run test files through it.
-4. **Promote**: *Review and promote* shows the differences with production, field by field, and
+   The ERP format and the envelope go into the flow's settings
+   ([contracts/flow](../contracts/flow/README.md#in-the-database)). The console does not edit them
+   yet: a flow made with *New flow* alone fails its messages with `FLOW_NOT_CONFIGURED` until the
+   file is imported.
+4. **Flows**, in the console: run test files through the flow. A test flow runs its current
+   versions, drafts included; a new version runs from the next message, without a restart.
+5. **Promote**: *Review and promote* shows the differences with production, field by field, and
    runs the checks. The promotion is refused, and nothing changes, while a fixture fails or a field
-   has low confidence; once it passes, production uses the flow and its mapping versions are
-   frozen.
-
-The worker that processes messages through the flow is in review (#316, #319): until it is merged,
-the files of the flow are received and archived, and the chain runs with `libredi convert`.
+   has low confidence; once it passes, its mapping versions are frozen and production runs them.
+   Production never runs a draft: a message of a flow whose chain holds one fails with
+   `FLOW_NOT_CONFIGURED`.
 
 ## 8. Compare with the provider during the pilot
 

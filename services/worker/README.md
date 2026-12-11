@@ -11,8 +11,6 @@ check and stops cleanly; with a database (below) it runs the pipeline of `src/pi
 | `LIBREDI_DATABASE_URL` | none | PostgreSQL with the schema of [`packages/db`](../../packages/db/README.md), as a login role member of `libredi_worker`. Without it the worker takes no job (its queues are in PostgreSQL) and says so; it only answers its health check |
 | `LIBREDI_TRANSLATOR_URL` | none | The translator service (#254). Without it, mappings run in the worker's process (`LocalTranslator`), with a warning |
 | `LIBREDI_ARCHIVE_DIR` | `/var/lib/libredi/archive` | The archive folder shared with the api and the connectors (the layout of #229 and of the Go connectors) |
-| `LIBREDI_FLOWS_DIR` | `/etc/libredi/flows` | One folder per flow, as `libredi convert` reads it (`flow.yaml`, its mappings and format), with a `deliver.yaml`: `endpoint` (the connectors' outbound endpoint) and, inbound, `acknowledgements.endpoint` |
-| `LIBREDI_FLOW_FOLDERS` | none | Database flow ids to flow folders: `1=orders-to-csv,2=csv-to-desadv`, until the api serves flows (#82) |
 | `LIBREDI_REGISTRIES_DIR` | none | The registries (JSON) of the EDIFACT directories the flows read and write |
 | `LIBREDI_WORKER_CONCURRENCY` | 4 | Jobs of the pipeline handled at the same time (ADR 12): as many consumers of `messages`, each with its own connection and heartbeat connection |
 | `LIBREDI_WORKER_BATCH` | 1 | Jobs each consumer reads at once; more than one leases jobs that wait behind the one in hand |
@@ -27,8 +25,30 @@ stops the process, to be restarted. The queues are created by the migration `001
 `src/runtime/runtime.test.ts` runs it on PostgreSQL (`scripts/test-database.sh`), as a login role
 of `libredi_worker`: an ORDERS recorded as the api's intake records it goes to `mapped` with one
 `transport.deliver` whose archived CSV is the reference flow's, then to `delivered` on the
-connectors' `transport.result`, every transition recorded under the worker's login role, and the
+connectors' `transport.result`, every transition recorded under the worker's login role; a new
+mapping version runs at the next message without a restart; production refuses a draft; and the
 worker stops cleanly.
+
+## The flows it runs
+
+The worker runs the flows the api stores (#452), never files: the flow of each message in its
+environment, read through `api.worker_flow` (migration `0019`) on the connection of the job, with
+its mapping versions in order and the names of its endpoints. What the columns of a flow do not
+say is in its `settings` ([contracts/flow](../../contracts/flow/README.md#in-the-database)): the
+ERP format, the envelope of an outbound flow, the endpoint of the CONTRLs. The ERP files go to its
+destination endpoint.
+
+| Rule | Why |
+| --- | --- |
+| A message runs the flow's mapping versions as they are when each step runs; the move to `mapped` and the output record their ids | The history says which versions produced the output |
+| A replay runs the versions recorded on it when it was replayed (`replay_mapping_version_ids`), not those of the flow | An operator who replays with a fixed version gets that version |
+| Production runs no draft: a flow whose chain holds one fails its messages | Only a promotion, after the fixtures pass, freezes versions for production |
+| A flow that cannot run fails the message with `FLOW_NOT_CONFIGURED` and the reason, from the step it was at | A configuration error is visible in the console, and fixed by a person; no dead letter |
+| Flows are kept in memory, and forgotten when the configuration changes | A trigger notifies `libredi_configuration` on each change (migration `0019`); each worker listens on a connection of its own. A flow is read again once it is a minute old in any case: a notification lost while the listener reconnected, or data a restore loaded, take effect within a minute |
+
+`LIBREDI_FLOWS_DIR` and `LIBREDI_FLOW_FOLDERS`, which earlier versions read, are ignored, with a
+warning at start: import those folders with `libredi flow import`
+([upgrades](../../docs/upgrades.md)).
 
 ## The pipeline of an inbound message
 

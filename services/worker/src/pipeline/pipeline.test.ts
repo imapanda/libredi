@@ -20,6 +20,10 @@ import {
   createPipeline,
   DELIVER_QUEUE,
   deliverJobs,
+  type Flow,
+  FlowNotConfigured,
+  type FlowRequest,
+  type Flows,
   type InboundFlow,
   LocalTranslator,
   MESSAGES_QUEUE,
@@ -86,7 +90,7 @@ async function receive(path: string): Promise<string> {
 /** Runs the worker until the messages queue is empty; returns every outcome. */
 async function work(
   translator: Translator = new LocalTranslator(archive),
-  flows = new MemoryFlows([flow]),
+  flows: Flows = new MemoryFlows([flow]),
   chainSteps = false, // one job per step, as most tests here count them
 ) {
   const handler = createPipeline({ store, archive, translator, flows, chainSteps });
@@ -419,6 +423,130 @@ describe("the pipeline of the worker", () => {
         "validated>failed",
       ]);
       expect(await deliveries()).toEqual([]);
+    });
+  });
+});
+
+describe("the flow of a message, as the api stores it (#452)", () => {
+  /** The translator, telling which mapping versions it ran. */
+  class Recording extends LocalTranslator {
+    readonly ran: string[] = [];
+    override runMapping(mapping: Mapping, inputSha256: string): Promise<string> {
+      const { versionId, name, version } = mapping as Mapping & {
+        versionId?: string;
+        name: string;
+        version: number;
+      };
+      this.ran.push(versionId ?? `${name}@${version}`);
+      return super.runMapping(mapping, inputSha256);
+    }
+  }
+
+  it("fails a message whose flow does not exist with FLOW_NOT_CONFIGURED, instead of a dead letter", async () => {
+    const id = await receive("examples/flows/orders-to-csv/fixtures/po-0100.edi");
+    const outcomes = await work(undefined, new MemoryFlows([]));
+    expect(outcomes.map((outcome) => outcome.result)).toEqual(["done"]);
+    expect(store.messages.get(id)).toMatchObject({
+      state: "failed",
+    });
+    const [transition] = store.transitions.get(id) ?? [];
+    expect(transition).toMatchObject({
+      from: "received",
+      to: "failed",
+      error: { code: "FLOW_NOT_CONFIGURED", message: "Flow orders-to-csv does not exist." },
+    });
+    expect(await deliveries()).toEqual([]);
+  });
+
+  it("fails it from the step it is at when the flow can no longer run, and retries nothing", async () => {
+    const id = await receive("examples/flows/orders-to-csv/fixtures/po-0100.edi");
+    let calls = 0;
+    const flows = {
+      async get(): Promise<Flow | undefined> {
+        calls++;
+        if (calls > 1) throw new FlowNotConfigured("Flow orders-to-csv: it has no ERP format.");
+        return flow;
+      },
+    };
+    const outcomes = await work(undefined, flows);
+    expect(outcomes.map((outcome) => outcome.result)).toEqual(["done", "done"]);
+    expect(store.transitions.get(id)?.map((t) => `${t.from}>${t.to}`)).toEqual([
+      "received>parsed",
+      "parsed>validated",
+      "validated>failed",
+    ]);
+    expect(store.messages.get(id)?.state).toBe("failed");
+    expect(store.transitions.get(id)?.at(-1)?.error).toEqual({
+      code: "FLOW_NOT_CONFIGURED",
+      message: "Flow orders-to-csv: it has no ERP format.",
+    });
+  });
+
+  it("retries a step when the flow cannot be read, without failing the message", async () => {
+    const id = await receive("examples/flows/orders-to-csv/fixtures/po-0100.edi");
+    const flows = {
+      async get(): Promise<Flow | undefined> {
+        throw new Error("the connection was lost");
+      },
+    };
+    const outcomes = await work(undefined, flows);
+    expect(outcomes.map((outcome) => outcome.result)).toEqual(["retry"]);
+    expect(store.messages.get(id)?.state).toBe("received");
+  });
+
+  it("records the ids of the mapping versions that mapped the message, on its history and its output", async () => {
+    const [mapping] = flow.mappings;
+    flow = await ordersFlow([{ ...(mapping as InboundFlow["mappings"][number]), versionId: "41" }]);
+    const id = await receive("examples/flows/orders-to-csv/fixtures/po-0100.edi");
+    const translator = new Recording(archive);
+    await work(translator, new MemoryFlows([flow]), true);
+    expect(translator.ran).toEqual(["41"]);
+    const mapped = store.transitions.get(id)?.find((t) => t.to === "mapped");
+    expect(mapped?.configuration).toEqual({ flowId: "orders-to-csv", mappingVersionIds: ["41"] });
+    expect(store.outputVersions.get(id)).toEqual(["41"]);
+  });
+
+  it("runs a replay with the mapping versions recorded on it, not those of the flow", async () => {
+    const [mapping] = flow.mappings as InboundFlow["mappings"];
+    flow = await ordersFlow([{ ...(mapping as InboundFlow["mappings"][number]), versionId: "41" }]);
+    const chosen = { ...(mapping as InboundFlow["mappings"][number]), version: 2, versionId: "42" };
+    const flows = new MemoryFlows([flow], new Map([["42", chosen]]));
+    const asked: (FlowRequest | undefined)[] = [];
+    const spy = {
+      get: (flowId: string, request?: FlowRequest) => {
+        asked.push(request);
+        return flows.get(flowId, request);
+      },
+    };
+    const id = await receive("examples/flows/orders-to-csv/fixtures/po-0100.edi");
+    const message = store.messages.get(id);
+    store.messages.set(id, {
+      ...(message as NonNullable<typeof message>),
+      mappingVersionIds: ["42"],
+    });
+    const translator = new Recording(archive);
+    await work(translator, spy, true);
+    expect(translator.ran).toEqual(["42"]);
+    expect(asked.every((request) => request?.mappingVersionIds?.join() === "42")).toBe(true);
+    expect(store.transitions.get(id)?.find((t) => t.to === "mapped")?.configuration).toEqual({
+      flowId: "orders-to-csv",
+      mappingVersionIds: ["42"],
+    });
+    expect(store.outputVersions.get(id)).toEqual(["42"]);
+    expect(await deliveries()).toHaveLength(1);
+  });
+
+  it("fails a replay whose chosen version does not exist", async () => {
+    const id = await receive("examples/flows/orders-to-csv/fixtures/po-0100.edi");
+    const message = store.messages.get(id);
+    store.messages.set(id, {
+      ...(message as NonNullable<typeof message>),
+      mappingVersionIds: ["99"],
+    });
+    await work(undefined, new MemoryFlows([flow]), true);
+    expect(store.transitions.get(id)?.at(-1)).toMatchObject({
+      to: "failed",
+      error: { code: "FLOW_NOT_CONFIGURED", message: "Mapping version 99 does not exist." },
     });
   });
 });
