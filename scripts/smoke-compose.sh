@@ -1,7 +1,8 @@
 #!/bin/sh
 # Starts the whole stack with three workers and checks the acceptance criteria:
 # everything healthy, no service port on the host, routes through the proxy, network
-# isolation, pgmq working, the services on PostgreSQL with their login roles, a backup restored.
+# isolation, pgmq working, the services on PostgreSQL with their login roles, an encrypted backup
+# checked and restored.
 # Runs in its own Compose project, so it never touches a developer's data.
 #
 #   scripts/smoke-compose.sh            (WORKERS=5 LIBREDI_PORT=18081 to change the defaults)
@@ -170,26 +171,42 @@ done
 [ "$logins" = "$expected" ] ||
   fail "expected the api, the connectors and the worker connected with their login roles, got: $logins"
 
-# Backup and restore: a table and an archive object survive their loss.
+# Backup, check and restore: a table and an archive object survive their loss. The backup is
+# encrypted to a key of this run only, made with the age of the PostgreSQL image, and signed with
+# an SSH key of this run.
 psql_smoke() {
   docker compose exec -T postgres psql --username=libredi --dbname=libredi \
     --set=ON_ERROR_STOP=1 --tuples-only --no-align --quiet "$@"
 }
 saved=$(mktemp -d)
+mkdir "$saved/key"
+image=$(docker compose config --images postgres)
+docker run --rm --network none --user "$(id -u):$(id -g)" --volume "$saved/key:/key" \
+  --entrypoint age-keygen "$image" -o /key/identity.txt 2>/dev/null
+docker run --rm --network none --user "$(id -u):$(id -g)" --volume "$saved/key:/key:ro" \
+  --entrypoint age-keygen "$image" -y /key/identity.txt >"$saved/key/recipients.txt"
+ssh-keygen -q -t ed25519 -N '' -C libredi-backup -f "$saved/key/sign"
 psql_smoke --command="create table smoke_backup (note text); insert into smoke_backup values ('kept');"
 sum=$(printf 'UNB+UNOA:3' | sha256sum | cut -d' ' -f1)
 object="$saved/archive/objects/$(echo "$sum" | cut -c1-2)/$(echo "$sum" | cut -c3-4)/$sum"
 mkdir -p "$(dirname "$object")"
 printf 'UNB+UNOA:3' >"$object"
-scripts/backup.sh --out "$saved/backup" --archive "$saved/archive" >/dev/null ||
-  fail "scripts/backup.sh failed"
+scripts/backup.sh --recipients "$saved/key/recipients.txt" --sign-key "$saved/key/sign" \
+  --out "$saved/backup" --archive "$saved/archive" >/dev/null || fail "scripts/backup.sh failed"
+! grep -q -r 'UNB+UNOA' "$saved/backup" || fail "the backup holds plain bytes of the archive"
+scripts/verify-backup.sh "$saved/backup" --signer "$saved/key/sign.pub" \
+  --identity "$saved/key/identity.txt" >/dev/null ||
+  fail "scripts/verify-backup.sh failed"
 psql_smoke --command="drop table smoke_backup;"
 rm "$object"
-scripts/restore.sh "$saved/backup" --archive "$saved/archive" --yes >/dev/null ||
+# As docs/backup.md says: the services that write stop during a restore.
+docker compose stop api worker connectors >/dev/null 2>&1
+scripts/restore.sh "$saved/backup" --signer "$saved/key/sign.pub" \
+  --identity "$saved/key/identity.txt" --archive "$saved/archive" --yes >/dev/null ||
   fail "scripts/restore.sh failed"
 [ "$(psql_smoke --command='select note from smoke_backup;')" = kept ] ||
   fail "the restored database lacks the row it was backed up with"
 [ "$(cat "$object")" = 'UNB+UNOA:3' ] || fail "the restored archive lacks its object"
 chmod -R u+w "$saved" && rm -r "$saved"
 
-echo "OK: $workers workers healthy, no service port on the host, routes, isolation, pgmq, login roles, backup and restore working"
+echo "OK: $workers workers healthy, no service port on the host, routes, isolation, pgmq, login roles, encrypted backup checked and restored"

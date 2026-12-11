@@ -18,8 +18,9 @@ clone, or the folder of `scripts/install.sh`).
 3. **No alert is open** (once the alerts run, #276): the dashboards, or wherever the alerts are
    sent.
 4. **During the pilot, the comparison of the day** is clean ([below](#comparing-with-the-provider-during-the-pilot)).
-5. **The backup of the night** is there, and the one of the week was restored somewhere
-   ([below](#backups-and-restore)).
+5. **The backup of the night** is there, and the one of the week was checked by
+   `verify-backup.sh` ([below](#backups-and-restore)); no volume is filling up
+   ([storage](#storage)).
 
 ## Health of the services and their logs
 
@@ -70,6 +71,10 @@ On `main`: metrics (#277) and the dashboards, alert rules and Prometheus configu
 | `LibrediJobsDeadLettered` | Jobs failed on their last attempt | [The dead-letter queue](#the-dead-letter-queue) |
 | `LibrediAcknowledgementsOverdue` | A partner did not acknowledge an interchange in time (CONTRL, APERAK, MDN) | Check with the partner that it received the file; resend if needed. The message stays `delivered` |
 | `LibrediServerErrors` | A service answers more than 5 % of its requests with an error | Its logs, by request id |
+
+The storage and backups have alerts of their own (`LibrediStorageFilling`,
+`LibrediBackupMissing`...), fed by the scripts through node_exporter: [storage](#storage) and
+[backup alerts](backup.md#alerts).
 
 Thresholds are starting points: tune them in `alerts.yml` to your traffic. The rule that sends an
 alert by email or signed webhook, once per incident, is the `@libredi/alerts` package (#281, on
@@ -174,33 +179,72 @@ segment and what to do (#335); the codes and what to do are in
 
 ## Backups and restore
 
-On `main` (#270). Full reference: [backup and restore](backup.md).
+On `main` (#270, encrypted and checked since #402). Full reference, with the cron lines:
+[backup and restore](backup.md).
 
 ```bash
-scripts/backup.sh --out /backups/libredi-$(date +%F) --archive /var/lib/libredi/archive
+scripts/backup.sh --recipients /etc/libredi/backup-recipients.txt \
+  --sign-key /etc/libredi/backup-signing.key \
+  --out /backups/libredi-$(date +%F) --archive ./data/archive
+scripts/verify-backup.sh /backups/libredi-2030-10-15 --signer ~/backup-signing.key.pub \
+  --identity ~/libredi-backup.key
 ```
 
-- Every night, from cron, with the stack running. Copy the folder off the machine, encrypted, and
-  keep several generations. `.env` is not in it: keep a copy apart (it holds the database password
-  and, with #301, the master keys).
+- Every night, from cron, with the stack running. The backup is encrypted with age to the public
+  keys of the recipients file (**the private key is not on the server**), and signed with the
+  server's SSH key, which a restore checks. Copy the folder off the
+  machine and keep several generations. `.env` is not in it: keep a copy apart (it holds the
+  database password and the master keys of the secrets).
+- **Every week, check the latest backup** with `verify-backup.sh`, where the private key is: it
+  restores the backup into a throwaway database and checks every archive object against it.
+  `LibrediBackupNotVerified` reminds you after 8 days.
 - Restore (stops at checking without `--yes`):
 
   ```bash
   docker compose stop api worker connectors
-  scripts/restore.sh /backups/libredi-2030-10-15 --archive /var/lib/libredi/archive --yes
+  scripts/restore.sh /backups/libredi-2030-10-15 --signer ~/backup-signing.key.pub \
+    --identity ~/libredi-backup.key --archive ./data/archive --yes
   docker compose up --wait
   ```
 
-- **Restore one backup a week** in another Compose project and check the messages you expect:
-  `COMPOSE_PROJECT_NAME=libredi-restore-test`.
+- **The private key is lost**: the backups made with it cannot be opened. Make a new key pair at
+  once, put the new public key in the recipients file, and take a backup.
+
+## Storage
+
+On `main` (#402). `scripts/check-storage.sh`, from cron every 10 minutes, measures the volume of the
+database, the archive folder and the backup target, in space and in files (inodes), and says when
+one is past 80 % or 90 % ([backup alerts](backup.md#alerts)).
+
+```bash
+scripts/check-storage.sh --archive ./data/archive --backups /backups --verbose
+docker compose exec postgres psql -U libredi -d libredi -c "SELECT pg_size_pretty(pg_database_size('libredi'));"
+docker compose exec postgres psql -U libredi -d libredi -c "SELECT relid::regclass, pg_size_pretty(pg_total_relation_size(relid)) FROM pg_stat_user_tables ORDER BY pg_total_relation_size(relid) DESC LIMIT 10;"
+du -sh ./data/archive /backups
+docker system df
+```
+
+| The volume | Likely cause | What to do |
+| --- | --- | --- |
+| `database` | Messages and the audit log grow with traffic; a queue that does not drain; dead tuples after a large purge | Check that retention runs for each environment; drain or [redrive](#the-dead-letter-queue) the queues; `VACUUM (ANALYZE)` the largest tables; grow the volume |
+| `archive` | Every file received or sent is kept until retention removes it | Check the retention of each environment; grow the volume. Never delete objects by hand: the database refers to them |
+| `backups` | Old generations are kept | Remove the oldest once they are copied off the machine; grow the target |
+| any, out of files | The archive is one file per object, small files | Move the archive to a file system made with more inodes (`mkfs.ext4 -N`), or to S3 |
+| any, filling fast | A partner sends far more than usual, or a loop | The messages of the last hour by partner in the console; [limits per partner](https://github.com/imapanda/libredi/issues/398) |
+
+Docker's own files (images, build cache, logs of the containers) share the disk on one machine:
+`docker system df` shows them, `docker image prune` and `docker builder prune` free them.
 
 ## Upgrades
 
 On `main`: [upgrades and migrations](upgrades.md) (#272) has the policy and the steps.
 
 ```bash
-scripts/backup.sh --out /backups/libredi-before-upgrade --archive /var/lib/libredi/archive
+scripts/backup.sh --recipients /etc/libredi/backup-recipients.txt \
+  --sign-key /etc/libredi/backup-signing.key --out /backups/libredi-before-upgrade \
+  --archive ./data/archive
 git fetch --tags && git checkout v<version>
+scripts/init-env.sh                                  # adds the settings the new version needs
 docker compose up --build --wait
 docker compose ps
 ```
@@ -290,5 +334,5 @@ echo $?   # 0 identical, 1 differences, 2 to 4: the comparison itself did not ru
 
 ## Not covered yet
 
-Monitoring of the disk and of PostgreSQL itself (use your usual tools), several machines, and the
-hosted offer.
+Monitoring of PostgreSQL itself (connections, long transactions: use your usual tools), several
+machines, and the hosted offer.
