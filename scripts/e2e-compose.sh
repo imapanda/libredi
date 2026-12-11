@@ -7,6 +7,8 @@
 # folders and hand the files to the api's intake (by reference to the shared archive); the api
 # records it and sends its first job; the worker validates, maps through the translator and
 # renders; the connectors deliver the CSV and report it; the worker moves the message to delivered.
+# #421: an upload whose hook call fails (the connectors stopped) is found in in/ by the connectors'
+# sweeper once they start again, recorded, and moved to in/.processed.
 #
 #   scripts/e2e-compose.sh            # runs, checks, and removes the stack, its volumes and its images
 #   E2E_KEEP=1 scripts/e2e-compose.sh # leaves the stack running to look at it
@@ -142,10 +144,11 @@ INSERT INTO api.reference_counters (environment_id, partner_id, kind, next_value
   VALUES (1, 1, 'interchange', 901, 'IC', 6);
 SQL
 
-compose up --detach --wait api worker translator connectors sftp-gateway
+compose up --detach --wait sftp-gateway
 
 # The partner's SFTPGo user, with a key of this run, and the upload rule that posts each file
-# uploaded under /in to the connectors' hook.
+# uploaded under /in to the connectors' hook. The user lets an API key act as it: the connectors'
+# sweeper (#421) lists and moves its files with the key of this run, made before they start.
 sftpgo="http://127.0.0.1:$E2E_SFTPGO_API_PORT/api/v2"
 ssh-keygen -q -t ed25519 -N '' -C e2e-partner -f "$work/partner.key"
 token=$(curl --silent --fail --user "e2e-admin:$E2E_PASSWORD" "$sftpgo/token" | node -e "process.stdin.on('data', (d) => console.log(JSON.parse(d).access_token))")
@@ -155,7 +158,8 @@ sftpgo_post() {
 }
 PUBLIC_KEY=$(cat "$work/partner.key.pub") node -e "
   console.log(JSON.stringify({ username: 'retail', status: 1, home_dir: '/srv/sftpgo/retail',
-    public_keys: [process.env.PUBLIC_KEY], permissions: { '/': ['*'] } }));
+    public_keys: [process.env.PUBLIC_KEY], permissions: { '/': ['*'] },
+    filters: { allow_api_key_auth: true } }));
 " | sftpgo_post users
 HOOK_PASSWORD="$E2E_HOOK_PASSWORD" node -e "
   const rule = JSON.parse(require('node:fs').readFileSync('infra/sftpgo/upload-rule.json', 'utf8'));
@@ -166,6 +170,13 @@ node -e "
   const rule = JSON.parse(require('node:fs').readFileSync('infra/sftpgo/upload-rule.json', 'utf8'));
   console.log(JSON.stringify(rule.event_rules[0]));
 " | sftpgo_post eventrules
+export E2E_SFTPGO_API_KEY
+E2E_SFTPGO_API_KEY=$(curl --silent --show-error --fail --header "Authorization: Bearer $token" \
+  --header 'Content-Type: application/json' --data '{"name": "libredi-sweep", "scope": 2}' \
+  "$sftpgo/apikeys" | node -e "process.stdin.on('data', (d) => console.log(JSON.parse(d).key))")
+
+compose up --detach --wait api worker translator connectors
+
 partner_sftp() {
   sftp -q -b - -i "$work/partner.key" -P "$LIBREDI_SFTP_PORT" -o StrictHostKeyChecking=no \
     -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR retail@127.0.0.1
@@ -250,6 +261,29 @@ done
 echo "Messages:"
 query "SELECT direction || '  ' || state || coalesce('  ' || (error ->> 'code'), '') FROM api.messages ORDER BY received_at"
 echo "OK: #115, a despatch CSV from the ERP is a DESADV in the partner's folder, and the partner's CONTRL acknowledged it."
+
+echo
+echo "#421: the partner uploads while the connectors are stopped, so SFTPGo's hook call fails..."
+compose stop connectors
+sed -e "s/IC000101/IC000421/g" -e "s/PO-0100/PO-0421/" examples/flows/orders-to-csv/fixtures/po-0100.edi \
+  >"$work/po-0421.edi"
+printf '%s\n' "put $work/po-0421.edi in/po-0421.edi" | partner_sftp
+sleep 2
+printf '%s\n' 'ls in' | partner_sftp | grep -q 'po-0421.edi' ||
+  { echo "The upload did not stay in in/ when the hook failed" >&2; exit 1; }
+echo "It stays in in/. The connectors start again; their sweeper sends it again..."
+compose up --detach --wait connectors
+tries=0
+until printf '%s\n' 'ls in/.processed' | partner_sftp | grep -q 'po-0421.edi'; do
+  tries=$((tries + 1))
+  [ "$tries" -lt 90 ] || { echo "The sweeper did not record the upload left in in/" >&2; exit 1; }
+  sleep 1
+done
+recorded=$(query "SELECT count(*) FROM api.messages m JOIN api.endpoints e ON e.id = m.endpoint_id WHERE e.name = 'sftp-gateway'")
+[ "$recorded" = 2 ] || { echo "Expected 2 messages through sftp-gateway, got $recorded" >&2; exit 1; }
+compose logs --no-color connectors | grep -q 'an upload was left in the in folder' ||
+  { echo "The connectors did not report the upload left in in/" >&2; exit 1; }
+echo "OK: #421, an upload whose hook call failed is recorded by the sweeper, moved to in/.processed, and reported."
 
 if [ "${E2E_MEASURE:-}" != "" ]; then
   echo
