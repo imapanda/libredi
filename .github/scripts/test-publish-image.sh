@@ -21,10 +21,14 @@ cat >"$work/index.json" <<EOF
 {"digest":"sha256:$(hex 3)","platform":{"os":"unknown","architecture":"unknown"}}]}
 EOF
 printf '{"schemaVersion":2,"manifests":[]}\n' >"$work/stale.json"
+# What build-image.sh would have pushed for amd64, if it were another image than the index holds.
+sed "s/$(hex 1)/$(hex 9)/" "$work/index.json" >"$work/other.json"
 index_digest="sha256:$(sha256sum "$work/index.json" | cut -d ' ' -f 1)"
 
 # STUB_FAIL_READS: how many reads of a manifest fail first; STUB_STALE_READS: how many serve the
-# stale one next; STUB_FAIL_CREATES: how many `imagetools create` fail first.
+# stale one next; STUB_FAIL_CREATES: how many `imagetools create` fail first; STUB_OTHER_BUILT: the
+# index pushed for amd64 holds another image. The counters reach the stand-in as variables of the
+# command, then live in files of $STUB.
 mkdir "$work/bin"
 cat >"$work/bin/docker" <<'EOF'
 #!/bin/sh
@@ -40,6 +44,10 @@ case "$*" in
   *" --raw")
     if take STUB_FAIL_READS; then echo "ERROR: httpReadSeeker: failed open: not found" >&2; exit 1; fi
     if take STUB_STALE_READS; then cat "$STUB/stale.json"; exit 0; fi
+    case "$*" in
+      *0000000000000000000000000000000000000000000000000000000000000004*)
+        if [ -n "${STUB_OTHER_BUILT:-}" ]; then cat "$STUB/other.json"; exit 0; fi ;;
+    esac
     cat "$STUB/index.json" ;;
   *"json .Image"*) echo '{"config":{"Labels":{"org.opencontainers.image.title":"libredi-api"}}}' ;;
   *".SBOM"*) echo '{"spdxVersion":"SPDX-2.3"}' ;;
@@ -87,9 +95,15 @@ STUB_FAIL_CREATES=1 run 0 "index: a create that fails is tried again" index "$re
 STUB_FAIL_READS=9 PUBLISH_TRIES=3 run 1 "index: fails once the tries are spent" index "$repo" "$work"
 expect_in "$work/stderr" "failed 3 times" "index: says how many tries failed"
 
+STUB_OTHER_BUILT=1 run 1 "index: refuses an index without the image just built" index "$repo" "$work"
+expect_in "$work/stderr" "does not hold the linux/amd64 image just built" \
+  "index: says which architecture differs"
+
 STUB_STALE_READS=2 run 0 "tags: a tag still served as before is waited for" tags "$repo" "$index_digest"
 expect_in "$work/calls" "buildx imagetools create --tag $repo:edge $repo@$index_digest" \
   "tags: edge points to the index"
+
+STUB_FAIL_CREATES=1 run 0 "tags: a create that fails is tried again" tags "$repo" "$index_digest"
 
 STUB_STALE_READS=9 PUBLISH_TRIES=2 run 1 "tags: fails when the tag never points to the index" \
   tags "$repo" "$index_digest"
