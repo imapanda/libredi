@@ -1,0 +1,271 @@
+import { describe, expect, it } from "vitest";
+import { buildApp } from "../app.ts";
+import { InMemoryTokenRepository } from "../auth/repository.ts";
+import { TokenService } from "../auth/service.ts";
+import { IntakeService } from "./intake.ts";
+import { MemoryIntakeArchive } from "./ports.ts";
+import { MemoryMessageRepository, type StoredMessage } from "./repository.ts";
+
+// What the console's detail page reads of a message (#122): its history and its own files.
+
+const ORIGINAL = "01900000-0000-7000-8000-000000000001";
+const REPLAY = "01900000-0000-7000-8000-000000000002";
+const PRODUCTION = "01900000-0000-7000-8000-000000000003";
+
+const message = (fields: Partial<StoredMessage>): StoredMessage => ({
+  id: ORIGINAL,
+  environment: "test",
+  direction: "inbound",
+  partnerId: "1",
+  endpointId: null,
+  fileSha256: "a".repeat(64),
+  fileName: "orders.edi",
+  size: 120,
+  state: "failed",
+  duplicateOf: null,
+  replayOf: null,
+  receivedAt: new Date("2030-10-15T08:00:00Z"),
+  ...fields,
+});
+
+const bytes = (text: string) => new TextEncoder().encode(text);
+
+async function setup() {
+  const tokens = new TokenService(new InMemoryTokenRepository());
+  const viewer = (await tokens.create({ name: "reader", role: "viewer" })).secret;
+  const both = (
+    await tokens.create({ name: "both", role: "viewer", environments: ["test", "production"] })
+  ).secret;
+  const archive = new MemoryIntakeArchive();
+  const tree = await archive.put(bytes('{"message":{"type":"ORDERS"}}'));
+  const canonical = await archive.put(bytes('{"documentNumber":"PO-1"}'));
+  const csv = await archive.put(bytes("number;PO-1\n"));
+  const stranger = await archive.put(bytes("a file of another message"));
+  const messages = new MemoryMessageRepository();
+  await messages.insert(message({}));
+  await messages.insert(
+    message({
+      id: REPLAY,
+      state: "delivered",
+      replayOf: ORIGINAL,
+      receivedAt: new Date("2030-10-15T09:00:00Z"),
+    }),
+  );
+  await messages.insert(message({ id: PRODUCTION, environment: "production" }));
+  messages.recordHistory(ORIGINAL, {
+    error: {
+      code: "MISSING_SEGMENT",
+      message: "Segment BGM is missing (and 1 more)",
+      issues: [
+        {
+          code: "MISSING_SEGMENT",
+          severity: "error",
+          message: "Segment BGM is missing",
+          expected: "BGM",
+          found: "DTM",
+          tag: "DTM",
+          element: null,
+          component: null,
+          offset: 74,
+        },
+      ],
+      issueCount: 2,
+    },
+    transitions: [
+      {
+        from: "received",
+        to: "parsed",
+        at: new Date("2030-10-15T08:00:01Z"),
+        component: "worker",
+        flowId: "7",
+        mappingVersions: [],
+        error: null,
+      },
+      {
+        from: "parsed",
+        to: "failed",
+        at: new Date("2030-10-15T08:00:02Z"),
+        component: "worker",
+        flowId: "7",
+        mappingVersions: ["orders-in@2"],
+        error: { code: "MISSING_SEGMENT", message: "Segment BGM is missing (and 1 more)" },
+      },
+    ],
+    documents: [
+      {
+        position: 1,
+        reference: "1",
+        messageType: "ORDERS",
+        messageVersion: "D.96A",
+        edifact: { sha256: tree.sha256, size: tree.size },
+        canonical: { sha256: canonical.sha256, size: canonical.size },
+      },
+    ],
+    outputs: [
+      {
+        version: 1,
+        createdAt: new Date("2030-10-15T08:00:03Z"),
+        files: [
+          {
+            fileName: `orders-${ORIGINAL}.csv`,
+            sha256: csv.sha256,
+            size: csv.size,
+            deliveredAt: null,
+          },
+        ],
+      },
+    ],
+  });
+  const intake = new IntakeService({ messages, archive });
+  const app = buildApp({ tokens, intake });
+  const get = (url: string, token = viewer) =>
+    app.inject({ method: "GET", url, headers: { authorization: `Bearer ${token}` } });
+  return { app, get, both, tree, canonical, csv, stranger };
+}
+
+describe("the history of a message", () => {
+  it("gives every move, the error with its positions, the documents, the outputs and the replays", async () => {
+    const { get, tree, canonical, csv } = await setup();
+    const response = await get(`/messages/${ORIGINAL}/history`);
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({
+      error: {
+        code: "MISSING_SEGMENT",
+        message: "Segment BGM is missing (and 1 more)",
+        issues: [
+          {
+            code: "MISSING_SEGMENT",
+            severity: "error",
+            message: "Segment BGM is missing",
+            expected: "BGM",
+            found: "DTM",
+            tag: "DTM",
+            element: null,
+            component: null,
+            offset: 74,
+          },
+        ],
+        issueCount: 2,
+      },
+      transitions: [
+        {
+          from: "received",
+          to: "parsed",
+          at: "2030-10-15T08:00:01.000Z",
+          component: "worker",
+          flowId: "7",
+          mappingVersions: [],
+          error: null,
+        },
+        {
+          from: "parsed",
+          to: "failed",
+          at: "2030-10-15T08:00:02.000Z",
+          component: "worker",
+          flowId: "7",
+          mappingVersions: ["orders-in@2"],
+          error: { code: "MISSING_SEGMENT", message: "Segment BGM is missing (and 1 more)" },
+        },
+      ],
+      transitionsTruncated: false,
+      documents: [
+        {
+          position: 1,
+          reference: "1",
+          messageType: "ORDERS",
+          messageVersion: "D.96A",
+          edifact: { sha256: tree.sha256, size: tree.size },
+          canonical: { sha256: canonical.sha256, size: canonical.size },
+        },
+      ],
+      outputs: [
+        {
+          version: 1,
+          createdAt: "2030-10-15T08:00:03.000Z",
+          files: [
+            {
+              fileName: `orders-${ORIGINAL}.csv`,
+              sha256: csv.sha256,
+              size: csv.size,
+              deliveredAt: null,
+            },
+          ],
+        },
+      ],
+      replays: [{ id: REPLAY, state: "delivered", receivedAt: "2030-10-15T09:00:00.000Z" }],
+    });
+  });
+
+  it("is empty for a message the worker has not touched yet", async () => {
+    const { get } = await setup();
+    const response = await get(`/messages/${REPLAY}/history`);
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({
+      error: null,
+      transitions: [],
+      transitionsTruncated: false,
+      documents: [],
+      outputs: [],
+      replays: [],
+    });
+  });
+
+  it("is not found for an unknown message, or one of an environment the token does not have", async () => {
+    const { get, both } = await setup();
+    expect((await get("/messages/01900000-0000-7000-8000-00000000ffff/history")).statusCode).toBe(
+      404,
+    );
+    expect((await get(`/messages/${PRODUCTION}/history`)).statusCode).toBe(404);
+    expect((await get(`/messages/${PRODUCTION}/history`, both)).statusCode).toBe(200);
+  });
+
+  it("needs a token", async () => {
+    const { app } = await setup();
+    const response = await app.inject({ method: "GET", url: `/messages/${ORIGINAL}/history` });
+    expect(response.statusCode).toBe(401);
+  });
+});
+
+describe("a file of a message", () => {
+  it("serves each form of a document and each output file, under its name", async () => {
+    const { get, tree, canonical, csv } = await setup();
+    const edifact = await get(`/messages/${ORIGINAL}/files/${tree.sha256}`);
+    expect(edifact.statusCode).toBe(200);
+    expect(edifact.body).toBe('{"message":{"type":"ORDERS"}}');
+    expect(edifact.headers["content-type"]).toBe("application/octet-stream");
+    expect(edifact.headers["cache-control"]).toBe("private, no-store");
+    expect(edifact.headers["content-disposition"]).toBe(
+      `attachment; filename*=UTF-8''${ORIGINAL}-1.edifact.json`,
+    );
+    const document = await get(`/messages/${ORIGINAL}/files/${canonical.sha256}`);
+    expect(document.headers["content-disposition"]).toBe(
+      `attachment; filename*=UTF-8''${ORIGINAL}-1.canonical.json`,
+    );
+    const output = await get(`/messages/${ORIGINAL}/files/${csv.sha256}`);
+    expect(output.body).toBe("number;PO-1\n");
+    expect(output.headers["content-disposition"]).toBe(
+      `attachment; filename*=UTF-8''orders-${ORIGINAL}.csv`,
+    );
+  });
+
+  it("never serves a file of the archive the message does not name", async () => {
+    const { get, stranger, tree } = await setup();
+    // In the archive, but not a file of this message.
+    const response = await get(`/messages/${ORIGINAL}/files/${stranger.sha256}`);
+    expect(response.statusCode).toBe(404);
+    expect(response.json().detail).toBe(
+      "This message has no document or output file with this SHA-256.",
+    );
+    // A file of another message.
+    expect((await get(`/messages/${REPLAY}/files/${tree.sha256}`)).statusCode).toBe(404);
+    // Not a SHA-256.
+    expect((await get(`/messages/${ORIGINAL}/files/..%2F..%2Fetc`)).statusCode).toBe(400);
+  });
+
+  it("is not found in an environment the token does not have", async () => {
+    const { get, both, tree } = await setup();
+    expect((await get(`/messages/${PRODUCTION}/files/${tree.sha256}`)).statusCode).toBe(404);
+    // The production message names no file: not found for a token that has production too.
+    expect((await get(`/messages/${PRODUCTION}/files/${tree.sha256}`, both)).statusCode).toBe(404);
+  });
+});

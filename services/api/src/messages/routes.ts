@@ -3,11 +3,21 @@ import { z } from "zod";
 import { type AuditLog, audit } from "../audit/log.ts";
 import { roleAllows } from "../auth/roles.ts";
 import { sendProblem } from "../problem.ts";
-import { ArchivedFile, Message, MessageList, MessageReplay } from "../schemas.ts";
+import {
+  ArchivedFile,
+  Message,
+  MessageHistory,
+  MessageList,
+  MessageReplay,
+} from "../schemas.ts";
 import { traceparentOf } from "../tracing.ts";
 import type { ZodTypeProvider } from "../zod.ts";
 import type { IntakeService, ReplayPolicy } from "./intake.ts";
-import { ReplayRefused, type StoredMessage } from "./repository.ts";
+import {
+  type MessageHistory as History,
+  ReplayRefused,
+  type StoredMessage,
+} from "./repository.ts";
 
 /** Largest file the intake accepts. EDI files are small; a larger file is most likely an error. */
 export const INTAKE_LIMIT_BYTES = 50 * 1024 * 1024;
@@ -21,6 +31,37 @@ const NO_REPLAY: ReplayPolicy = {
 export function messageView(message: StoredMessage): z.input<typeof Message> {
   return { ...message, receivedAt: message.receivedAt.toISOString() };
 }
+
+export function historyView(history: History): z.input<typeof MessageHistory> {
+  return {
+    error:
+      history.error === null
+        ? null
+        : { ...history.error, issues: history.error.issues.map((issue) => ({ ...issue })) },
+    transitions: history.transitions.map((transition) => ({
+      ...transition,
+      at: transition.at.toISOString(),
+      mappingVersions: [...transition.mappingVersions],
+    })),
+    transitionsTruncated: history.transitionsTruncated,
+    documents: history.documents.map((document) => ({ ...document })),
+    outputs: history.outputs.map((output) => ({
+      version: output.version,
+      createdAt: output.createdAt.toISOString(),
+      files: output.files.map((file) => ({
+        ...file,
+        deliveredAt: file.deliveredAt?.toISOString() ?? null,
+      })),
+    })),
+    replays: history.replays.map((replay) => ({
+      ...replay,
+      receivedAt: replay.receivedAt.toISOString(),
+    })),
+  };
+}
+
+/** The Content-Disposition of a download: the name in UTF-8, as RFC 6266 and 5987 have it. */
+const attachment = (name: string) => `attachment; filename*=UTF-8''${encodeURIComponent(name)}`;
 
 const IntakeQuery = z.strictObject({
   environment: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/),
@@ -178,7 +219,57 @@ export function registerMessageRoutes(
       const name = found.message.fileName ?? `${found.message.id}.bin`;
       return reply
         .type("application/octet-stream")
-        .header("content-disposition", `attachment; filename*=UTF-8''${encodeURIComponent(name)}`)
+        .header("content-disposition", attachment(name))
+        .header("cache-control", "private, no-store")
+        .send(Buffer.from(found.bytes));
+    },
+  );
+
+  app.withTypeProvider<ZodTypeProvider>().get(
+    "/messages/:id/history",
+    {
+      config: { access: "viewer" },
+      schema: {
+        params: z.strictObject({ id: z.string() }),
+        response: { 200: MessageHistory },
+      },
+    },
+    async (request, reply) => {
+      const message = await intake.get(request.params.id);
+      const history =
+        message === undefined || !visible(request, message.environment)
+          ? undefined
+          : await intake.history(message.id);
+      if (history === undefined) {
+        return sendProblem(request, reply, 404, { detail: "There is no message with this id." });
+      }
+      return historyView(history);
+    },
+  );
+
+  app.withTypeProvider<ZodTypeProvider>().get(
+    "/messages/:id/files/:sha256",
+    {
+      config: { access: "viewer" },
+      schema: {
+        params: z.strictObject({ id: z.string(), sha256: z.string().regex(/^[0-9a-f]{64}$/) }),
+        response: { 200: z.instanceof(Uint8Array) },
+      },
+    },
+    async (request, reply) => {
+      const message = await intake.get(request.params.id);
+      const found =
+        message === undefined || !visible(request, message.environment)
+          ? undefined
+          : await intake.file(message.id, request.params.sha256);
+      if (found === undefined) {
+        return sendProblem(request, reply, 404, {
+          detail: "This message has no document or output file with this SHA-256.",
+        });
+      }
+      return reply
+        .type("application/octet-stream")
+        .header("content-disposition", attachment(found.name))
         .header("cache-control", "private, no-store")
         .send(Buffer.from(found.bytes));
     },
