@@ -95,11 +95,12 @@ elif [ -f "$backup/database.dump" ]; then
 else
   fail "$backup is not a backup of scripts/backup.sh"
 fi
-(cd "$backup" && sha256sum --check --quiet SHA256SUMS) || fail "the checksums do not match: the backup is damaged"
+# -c and no --quiet: the one form of GNU coreutils and of busybox (Alpine).
+(cd "$backup" && sha256sum -c SHA256SUMS >/dev/null) || fail "the checksums do not match: the backup is damaged"
 
 # The image of the stack's PostgreSQL when this machine runs the stack; elsewhere (no .env, no
 # stack), the same image built from infra/postgres.
-if ! image=$(docker compose --file "$repo/compose.yaml" config --images postgres 2>/dev/null) ||
+if ! image=$( (cd "$repo" && docker compose config --images postgres) 2>/dev/null) ||
   ! docker image inspect "$image" >/dev/null 2>&1; then
   image=libredi-postgres:verify-backup
   docker build --quiet --tag "$image" "$repo/infra/postgres" >/dev/null

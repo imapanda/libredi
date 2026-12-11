@@ -51,8 +51,10 @@ done
 [ -n "$signer" ] || [ -n "$unsigned" ] ||
   fail "give the public key of the server that signed the backup (--signer), or --unsigned to restore it without checking where it comes from"
 
+# Compose as the operator runs it, from the folder of the stack: .env gives it its files (the
+# published images of an installation, compose.override.yaml...) and its project.
 compose() {
-  docker compose --file "$repo/compose.yaml" "$@"
+  (cd "$repo" && docker compose "$@")
 }
 # A file mounted into a container: --volume splits on ':'.
 absolute() {
@@ -100,7 +102,8 @@ elif [ -f "$backup/database.dump" ]; then
 else
   fail "$backup is not a backup of scripts/backup.sh"
 fi
-(cd "$backup" && sha256sum --check --quiet SHA256SUMS) || fail "the backup is damaged"
+# -c and no --quiet: the one form of GNU coreutils and of busybox (Alpine).
+(cd "$backup" && sha256sum -c SHA256SUMS >/dev/null) || fail "the backup is damaged"
 if [ -n "$archive" ]; then
   [ -f "$backup/archive.tar.age" ] || [ -d "$backup/archive-objects" ] ||
     fail "$backup holds no archive objects"
