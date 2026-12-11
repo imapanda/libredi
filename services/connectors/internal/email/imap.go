@@ -234,10 +234,9 @@ func (p *Poller) process(ctx context.Context, client *imapclient.Client, h *leas
 	if err != nil || len(body) != 1 {
 		return nil, errors.Join(errors.New("fetch body"), err)
 	}
-	// A text part in a charset other than UTF-8 or US-ASCII comes with an "unknown charset"
-	// error and its bytes as they were sent, which is what an interchange in ISO 8859-1 (UNOC)
-	// needs: Libredi registers no charset converter, and the error is not one.
-	reader, err := mail.CreateReader(bytes.NewReader(body[0].FindBodySection(section)))
+	// An "unknown charset" error is not one: see nextPart.
+	raw := body[0].FindBodySection(section)
+	reader, err := mail.CreateReader(bytes.NewReader(raw))
 	if err != nil && !gomessage.IsUnknownCharset(err) {
 		return nil, errors.Join(fmt.Errorf("parse: %w", err), p.failed(client, uids))
 	}
@@ -252,14 +251,31 @@ func (p *Poller) process(ctx context.Context, client *imapclient.Client, h *leas
 	if id, err := reader.Header.MessageID(); err == nil && id != "" {
 		messageID = id
 	}
+	// The files are counted first, so that a mail that does not parse, holds no file or too
+	// many delivers none. Marked as done, a mail without a file would be consumed without a
+	// message, an error or a log.
+	where := "marked as seen"
+	if p.Config.ErrorMailbox != "" {
+		where = "moved to " + p.Config.ErrorMailbox
+	}
+	switch n, err := countFiles(raw); {
+	case err != nil:
+		return nil, errors.Join(fmt.Errorf("parse: %w; %s", err, where), p.failed(client, uids))
+	case n == 0:
+		return nil, errors.Join(fmt.Errorf("no file in the mail: no attachment, and no part with a file name or an EDI type; %s", where),
+			p.failed(client, uids))
+	case n > maxFilesPerMail:
+		return nil, errors.Join(fmt.Errorf("%d files in the mail, over the limit of %d; %s", n, maxFilesPerMail, where),
+			p.failed(client, uids))
+	}
 	var got []Received
 	for i := 0; ; i++ {
-		part, err := reader.NextPart()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil && (part == nil || !gomessage.IsUnknownCharset(err)) {
+		part, err := nextPart(reader)
+		if err != nil {
 			return got, fmt.Errorf("parse part %d: %w", i, err)
+		}
+		if part == nil {
+			break
 		}
 		name, ok := filePart(part)
 		if !ok {
@@ -276,19 +292,66 @@ func (p *Poller) process(ctx context.Context, client *imapclient.Client, h *leas
 		}
 		got = append(got, r)
 	}
-	if len(got) == 0 {
-		// Marked as done, the mail would be consumed without a message, an error or a log.
-		where := "marked as seen"
-		if p.Config.ErrorMailbox != "" {
-			where = "moved to " + p.Config.ErrorMailbox
-		}
-		return nil, errors.Join(fmt.Errorf("no file in the mail: no attachment, and no part with a file name or an EDI type; %s", where),
-			p.failed(client, uids))
-	}
 	if err := h.Confirm(ctx); err != nil {
 		return got, err
 	}
 	return got, p.done(client, uids)
+}
+
+// maxFilesPerMail bounds what one mail can create: an EDI mail carries a few files, and a mail of
+// many small parts would otherwise make as many messages.
+const maxFilesPerMail = 100
+
+// countFiles reads a whole mail and counts its files, or says why it does not parse.
+func countFiles(raw []byte) (int, error) {
+	reader, err := mail.CreateReader(bytes.NewReader(raw))
+	if err != nil && !gomessage.IsUnknownCharset(err) {
+		return 0, err
+	}
+	n := 0
+	for {
+		part, err := nextPart(reader)
+		if err != nil || part == nil {
+			return n, err
+		}
+		if _, ok := filePart(part); ok {
+			n++
+		}
+	}
+}
+
+// encodings are the transfer encodings go-message decodes.
+var encodings = map[string]bool{"": true, "7bit": true, "8bit": true, "binary": true, "base64": true, "quoted-printable": true}
+
+// nextPart returns the next part of a mail, or nil after the last one. A text part in a charset
+// other than UTF-8 or US-ASCII comes with an "unknown charset" error and its bytes as sent, which
+// is what an interchange in ISO 8859-1 (UNOC) needs: Libredi registers no charset converter, and
+// that error is not one. A part in a transfer encoding go-message cannot decode is one, even when
+// the charset error hides it, since its bytes would be taken undecoded.
+func nextPart(reader *mail.Reader) (*mail.Part, error) {
+	part, err := reader.NextPart()
+	if errors.Is(err, io.EOF) {
+		return nil, nil
+	}
+	if err != nil && (part == nil || !gomessage.IsUnknownCharset(err)) {
+		return nil, err
+	}
+	if h, ok := headerOf(part); ok {
+		if enc := token(h.Get("Content-Transfer-Encoding")); !encodings[enc] {
+			return nil, fmt.Errorf("unknown transfer encoding %q", enc)
+		}
+	}
+	return part, nil
+}
+
+func headerOf(part *mail.Part) (gomessage.Header, bool) {
+	switch h := part.Header.(type) {
+	case *mail.AttachmentHeader:
+		return h.Header, true
+	case *mail.InlineHeader:
+		return h.Header, true
+	}
+	return gomessage.Header{}, false
 }
 
 // ediTypes are the media types of EDI interchanges (RFC 1767).
@@ -304,13 +367,8 @@ var ediTypes = map[string]bool{
 // as EDI translators often send them. A picture that the HTML body shows (a logo or a signature,
 // inline, with a Content-ID) is not a file, nor is the text of the mail without a file name.
 func filePart(part *mail.Part) (string, bool) {
-	var h gomessage.Header
-	switch ph := part.Header.(type) {
-	case *mail.AttachmentHeader:
-		h = ph.Header
-	case *mail.InlineHeader:
-		h = ph.Header
-	default:
+	h, ok := headerOf(part)
+	if !ok {
 		return "", false
 	}
 	disp, dispParams, err := h.ContentDisposition()

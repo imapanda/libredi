@@ -100,7 +100,9 @@ the parts of an EDI type (`application/edifact`, `application/edi-x12`,
 charset, so an interchange in ISO 8859-1 stays as it was. The text of the mail and the pictures
 of an HTML body (inline, with a `Content-ID`) are not files. A mail without any file is never
 consumed silently: it goes to `errorMailbox`, or is marked as seen when there is none, and is
-reported as a failed poll (`poll failed` in the logs, `libredi_connector_poll_errors_total`).
+reported as a failed poll (`poll failed` in the logs, `libredi_connector_poll_errors_total`). So
+does a mail that does not parse, with a part in a transfer encoding that cannot be decoded, or
+with more than 100 files; such a mail delivers none of its files.
 
 The pollers and the SFTP gateway hook record files through one client
 (`services/connectors/internal/intake`), built on the Go client generated from
