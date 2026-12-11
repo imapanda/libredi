@@ -1,19 +1,40 @@
 #!/bin/sh
-# Backs up what Libredi keeps: the PostgreSQL database of the Compose stack and, when given, the
-# folder of a filesystem archive. Writes a new folder; never overwrites one.
+# Backs up what Libredi keeps: the PostgreSQL database of the Compose stack, its roles and, when
+# given, the folder of a filesystem archive. Everything is encrypted with age
+# (https://age-encryption.org) to public keys: the machine that backs up cannot read its backups,
+# only the holder of a private key can. Writes a new folder; never overwrites one.
 #
-#   scripts/backup.sh [--out <folder>] [--archive <archive folder>]
+#   scripts/backup.sh --recipients <file> [--sign-key <file>] [--out <folder>]
+#                     [--archive <archive folder>] [--metrics <folder>]
+#   scripts/backup.sh --plaintext [--sign-key <file>] [--out <folder>] [--archive <archive folder>]
+#                     [--metrics <folder>]
 #
-# The stack must be running (docker compose up). COMPOSE_PROJECT_NAME selects another project.
-# Restore with scripts/restore.sh. See docs/backup.md.
+# --recipients  age public keys (age1...), one per line, as `age-keygen -y` prints them; default
+#               $LIBREDI_BACKUP_RECIPIENTS. The private key must not be on this machine.
+# --sign-key    an SSH private key of this machine (ssh-keygen -t ed25519), default
+#               $LIBREDI_BACKUP_SIGNING_KEY: the checksums are signed with it, so that a restore
+#               can prove the backup was made here and not by whoever can write where it is kept
+#               (age encrypts to public keys: anyone can make a file they decrypt).
+# --plaintext   no encryption: for a test, or a target that is encrypted by other means.
+# --metrics     a folder read by the textfile collector of node_exporter: the time and size of the
+#               backup are written there, for the alerts of infra/observability.
+#
+# age runs from the image of the stack's PostgreSQL, in a container with no network: nothing to
+# install. The stack must be running (docker compose up). COMPOSE_PROJECT_NAME selects another
+# project. Check a backup with scripts/verify-backup.sh, restore it with scripts/restore.sh.
+# See docs/backup.md.
 set -eu
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
 out="libredi-backup-$(date -u +%Y%m%dT%H%M%SZ)"
 archive=""
+recipients="${LIBREDI_BACKUP_RECIPIENTS:-}"
+sign_key="${LIBREDI_BACKUP_SIGNING_KEY:-}"
+plaintext=""
+metrics=""
 
 usage() {
-  echo "Usage: scripts/backup.sh [--out <folder>] [--archive <archive folder>]" >&2
+  echo "Usage: scripts/backup.sh (--recipients <file> | --plaintext) [--sign-key <file>] [--out <folder>] [--archive <archive folder>] [--metrics <folder>]" >&2
   exit 2
 }
 fail() {
@@ -25,6 +46,10 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --out) [ $# -ge 2 ] || usage; out=$2; shift 2 ;;
     --archive) [ $# -ge 2 ] || usage; archive=$2; shift 2 ;;
+    --recipients) [ $# -ge 2 ] || usage; recipients=$2; shift 2 ;;
+    --sign-key) [ $# -ge 2 ] || usage; sign_key=$2; shift 2 ;;
+    --plaintext) plaintext=1; shift ;;
+    --metrics) [ $# -ge 2 ] || usage; metrics=$2; shift 2 ;;
     -h | --help) usage ;;
     *) echo "backup: unknown argument $1" >&2; usage ;;
   esac
@@ -34,41 +59,178 @@ compose() {
   docker compose --file "$repo/compose.yaml" "$@"
 }
 
+if [ -n "$plaintext" ]; then
+  [ -z "$recipients" ] || fail "give --recipients or --plaintext, not both"
+else
+  [ -n "$recipients" ] ||
+    fail "give the public keys to encrypt to (--recipients or LIBREDI_BACKUP_RECIPIENTS), or --plaintext"
+  [ -f "$recipients" ] && [ -r "$recipients" ] || fail "cannot read the recipients file $recipients"
+  ! grep -q 'AGE-SECRET-KEY-' "$recipients" ||
+    fail "$recipients holds a private key: give the public keys only (age-keygen -y), and keep the private key off this machine"
+  grep -q -v -E '^[[:space:]]*(#|$)' "$recipients" || fail "$recipients names no public key"
+  recipients=$(cd "$(dirname "$recipients")" && pwd)/$(basename "$recipients")
+  # It is mounted into a container: --volume splits on ':'.
+  case "$recipients" in *:* | *,*) fail "the path of the recipients file may not hold ':' or ','" ;; esac
+fi
+if [ -n "$sign_key" ]; then
+  [ -f "$sign_key" ] && [ -r "$sign_key" ] || fail "cannot read the signing key $sign_key"
+  command -v ssh-keygen >/dev/null 2>&1 || fail "ssh-keygen is needed to sign: install openssh-client"
+fi
 [ ! -e "$out" ] || fail "$out already exists: give another --out"
 if [ -n "$archive" ]; then
   [ -d "$archive/objects" ] || fail "$archive is not an archive folder (it has no objects/)"
 fi
+if [ -n "$metrics" ]; then
+  [ -d "$metrics" ] && [ -w "$metrics" ] || fail "cannot write in the metrics folder $metrics"
+fi
 
 umask 077
-mkdir -p "$out"
+work=$(mktemp -d)
+created=""
+cleanup() {
+  status=$?
+  rm -rf "$work"
+  # A backup that failed half-way is removed, so that nothing mistakes it for a good one.
+  if [ "$status" -ne 0 ] && [ -n "$created" ]; then
+    chmod -R u+w "$out" 2>/dev/null || true
+    rm -rf "$out"
+  fi
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
-# The database, in the custom format of pg_dump: compressed, and restored object by object.
-compose exec -T postgres pg_dump --username=libredi --dbname=libredi --format=custom --no-owner \
-  >"$out/database.dump" || fail "pg_dump failed: is the stack running?"
-[ -s "$out/database.dump" ] || fail "pg_dump wrote nothing"
-compose exec -T postgres pg_restore --list <"$out/database.dump" >/dev/null ||
-  fail "the dump cannot be read back"
+image=$(compose config --images postgres)
+# age, from the image of PostgreSQL, as the caller, with no network, no capability and a read-only
+# file system: it reads the bytes on its input and writes them encrypted on its output.
+seal() {
+  docker run --rm --interactive --network none --read-only --cap-drop ALL \
+    --security-opt no-new-privileges:true --user "$(id -u):$(id -g)" \
+    --volume "$recipients:/run/libredi/recipients:ro" --entrypoint age "$image" \
+    --encrypt --recipients-file /run/libredi/recipients
+}
+# Writes its input to a file of the backup, encrypted unless --plaintext. A step of a pipeline that
+# fails is written to $work/failed: sh has no pipefail.
+store() {
+  if [ -n "$plaintext" ]; then cat >"$out/$1"; else seal >"$out/$1.age"; fi || echo "age ($1)" >>"$work/failed"
+}
+psql_stack() {
+  compose exec -T postgres psql --username=libredi --dbname=libredi --set=ON_ERROR_STOP=1 \
+    --quiet --tuples-only --no-align "$@"
+}
+
+compose exec -T postgres pg_isready --username=libredi --dbname=libredi >/dev/null 2>&1 ||
+  fail "the database does not answer: is the stack running?"
+mkdir "$out"
+created=1
+
+# The roles the objects belong to and are granted to, which pg_dump leaves out (they belong to the
+# cluster), so that a backup restores into a new PostgreSQL. Each role is created only when it is
+# missing, with its password verifier: a restore never changes a role that exists. `libredi`, the
+# superuser of the stack, is left out: its password is the one of .env. Every name and verifier is
+# a quoted literal, which psql's \gexec turns into the statement at restore: nothing in a name can
+# end a quote and run as SQL of its own.
+{
+  psql_stack <<'SQL' || echo "the query of the roles" >>"$work/failed"
+SELECT format(
+  'SELECT format(%L, %L, %L) WHERE NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = %L) \gexec',
+  'CREATE ROLE %I WITH ' || CASE WHEN rolcanlogin THEN 'LOGIN' ELSE 'NOLOGIN' END
+    || CASE WHEN rolinherit THEN ' INHERIT' ELSE ' NOINHERIT' END
+    || ' CONNECTION LIMIT ' || rolconnlimit || ' PASSWORD %L',
+  rolname, rolpassword, rolname)
+FROM pg_catalog.pg_authid
+WHERE rolname !~ '^pg_' AND rolname <> current_user AND NOT rolsuper
+ORDER BY rolname;
+SELECT format('GRANT %I TO %I;', g.rolname, m.rolname)
+FROM pg_catalog.pg_auth_members a
+JOIN pg_catalog.pg_roles g ON g.oid = a.roleid
+JOIN pg_catalog.pg_roles m ON m.oid = a.member
+WHERE g.rolname !~ '^pg_' AND m.rolname !~ '^pg_' AND NOT g.rolsuper
+ORDER BY 1;
+SQL
+} | store roles.sql
+
+# The database, in the custom format of pg_dump (compressed, restored object by object), with the
+# owner of each object: the functions that services call run with the rights of libredi_owner.
+{
+  compose exec -T postgres pg_dump --username=libredi --dbname=libredi --format=custom ||
+    echo "pg_dump" >>"$work/failed"
+} | store database.dump
+[ ! -s "$work/failed" ] || fail "$(tr '\n' ' ' <"$work/failed")failed"
+if [ -n "$plaintext" ]; then
+  [ -s "$out/database.dump" ] || fail "pg_dump wrote nothing"
+  compose exec -T postgres pg_restore --list <"$out/database.dump" >/dev/null ||
+    fail "the dump cannot be read back"
+else
+  [ -s "$out/database.dump.age" ] || fail "pg_dump wrote nothing"
+fi
 version=$(compose exec -T postgres postgres --version | tr -d '\r')
+migration=$(psql_stack --command="SELECT coalesce(max(version)::text, 'none') FROM libredi_migrations.applied" 2>/dev/null || echo none)
 
 # The archive: a file per object, named by the SHA-256 of its bytes, so each copy checks itself.
+# A damaged object stops the backup: restore it from an older one first.
 objects=0
 if [ -n "$archive" ]; then
-  cp -R "$archive/objects" "$out/archive-objects"
-  bad=$(find "$out/archive-objects" -type f | while read -r file; do
+  bad=$(find "$archive/objects" -type f | while read -r file; do
     name=$(basename "$file")
     sum=$(sha256sum <"$file" | cut -d' ' -f1)
     [ "$sum" = "$name" ] || echo "$name"
   done)
   [ -z "$bad" ] || fail "damaged objects in the archive (restore them from an older backup): $bad"
-  objects=$(find "$out/archive-objects" -type f | wc -l | tr -d ' ')
+  objects=$(find "$archive/objects" -type f | wc -l | tr -d ' ')
+  if [ -n "$plaintext" ]; then
+    cp -R "$archive/objects" "$out/archive-objects"
+  else
+    { tar -C "$archive" -cf - objects || echo "tar" >>"$work/failed"; } | store archive.tar
+    [ ! -s "$work/failed" ] || fail "$(tr '\n' ' ' <"$work/failed")failed"
+  fi
 fi
 
-(cd "$out" && sha256sum database.dump >SHA256SUMS)
-cat >"$out/backup.txt" <<EOF
-Libredi backup
-created: $(date -u +%Y-%m-%dT%H:%M:%SZ)
-database: $version
-archive objects: $objects
-EOF
+{
+  echo "Libredi backup"
+  echo "created: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  echo "database: $version"
+  echo "latest migration: $migration"
+  echo "archive objects: $objects"
+  if [ -n "$plaintext" ]; then
+    echo "encryption: none"
+  else
+    echo "encryption: age, to the public keys:"
+    grep -v -E '^[[:space:]]*(#|$)' "$recipients" | sed 's/^/  /'
+  fi
+  if [ -n "$sign_key" ]; then
+    echo "signed by: $(ssh-keygen -l -f "$sign_key" 2>/dev/null | cut -d' ' -f2 || echo "the key of --sign-key")"
+  else
+    echo "signed by: nobody"
+  fi
+} >"$out/backup.txt"
 
-echo "Backed up the database ($(wc -c <"$out/database.dump" | tr -d ' ') bytes) and $objects archive objects to $out"
+# The checksums of the files as they are on disk (encrypted or not), so that a backup is checked
+# without its key; the objects of a plaintext archive are named by their SHA-256 already. Signed,
+# they prove where the backup comes from.
+(cd "$out" && find . -maxdepth 1 -type f | sed 's|^\./||' | sort | xargs sha256sum -- >"$work/sums" &&
+  mv "$work/sums" SHA256SUMS)
+if [ -n "$sign_key" ]; then
+  ssh-keygen -Y sign -f "$sign_key" -n libredi-backup "$out/SHA256SUMS" 2>"$work/sign" ||
+    fail "signing failed: $(cat "$work/sign")"
+fi
+
+bytes=$(($(du -sk "$out" | cut -f1) * 1024))
+if [ -n "$metrics" ]; then
+  # Written aside and renamed, so that node_exporter never reads half a file.
+  temporary=$(mktemp "$metrics/.libredi_backup.prom.XXXXXX")
+  cat >"$temporary" <<EOF
+# HELP libredi_backup_last_success_timestamp_seconds When the last backup of scripts/backup.sh ended.
+# TYPE libredi_backup_last_success_timestamp_seconds gauge
+libredi_backup_last_success_timestamp_seconds $(date +%s)
+# HELP libredi_backup_last_size_bytes The size of the last backup of scripts/backup.sh.
+# TYPE libredi_backup_last_size_bytes gauge
+libredi_backup_last_size_bytes $bytes
+EOF
+  chmod 0644 "$temporary"
+  mv "$temporary" "$metrics/libredi_backup.prom"
+fi
+
+created=""
+echo "Backed up the database and $objects archive objects to $out ($bytes bytes$([ -n "$plaintext" ] && echo ", not encrypted"))"

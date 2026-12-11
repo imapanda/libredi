@@ -1,0 +1,20 @@
+# Options of the HTTP servers of both proxies, imported inside the `servers` block of Caddyfile and
+# of Caddyfile.tls: how long a client may take, and how large its headers may be (#396). Each value
+# can be changed in .env; see docs/operations.md, "Before exposing the stack".
+
+# HTTP/1.1 and HTTP/2 only: the TCP ports 80 and 443 and nothing else are published (no HTTP/3).
+protocols h1 h2
+timeouts {
+	# A client that sends its headers slowly (slowloris) is cut off after this.
+	read_header {$LIBREDI_PROXY_HEADER_TIMEOUT:10s}
+	# The whole request, body included: at this default a file of 50 MiB needs about 14 Mbit/s.
+	# The api allows as long (LIBREDI_API_REQUEST_TIMEOUT_MS): raise both together.
+	read_body {$LIBREDI_PROXY_BODY_TIMEOUT:30s}
+	# From the end of the headers to the end of the answer: above the longest route of the api
+	# (120 s, a promotion), and what a client that reads slowly can hold.
+	write {$LIBREDI_PROXY_WRITE_TIMEOUT:3m}
+	# An idle keep-alive connection of a client.
+	idle {$LIBREDI_PROXY_IDLE_TIMEOUT:2m}
+}
+# Request line and headers. The services behind refuse more than 16 KiB anyway (Node.js).
+max_header_size 32KiB

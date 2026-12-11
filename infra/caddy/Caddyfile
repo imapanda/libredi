@@ -4,6 +4,18 @@
 {
 	admin off
 	auto_https off
+	# The limit of requests per client address (routes.caddy) runs before everything else.
+	order rate_limit before basic_auth
+	servers {
+		# Protocols, timeouts, header size: shared with Caddyfile.tls.
+		import server.caddy
+		# Behind this proxy's 127.0.0.1 port there is the operator's own front (a tunnel, a reverse
+		# proxy) or a local client. The address of a client, which the rate limit counts by, is the
+		# last one in X-Forwarded-For that is not one of these proxies, read from the right: a
+		# client cannot choose it by sending the header itself.
+		trusted_proxies static {$LIBREDI_TRUSTED_PROXIES:private_ranges}
+		trusted_proxies_strict
+	}
 }
 
 import routes.caddy

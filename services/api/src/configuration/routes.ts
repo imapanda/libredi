@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { type AuditLog, audit } from "../audit/log.ts";
+import { SLOW_ROUTE_TIMEOUT_MS } from "../limits.ts";
 import { sendProblem } from "../problem.ts";
 import {
   Endpoint,
@@ -289,7 +290,8 @@ export function registerConfigurationRoutes(
     "/environments/:environment/flows/:id/promotion/check",
     {
       // It reads production's endpoints and flows: production is needed to check, as to promote.
-      config: { ...write, environments: ["production"] },
+      // The fixtures run in the translator, a few seconds each.
+      config: { ...write, environments: ["production"], timeoutMs: SLOW_ROUTE_TIMEOUT_MS },
       schema: { params: EnvironmentIdParams, response: { 200: PromotionReport } },
     },
     async (request) =>
@@ -301,7 +303,7 @@ export function registerConfigurationRoutes(
     "/environments/:environment/flows/:id/promotion",
     // Production is changed by the promotion: an admin of test alone cannot promote (#274).
     {
-      config: { ...write, environments: ["production"] },
+      config: { ...write, environments: ["production"], timeoutMs: SLOW_ROUTE_TIMEOUT_MS },
       schema: { params: EnvironmentIdParams, response: { 200: PromotionResult } },
     },
     async (request, reply) => {

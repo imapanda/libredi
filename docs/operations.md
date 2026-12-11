@@ -18,8 +18,78 @@ clone, or the folder of `scripts/install.sh`).
 3. **No alert is open** (once the alerts run, #276): the dashboards, or wherever the alerts are
    sent.
 4. **During the pilot, the comparison of the day** is clean ([below](#comparing-with-the-provider-during-the-pilot)).
-5. **The backup of the night** is there, and the one of the week was restored somewhere
-   ([below](#backups-and-restore)).
+5. **The backup of the night** is there, and the one of the week was checked by
+   `verify-backup.sh` ([below](#backups-and-restore)); no volume is filling up
+   ([storage](#storage)).
+
+## Before exposing the stack
+
+On `main` since #396. The stack listens on `127.0.0.1` until you publish it, with the `tls`
+profile or a front of your own ([install](install.md#reaching-it-from-another-machine)). Before
+partners or the Internet reach it, check these, on the machine itself:
+
+```bash
+scripts/check-proxy.sh       # the limits below, on the proxy image this checkout builds
+curl -sI https://edi.example.org/api/healthz | grep -i strict-transport   # max-age=31536000
+curl -s -o /dev/null -w '%{http_code}\n' http://edi.example.org/          # 308, to HTTPS
+openssl s_client -connect edi.example.org:443 -servername edi.example.org </dev/null \
+  2>/dev/null | openssl x509 -noout -issuer -enddate                       # Let's Encrypt, valid
+openssl s_client -connect edi.example.org:443 -tls1_1 </dev/null           # must fail
+```
+
+- **TLS**: Caddy's defaults, which Libredi does not change: TLS 1.2 and 1.3 only, modern cipher
+  suites, certificates renewed well before they expire. An external test of the server (SSL Labs'
+  for example) should show the same.
+- **HSTS** is sent by the `tls` profile for a real domain, for a year (`LIBREDI_HSTS_MAX_AGE`), never
+  for `localhost`, and without `includeSubDomains` or `preload`: the other names of your domain are
+  not Libredi's to decide. Once a browser has seen it, it refuses plain HTTP for that name until
+  `max-age` runs out: send `LIBREDI_HSTS_MAX_AGE=0` for a while before you give a domain up.
+- **Who the client is.** The proxy counts requests by client address, and passes that address,
+  alone, to the api in `X-Forwarded-For`. The `tls` profile takes the address of the connection.
+  The plain proxy is behind your own front (a tunnel, a reverse proxy): it believes the
+  `X-Forwarded-For` of the proxies in `LIBREDI_TRUSTED_PROXIES` (by default the private ranges,
+  which include a front on the same machine), read from the right, so a client cannot pick its
+  address by writing the header itself. **Your front must add the client's address to
+  `X-Forwarded-For`** (Cloudflare Tunnel, nginx with `$proxy_add_x_forwarded_for` and Caddy do):
+  one that passes the client's header on untouched lets the client choose its address, and one
+  that sends none makes every client count as the front. If the front is not on this machine,
+  list its addresses in `LIBREDI_TRUSTED_PROXIES`. Check it: `docker compose logs proxy` shows
+  the address of each refused request (`key`), which must be the client's.
+- **IPv6 clients of the `tls` profile**: Docker hides their address unless it routes IPv6 itself
+  (`ip6tables`); without that, every IPv6 client counts as one, the gateway of the Compose network.
+  Check the `key` of a refusal, or publish the profile on IPv4 only.
+- **Security headers** on every answer: `X-Content-Type-Options`, `Referrer-Policy`,
+  `X-Frame-Options`, `Cross-Origin-Opener-Policy`, `Cross-Origin-Resource-Policy`,
+  `Permissions-Policy`, no `Server`; a `Content-Security-Policy` that lets nothing run on the JSON
+  of the api and of the MCP server, while the console keeps its own.
+
+The limits, each set in `.env` (empty: the default). A refused request gets a problem document
+(`application/problem+json`), like the api's own errors.
+
+| Setting | Default | What it limits |
+| --- | --- | --- |
+| `LIBREDI_PROXY_RATE_EVENTS`, `_WINDOW` | `100`, `5s` | Requests per client address at the proxy (IPv6: per /56), every path; then 429 with `Retry-After` |
+| `LIBREDI_PROXY_HEADER_TIMEOUT` | `10s` | Sending the headers (slowloris) |
+| `LIBREDI_PROXY_BODY_TIMEOUT` | `30s` | Sending the whole request: 50 MiB needs about 14 Mbit/s |
+| `LIBREDI_PROXY_WRITE_TIMEOUT` | `3m` | Answering, including a client that reads slowly |
+| `LIBREDI_PROXY_IDLE_TIMEOUT` | `2m` | An idle keep-alive connection |
+| `LIBREDI_PROXY_API_MAX_BODY` | `50MiB` | A body for `/api` (413 beyond); `/mcp` takes 1 MiB, the console 64 KiB |
+| `LIBREDI_API_REQUESTS_PER_MINUTE` | `1200` | Requests to the api per client address, failed ones included |
+| `LIBREDI_API_REQUESTS_PER_MINUTE_PER_TOKEN` | `1200` | Requests per API token, whichever addresses they come from |
+| `LIBREDI_API_HEADERS_TIMEOUT_MS` | `10000` | Sending the headers to the api |
+| `LIBREDI_API_REQUEST_TIMEOUT_MS` | `30000` | Sending the whole request to the api: raise with the proxy's body timeout |
+| `LIBREDI_API_KEEP_ALIVE_TIMEOUT_MS` | `5000` | An idle connection to the api; keep it above 3 s, the proxy's own |
+| `LIBREDI_API_ROUTE_TIMEOUT_MS` | `30000` | Answering, once the request is in: 503 beyond (120 s for a promotion and a mapping run); also the longest SQL statement |
+
+A token is limited only once the api has checked it, never at the proxy: a limit there would count
+by a header anyone can make up, and every made-up token would take memory. Each address the proxy
+counts takes about 2.5 KiB for ten seconds (more with a larger `LIBREDI_PROXY_RATE_EVENTS`): its
+256 MiB hold tens of thousands of addresses at once. The proxy logs each refusal
+(`docker compose logs proxy | grep "rate limit exceeded"`, with the address as `key`; the log is
+rotated at 5 files of 10 MB), and the api
+each route that ran out of time (`"msg":"route timed out"`, with the route). A route that ran out of
+time is not cancelled: a change it asked for may still complete, so check before retrying it. What
+is not limited yet: the number of connections at once from one address.
 
 ## Health of the services and their logs
 
@@ -76,6 +146,10 @@ On `main`: metrics (#277) and the dashboards, alert rules and Prometheus configu
 | `LibrediJobsDeadLettered` | Jobs failed on their last attempt | [The dead-letter queue](#the-dead-letter-queue) |
 | `LibrediAcknowledgementsOverdue` | A partner did not acknowledge an interchange in time (CONTRL, APERAK, MDN) | Check with the partner that it received the file; resend if needed. The message stays `delivered` |
 | `LibrediServerErrors` | A service answers more than 5 % of its requests with an error | Its logs, by request id |
+
+The storage and backups have alerts of their own (`LibrediStorageFilling`,
+`LibrediBackupMissing`...), fed by the scripts through node_exporter: [storage](#storage) and
+[backup alerts](backup.md#alerts).
 
 Thresholds are starting points: tune them in `alerts.yml` to your traffic. The rule that sends an
 alert by email or signed webhook, once per incident, is the `@libredi/alerts` package (#281, on
@@ -180,33 +254,72 @@ segment and what to do (#335); the codes and what to do are in
 
 ## Backups and restore
 
-On `main` (#270). Full reference: [backup and restore](backup.md).
+On `main` (#270, encrypted and checked since #402). Full reference, with the cron lines:
+[backup and restore](backup.md).
 
 ```bash
-scripts/backup.sh --out /backups/libredi-$(date +%F) --archive /var/lib/libredi/archive
+scripts/backup.sh --recipients /etc/libredi/backup-recipients.txt \
+  --sign-key /etc/libredi/backup-signing.key \
+  --out /backups/libredi-$(date +%F) --archive ./data/archive
+scripts/verify-backup.sh /backups/libredi-2030-10-15 --signer ~/backup-signing.key.pub \
+  --identity ~/libredi-backup.key
 ```
 
-- Every night, from cron, with the stack running. Copy the folder off the machine, encrypted, and
-  keep several generations. `.env` is not in it: keep a copy apart (it holds the database password
-  and, with #301, the master keys).
+- Every night, from cron, with the stack running. The backup is encrypted with age to the public
+  keys of the recipients file (**the private key is not on the server**), and signed with the
+  server's SSH key, which a restore checks. Copy the folder off the
+  machine and keep several generations. `.env` is not in it: keep a copy apart (it holds the
+  database password and the master keys of the secrets).
+- **Every week, check the latest backup** with `verify-backup.sh`, where the private key is: it
+  restores the backup into a throwaway database and checks every archive object against it.
+  `LibrediBackupNotVerified` reminds you after 8 days.
 - Restore (stops at checking without `--yes`):
 
   ```bash
   docker compose stop api worker connectors
-  scripts/restore.sh /backups/libredi-2030-10-15 --archive /var/lib/libredi/archive --yes
+  scripts/restore.sh /backups/libredi-2030-10-15 --signer ~/backup-signing.key.pub \
+    --identity ~/libredi-backup.key --archive ./data/archive --yes
   docker compose up --wait
   ```
 
-- **Restore one backup a week** in another Compose project and check the messages you expect:
-  `COMPOSE_PROJECT_NAME=libredi-restore-test`.
+- **The private key is lost**: the backups made with it cannot be opened. Make a new key pair at
+  once, put the new public key in the recipients file, and take a backup.
+
+## Storage
+
+On `main` (#402). `scripts/check-storage.sh`, from cron every 10 minutes, measures the volume of the
+database, the archive folder and the backup target, in space and in files (inodes), and says when
+one is past 80 % or 90 % ([backup alerts](backup.md#alerts)).
+
+```bash
+scripts/check-storage.sh --archive ./data/archive --backups /backups --verbose
+docker compose exec postgres psql -U libredi -d libredi -c "SELECT pg_size_pretty(pg_database_size('libredi'));"
+docker compose exec postgres psql -U libredi -d libredi -c "SELECT relid::regclass, pg_size_pretty(pg_total_relation_size(relid)) FROM pg_stat_user_tables ORDER BY pg_total_relation_size(relid) DESC LIMIT 10;"
+du -sh ./data/archive /backups
+docker system df
+```
+
+| The volume | Likely cause | What to do |
+| --- | --- | --- |
+| `database` | Messages and the audit log grow with traffic; a queue that does not drain; dead tuples after a large purge | Check that retention runs for each environment; drain or [redrive](#the-dead-letter-queue) the queues; `VACUUM (ANALYZE)` the largest tables; grow the volume |
+| `archive` | Every file received or sent is kept until retention removes it | Check the retention of each environment; grow the volume. Never delete objects by hand: the database refers to them |
+| `backups` | Old generations are kept | Remove the oldest once they are copied off the machine; grow the target |
+| any, out of files | The archive is one file per object, small files | Move the archive to a file system made with more inodes (`mkfs.ext4 -N`), or to S3 |
+| any, filling fast | A partner sends far more than usual, or a loop | The messages of the last hour by partner in the console; [limits per partner](https://github.com/imapanda/libredi/issues/398) |
+
+Docker's own files (images, build cache, logs of the containers) share the disk on one machine:
+`docker system df` shows them, `docker image prune` and `docker builder prune` free them.
 
 ## Upgrades
 
 On `main`: [upgrades and migrations](upgrades.md) (#272) has the policy and the steps.
 
 ```bash
-scripts/backup.sh --out /backups/libredi-before-upgrade --archive /var/lib/libredi/archive
+scripts/backup.sh --recipients /etc/libredi/backup-recipients.txt \
+  --sign-key /etc/libredi/backup-signing.key --out /backups/libredi-before-upgrade \
+  --archive ./data/archive
 git fetch --tags && git checkout v<version>
+scripts/init-env.sh                                  # adds the settings the new version needs
 docker compose up --build --wait
 docker compose ps
 ```
@@ -296,5 +409,5 @@ echo $?   # 0 identical, 1 differences, 2 to 4: the comparison itself did not ru
 
 ## Not covered yet
 
-Monitoring of the disk and of PostgreSQL itself (use your usual tools), several machines, and the
-hosted offer.
+Monitoring of PostgreSQL itself (connections, long transactions: use your usual tools), several
+machines, and the hosted offer.

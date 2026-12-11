@@ -1,0 +1,236 @@
+#!/bin/sh
+# Proves that a backup of scripts/backup.sh restores: restores it into a throwaway PostgreSQL, with
+# no network and removed afterwards, and checks what came back. Nothing of the stack is touched,
+# and the stack does not need to run: this can run on another machine than the one backed up.
+#
+#   scripts/verify-backup.sh <backup folder> [--signer <file>] [--identity <file>]
+#                            [--metrics <folder>]
+#
+# --signer    the SSH public key of the machine that made the backup (backup.sh --sign-key), default
+#             $LIBREDI_BACKUP_SIGNER: the backup must carry its signature. Without it, where the
+#             backup comes from is not checked (it says so).
+# --identity  the age private key of an encrypted backup; default $LIBREDI_BACKUP_IDENTITY.
+# --metrics   a folder read by the textfile collector of node_exporter: the time of the last
+#             successful check is written there, for the alerts of infra/observability.
+#
+# It checks the signature and the checksums of the files, decrypts them (age refuses a cut file, or
+# one changed by someone without the public key), creates
+# the roles, restores the database in one transaction stopping at the first error, checks the hash
+# of every archive object, and that every object the database refers to is in the backup. Then it
+# prints what the backup holds. Exits 1 when a check fails. See docs/backup.md.
+set -eu
+
+repo=$(cd "$(dirname "$0")/.." && pwd)
+backup=""
+identity="${LIBREDI_BACKUP_IDENTITY:-}"
+signer="${LIBREDI_BACKUP_SIGNER:-}"
+metrics=""
+
+usage() {
+  echo "Usage: scripts/verify-backup.sh <backup folder> [--signer <file>] [--identity <file>] [--metrics <folder>]" >&2
+  exit 2
+}
+fail() {
+  echo "verify-backup: FAILED: $*" >&2
+  exit 1
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --identity) [ $# -ge 2 ] || usage; identity=$2; shift 2 ;;
+    --signer) [ $# -ge 2 ] || usage; signer=$2; shift 2 ;;
+    --metrics) [ $# -ge 2 ] || usage; metrics=$2; shift 2 ;;
+    -h | --help) usage ;;
+    -*) echo "verify-backup: unknown option $1" >&2; usage ;;
+    *) [ -z "$backup" ] || usage; backup=$1; shift ;;
+  esac
+done
+[ -n "$backup" ] || usage
+[ -d "$backup" ] || fail "$backup is not a folder"
+backup=$(cd "$backup" && pwd)
+if [ -n "$metrics" ]; then
+  [ -d "$metrics" ] && [ -w "$metrics" ] || fail "cannot write in the metrics folder $metrics"
+fi
+
+
+umask 077
+work=$(mktemp -d)
+container="libredi-verify-$(head -c 6 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+cleanup() {
+  status=$?
+  docker rm --force --volumes "$container" >/dev/null 2>&1 || true
+  rm -rf "$work"
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# 1. Where the backup comes from, then the checksums of the files, without the key.
+[ -f "$backup/SHA256SUMS" ] || fail "$backup is not a backup of scripts/backup.sh"
+if [ -n "$signer" ]; then
+  [ -f "$signer" ] && [ -r "$signer" ] || fail "cannot read the signer's public key $signer"
+  ! grep -q 'PRIVATE KEY' "$signer" || fail "$signer is a private key: give the public one (.pub)"
+  command -v ssh-keygen >/dev/null 2>&1 || fail "ssh-keygen is needed to check the signature: install openssh-client"
+  [ -f "$backup/SHA256SUMS.sig" ] || fail "the backup is not signed: it cannot be shown to come from the signer"
+  grep -v -E '^[[:space:]]*(#|$)' "$signer" | head -n 1 | awk '{ print "libredi-backup " $1 " " $2 }' \
+    >"$work/allowed_signers"
+  ssh-keygen -Y verify -f "$work/allowed_signers" -I libredi-backup -n libredi-backup \
+    -s "$backup/SHA256SUMS.sig" <"$backup/SHA256SUMS" >/dev/null 2>&1 ||
+    fail "the signature does not match the signer's key: the backup was not made by that server, or it was changed"
+  origin="signed by the signer's key"
+else
+  echo "verify-backup: where the backup comes from is not checked: give --signer" >&2
+  origin="not checked (no --signer)"
+fi
+if [ -f "$backup/database.dump.age" ]; then
+  encrypted=1
+  [ -n "$identity" ] || fail "the backup is encrypted: give its private key with --identity"
+  [ -f "$identity" ] && [ -r "$identity" ] || fail "cannot read the identity file $identity"
+  identity=$(cd "$(dirname "$identity")" && pwd)/$(basename "$identity")
+  # It is mounted into a container: --volume splits on ':'.
+  case "$identity" in *:* | *,*) fail "the path of the identity file may not hold ':' or ','" ;; esac
+elif [ -f "$backup/database.dump" ]; then
+  encrypted=""
+else
+  fail "$backup is not a backup of scripts/backup.sh"
+fi
+(cd "$backup" && sha256sum --check --quiet SHA256SUMS) || fail "the checksums do not match: the backup is damaged"
+
+# The image of the stack's PostgreSQL when this machine runs the stack; elsewhere (no .env, no
+# stack), the same image built from infra/postgres.
+if ! image=$(docker compose --file "$repo/compose.yaml" config --images postgres 2>/dev/null) ||
+  ! docker image inspect "$image" >/dev/null 2>&1; then
+  image=libredi-postgres:verify-backup
+  docker build --quiet --tag "$image" "$repo/infra/postgres" >/dev/null
+fi
+
+# Writes a file of the backup on its output, decrypted with age when the backup is encrypted (as in
+# scripts/restore.sh). A step of a pipeline that fails is written to $work/failed.
+open_file() {
+  if [ -n "$encrypted" ]; then
+    docker run --rm --interactive --network none --read-only --cap-drop ALL \
+      --security-opt no-new-privileges:true --user "$(id -u):$(id -g)" \
+      --volume "$identity:/run/libredi/identity:ro" --entrypoint age "$image" \
+      --decrypt --identity /run/libredi/identity <"$backup/$1.age"
+  else
+    cat "$backup/$1"
+  fi || echo "decrypting $1" >>"$work/failed"
+}
+check_failed() {
+  [ ! -s "$work/failed" ] || fail "$(tr '\n' ' ' <"$work/failed")failed"
+}
+has() { [ -f "$backup/$1" ] || [ -f "$backup/$1.age" ]; }
+
+# 2. A throwaway PostgreSQL of the same image, as its own user, with no network and no capability,
+# and the limits of the stack's. Its data is in the container, removed at the end (a run killed
+# before that leaves it: `docker rm -f $(docker ps -aq --filter label=org.libredi.verify-backup)`);
+# the password is of this run only.
+docker run --detach --rm --name "$container" --label org.libredi.verify-backup=1 --network none \
+  --cap-drop ALL --security-opt no-new-privileges:true --user postgres --pids-limit 512 \
+  --memory 1g --memory-swap 1g --cpus 2 \
+  --env POSTGRES_USER=libredi --env POSTGRES_DB=libredi \
+  --env POSTGRES_PASSWORD="$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')" \
+  "$image" >/dev/null
+# During its first start the image runs a server on its socket only: it listens on TCP (the
+# loopback, in a container with no network) once it is ready.
+tries=0
+until docker exec "$container" pg_isready --host=127.0.0.1 --username=libredi >/dev/null 2>&1; do
+  tries=$((tries + 1))
+  [ "$tries" -lt 120 ] || { docker logs --tail 20 "$container" >&2; fail "the throwaway PostgreSQL did not start"; }
+  sleep 1
+done
+psql_verify() {
+  docker exec --interactive "$container" psql --username=libredi --dbname=libredi \
+    --set=ON_ERROR_STOP=1 --quiet --tuples-only --no-align "$@"
+}
+
+# 3. The roles, then the database in one transaction, stopping at the first error.
+if has roles.sql; then
+  # Its statements hold password verifiers: they must not reach the log of the container.
+  { echo "SET client_min_messages = warning; SET log_min_error_statement = panic; SET log_statement = 'none';" &&
+    open_file roles.sql; } | psql_verify --single-transaction >/dev/null || echo "creating the roles" >>"$work/failed"
+  check_failed
+fi
+open_file database.dump | docker exec --interactive "$container" pg_restore --username=libredi \
+  --dbname=libredi --clean --if-exists --single-transaction --exit-on-error ||
+  echo "pg_restore" >>"$work/failed"
+check_failed
+
+# 4. The archive: every object has the hash it is named by, and every object the database refers
+# to is there. The objects are unpacked in the throwaway container, and go with it.
+# A database where no migration ran (a stack only started) has no table of Libredi.
+schema=$(psql_verify --command="SELECT to_regclass('api.archive_objects') IS NOT NULL AND to_regclass('libredi_migrations.applied') IS NOT NULL")
+referenced=0
+if [ "$schema" = t ]; then
+  referenced=$(psql_verify --command="SELECT count(*) FROM api.archive_objects")
+fi
+if has archive.tar || [ -d "$backup/archive-objects" ]; then
+  if [ -n "$encrypted" ]; then
+    open_file archive.tar | docker exec --interactive "$container" sh -c \
+      'mkdir -p /tmp/verify && tar -x -C /tmp/verify' || echo "unpacking the archive" >>"$work/failed"
+  else
+    tar -C "$backup" -cf - archive-objects | docker exec --interactive "$container" sh -c \
+      'mkdir -p /tmp/verify && tar -x -C /tmp/verify && mv /tmp/verify/archive-objects /tmp/verify/objects' ||
+      echo "copying the archive" >>"$work/failed"
+  fi
+  check_failed
+  # Prints the damaged objects, then the missing ones, then the number of objects and of the
+  # objects the database refers to. Each step writes a file, so that set -e sees it fail.
+  docker exec --env SCHEMA="$schema" "$container" sh -c '
+    set -eu
+    cd /tmp/verify
+    find objects -type f -exec sha256sum {} + >sums
+    awk "{ n = split(\$2, part, \"/\"); if (\$1 != part[n]) print \"damaged \" part[n] }" sums
+    find objects -type f >files
+    sed "s|.*/||" files | sort >have
+    : >need.raw
+    if [ "$SCHEMA" = t ]; then
+      psql --username=libredi --dbname=libredi --set=ON_ERROR_STOP=1 --tuples-only --no-align \
+        --command="SELECT encode(sha256, '\''hex'\'') FROM api.archive_objects" >need.raw
+    fi
+    sort need.raw >need
+    comm -13 have need | sed "s/^/missing /"
+    echo "objects $(wc -l <have)"
+    echo "referenced $(wc -l <need)"
+  ' >"$work/archive" || fail "the archive could not be checked"
+  damaged=$(grep -c '^damaged ' "$work/archive" || true)
+  missing=$(grep -c '^missing ' "$work/archive" || true)
+  objects=$(sed -n 's/^objects //p' "$work/archive")
+  [ "$(sed -n 's/^referenced //p' "$work/archive")" = "$referenced" ] ||
+    fail "the objects the database refers to could not all be listed"
+  [ "$damaged" -eq 0 ] || fail "$damaged damaged archive objects: $(sed -n 's/^damaged //p' "$work/archive" | head -5 | tr '\n' ' ')"
+  [ "$missing" -eq 0 ] || fail "$missing objects the database refers to are not in the backup: $(sed -n 's/^missing //p' "$work/archive" | head -5 | tr '\n' ' ')"
+  archive_line="$objects objects, every one intact, and all $referenced the database refers to"
+else
+  archive_line="none in this backup: the $referenced objects the database refers to are not checked"
+fi
+
+# 5. What the backup holds.
+if [ "$schema" = t ]; then
+  migration=$(psql_verify --command="SELECT max(version) || ' (' || count(*) || ' applied)' FROM libredi_migrations.applied")
+  messages=$(psql_verify --command="SELECT coalesce(sum(n), 0) || ' (' || coalesce(string_agg(state || ' ' || n, ', ' ORDER BY state), 'none') || ')' FROM (SELECT state, count(*) AS n FROM api.messages GROUP BY state) s")
+else
+  migration="none: no migration had run on this database"
+  messages="none"
+fi
+queues=$(psql_verify --command="SELECT coalesce(string_agg(queue_name || ' ' || queue_length, ', ' ORDER BY queue_name), 'none') FROM pgmq.metrics_all()")
+echo "Backup $backup"
+echo "  origin:             $origin"
+sed -n 's/^created: /  created:            /p' "$backup/backup.txt" 2>/dev/null || true
+echo "  latest migration:   $migration"
+echo "  messages:           $messages"
+echo "  archive:            $archive_line"
+echo "  jobs in the queues: $queues"
+
+if [ -n "$metrics" ]; then
+  temporary=$(mktemp "$metrics/.libredi_backup_verify.prom.XXXXXX")
+  cat >"$temporary" <<EOF
+# HELP libredi_backup_last_verified_timestamp_seconds When scripts/verify-backup.sh last restored a backup successfully.
+# TYPE libredi_backup_last_verified_timestamp_seconds gauge
+libredi_backup_last_verified_timestamp_seconds $(date +%s)
+EOF
+  chmod 0644 "$temporary"
+  mv "$temporary" "$metrics/libredi_backup_verify.prom"
+fi
+echo "OK: the backup restores, and its archive matches its database"

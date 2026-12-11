@@ -21,6 +21,12 @@ import { registerConfigurationRoutes } from "./configuration/routes.ts";
 import { ConfigurationError, ConfigurationService } from "./configuration/service.ts";
 import { type EndpointTester, UnconfiguredEndpointTester } from "./connectors/endpoint-test.ts";
 import { registerEndpointTestRoutes } from "./connectors/routes.ts";
+import {
+  type ApiLimits,
+  DEFAULT_LIMITS,
+  registerRouteTimeouts,
+  registerTokenRateLimit,
+} from "./limits.ts";
 import { IntakeService, type ReplayPolicy } from "./messages/intake.ts";
 import { registerMessageRoutes } from "./messages/routes.ts";
 import { registerProblemHandlers, sendProblem } from "./problem.ts";
@@ -83,17 +89,12 @@ export interface AppOptions {
   readonly configuration?: ConfigurationService;
   /** More routes for the v1Routes plugin (tests use it for routes of their own). */
   readonly v1Routes?: RouteRegistration;
+  /** Size, rate and time limits; DEFAULT_LIMITS for those not given (#396). */
+  readonly limits?: Partial<ApiLimits>;
 }
 
-/** Request size and time limits. A slow or oversized client cannot hold a replica. */
-export const LIMITS = {
-  bodyBytes: 1024 * 1024,
-  /** Requests of one client address to the authenticated API, per minute, failed ones included. */
-  requestsPerMinute: 1200,
-  headersTimeoutMs: 10_000,
-  requestTimeoutMs: 30_000,
-  keepAliveTimeoutMs: 5_000,
-} as const;
+/** The defaults of the api's limits; `limits` overrides them (see limits.ts and server.ts). */
+export const LIMITS = DEFAULT_LIMITS;
 
 /** What a replay needs from the configuration: whether the environment is production, and the versions. */
 function replayPolicy(configuration: ConfigurationService): ReplayPolicy {
@@ -113,9 +114,10 @@ function replayPolicy(configuration: ConfigurationService): ReplayPolicy {
 
 /** Builds the api application. The caller decides when it listens (see server.ts). */
 export function buildApp(options: AppOptions = {}): FastifyInstance {
+  const limits: ApiLimits = { ...DEFAULT_LIMITS, ...options.limits };
   const app = Fastify({
     logger: options.logger ?? false,
-    bodyLimit: LIMITS.bodyBytes,
+    bodyLimit: limits.bodyBytes,
     genReqId: requestIdOf,
     requestIdHeader: false,
     // The client address is the one the reverse proxy forwards: only proxies on a private network
@@ -131,9 +133,9 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
     serverFactory: (handler) => {
       // Check timeouts every second instead of every 30 s.
       const server = createHttpServer({ connectionsCheckingInterval: 1_000 }, handler);
-      server.headersTimeout = LIMITS.headersTimeoutMs;
-      server.requestTimeout = LIMITS.requestTimeoutMs;
-      server.keepAliveTimeout = LIMITS.keepAliveTimeoutMs;
+      server.headersTimeout = limits.headersTimeoutMs;
+      server.requestTimeout = limits.requestTimeoutMs;
+      server.keepAliveTimeout = limits.keepAliveTimeoutMs;
       return server;
     },
   });
@@ -160,7 +162,7 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
   const samples = options.samples ?? new SampleValidator(EMPTY_LIBRARY);
   app.addHook("onClose", () => samples.close());
   void app.register(
-    v1Routes(shutdown, tokens, audit, (scope) => {
+    v1Routes(shutdown, tokens, audit, limits, (scope) => {
       registerMessageRoutes(scope, intake, replayPolicy(configuration), audit);
       registerUsageRoutes(scope, usage);
       registerConfigurationRoutes(scope, configuration, audit);
@@ -227,6 +229,7 @@ function v1Routes(
   shutdown: ShutdownSignal,
   tokens: TokenService,
   audit: AuditLog,
+  limits: ApiLimits,
   extra: RouteRegistration | undefined,
 ) {
   return (scope: FastifyInstance, _options: unknown, done: (error?: Error) => void) => {
@@ -241,10 +244,13 @@ function v1Routes(
     // Before authentication, so that failed attempts count too.
     scope.addHook(
       "onRequest",
-      scope.rateLimit({ max: LIMITS.requestsPerMinute, timeWindow: 60_000 }),
+      scope.rateLimit({ max: limits.requestsPerMinute, timeWindow: 60_000 }),
     );
+    registerRouteTimeouts(scope, limits.routeTimeoutMs);
     try {
       registerAuth(scope, tokens);
+      // After authentication: only a token that exists counts against its own limit.
+      registerTokenRateLimit(scope, limits.requestsPerMinutePerToken);
       registerMcpAudit(scope, audit);
       registerAuthRoutes(scope, tokens, audit);
       extra?.(scope);
