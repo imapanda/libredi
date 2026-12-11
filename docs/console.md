@@ -198,6 +198,11 @@ and every call of an AI assistant through the remote MCP server. Filter by actio
 token or channel (console, API, MCP); refused actions are marked. Nothing secret is kept: no
 password, no setting value, no file content.
 
+**Every write of the api is in it**, or says in the contract why it is not (`x-libredi-audit`):
+files received are recorded by the message store, and a promotion check changes nothing.
+`services/api/src/audit/coverage.test.ts` fails on a write that declares neither, and shows each
+action recorded. An admin sees the entries of its environments.
+
 ## About and licences
 
 Every page, the sign-in page included, ends with a footer: SFTPGo's attribution, a link to the

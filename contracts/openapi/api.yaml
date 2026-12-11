@@ -148,6 +148,7 @@ paths:
         be shown again. Store it at once. Creating an admin token with the bootstrap token of
         `.env` (LIBREDI_ADMIN_TOKEN) revokes the bootstrap token.
       x-libredi-role: admin
+      x-libredi-audit: token.create
       requestBody:
         required: true
         content:
@@ -172,6 +173,7 @@ paths:
         The token stops working at once. Revoking a revoked token changes nothing. The last
         active admin token cannot be revoked (409): create another admin token first.
       x-libredi-role: admin
+      x-libredi-audit: token.revoke
       parameters:
         - name: id
           in: path
@@ -233,6 +235,7 @@ paths:
         only (409 otherwise); the same identifier may name a partner in test and one in production.
         A partner usually reaches production by the promotion of a flow, which copies it there.
       x-libredi-role: admin
+      x-libredi-audit: partner.create
       parameters:
         - name: environment
           in: path
@@ -264,6 +267,7 @@ paths:
         Identifiers, when given, replace the current ones. A partner is deactivated, never deleted:
         messages refer to it. A partner of another environment is not found (404).
       x-libredi-role: admin
+      x-libredi-audit: partner.update
       parameters:
         - name: environment
           in: path
@@ -321,6 +325,7 @@ paths:
         Settings never hold a secret: name it, and let the deployment provide it. Endpoints are
         configured in each environment, production included: promotion finds them by name.
       x-libredi-role: admin
+      x-libredi-audit: endpoint.create
       parameters:
         - name: environment
           in: path
@@ -349,6 +354,7 @@ paths:
       tags: [configuration]
       summary: Change an endpoint
       x-libredi-role: admin
+      x-libredi-audit: endpoint.update
       parameters:
         - name: environment
           in: path
@@ -397,6 +403,7 @@ paths:
         When the connectors cannot be reached, answer late (12 seconds), or are not configured for
         it: 503.
       x-libredi-role: operator
+      x-libredi-audit: endpoint.test
       parameters:
         - name: environment
           in: path
@@ -465,6 +472,7 @@ paths:
         seconds or too much memory is refused (422), another waiting behind two is 503, and a token
         validates 10 samples a minute (429 beyond).
       x-libredi-role: operator
+      x-libredi-audit: sample.validate
       parameters:
         - name: environment
           in: path
@@ -510,6 +518,7 @@ paths:
         runs mappings in the translator (`TRANSLATOR_URL`), which does not run a single input yet:
         503, saying so.
       x-libredi-role: operator
+      x-libredi-audit: mapping.run
       parameters:
         - name: environment
           in: path
@@ -573,6 +582,7 @@ paths:
       tags: [configuration]
       summary: Create a mapping
       x-libredi-role: admin
+      x-libredi-audit: mapping.create
       requestBody:
         required: true
         content:
@@ -618,6 +628,7 @@ paths:
         compile (400 otherwise). Versions are numbered by the service and never change: a change is
         a new version.
       x-libredi-role: admin
+      x-libredi-audit: mapping-version.create
       parameters:
         - name: id
           in: path
@@ -696,6 +707,7 @@ paths:
         Flows are created and changed in a test environment; production receives them by promotion
         only (409 otherwise).
       x-libredi-role: admin
+      x-libredi-audit: flow.create
       parameters:
         - name: environment
           in: path
@@ -726,6 +738,7 @@ paths:
       description: |
         Refused in production (409): change the test flow, then promote it.
       x-libredi-role: admin
+      x-libredi-audit: flow.update
       parameters:
         - name: environment
           in: path
@@ -763,6 +776,7 @@ paths:
         fields of low confidence, the endpoints production needs, the partner it would copy there)
         and answers its report, passed or not. Nothing changes.
       x-libredi-role: admin
+      x-libredi-audit: "none: it changes nothing; the promotion it checks is recorded"
       x-libredi-environments: [production]
       parameters:
         - name: environment
@@ -799,6 +813,7 @@ paths:
         copied there with its identifiers, unless one of them names another partner of production
         (422).
       x-libredi-role: admin
+      x-libredi-audit: flow.promote
       x-libredi-environments: [production]
       parameters:
         - name: environment
@@ -837,6 +852,7 @@ paths:
         (200); the key used for another message is refused (409). On PostgreSQL the versions must
         also be those of the mappings of the message's flow, in order (`api.replay_message`).
       x-libredi-role: operator
+      x-libredi-audit: message.replay
       parameters:
         - name: environment
           in: path
@@ -957,6 +973,7 @@ paths:
         - A file already received as an original (same environment, partner and bytes) is
           recorded too, in state `duplicate` with `duplicateOf` set, and is not processed.
       x-libredi-role: operator
+      x-libredi-audit: "none: the message store records every file received, with its idempotency key and the transitions that follow"
       parameters:
         - name: environment
           in: query
@@ -1018,6 +1035,7 @@ paths:
         holds the object with this size (422 otherwise), then records the message exactly as
         `POST /messages` does: duplicates, idempotency, state `received`.
       x-libredi-role: operator
+      x-libredi-audit: "none: the message store records every file received, with its idempotency key and the transitions that follow"
       requestBody:
         required: true
         content:
@@ -1237,6 +1255,7 @@ paths:
         (an address that is not one, http to another machine, a secret shorter than 32
         characters...) are 400 with every problem.
       x-libredi-role: admin
+      x-libredi-audit: alert-settings.save
       parameters:
         - name: environment
           in: path
@@ -1269,6 +1288,7 @@ paths:
         service that reaches the Internet (ADR 10). It answers once they are handed over; delivery
         follows. Without a channel, 409.
       x-libredi-role: admin
+      x-libredi-audit: alert-settings.test
       parameters:
         - name: environment
           in: path
