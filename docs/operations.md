@@ -270,7 +270,7 @@ scripts/verify-backup.sh /backups/libredi-2030-10-15 --signer ~/backup-signing.k
 - Restore (stops at checking without `--yes`):
 
   ```bash
-  docker compose stop api worker connectors
+  docker compose stop api worker connectors sftp-gateway
   scripts/restore.sh /backups/libredi-2030-10-15 --signer ~/backup-signing.key.pub \
     --identity ~/libredi-backup.key --archive ./data/archive --yes
   docker compose up --wait
