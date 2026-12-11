@@ -11,7 +11,7 @@ export {
   type TraceContext,
   traceFields,
 } from "./context.ts";
-export { describeError, type ErrorInfo, errorSummary } from "./error-info.ts";
+export { describeError, type ErrorInfo, errorSummary, isLoggableToken } from "./error-info.ts";
 export { createHealthServer, type HealthServerOptions } from "./health.ts";
 export {
   createJobTracker,

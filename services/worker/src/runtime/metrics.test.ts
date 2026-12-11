@@ -36,8 +36,14 @@ describe("countJobs", () => {
     await run(job("message.map"), client, delivery("2"));
     await run(job("message.map"), client, delivery("3"));
     counter.outcome({ msgId: "1", result: "done" });
-    counter.outcome({ msgId: "2", result: "retry", delaySeconds: 5, error: "busy" });
-    counter.outcome({ msgId: "3", result: "dead", error: "gone" });
+    counter.outcome({
+      msgId: "2",
+      result: "retry",
+      delaySeconds: 5,
+      error: "busy",
+      errorName: "Error",
+    });
+    counter.outcome({ msgId: "3", result: "dead", error: "gone", errorName: "Error" });
 
     const jobs = 'libredi_jobs_total{queue="messages",type=';
     expect(value(registry, `${jobs}"message.parse",outcome="succeeded"}`)).toBe(1);
@@ -48,7 +54,7 @@ describe("countJobs", () => {
   it("counts a job dead-lettered before its handler ran as of an unknown type", () => {
     const registry = new Registry();
     const counter = countJobs("worker_events", registry);
-    counter.outcome({ msgId: "9", result: "dead", error: "poison" });
+    counter.outcome({ msgId: "9", result: "dead", error: "poison", errorName: "Error" });
     expect(
       value(
         registry,
