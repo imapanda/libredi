@@ -133,6 +133,10 @@ jobs:
           version: 1.31.1
           advanced-security: false
           annotations: true
+      # The rules of docs/ci-cd.md that no comment can switch off: no pull_request_target or
+      # workflow_run, `permissions: {}` at the top, no credentials left by actions/checkout.
+      - run: bash .github/scripts/test-check-workflows.sh
+      - run: bash .github/scripts/check-workflows.sh
 
   dependency-review:
     name: Dependency review

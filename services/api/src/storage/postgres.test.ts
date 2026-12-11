@@ -11,6 +11,7 @@ import {
   type StoredMessage,
 } from "../messages/repository.ts";
 import { uuidv7 } from "../messages/uuid.ts";
+import { EnvironmentMissing } from "./configuration.ts";
 import {
   PgDuplicateCheck,
   PgEndpointDirectory,
@@ -156,6 +157,15 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
       expect((error as ContentTaken).existingId).toBe(first.id);
     });
 
+    it("refuses a message for an environment the database does not have, storing nothing (#419)", async () => {
+      const messages = new PgMessageRepository(api);
+      const value = message({ environment: "production" });
+      const error = await messages.insert(value).catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(EnvironmentMissing);
+      expect(error).toMatchObject({ statusCode: 503 });
+      expect(await messages.findById(value.id)).toBeUndefined();
+    });
+
     it("falls back to the only flow of the partner in the direction given, without an endpoint", async () => {
       const messages = new PgMessageRepository(api);
       const value = message({ direction: "outbound" });
@@ -239,6 +249,18 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
         "SELECT action, entity_id FROM api.audit_log WHERE action = 'message.replay'",
       );
       expect(audit.rows).toEqual([{ action: "message.replay", entity_id: original.id }]);
+      // A new copy of the same file is a duplicate of the original, never of its replay, which has
+      // the same content and is no duplicate either: the replay is not a candidate at all.
+      expect(
+        await new PgDuplicateCheck(api).check({
+          environment: "test",
+          direction: "inbound",
+          partnerId: partner,
+          contentSha256: original.fileSha256,
+          messageId: original.id,
+          interchanges: [],
+        }),
+      ).toEqual({ duplicate: false });
     });
 
     it("reads the history the worker records: moves, errors and their positions, documents, outputs, replays (#122)", async () => {
@@ -436,6 +458,35 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
         duplicate: false,
       });
       await duplicates.release(intake.messageId);
+    });
+
+    it("finds the original of an ERP file, recorded with its flow's partner (#427)", async () => {
+      const messages = new PgMessageRepository(api);
+      const duplicates = new PgDuplicateCheck(api);
+      const erp = await endpointId("erp-despatch");
+      // A file of the ERP has no partner at intake; it is recorded with the despatch flow's.
+      const original = message({ direction: "outbound", partnerId: null, endpointId: erp });
+      await messages.insert(original);
+      const intake = {
+        environment: "test",
+        direction: "outbound" as const,
+        partnerId: null,
+        endpointId: erp,
+        contentSha256: original.fileSha256,
+        messageId: uuidv7(Date.now()),
+        interchanges: [],
+      };
+      expect(await duplicates.check(intake)).toEqual({
+        duplicate: true,
+        duplicateOf: original.id,
+      });
+      // The same copy recorded at the same moment by another request: its original is named,
+      // never a raw unique violation (a 500).
+      const error = await messages
+        .insert({ ...original, id: uuidv7(Date.now()) })
+        .catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(ContentTaken);
+      expect((error as ContentTaken).existingId).toBe(original.id);
     });
   });
 
