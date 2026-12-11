@@ -94,8 +94,13 @@ On `main`:
   is now built from Caddy's sources (#346, closing #340).
 - **The proxy answers only the host names in `LIBREDI_HOSTS`** (HTTP 421 otherwise), against DNS
   rebinding. The `tls` profile (#309) obtains and renews a Let's Encrypt certificate and redirects
-  HTTP to HTTPS; it is bound to `127.0.0.1` unless the operator says otherwise, with no HSTS by
-  default.
+  HTTP to HTTPS; it is bound to `127.0.0.1` unless the operator says otherwise, and sends HSTS for
+  a real domain, never for `localhost` (#396).
+- **Limits ahead of the api** (#396): the proxy limits requests per client address (IPv6 per
+  /56), the time to send headers, a body or nothing (idle), and the size of headers and bodies;
+  the api limits requests per address and per checked token, the time each route takes, and the
+  time of each SQL statement. `scripts/check-proxy.sh` checks the proxy's in CI, and
+  `docs/operations.md` lists what to check before exposing the stack.
 - **API tokens and roles** (#264): every route but the health checks needs a token, the role the
   contract names for it (viewer < operator < admin), and a route without an access rule stops the
   service at start-up. Tokens are stored as SHA-256 hashes; the bootstrap token works 24 hours and
@@ -183,8 +188,9 @@ gap with the issue that tracks it. A row without a gap has none known today.
 | --- | --- | --- | --- |
 | S | A web page reaches the local stack through DNS rebinding | Host allow-list, HTTP 421; `Origin` check of the MCP server (#334) | |
 | T, E | A known vulnerability of the proxy image | Built from Caddy's sources, pinned, scanned in CI (#346) | |
-| I | TLS is missing or weak once exposed | Loopback only by default; the `tls` profile (#309) | Check a real certificate and the TLS settings, decide on HSTS (#396) |
-| D | Floods of requests or slow clients | Requests limited per client in the api; container limits (#306) | Rate limits and timeouts at the proxy, before the api (#396) |
+| I | TLS is missing or weak once exposed | Loopback only by default; the `tls` profile (#309); Caddy's TLS 1.2 and 1.3 only; HSTS for a real domain, a year, no `includeSubDomains` (#396) | Run the checks of `docs/operations.md` on the pilot's domain |
+| D | Floods of requests or slow clients | Requests per client address at the proxy (counted from the right of `X-Forwarded-For`, only from trusted fronts, then passed alone to the api), timeouts for headers, bodies and idle connections, sizes of headers and bodies (#396); requests per address and per token in the api; container limits (#306) | Connections at once from one address are not limited |
+| D | The proxy's own memory fills up | Counters per address only, never per token (a header anyone can make up), IPv6 per /56, no metric per address, forgotten within 10 s; 256 MiB, logs rotated (#396) | A flood from more addresses than that (a botnet) needs a front with DDoS protection |
 | E | A route exposes an internal service | Only `/api/*` and `/mcp/*` are routed; a test checks the routes | |
 
 ### `sftp-gateway`, `as2-gateway`, `connectors` (partner transports)
@@ -214,7 +220,7 @@ gap with the issue that tracks it. A row without a gap has none known today.
 | I | A user reads another environment's messages | Tokens limited to their environments, 404 for a message of another one, lists and reports (usage included) of the token's environments only (#361, #149) | |
 | I | A tenant reads another tenant's data | One instance per customer today | Row-level security per tenant (#175) |
 | I | The text of an error quotes partner data (a price, a GLN, a name) | Logs keep the name, code and position of an error; its text only at debug level and in the dead-letter row (#277) | Decide what an error may quote, and whether logs are customer data (#400) |
-| D | Expensive queries, large uploads | Pagination, a size limit on uploads (50 MiB), requests limited per client | Timeouts per route (#396) |
+| D | Expensive queries, large uploads | Pagination, a size limit on uploads (50 MiB), requests limited per address and per token, 30 s per route (120 s for a promotion or a mapping run) and per SQL statement (#396) | A timed-out route is answered, not cancelled |
 | I | A viewer of production reads the mapping drafts and fixtures made in test | Mappings are shared by the environments by design ([permissions](permissions.md)); fixtures are fictitious or anonymized samples | Limit drafts to tokens of test if fixtures ever hold real data |
 | E | A role reaches an action it should not | Role per route from the contract (#264); every role × environments × route tested (#361); every operation and MCP tool declares its role and environments, in a [matrix](permissions.md) the tests write (#149) | |
 
@@ -261,9 +267,9 @@ gap with the issue that tracks it. A row without a gap has none known today.
 
 | | Threat | Mitigation | Gap |
 | --- | --- | --- | --- |
-| T | A stored file is changed | Content addressing: every read checks the SHA-256 (#229) | Backups checked by a scheduled restore (#402) |
-| I | A backup or a disk leaks | Endpoint secrets sealable (#301) | Store them sealed (#397); encrypt backups and the archive (#402) |
-| D | The database or the archive fills up | Retention per environment with a dry run (#241), container limits (#306), alerts on stuck queues and failing jobs | Alerts before storage fills up (#402) |
+| T | A stored file is changed | Content addressing: every read checks the SHA-256 (#229); backups checksummed and signed by the server, and restored and checked every week by `verify-backup.sh` (#402) | |
+| I | A backup or a disk leaks | Endpoint secrets sealable (#301); backups encrypted with age to public keys, the private key off the server, and signed by the server so that a restore refuses a forged one; the archive and the database on encrypted volumes or S3 default encryption, by decision ([backup](backup.md#the-archive-and-the-database-at-rest), #402) | Store secrets sealed (#397) |
+| D | The database or the archive fills up | Retention per environment with a dry run (#241), container limits (#306), alerts on stuck queues and failing jobs, alerts before the database, the archive or the backups fill up, in space or in files (#402) | |
 | E | A service uses another's tables | One schema and one role per service in the migrations (#237, in review) | |
 
 ### Supply chain and repository
@@ -286,7 +292,7 @@ the hosted offer.
 | P1 | **Fix the proxy image** and scan it in CI (#340) | Done (#346) |
 | P1 | **Store endpoint secrets sealed** before any credential is stored: the mechanism (#301), then the tables, the api and the connectors (#397) | Mechanism merged; storage open |
 | P1 | **Scope tokens and roles to an environment** (#274, #389), then review every permission (#149) | Done ([permissions](permissions.md)) |
-| P1 | **Harden the proxy**: the `tls` profile (#309), then rate limits, timeouts and HSTS ahead of the api (#396) | TLS merged; limits open |
+| P1 | **Harden the proxy**: the `tls` profile (#309), then rate limits, timeouts and HSTS ahead of the api (#396) | Done; check the pilot's domain with `docs/operations.md` |
 | P1 | **Guard outbound destinations** (SSRF) for webhooks, remote servers and the connection test | Done (#358); the connection test cannot read the service's own variables (#349) |
 | P2 | **Durable audit log**: #344 and #345 in memory now, a table in the M3 schema (#237), then decide whether promotions and invoices need signed entries | In review |
 | P2 | **Scope archive references to an environment**, so that a hash alone never reads a file (#93) | Open |

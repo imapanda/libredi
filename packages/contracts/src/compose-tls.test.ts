@@ -77,16 +77,30 @@ describe("the tls profile of compose.yaml", () => {
     }
   });
 
-  it("mounts the routes that the plain proxy mounts, so that both route the same way", () => {
-    expect(tls.volumes).toContain("./infra/caddy/routes.caddy:/etc/caddy/routes.caddy:ro");
-    expect(plain.volumes).toContain("./infra/caddy/routes.caddy:/etc/caddy/routes.caddy:ro");
+  it("mounts the routes and the server options that the plain proxy mounts, so that both route and limit the same way", () => {
+    for (const file of ["routes.caddy", "server.caddy"]) {
+      expect(tls.volumes).toContain(`./infra/caddy/${file}:/etc/caddy/${file}:ro`);
+      expect(plain.volumes).toContain(`./infra/caddy/${file}:/etc/caddy/${file}:ro`);
+    }
+  });
+
+  it("gives both proxies the same limits, from .env (#396)", () => {
+    const limits = Object.keys(plain.environment ?? {}).filter((name) =>
+      name.startsWith("LIBREDI_PROXY_"),
+    );
+    expect(limits.length).toBeGreaterThan(0);
+    for (const name of limits) {
+      expect(tls.environment?.[name]).toBe(plain.environment?.[name]);
+    }
   });
 
   it("waits for the services it routes to, as the plain proxy does", () => {
     expect(Object.keys(plain.depends_on ?? {}).sort()).toEqual(["api", "mcp", "web"]);
     expect(tls.depends_on).toEqual(plain.depends_on);
     for (const upstream of ["api", "mcp", "web"]) {
-      expect(text("infra/caddy/routes.caddy")).toMatch(new RegExp(`name ${upstream}\\n`));
+      expect(text("infra/caddy/routes.caddy")).toMatch(
+        new RegExp(`import upstream ${upstream}\\n`),
+      );
     }
   });
 });
@@ -95,6 +109,8 @@ describe("the Caddyfiles", () => {
   const routes = text("infra/caddy/routes.caddy");
   const plainFile = text("infra/caddy/Caddyfile");
   const tlsFile = text("infra/caddy/Caddyfile.tls");
+  const server = text("infra/caddy/server.caddy");
+  const globalOf = (file: string) => /^\{\n([\s\S]*?)^\}/m.exec(file)?.[1] ?? "";
 
   it("share one definition of what is routed, and the host allow-list that goes with it", () => {
     expect(routes).toMatch(/^\(libredi\) \{/m);
@@ -111,7 +127,36 @@ describe("the Caddyfiles", () => {
     expect(plainFile).toMatch(/^:80 \{/m);
     expect(tlsFile).not.toMatch(/auto_https/);
     expect(tlsFile).toContain("{$LIBREDI_DOMAIN:localhost} {");
-    expect(tlsFile).toMatch(/protocols h1 h2/);
+    expect(server).toMatch(/^protocols h1 h2$/m);
+  });
+
+  it("share the options of their servers: timeouts for slow clients, a size for headers (#396)", () => {
+    for (const file of [plainFile, tlsFile]) {
+      expect(globalOf(file)).toMatch(/^\tservers \{\n(\t\t#.*\n)*\t\timport server\.caddy$/m);
+      expect(globalOf(file)).toContain("order rate_limit before basic_auth");
+    }
+    for (const timeout of ["read_header", "read_body", "write", "idle"]) {
+      expect(server).toMatch(
+        new RegExp(`^\\t${timeout} \\{\\$LIBREDI_PROXY_[A-Z_]+:\\w+\\}$`, "m"),
+      );
+    }
+    expect(server).toMatch(/^max_header_size /m);
+  });
+
+  it("believe X-Forwarded-For only on the plain proxy, read from the right", () => {
+    expect(globalOf(plainFile)).toContain("trusted_proxies_strict");
+    expect(tlsFile).not.toMatch(/trusted_proxies/);
+    // The services behind count by the address the proxy found, and by nothing a client wrote.
+    expect(routes).toContain("header_up X-Forwarded-For {client_ip}");
+  });
+
+  it("limit requests per client address, never per token, and keep no metric per address", () => {
+    const limit = /^\trate_limit \{\n([\s\S]*?)^\t\}/m.exec(routes)?.[1] ?? "";
+    expect(limit).toMatch(/^\t\t\tkey \{client_ip\}$/m);
+    expect(limit).toContain("disable_metrics");
+    // A header anyone can make up would be a new counter, in memory, for each made-up value.
+    expect(limit).not.toMatch(/key .*header/i);
+    expect(text("infra/caddy/main.go")).toContain('_ "github.com/mholt/caddy-ratelimit"');
   });
 
   it("have no admin endpoint", () => {
@@ -120,13 +165,18 @@ describe("the Caddyfiles", () => {
   });
 
   it("take the options of the operator inside the global block, where Caddy allows them", () => {
-    const global = /^\{\n([\s\S]*?)^\}/m.exec(tlsFile)?.[1] ?? "";
-    expect(global).toContain("import tls-extra.caddy");
+    expect(globalOf(tlsFile)).toContain("import tls-extra.caddy");
   });
 
-  it("do not send HSTS by default: a browser keeps it for months, and for localhost it would reach every local server", () => {
+  it("send HSTS over HTTPS only, and never for localhost, where it would reach every local server (#396)", () => {
     expect(routes).not.toMatch(/Strict-Transport-Security/i);
-    expect(tlsFile).not.toMatch(/^[^#\n]*Strict-Transport-Security/im);
+    expect(plainFile).not.toMatch(/Strict-Transport-Security/i);
+    expect(tlsFile).toContain("@hsts not host localhost");
+    expect(tlsFile).toContain(
+      'header @hsts Strict-Transport-Security "max-age={$LIBREDI_HSTS_MAX_AGE:31536000}"',
+    );
+    expect(tlsFile).not.toMatch(/^[^#\n]*(includeSubDomains|preload)/m);
+    expect(tls.environment?.["LIBREDI_HSTS_MAX_AGE"]).toBe("${LIBREDI_HSTS_MAX_AGE:-31536000}");
   });
 
   it("have a default file of options that does nothing", () => {

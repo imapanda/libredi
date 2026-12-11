@@ -1,7 +1,8 @@
 #!/bin/sh
 # Checks the Prometheus files of infra/observability with promtool: the alert rules (syntax, PromQL,
-# templates of the annotations) and the scrape configuration, with the rule files it loads. Nothing
-# is started and nothing is reached: the DNS names of the scrape configuration are not resolved.
+# templates of the annotations), their unit tests (alerts.test.yml), and the scrape configuration,
+# with the rule files it loads. Nothing is started and nothing is reached: the DNS names of the
+# scrape configuration are not resolved.
 # Used by CI when infra/observability changes (.github/workflows/ci.yml), and by developers:
 #
 #   scripts/check-observability.sh
@@ -21,6 +22,7 @@ PROMETHEUS_SHA256_DARWIN_ARM64=f7c71b553316f822bdd860a3ea527ebefb2f8e944e5b7dfd4
 root=$(cd "$(dirname "$0")/.." && pwd)
 config=$root/infra/observability/prometheus/prometheus.yml
 rules=$root/infra/observability/prometheus/alerts.yml
+tests=$root/infra/observability/prometheus/alerts.test.yml
 
 if [ -n "${PROMTOOL_BIN:-}" ]; then
   promtool=$PROMTOOL_BIN
@@ -60,5 +62,6 @@ else
 fi
 
 "$promtool" check rules "$rules"
+"$promtool" test rules "$tests"
 # Also loads and checks the rule files that the configuration names.
 "$promtool" check config "$config"
