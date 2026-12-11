@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import { App } from "../../App.tsx";
 import { I18nProvider, LANGUAGES } from "../../i18n/i18n.tsx";
 import { fakeApi } from "../../test-api.ts";
+import { DETAIL_MESSAGES } from "../message-detail/messages.ts";
 import { VALIDATION_GUIDE_FR } from "./catalogue.fr.ts";
 import { MAPPING_GUIDE_EN } from "./catalogue.ts";
 import { ErrorPanel } from "./ErrorPanel.tsx";
@@ -20,6 +21,10 @@ async function openMessage(content: string, language: "en" | "fr" = "en") {
   const t = LANGUAGES[language];
   await user.type(screen.getByLabelText(t["login.token"]), api.add("reader", "viewer"));
   await user.click(screen.getByRole("button", { name: t["login.submit"] }));
+  // The problems are shown with the file, in its tab.
+  await user.click(
+    await screen.findByRole("tab", { name: DETAIL_MESSAGES[language]["detail.tab.raw"] }),
+  );
   return user;
 }
 

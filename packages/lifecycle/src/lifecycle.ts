@@ -36,6 +36,20 @@ export const STATES = Object.keys(MOVES) as readonly State[];
 /** The states nothing follows: the message is done with. */
 export const FINAL_STATES: readonly State[] = STATES.filter((state) => MOVES[state].length === 0);
 
+/** Where a validation error is in the file, for the console to point at it (#122). */
+export interface ErrorIssue {
+  readonly code: string;
+  readonly severity: "error" | "warning";
+  readonly message: string;
+  readonly expected: string | null;
+  readonly found: string | null;
+  readonly tag: string | null;
+  readonly element: number | null;
+  readonly component: number | null;
+  /** Offset in the file of the byte at fault, from 0. */
+  readonly offset: number;
+}
+
 /** What a move records (reliability: every transition with its time, component and configuration). */
 export interface Transition<From extends State = State, To extends State = State> {
   readonly from: From;
@@ -49,7 +63,14 @@ export interface Transition<From extends State = State, To extends State = State
     readonly mappingVersionIds: readonly string[];
   };
   /** Why, for a move to `failed`: the error in plain language, with its code. */
-  readonly error?: { readonly code: string; readonly message: string };
+  readonly error?: {
+    readonly code: string;
+    readonly message: string;
+    /** For a validation error: the first issues, with their positions (#122). */
+    readonly issues?: readonly ErrorIssue[];
+    /** How many issues the validation found, of which `issues` holds the first. */
+    readonly issueCount?: number;
+  };
   /** For a move to `duplicate`: the message this one repeats. */
   readonly duplicateOf?: string;
 }
