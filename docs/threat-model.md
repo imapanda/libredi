@@ -277,7 +277,7 @@ gap with the issue that tracks it. A row without a gap has none known today.
 | --- | --- | --- | --- |
 | T | A compromised dependency, action or image | Pinned versions and digests, 7-day cooldown, dependency review, Scorecard, zizmor, every image scanned (#245, #346) | SBOM and signed images when they are published (#18) |
 | T | A third-party component of a gateway is weak or abandoned | OpenAS2 in its own container, our own image built from a tagged commit, the AS2 test partner as a fallback (ADR 13, in review) | |
-| T | A malicious pull request | Required checks, DCO, signed commits, zizmor on the workflows | Review rules for outside contributors (#403) |
+| T | A malicious pull request | Required checks, DCO, signed commits, zizmor and `check-workflows.sh` on the workflows, no `pull_request_target`, the review rules for pull requests from outside and the sensitive paths in `CODEOWNERS` (#403) | A second maintainer, so that a code owner's approval can be required |
 | I | Secrets or real partner data committed | Fictitious samples only, derived-data guard, secret scanning with push protection | |
 
 ## What to do first
@@ -301,7 +301,7 @@ the hosted offer.
 | P2 | **Neutralise formulas in CSV cells** written for the ERP | Done (#352) |
 | P2 | **Prove the SFTP isolation** between partners (#399) and **validate jobs on read** (#401) | SFTP isolation proved (#399); jobs open |
 | P3 | **Container limits and readiness**: limits are in place (#306); a readiness that stops routing to a replica that is full is not | Half done |
-| P3 | Encrypt and verify backups and the archive (#402); row-level security per tenant (#175); SBOM and signed images (#18); review rules for outside contributors (#403) | Open |
+| P3 | Encrypt and verify backups and the archive (#402); row-level security per tenant (#175); SBOM and signed images (#18); review rules for outside contributors (#403) | Review rules in review (#403); the rest open |
 
 ## Open questions for review
 
