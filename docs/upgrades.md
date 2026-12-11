@@ -26,26 +26,97 @@ supported, how to run one, and the rules a change must follow to keep them safe.
 | Any patch of a minor version | Any later patch of it | Rolling: one service at a time, no downtime |
 | The last patch of a minor version | The next minor version | Rolling, if the release notes do not say otherwise |
 | An older minor version | A later one, skipping some | Stop the services, upgrade, start: the migrations of every skipped release run in order. No rolling upgrade across more than one minor version |
-| A later version | An earlier one (rollback) | Not by running migrations backwards: restore the backup taken before the upgrade, with the earlier version ([`scripts/restore.sh`](backup.md#restore)) |
+| A later version | An earlier one (rollback) | Not by running migrations backwards: restore the backup taken before the upgrade into a fresh database of the earlier version ([rolling back](#rolling-back)) |
 
 A release can end a supported path only in a major version (or a minor one before 1.0), and its
 notes say which version to upgrade through first.
 
 ## Running an upgrade
 
-1. **Read the release notes** of every version between yours and the new one.
-2. **Back up**: `scripts/backup.sh` (database, roles and archive, encrypted,
-   [backup](backup.md)), check it with `scripts/verify-backup.sh`, and keep `.env` aside. Do not
-   delete the backup before the new version has run for a while.
-3. **Upgrade the code**: `git fetch --tags && git checkout v<version>` (the images will come from
-   the registry once releases publish them).
-4. **Start**: `docker compose up --build --wait`. The migrations run before the services take
-   work ([database migrations](#database-migrations)); `--wait` returns once every service is
-   healthy.
-5. **Check**: `docker compose ps`, the health routes, and a test message through a test flow.
+The old version keeps running while the new one is fetched and built; the flows stop from the
+backup to the start, so that the backup is the last state of the old version. From the folder of
+the stack:
 
-If a step fails, stop the services, restore the backup, and start the earlier version again. A
-failed migration leaves nothing behind: each runs in one transaction.
+1. **Read the release notes** of every version between yours and the new one.
+2. **Get the new version**: `git fetch --tags && git checkout v<version>`, then
+   `scripts/init-env.sh`, which adds to `.env` the settings the new version needs and never
+   changes one that is set (until it has run, `docker compose` refuses to start).
+3. **Build its images**: `docker compose build` (they will come from the registry once releases
+   publish them). Nothing restarts yet.
+4. **Stop the services that take files, then back up** with the scripts of the new version, which
+   run age from its image; PostgreSQL keeps running for the backup. Nothing is received from here
+   to the start, so nothing is lost if you roll back ([backup](backup.md)):
+
+   ```bash
+   docker compose stop api worker connectors sftp-gateway
+   scripts/backup.sh --recipients /etc/libredi/backup-recipients.txt \
+     --sign-key /etc/libredi/backup-signing.key \
+     --out /backups/libredi-before-v<version> --archive ./data/archive
+   ```
+
+   Keep `.env` aside too. Where the private key is, `scripts/verify-backup.sh` proves the backup
+   restores. Do not delete it before the new version has run for a while.
+5. **Start**: `docker compose up --wait`. The one-shot `migrate` service runs first: it applies the
+   missing migrations in order, each in one transaction, under an advisory lock, then sets the
+   login roles; the services start once it has succeeded, and take the jobs that waited in the
+   queues ([contracts between services](#contracts-between-services)). `--wait` returns once every
+   service is healthy.
+6. **Check**: `docker compose ps`, `docker compose logs migrate`, the health routes, and a test
+   message through a test flow.
+
+A failed migration leaves nothing behind: its transaction is rolled back, `migrate` exits with an
+error that `docker compose logs migrate` shows, and the services do not start. Fix the cause and
+start again, or roll back.
+
+## Rolling back
+
+Migrations never run backwards: going back to the earlier version is a restore of the backup taken
+before the upgrade, into a **fresh** database of the earlier version. Restoring over the upgraded
+database would remove only what the backup holds: a table that a newer migration added would stay,
+and the next upgrade would fail on it.
+
+First prove that the backup restores (`scripts/verify-backup.sh`, where the private key is): the
+next steps remove the database volume, which holds the SFTP gateway's database too.
+
+```bash
+docker compose down                          # keeps the volumes
+git checkout v<earlier version>
+docker compose build
+docker volume ls | grep postgres-data         # <project>_postgres-data, libredi_ by default
+docker volume rm libredi_postgres-data        # the database only: the backup holds it
+docker compose up --detach --wait postgres    # an empty database, and nothing that takes files
+docker compose run --rm migrate               # the schema and roles of the earlier version
+scripts/restore.sh /backups/libredi-before-v<version> --signer ~/backup-signing.key.pub \
+  --identity ~/libredi-backup.key --archive ./data/archive --yes
+docker compose up --wait
+```
+
+- **What is lost**: the messages received and the changes made since the upgrade. Their files stay
+  in the archive (a restore never removes an object), but the database no longer knows them: ask
+  the partners to send them again, or take them again from the ERP.
+- **To which versions**: back to a version whose PostgreSQL image has age, that is one with these
+  scripts (1.0.0-rc.1 and later).
+- The SFTP gateway's host keys and folders are in volumes of their own, kept; its database is
+  restored with the rest.
+
+## The upgrade drill
+
+[`scripts/upgrade-drill.sh`](../scripts/upgrade-drill.sh) runs the procedure above for real, with
+fictitious data:
+
+1. It installs the earlier version (`UPGRADE_FROM`; by default the latest release tag, or the
+   commit `6175c0b` until there is one) in a worktree, and runs that version's own end-to-end
+   test, which leaves its stack up with the messages of an order and a despatch.
+2. Its worker stops and the partner uploads one more order: its job waits in the queue.
+3. It builds the images of the checkout, backs up the running stack (encrypted and signed), and
+   starts the checkout on the same volumes and archive.
+4. It checks that every migration of the checkout is applied; that the messages, transitions,
+   audit log, archive objects and numbering of before are unchanged, row for row; that every
+   archive file of before is there, byte for byte; that the SFTP gateway kept its host key; that
+   the order that waited is delivered by the new worker; and that the queues end empty.
+
+It takes about 20 minutes (two versions are built). CI runs it every week and on every pull
+request that adds a migration ([CI](ci-cd.md#upgrade-drill)).
 
 ## Rules for changes
 
@@ -72,8 +143,9 @@ them, the SHA-256 of each applied file recorded.
 - **States and codes are data.** A new state of the message lifecycle, or a new environment, is a
   row in a table, not an `ALTER TYPE`, so that it is added like the rest.
 - **Tested from an empty database and from the previous release.** The tests of `@libredi/db`
-  apply every migration to an empty database; an upgrade test from the database of the previous
-  release is to add with the first release.
+  apply every migration to an empty database; the [upgrade drill](#the-upgrade-drill) upgrades
+  the previous release, with its data, to the pull request, in CI on every pull request that adds
+  a migration.
 
 ### Contracts between services
 
@@ -105,6 +177,6 @@ version of PostgreSQL changes nothing on disk.
 
 ## Not yet
 
-Published images and signed releases, an upgrade test in CI from the previous release, and
-upgrades of several machines (Kubernetes) come with the release and hosting work of milestones 7
-and 10.
+Published images and signed releases, and upgrades of several machines (Kubernetes), come with
+the release and hosting work of milestones 7 and 10; a rollback drill (back to the previous
+release, from its backup) with the next release.

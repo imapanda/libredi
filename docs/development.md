@@ -88,7 +88,7 @@ containers have them.
 | `infra/postgres`, `infra/caddy` | Image of PostgreSQL with pgmq; image (Caddy built from its sources) and configuration of the reverse proxy. |
 | `compose.yaml`, `.env.example` | The stack on one machine. |
 | `tools/codegen` | Go module that pins the generators of the Go code (`oapi-codegen`, `go-jsonschema`). |
-| `scripts/` | `init-env.sh`, `new-admin-token.sh`, `check-pins.sh`, `check-derived-data.sh`, `generate-go.sh`, `smoke-image.sh`, `scan-image.sh`, `check-proxy.sh`, `smoke-compose.sh`, `e2e-compose.sh`, `backup.sh`, `restore.sh`, `install.sh`, `test-install.sh`, `smoke-postgres-image.sh`, `smoke-proxy-image.sh`, `staedi-oracle.sh`, `bench-gate.sh`, `chaos-queue.sh`, `check-observability.sh`, `test-archive-s3.sh`, `en16931-validate.sh`, `test-database.sh`, `verify-backup.sh`, `check-storage.sh`. |
+| `scripts/` | `init-env.sh`, `new-admin-token.sh`, `check-pins.sh`, `check-derived-data.sh`, `generate-go.sh`, `smoke-image.sh`, `scan-image.sh`, `check-proxy.sh`, `smoke-compose.sh`, `e2e-compose.sh`, `backup.sh`, `restore.sh`, `install.sh`, `test-install.sh`, `smoke-postgres-image.sh`, `smoke-proxy-image.sh`, `staedi-oracle.sh`, `bench-gate.sh`, `chaos-queue.sh`, `check-observability.sh`, `test-archive-s3.sh`, `en16931-validate.sh`, `test-database.sh`, `verify-backup.sh`, `check-storage.sh`, `upgrade-drill.sh`. |
 | `e2e/` | The end-to-end stack of `e2e-compose.sh` (`compose.e2e.yaml`, `connectors.json`), its measurements (`measure.sh`) and its chaos test (`chaos.sh`). |
 
 The `api` service runs Fastify with Zod schemas: it answers `GET /healthz` (liveness),
@@ -221,6 +221,7 @@ only. Business logic comes with the milestones of the [roadmap](roadmap.md).
 | `scripts/backup.sh`, `scripts/restore.sh` | Back up, encrypted with age, and restore the database of the stack, its roles and a filesystem archive ([Backup and restore](backup.md)). |
 | `scripts/verify-backup.sh` | Restore a backup into a throwaway PostgreSQL with no network, and check the database and every archive object ([Backup and restore](backup.md#verify)). |
 | `scripts/check-storage.sh` | Say when the database, the archive or the backups fill up, in space or in files, for cron and node_exporter ([Backup and restore](backup.md#alerts)). |
+| `scripts/upgrade-drill.sh` | Install the previous release with fictitious data and a job waiting in a queue, upgrade it to the checkout, and check that nothing was lost (`UPGRADE_FROM` another tag or commit, `UPGRADE_KEEP=1` leaves it running): see [upgrades](upgrades.md#the-upgrade-drill). |
 | `scripts/smoke-postgres-image.sh` | Build the PostgreSQL image, start it, check that a message goes through a pgmq queue. |
 | `scripts/check-observability.sh` | Check the alert rules, their unit tests and the scrape configuration of `infra/observability` with `promtool`, which it downloads at a pinned version; nothing is started ([Health dashboards](health-dashboards.md)). |
 | `scripts/smoke-proxy-image.sh` | Build the reverse proxy image, start it read-only, check its health check and its shutdown. |

@@ -1,0 +1,244 @@
+#!/bin/sh
+# The upgrade drill: installs an earlier version of Libredi with fictitious data, upgrades it to
+# this checkout as docs/upgrades.md says, and checks that nothing was lost on the way.
+#
+#   scripts/upgrade-drill.sh                       # from the latest release tag, or 6175c0b
+#   UPGRADE_FROM=v1.0.0-rc.1 scripts/upgrade-drill.sh
+#   UPGRADE_KEEP=1 scripts/upgrade-drill.sh        # leaves the upgraded stack running
+#   UPGRADE_PNPM_FLAGS=--config.engine-strict=false  # for the install of the earlier version
+#
+# 1. The earlier version, in a worktree of its own, runs its own end-to-end test
+#    (scripts/e2e-compose.sh with E2E_KEEP): its stack stays up with the messages of #114 and #115.
+# 2. Its worker stops and the partner uploads one more order: its job waits in the queue.
+# 3. The upgrade: this checkout's images are built, scripts/backup.sh backs up the running stack
+#    (encrypted and signed, keys of this run), then `docker compose up` starts this version on the
+#    same volumes and archive; its migrate service applies the missing migrations.
+# 4. Checks: every migration of this checkout is applied; the messages, transitions, audit log,
+#    archive objects and numbering of before are unchanged row for row; every archive file of
+#    before is still there, byte for byte; the SFTP gateway kept its host key; the order that
+#    waited is delivered by the new worker, and the queues end empty.
+#
+# Needs what scripts/e2e-compose.sh needs (docker compose, node, pnpm, curl, sftp, ssh-keygen),
+# and git. Fictitious data only. Removes its stacks, volumes, images and worktree at the end.
+set -eu
+
+cd "$(dirname "$0")/.."
+repo=$(pwd)
+# The latest release before this commit (HEAD^: a tagged commit would upgrade to itself).
+from="${UPGRADE_FROM:-$(git describe --tags --abbrev=0 --match 'v*' HEAD^ 2>/dev/null || echo 6175c0b)}"
+project="${UPGRADE_PROJECT:-libredi-upgrade}"
+# The drill removes every volume of its project: never one of a real stack.
+case "$project" in
+  libredi-upgrade*) ;;
+  *) echo "UPGRADE_PROJECT must start with libredi-upgrade" >&2; exit 2 ;;
+esac
+old=$(mktemp -d "${TMPDIR:-/tmp}/libredi-upgrade.XXXXXX")
+old_images=""
+node_image=node:26.13.1-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5
+oldwork=""
+
+compose() {
+  docker compose -p "$project" -f compose.yaml -f e2e/compose.e2e.yaml --project-directory "$repo" "$@"
+}
+# The files the services wrote, read and removed as root (they run as the caller, with modes such
+# as 600): see scripts/e2e-compose.sh.
+as_root() { docker run --rm --user 0:0 --volume "$oldwork:/w" "$node_image" "$@"; }
+container() {
+  docker ps --quiet --filter "label=com.docker.compose.project=$project" \
+    --filter "label=com.docker.compose.service=$1" | head -n 1
+}
+query() {
+  docker exec "$(container postgres)" psql --quiet --tuples-only --no-align --username=libredi \
+    --dbname=libredi -c "$1"
+}
+cleanup() {
+  status=$?
+  if [ "$status" -ne 0 ]; then
+    echo "--- logs (the drill failed)" >&2
+    docker ps --all --filter "label=com.docker.compose.project=$project" \
+      --format '{{.Names}} {{.Status}}' >&2 || true
+    for service in migrate api worker connectors; do
+      id=$(docker ps --all --quiet --filter "label=com.docker.compose.project=$project" \
+        --filter "label=com.docker.compose.service=$service" | head -n 1)
+      [ -z "$id" ] || docker logs --tail 30 "$id" >&2 2>&1 || true
+    done
+  fi
+  if [ "${UPGRADE_KEEP:-}" = "" ]; then
+    docker ps --all --quiet --filter "label=com.docker.compose.project=$project" |
+      xargs -r docker rm --force --volumes >/dev/null 2>&1 || true
+    docker volume ls --quiet --filter "label=com.docker.compose.project=$project" |
+      xargs -r docker volume rm >/dev/null 2>&1 || true
+    # By name, and the images of the earlier version that the new build left without a name;
+    # never by force, which would untag the same image under another project's name.
+    docker images --format '{{.Repository}}:{{.Tag}}' --filter "reference=$project-*" |
+      xargs -r docker rmi >/dev/null 2>&1 || true
+    echo "$old_images" | xargs -r docker rmi >/dev/null 2>&1 || true
+    docker network ls --quiet --filter "label=com.docker.compose.project=$project" |
+      xargs -r docker network rm >/dev/null 2>&1 || true
+    if [ -n "$oldwork" ]; then
+      as_root sh -c 'rm -rf /w/* /w/.[!.]*' >/dev/null 2>&1 || true
+      rm -rf "$oldwork"
+    fi
+    git worktree remove --force "$old/src" >/dev/null 2>&1 || true
+    rm -rf "$old"
+  else
+    echo "Left running as project $project; files in $oldwork"
+  fi
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# 1. The earlier version, with its own end-to-end test, left running.
+echo "Installing $from, with the fictitious data of its end-to-end test..."
+git worktree add --quiet --detach "$old/src" "$from"
+# UPGRADE_PNPM_FLAGS: more flags for that install, such as --config.engine-strict=false on a
+# machine whose Node.js is not the one the earlier version pins.
+# shellcheck disable=SC2086 # the flags, one word each
+(cd "$old/src" && pnpm install --frozen-lockfile --silent ${UPGRADE_PNPM_FLAGS:-} >/dev/null)
+status=0
+(cd "$old/src" && E2E_KEEP=1 E2E_PROJECT="$project" scripts/e2e-compose.sh) >"$old/e2e.log" 2>&1 ||
+  status=$?
+# Its files, kept by E2E_KEEP, failed or not: the clean-up removes them.
+oldwork=$(sed -n 's/^Left running as project .*; files in //p' "$old/e2e.log")
+if [ "$status" -ne 0 ]; then
+  tail -n 40 "$old/e2e.log" >&2
+  echo "The end-to-end test of $from failed: nothing to upgrade" >&2
+  exit 1
+fi
+grep '^OK: ' "$old/e2e.log"
+old_images=$(docker images --quiet --filter "reference=$project-*" | sort -u)
+[ -d "$oldwork" ] || { echo "Cannot find the files of the run of $from" >&2; exit 1; }
+
+# Its secrets, from its containers: the upgrade keeps them, as an installation keeps its .env.
+env_of() {
+  docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$(container "$1")" |
+    sed -n "s/^$2=//p"
+}
+port_of() {
+  docker port "$(container "$1")" "$2" | head -n 1 | sed 's/.*://'
+}
+export POSTGRES_PASSWORD SFTPGO_DB_PASSWORD LIBREDI_ADMIN_TOKEN E2E_HOOK_PASSWORD E2E_PASSWORD \
+  LIBREDI_SFTP_PORT E2E_SFTPGO_API_PORT
+POSTGRES_PASSWORD=$(env_of postgres POSTGRES_PASSWORD)
+SFTPGO_DB_PASSWORD=$(env_of postgres SFTPGO_DB_PASSWORD)
+LIBREDI_ADMIN_TOKEN=$(env_of connectors LIBREDI_CONNECTORS_API_TOKEN)
+E2E_HOOK_PASSWORD=$(env_of connectors LIBREDI_SFTPGO_HOOK_PASSWORD)
+E2E_PASSWORD=$(env_of sftp-gateway SFTPGO_DEFAULT_ADMIN_PASSWORD)
+LIBREDI_SFTP_PORT=$(port_of sftp-gateway 2022)
+E2E_SFTPGO_API_PORT=$(port_of sftp-gateway 8080)
+for name in POSTGRES_PASSWORD SFTPGO_DB_PASSWORD LIBREDI_ADMIN_TOKEN E2E_HOOK_PASSWORD E2E_PASSWORD \
+  LIBREDI_SFTP_PORT E2E_SFTPGO_API_PORT; do
+  eval "[ -n \"\${$name}\" ]" || { echo "Cannot read $name from the stack of $from" >&2; exit 1; }
+done
+
+# 2. A job waits in the queue across the upgrade: the worker stops, the partner uploads an order.
+docker stop "$(container worker)" >/dev/null
+sed -e 's/IC000101/IC000301/g' -e 's/PO-0100/PO-0301/' \
+  examples/flows/orders-to-csv/fixtures/po-0100.edi >"$old/po-0301.edi"
+ssh-keyscan -T 5 -p "$LIBREDI_SFTP_PORT" 127.0.0.1 2>/dev/null | sort >"$old/known_hosts"
+printf '%s\n' "put $old/po-0301.edi in/po-0301.edi" |
+  sftp -q -b - -i "$oldwork/partner.key" -P "$LIBREDI_SFTP_PORT" -o StrictHostKeyChecking=yes \
+    -o UserKnownHostsFile="$old/known_hosts" -o LogLevel=ERROR retail@127.0.0.1
+tries=0
+until [ "$(query "SELECT queue_length FROM pgmq.metrics('messages')")" = 1 ]; do
+  tries=$((tries + 1))
+  [ "$tries" -lt 60 ] || { echo "The order did not reach the queue" >&2; exit 1; }
+  sleep 1
+done
+waiting=$(query "SELECT id FROM api.messages WHERE state = 'received' ORDER BY received_at DESC LIMIT 1")
+echo "The order $waiting waits in the queue, with the worker stopped."
+
+# What must survive, row for row: everything but the order that waits.
+fingerprint() {
+  query "SELECT 'messages ' || count(*) || ' ' || md5(coalesce(string_agg(id::text || ':' || state || ':' || coalesce(encode(file_sha256, 'hex'), '-'), ',' ORDER BY id), '')) FROM api.messages WHERE id <> '$waiting'"
+  query "SELECT 'transitions ' || count(*) || ' ' || md5(coalesce(string_agg(id::text || ':' || message_id::text || ':' || from_state || '>' || to_state, ',' ORDER BY id), '')) FROM api.transitions WHERE message_id <> '$waiting'"
+  query "SELECT 'audit log ' || count(*) || ' ' || md5(coalesce(string_agg(id::text || ':' || action || ':' || entity_id, ',' ORDER BY id), '')) FROM api.audit_log WHERE entity_id <> '$waiting'"
+  query "SELECT 'archive objects ' || count(*) || ' ' || md5(coalesce(string_agg(encode(sha256, 'hex'), ',' ORDER BY sha256), '')) FROM api.archive_objects"
+  query "SELECT 'counter ' || partner_id || ' ' || kind || ' ' || next_value FROM api.reference_counters ORDER BY 1"
+}
+fingerprint >"$old/before"
+as_root sh -c 'cd /w/archive && find objects -type f | sort | xargs sha256sum' >"$old/files-before"
+before_migrations=$(query "SELECT count(*) FROM libredi_migrations.applied")
+
+# 3. The upgrade, as docs/upgrades.md says: the configuration this version needs, its images built
+# while the old version still runs, a backup, then the start.
+echo "Upgrading to $(git rev-parse --short HEAD)..."
+random() { head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
+export E2E_DIR="$oldwork" COMPOSE_PROFILES=sftp LIBREDI_UID LIBREDI_GID \
+  LIBREDI_ARCHIVE_PATH="$oldwork/archive" LIBREDI_CONFIG_PATH="$oldwork/config" \
+  LIBREDI_FLOW_FOLDERS="1=orders-to-csv,2=csv-to-desadv" \
+  LIBREDI_API_DB_PASSWORD LIBREDI_WORKER_DB_PASSWORD LIBREDI_CONNECTORS_DB_PASSWORD
+LIBREDI_UID=$(id -u)
+LIBREDI_GID=$(id -g)
+LIBREDI_API_DB_PASSWORD=$(random)
+LIBREDI_WORKER_DB_PASSWORD=$(random)
+LIBREDI_CONNECTORS_DB_PASSWORD=$(random)
+config="$oldwork/config"
+mkdir -p "$config/connectors" "$config/secrets" "$config/flows" "$config/registries" "$config/alerts"
+cp e2e/connectors.json "$config/connectors/connectors.json"
+cp -r examples/flows/orders-to-csv "$config/flows/orders-to-csv"
+printf 'endpoint: erp-orders\n' >"$config/flows/orders-to-csv/deliver.yaml"
+cp -r examples/flows/csv-to-desadv "$config/flows/csv-to-desadv"
+printf 'endpoint: partner-in\n' >"$config/flows/csv-to-desadv/deliver.yaml"
+node --input-type=module -e "
+  import { writeFileSync } from 'node:fs';
+  import { corpusRegistries } from '$repo/packages/edifact/src/testing/corpus-registry.ts';
+  corpusRegistries.forEach((registry, i) => writeFileSync('$config/registries/' + i + '.json', JSON.stringify(registry)));
+"
+chmod -R a+rwX "$config"
+compose build --quiet postgres migrate api worker translator connectors
+mkdir -p "$old/keys"
+postgres_image=$(compose config --images postgres)
+docker run --rm --network none --user "$(id -u):$(id -g)" --volume "$old/keys:/keys" \
+  --entrypoint age-keygen "$postgres_image" -o /keys/identity.txt 2>/dev/null
+docker run --rm --network none --user "$(id -u):$(id -g)" --volume "$old/keys:/keys:ro" \
+  --entrypoint age-keygen "$postgres_image" -y /keys/identity.txt >"$old/keys/recipients.txt"
+ssh-keygen -q -t ed25519 -N '' -C libredi-backup -f "$old/keys/sign"
+COMPOSE_PROJECT_NAME="$project" scripts/backup.sh --recipients "$old/keys/recipients.txt" \
+  --sign-key "$old/keys/sign" --out "$old/backup" --archive "$oldwork/archive"
+# Everything but the worker first, so that the data is compared before the order that waited
+# moves on; then the worker.
+compose up --detach --wait api translator connectors sftp-gateway >"$old/up.log" 2>&1 || {
+  cat "$old/up.log" >&2
+  compose ps --all >&2
+  echo "The stack of this version did not start on the data of $from" >&2
+  exit 1
+}
+docker ps --quiet --filter "label=com.docker.compose.project=$project" \
+  --filter label=com.docker.compose.service=worker | xargs -r docker rm --force >/dev/null
+
+# 4. Checks.
+migrations=$(find packages/db/migrations -name '[0-9]*.sql' | wc -l | tr -d ' ')
+applied=$(query "SELECT count(*) FROM libredi_migrations.applied")
+[ "$applied" = "$migrations" ] ||
+  { echo "$applied migrations applied, this version has $migrations" >&2; exit 1; }
+echo "Migrations: $before_migrations before, $applied after (all of this version)."
+fingerprint >"$old/after"
+diff "$old/before" "$old/after" >&2 ||
+  { echo "Data of before changed in the upgrade (above: < before, > after)" >&2; exit 1; }
+echo "Data of before, unchanged:"
+sed 's/^/  /' "$old/after"
+compose up --detach --wait worker >"$old/up.log" 2>&1 || { cat "$old/up.log" >&2; exit 1; }
+as_root sh -c 'cd /w/archive && find objects -type f | sort | xargs sha256sum' >"$old/files-after"
+missing=$(comm -23 "$old/files-before" "$old/files-after")
+[ -z "$missing" ] || { echo "Archive files lost or changed in the upgrade: $missing" >&2; exit 1; }
+echo "Archive: the $(wc -l <"$old/files-before" | tr -d ' ') files of before, byte for byte."
+ssh-keyscan -T 5 -p "$LIBREDI_SFTP_PORT" 127.0.0.1 2>/dev/null | sort | cmp -s - "$old/known_hosts" ||
+  { echo "The SFTP gateway's host key changed in the upgrade" >&2; exit 1; }
+echo "The SFTP gateway kept its host key."
+tries=0
+until [ "$(query "SELECT state FROM api.messages WHERE id = '$waiting'")" = delivered ]; do
+  tries=$((tries + 1))
+  [ "$tries" -lt 90 ] || { echo "The order that waited was not delivered after the upgrade" >&2; query "SELECT id, state, error FROM api.messages"; exit 1; }
+  sleep 1
+done
+tries=0
+until [ "$(query "SELECT coalesce(sum(queue_length), 0) FROM pgmq.metrics_all()")" = 0 ]; do
+  tries=$((tries + 1))
+  [ "$tries" -lt 30 ] || { echo "The queues are not empty after the upgrade" >&2; query "SELECT queue_name, queue_length FROM pgmq.metrics_all()"; exit 1; }
+  sleep 1
+done
+echo "The order that waited in the queue is delivered by this version, and the queues are empty."
+echo "OK: upgrade drill from $from to $(git rev-parse --short HEAD)."
