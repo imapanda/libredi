@@ -22,7 +22,14 @@ generate:
 output-options:
   skip-prune: true
   exclude-tags: [auth, configuration, alerts, audit, usage]
-  exclude-operation-ids: [listMessages, receiveMessage, getMessage, getMessageContent, replayMessage]
+  exclude-operation-ids:
+    - listMessages
+    - receiveMessage
+    - getMessage
+    - getMessageContent
+    - getMessageHistory
+    - getMessageFile
+    - replayMessage
   exclude-schemas:
     - AlertChannelView
     - AlertChannelInput

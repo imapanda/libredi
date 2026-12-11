@@ -1,0 +1,281 @@
+import { ISSUE_CATALOGUE } from "@libredi/edifact";
+import { createMemoryHistory } from "@tanstack/react-router";
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import axe from "axe-core";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { App } from "../../App.tsx";
+import { fakeApi } from "../../test-api.ts";
+import { VALID } from "../errors/fixtures.ts";
+
+// The detail page of a message (#122): why it failed, what happened, its file, its documents in
+// their two forms and its outputs, each in a tab.
+
+const audit = async () =>
+  (
+    await axe.run(document.documentElement, {
+      runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"] },
+      rules: { "color-contrast": { enabled: false } },
+    })
+  ).violations.map((violation) => violation.id);
+
+afterEach(() => vi.restoreAllMocks());
+
+async function open(direction: "inbound" | "outbound" = "inbound") {
+  const api = fakeApi();
+  const id = api.addMessage({ fileName: "orders.edi", state: "failed", direction }, VALID);
+  const tree = api.addFile('{"message":{"type":"ORDERS"},"BGM":{"documentNameCode":"220"}}');
+  const output = api.addFile("number;date\nPO1;2030-10-15\n");
+  const replay = api.addMessage({
+    state: "delivered",
+    replayOf: id,
+    fileName: "orders.edi",
+    receivedAt: "2030-10-16T09:00:00.000Z",
+  });
+  api.histories.set(id, {
+    error: {
+      code: "UNKNOWN_CODE",
+      message: "Code 999 is not in the code list of element 1001 (and 1 more)",
+      issues: [
+        {
+          code: "UNKNOWN_CODE",
+          severity: "error",
+          message: "Code 999 is not in the code list of element 1001.",
+          expected: "a code of list 1001",
+          found: "999",
+          tag: "BGM",
+          element: 1,
+          component: null,
+          offset: VALID.indexOf("BGM"),
+        },
+      ],
+      issueCount: 2,
+    },
+    transitions: [
+      {
+        from: "received",
+        to: "parsed",
+        at: "2030-10-15T08:00:01.000Z",
+        component: "worker",
+        flowId: "7",
+        mappingVersions: [],
+        error: null,
+      },
+      {
+        from: "parsed",
+        to: "failed",
+        at: "2030-10-15T08:00:02.000Z",
+        component: "worker",
+        flowId: "7",
+        mappingVersions: ["orders-in@2"],
+        error: { code: "UNKNOWN_CODE", message: "Code 999 is not in the code list (and 1 more)" },
+      },
+    ],
+    documents: [
+      {
+        position: 1,
+        reference: "1",
+        messageType: "ORDERS",
+        messageVersion: "D.96A",
+        edifact: tree,
+        canonical: null,
+      },
+    ],
+    outputs: [
+      {
+        version: 1,
+        createdAt: "2030-10-15T08:00:03.000Z",
+        files: [
+          {
+            fileName: "orders-1.csv",
+            ...output,
+            deliveredAt: "2030-10-15T08:00:04.000Z",
+          },
+        ],
+      },
+    ],
+  });
+  const history = createMemoryHistory({ initialEntries: [`/messages/${id}`] });
+  render(<App baseUrl="/api" fetch={api.fetch} history={history} language="en" />);
+  const user = userEvent.setup();
+  await user.type(screen.getByLabelText("API token"), api.add("reader", "viewer"));
+  await user.click(screen.getByRole("button", { name: "Sign in" }));
+  await screen.findByRole("heading", { level: 1, name: "orders.edi" });
+  return { api, id, user, replay, tree, output };
+}
+
+describe("the detail page of a message", () => {
+  it("says why it failed, and tells what happened, oldest first, with its replays", async () => {
+    const { replay } = await open();
+    const failure = await screen.findByRole("region", { name: "Why it failed" });
+    expect(
+      within(failure).getByText("Code 999 is not in the code list of element 1001 (and 1 more)"),
+    ).toBeTruthy();
+    expect(within(failure).getByText("UNKNOWN_CODE")).toBeTruthy();
+
+    const panel = screen.getByRole("tabpanel", { name: "What happened" });
+    const events = within(panel)
+      .getAllByRole("listitem")
+      .map((item) => item.querySelector("p")?.textContent);
+    expect(events).toEqual([
+      "Received.",
+      "Parsed from Received, by the worker",
+      "Failed from Parsed, by the worker",
+      "Output 1 written: orders-1.csv.",
+      "File orders-1.csv delivered.",
+      `Replayed as a new message: ${replay} (Delivered)`,
+    ]);
+    expect(within(panel).getByText("Mapping versions: orders-in@2.")).toBeTruthy();
+    expect(
+      within(panel).getByText("Code 999 is not in the code list (and 1 more)", { exact: false }),
+    ).toBeTruthy();
+    // The replay, from the details too.
+    expect(screen.getAllByRole("link", { name: replay })).toHaveLength(2);
+    expect(await audit()).toEqual([]);
+  });
+
+  it("moves between its tabs with the arrow keys, Home and End", async () => {
+    const { user } = await open();
+    const first = screen.getByRole("tab", { name: "What happened" });
+    expect(first.getAttribute("aria-selected")).toBe("true");
+    expect(first.tabIndex).toBe(0);
+    first.focus();
+    await user.keyboard("{ArrowRight}");
+    const file = screen.getByRole("tab", { name: "File as received" });
+    expect(document.activeElement).toBe(file);
+    expect(file.getAttribute("aria-selected")).toBe("true");
+    expect(first.tabIndex).toBe(-1);
+    expect(screen.getByRole("tabpanel", { name: "File as received" })).toBeTruthy();
+    await user.keyboard("{End}");
+    expect(document.activeElement).toBe(screen.getByRole("tab", { name: "Outputs" }));
+    await user.keyboard("{ArrowRight}");
+    expect(document.activeElement).toBe(first);
+    await user.keyboard("{ArrowLeft}");
+    expect(document.activeElement).toBe(screen.getByRole("tab", { name: "Outputs" }));
+    await user.keyboard("{Home}");
+    expect(document.activeElement).toBe(first);
+    // Only the panel of the selected tab is shown.
+    expect(screen.getAllByRole("tabpanel")).toHaveLength(1);
+  });
+
+  it("points to the problems the worker found in the file, in plain words", async () => {
+    const { user } = await open();
+    await user.click(await screen.findByRole("button", { name: "See where in the file" }));
+    const panel = screen.getByRole("tabpanel", { name: "File as received" });
+    expect(document.activeElement).toBe(panel);
+    const problems = await within(panel).findByRole("region", { name: "Problems" });
+    expect(
+      within(problems).getByText("Errors: 2. Warnings: 0. The first 1 are listed; the file has 2."),
+    ).toBeTruthy();
+    expect(
+      within(problems).getByRole("heading", {
+        name: `Error: ${ISSUE_CATALOGUE.UNKNOWN_CODE.title}`,
+      }),
+    ).toBeTruthy();
+    expect(
+      within(problems).getByText(
+        "Found by the worker, with the rules of the flow, when it processed the message.",
+      ),
+    ).toBeTruthy();
+    // UNA, UNB and UNH come first: BGM is the fourth row, and is marked.
+    await user.click(within(problems).getByRole("link", { name: "Segment 4 (BGM)" }));
+    const row = document.activeElement as HTMLElement;
+    expect(row.textContent).toContain("BGM+220+PO1+9'");
+    expect(row.className).toContain("has-problem");
+    expect(await audit()).toEqual([]);
+  });
+
+  it("shows each document in its two forms side by side, loaded once opened", async () => {
+    const { api, id, tree, user } = await open();
+    const save = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    URL.createObjectURL = vi.fn(() => "blob:document");
+    URL.revokeObjectURL = vi.fn();
+    await user.click(screen.getByRole("tab", { name: "Documents" }));
+    const panel = screen.getByRole("tabpanel", { name: "Documents" });
+    // One document: open at once.
+    expect(within(panel).getByText("Document 1 (ORDERS D.96A, reference 1)")).toBeTruthy();
+    const edifact = await within(panel).findByRole("region", {
+      name: "EDIFACT message, read from the file",
+    });
+    const shown = await within(edifact).findByRole("list", {
+      name: "EDIFACT message, read from the file, as a tree",
+    });
+    expect(shown.textContent).toContain("documentNameCode");
+    expect(shown.textContent).toContain('"220"');
+    const canonical = within(panel).getByRole("region", {
+      name: "Canonical document, given by the mappings",
+    });
+    expect(within(canonical).getByText(/^Not recorded/)).toBeTruthy();
+    expect(api.calls.filter((call) => call.includes("/files/"))).toEqual([
+      `GET /api/messages/${id}/files/${tree.sha256}`,
+    ]);
+    await user.click(
+      within(edifact).getByRole("button", { name: `Download ${id}-1.edifact.json` }),
+    );
+    expect(save).toHaveBeenCalledOnce();
+    expect(await audit()).toEqual([]);
+  });
+
+  it("puts the form the data comes from first: outbound, the canonical document", async () => {
+    const { user } = await open("outbound");
+    await user.click(screen.getByRole("tab", { name: "Documents" }));
+    const panel = screen.getByRole("tabpanel", { name: "Documents" });
+    expect(
+      within(panel)
+        .getAllByRole("heading", { level: 3 })
+        .map((heading) => heading.textContent),
+    ).toEqual([
+      "Canonical document, read from the ERP file",
+      "EDIFACT message, written by the mappings",
+    ]);
+  });
+
+  it("lists the outputs with their files, shows one and downloads it", async () => {
+    const { api, user, output } = await open();
+    const save = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    const blobs: Blob[] = [];
+    URL.createObjectURL = vi.fn((blob: Blob) => {
+      blobs.push(blob);
+      return "blob:output";
+    });
+    URL.revokeObjectURL = vi.fn();
+    await user.click(screen.getByRole("tab", { name: "Outputs" }));
+    const table = screen.getByRole("table", { name: /^Output 1, written on/ });
+    const rows = within(table).getAllByRole("row");
+    expect(rows[1]?.textContent).toContain("orders-1.csv");
+    expect(within(rows[1] as HTMLElement).getByText(/2030/)).toBeTruthy();
+
+    const show = within(table).getByRole("button", { name: "Show orders-1.csv" });
+    expect(show.getAttribute("aria-expanded")).toBe("false");
+    await user.click(show);
+    expect(
+      within(table)
+        .getByRole("button", { name: "Hide orders-1.csv" })
+        .getAttribute("aria-expanded"),
+    ).toBe("true");
+    expect((await within(table).findByText(/PO1;2030-10-15/)).tagName).toBe("PRE");
+
+    await user.click(within(table).getByRole("button", { name: "Download orders-1.csv" }));
+    expect(save).toHaveBeenCalledOnce();
+    expect(await blobs[0]?.text()).toBe("number;date\nPO1;2030-10-15\n");
+    // The download took the bytes already shown: one request for the file.
+    expect(api.calls.filter((call) => call.endsWith(output.sha256))).toHaveLength(1);
+    expect(await audit()).toEqual([]);
+  });
+
+  it("waits for the worker on a message it has not processed", async () => {
+    const api = fakeApi();
+    const id = api.addMessage({ fileName: "new.edi" }, VALID);
+    const history = createMemoryHistory({ initialEntries: [`/messages/${id}`] });
+    render(<App baseUrl="/api" fetch={api.fetch} history={history} language="fr" />);
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("Jeton d’API"), api.add("reader", "viewer"));
+    await user.click(screen.getByRole("button", { name: "Se connecter" }));
+    expect(await screen.findByText("Le worker n’a pas encore traité le message.")).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Pourquoi il a échoué" })).toBeNull();
+    await user.click(screen.getByRole("tab", { name: "Documents" }));
+    expect(screen.getByText(/^Aucun document enregistré/)).toBeTruthy();
+    await user.click(screen.getByRole("tab", { name: "Sorties" }));
+    expect(screen.getByText(/^Pas encore de sortie/)).toBeTruthy();
+  });
+});

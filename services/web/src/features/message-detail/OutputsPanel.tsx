@@ -1,0 +1,129 @@
+import type { Components } from "@libredi/contracts/api";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useId, useState } from "react";
+import { saveBytes } from "../../download.ts";
+import { useI18n } from "../../i18n/i18n.tsx";
+import { decodeFile } from "../../segments.ts";
+import { useSession } from "../../session.tsx";
+import { FileProblem } from "./FileProblem.tsx";
+import { useDetailText } from "./messages.ts";
+
+type History = Components["schemas"]["MessageHistory"];
+type OutputFile = History["outputs"][number]["files"][number];
+
+/** Characters of a file shown at most: a larger one is downloaded. */
+const MOST_TEXT = 100_000;
+
+function FileRow({ messageId, file }: { messageId: string; file: OutputFile }) {
+  const { language } = useI18n();
+  const dt = useDetailText();
+  const { api } = useSession();
+  const queryClient = useQueryClient();
+  const previewId = useId();
+  const [shown, setShown] = useState(false);
+  const fileQuery = {
+    queryKey: ["message-file", messageId, file.sha256],
+    queryFn: () => api.getMessageFile({ params: { id: messageId, sha256: file.sha256 } }),
+    // The bytes of an archived file never change.
+    staleTime: Number.POSITIVE_INFINITY,
+  };
+  const content = useQuery({ ...fileQuery, enabled: shown });
+  // From the cache when the file was shown, else fetched once for the download.
+  const download = useMutation({
+    mutationFn: () => queryClient.fetchQuery(fileQuery),
+    onSuccess: (bytes) => saveBytes(bytes, file.fileName),
+  });
+  const dates = new Intl.DateTimeFormat(language, { dateStyle: "medium", timeStyle: "medium" });
+  const sizes = new Intl.NumberFormat(language, { style: "unit", unit: "byte" });
+
+  const text = content.data === undefined ? undefined : decodeFile(content.data);
+  return (
+    <>
+      <tr>
+        <th scope="row">
+          <code>{file.fileName}</code>
+        </th>
+        <td>{sizes.format(file.size)}</td>
+        <td>
+          {file.deliveredAt === null ? (
+            dt("detail.outputs.notDelivered")
+          ) : (
+            <time dateTime={file.deliveredAt}>{dates.format(new Date(file.deliveredAt))}</time>
+          )}
+        </td>
+        <td className="actions">
+          <button
+            type="button"
+            aria-expanded={shown}
+            aria-controls={previewId}
+            onClick={() => setShown(!shown)}
+          >
+            {dt(shown ? "detail.outputs.hide" : "detail.outputs.show", { name: file.fileName })}
+          </button>{" "}
+          <button type="button" disabled={download.isPending} onClick={() => download.mutate()}>
+            {dt("detail.download", { name: file.fileName })}
+          </button>
+        </td>
+      </tr>
+      <tr id={previewId} hidden={!shown}>
+        <td colSpan={4}>
+          {!shown ? null : content.isPending ? (
+            <p role="status">{dt("detail.outputs.loading")}</p>
+          ) : content.isError ? (
+            <FileProblem error={content.error} text={dt("detail.outputs.error")} />
+          ) : (
+            <>
+              {(text?.length ?? 0) > MOST_TEXT && (
+                <p className="hint">{dt("detail.text.truncated", { count: String(MOST_TEXT) })}</p>
+              )}
+              <pre className="file-text">{text?.slice(0, MOST_TEXT)}</pre>
+            </>
+          )}
+        </td>
+      </tr>
+      {download.isError && (
+        <tr>
+          <td colSpan={4}>
+            <FileProblem error={download.error} text={dt("detail.outputs.error")} />
+          </td>
+        </tr>
+      )}
+    </>
+  );
+}
+
+/** The outputs of a message, oldest first: each run of its mappings, with its files. */
+export function OutputsPanel({ messageId, history }: { messageId: string; history: History }) {
+  const { language } = useI18n();
+  const dt = useDetailText();
+  const dates = new Intl.DateTimeFormat(language, { dateStyle: "medium", timeStyle: "medium" });
+  return (
+    <>
+      <h2 className="visually-hidden">{dt("detail.tab.outputs")}</h2>
+      {history.outputs.length === 0 && <p className="hint">{dt("detail.outputs.none")}</p>}
+      {history.outputs.map((output) => (
+        <table key={output.version} className="output-files">
+          <caption>
+            {dt("detail.outputs.heading", {
+              version: String(output.version),
+              date: dates.format(new Date(output.createdAt)),
+            })}
+          </caption>
+          <thead>
+            <tr>
+              <th scope="col">{dt("detail.outputs.file")}</th>
+              <th scope="col">{dt("detail.outputs.size")}</th>
+              <th scope="col">{dt("detail.outputs.delivered")}</th>
+              <th scope="col">{dt("detail.outputs.actions")}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {output.files.map((file) => (
+              <FileRow key={file.sha256} messageId={messageId} file={file} />
+            ))}
+          </tbody>
+        </table>
+      ))}
+    </>
+  );
+}
