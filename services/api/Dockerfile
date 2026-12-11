@@ -55,6 +55,9 @@ RUN apk upgrade --no-cache && \
 ENV NODE_ENV=production PORT=8080
 WORKDIR /app
 COPY --from=build /repo/services/api/dist ./dist
+# `node dist/migrate.js` applies them (the `migrate` service of compose.yaml): the bundle finds them
+# in ../migrations, as the package's runner does.
+COPY --from=build /repo/packages/db/migrations ./migrations
 USER node
 EXPOSE 8080
 HEALTHCHECK --interval=10s --timeout=3s --start-period=5s --retries=3 \
