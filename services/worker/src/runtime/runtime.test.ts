@@ -187,7 +187,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the worker on PostgreSQL", () => {
       .rows[0];
     const unlisted = (
       await owner.query(
-        "INSERT INTO api.flows (environment_id, partner_id, name, direction, message_type, message_version) VALUES ($1, $2, 'unlisted', 'inbound', 'ORDERS', 'D.96A') RETURNING id",
+        "INSERT INTO api.flows (environment_id, partner_id, name, direction, message_type, message_version) VALUES ($1, $2, 'unlisted', 'inbound', 'ORDERS', 'D.97A') RETURNING id",
         [known.environment_id, known.partner_id],
       )
     ).rows[0].id;
@@ -232,12 +232,8 @@ describe.skipIf(TEST_DATABASE_URL === "")("the worker on PostgreSQL", () => {
     for (let i = 0; i < 100 && (await state()) !== "failed"; i++)
       await new Promise((r) => setTimeout(r, 100));
     expect(await state()).toBe("failed");
-    const error = (
-      await owner.query(
-        "SELECT error FROM api.transitions WHERE message_id = $1 AND to_state = 'failed'",
-        [id],
-      )
-    ).rows[0].error;
+    const error = (await owner.query("SELECT error FROM api.messages WHERE id = $1", [id])).rows[0]
+      .error;
     expect(error).toMatchObject({ code: "PROCESSING_STOPPED" });
     expect(error.message).toContain("while reading the file after 1 attempt(s)");
     const letters = await owner.query(
