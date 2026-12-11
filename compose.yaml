@@ -35,7 +35,17 @@ networks:
 # machine down by swapping. A host that needs other figures changes them in a compose.override.yaml.
 # compose.test.ts of packages/contracts checks that every service has all three and that none falls
 # under its budget.
+# The logs of every container: Docker keeps them in files that grow without end unless told,
+# and on one machine they share the disk with the database and the archive. Five files of 10 MB a
+# container, then the oldest goes (`docker compose logs` reads them). compose.test.ts checks it.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "5"
+
 x-service: &service
+  logging: *logging
   restart: unless-stopped
   init: true
   read_only: true
@@ -78,6 +88,7 @@ services:
   postgres:
     build: ./infra/postgres
     restart: unless-stopped
+    logging: *logging
     security_opt: ["no-new-privileges:true"]
     # Shared buffers (128 MiB), one process per connection, and the queue: the busiest container.
     mem_limit: 1g
@@ -323,11 +334,7 @@ services:
     cpus: 0.5
     pids_limit: 128
     # It logs every request it refuses: under a flood, the log must not fill the disk.
-    logging:
-      driver: json-file
-      options:
-        max-size: 10m
-        max-file: "5"
+    logging: *logging
     ports:
       - "127.0.0.1:${LIBREDI_PORT:-8080}:80"
     volumes:
@@ -383,11 +390,7 @@ services:
     cpus: 0.5
     pids_limit: 128
     # It logs every request it refuses: under a flood, the log must not fill the disk.
-    logging:
-      driver: json-file
-      options:
-        max-size: 10m
-        max-file: "5"
+    logging: *logging
     ports:
       - "${LIBREDI_TLS_BIND:-127.0.0.1}:80:80"
       - "${LIBREDI_TLS_BIND:-127.0.0.1}:443:443"

@@ -109,7 +109,8 @@ On `main`:
 - **Files archived first, idempotently** (#273): the bytes are written to the archive before the
   message is recorded, and a file is attributed to the partner of the endpoint it came through,
   never to another one named in the request (#326, #331). The archive is content-addressed: every
-  read checks the SHA-256 (#229), and retention runs per environment with a dry run (#241).
+  read checks the SHA-256 (#229), and a retention policy per environment with a dry run exists
+  (#241), which no service runs yet (#456).
 - **Outbound destinations are guarded** (#358): every connection of the connectors to an endpoint
   (SFTP, FTP, IMAP, SMTP, webhooks, the connection test and the certificate checks) is checked on
   the address actually dialled, after resolution, so DNS rebinding is refused too. Loopback,
@@ -268,7 +269,7 @@ gap with the issue that tracks it. A row without a gap has none known today.
 | --- | --- | --- | --- |
 | T | A stored file is changed | Content addressing: every read checks the SHA-256 (#229); backups checksummed and signed by the server, and restored and checked every week by `verify-backup.sh` (#402) | |
 | I | A backup or a disk leaks | Endpoint secrets sealable (#301); backups encrypted with age to public keys, the private key off the server, and signed by the server so that a restore refuses a forged one; the archive and the database on encrypted volumes or S3 default encryption, by decision ([backup](backup.md#the-archive-and-the-database-at-rest), #402) | Store secrets sealed (#397) |
-| D | The database or the archive fills up | Retention per environment with a dry run (#241), container limits (#306), alerts on stuck queues and failing jobs, alerts before the database, the archive or the backups fill up, in space or in files (#402) | |
+| D | The database or the archive fills up | Container limits (#306), logs of every container capped at 50 MB, alerts on stuck queues and failing jobs, alerts before the database, the archive or the backups fill up, in space or in files (#402) | Run the retention policy (#241, a library) on a schedule, and decide what the database keeps (#456) |
 | E | A service uses another's tables | One schema and one role per service in the migrations (#237, in review) | |
 
 ### Supply chain and repository

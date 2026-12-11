@@ -14,6 +14,7 @@ interface Service {
   memswap_limit?: string;
   cpus?: number;
   pids_limit?: number;
+  logging?: { driver?: string; options?: Record<string, string> };
 }
 
 const compose = parse(
@@ -82,5 +83,21 @@ describe("compose.yaml gives every container a limit", () => {
     const translator = compose.services["translator"];
     // A process of the pool has about ten threads of its own.
     expect(translator?.pids_limit).toBeGreaterThanOrEqual(64 + 24 * (translator?.cpus ?? 0));
+  });
+});
+
+/*
+ * The logs of the containers. Docker's json-file logs grow without end unless they are given a
+ * size and a number of files, and on one machine they share the disk with the database and the
+ * archive (docs/operations.md, "What is kept, and for how long").
+ */
+describe("compose.yaml bounds the logs of every container", () => {
+  it.each(Object.entries(compose.services))("%s keeps at most 50 MB of logs", (_name, service) => {
+    expect(service.logging?.driver).toBe("json-file");
+    const size = service.logging?.options?.["max-size"];
+    const files = Number(service.logging?.options?.["max-file"]);
+    expect(size).toMatch(/^\d+m$/);
+    expect(Number.isInteger(files) && files >= 1).toBe(true);
+    expect(mebibytes(size) * files).toBeLessThanOrEqual(50);
   });
 });

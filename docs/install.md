@@ -209,7 +209,7 @@ it, checking every file: see [Backup and restore](backup.md).
 ### Remove
 
 ```bash
-docker compose down --volumes    # also deletes the database
+docker compose down --volumes    # also deletes the database and the SFTP gateway's host keys
 ```
 
 ## Not yet
