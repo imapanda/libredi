@@ -419,6 +419,7 @@ paths:
         The endpoint's settings name it as `{"stored": "<field>"}`; the connectors open it when
         they connect, and read it again when they restart. 503 when the api has no master key.
       x-libredi-role: admin
+      x-libredi-audit: endpoint-secret.set
       parameters:
         - name: environment
           in: path
@@ -460,6 +461,7 @@ paths:
         The connectors stop at their next start-up if their configuration still names it: remove a
         secret once no setting names it.
       x-libredi-role: admin
+      x-libredi-audit: endpoint-secret.delete
       parameters:
         - name: environment
           in: path

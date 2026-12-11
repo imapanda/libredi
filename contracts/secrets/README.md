@@ -64,7 +64,7 @@ nonces). Once no stored value names an old key id, remove that key.
 ## Where Libredi stores them
 
 The secrets of the endpoints (#397) are in `api.endpoint_secrets`
-([its migration](../../packages/db/migrations/0016_endpoint_secrets.sql)), one row per endpoint and
+([its migration](../../packages/db/migrations/0018_endpoint_secrets.sql)), one row per endpoint and
 field, with the context `endpoint:<endpoint id>:<field>`, such as `endpoint:12:password`. A field
 is 1 to 32 characters: a lower case letter, then letters, digits and `-`.
 

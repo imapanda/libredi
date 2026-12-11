@@ -618,6 +618,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "summary": "Store a secret of an endpoint, sealed",
         "description": "Seals the value (envelope encryption under the current master key of\n`LIBREDI_MASTER_KEYS`, bound to `endpoint:<id>:<field>`) and stores it, replacing the one\nbefore. The value is in this request only: no answer, log or audit entry ever contains it.\nThe endpoint's settings name it as `{\"stored\": \"<field>\"}`; the connectors open it when\nthey connect, and read it again when they restart. 503 when the api has no master key.\n",
         "x-libredi-role": "admin",
+        "x-libredi-audit": "endpoint-secret.set",
         "parameters": [
           {
             "name": "environment",
@@ -680,6 +681,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "summary": "Remove a secret of an endpoint",
         "description": "The connectors stop at their next start-up if their configuration still names it: remove a\nsecret once no setting names it.\n",
         "x-libredi-role": "admin",
+        "x-libredi-audit": "endpoint-secret.delete",
         "parameters": [
           {
             "name": "environment",

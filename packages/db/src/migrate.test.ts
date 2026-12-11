@@ -6,8 +6,8 @@ import { MIGRATIONS, MigrationError, migrate, readMigrations } from "./migrate.t
 import { freshDatabase, TEST_DATABASE_URL, type TestDatabase, withClient } from "./testing.ts";
 
 /**
- * The versions of the package's migrations, 1 to the last, with no gap: written from the folder, so
- * that a pull request that adds a migration does not have to edit this test.
+ * The versions of the package's migrations, in order: written from the folder, so that a pull
+ * request that adds a migration does not have to edit this test.
  */
 const VERSIONS = (await readMigrations()).map((m) => m.version);
 const LAST = VERSIONS.at(-1) ?? 0;
@@ -17,7 +17,11 @@ const after = (n: number, name: string) => `${String(LAST + n).padStart(4, "0")}
 describe("readMigrations", () => {
   it("reads the migrations of the package in order, with their checksums", async () => {
     const migrations = await readMigrations();
-    expect(migrations.map((m) => m.version)).toEqual(Array.from({ length: LAST }, (_, i) => i + 1));
+    // In order from 1, each number once. Numbers are given out ahead to the pull requests that add
+    // migrations, so a branch may lack an earlier one for a while.
+    const versions = migrations.map((m) => m.version);
+    expect(versions[0]).toBe(1);
+    expect(versions).toEqual([...new Set(versions)].sort((a, b) => a - b));
     expect(migrations[0]?.name).toBe("roles_and_schemas");
     expect(migrations[0]?.checksum).toMatch(/^[0-9a-f]{64}$/);
   });
