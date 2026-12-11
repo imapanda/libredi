@@ -1,0 +1,136 @@
+import { readFileSync, writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { openapi } from "@libredi/contracts/openapi";
+import { describe, expect, it } from "vitest";
+import { buildApp } from "./app.ts";
+
+/*
+ * The permission matrix of the api (#149): what each operation of the contract needs, the role of
+ * the token and the environments it acts on, written into docs/permissions.md from the contract.
+ * The routes are checked against the contract by contract.test.ts (the role of each route, and
+ * every route an operation); the environments, by the matrix of 403s there. Here: every operation
+ * says how environments apply to it, and the page says what the contract says.
+ * LIBREDI_UPDATE_DOCS=1 rewrites the page's table.
+ */
+
+const DOC = fileURLToPath(new URL("../../../docs/permissions.md", import.meta.url));
+export const API_START = "<!-- api-matrix: written by services/api/src/permissions.test.ts -->";
+export const API_END = "<!-- api-matrix end -->";
+
+const METHODS = ["get", "post", "put", "patch", "delete"] as const;
+
+interface Parameter {
+  readonly name: string;
+  readonly in: string;
+}
+
+interface Operation {
+  readonly operationId: string;
+  readonly security?: readonly unknown[];
+  readonly parameters?: readonly Parameter[];
+  readonly "x-libredi-role"?: string;
+  readonly "x-libredi-role-in-production"?: string;
+  readonly "x-libredi-environments"?: readonly string[];
+  readonly "x-libredi-environment-filter"?: boolean;
+  readonly "x-libredi-environment-scope"?: string;
+}
+
+interface Row {
+  readonly method: string;
+  readonly path: string;
+  readonly operation: Operation;
+}
+
+const contract = openapi as unknown as {
+  paths: Record<string, Partial<Record<(typeof METHODS)[number], Operation>>>;
+};
+
+export const ROWS: readonly Row[] = Object.entries(contract.paths).flatMap(([path, item]) =>
+  METHODS.flatMap((method) => {
+    const operation = item[method];
+    return operation === undefined ? [] : [{ method: method.toUpperCase(), path, operation }];
+  }),
+);
+
+const isPublic = (operation: Operation) => operation.security?.length === 0;
+
+/** How the environments of the token apply to an operation, in words; undefined when undeclared. */
+function environments(operation: Operation): string | undefined {
+  if (isPublic(operation)) return "None: no token";
+  const parameter = operation.parameters?.find((p) => p.name === "environment");
+  const also = operation["x-libredi-environments"] ?? [];
+  const besides = also.length === 0 ? "" : `, and ${also.join(" and ")} too`;
+  if (parameter?.in === "path") return `The one of the path${besides}`;
+  if (parameter?.in === "query") {
+    return operation["x-libredi-environment-filter"] === true
+      ? "A filter: the entries of the token's environments only"
+      : `The one of the query${besides}`;
+  }
+  return operation["x-libredi-environment-scope"]?.replace(/\.$/, "");
+}
+
+function role(operation: Operation): string {
+  if (isPublic(operation)) return "None";
+  const base = operation["x-libredi-role"] ?? "undeclared";
+  const production = operation["x-libredi-role-in-production"];
+  return production === undefined ? base : `${base}; ${production} in production`;
+}
+
+/** The table of the api's operations, as docs/permissions.md has it. */
+export function apiMatrix(): string {
+  const cell = (text: string) => text.replaceAll("|", "\\|");
+  return [
+    "| Operation | Method and path | Role | Environments of the token |",
+    "| --- | --- | --- | --- |",
+    ...ROWS.map(
+      ({ method, path, operation }) =>
+        `| \`${operation.operationId}\` | \`${method} ${path}\` | ${role(operation)} | ${cell(
+          environments(operation) ?? "undeclared",
+        )} |`,
+    ),
+  ].join("\n");
+}
+
+/** Replaces what lies between two markers of a page. */
+export function between(page: string, start: string, end: string, content: string): string {
+  const from = page.indexOf(start);
+  const to = page.indexOf(end);
+  if (from === -1 || to < from) throw new Error(`the page has no ${start} ... ${end}`);
+  return `${page.slice(0, from + start.length)}\n\n${content}\n\n${page.slice(to)}`;
+}
+
+describe("the permission matrix of the api (#149)", () => {
+  it.each(ROWS.filter(({ operation }) => !isPublic(operation)))(
+    "$method $path declares its role and how environments apply to it",
+    ({ operation }) => {
+      expect(operation["x-libredi-role"], "x-libredi-role").toMatch(/^(viewer|operator|admin)$/);
+      expect(
+        environments(operation),
+        "an environment in the path or the query, or x-libredi-environment-scope",
+      ).toBeDefined();
+      const production = operation["x-libredi-role-in-production"];
+      if (production !== undefined) expect(production).toMatch(/^(operator|admin)$/);
+    },
+  );
+
+  it("cannot get a route that declares no role, or a role that does not exist", async () => {
+    for (const config of [{}, { access: "root" }]) {
+      const app = buildApp({
+        v1Routes: (scope) => {
+          // As a route written without its role would be: the types do not let it, the api must not.
+          scope.get("/test/undeclared", { config: config as never }, () => ({ ok: true }));
+        },
+      });
+      await expect(app.ready(), JSON.stringify(config)).rejects.toThrow(
+        /config\.access must be one of viewer, operator, admin/,
+      );
+    }
+  });
+
+  it("is the table of docs/permissions.md", () => {
+    const page = readFileSync(DOC, "utf8");
+    const written = between(page, API_START, API_END, apiMatrix());
+    if (process.env["LIBREDI_UPDATE_DOCS"] === "1") writeFileSync(DOC, written);
+    expect(readFileSync(DOC, "utf8")).toBe(written);
+  });
+});

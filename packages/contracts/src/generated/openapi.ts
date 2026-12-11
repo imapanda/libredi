@@ -161,6 +161,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "summary": "The token of the caller",
         "description": "Who is calling, with which role, until when.",
         "x-libredi-role": "viewer",
+        "x-libredi-environment-scope": "None: the token reads itself, environments included.",
         "responses": {
           "200": {
             "description": "The token used for this request.",
@@ -187,6 +188,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "summary": "List the API tokens",
         "description": "Every token, revoked and expired ones included. Secrets are never returned.",
         "x-libredi-role": "admin",
+        "x-libredi-environment-scope": "The tokens whose every environment the caller's token has.",
         "responses": {
           "200": {
             "description": "The tokens, newest first.",
@@ -211,6 +213,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "summary": "Create an API token",
         "description": "The secret is in this response only: the service keeps a SHA-256 hash of it, so it cannot\nbe shown again. Store it at once. Creating an admin token with the bootstrap token of\n`.env` (LIBREDI_ADMIN_TOKEN) revokes the bootstrap token.\n",
         "x-libredi-role": "admin",
+        "x-libredi-environment-scope": "Only environments the caller's token has (403 otherwise); test only by default.",
         "requestBody": {
           "required": true,
           "content": {
@@ -247,6 +250,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "summary": "Revoke an API token",
         "description": "The token stops working at once. Revoking a revoked token changes nothing. The last\nactive admin token cannot be revoked (409): create another admin token first.\n",
         "x-libredi-role": "admin",
+        "x-libredi-environment-scope": "A token whose every environment the caller's token has (404 otherwise).",
         "parameters": [
           {
             "name": "id",
@@ -275,6 +279,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         ],
         "summary": "List the environments",
         "x-libredi-role": "viewer",
+        "x-libredi-environment-scope": "None: the names of the environments.",
         "responses": {
           "200": {
             "description": "The environments, test first.",
@@ -795,6 +800,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         ],
         "summary": "List the mappings",
         "x-libredi-role": "viewer",
+        "x-libredi-environment-scope": "None: mappings are shared by the environments, and reach production by promotion.",
         "responses": {
           "200": {
             "description": "Every mapping, by name.",
@@ -818,6 +824,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         ],
         "summary": "Create a mapping",
         "x-libredi-role": "admin",
+        "x-libredi-environment-scope": "None: mappings are shared by the environments, and reach production by promotion.",
         "requestBody": {
           "required": true,
           "content": {
@@ -853,6 +860,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         ],
         "summary": "List the versions of a mapping",
         "x-libredi-role": "viewer",
+        "x-libredi-environment-scope": "None: mappings are shared by the environments, and reach production by promotion.",
         "parameters": [
           {
             "name": "id",
@@ -887,6 +895,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "summary": "Add a version to a mapping",
         "description": "The document must follow contracts/mapping/mapping.schema.json and its expressions must\ncompile (400 otherwise). Versions are numbered by the service and never change: a change is\na new version.\n",
         "x-libredi-role": "admin",
+        "x-libredi-environment-scope": "None: a new version is a draft; it reaches production by promotion.",
         "parameters": [
           {
             "name": "id",
@@ -932,6 +941,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         ],
         "summary": "Read a version of a mapping",
         "x-libredi-role": "viewer",
+        "x-libredi-environment-scope": "None: mappings are shared by the environments, and reach production by promotion.",
         "parameters": [
           {
             "name": "id",
@@ -1209,6 +1219,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "summary": "Replay a message, as a new message",
         "description": "Records a new message from the same archived file, linked to the original by `replayOf`,\nwith the mapping versions chosen, and starts its processing (decided for #98 on\n2026-12-04). The original stays as it is, with its history. A `failed`, `delivered` or\n`acknowledged` message is replayed (409 otherwise); a delivered one is delivered again.\nOperators replay in test; in production, admins of production, with promoted versions only\n(403 and 422 otherwise). Versions that do not exist: 422. The replay is in the audit log as\n`message.replay`. An `Idempotency-Key` makes a repeated request return the same replay\n(200); the key used for another message is refused (409). On PostgreSQL the versions must\nalso be those of the mappings of the message's flow, in order (`api.replay_message`).\n",
         "x-libredi-role": "operator",
+        "x-libredi-role-in-production": "admin",
         "parameters": [
           {
             "name": "environment",
@@ -1479,6 +1490,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "summary": "Record a file already in the archive",
         "description": "For services that write the file to the shared archive themselves (connectors, the SFTP\ngateway), so that the bytes do not travel twice (ADR 10). The api checks that the archive\nholds the object with this size (422 otherwise), then records the message exactly as\n`POST /messages` does: duplicates, idempotency, state `received`.\n",
         "x-libredi-role": "operator",
+        "x-libredi-environment-scope": "The one of the body (403 when the token does not have it).",
         "requestBody": {
           "required": true,
           "content": {
@@ -1524,6 +1536,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         ],
         "summary": "Read a message",
         "x-libredi-role": "viewer",
+        "x-libredi-environment-scope": "The message's: 404 when the token does not have it.",
         "parameters": [
           {
             "name": "id",
@@ -1560,6 +1573,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "summary": "Read the file of a message",
         "description": "The bytes as received, from the archive. They are checked against their SHA-256 on the way out.",
         "x-libredi-role": "viewer",
+        "x-libredi-environment-scope": "The message's: 404 when the token does not have it.",
         "parameters": [
           {
             "name": "id",
@@ -1805,6 +1819,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "summary": "Usage counters per day, environment and direction",
         "description": "What the instance did, counted per day (UTC), environment and direction: files received,\nduplicates, messages delivered and failed, bytes archived, translation time. Counters\nonly: nothing about partners or files. For the cost of 1,000 messages (ADR 10, section 7);\nit measures, and billing is not its business. `from` and `to` are days (`YYYY-MM-DD`),\nthe last 30 days by default, 366 at most. In memory until the M3 schema has a table.\nDelivered, failed and translation time are counted once the api records the results of\nprocessing; until then they stay at 0.\n",
         "x-libredi-role": "admin",
+        "x-libredi-environment-scope": "The rows of the token's environments only.",
         "parameters": [
           {
             "name": "from",

@@ -211,11 +211,11 @@ gap with the issue that tracks it. A row without a gap has none known today.
 | T | Configuration changed in production | Promotion from test only, with the report of what blocks it; promotion needs a token with production (#361, in review) | |
 | T | A service changes what is not its own | One schema and one role per service; the api cannot change a message state or the audit log (#237, in review) | |
 | R | Nobody knows who changed a mapping or what an assistant did | Audit log of changes, refused promotions and MCP calls (#344, #345, in review) | Durable storage (#237, in review) |
-| I | A user reads another environment's messages | Tokens limited to their environments, 404 for a message of another one (#361, in review) | Review every permission (#149) |
+| I | A user reads another environment's messages | Tokens limited to their environments, 404 for a message of another one, lists and reports (usage included) of the token's environments only (#361, #149) | |
 | I | A tenant reads another tenant's data | One instance per customer today | Row-level security per tenant (#175) |
 | I | The text of an error quotes partner data (a price, a GLN, a name) | Logs keep the name, code and position of an error; its text only at debug level and in the dead-letter row (#277) | Decide what an error may quote, and whether logs are customer data (#400) |
 | D | Expensive queries, large uploads | Pagination, a size limit on uploads (50 MiB), requests limited per client | Timeouts per route (#396) |
-| E | A role reaches an action it should not | Role per route from the contract (#264); every role × environments × route tested (#361, in review) | Review every permission (#149) |
+| E | A role reaches an action it should not | Role per route from the contract (#264); every role × environments × route tested (#361); every operation and MCP tool declares its role and environments, in a [matrix](permissions.md) the tests write (#149) | |
 
 ### `worker`
 
@@ -284,7 +284,7 @@ the hosted offer.
 | --- | --- | --- |
 | P1 | **Fix the proxy image** and scan it in CI (#340) | Done (#346) |
 | P1 | **Store endpoint secrets sealed** before any credential is stored: the mechanism (#301), then the tables, the api and the connectors (#397) | Mechanism merged; storage open |
-| P1 | **Scope tokens and roles to an environment** (#274, #389), then review every permission (#149) | Environments in review (#361, #389); review open |
+| P1 | **Scope tokens and roles to an environment** (#274, #389), then review every permission (#149) | Done ([permissions](permissions.md)) |
 | P1 | **Harden the proxy**: the `tls` profile (#309), then rate limits, timeouts and HSTS ahead of the api (#396) | TLS merged; limits open |
 | P1 | **Guard outbound destinations** (SSRF) for webhooks, remote servers and the connection test | Done (#358); the connection test cannot read the service's own variables (#349) |
 | P2 | **Durable audit log**: #344 and #345 in memory now, a table in the M3 schema (#237), then decide whether promotions and invoices need signed entries | In review |

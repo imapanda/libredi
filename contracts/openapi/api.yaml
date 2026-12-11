@@ -114,6 +114,7 @@ paths:
       summary: The token of the caller
       description: Who is calling, with which role, until when.
       x-libredi-role: viewer
+      x-libredi-environment-scope: "None: the token reads itself, environments included."
       responses:
         "200":
           description: The token used for this request.
@@ -130,6 +131,7 @@ paths:
       summary: List the API tokens
       description: Every token, revoked and expired ones included. Secrets are never returned.
       x-libredi-role: admin
+      x-libredi-environment-scope: "The tokens whose every environment the caller's token has."
       responses:
         "200":
           description: The tokens, newest first.
@@ -148,6 +150,7 @@ paths:
         be shown again. Store it at once. Creating an admin token with the bootstrap token of
         `.env` (LIBREDI_ADMIN_TOKEN) revokes the bootstrap token.
       x-libredi-role: admin
+      x-libredi-environment-scope: "Only environments the caller's token has (403 otherwise); test only by default."
       requestBody:
         required: true
         content:
@@ -172,6 +175,7 @@ paths:
         The token stops working at once. Revoking a revoked token changes nothing. The last
         active admin token cannot be revoked (409): create another admin token first.
       x-libredi-role: admin
+      x-libredi-environment-scope: "A token whose every environment the caller's token has (404 otherwise)."
       parameters:
         - name: id
           in: path
@@ -189,6 +193,7 @@ paths:
       tags: [configuration]
       summary: List the environments
       x-libredi-role: viewer
+      x-libredi-environment-scope: "None: the names of the environments."
       responses:
         "200":
           description: The environments, test first.
@@ -559,6 +564,7 @@ paths:
       tags: [configuration]
       summary: List the mappings
       x-libredi-role: viewer
+      x-libredi-environment-scope: "None: mappings are shared by the environments, and reach production by promotion."
       responses:
         "200":
           description: Every mapping, by name.
@@ -573,6 +579,7 @@ paths:
       tags: [configuration]
       summary: Create a mapping
       x-libredi-role: admin
+      x-libredi-environment-scope: "None: mappings are shared by the environments, and reach production by promotion."
       requestBody:
         required: true
         content:
@@ -594,6 +601,7 @@ paths:
       tags: [configuration]
       summary: List the versions of a mapping
       x-libredi-role: viewer
+      x-libredi-environment-scope: "None: mappings are shared by the environments, and reach production by promotion."
       parameters:
         - name: id
           in: path
@@ -618,6 +626,7 @@ paths:
         compile (400 otherwise). Versions are numbered by the service and never change: a change is
         a new version.
       x-libredi-role: admin
+      x-libredi-environment-scope: "None: a new version is a draft; it reaches production by promotion."
       parameters:
         - name: id
           in: path
@@ -645,6 +654,7 @@ paths:
       tags: [configuration]
       summary: Read a version of a mapping
       x-libredi-role: viewer
+      x-libredi-environment-scope: "None: mappings are shared by the environments, and reach production by promotion."
       parameters:
         - name: id
           in: path
@@ -837,6 +847,7 @@ paths:
         (200); the key used for another message is refused (409). On PostgreSQL the versions must
         also be those of the mappings of the message's flow, in order (`api.replay_message`).
       x-libredi-role: operator
+      x-libredi-role-in-production: admin
       parameters:
         - name: environment
           in: path
@@ -1018,6 +1029,7 @@ paths:
         holds the object with this size (422 otherwise), then records the message exactly as
         `POST /messages` does: duplicates, idempotency, state `received`.
       x-libredi-role: operator
+      x-libredi-environment-scope: "The one of the body (403 when the token does not have it)."
       requestBody:
         required: true
         content:
@@ -1045,6 +1057,7 @@ paths:
       tags: [messages]
       summary: Read a message
       x-libredi-role: viewer
+      x-libredi-environment-scope: "The message's: 404 when the token does not have it."
       parameters:
         - name: id
           in: path
@@ -1067,6 +1080,7 @@ paths:
       summary: Read the file of a message
       description: The bytes as received, from the archive. They are checked against their SHA-256 on the way out.
       x-libredi-role: viewer
+      x-libredi-environment-scope: "The message's: 404 when the token does not have it."
       parameters:
         - name: id
           in: path
@@ -1237,6 +1251,7 @@ paths:
         Delivered, failed and translation time are counted once the api records the results of
         processing; until then they stay at 0.
       x-libredi-role: admin
+      x-libredi-environment-scope: "The rows of the token's environments only."
       parameters:
         - name: from
           in: query

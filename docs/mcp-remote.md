@@ -15,9 +15,10 @@ The service speaks MCP over Streamable HTTP at `/mcp/` behind the reverse proxy,
 Authorization: Bearer libredi_<id>_<secret>
 ```
 
-Create a token for the assistant with the least role it needs (`viewer` is enough for every tool),
-and an expiry (`POST /api/tokens`, see [Development](development.md)). Revoke it when the assistant
-no longer needs it.
+Create a token for the assistant with the least role it needs (`viewer` for the read tools,
+`operator` for `validate_sample` and `run_mapping`: the [permissions](permissions.md) of each tool),
+for test only unless it must read production, and with an expiry (`POST /api/tokens`, see
+[Development](development.md)). Revoke it when the assistant no longer needs it.
 
 - A request without a token, or with one the api does not know, gets HTTP 401 with
   `WWW-Authenticate: Bearer`.
