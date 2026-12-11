@@ -241,6 +241,8 @@ token are readable by their owner only, and that no password or token of `.env` 
   images are built in the machine (about fifteen minutes). Not part of `CI result`.
 - **By hand with a version** (`vX.Y.Z`): that release, downloaded and run from its published
   images, as a user installs it; a step of the [release checklist](release-checklist.md).
+- **By hand with images** (`edge`, `sha-<commit>`): this commit's files with the published images
+  of that tag, to try the images of `main` on a fresh machine before a release.
 
 The unit test of the script (`packages/service-kit/src/install.script.test.ts`, with stand-ins for
 `docker` and `curl`) runs in **Workspace** on every pull request: options, prerequisites, dry run,

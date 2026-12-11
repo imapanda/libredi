@@ -106,6 +106,7 @@ in that folder uses the same images and profiles, from `.env`.
 | `--upgrade` | Moves the installation to another `--version`, after a backup ([Upgrades](#upgrades)) |
 | `--check`, `--dry-run` | Only check the prerequisites; say what would be done and change nothing |
 | `--source <checkout> --build` | Installs a checkout of the repository, building its images |
+| `--source <checkout> --images <tag>` | Installs a checkout with the published images of a tag, such as `edge` (the last of `main`) |
 
 ## DNS and HTTPS
 

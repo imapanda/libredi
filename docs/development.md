@@ -210,7 +210,7 @@ only. Business logic comes with the milestones of the [roadmap](roadmap.md).
 | `scripts/init-env.sh` | Create `.env` from `.env.example` with a random PostgreSQL password, a first admin API token and a secret shared by the api and the connectors; an existing `.env` is never overwritten. |
 | `scripts/new-admin-token.sh` | Write a new bootstrap admin token to `.env`, when the previous one expired or was used up; restart the api afterwards. |
 | `scripts/install.sh` | Install a release of Libredi on a Linux server with Docker Compose and its published images, HTTPS for `--domain`, the first admin token; idempotent, `--dry-run`, `--upgrade`, `--check`; `--source . --build` installs a checkout: see the [install guide](install.md). |
-| `scripts/test-install.sh` | Run `install.sh` on a fresh Docker-in-Docker machine, twice, and check the stack, the admin token, the dry run and that no secret is printed (needs a privileged container; CI: `install.yml`). |
+| `scripts/test-install.sh` | Run `install.sh` on a fresh Docker-in-Docker machine, twice, and check the stack, the admin token, the dry run and that no secret is printed (needs a privileged container; CI: `install.yml`); `--version vX.Y.Z` installs a release, `--images <tag>` this checkout with published images. |
 | `scripts/smoke-image.sh api` | Build one image, run it locked down, check health, user and shutdown (`LIBREDI_SMOKE_PREBUILT=1` tests the image already built). |
 | `scripts/scan-image.sh api` | Scan that image for vulnerabilities with Grype (needs `docker`, `jq`, `curl`). |
 | `scripts/smoke-compose.sh` | The acceptance test: whole stack, three workers, routes, network isolation, pgmq, an encrypted backup checked and restored. |
