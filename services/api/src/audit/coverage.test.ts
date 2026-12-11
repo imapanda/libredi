@@ -25,6 +25,18 @@ const contract = openapi as unknown as {
   paths: Record<string, Partial<Record<(typeof METHODS)[number], Operation>>>;
 };
 
+/** What each operation declares it records, by operationId. */
+const DECLARED = new Map<string, string | undefined>(
+  Object.values(contract.paths).flatMap((item) =>
+    METHODS.flatMap((method) => {
+      const operation = item[method];
+      return operation === undefined
+        ? []
+        : [[operation.operationId, operation["x-libredi-audit"]] as const];
+    }),
+  ),
+);
+
 const WRITES = Object.entries(contract.paths).flatMap(([path, item]) =>
   METHODS.flatMap((method) => {
     const operation = item[method];
@@ -83,39 +95,57 @@ describe("the audit log covers every write (#149)", () => {
     ).secret;
     const log = new MemoryAuditLog();
     const app = buildApp({ tokens, audit: log });
+    const recorded = new Set<string>();
+    /** Calls an operation, and checks that the log gained the one entry it declares. */
     const call = async (
+      operationId: string,
       method: "POST" | "PATCH" | "PUT" | "DELETE",
       url: string,
       body?: object,
+      headers: Record<string, string> = {},
     ) => {
+      const before = (await log.list({ limit: 1000 })).items.length;
       const response = await app.inject({
         method,
         url,
-        headers: { authorization: `Bearer ${root}` },
-        ...(body === undefined ? {} : { payload: body }),
+        headers: { authorization: `Bearer ${root}`, ...headers },
+        ...(body === undefined ? {} : { payload: body as never }),
       });
       expect(response.statusCode, `${method} ${url}: ${response.body}`).toBeLessThan(300);
+      const after = (await log.list({ limit: 1000 })).items;
+      expect(after.length, operationId).toBe(before + 1);
+      expect(after[0]?.action, operationId).toBe(DECLARED.get(operationId));
+      recorded.add(String(after[0]?.action));
       return response.body === "" ? {} : response.json();
     };
 
-    const partner = await call("POST", "/environments/test/partners", {
+    const partner = await call("createPartner", "POST", "/environments/test/partners", {
       name: "Retailer",
       identifiers: [],
     });
-    await call("PATCH", `/environments/test/partners/${partner.id}`, { name: "Retailer SA" });
-    const endpoint = await call("POST", "/environments/test/endpoints", {
+    await call("updatePartner", "PATCH", `/environments/test/partners/${partner.id}`, {
+      name: "Retailer SA",
+    });
+    const endpoint = await call("createEndpoint", "POST", "/environments/test/endpoints", {
       partnerId: partner.id,
       name: "drop",
       kind: "sftp-folder",
       settings: { folder: "/in" },
     });
-    await call("PATCH", `/environments/test/endpoints/${endpoint.id}`, { enabled: false });
-    const mapping = await call("POST", "/mappings", { name: "orders" });
-    await call("POST", `/mappings/${mapping.id}/versions`, { document: MAPPING });
-    await call("POST", `/environments/test/mappings/${mapping.id}/versions/1/run`, {
-      input: { documentNumber: "PO-2" },
+    await call("updateEndpoint", "PATCH", `/environments/test/endpoints/${endpoint.id}`, {
+      enabled: false,
     });
-    const flow = await call("POST", "/environments/test/flows", {
+    const mapping = await call("createMapping", "POST", "/mappings", { name: "orders" });
+    await call("createMappingVersion", "POST", `/mappings/${mapping.id}/versions`, {
+      document: MAPPING,
+    });
+    await call(
+      "runMappingVersion",
+      "POST",
+      `/environments/test/mappings/${mapping.id}/versions/1/run`,
+      { input: { documentNumber: "PO-2" } },
+    );
+    const flow = await call("createFlow", "POST", "/environments/test/flows", {
       partnerId: partner.id,
       name: "Orders",
       direction: "inbound",
@@ -124,10 +154,20 @@ describe("the audit log covers every write (#149)", () => {
       sourceEndpointId: endpoint.id,
       mappings: [{ mappingId: mapping.id, version: 1 }],
     });
-    await call("PATCH", `/environments/test/flows/${flow.id}`, { enabled: false });
-    const created = await call("POST", "/tokens", { name: "erp", role: "operator" });
-    await call("DELETE", `/tokens/${created.token.id}`);
-    await call("PUT", "/environments/test/alert-settings", {
+    await call("updateFlow", "PATCH", `/environments/test/flows/${flow.id}`, { enabled: false });
+    const created = await call("createToken", "POST", "/tokens", { name: "erp", role: "operator" });
+    const rotated = await call("rotateToken", "POST", `/tokens/${created.token.id}/rotation`, {
+      graceHours: 0,
+    });
+    await call("revokeToken", "DELETE", `/tokens/${rotated.token.id}`);
+    await call(
+      "receiveMessage",
+      "POST",
+      "/messages?environment=test&fileName=order.edi",
+      Buffer.from("UNA:+.? 'UNB+UNOC:3+A+B+261211:2300+1'"),
+      { "content-type": "application/octet-stream" },
+    );
+    await call("saveAlertSettings", "PUT", "/environments/test/alert-settings", {
       failed: true,
       stuckAfterMinutes: 60,
       acknowledgementWithinMinutes: null,
@@ -135,7 +175,6 @@ describe("the audit log covers every write (#149)", () => {
       channels: [{ type: "email", to: ["edi-team@example.com"] }],
     });
 
-    const recorded = new Set((await log.list({ limit: 100 })).items.map((entry) => entry.action));
     for (const action of AUDIT_ACTIONS) {
       if (action in SHOWN_ELSEWHERE) continue;
       expect(recorded, action).toContain(action);
@@ -143,7 +182,8 @@ describe("the audit log covers every write (#149)", () => {
   });
 
   it.each(Object.entries(SHOWN_ELSEWHERE))("%s is shown to be recorded by %s", (action, file) => {
+    // An assertion of an entry, not the name alone: `action: "flow.promote"`.
     const source = readFileSync(new URL(file, import.meta.url), "utf8");
-    expect(source).toContain(`"${action}"`);
+    expect(source).toMatch(new RegExp(`action:\\s*"${action.replaceAll(".", "\\.")}"`));
   });
 });

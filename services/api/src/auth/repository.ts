@@ -31,7 +31,9 @@ export interface TokenRepository {
   /** Every token, newest first. */
   list(): Promise<StoredToken[]>;
   /**
-   * Marks the token revoked at `at`, unless it already is. Undefined when it does not exist.
+   * Marks the token revoked at `at`, unless it already is at an earlier time. A time to come
+   * retires the token then: it works until that time (a rotation). Undefined when it does not
+   * exist.
    *
    * `check`, when given, is called with the token and the admin tokens as they are at that moment,
    * and may throw to refuse: the check and the revocation are one step, so two revocations at the
@@ -70,7 +72,8 @@ export class InMemoryTokenRepository implements TokenRepository {
     check?: (target: StoredToken, admins: readonly StoredToken[]) => void,
   ): Promise<StoredToken | undefined> {
     const token = this.#tokens.get(id);
-    if (token === undefined || token.revokedAt !== null) return token;
+    if (token === undefined) return token;
+    if (token.revokedAt !== null && token.revokedAt.getTime() <= at.getTime()) return token;
     // No await between the check and the write: nothing else runs in between.
     check?.(
       token,

@@ -199,7 +199,9 @@ token or channel (console, API, MCP); refused actions are marked. Nothing secret
 password, no setting value, no file content.
 
 **Every write of the api is in it**, or says in the contract why it is not (`x-libredi-audit`):
-files received are recorded by the message store, and a promotion check changes nothing.
+every file received is an entry (`message.receive`: who sent it, its hash and size, never its
+content), kept apart from the changes so that a flood of files never pushes one out; a promotion
+check changes nothing.
 `services/api/src/audit/coverage.test.ts` fails on a write that declares neither, and shows each
 action recorded. An admin sees the entries of its environments.
 

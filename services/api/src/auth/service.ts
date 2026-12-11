@@ -44,9 +44,23 @@ export class LastAdminToken extends Error {
   }
 }
 
-function isActive(token: StoredToken, now: number): boolean {
-  return token.revokedAt === null && (token.expiresAt === null || token.expiresAt.getTime() > now);
+/** Revoked at a time that has come; a time to come is a retirement, and the token works until then. */
+export function isRevoked(token: StoredToken, now: number): boolean {
+  return token.revokedAt !== null && token.revokedAt.getTime() <= now;
 }
+
+function isActive(token: StoredToken, now: number): boolean {
+  return !isRevoked(token, now) && (token.expiresAt === null || token.expiresAt.getTime() > now);
+}
+
+/** A token that cannot be rotated (HTTP 409). */
+export class TokenNotRotatable extends Error {
+  override readonly name = "TokenNotRotatable";
+  readonly statusCode = 409;
+}
+
+/** The longest a token replaced by a rotation keeps working, in hours. */
+export const MAX_GRACE_HOURS = 168;
 
 // Compared with when the token id is unknown, so that a miss costs the same time as a hit.
 const DUMMY_HASH = hashSecret("no such token");
@@ -65,6 +79,11 @@ export class TokenService {
   constructor(repository: TokenRepository, now: () => Date = () => new Date()) {
     this.#repository = repository;
     this.#now = now;
+  }
+
+  /** The time of the service, which says whether a retiring token still works. */
+  now(): Date {
+    return this.#now();
   }
 
   /**
@@ -150,7 +169,9 @@ export class TokenService {
     const matches = secretMatches(parsed.secret, token?.secretHash ?? DUMMY_HASH);
     if (token === undefined) return { ok: false, reason: "unknown", tokenId: parsed.id };
     if (!matches) return { ok: false, reason: "wrong secret", tokenId: parsed.id };
-    if (token.revokedAt !== null) return { ok: false, reason: "revoked", tokenId: parsed.id };
+    if (isRevoked(token, this.#now().getTime())) {
+      return { ok: false, reason: "revoked", tokenId: parsed.id };
+    }
     if (token.expiresAt !== null && token.expiresAt.getTime() <= this.#now().getTime()) {
       return { ok: false, reason: "expired", tokenId: parsed.id };
     }
@@ -189,6 +210,47 @@ export class TokenService {
         }
       }
     });
+  }
+
+  /**
+   * Replaces a token by a new one with the same name, role and environments, and retires the old
+   * one `graceHours` later: both work until then, so that a program takes the new secret without a
+   * gap. Undefined when there is no such token for `by`. Refused (TokenNotRotatable) for the
+   * bootstrap token of .env, and for a token revoked, expired or already retiring.
+   */
+  async rotate(
+    id: string,
+    by: StoredToken | undefined,
+    options: { readonly graceHours: number; readonly expiresInDays?: number | undefined },
+  ): Promise<{ token: StoredToken; secret: string; retiring: StoredToken } | undefined> {
+    if (options.graceHours < 0 || options.graceHours > MAX_GRACE_HOURS) {
+      throw new RangeError(`graceHours is 0 to ${MAX_GRACE_HOURS}`);
+    }
+    const now = this.#now();
+    const old = await this.#repository.findById(id);
+    if (old === undefined || (by !== undefined && !coversEnvironments(by, old))) return undefined;
+    if (old.bootstrap) {
+      throw new TokenNotRotatable(
+        "The bootstrap token of .env is not rotated: create a named admin token, which replaces it.",
+      );
+    }
+    if (old.revokedAt !== null || !isActive(old, now.getTime())) {
+      throw new TokenNotRotatable(
+        "This token is revoked, expired or already replaced: create a new one instead.",
+      );
+    }
+    const created = await this.create(
+      {
+        name: old.name,
+        role: old.role,
+        environments: [...old.environments],
+        ...(options.expiresInDays === undefined ? {} : { expiresInDays: options.expiresInDays }),
+      },
+      by,
+    );
+    const retiresAt = new Date(now.getTime() + options.graceHours * 60 * 60 * 1000);
+    const retiring = (await this.#repository.revoke(id, retiresAt)) ?? old;
+    return { ...created, retiring };
   }
 
   /** True when an admin token that is neither revoked nor expired exists. */

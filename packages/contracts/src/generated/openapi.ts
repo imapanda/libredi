@@ -269,6 +269,62 @@ export const openapi: { readonly [key: string]: unknown } = {
         }
       }
     },
+    "/tokens/{id}/rotation": {
+      "post": {
+        "operationId": "rotateToken",
+        "tags": [
+          "auth"
+        ],
+        "summary": "Replace an API token by a new one, without downtime",
+        "description": "Creates a token with the same name, role and environments, whose secret is in this answer\nonly, and retires the old one after `graceHours` (24 by default, 0 to 168): until then both\nwork, so that a program can take the new secret without a gap. The old token then answers\n401 as a revoked one; revoking it sooner stays possible. The bootstrap token of `.env`, a\ntoken revoked, expired or already retiring cannot be rotated (409). An admin rotates the\ntokens whose every environment its own token has (404 otherwise).\n",
+        "x-libredi-role": "admin",
+        "x-libredi-audit": "token.rotate",
+        "x-libredi-environment-scope": "A token whose every environment the caller's token has (404 otherwise).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TokenRotation"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The new token, with its secret, and the old one, retiring.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RotatedApiToken"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
     "/environments": {
       "get": {
         "operationId": "listEnvironments",
@@ -1407,7 +1463,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "summary": "Receive a file",
         "description": "Archives the bytes, then records the message, then answers: once the answer is sent, the\nfile is safe (archive first). The body is the file as received, of any content type.\n\n- A retry with the same `Idempotency-Key` (same environment) returns the message recorded\n  the first time, with 200, and records nothing. The same key with other bytes is 409.\n- A file already received as an original (same environment, partner and bytes) is\n  recorded too, in state `duplicate` with `duplicateOf` set, and is not processed.\n",
         "x-libredi-role": "operator",
-        "x-libredi-audit": "none: the message store records every file received, with its idempotency key and the transitions that follow",
+        "x-libredi-audit": "message.receive",
         "parameters": [
           {
             "name": "environment",
@@ -1496,7 +1552,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "summary": "Record a file already in the archive",
         "description": "For services that write the file to the shared archive themselves (connectors, the SFTP\ngateway), so that the bytes do not travel twice (ADR 10). The api checks that the archive\nholds the object with this size (422 otherwise), then records the message exactly as\n`POST /messages` does: duplicates, idempotency, state `received`.\n",
         "x-libredi-role": "operator",
-        "x-libredi-audit": "none: the message store records every file received, with its idempotency key and the transitions that follow",
+        "x-libredi-audit": "message.receive",
         "requestBody": {
           "required": true,
           "content": {
@@ -2044,7 +2100,8 @@ export const openapi: { readonly [key: string]: unknown } = {
           "environments",
           "createdAt",
           "expiresAt",
-          "revokedAt"
+          "revokedAt",
+          "retiresAt"
         ],
         "additionalProperties": false,
         "properties": {
@@ -2089,7 +2146,16 @@ export const openapi: { readonly [key: string]: unknown } = {
               "string",
               "null"
             ],
-            "format": "date-time"
+            "format": "date-time",
+            "description": "When the token was revoked; null while it works."
+          },
+          "retiresAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "For a token replaced by a rotation, when it stops working (it works until then); null\notherwise.\n"
           }
         }
       },
@@ -2143,6 +2209,45 @@ export const openapi: { readonly [key: string]: unknown } = {
               ]
             },
             "description": "The environments the token acts on: `test` only when left out, the least access. A\ntoken cannot give an environment it does not have itself (403).\n"
+          }
+        }
+      },
+      "TokenRotation": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "graceHours": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 168,
+            "description": "How long the old token keeps working; 24 by default."
+          },
+          "expiresInDays": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 3650,
+            "description": "The lifetime of the new token; 90 days by default."
+          }
+        }
+      },
+      "RotatedApiToken": {
+        "type": "object",
+        "required": [
+          "token",
+          "secret",
+          "retiring"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "token": {
+            "$ref": "#/components/schemas/ApiToken"
+          },
+          "secret": {
+            "type": "string",
+            "description": "The full new token, to send as a bearer token. Shown once."
+          },
+          "retiring": {
+            "$ref": "#/components/schemas/ApiToken"
           }
         }
       },
@@ -3967,6 +4072,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "enum": [
           "token.create",
           "token.revoke",
+          "token.rotate",
           "partner.create",
           "partner.update",
           "endpoint.create",
@@ -3982,7 +4088,8 @@ export const openapi: { readonly [key: string]: unknown } = {
           "alert-settings.test",
           "sample.validate",
           "mcp.call",
-          "message.replay"
+          "message.replay",
+          "message.receive"
         ]
       },
       "AuditVia": {

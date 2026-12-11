@@ -5,6 +5,7 @@ import { uuidv7 } from "../messages/uuid.ts";
 export const AUDIT_ACTIONS = [
   "token.create",
   "token.revoke",
+  "token.rotate",
   "partner.create",
   "partner.update",
   "endpoint.create",
@@ -21,6 +22,7 @@ export const AUDIT_ACTIONS = [
   "sample.validate",
   "mcp.call",
   "message.replay",
+  "message.receive",
 ] as const;
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
 export type AuditVia = "api" | "console" | "mcp";
@@ -85,10 +87,12 @@ export interface AuditLog {
 }
 
 /**
- * Calls of the MCP server are kept apart from changes, by action: a header cannot move a change
- * among them.
+ * Calls of the MCP server and files received are kept apart from changes, by action: a header
+ * cannot move a change among them, and a flood of files or reads never pushes a change out.
  */
-const kindOf = (entry: AuditEntry) => (entry.action === "mcp.call" ? "mcp" : "changes");
+type Kind = "changes" | "mcp" | "intake";
+const kindOf = (entry: AuditEntry): Kind =>
+  entry.action === "mcp.call" ? "mcp" : entry.action === "message.receive" ? "intake" : "changes";
 
 /**
  * The audit log in memory: the most recent `capacity` changes and, apart, the most recent
@@ -100,12 +104,21 @@ export class MemoryAuditLog implements AuditLog {
   readonly #entries: AuditEntry[] = [];
   readonly #capacity: number;
   readonly #mcpCapacity: number;
-  readonly #count = { changes: 0, mcp: 0 };
+  readonly #intakeCapacity: number;
+  readonly #count = { changes: 0, mcp: 0, intake: 0 };
   readonly #now: () => Date;
 
-  constructor(options: { capacity?: number; mcpCapacity?: number; now?: () => Date } = {}) {
+  constructor(
+    options: {
+      capacity?: number;
+      mcpCapacity?: number;
+      intakeCapacity?: number;
+      now?: () => Date;
+    } = {},
+  ) {
     this.#capacity = options.capacity ?? 10_000;
     this.#mcpCapacity = options.mcpCapacity ?? 10_000;
+    this.#intakeCapacity = options.intakeCapacity ?? 10_000;
     this.#now = options.now ?? (() => new Date());
   }
 
@@ -115,9 +128,14 @@ export class MemoryAuditLog implements AuditLog {
     this.#entries.push(saved);
     const kind = kindOf(saved);
     this.#count[kind] += 1;
-    const capacity = kind === "mcp" ? this.#mcpCapacity : this.#capacity;
+    const capacity =
+      kind === "mcp"
+        ? this.#mcpCapacity
+        : kind === "intake"
+          ? this.#intakeCapacity
+          : this.#capacity;
     if (this.#count[kind] > capacity) {
-      // The oldest entry of the same kind goes: MCP calls and changes never evict each other.
+      // The oldest entry of the same kind goes: the kinds never evict each other.
       const oldest = this.#entries.findIndex((other) => kindOf(other) === kind);
       this.#entries.splice(oldest, 1);
       this.#count[kind] -= 1;

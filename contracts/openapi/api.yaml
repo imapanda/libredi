@@ -185,6 +185,47 @@ paths:
           description: The token is revoked.
         default:
           $ref: "#/components/responses/Problem"
+  /tokens/{id}/rotation:
+    post:
+      operationId: rotateToken
+      tags: [auth]
+      summary: Replace an API token by a new one, without downtime
+      description: |
+        Creates a token with the same name, role and environments, whose secret is in this answer
+        only, and retires the old one after `graceHours` (24 by default, 0 to 168): until then both
+        work, so that a program can take the new secret without a gap. The old token then answers
+        401 as a revoked one; revoking it sooner stays possible. The bootstrap token of `.env`, a
+        token revoked, expired or already retiring cannot be rotated (409). An admin rotates the
+        tokens whose every environment its own token has (404 otherwise).
+      x-libredi-role: admin
+      x-libredi-audit: token.rotate
+      x-libredi-environment-scope: "A token whose every environment the caller's token has (404 otherwise)."
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TokenRotation"
+      responses:
+        "201":
+          description: The new token, with its secret, and the old one, retiring.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RotatedApiToken"
+        default:
+          $ref: "#/components/responses/Problem"
   /environments:
     get:
       operationId: listEnvironments
@@ -973,7 +1014,7 @@ paths:
         - A file already received as an original (same environment, partner and bytes) is
           recorded too, in state `duplicate` with `duplicateOf` set, and is not processed.
       x-libredi-role: operator
-      x-libredi-audit: "none: the message store records every file received, with its idempotency key and the transitions that follow"
+      x-libredi-audit: message.receive
       parameters:
         - name: environment
           in: query
@@ -1035,7 +1076,7 @@ paths:
         holds the object with this size (422 otherwise), then records the message exactly as
         `POST /messages` does: duplicates, idempotency, state `received`.
       x-libredi-role: operator
-      x-libredi-audit: "none: the message store records every file received, with its idempotency key and the transitions that follow"
+      x-libredi-audit: message.receive
       requestBody:
         required: true
         content:
@@ -1392,7 +1433,7 @@ components:
       enum: [viewer, operator, admin]
     ApiToken:
       type: object
-      required: [id, name, role, environments, createdAt, expiresAt, revokedAt]
+      required: [id, name, role, environments, createdAt, expiresAt, revokedAt, retiresAt]
       additionalProperties: false
       properties:
         id:
@@ -1423,6 +1464,13 @@ components:
         revokedAt:
           type: [string, "null"]
           format: date-time
+          description: When the token was revoked; null while it works.
+        retiresAt:
+          type: [string, "null"]
+          format: date-time
+          description: |
+            For a token replaced by a rotation, when it stops working (it works until then); null
+            otherwise.
     ApiTokenList:
       type: object
       required: [items]
@@ -1459,6 +1507,32 @@ components:
           description: |
             The environments the token acts on: `test` only when left out, the least access. A
             token cannot give an environment it does not have itself (403).
+    TokenRotation:
+      type: object
+      additionalProperties: false
+      properties:
+        graceHours:
+          type: integer
+          minimum: 0
+          maximum: 168
+          description: How long the old token keeps working; 24 by default.
+        expiresInDays:
+          type: integer
+          minimum: 1
+          maximum: 3650
+          description: The lifetime of the new token; 90 days by default.
+    RotatedApiToken:
+      type: object
+      required: [token, secret, retiring]
+      additionalProperties: false
+      properties:
+        token:
+          $ref: "#/components/schemas/ApiToken"
+        secret:
+          type: string
+          description: The full new token, to send as a bearer token. Shown once.
+        retiring:
+          $ref: "#/components/schemas/ApiToken"
     CreatedApiToken:
       type: object
       required: [token, secret]
@@ -2467,7 +2541,7 @@ components:
           minimum: 0
     AuditAction:
       type: string
-      enum: [token.create, token.revoke, partner.create, partner.update, endpoint.create, endpoint.update, endpoint.test, mapping.create, mapping.run, mapping-version.create, flow.create, flow.update, flow.promote, alert-settings.save, alert-settings.test, sample.validate, mcp.call, message.replay]
+      enum: [token.create, token.revoke, token.rotate, partner.create, partner.update, endpoint.create, endpoint.update, endpoint.test, mapping.create, mapping.run, mapping-version.create, flow.create, flow.update, flow.promote, alert-settings.save, alert-settings.test, sample.validate, mcp.call, message.replay, message.receive]
     AuditVia:
       type: string
       enum: [api, console, mcp]

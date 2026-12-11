@@ -82,10 +82,14 @@ export class PgTokenRepository {
     ).rows.map(token);
   }
 
+  /**
+   * Revokes the token at `at`, or keeps the time it already has if that is earlier. A time to
+   * come retires the token then: it works until that time (a rotation, #149).
+   */
   async revoke(id: string, at: Date): Promise<TokenRecord | undefined> {
     const [row] = (
       await this.#client.query<Row>(
-        "UPDATE api.tokens SET revoked_at = coalesce(revoked_at, $2) WHERE id = $1 RETURNING *",
+        "UPDATE api.tokens SET revoked_at = least(revoked_at, $2) WHERE id = $1 RETURNING *",
         [id, at],
       )
     ).rows;
