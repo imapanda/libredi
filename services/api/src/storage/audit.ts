@@ -54,11 +54,11 @@ const TOKEN_ACTIONS = ["token.create", "token.revoke", "token.rotate"];
  * Text PostgreSQL keeps as it is: a NUL and a lone surrogate, which jsonb and text refuse, become
  * U+FFFD. Without this, a caller who put one in an argument would make its entry fail to record.
  */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: a NUL is what PostgreSQL refuses
+const REFUSED = /\u0000|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+
 function storable(text: string): string {
-  return text.replace(
-    /\u0000|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g,
-    "�",
-  );
+  return text.replace(REFUSED, "\ufffd");
 }
 
 function storableDetails(value: unknown): unknown {
