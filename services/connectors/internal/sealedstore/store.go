@@ -1,5 +1,5 @@
 // Package sealedstore reads the endpoints' sealed secrets from the database, through the
-// functions of the connectors schema (migration 0015), and opens them with the master keys of
+// functions of the connectors schema (migration endpoint_secrets), and opens them with the master keys of
 // LIBREDI_MASTER_KEYS. It is the only place where the connectors open a stored secret.
 //
 // The connectors role reads one value at a time (connectors.endpoint_secret) and the values

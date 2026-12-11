@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -47,7 +48,7 @@ func TestOpenRefusesAnInvalidTargetBeforeTheDatabase(t *testing.T) {
 	}
 }
 
-// testDatabase creates a database with the stub of what migration 0015 needs, runs the real
+// testDatabase creates a database with the stub of what the endpoint_secrets migration needs, runs the real
 // file, and returns a connection as the superuser, the connection URL of the database and
 // the sealed values' helpers. LIBREDI_TEST_DATABASE_URL is a superuser on the maintenance
 // database; roles are cluster-wide, so they are created if missing and never dropped.
@@ -101,12 +102,17 @@ func testDatabase(t *testing.T) (admin *pgx.Conn, dbURL string) {
 	if _, err := admin.Exec(ctx, stub.String()); err != nil {
 		t.Fatal(err)
 	}
-	migration, err := os.ReadFile("../../../../packages/db/migrations/0015_endpoint_secrets.sql")
+	// Found by its name, whatever its number.
+	files, err := filepath.Glob("../../../../packages/db/migrations/*_endpoint_secrets.sql")
+	if err != nil || len(files) != 1 {
+		t.Fatalf("the endpoint_secrets migration: %v, %v", files, err)
+	}
+	migration, err := os.ReadFile(files[0])
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := admin.Exec(ctx, "BEGIN;\n"+string(migration)+"\nCOMMIT;"); err != nil {
-		t.Fatalf("migration 0015: %v", err)
+		t.Fatalf("migration %s: %v", files[0], err)
 	}
 	return admin, dbURL
 }

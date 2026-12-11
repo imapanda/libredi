@@ -116,7 +116,7 @@ configuration, the endpoint names it with `{"stored": "<field>"}` where it would
   start-up with exit code 2, naming the endpoint, the field and the code, never the value.
   After a change in the console, restart the service.
 - The connectors' database role reads one value at a time, through functions of its own
-  (migration `0015`), and cannot read the table.
+  (migration `endpoint_secrets`), and cannot read the table.
 
 **Rotating the master keys**: put the new key first in `LIBREDI_MASTER_KEYS`, keep the old
 ones after it, restart the api and the connectors, then run

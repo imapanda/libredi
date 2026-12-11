@@ -8,7 +8,7 @@ import {
 const FOREIGN_KEY_VIOLATION = "23503";
 
 /*
- * The sealed secrets of the endpoints on api.endpoint_secrets (0015). The api's role writes through
+ * The sealed secrets of the endpoints on api.endpoint_secrets (migration endpoint_secrets). The api's role writes through
  * api.put_endpoint_secret and reads only which fields are set, under which key and since when: no
  * query here can read a sealed value, and the database refuses one that tries.
  */

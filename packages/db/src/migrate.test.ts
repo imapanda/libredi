@@ -5,12 +5,19 @@ import { afterEach, describe, expect, it } from "vitest";
 import { MIGRATIONS, MigrationError, migrate, readMigrations } from "./migrate.ts";
 import { freshDatabase, TEST_DATABASE_URL, type TestDatabase, withClient } from "./testing.ts";
 
+/**
+ * The versions of the package's migrations, 1 to the last, with no gap: written from the folder, so
+ * that a pull request that adds a migration does not have to edit this test.
+ */
+const VERSIONS = (await readMigrations()).map((m) => m.version);
+const LAST = VERSIONS.at(-1) ?? 0;
+/** The file name of a migration `n` past the last one of the package. */
+const after = (n: number, name: string) => `${String(LAST + n).padStart(4, "0")}_${name}.sql`;
+
 describe("readMigrations", () => {
   it("reads the migrations of the package in order, with their checksums", async () => {
     const migrations = await readMigrations();
-    expect(migrations.map((m) => m.version)).toEqual([
-      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
-    ]);
+    expect(migrations.map((m) => m.version)).toEqual(Array.from({ length: LAST }, (_, i) => i + 1));
     expect(migrations[0]?.name).toBe("roles_and_schemas");
     expect(migrations[0]?.checksum).toMatch(/^[0-9a-f]{64}$/);
   });
@@ -53,7 +60,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("migrate, on PostgreSQL", () => {
     database = await freshDatabase();
     const first = await migrate({ connection: database.url });
     expect(first).toEqual({
-      applied: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+      applied: VERSIONS,
       unknown: [],
     });
     expect(await migrate({ connection: database.url })).toEqual({ applied: [], unknown: [] });
@@ -100,33 +107,33 @@ describe.skipIf(TEST_DATABASE_URL === "")("migrate, on PostgreSQL", () => {
       Array.from({ length: 8 }, () => migrate({ connection: url })),
     );
     const applied = results.flatMap((result) => result.applied).sort((a, b) => a - b);
-    expect(applied).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
+    expect(applied).toEqual(VERSIONS);
     const recorded = await withClient(url, async (client) => {
       const { rows } = await client.query<{ version: number }>(
         "SELECT version FROM libredi_migrations.applied ORDER BY version",
       );
       return rows.map((row) => row.version);
     });
-    expect(recorded).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
+    expect(recorded).toEqual(VERSIONS);
   });
 
   it("rolls a failing migration back whole, and applies it once it is fixed", async () => {
     database = await freshDatabase();
     const migrations = await copy();
     await writeFile(
-      join(migrations, "0016_broken.sql"),
+      join(migrations, after(1, "broken")),
       "CREATE TABLE worker.half (id int);\nSELECT 1/0;\n",
     );
     await expect(migrate({ connection: database.url, directory: migrations })).rejects.toThrow(
-      "migration 16 (broken) failed: division by zero",
+      `migration ${LAST + 1} (broken) failed: division by zero`,
     );
     const left = await withClient(database.url, (client) =>
       client.query("SELECT FROM information_schema.tables WHERE table_name = 'half'"),
     );
     expect(left.rowCount).toBe(0);
-    await writeFile(join(migrations, "0016_broken.sql"), "CREATE TABLE worker.half (id int);\n");
+    await writeFile(join(migrations, after(1, "broken")), "CREATE TABLE worker.half (id int);\n");
     expect(await migrate({ connection: database.url, directory: migrations })).toEqual({
-      applied: [16],
+      applied: [LAST + 1],
       unknown: [],
     });
   });
@@ -134,26 +141,31 @@ describe.skipIf(TEST_DATABASE_URL === "")("migrate, on PostgreSQL", () => {
   it("refuses a migration changed after it was applied, or numbered before the last one", async () => {
     database = await freshDatabase();
     const migrations = await copy();
-    await writeFile(join(migrations, "0018_later.sql"), "SELECT 1;\n");
+    await writeFile(join(migrations, after(3, "later")), "SELECT 1;\n");
     await migrate({ connection: database.url, directory: migrations });
 
-    await writeFile(join(migrations, "0018_later.sql"), "SELECT 2;\n");
+    await writeFile(join(migrations, after(3, "later")), "SELECT 2;\n");
     const changed = migrate({ connection: database.url, directory: migrations });
     await expect(changed).rejects.toThrow(MigrationError);
-    await expect(changed).rejects.toThrow("migration 18 (later) was applied, then changed");
+    await expect(changed).rejects.toThrow(
+      `migration ${LAST + 3} (later) was applied, then changed`,
+    );
 
-    await writeFile(join(migrations, "0018_later.sql"), "SELECT 1;\n");
-    await writeFile(join(migrations, "0017_forgotten.sql"), "SELECT 1;\n");
+    await writeFile(join(migrations, after(3, "later")), "SELECT 1;\n");
+    await writeFile(join(migrations, after(2, "forgotten")), "SELECT 1;\n");
     await expect(migrate({ connection: database.url, directory: migrations })).rejects.toThrow(
-      "migration 17 (forgotten) is older than 18, already applied",
+      `migration ${LAST + 2} (forgotten) is older than ${LAST + 3}, already applied`,
     );
   });
 
   it("tells of versions this code does not have, applied by a newer release", async () => {
     database = await freshDatabase();
     const migrations = await copy();
-    await writeFile(join(migrations, "0019_newer.sql"), "SELECT 1;\n");
+    await writeFile(join(migrations, after(4, "newer")), "SELECT 1;\n");
     await migrate({ connection: database.url, directory: migrations });
-    expect(await migrate({ connection: database.url })).toEqual({ applied: [], unknown: [19] });
+    expect(await migrate({ connection: database.url })).toEqual({
+      applied: [],
+      unknown: [LAST + 4],
+    });
   });
 });
