@@ -28,6 +28,38 @@ the file: each is `{"env": "NAME"}` or `{"file": "/run/secrets/name"}`.
 | `egress` | `allow`: the internal destinations endpoints may reach, as CIDRs, addresses or host names ([outbound destinations](#outbound-destinations)) |
 | `endpoints` | The endpoints, below |
 
+## In Compose
+
+In [`compose.yaml`](../compose.yaml) the connectors read `connectors/connectors.json` of the
+configuration folder (`LIBREDI_CONFIG_PATH`, `./config` by default), mounted read-only, and its
+`secrets/` folder is their `/run/secrets`. They share the archive folder with the api and the
+worker, connect to PostgreSQL as `libredi_connectors_login` (`LIBREDI_DATABASE_URL`, set by
+Compose), and run as the owner of the folders, `LIBREDI_UID` ([install](install.md#configuration-and-data)).
+
+`scripts/init-env.sh` starts the folder with
+[`connectors.compose.json`](../services/connectors/connectors.compose.json): the database, the
+archive and the `transport.deliver` consumer, and no endpoint, so the service starts before you
+have any. To add the first endpoint that polls, which needs the api's intake:
+
+1. Create an API token with the role `operator` for the environment the endpoints serve
+   (`POST /api/tokens`, or the console), and write it to `config/secrets/intake-token`, mode 600.
+2. Add the intake and the endpoint to `config/connectors/connectors.json`, with every secret by
+   file under `/run/secrets`:
+
+   ```json
+   "intake": {
+     "url": "http://api:8080",
+     "token": { "file": "/run/secrets/intake-token" },
+     "environment": "test"
+   },
+   ```
+
+3. `docker compose restart connectors`, then `docker compose logs connectors`: a configuration
+   error stops the start with every problem listed.
+
+The connectors' `/run/secrets` holds only what their endpoints need, and they know no database
+password but their own login's: the owner's stays with the `migrate` service.
+
 ## Endpoints
 
 Each endpoint has a `name` (the one jobs use), a `kind`, the section of that kind, and
@@ -228,8 +260,6 @@ others back to the queue for another replica, then stops its HTTP server: within
 
 ## Not there yet
 
-- Compose does not mount a configuration, the archive volume or the database URL into
-  the `connectors` service yet: that comes with the archive and intake of the api.
 - S3 archives: the Go side reads and writes the filesystem layout only.
 - The `timeout` fields of the transport sections are integer nanoseconds, unlike the
   top-level durations.

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Starts the whole stack with three workers and checks the acceptance criteria:
 # everything healthy, no service port on the host, routes through the proxy, network
-# isolation, pgmq working, a backup restored.
+# isolation, pgmq working, the services on PostgreSQL with their login roles, a backup restored.
 # Runs in its own Compose project, so it never touches a developer's data.
 #
 #   scripts/smoke-compose.sh            (WORKERS=5 LIBREDI_PORT=18081 to change the defaults)
@@ -19,6 +19,21 @@ export SFTPGO_DB_PASSWORD="${SFTPGO_DB_PASSWORD:-$(head -c 16 /dev/urandom | od 
 workers="${WORKERS:-3}"
 base="http://127.0.0.1:$LIBREDI_PORT"
 
+# What scripts/init-env.sh prepares for an installation, in a folder of this run: the passwords of
+# the services' login roles, the user the services run as, the archive and the configuration.
+random() { head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
+run=$(mktemp -d "${TMPDIR:-/tmp}/libredi-smoke.XXXXXX")
+export LIBREDI_API_DB_PASSWORD LIBREDI_WORKER_DB_PASSWORD LIBREDI_CONNECTORS_DB_PASSWORD
+LIBREDI_API_DB_PASSWORD=$(random)
+LIBREDI_WORKER_DB_PASSWORD=$(random)
+LIBREDI_CONNECTORS_DB_PASSWORD=$(random)
+export LIBREDI_UID LIBREDI_GID LIBREDI_ARCHIVE_PATH="$run/archive" LIBREDI_CONFIG_PATH="$run/config"
+LIBREDI_UID=$(id -u)
+LIBREDI_GID=$(id -g)
+mkdir -p "$run/archive" "$run/config/connectors" "$run/config/secrets" "$run/config/flows" \
+  "$run/config/registries"
+cp services/connectors/connectors.compose.json "$run/config/connectors/connectors.json"
+
 cleanup() {
   status=$?
   if [ "$status" -ne 0 ]; then
@@ -26,6 +41,7 @@ cleanup() {
     docker compose logs --no-color --tail 40 >&2 || true
   fi
   docker compose down --volumes --remove-orphans >/dev/null 2>&1 || true
+  rm -rf "$run"
   exit "$status"
 }
 trap cleanup EXIT
@@ -130,6 +146,23 @@ SQL
 )
 echo "$queued" | grep -qx world || fail "pgmq did not return the message it was sent: $queued"
 
+# The one-shot migrate service applied the migrations and gave each service its login role: the
+# api, the workers and the connectors are connected to PostgreSQL, each as its own role.
+[ "$(docker compose ps --all --format json migrate | jq -rs '.[0].ExitCode')" = 0 ] ||
+  fail "the migrate service did not end with exit code 0"
+logins=""
+tries=0
+while [ "$tries" -lt 15 ]; do
+  logins=$(docker compose exec -T postgres psql --username=libredi --dbname=libredi \
+    --tuples-only --no-align --quiet --command="select string_agg(distinct usename, ' ' order by usename)
+      from pg_stat_activity where usename like 'libredi\\_%\\_login'")
+  [ "$logins" = "libredi_api_login libredi_connectors_login libredi_worker_login" ] && break
+  tries=$((tries + 1))
+  sleep 1
+done
+[ "$logins" = "libredi_api_login libredi_connectors_login libredi_worker_login" ] ||
+  fail "expected the api, the connectors and the worker connected with their login roles, got: $logins"
+
 # Backup and restore: a table and an archive object survive their loss.
 psql_smoke() {
   docker compose exec -T postgres psql --username=libredi --dbname=libredi \
@@ -152,4 +185,4 @@ scripts/restore.sh "$saved/backup" --archive "$saved/archive" --yes >/dev/null |
 [ "$(cat "$object")" = 'UNB+UNOA:3' ] || fail "the restored archive lacks its object"
 chmod -R u+w "$saved" && rm -r "$saved"
 
-echo "OK: $workers workers healthy, no service port on the host, routes, isolation, pgmq, backup and restore working"
+echo "OK: $workers workers healthy, no service port on the host, routes, isolation, pgmq, login roles, backup and restore working"

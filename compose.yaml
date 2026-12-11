@@ -1,11 +1,16 @@
 # Libredi on one machine. See docs/development.md.
 #
-#   scripts/init-env.sh                       once: creates .env with a password
+#   scripts/init-env.sh                       once: .env with passwords, ./config and ./data/archive
 #   docker compose up --build --wait          starts everything and waits until healthy
 #   docker compose up --scale worker=5 --wait add replicas, for example 5 workers
 #
 # No service publishes a port: they are reached through the proxy, so any number of
 # replicas can run. Only the proxy listens on the host, on 127.0.0.1.
+#
+# Before the services, the one-shot `migrate` applies the database migrations and gives the api,
+# the worker and the connectors their login roles. The services that share the archive (api,
+# worker, translator, connectors) run as the user who owns its folder on the host,
+# LIBREDI_UID:LIBREDI_GID, so that each reads what the others archived (docs/install.md).
 name: libredi
 
 # Networks enforce who may talk to whom (docs/architecture.md, ADR 2):
@@ -44,6 +49,19 @@ x-service: &service
   cpus: 1
   pids_limit: 256
 
+# The archive of every file received and sent (@libredi/archive): a folder of the host, shared by
+# the services that read or write it, which run as the user who owns it. scripts/init-env.sh
+# creates it and scripts/backup.sh copies it. In ./data by default, which Git ignores: it holds
+# partners' files. It must exist: Docker would otherwise create it for root, and no service could
+# write in it.
+x-archive: &archive
+  type: bind
+  source: ${LIBREDI_ARCHIVE_PATH:-./data/archive}
+  target: /var/lib/libredi/archive
+  bind:
+    create_host_path: false
+x-archive-user: &archive-user "${LIBREDI_UID:?LIBREDI_UID is missing from .env, run scripts/init-env.sh}:${LIBREDI_GID:?LIBREDI_GID is missing from .env, run scripts/init-env.sh}"
+
 services:
   postgres:
     build: ./infra/postgres
@@ -70,33 +88,89 @@ services:
       retries: 12
       start_period: 10s
 
+  # Applies the migrations (packages/db), then creates or updates the login role of each service
+  # with its password from .env, and exits. It runs at every `docker compose up`: what is already
+  # applied is skipped. It is the only container with the password of the database's owner.
+  migrate:
+    <<: *service
+    restart: "no"
+    cpus: 0.5
+    networks: [db]
+    # The image of the api, which ships the runner and the migrations (services/api/Dockerfile).
+    build:
+      context: .
+      dockerfile: services/api/Dockerfile
+    command: ["node", "dist/migrate.js"]
+    # The image's health check probes the api; this container only runs and exits.
+    healthcheck:
+      disable: true
+    environment:
+      LIBREDI_DATABASE_URL: postgres://libredi:${POSTGRES_PASSWORD:?Run scripts/init-env.sh, or copy .env.example to .env and set POSTGRES_PASSWORD}@postgres:5432/libredi
+      LIBREDI_API_DB_PASSWORD: ${LIBREDI_API_DB_PASSWORD:?LIBREDI_API_DB_PASSWORD is missing from .env, run scripts/init-env.sh}
+      LIBREDI_WORKER_DB_PASSWORD: ${LIBREDI_WORKER_DB_PASSWORD:?LIBREDI_WORKER_DB_PASSWORD is missing from .env, run scripts/init-env.sh}
+      LIBREDI_CONNECTORS_DB_PASSWORD: ${LIBREDI_CONNECTORS_DB_PASSWORD:?LIBREDI_CONNECTORS_DB_PASSWORD is missing from .env, run scripts/init-env.sh}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   api:
     <<: *service
+    user: *archive-user
     networks: [edge, db]
     build:
       context: .
       dockerfile: services/api/Dockerfile
     environment:
+      LIBREDI_DATABASE_URL: postgres://libredi_api_login:${LIBREDI_API_DB_PASSWORD:?Run scripts/init-env.sh}@postgres:5432/libredi
+      LIBREDI_ARCHIVE_DIR: /var/lib/libredi/archive
       LIBREDI_ADMIN_TOKEN: ${LIBREDI_ADMIN_TOKEN:-}
       # Shared with the connectors, which the api calls for connection tests (empty: tests off).
       CONNECTORS_API_SECRET: ${CONNECTORS_API_SECRET:-}
+    volumes:
+      - *archive
     depends_on:
-      postgres:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
 
   worker:
     <<: *service
+    user: *archive-user
     networks: [db, work]
     build:
       context: .
       dockerfile: services/worker/Dockerfile
+    environment:
+      LIBREDI_DATABASE_URL: postgres://libredi_worker_login:${LIBREDI_WORKER_DB_PASSWORD:?Run scripts/init-env.sh}@postgres:5432/libredi
+      LIBREDI_TRANSLATOR_URL: http://translator:8080
+      LIBREDI_ARCHIVE_DIR: /var/lib/libredi/archive
+      # The flows (a folder each, with its flow.yaml) and the registries of the EDIFACT
+      # directories, from the configuration folder. LIBREDI_FLOW_FOLDERS maps the ids of the flows
+      # in the database to their folders, such as 1=orders-to-csv,2=csv-to-desadv.
+      LIBREDI_FLOWS_DIR: /etc/libredi/flows
+      LIBREDI_FLOW_FOLDERS: ${LIBREDI_FLOW_FOLDERS:-}
+      LIBREDI_REGISTRIES_DIR: /etc/libredi/registries
+    volumes:
+      - *archive
+      - type: bind
+        source: ${LIBREDI_CONFIG_PATH:-./config}/flows
+        target: /etc/libredi/flows
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${LIBREDI_CONFIG_PATH:-./config}/registries
+        target: /etc/libredi/registries
+        read_only: true
+        bind:
+          create_host_path: false
     depends_on:
-      postgres:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
 
   # The translator is pure (bytes in, result out): it has no database access.
   translator:
     <<: *service
+    user: *archive-user
     # A worker process of the mapping pool takes about 77 MiB, and the pool has one per CPU.
     mem_limit: 768m
     memswap_limit: 768m
@@ -106,6 +180,10 @@ services:
     build:
       context: .
       dockerfile: services/translator/Dockerfile
+    environment:
+      ARCHIVE_DIR: /var/lib/libredi/archive
+    volumes:
+      - *archive
 
   # The MCP server only talks to the api (through the proxy network).
   mcp:
@@ -130,8 +208,11 @@ services:
       context: .
       dockerfile: services/web/Dockerfile
 
+  # Its endpoints are in connectors/connectors.json of the configuration folder (docs/connectors.md),
+  # and the secrets they name by file in its secrets/ folder, mounted at /run/secrets.
   connectors:
     <<: *service
+    user: *archive-user
     # Go: 50 MiB at rest, and the buffers of the transfers that are running.
     mem_limit: 256m
     memswap_limit: 256m
@@ -139,11 +220,27 @@ services:
     networks: [db, egress]
     build: ./services/connectors
     environment:
+      CONNECTORS_CONFIG: /etc/libredi/connectors/connectors.json
+      LIBREDI_DATABASE_URL: postgres://libredi_connectors_login:${LIBREDI_CONNECTORS_DB_PASSWORD:?Run scripts/init-env.sh}@postgres:5432/libredi
       # The api's calls carry it (contracts/openapi/connectors.yaml); empty, every call is refused.
       CONNECTORS_API_SECRET: ${CONNECTORS_API_SECRET:-}
+    volumes:
+      - *archive
+      - type: bind
+        source: ${LIBREDI_CONFIG_PATH:-./config}/connectors
+        target: /etc/libredi/connectors
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${LIBREDI_CONFIG_PATH:-./config}/secrets
+        target: /run/secrets
+        read_only: true
+        bind:
+          create_host_path: false
     depends_on:
-      postgres:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
 
   # SFTP server for partners and the ERP: SFTPGo, unmodified, configured by environment
   # variables only (docs/sftp-gateway.md). Off unless the "sftp" profile is on:

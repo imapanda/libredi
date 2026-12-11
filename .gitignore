@@ -33,3 +33,6 @@ dist/
 dist-server/
 coverage/
 *.tsbuildinfo
+
+# The configuration folder of a Compose installation (scripts/init-env.sh)
+/config/

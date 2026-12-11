@@ -30,7 +30,7 @@ compose() {
 }
 # The services write the run's files as E2E_UID (the caller by default), with modes such as 600
 # and 700. The script reads and removes them through a container running as root, so that it works
-# whatever user wrote them: the image is the one that runs the migrations.
+# whatever user wrote them: the base image of the services (Node.js on Alpine).
 node_image=node:26.13.1-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5
 as_root() { docker run --rm --user 0:0 --volume "$work:/w" "$node_image" "$@"; }
 # The content of a file of the run that a service wrote, by its path in the run's folder.
@@ -39,7 +39,7 @@ cleanup() {
   status=$?
   if [ "$status" -ne 0 ]; then
     echo "--- logs (the run failed)" >&2
-    compose logs --no-color --tail 40 api worker translator connectors sftp-gateway >&2 || true
+    compose logs --no-color --tail 40 migrate api worker translator connectors sftp-gateway >&2 || true
   fi
   if [ "${E2E_KEEP:-}" = "" ]; then
     # The images built for this run go too (they are named after the project): only the pulled
@@ -65,10 +65,17 @@ E2E_PASSWORD=$(random)
 export LIBREDI_ADMIN_TOKEN
 LIBREDI_ADMIN_TOKEN="libredi_$(head -c 8 /dev/urandom | od -An -tx1 | tr -d ' \n')_$(head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n' | cut -c1-43)"
 export E2E_DIR="$work"
+# The passwords of the services' login roles, which the migrate service of compose.yaml creates.
+export LIBREDI_API_DB_PASSWORD LIBREDI_WORKER_DB_PASSWORD LIBREDI_CONNECTORS_DB_PASSWORD
+LIBREDI_API_DB_PASSWORD=$(random)
+LIBREDI_WORKER_DB_PASSWORD=$(random)
+LIBREDI_CONNECTORS_DB_PASSWORD=$(random)
 # The user the services run as. E2E_UID=1234 simulates a runner whose user is not the one that
 # reads the files.
-export E2E_UID="${E2E_UID:-$(id -u)}" E2E_GID="${E2E_GID:-$(id -g)}"
-export E2E_FLOW_FOLDERS="1=orders-to-csv,2=csv-to-desadv"
+export LIBREDI_UID="${E2E_UID:-$(id -u)}" LIBREDI_GID="${E2E_GID:-$(id -g)}"
+# The archive and the configuration folder of compose.yaml, in the folder of the run.
+export LIBREDI_ARCHIVE_PATH="$work/archive" LIBREDI_CONFIG_PATH="$work/config"
+export LIBREDI_FLOW_FOLDERS="1=orders-to-csv,2=csv-to-desadv"
 # SFTPGo (profile sftp): its database, the password of the connectors' hook, and two free ports on
 # 127.0.0.1, for SFTP and for SFTPGo's REST API.
 export COMPOSE_PROFILES=sftp
@@ -81,16 +88,21 @@ export LIBREDI_SFTP_PORT E2E_SFTPGO_API_PORT
 LIBREDI_SFTP_PORT=$(free_port)
 E2E_SFTPGO_API_PORT=$(free_port)
 
-# What the worker reads: the reference flow with its endpoint, and the registries of the corpus.
-mkdir -p "$work/flows" "$work/registries" "$work/partner/out" "$work/partner/in" "$work/erp/in" "$work/erp/out" "$work/archive"
-cp -r examples/flows/orders-to-csv "$work/flows/orders-to-csv"
-printf 'endpoint: erp-orders\n' >"$work/flows/orders-to-csv/deliver.yaml"
-cp -r examples/flows/csv-to-desadv "$work/flows/csv-to-desadv"
-printf 'endpoint: partner-in\n' >"$work/flows/csv-to-desadv/deliver.yaml"
+# The configuration folder, as scripts/init-env.sh makes it: the connectors' endpoints (the
+# partner's and the ERP's folders of the run), and what the worker reads: the reference flows with
+# their endpoints, and the registries of the corpus.
+config="$work/config"
+mkdir -p "$config/connectors" "$config/secrets" "$config/flows" "$config/registries" \
+  "$work/partner/out" "$work/partner/in" "$work/erp/in" "$work/erp/out" "$work/archive"
+cp e2e/connectors.json "$config/connectors/connectors.json"
+cp -r examples/flows/orders-to-csv "$config/flows/orders-to-csv"
+printf 'endpoint: erp-orders\n' >"$config/flows/orders-to-csv/deliver.yaml"
+cp -r examples/flows/csv-to-desadv "$config/flows/csv-to-desadv"
+printf 'endpoint: partner-in\n' >"$config/flows/csv-to-desadv/deliver.yaml"
 node --input-type=module -e "
   import { writeFileSync } from 'node:fs';
   import { corpusRegistries } from '$repo/packages/edifact/src/testing/corpus-registry.ts';
-  corpusRegistries.forEach((registry, i) => writeFileSync('$work/registries/' + i + '.json', JSON.stringify(registry)));
+  corpusRegistries.forEach((registry, i) => writeFileSync('$config/registries/' + i + '.json', JSON.stringify(registry)));
 "
 chmod -R a+rwX "$work"
 
@@ -99,22 +111,15 @@ chmod -R a+rwX "$work"
 compose down --volumes --remove-orphans --rmi local >/dev/null 2>&1 || true
 
 echo "Building and starting the stack..."
-compose build --quiet api worker translator connectors
+compose build --quiet migrate api worker translator connectors
 compose pull --quiet sftp-gateway
 compose up --detach --wait postgres
 
-# The schema, the login role of each service, and the configuration of the demonstration.
-# The database is on an internal network: the migrations run from a container on it, with the
-# repository's code and node_modules mounted read-only.
-docker run --rm --network "${project}_db" --user "$(id -u):$(id -g)" \
-  --volume "$repo:/repo:ro" --workdir /repo \
-  --env LIBREDI_DATABASE_URL="postgres://libredi:$POSTGRES_PASSWORD@postgres:5432/libredi" \
-  "$node_image" \
-  node packages/db/src/main.ts
+# The schema and the login role of each service, by the migrate service of compose.yaml, as in
+# production; then the configuration of the demonstration, before the services start.
+# (`compose up` below runs it again, as every start does, and it finds nothing left to do.)
+compose run --rm --no-deps migrate
 compose exec -T postgres psql --quiet --username=libredi --dbname=libredi --set ON_ERROR_STOP=1 <<SQL
-CREATE ROLE libredi_api_login LOGIN PASSWORD '$E2E_PASSWORD' IN ROLE libredi_api;
-CREATE ROLE libredi_worker_login LOGIN PASSWORD '$E2E_PASSWORD' IN ROLE libredi_worker;
-CREATE ROLE libredi_connectors_login LOGIN PASSWORD '$E2E_PASSWORD' IN ROLE libredi_connectors;
 INSERT INTO api.environments (key, name) VALUES ('test', 'Test');
 -- A partner belongs to one environment.
 INSERT INTO api.partners (environment_id, name) VALUES (1, 'Sample Retail');

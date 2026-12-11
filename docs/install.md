@@ -1,9 +1,9 @@
 # Install
 
 How to install what Libredi can do today, on one machine. Libredi is not ready for production
-traffic: the services of the stack start, answer health checks and scale, but do not process
-messages yet (that is [milestone 3](roadmap.md)). What works today is the command line and the
-local MCP server. This page will grow with each milestone; it promises nothing about hosting.
+traffic yet ([roadmap](roadmap.md)): the stack runs the chain of a message (receive, translate,
+deliver) once its endpoints and flows are configured, as its end-to-end test does with fictitious
+data. This page will grow with each milestone; it promises nothing about hosting.
 
 | What | Works today | Section |
 | --- | --- | --- |
@@ -11,7 +11,7 @@ local MCP server. This page will grow with each milestone; it promises nothing a
 | `libredi test`: run the fixtures of a mapping in the sandbox | yes | [Command line](#command-line) |
 | `libredi registry build`: build the EDIFACT definition registry | yes | [Registry](#the-edifact-registry) |
 | Local MCP server for Claude Code or Claude Desktop | yes | [Local MCP server](mcp-local.md) |
-| The stack: PostgreSQL with pgmq, `api`, `worker`, `translator`, `mcp`, `connectors`, reverse proxy | starts, answers `/healthz`, scales; no message processing yet | [The stack](#the-stack-with-docker-compose) |
+| The stack: PostgreSQL with pgmq, `api`, `worker`, `translator`, `mcp`, `connectors`, reverse proxy | starts, migrates its database, scales; processes messages once configured | [The stack](#the-stack-with-docker-compose) |
 
 ## Command line
 
@@ -59,7 +59,7 @@ Git. Older engines can expose a port published on `127.0.0.1` to other hosts of 
 ```bash
 git clone https://github.com/imapanda/libredi.git
 cd libredi
-scripts/init-env.sh                       # once: creates .env with a random database password
+scripts/init-env.sh                       # once: .env with passwords, ./config and ./data/archive
 docker compose up --build --wait          # builds the images, starts, waits until healthy
 curl http://127.0.0.1:8080/api/healthz    # {"status":"ok","service":"api"}
 ```
@@ -82,18 +82,28 @@ every call between the two carries the deployment's shared service secret
 (`CONNECTORS_API_SECRET`), which each side checks. This is deliberate (decided on 2026-12-04): do
 not move the connectors off `db`, and keep the secret set in `.env`.
 
-`scripts/init-env.sh` copies `.env.example` to `.env` with a random PostgreSQL password, and never
-overwrites an existing `.env`. Keep that file out of Git and backed up with the database: the
-password is needed to reach the data.
+`scripts/init-env.sh` copies `.env.example` to `.env` with random passwords, and never overwrites
+an existing `.env`: run it again after an upgrade, and it only adds the settings and folders a new
+version needs. Keep `.env` out of Git and backed up with the database: the passwords are needed to
+reach the data.
 
 | Setting in `.env` | Default | Meaning |
 | --- | --- | --- |
-| `POSTGRES_PASSWORD` | none: required | Password of the PostgreSQL user `libredi` |
+| `POSTGRES_PASSWORD` | none: required | Password of the PostgreSQL user `libredi`, the owner of the database |
+| `LIBREDI_API_DB_PASSWORD`, `LIBREDI_WORKER_DB_PASSWORD`, `LIBREDI_CONNECTORS_DB_PASSWORD` | none: required | Passwords of the login roles of the api, the worker and the connectors: 16 to 128 letters, digits, `.`, `_`, `~` or `-` |
+| `LIBREDI_UID`, `LIBREDI_GID` | none: required | The user and group the api, the worker, the translator and the connectors run as: the owner of the archive and configuration folders. `init-env.sh` writes its caller's, or 10001 for root |
+| `LIBREDI_ARCHIVE_PATH` | `./data/archive` | The archive folder |
+| `LIBREDI_CONFIG_PATH` | `./config` | The configuration folder |
+| `LIBREDI_FLOW_FOLDERS` | empty | The folder of each flow, by its id: `1=orders-to-csv,2=csv-to-desadv` |
 | `LIBREDI_PORT` | `8080` | Port of the reverse proxy, published on `127.0.0.1` only |
 | `LIBREDI_HOSTS` | `localhost 127.0.0.1` | Host names the proxy answers to; any other gets HTTP 421 |
 
 What runs:
 
+- `migrate` runs first at each `docker compose up`, and stops: it applies the database migrations
+  that are missing, then gives the api, the worker and the connectors their login roles
+  ([below](#configuration-and-data)). The services start once it has succeeded; if it fails,
+  `docker compose logs migrate` says why.
 - The reverse proxy (Caddy) is the only container with a port on the host, on `127.0.0.1`. It
   routes `/api/*` to `api` and `/mcp/*` to `mcp`. Its image is built on your machine from the
   sources of Caddy (a minute or two the first time), with the fixes of its libraries.
@@ -113,6 +123,32 @@ docker compose down                                     # stop; the data volume 
 ```
 
 To update: `git pull`, then `docker compose up --build --wait`.
+
+### Configuration and data
+
+What the stack keeps on this machine besides the database, all made by `scripts/init-env.sh`:
+
+- **Database roles.** `migrate` is the only container with the password of the database's owner.
+  Each service connects with a login role of its own (`libredi_api_login`, `libredi_worker_login`,
+  `libredi_connectors_login`), a member of the group the migrations give the rights of its service
+  ([packages/db](../packages/db/README.md#roles-and-schemas)). `migrate` creates the roles, or sets
+  their passwords again: a password changed in `.env` applies at the next `docker compose up`. It
+  sends them hashed (SCRAM-SHA-256), so that no password reaches PostgreSQL's logs.
+- **The archive** holds every file received and sent, each named by its SHA-256. It is a folder of
+  this machine, `./data/archive` by default (Git ignores `data/`): give it a disk with room, and
+  back it up with the database ([backup](#backup)). The api, the worker, the translator and the
+  connectors share it and run as its owner, `LIBREDI_UID`:`LIBREDI_GID`, never as root. Compose
+  refuses to start when the folder does not exist, instead of letting Docker create it for root.
+- **The configuration folder**, `./config` by default (ignored by Git), read-only for the services:
+
+| Path | Read by | What |
+| --- | --- | --- |
+| `connectors/connectors.json` | connectors | The endpoints and their transports ([connectors](connectors.md#in-compose)); none at first |
+| `secrets/` | connectors, as `/run/secrets` | The files the endpoints name as secrets: keys, passwords, tokens. Owned by `LIBREDI_UID`, mode 600 |
+| `flows/` | worker | A folder per flow, with its `flow.yaml` ([tutorial](tutorial-first-flow.md)), named in `LIBREDI_FLOW_FOLDERS` |
+| `registries/` | worker | The registries of the EDIFACT directories ([registry](#the-edifact-registry)) |
+
+After a change, restart what reads it: `docker compose restart connectors worker`.
 
 ### Reaching it from another machine
 
@@ -156,9 +192,10 @@ COMPOSE_PROFILES=tls docker compose up --wait
 
 ### Backup
 
-The state is the PostgreSQL database, and the archive once there is one.
-`scripts/backup.sh` and `scripts/restore.sh` back them up and restore them, checking every file:
-see [Backup and restore](backup.md).
+The state is the PostgreSQL database and the archive folder (`LIBREDI_ARCHIVE_PATH`), plus `.env`
+and the configuration folder. `scripts/backup.sh` and `scripts/restore.sh` back up and restore the
+first two, checking every file (`scripts/backup.sh --archive ./data/archive`): see
+[Backup and restore](backup.md).
 
 ### Remove
 
@@ -168,7 +205,6 @@ docker compose down --volumes    # also deletes the database
 
 ## Not yet
 
-- Processing messages end to end (receive, translate, deliver, acknowledge): milestone 3 onwards.
 - Partner transports (SFTP, AS2, HTTP, email) and the web console: milestones 4 and 5.
 - Several machines (Kubernetes, Helm), managed PostgreSQL and S3 archive in production: later
   milestones; the services are built for it ([architecture](architecture.md#where-it-runs)), but

@@ -23,8 +23,8 @@ privileged: open branches you trust, not an unreviewed fork.
 pnpm install                              # all TypeScript packages and services
 pnpm verify                               # Biome, typecheck, tests
 
-scripts/init-env.sh                       # once: creates .env with a random database password
-docker compose up --build --wait          # PostgreSQL + pgmq, six services, reverse proxy
+scripts/init-env.sh                       # once: .env with passwords, ./config, ./data/archive
+docker compose up --build --wait          # PostgreSQL + pgmq, migrations, six services, proxy
 curl http://127.0.0.1:8080/api/healthz    # {"status":"ok","service":"api"}
 
 docker compose up --wait --scale worker=5 # five workers; --scale translator=2 works too
@@ -42,13 +42,21 @@ Compose networks enforce the architecture: the `translator` shares a network wit
 only, so it cannot reach PostgreSQL; `postgres`, `worker` and `translator` have no Internet
 access; only `connectors` can reach partners. `scripts/smoke-compose.sh` checks this.
 
+Before the services start, the one-shot `migrate` service (the api's image, `node dist/migrate.js`)
+applies the migrations of `packages/db` and creates or updates the login roles of the api, the
+worker and the connectors, with the passwords of `.env`. The api, the worker, the translator and
+the connectors share the archive, a folder of the host (`LIBREDI_ARCHIVE_PATH`, `./data/archive`),
+and run as its owner (`LIBREDI_UID`, `LIBREDI_GID`); the worker and the connectors read their
+configuration from `LIBREDI_CONFIG_PATH` (`./config`). `scripts/init-env.sh` makes all of it; the
+[install guide](install.md#configuration-and-data) has the details.
+
 The proxy listens on plain HTTP on `127.0.0.1`. The Compose profile `tls` (`COMPOSE_PROFILES=tls`) adds
 a second proxy with HTTPS and a certificate from Let's Encrypt; it is off by default and publishes
 nothing outside the machine until `LIBREDI_TLS_BIND` says so ([install guide](install.md#https-with-the-tls-profile)).
 
 Every container has a limit on memory (swap included), on CPU and on processes, so that one service
 cannot take the whole machine: 512 MiB and one CPU for `api`, `worker`, `mcp`, `web` and
-`sftp-gateway` (the budget at rest of the first three is 150 MiB,
+`sftp-gateway`, half a CPU for `migrate` (the budget at rest of the first three is 150 MiB,
 [ADR 10](adr/0010-service-boundaries-and-communication.md)), 768 MiB and two CPUs for the
 `translator` (a worker process of the mapping pool takes about 77 MiB, and the pool has one per
 CPU), 256 MiB for `connectors` (50 MiB at rest), 1 GiB and two CPUs for PostgreSQL, 128 MiB for
@@ -207,12 +215,12 @@ only. Business logic comes with the milestones of the [roadmap](roadmap.md).
 | `pnpm --filter @libredi/cli libredi test <mapping>` | Run the fixtures of a mapping in the sandbox and show the differences (exit status 0, 1, 2 or 3): see the [README](../packages/cli/README.md#libredi-test). |
 | `pnpm --filter @libredi/mapping bench` | Throughput of the mapping runner, on the main thread and in the worker pool: see the [README](../packages/mapping/README.md#throughput). |
 | `pnpm --filter @libredi/cli libredi registry build` | Build the EDIFACT definition registry from the UN/ECE directories ([docs](registry-generator.md)). |
-| `scripts/init-env.sh` | Create `.env` from `.env.example` with a random PostgreSQL password, a first admin API token and a secret shared by the api and the connectors; an existing `.env` is never overwritten. |
+| `scripts/init-env.sh` | Create `.env` from `.env.example` with random passwords (PostgreSQL, the services' login roles), a first admin API token, a secret shared by the api and the connectors, and the user the services run as; then the archive folder and the configuration folder. Run again after an upgrade: it adds the settings and folders that are missing, and never changes one that exists. |
 | `scripts/new-admin-token.sh` | Write a new bootstrap admin token to `.env`, when the previous one expired or was used up; restart the api afterwards. |
 | `scripts/install.sh` | Install Libredi on a fresh Linux server with Docker Compose (`--check` only checks the prerequisites): see the [install guide](install.md). |
 | `scripts/smoke-image.sh api` | Build one image, run it locked down, check health, user and shutdown. |
 | `scripts/scan-image.sh api` | Scan that image for vulnerabilities with Grype (needs `docker`, `jq`, `curl`). |
-| `scripts/smoke-compose.sh` | The acceptance test: whole stack, three workers, routes, network isolation, pgmq, a backup restored. |
+| `scripts/smoke-compose.sh` | The acceptance test: whole stack, three workers, routes, network isolation, pgmq, the services connected with their login roles, a backup restored. |
 | `scripts/e2e-compose.sh` | End to end with fictitious data (#114 over SFTP, #115 with its CONTRL); `E2E_MEASURE=300` then measures the chain, `E2E_CHAOS=500` kills replicas under load (#101). It removes its stack, volumes and images at the end, failed or not (`E2E_KEEP=1` keeps them). Needs Docker Compose, Node, pnpm, `curl`, `sftp` and `ssh-keygen`. |
 | `scripts/backup.sh`, `scripts/restore.sh` | Back up and restore the database of the stack and a filesystem archive ([Backup and restore](backup.md)). |
 | `scripts/smoke-postgres-image.sh` | Build the PostgreSQL image, start it, check that a message goes through a pgmq queue. |

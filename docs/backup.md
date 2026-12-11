@@ -1,14 +1,15 @@
 # Backup and restore
 
 How to back up and restore what Libredi keeps today on one machine: the PostgreSQL database of the
-[Compose stack](install.md#the-stack-with-docker-compose), and the folder of a filesystem archive
-when you have one (`@libredi/archive`). Two scripts do it; the
+[Compose stack](install.md#the-stack-with-docker-compose), and the folder of its archive
+(`@libredi/archive`; `LIBREDI_ARCHIVE_PATH` of `.env`, `./data/archive` by default). Two scripts do
+it; the
 acceptance test of the stack (`scripts/smoke-compose.sh`) runs a backup and a restore in CI.
 
 ## Back up
 
 ```bash
-scripts/backup.sh --out /backups/libredi-2030-10-15 --archive /var/lib/libredi/archive
+scripts/backup.sh --out /backups/libredi-2030-10-15 --archive ./data/archive
 ```
 
 The stack must be running. The script writes a new folder (by default
@@ -35,7 +36,7 @@ the whole configuration. Copy it off the machine, ideally encrypted, and keep se
 ## Restore
 
 ```bash
-scripts/restore.sh /backups/libredi-2030-10-15 --archive /var/lib/libredi/archive --yes
+scripts/restore.sh /backups/libredi-2030-10-15 --archive ./data/archive --yes
 ```
 
 1. **Everything is checked first**: the checksum of the dump, and the hash of every object of the
