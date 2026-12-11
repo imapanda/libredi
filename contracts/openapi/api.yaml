@@ -1130,6 +1130,37 @@ paths:
                 format: binary
         default:
           $ref: "#/components/responses/Problem"
+  /messages/counts:
+    get:
+      operationId: getMessageCounts
+      tags: [messages]
+      summary: Count the messages per partner and state
+      description: |
+        The messages of one environment received in the last `days` days (7 by default, 90 at
+        most), counted per partner and state: what the dashboard shows. Only the pairs that have
+        messages are given.
+      x-libredi-role: viewer
+      parameters:
+        - name: environment
+          in: query
+          required: true
+          schema:
+            type: string
+            pattern: "^[a-z][a-z0-9-]{0,31}$"
+        - name: days
+          in: query
+          schema:
+            type: string
+            pattern: "^(?:[1-9]|[1-8][0-9]|90)$"
+      responses:
+        "200":
+          description: The counts.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageCounts"
+        default:
+          $ref: "#/components/responses/Problem"
   /messages/{id}/history:
     get:
       operationId: getMessageHistory
@@ -1949,7 +1980,7 @@ components:
     Message:
       type: object
       required:
-        [id, environment, direction, partnerId, endpointId, fileSha256, fileName, size, state, duplicateOf, replayOf, receivedAt]
+        [id, environment, direction, partnerId, endpointId, fileSha256, fileName, size, state, duplicateOf, replayOf, receivedAt, error]
       additionalProperties: false
       properties:
         id:
@@ -1988,6 +2019,46 @@ components:
         receivedAt:
           type: string
           format: date-time
+        error:
+          description: |
+            Why it failed, while it is `failed`: the code and the sentence the worker recorded. The
+            history (GET /messages/{id}/history) has the positions in the file and every earlier
+            error.
+          type: [object, "null"]
+          required: [code, message]
+          additionalProperties: false
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+    MessageCounts:
+      type: object
+      description: How many messages of an environment, per partner and state, since a moment.
+      required: [environment, since, rows]
+      additionalProperties: false
+      properties:
+        environment:
+          type: string
+        since:
+          type: string
+          format: date-time
+        rows:
+          type: array
+          items:
+            type: object
+            required: [partnerId, state, count]
+            additionalProperties: false
+            properties:
+              partnerId:
+                type: [string, "null"]
+                description: Null for the messages without a partner (from the ERP).
+              state:
+                type: string
+                enum: [received, duplicate, parsed, validated, mapped, delivered, acknowledged, failed]
+              count:
+                type: integer
+                minimum: 1
     MessageErrorIssue:
       type: object
       description: A problem the worker found in the file, and where it is.

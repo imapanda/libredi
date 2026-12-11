@@ -4,6 +4,7 @@ import { Link, useParams } from "@tanstack/react-router";
 import { lazy, Suspense, useEffect, useId, useMemo, useState } from "react";
 import { saveBytes } from "../download.ts";
 import { checkFile } from "../features/errors/check.ts";
+import { plainError } from "../features/errors/plain.ts";
 import { ProblemMark, rowsWithProblems, segmentRowId } from "../features/errors/rows.tsx";
 import { DocumentsPanel } from "../features/message-detail/DocumentsPanel.tsx";
 import { FileProblem } from "../features/message-detail/FileProblem.tsx";
@@ -39,10 +40,17 @@ function Failure({
   onWhere: () => void;
 }) {
   const dt = useDetailText();
+  const { language } = useI18n();
   const id = useId();
+  const plain = plainError(error, language);
   return (
     <section aria-labelledby={`${id}-title`} className="failure">
       <h2 id={`${id}-title`}>{dt("detail.failure.title")}</h2>
+      {plain.known && (
+        <p>
+          <strong>{plain.text}</strong>
+        </p>
+      )}
       <p lang="en">{error.message}</p>
       <p>
         {dt("detail.failure.code")} <code>{error.code}</code>

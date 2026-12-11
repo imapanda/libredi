@@ -22,6 +22,15 @@ export interface StoredMessage {
   /** The message this one replays, when a person replayed it. */
   readonly replayOf: string | null;
   readonly receivedAt: Date;
+  /** Why it failed, while it is failed (the worker records it); absent otherwise. */
+  readonly error?: { readonly code: string; readonly message: string } | undefined;
+}
+
+/** How many messages of a partner (null: none) are in a state. */
+export interface StateCount {
+  readonly partnerId: string | null;
+  readonly state: MessageState;
+  readonly count: number;
 }
 
 /** Thrown by insert when another message already holds the idempotency key. */
@@ -137,6 +146,8 @@ export interface MessageRepository {
    * undefined when there is no such message. A replay "with its flow's versions" reads it.
    */
   flowOf(id: string): Promise<string | null | undefined>;
+  /** The messages of an environment received since a moment, counted per partner and state. */
+  counts(environment: string, since: Date): Promise<StateCount[]>;
 }
 
 /** A problem the worker found in the file, where it is (`api.messages.error`, issues). */
@@ -234,6 +245,17 @@ export class MemoryMessageRepository implements MessageRepository {
   async flowOf(id: string): Promise<string | null | undefined> {
     if (!this.#messages.has(id)) return undefined;
     return this.#flows.get(id) ?? null;
+  }
+
+  async counts(environment: string, since: Date): Promise<StateCount[]> {
+    const counts = new Map<string, StateCount>();
+    for (const message of this.#messages.values()) {
+      if (message.environment !== environment || message.receivedAt < since) continue;
+      const slot = JSON.stringify([message.partnerId, message.state]);
+      const count = counts.get(slot)?.count ?? 0;
+      counts.set(slot, { partnerId: message.partnerId, state: message.state, count: count + 1 });
+    }
+    return [...counts.values()];
   }
 
   /** Records what the worker would have, for a message of this repository (tests). */

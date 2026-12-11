@@ -9,6 +9,7 @@ import {
   MessageBulkReplay,
   type MessageBulkReplayItem,
   MessageBulkReplayResult,
+  MessageCounts,
   MessageHistory,
   MessageList,
   MessageReplay,
@@ -29,7 +30,22 @@ const NO_REPLAY: ReplayPolicy = {
 };
 
 export function messageView(message: StoredMessage): z.input<typeof Message> {
-  return { ...message, receivedAt: message.receivedAt.toISOString() };
+  return {
+    id: message.id,
+    environment: message.environment,
+    direction: message.direction,
+    partnerId: message.partnerId,
+    endpointId: message.endpointId,
+    fileSha256: message.fileSha256,
+    fileName: message.fileName,
+    size: message.size,
+    state: message.state,
+    duplicateOf: message.duplicateOf,
+    replayOf: message.replayOf,
+    receivedAt: message.receivedAt.toISOString(),
+    // Only while it is failed: a message sent on again after a failure has no error left.
+    error: message.state === "failed" ? (message.error ?? null) : null,
+  };
 }
 
 export function historyView(history: History): z.input<typeof MessageHistory> {
@@ -83,6 +99,15 @@ const ListQuery = z.strictObject({
     .regex(/^(?:[1-9][0-9]?|100)$/)
     .optional(),
   cursor: z.string().min(1).max(64).optional(),
+});
+
+const CountsQuery = z.strictObject({
+  environment: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/),
+  /** Days back from now, 1 to 90; 7 by default. */
+  days: z
+    .string()
+    .regex(/^(?:[1-9]|[1-8][0-9]|90)$/)
+    .optional(),
 });
 
 const IntakeHeaders = z.looseObject({
@@ -209,6 +234,24 @@ export function registerMessageRoutes(
         limit: query.limit === undefined ? 50 : Number(query.limit),
       });
       return { items: page.items.map(messageView), nextCursor: page.nextCursor };
+    },
+  );
+
+  app.withTypeProvider<ZodTypeProvider>().get(
+    "/messages/counts",
+    {
+      config: { access: "viewer" },
+      schema: { querystring: CountsQuery, response: { 200: MessageCounts } },
+    },
+    async (request) => {
+      const { environment, days } = request.query;
+      const since = new Date(Date.now() - Number(days ?? "7") * 24 * 3600 * 1000);
+      const rows = await intake.counts(environment, since);
+      return {
+        environment,
+        since: since.toISOString(),
+        rows: rows.map((row) => ({ ...row })),
+      };
     },
   );
 

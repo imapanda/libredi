@@ -27,6 +27,7 @@ output-options:
     - receiveMessage
     - getMessage
     - getMessageContent
+    - getMessageCounts
     - getMessageHistory
     - getMessageFile
     - replayMessage

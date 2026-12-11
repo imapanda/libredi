@@ -401,3 +401,25 @@ tr.changed td {
   text-align: left;
   font-weight: 600;
 }
+
+/* Why a failed message failed, under its state in the list (#120). */
+.why {
+  display: block;
+  color: var(--color-danger);
+  font-size: 0.9em;
+}
+
+/* The dashboard's counts per partner and state. */
+.table-scroll {
+  overflow-x: auto;
+}
+
+.count {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.count.failed {
+  color: var(--color-danger);
+  font-weight: 600;
+}

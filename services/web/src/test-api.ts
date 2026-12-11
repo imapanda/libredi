@@ -153,6 +153,7 @@ export function fakeApi() {
         state: "received",
         replayOf: original.id,
         receivedAt: "2026-11-02T10:00:00.000Z",
+        error: null,
       };
       messages.push(replay);
       replays.push({
@@ -193,6 +194,7 @@ export function fakeApi() {
           state: "received",
           replayOf: original.id,
           receivedAt: "2026-11-02T10:00:00.000Z",
+          error: null,
         };
         messages.push(replay);
         return {
@@ -209,6 +211,27 @@ export function fakeApi() {
         alreadyReplayed: 0,
         refused: count("refused"),
         items,
+      });
+    }
+    if (path === "/messages/counts" && method === "GET") {
+      const counts = new Map<
+        string,
+        { partnerId: string | null; state: Message["state"]; count: number }
+      >();
+      for (const m of messages.filter(
+        (m) => m.environment === url.searchParams.get("environment"),
+      )) {
+        const slot = JSON.stringify([m.partnerId, m.state]);
+        counts.set(slot, {
+          partnerId: m.partnerId,
+          state: m.state,
+          count: (counts.get(slot)?.count ?? 0) + 1,
+        });
+      }
+      return json(200, {
+        environment: url.searchParams.get("environment"),
+        since: "2026-10-25T10:00:00.000Z",
+        rows: [...counts.values()],
       });
     }
     const messageRoute =
@@ -498,6 +521,7 @@ export function fakeApi() {
       duplicateOf: null,
       replayOf: null,
       receivedAt: "2026-11-01T10:00:00.000Z",
+      error: null,
       ...fields,
     });
     return `01900000-0000-7000-8000-${n}`;

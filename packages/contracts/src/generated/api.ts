@@ -287,6 +287,7 @@ export interface Components {
     PromotionReport: PromotionReport;
     PromotionResult: PromotionResult;
     Message: Message;
+    MessageCounts: MessageCounts;
     MessageErrorIssue: MessageErrorIssue;
     MessageTransition: MessageTransition;
     MessageDocument: MessageDocument;
@@ -742,6 +743,39 @@ export interface Message {
    */
   replayOf: string | null;
   receivedAt: string;
+  /**
+   * Why it failed, while it is `failed`: the code and the sentence the worker recorded. The
+   * history (GET /messages/{id}/history) has the positions in the file and every earlier
+   * error.
+   *
+   */
+  error: {
+    code: string;
+    message: string;
+  } | null;
+}
+/**
+ * How many messages of an environment, per partner and state, since a moment.
+ */
+export interface MessageCounts {
+  environment: string;
+  since: string;
+  rows: {
+    /**
+     * Null for the messages without a partner (from the ERP).
+     */
+    partnerId: string | null;
+    state:
+      | "received"
+      | "duplicate"
+      | "parsed"
+      | "validated"
+      | "mapped"
+      | "delivered"
+      | "acknowledged"
+      | "failed";
+    count: number;
+  }[];
 }
 /**
  * A problem the worker found in the file, and where it is.

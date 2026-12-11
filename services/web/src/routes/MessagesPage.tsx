@@ -9,6 +9,7 @@ import {
 } from "../EnvironmentSelect.tsx";
 import { BULK_LIMIT, BulkReplayPanel } from "../features/bulk-replay/BulkReplayPanel.tsx";
 import { useBulkText } from "../features/bulk-replay/messages.ts";
+import { plainError } from "../features/errors/plain.ts";
 import { useI18n } from "../i18n/i18n.tsx";
 import { PageHeading } from "../PageHeading.tsx";
 import { useMe, useSession } from "../session.tsx";
@@ -51,6 +52,17 @@ function query(filters: Filters, cursor: string | undefined) {
     ...(filters.q.trim() === "" ? {} : { q: filters.q.trim() }),
     ...(cursor === undefined ? {} : { cursor }),
   };
+}
+
+/** Why a failed message failed, in a few words under its state. */
+function Why({ error }: { error: { code: string; message: string } }) {
+  const { language } = useI18n();
+  const plain = plainError(error, language);
+  return (
+    <span className="why" {...(plain.known ? {} : { lang: "en" })}>
+      {plain.text}
+    </span>
+  );
 }
 
 export function MessagesPage() {
@@ -215,7 +227,10 @@ export function MessagesPage() {
                     </Link>
                   </th>
                   <td>{message.partnerId ?? t("messages.noPartner")}</td>
-                  <td>{t(`state.${message.state}`)}</td>
+                  <td>
+                    {t(`state.${message.state}`)}
+                    {message.error !== null && <Why error={message.error} />}
+                  </td>
                   <td>{sizes.format(message.size)}</td>
                   <td>
                     <code>{message.id}</code>

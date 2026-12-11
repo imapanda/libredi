@@ -24,6 +24,7 @@ import {
   type MessageRepository,
   ReplayRefused,
   type ReplayVersion,
+  type StateCount,
   type StoredMessage,
 } from "./repository.ts";
 
@@ -459,6 +460,11 @@ export class IntakeService {
 
   get(id: string): Promise<StoredMessage | undefined> {
     return this.#messages.findById(id);
+  }
+
+  /** The messages of an environment received since a moment, per partner and state. */
+  counts(environment: string, since: Date): Promise<StateCount[]> {
+    return this.#messages.counts(environment, since);
   }
 
   /** What happened to a message since it was received (#122). */

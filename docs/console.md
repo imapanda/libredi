@@ -35,6 +35,11 @@ first one is the bootstrap token in the `.env` file of the installation
 Who you are signed in as (the name and role of the token), and whether the API is ready: when it
 is not, the dashboard says which check fails (the database, for example). Everyone sees it.
 
+**Messages of the last 7 days** (#120), per partner and state, in the environment chosen (test
+first): one row per partner by name, and one for the messages from the ERP; a column per state
+that has messages, and the total. Failures are marked. It refreshes every minute
+(`GET /messages/counts`).
+
 ## Messages
 
 Every file Libredi received, newest first: when, the file, the partner, the state and the size.
@@ -45,6 +50,10 @@ Everyone sees it.
 - **States**: *Received*, *Duplicate* (the same file was already received: recorded, never
   processed), then, once the worker processes messages (#316, in review), *Parsed*, *Validated*,
   *Mapped*, *Delivered*, *Acknowledged*, or *Failed*.
+- **Why a message failed**, under its state: a few words in the language of the console (the
+  title of the catalogue of [validation errors](validation-errors.md), of a mapping failure, or of
+  the worker's own codes such as `PROCESSING_STOPPED`), or the worker's sentence for a code the
+  console does not know.
 - Open a message by its file name.
 - **Replay several messages** (#124): those who may replay in the environment of the list
   (operators in test; admins of production there) get a box on each failed, delivered or

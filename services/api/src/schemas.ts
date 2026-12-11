@@ -70,6 +70,8 @@ export const Message = z.strictObject({
   duplicateOf: z.string().nullable(),
   replayOf: z.string().nullable(),
   receivedAt: DateTime,
+  /** Why it failed, while it is failed: the code and the worker's sentence (#122's history has more). */
+  error: z.strictObject({ code: z.string(), message: z.string() }).nullable(),
 });
 
 /** How a failed message is replayed: the mapping versions to run, and why. */
@@ -124,6 +126,19 @@ export const ArchivedFile = z.strictObject({
 export const MessageList = z.strictObject({
   items: z.array(Message),
   nextCursor: z.string().nullable(),
+});
+
+/** How many messages of an environment, per partner and state, received since a moment. */
+export const MessageCounts = z.strictObject({
+  environment: z.string(),
+  since: DateTime,
+  rows: z.array(
+    z.strictObject({
+      partnerId: z.string().nullable(),
+      state: Message.shape.state,
+      count: z.int().min(1),
+    }),
+  ),
 });
 
 const MessageState = Message.shape.state;
@@ -565,6 +580,7 @@ export const COMPONENTS = {
   CreatedApiToken,
   Message,
   MessageList,
+  MessageCounts,
   MessageErrorIssue,
   MessageTransition,
   MessageDocument,

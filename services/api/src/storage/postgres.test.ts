@@ -263,6 +263,31 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
       ).toEqual({ duplicate: false });
     });
 
+    it("counts the messages per partner and state, and gives the error of a failed one", async () => {
+      const messages = new PgMessageRepository(api);
+      const since = new Date("2030-01-01T00:00:00Z");
+      const at = new Date("2030-01-02T00:00:00Z");
+      const failed = message({ receivedAt: at });
+      await messages.insert(failed);
+      await messages.insert(message({ receivedAt: at }));
+      await messages.insert(message({ receivedAt: new Date("2029-12-31T00:00:00Z") }));
+      await owner.query(
+        `SELECT api.record_transition($1, 'received', 'failed', 'worker', NULL, NULL, NULL, '{"code": "PROCESSING_STOPPED", "message": "Stopped."}')`,
+        [failed.id],
+      );
+      expect(
+        (await messages.counts("test", since)).sort((a, b) => a.state.localeCompare(b.state)),
+      ).toEqual([
+        { partnerId: partner, state: "failed", count: 1 },
+        { partnerId: partner, state: "received", count: 1 },
+      ]);
+      expect(await messages.counts("production", since)).toEqual([]);
+      expect((await messages.findById(failed.id))?.error).toEqual({
+        code: "PROCESSING_STOPPED",
+        message: "Stopped.",
+      });
+    });
+
     it("names the flow of a message, for a replay with its versions (#439)", async () => {
       const messages = new PgMessageRepository(api);
       const withFlow = message({ endpointId: await endpointId("partner-drop") });
