@@ -1,65 +1,224 @@
 # Backup and restore
 
-How to back up and restore what Libredi keeps today on one machine: the PostgreSQL database of the
-[Compose stack](install.md#the-stack-with-docker-compose), and the folder of a filesystem archive
-when you have one (`@libredi/archive`). Two scripts do it; the
-acceptance test of the stack (`scripts/smoke-compose.sh`) runs a backup and a restore in CI.
+How to back up, check and restore what Libredi keeps on one machine: the PostgreSQL database of
+the [Compose stack](install.md#the-stack-with-docker-compose) with its roles, and the folder of a
+filesystem archive when you have one (`@libredi/archive`). Four scripts do it; the acceptance test
+of the stack (`scripts/smoke-compose.sh`) runs an encrypted backup, its check and a restore in CI.
+
+| Script | Does |
+| --- | --- |
+| `scripts/backup.sh` | Backs up, encrypted to your public keys |
+| `scripts/verify-backup.sh` | Restores a backup into a throwaway database and checks it |
+| `scripts/restore.sh` | Restores a backup into the stack |
+| `scripts/check-storage.sh` | Says when the database, the archive or the backups fill up |
+
+## The keys
+
+Backups are encrypted with [age](https://age-encryption.org) to **public keys**: the machine that
+backs up holds no secret that opens its backups. Only the holder of a private key can read them.
+age runs from the PostgreSQL image of the stack (`infra/postgres`), in a container with no network:
+there is nothing to install, and the version is the one CI tests.
+
+Make a key pair once, **on another machine than the server** (your laptop, the backup host):
+
+```bash
+docker compose build postgres
+docker run --rm --network none --user "$(id -u):$(id -g)" --volume "$PWD:/keys" \
+  --entrypoint age-keygen libredi-postgres -o /keys/libredi-backup.key
+docker run --rm --network none --user "$(id -u):$(id -g)" --volume "$PWD:/keys:ro" \
+  --entrypoint age-keygen libredi-postgres -y /keys/libredi-backup.key >libredi-backup.pub
+```
+
+- **`libredi-backup.pub`** (`age1...`) goes to the server, for example in
+  `/etc/libredi/backup-recipients.txt`. Several lines are several keys, any of which opens the
+  backup: two people, or a key in a safe beside the one in use.
+- **`libredi-backup.key`** never goes to the server. Keep it in a password manager and on paper in a
+  safe: **without it, no backup can be restored.** Give it to `verify-backup.sh` and
+  `restore.sh` only when they run.
+- **Rotation**: add the new public key to the file, then remove the old one once you no longer need
+  the backups made with it. Old backups still open with the old private key.
+
+age proves who can **read** a backup, not who **wrote** it: anyone with the public key can make a
+file it decrypts. A restore runs the SQL of the backup as the superuser, so a backup that someone
+replaced where it is kept could take over the database. The server therefore **signs** the
+checksums of each backup with an SSH key of its own, and restoring checks that signature. Make that
+key once, on the server, as the user that runs the backups:
+
+```bash
+ssh-keygen -t ed25519 -N '' -C libredi-backup -f /etc/libredi/backup-signing.key
+```
+
+Copy `backup-signing.key.pub` to where you restore and check backups, beside the age private key.
+The signing key stays on the server: someone who controls the server can sign, but then they hold
+the database already. Keeping the backup target writable by the server only (an append-only
+bucket, object lock) is a second layer.
 
 ## Back up
 
 ```bash
-scripts/backup.sh --out /backups/libredi-2030-10-15 --archive /var/lib/libredi/archive
+scripts/backup.sh --recipients /etc/libredi/backup-recipients.txt \
+  --sign-key /etc/libredi/backup-signing.key \
+  --out /backups/libredi-2030-10-15 --archive /var/lib/libredi/archive
 ```
 
 The stack must be running. The script writes a new folder (by default
-`libredi-backup-<date>` in the current folder) and refuses one that exists:
+`libredi-backup-<date>` in the current folder), readable by its owner only; it refuses one that
+exists, and removes what it wrote if it fails half-way:
 
 | File | Content |
 | --- | --- |
-| `database.dump` | `pg_dump` of the database, in its custom format (compressed, restored object by object), read back with `pg_restore --list` before the script ends |
-| `SHA256SUMS` | The checksum of the dump |
-| `archive-objects/` | A copy of the objects of the archive, when `--archive` is given. Each object is named by the SHA-256 of its bytes, so the script checks every copy and refuses to finish if one is damaged |
-| `backup.txt` | When, the version of PostgreSQL, the number of objects |
+| `database.dump.age` | `pg_dump` of the database, in its custom format (compressed, restored object by object), with the owner of each object |
+| `roles.sql.age` | The roles of the database (the groups of the services and their login roles, with their password verifiers, not the superuser of `.env`), which `pg_dump` leaves out: a backup restores into a new PostgreSQL. Saved: login, inherit, connection limit, password and memberships; other attributes (`CREATEDB`, `VALID UNTIL`, `ALTER ROLE ... SET`), which Libredi's roles do not use, are not |
+| `archive.tar.age` | The objects of the archive, when `--archive` is given. Each object is named by the SHA-256 of its bytes: the script checks every one first and refuses to back up a damaged archive |
+| `backup.txt` | When, the version of PostgreSQL, the latest migration, the number of objects, the public keys it is encrypted to, and the fingerprint of the key that signed it |
+| `SHA256SUMS` | The checksums of the files above as written, so a backup is checked without its key |
+| `SHA256SUMS.sig` | The signature of the checksums, with `--sign-key` |
 
-The folder is created readable by its owner only (`umask 077`): it holds every partner file and
-the whole configuration. Copy it off the machine, ideally encrypted, and keep several generations.
+`--plaintext` writes `database.dump`, `roles.sql` and `archive-objects/` unencrypted instead, for a
+test or a target that is encrypted by other means; the scripts accept both. Mind that `roles.sql`
+then holds the password verifiers of the login roles in the clear.
 
 - **Consistency.** `pg_dump` takes a consistent snapshot of the database while it runs. The archive
   is copied after it: an object archived in between is in the copy without a record yet, which is
   harmless (objects are never changed or reused). An object needed by the database is never
   missing, as long as files are archived before their records are written, as the
   [architecture](architecture.md#reliability-model) requires.
-- **`.env`** holds the database password. It is not in the backup: keep a copy of it apart.
+- **`.env`** holds the database password and the master keys of the secrets. It is not in the
+  backup: keep a copy of it apart, as safely as the private key.
 - **S3 archives** are not copied by the script: use the versioning or replication of the bucket.
+- **Off the machine.** Copy the folder to another machine or a bucket (it is encrypted, so any
+  storage will do) and keep several generations, for example 7 daily and 4 weekly.
+
+## Verify
+
+```bash
+scripts/verify-backup.sh /backups/libredi-2030-10-15 --signer ~/backup-signing.key.pub \
+  --identity ~/libredi-backup.key
+```
+
+A backup that was never restored is a hope. `verify-backup.sh` restores one into a throwaway
+PostgreSQL of the same image, with no network, removed at the end, and checks:
+
+1. the signature, with `--signer` (without it, it says that where the backup comes from is not
+   checked); the checksums of the files; then that age decrypts each of them (a cut file fails);
+2. the roles, then the database, restored in one transaction that stops at the first error;
+3. that every archive object has the hash it is named by, and that every object the database refers
+   to (`api.archive_objects`) is in the backup.
+
+It prints what the backup holds (latest migration, messages by state, archive objects, jobs in the
+queues) and exits 1 on any failure. It does not touch the stack, which need not run: run it where
+the private key is, such as the machine the backups are copied to. With `--metrics`, it writes
+the time of the last good check for the alerts below. A run killed before its end leaves its
+container: `docker rm -f $(docker ps -aq --filter label=org.libredi.verify-backup)`.
 
 ## Restore
 
 ```bash
-scripts/restore.sh /backups/libredi-2030-10-15 --archive /var/lib/libredi/archive --yes
+docker compose stop api worker connectors
+scripts/restore.sh /backups/libredi-2030-10-15 --signer ~/backup-signing.key.pub \
+  --identity ~/libredi-backup.key --archive /var/lib/libredi/archive --yes
+docker compose up --wait
 ```
 
-1. **Everything is checked first**: the checksum of the dump, and the hash of every object of the
-   backup. A damaged backup is refused before anything changes.
+1. **Everything is checked first**: the signature (`--signer`; `--unsigned` restores an unsigned
+   backup, such as one older than signatures, knowingly), the checksums, then every file is
+   decrypted once, and every object of the archive is unpacked beside the archive, by the `tar` of
+   a container that sees nothing else, and checked: only folders and objects at their place, each
+   with the hash it is named by. The wrong key or a damaged or forged backup is refused before
+   anything changes.
 2. **Without `--yes`**, the script stops there and says what it would do.
-3. **The database is replaced** by the one of the backup, in a single transaction
-   (`pg_restore --clean --single-transaction --exit-on-error`): if anything fails, the database is
-   left as it was.
-4. **The archive gets back the objects it lacks**, and the ones whose bytes no longer match their
-   name. The others are left alone: an object never changes.
+3. **The roles** that are missing are created; a role that exists is not changed.
+4. **The database is replaced** by the one of the backup, in a single transaction
+   (`pg_restore --clean --single-transaction --exit-on-error`), with its owners: if anything fails,
+   the data is left as it was (the roles that were missing stay created).
+5. **The archive gets back the objects it lacks**, and the ones whose bytes no longer match their
+   name, each written under a temporary name and then renamed. The others are left alone: an
+   object never changes. If one cannot be written, the script says so and fails: run it again once
+   the cause is fixed.
 
-Stop the services that write (`docker compose stop api worker connectors`) before restoring, and
-start them again after. To restore on a new machine: install Libredi, put back `.env`, start the
-stack once (`docker compose up --wait`), then restore.
+To restore on a new machine: install Libredi, put back `.env`, start the stack once
+(`docker compose up --wait`), then restore. Backups made before the roles were saved (no
+`roles.sql`) restore on a cluster that has the roles already, such as the one they came from.
 
-## Test your backups
+## Schedule
 
-A backup that was never restored is a hope. The CI restores one on every change to the stack;
-do the same with yours from time to time, on another machine or in another Compose project
-(`COMPOSE_PROJECT_NAME=libredi-restore-test`), and check that the messages and files you expect
-are there.
+From the crontab of the user that runs the stack, with the folder of the stack as working
+directory. cron mails what a job prints (set `MAILTO`), and every script is quiet unless something
+is wrong or done:
+
+```cron
+MAILTO=ops@example.org
+# Every night: back up, then copy off the machine with your usual tool.
+15 2 * * * cd /srv/libredi && scripts/backup.sh --recipients /etc/libredi/backup-recipients.txt --sign-key /etc/libredi/backup-signing.key --out /backups/libredi-$(date +\%F) --archive /var/lib/libredi/archive --metrics /var/lib/node_exporter/textfile >/dev/null
+# Every 10 minutes: how full the volumes are.
+*/10 * * * * cd /srv/libredi && scripts/check-storage.sh --archive /var/lib/libredi/archive --backups /backups --metrics /var/lib/node_exporter/textfile
+```
+
+And, every week, **on the machine that holds the private key** (with a clone of Libredi for the
+scripts and the image), check the latest copy:
+
+```cron
+30 6 * * 1 cd /srv/libredi && scripts/verify-backup.sh "$(ls -d /backups/libredi-* | tail -n 1)" --signer /etc/libredi/backup-signing.key.pub --identity /root/libredi-backup.key --metrics /var/lib/node_exporter/textfile >/dev/null
+```
+
+Its `--metrics` folder must be one that Prometheus scrapes: run node_exporter there too and add
+that machine to the targets of the job `libredi-host`, or `LibrediBackupNotVerified` never
+clears.
+
+Remove old generations with your copy tool, or `find /backups -maxdepth 1 -name 'libredi-*'
+-mtime +30 -exec rm -r {} +` once you are sure the copies off the machine are there.
+
+## Alerts
+
+Two ways, which work together:
+
+- **cron's mail**: `check-storage.sh` prints a warning past 80 % and a critical line past 90 % of
+  space or of files (inodes: the archive is one file per object), and exits 1; `backup.sh` and
+  `verify-backup.sh` print why they failed. `--warn` and `--critical` change the thresholds of the
+  script; those of the rules below are in `alerts.yml`, change both together.
+- **Prometheus**: with `--metrics`, the scripts write their figures for the textfile collector of
+  [node_exporter](https://github.com/prometheus/node_exporter)
+  (`--collector.textfile.directory`), which the job `libredi-host` of
+  [`prometheus.yml`](../infra/observability/prometheus/prometheus.yml) scrapes (its target is
+  `host.docker.internal:9100`: on Linux, give the Prometheus container
+  `extra_hosts: ["host.docker.internal:host-gateway"]`, or put the address of the machine). The
+  rules of
+  [`alerts.yml`](../infra/observability/prometheus/alerts.yml), tested by
+  [`alerts.test.yml`](../infra/observability/prometheus/alerts.test.yml):
+
+| Alert | When |
+| --- | --- |
+| `LibrediStorageFilling` (warning) | A volume (`database`, `archive`, `backups`) is more than 80 % full for 15 minutes |
+| `LibrediStorageAlmostFull` (critical) | More than 90 % full for 5 minutes |
+| `LibrediStorageOutOfFiles` (warning) | More than 80 % of its files (inodes) used |
+| `LibrediStorageFillsWithinThreeDays` (warning) | Free space has fallen for six hours at a pace that fills it within three days (not for the backups, which fall every night) |
+| `LibrediStorageNotChecked` (warning) | `check-storage.sh` has not measured every volume for 30 minutes, or never while node_exporter is scraped |
+| `LibrediBackupMissing` (critical) | No backup has succeeded for 26 hours, or none ever while node_exporter is scraped |
+| `LibrediBackupNotVerified` (warning) | No backup has been checked by `verify-backup.sh` for 8 days |
+| `LibrediHostMetricsDown` (warning) | Prometheus cannot reach node_exporter |
+
+The alerts of messages and endpoints (`@libredi/alerts`) are sent by the services themselves; the
+storage and backups are watched from the machine, which alone sees its disks and the backup
+target, so their alerts go through cron or Prometheus.
+
+## The archive and the database at rest
+
+Libredi does not encrypt the files of its archive or its database itself: the archive is
+content-addressed and checked by SHA-256 on every read, and the key of an application-level
+encryption would sit on the same machine as the data, so it would protect against nothing that
+disk encryption does not. Encrypt the storage instead (neither protects against someone who can
+read the running machine; that is what the backups' encryption is for, once they leave it):
+
+- **On one machine**, encrypt the volumes that hold the database, the archive and the queues: the
+  encrypted block storage of your cloud provider (on by default at most of them), or LUKS on your
+  own server. A stolen disk or snapshot is then unreadable, with one key that is not on the disk.
+- **An S3 archive**: turn on the bucket's default encryption (SSE-S3, or SSE-KMS with your own
+  key, to audit its use). AWS encrypts every new object with SSE-S3 by default; check it on other
+  S3-compatible stores.
+- **Backups** are encrypted by `backup.sh` above, wherever they are copied.
 
 ## Not yet
 
-Scheduled backups, retention of backups, encryption and point-in-time recovery (continuous
-archiving of PostgreSQL) are for the operations work of milestone 7. A hosted PostgreSQL has its
-own backups.
+Point-in-time recovery (continuous archiving of PostgreSQL), the database and host keys of the SFTP
+gateway (SFTPGo) in the backup, and an archive kept in a Docker volume rather than a folder of the
+host. A hosted PostgreSQL has its own backups.

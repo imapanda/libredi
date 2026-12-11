@@ -68,3 +68,94 @@ groups:
         annotations:
           summary: "{{ $labels.service }} answers more than 5 % of requests with an error"
           description: "Read the logs of the service: every request carries its request id."
+
+  # Storage and backups, from the files that scripts/check-storage.sh, backup.sh and
+  # verify-backup.sh write for the textfile collector of node_exporter (--metrics), scraped by the
+  # job libredi-host of prometheus.yml. See docs/backup.md#alerts.
+  - name: libredi-storage-and-backups
+    rules:
+      - alert: LibrediStorageFilling
+        expr: >-
+          max by (volume) (libredi_storage_used_bytes
+          / (libredi_storage_used_bytes + libredi_storage_free_bytes)) > 0.80
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The {{ $labels.volume }} volume is {{ $value | humanizePercentage }} full"
+          description: "Make room or grow the volume before it is full: a full database stops every flow, a full archive stops intake, a full backup target stops backups. See docs/operations.md#storage."
+
+      - alert: LibrediStorageAlmostFull
+        expr: >-
+          max by (volume) (libredi_storage_used_bytes
+          / (libredi_storage_used_bytes + libredi_storage_free_bytes)) > 0.90
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The {{ $labels.volume }} volume is {{ $value | humanizePercentage }} full"
+          description: "It will be full soon: act now. See docs/operations.md#storage."
+
+      - alert: LibrediStorageOutOfFiles
+        expr: >-
+          max by (volume) (libredi_storage_used_files
+          / (libredi_storage_used_files + libredi_storage_free_files)) > 0.80
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The {{ $labels.volume }} volume has used {{ $value | humanizePercentage }} of its files"
+          description: "The archive is one file per object: a file system out of inodes refuses new files while it still has space. See docs/operations.md#storage."
+
+      - alert: LibrediStorageFillsWithinThreeDays
+        # Not the backups: their free space falls every night and comes back when old ones go.
+        expr: >-
+          max by (volume) (predict_linear(libredi_storage_free_bytes{volume!="backups"}[6h], 3 * 24 * 3600)) < 0
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "The {{ $labels.volume }} volume will be full within three days at this pace"
+          description: "Free space has fallen steadily for six hours. Find what grows (a partner sending more, retention not purging) before it is full. See docs/operations.md#storage."
+
+      - alert: LibrediStorageNotChecked
+        expr: >-
+          time() - max(libredi_storage_check_timestamp_seconds) > 1800
+          or (absent(libredi_storage_check_timestamp_seconds) and on () (count(up{job="libredi-host"} == 1) > 0))
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "scripts/check-storage.sh has not measured every volume for more than 30 minutes"
+          description: "Its cron job stopped, a volume cannot be measured (cron mails why), or it cannot write in the folder of the textfile collector: storage is not watched."
+
+      - alert: LibrediBackupMissing
+        expr: >-
+          time() - max(libredi_backup_last_success_timestamp_seconds) > 26 * 3600
+          or (absent(libredi_backup_last_success_timestamp_seconds) and on () (count(up{job="libredi-host"} == 1) > 0))
+        for: 1h
+        labels:
+          severity: critical
+        annotations:
+          summary: "No backup has succeeded for more than a day"
+          description: "Read the output of the cron job of scripts/backup.sh (cron mails it), and run it by hand. See docs/backup.md."
+
+      - alert: LibrediBackupNotVerified
+        expr: >-
+          time() - max(libredi_backup_last_verified_timestamp_seconds) > 8 * 24 * 3600
+          or (absent(libredi_backup_last_verified_timestamp_seconds) and on () (count(up{job="libredi-host"} == 1) > 0))
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "No backup has been restored and checked for more than a week"
+          description: "Run scripts/verify-backup.sh on the latest backup. A backup that was never restored is a hope. See docs/backup.md#verify."
+
+      - alert: LibrediHostMetricsDown
+        expr: up{job="libredi-host"} == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Prometheus cannot reach node_exporter on {{ $labels.instance }}"
+          description: "Storage and backups are not watched while it is down."
