@@ -94,6 +94,11 @@ Everyone sees them; an administrator creates them.
 - **Settings never hold a password or a key**: give the name of the secret, which the installation
   provides. A setting named like a secret (`password`, `apiToken`) with a value is refused, and
   such settings are shown *(hidden)*.
+- **Secrets** (#397): an administrator stores a password, a private key or a webhook secret of an
+  endpoint in its *Secrets* panel. It is sealed at once and never shown again, to anyone; the panel
+  lists which fields are set, under which master key and since when. The settings name it as
+  `{"stored": "password"}`, and the connectors use it from their next restart
+  ([the master key of the secrets](operations.md#the-master-key-of-the-secrets)).
 - **Test the connection**, in review: the connectors test an endpoint step by step (name, network,
   TLS or SSH host key, sign-in, listing, writing) and say which step fails (#349); the button of
   the console that calls it comes with #127.

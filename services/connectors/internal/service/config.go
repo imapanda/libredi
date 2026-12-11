@@ -130,6 +130,9 @@ const (
 // sections is set. Poll makes it a source (sftp, ftp, folder, imap); Push makes an sftp
 // or ftp endpoint a destination; folder, smtp and webhook endpoints are destinations too.
 type Endpoint struct {
+	// ID is the endpoint's id in the api. Needed by the endpoints whose secrets are
+	// stored sealed in the database ({"stored": "<field>"}): it names whose secrets they are.
+	ID      string             `json:"id,omitempty"`
 	Name    string             `json:"name"`
 	Kind    string             `json:"kind"`
 	Partner string             `json:"partner,omitempty"` // partner id given to the intake
@@ -172,7 +175,13 @@ const (
 	BodyInlineText = "inline-text"
 )
 
-var endpointName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
+var (
+	endpointName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
+	endpointID   = regexp.MustCompile(`^[1-9][0-9]{0,18}$`)
+)
+
+// HasStoredSecrets reports whether any endpoint has a secret stored sealed in the database.
+func (c *Config) HasStoredSecrets() bool { return len(secret.StoredFields(c.Endpoints)) > 0 }
 
 // Load reads and validates the file at path.
 func Load(path string) (*Config, error) {
@@ -216,6 +225,11 @@ func (c *Config) Validate() error {
 	if !c.Database.IsZero() {
 		errs = append(errs, c.Database.Validate())
 	}
+	// A stored secret is the secret of one endpoint: the service's own secrets come from the
+	// environment or a file, since they are what opens the stored ones.
+	if c.Database.Stored != "" {
+		errs = append(errs, errors.New("database: a stored secret is for endpoints only; use env or file"))
+	}
 	if g := c.SFTPGateway; g != nil {
 		if c.Intake == nil {
 			errs = append(errs, errors.New("sftpGateway needs intake"))
@@ -224,6 +238,9 @@ func (c *Config) Validate() error {
 			errs = append(errs, errors.New("sftpGateway needs username"))
 		}
 		errs = append(errs, g.Password.Validate())
+		if g.Password.Stored != "" {
+			errs = append(errs, errors.New("sftpGateway.password: a stored secret is for endpoints only; use env or file"))
+		}
 	}
 	if t := c.ConnectionTest; t != nil {
 		for _, d := range t.AllowedDirs {
@@ -245,9 +262,12 @@ func (c *Config) Validate() error {
 			errs = append(errs, errors.New("intake needs url and environment"))
 		}
 		errs = append(errs, c.Intake.Token.Validate())
+		if c.Intake.Token.Stored != "" {
+			errs = append(errs, errors.New("intake.token: a stored secret is for endpoints only; use env or file"))
+		}
 	}
 	sources := 0
-	seen := map[string]bool{}
+	seen, ids := map[string]bool{}, map[string]bool{}
 	for i := range c.Endpoints {
 		e := &c.Endpoints[i]
 		if err := e.validate(); err != nil {
@@ -257,6 +277,15 @@ func (c *Config) Validate() error {
 			errs = append(errs, fmt.Errorf("endpoint %q is defined twice", e.Name))
 		}
 		seen[e.Name] = true
+		if e.ID != "" {
+			if ids[e.ID] {
+				errs = append(errs, fmt.Errorf("endpoint %q: id %s is used by another endpoint", e.Name, e.ID))
+			}
+			ids[e.ID] = true
+		}
+		if len(secret.StoredFields(e)) > 0 && c.Database.IsZero() {
+			errs = append(errs, fmt.Errorf("endpoint %q: stored secrets need database", e.Name))
+		}
 		if e.Poll != nil {
 			sources++
 		}
@@ -270,6 +299,12 @@ func (c *Config) Validate() error {
 func (e *Endpoint) validate() error {
 	if !endpointName.MatchString(e.Name) {
 		return errors.New("name must be lower case letters, digits, '.', '_' or '-'")
+	}
+	if e.ID != "" && !endpointID.MatchString(e.ID) {
+		return errors.New("id must be the api's endpoint id: digits, without a leading zero")
+	}
+	if e.ID == "" && len(secret.StoredFields(e)) > 0 {
+		return errors.New("stored secrets need the endpoint's id")
 	}
 	set := 0
 	for _, p := range []bool{e.SFTP != nil, e.FTP != nil, e.Folder != nil, e.IMAP != nil, e.SMTP != nil, e.Webhook != nil} {

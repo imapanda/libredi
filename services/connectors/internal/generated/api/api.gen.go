@@ -38,6 +38,8 @@ const (
 	AuditActionAlertSettingsSave    AuditAction = "alert-settings.save"
 	AuditActionAlertSettingsTest    AuditAction = "alert-settings.test"
 	AuditActionEndpointCreate       AuditAction = "endpoint.create"
+	AuditActionEndpointSecretDelete AuditAction = "endpoint-secret.delete"
+	AuditActionEndpointSecretSet    AuditAction = "endpoint-secret.set"
 	AuditActionEndpointTest         AuditAction = "endpoint.test"
 	AuditActionEndpointUpdate       AuditAction = "endpoint.update"
 	AuditActionFlowCreate           AuditAction = "flow.create"
@@ -63,6 +65,10 @@ func (e AuditAction) Valid() bool {
 	case AuditActionAlertSettingsTest:
 		return true
 	case AuditActionEndpointCreate:
+		return true
+	case AuditActionEndpointSecretDelete:
+		return true
+	case AuditActionEndpointSecretSet:
 		return true
 	case AuditActionEndpointTest:
 		return true
@@ -824,6 +830,21 @@ type EndpointList struct {
 	Items []Endpoint `json:"items"`
 }
 
+// EndpointSecret defines model for EndpointSecret.
+type EndpointSecret struct {
+	// Field The setting the secret fills, such as `password`, `privateKey` or `secret`.
+	Field string `json:"field"`
+
+	// KeyId The master key that seals it; another than the current one until a rewrap.
+	KeyId     string    `json:"keyId"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+// EndpointSecretList defines model for EndpointSecretList.
+type EndpointSecretList struct {
+	Items []EndpointSecret `json:"items"`
+}
+
 // EndpointTestResult The answer of the connectors' `testEndpoint` (contracts/openapi/connectors.yaml), as is.
 type EndpointTestResult struct {
 	DurationMs int `json:"durationMs"`
@@ -1109,6 +1130,12 @@ type NewEndpoint struct {
 	Name      string                  `json:"name"`
 	PartnerId *string                 `json:"partnerId,omitempty"`
 	Settings  *map[string]interface{} `json:"settings,omitempty"`
+}
+
+// NewEndpointSecret defines model for NewEndpointSecret.
+type NewEndpointSecret struct {
+	// Value The secret, such as a password or a private key file. Never returned.
+	Value string `json:"value"`
 }
 
 // NewFlow defines model for NewFlow.

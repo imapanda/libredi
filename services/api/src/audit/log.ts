@@ -10,6 +10,8 @@ export const AUDIT_ACTIONS = [
   "endpoint.create",
   "endpoint.update",
   "endpoint.test",
+  "endpoint-secret.set",
+  "endpoint-secret.delete",
   "mapping.create",
   "mapping.run",
   "mapping-version.create",

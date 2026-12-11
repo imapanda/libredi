@@ -19,6 +19,7 @@ COPY packages/mapping/package.json packages/mapping/
 COPY packages/alerts/package.json packages/alerts/
 COPY packages/edifact/package.json packages/edifact/
 COPY packages/registry/package.json packages/registry/
+COPY packages/secrets/package.json packages/secrets/
 COPY services/api/package.json services/api/
 # The tests of the api run the translator, a development dependency: with its manifest in place, the
 # workspace link of the lockfile points at a project that exists. Only the manifest, as the api
@@ -40,6 +41,7 @@ COPY packages/mapping packages/mapping
 COPY packages/alerts packages/alerts
 COPY packages/edifact packages/edifact
 COPY packages/registry packages/registry
+COPY packages/secrets packages/secrets
 COPY services/api services/api
 RUN pnpm --filter @libredi/api build
 

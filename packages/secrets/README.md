@@ -38,11 +38,12 @@ context), `BAD_KEYRING`. No message contains a secret or a key.
 - **`Secret`** hides itself from `console.log`, `JSON.stringify` and template strings; the value
   comes out only through `reveal()`, where it is used.
 
-## Not done here
+## Where it is used
 
-Using it: the configuration tables (`endpoints` of the data model, #77) store sealed values, the
-api seals what the console sends, and the connectors open what they need. A command to rewrap
-every stored value after a rotation belongs to the api.
+The api seals what an admin stores for an endpoint (`services/api/src/configuration/secrets.ts`)
+into `api.endpoint_secrets`, which its database role cannot read back; the Go connectors open the
+values, and rewrap them after a rotation (`connectors rewrap-secrets`), with the same format
+([`contracts/secrets`](../../contracts/secrets/README.md), #397).
 
 ## Tests
 

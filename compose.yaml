@@ -80,6 +80,8 @@ services:
       LIBREDI_ADMIN_TOKEN: ${LIBREDI_ADMIN_TOKEN:-}
       # Shared with the connectors, which the api calls for connection tests (empty: tests off).
       CONNECTORS_API_SECRET: ${CONNECTORS_API_SECRET:-}
+      # Seals the secrets of the endpoints an admin stores (empty: storing one answers 503).
+      LIBREDI_MASTER_KEYS: ${LIBREDI_MASTER_KEYS:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -141,6 +143,8 @@ services:
     environment:
       # The api's calls carry it (contracts/openapi/connectors.yaml); empty, every call is refused.
       CONNECTORS_API_SECRET: ${CONNECTORS_API_SECRET:-}
+      # Opens the stored secrets of the endpoints, and rewraps them after a rotation.
+      LIBREDI_MASTER_KEYS: ${LIBREDI_MASTER_KEYS:-}
     depends_on:
       postgres:
         condition: service_healthy

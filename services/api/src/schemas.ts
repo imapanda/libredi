@@ -169,6 +169,13 @@ export const EndpointUpdate = z.strictObject({
   settings: JsonObject.optional(),
   enabled: z.boolean().optional(),
 });
+export const EndpointSecret = z.strictObject({
+  field: z.string(),
+  keyId: z.string(),
+  updatedAt: DateTime,
+});
+export const EndpointSecretList = list(EndpointSecret);
+export const NewEndpointSecret = z.strictObject({ value: z.string().min(1).max(16_384) });
 
 export const Mapping = z.strictObject({
   id: z.string(),
@@ -398,6 +405,8 @@ export const AuditAction = z.enum([
   "endpoint.create",
   "endpoint.update",
   "endpoint.test",
+  "endpoint-secret.set",
+  "endpoint-secret.delete",
   "mapping.create",
   "mapping.run",
   "mapping-version.create",
@@ -475,6 +484,9 @@ export const COMPONENTS = {
   EndpointList,
   NewEndpoint,
   EndpointUpdate,
+  EndpointSecret,
+  EndpointSecretList,
+  NewEndpointSecret,
   Mapping,
   MappingList,
   NewMapping,

@@ -1,0 +1,295 @@
+import { type Keyring, keyringFrom, open } from "@libredi/secrets";
+import { describe, expect, it } from "vitest";
+import { buildApp } from "../app.ts";
+import { MemoryAuditLog } from "../audit/log.ts";
+import { InMemoryTokenRepository } from "../auth/repository.ts";
+import { TokenService } from "../auth/service.ts";
+import {
+  type EndpointSecretRepository,
+  EndpointSecretService,
+  InMemoryEndpointSecretRepository,
+  keyringFromEnv,
+  secretContext,
+} from "./secrets.ts";
+import { ConfigurationService } from "./service.ts";
+
+// Fictitious master keys, for tests only.
+const K1 = Buffer.from(Array.from({ length: 32 }, (_, i) => i + 1)).toString("base64");
+const K2 = Buffer.from(Array.from({ length: 32 }, (_, i) => 200 - i)).toString("base64");
+const KEYRING = keyringFrom(`test-1:${K1}`);
+
+/** A password no answer, audit entry or log line may contain, whole or in part. */
+const PASSWORD = "Fict1tious-SFTP-p4ssword";
+const PRIVATE_KEY =
+  "-----BEGIN FICTITIOUS KEY-----\nAAAAfictitious\n-----END FICTITIOUS KEY-----\n";
+
+export interface SecretsFixture {
+  readonly configuration: ConfigurationService;
+  readonly repository: EndpointSecretRepository;
+  /** The sealed value as the connectors would read it, for the checks of what was sealed. */
+  sealedValue(endpointId: string, field: string): Promise<string | undefined>;
+}
+
+/**
+ * The behaviour of the secrets of the endpoints, whatever keeps them: in memory below, and on
+ * PostgreSQL as libredi_api in storage/endpoint-secrets.test.ts.
+ */
+export function describeEndpointSecrets(
+  name: string,
+  fixture: (options?: { now?: () => Date }) => Promise<SecretsFixture>,
+): void {
+  describe(`the secrets of the endpoints, ${name}`, () => {
+    /** `null`: the api has no master keys. */
+    async function setup(keyring: Keyring | null = KEYRING) {
+      const { configuration, repository, sealedValue } = await fixture();
+      const tokens = new TokenService(new InMemoryTokenRepository());
+      const admin = (await tokens.create({ name: "root", role: "admin" })).secret;
+      const operator = (await tokens.create({ name: "ops", role: "operator" })).secret;
+      const viewer = (await tokens.create({ name: "reader", role: "viewer" })).secret;
+      const everywhere = (
+        await tokens.create({
+          name: "root everywhere",
+          role: "admin",
+          environments: ["test", "production"],
+        })
+      ).secret;
+      const audit = new MemoryAuditLog();
+      const lines: string[] = [];
+      const app = buildApp({
+        tokens,
+        configuration,
+        audit,
+        endpointSecrets: new EndpointSecretService({
+          configuration,
+          repository,
+          keyring: keyring ?? undefined,
+        }),
+        logger: { level: "trace", stream: { write: (line: string) => lines.push(line) } },
+      });
+      const sftp = await configuration.createEndpoint("test", {
+        name: "retailer sftp",
+        kind: "sftp-remote",
+        settings: { host: "sftp.example.com", user: "edi", password: { stored: "password" } },
+      });
+      const production = await configuration.createEndpoint("production", {
+        name: "retailer sftp",
+        kind: "sftp-remote",
+        settings: { host: "sftp.example.com", user: "edi", password: { stored: "password" } },
+      });
+      const call = (
+        method: "GET" | "PUT" | "DELETE",
+        path: string,
+        token: string,
+        payload?: unknown,
+      ) =>
+        app.inject({
+          method,
+          url: path,
+          headers: { authorization: `Bearer ${token}` },
+          ...(payload === undefined ? {} : { payload: payload as object }),
+        });
+      const secretsOf = (id: string, environment = "test") =>
+        `/environments/${environment}/endpoints/${id}/secrets`;
+      return {
+        app,
+        audit,
+        lines,
+        sftp,
+        production,
+        call,
+        secretsOf,
+        sealedValue,
+        admin,
+        operator,
+        viewer,
+        everywhere,
+      };
+    }
+
+    it("seals what an admin enters, for this endpoint and field, and never returns it", async () => {
+      const { call, secretsOf, sftp, admin, sealedValue, lines, audit } = await setup();
+      const response = await call("PUT", `${secretsOf(sftp.id)}/password`, admin, {
+        value: PASSWORD,
+      });
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toEqual({
+        field: "password",
+        keyId: "test-1",
+        updatedAt: expect.any(String),
+      });
+      expect(response.body).not.toContain(PASSWORD);
+
+      const sealed = await sealedValue(sftp.id, "password");
+      expect(sealed).toMatch(/^lsec1\.test-1\./);
+      expect(sealed).not.toContain(PASSWORD);
+      // What the connectors open, for this endpoint's password and nowhere else.
+      expect(open(KEYRING, secretContext(sftp.id, "password"), sealed as string).reveal()).toBe(
+        PASSWORD,
+      );
+      expect(() => open(KEYRING, secretContext("999", "password"), sealed as string)).toThrow(
+        /does not open/,
+      );
+      expect(() => open(KEYRING, secretContext(sftp.id, "privateKey"), sealed as string)).toThrow(
+        /does not open/,
+      );
+
+      const [entry] = (await audit.list({ limit: 10 })).items;
+      expect(entry).toMatchObject({
+        action: "endpoint-secret.set",
+        environment: "test",
+        targetType: "endpoint",
+        targetId: sftp.id,
+        outcome: "success",
+        details: { name: "retailer sftp", field: "password", keyId: "test-1" },
+      });
+      expect(JSON.stringify(entry)).not.toContain(PASSWORD);
+      expect(lines.length).toBeGreaterThan(0);
+      expect(lines.join("\n")).not.toContain(PASSWORD);
+    });
+
+    it("lists which secrets are set, without values, to anyone who may read the endpoint", async () => {
+      const { call, secretsOf, sftp, admin, viewer } = await setup();
+      await call("PUT", `${secretsOf(sftp.id)}/password`, admin, { value: PASSWORD });
+      await call("PUT", `${secretsOf(sftp.id)}/privateKey`, admin, { value: PRIVATE_KEY });
+
+      const listed = await call("GET", secretsOf(sftp.id), viewer);
+      expect(listed.statusCode).toBe(200);
+      expect(listed.json().items.map((item: { field: string }) => item.field)).toEqual([
+        "password",
+        "privateKey",
+      ]);
+      expect(listed.body).not.toContain(PASSWORD);
+      expect(listed.body).not.toContain("FICTITIOUS KEY");
+      expect(listed.body).not.toContain("lsec1");
+
+      // Nor the endpoint itself: its settings name the secret, they do not hold it.
+      const endpoints = await call("GET", "/environments/test/endpoints", viewer);
+      expect(endpoints.body).not.toContain(PASSWORD);
+      expect(endpoints.body).not.toContain("lsec1");
+    });
+
+    it("replaces a secret, and seals it under the current master key", async () => {
+      const { call, secretsOf, sftp, admin, sealedValue } = await setup(
+        keyringFrom(`test-2:${K2},test-1:${K1}`),
+      );
+      await call("PUT", `${secretsOf(sftp.id)}/password`, admin, { value: "first" });
+      const second = await call("PUT", `${secretsOf(sftp.id)}/password`, admin, {
+        value: PASSWORD,
+      });
+      expect(second.json()).toMatchObject({ field: "password", keyId: "test-2" });
+      const listed = await call("GET", secretsOf(sftp.id), admin);
+      expect(listed.json().items).toHaveLength(1);
+      const sealed = (await sealedValue(sftp.id, "password")) as string;
+      expect(
+        open(keyringFrom(`test-2:${K2}`), secretContext(sftp.id, "password"), sealed).reveal(),
+      ).toBe(PASSWORD);
+    });
+
+    it("lets admins only store or remove a secret, in the environments of their token", async () => {
+      const { call, secretsOf, sftp, production, operator, viewer, admin, everywhere } =
+        await setup();
+      const put = (token: string, path = `${secretsOf(sftp.id)}/password`) =>
+        call("PUT", path, token, { value: PASSWORD });
+      expect((await put(operator)).statusCode).toBe(403);
+      expect((await put(viewer)).statusCode).toBe(403);
+      expect((await call("DELETE", `${secretsOf(sftp.id)}/password`, operator)).statusCode).toBe(
+        403,
+      );
+      // Tokens are for test unless made for production too (#274).
+      const inProduction = `${secretsOf(production.id, "production")}/password`;
+      expect((await put(admin, inProduction)).statusCode).toBe(403);
+      expect((await put(everywhere, inProduction)).statusCode).toBe(200);
+      expect((await call("GET", secretsOf(sftp.id), "not-a-token")).statusCode).toBe(401);
+    });
+
+    it("finds the endpoint in the environment of the path only", async () => {
+      const { call, secretsOf, production, sftp, everywhere } = await setup();
+      // The production endpoint through the test environment: not found, nothing stored.
+      const crossed = await call("PUT", `${secretsOf(production.id)}/password`, everywhere, {
+        value: PASSWORD,
+      });
+      expect(crossed.statusCode).toBe(404);
+      expect((await call("GET", secretsOf("424242"), everywhere)).statusCode).toBe(404);
+      expect((await call("GET", secretsOf(sftp.id, "production"), everywhere)).statusCode).toBe(
+        404,
+      );
+    });
+
+    it("refuses a malformed field or value without quoting the value", async () => {
+      const { call, secretsOf, sftp, admin, lines } = await setup();
+      const tooLong = `${PASSWORD}${"x".repeat(16_384)}`;
+      const long = await call("PUT", `${secretsOf(sftp.id)}/password`, admin, { value: tooLong });
+      expect(long.statusCode).toBe(400);
+      expect(long.body).not.toContain(PASSWORD);
+      const empty = await call("PUT", `${secretsOf(sftp.id)}/password`, admin, { value: "" });
+      expect(empty.statusCode).toBe(400);
+      const other = await call("PUT", `${secretsOf(sftp.id)}/password`, admin, {
+        value: PASSWORD,
+        note: PASSWORD,
+      });
+      expect(other.statusCode).toBe(400);
+      expect(other.body).not.toContain(PASSWORD);
+      const field = await call("PUT", `${secretsOf(sftp.id)}/Pass%20word`, admin, {
+        value: PASSWORD,
+      });
+      expect(field.statusCode).toBe(400);
+      expect(field.body).not.toContain(PASSWORD);
+      expect(lines.join("\n")).not.toContain(PASSWORD);
+      expect((await call("GET", secretsOf(sftp.id), admin)).json().items).toEqual([]);
+    });
+
+    it("answers 503 and stores nothing without master keys", async () => {
+      const { call, secretsOf, sftp, admin, sealedValue, lines } = await setup(null);
+      const response = await call("PUT", `${secretsOf(sftp.id)}/password`, admin, {
+        value: PASSWORD,
+      });
+      expect(response.statusCode).toBe(503);
+      expect(response.json().detail).toMatch(/LIBREDI_MASTER_KEYS/);
+      expect(response.body).not.toContain(PASSWORD);
+      expect(lines.join("\n")).not.toContain(PASSWORD);
+      expect(await sealedValue(sftp.id, "password")).toBeUndefined();
+    });
+
+    it("removes a secret, and says when there is none", async () => {
+      const { call, secretsOf, sftp, admin, audit, sealedValue } = await setup();
+      await call("PUT", `${secretsOf(sftp.id)}/password`, admin, { value: PASSWORD });
+      const removed = await call("DELETE", `${secretsOf(sftp.id)}/password`, admin);
+      expect(removed.statusCode).toBe(204);
+      expect(await sealedValue(sftp.id, "password")).toBeUndefined();
+      expect((await call("GET", secretsOf(sftp.id), admin)).json().items).toEqual([]);
+      expect((await call("DELETE", `${secretsOf(sftp.id)}/password`, admin)).statusCode).toBe(404);
+      const [entry] = (await audit.list({ limit: 10 })).items;
+      expect(entry).toMatchObject({
+        action: "endpoint-secret.delete",
+        targetId: sftp.id,
+        details: { name: "retailer sftp", field: "password" },
+      });
+    });
+  });
+}
+
+describeEndpointSecrets("in memory", async () => {
+  const repository = new InMemoryEndpointSecretRepository();
+  return {
+    configuration: new ConfigurationService(),
+    repository,
+    sealedValue: async (endpointId, field) => repository.sealedValue(endpointId, field),
+  };
+});
+
+describe("the master keys of the api", () => {
+  it("are optional, and refused when malformed, without quoting them", () => {
+    expect(keyringFromEnv({})).toBeUndefined();
+    expect(keyringFromEnv({ LIBREDI_MASTER_KEYS: " " })).toBeUndefined();
+    expect(keyringFromEnv({ LIBREDI_MASTER_KEYS: `test-1:${K1}` })?.current).toBe("test-1");
+    const short = Buffer.alloc(16, 7).toString("base64");
+    expect(() => keyringFromEnv({ LIBREDI_MASTER_KEYS: `test-1:${short}` })).toThrow(
+      /not 32 bytes/,
+    );
+    try {
+      keyringFromEnv({ LIBREDI_MASTER_KEYS: `test-1:${short}` });
+    } catch (error) {
+      expect((error as Error).message).not.toContain(short);
+    }
+  });
+});

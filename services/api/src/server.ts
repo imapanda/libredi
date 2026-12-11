@@ -6,6 +6,7 @@ import { buildApp, ShutdownSignal } from "./app.ts";
 import { InMemoryTokenRepository } from "./auth/repository.ts";
 import { TokenService } from "./auth/service.ts";
 import { type FixtureRunner, PooledFixtureRunner } from "./configuration/mappings.ts";
+import { EndpointSecretService, keyringFromEnv } from "./configuration/secrets.ts";
 import { ConfigurationService } from "./configuration/service.ts";
 import { directoryArchive, TranslatorFixtureRunner } from "./configuration/translator.ts";
 import { endpointTesterFromEnv } from "./connectors/endpoint-test.ts";
@@ -89,6 +90,12 @@ export async function createApiServer(
     fixtures,
     ...(storage === undefined ? {} : { repository: storage.configuration }),
   });
+  // The master keys of the secrets of the endpoints (#397): without them, storing one answers 503.
+  const endpointSecrets = new EndpointSecretService({
+    configuration,
+    repository: storage?.endpointSecrets,
+    keyring: keyringFromEnv(env),
+  });
   const tokens = new TokenService(storage?.tokens ?? new InMemoryTokenRepository());
   const intake =
     storage === undefined
@@ -124,6 +131,7 @@ export async function createApiServer(
     readiness: { database: databaseCheck(env) },
     ...(intake === undefined ? {} : { intake }),
     configuration,
+    endpointSecrets,
   });
   await app.ready();
   if (!(await tokens.hasActiveAdmin())) {
