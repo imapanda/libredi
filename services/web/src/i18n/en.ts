@@ -399,7 +399,7 @@ export const en = {
   "endpoints.secretsLabel": "Sealed secrets of “{name}”",
   "endpointSecrets.title": "Sealed secrets of “{name}”",
   "endpointSecrets.hint":
-    'A secret is sealed as soon as it is saved and is never shown again. Name it in the settings as {"stored": "<field>"}; the connectors read it when they restart.',
+    'A secret is sealed as soon as it is saved and is never shown again. Name it in the settings as {"stored": "<field>"}; the connectors read it when they restart, and do not start if a secret they name is missing: remove one only once no setting names it.',
   "endpointSecrets.loading": "Loading the secrets…",
   "endpointSecrets.error": "The secrets could not be loaded.",
   "endpointSecrets.empty": "No secret is stored for this endpoint.",

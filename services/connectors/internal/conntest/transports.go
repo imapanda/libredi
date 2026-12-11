@@ -22,7 +22,6 @@ import (
 	"github.com/imapanda/libredi/services/connectors/internal/egress"
 	"github.com/imapanda/libredi/services/connectors/internal/email"
 	"github.com/imapanda/libredi/services/connectors/internal/remote"
-	"github.com/imapanda/libredi/services/connectors/internal/service"
 )
 
 // tlsStep probes the certificate of target through a verified handshake.
@@ -79,7 +78,7 @@ func (t *Tester) sftp(r *run, req Request) error {
 	if err := s.Validate(); err != nil {
 		return fmt.Errorf("%w: %v", ErrBadRequest, err)
 	}
-	if ok, err := t.openStored(r, req, &s, Destination{Kind: service.KindSFTP, Host: s.Host, Port: sftpPort(s.Port)}); err != nil || !ok {
+	if ok, err := t.openStored(r, req, &s, sftpDestination(s.SFTPConfig)); err != nil || !ok {
 		return err
 	}
 	checked, err := t.sftpConfig(s.SFTPConfig)
@@ -193,7 +192,7 @@ func (t *Tester) ftp(r *run, req Request) error {
 	if err := s.Validate(); err != nil {
 		return fmt.Errorf("%w: %v", ErrBadRequest, err)
 	}
-	if ok, err := t.openStored(r, req, &s, Destination{Kind: service.KindFTP, Host: s.Host, Port: ftpPort(s.Port, s.TLS)}); err != nil || !ok {
+	if ok, err := t.openStored(r, req, &s, ftpDestination(s.FTPConfig)); err != nil || !ok {
 		return err
 	}
 	cfg, err := t.ftpConfig(s.FTPConfig)
@@ -317,7 +316,7 @@ func (t *Tester) mailbox(r *run, req Request) error {
 	if s.Host == "" || s.User == "" || s.Password.Validate() != nil {
 		return fmt.Errorf("%w: mailbox needs host, user and password", ErrBadRequest)
 	}
-	if ok, err := t.openStored(r, req, &s, Destination{Kind: service.KindIMAP, Host: s.Host, Port: imapPort(s.Port, s.TLS)}); err != nil || !ok {
+	if ok, err := t.openStored(r, req, &s, imapDestination(s.Server)); err != nil || !ok {
 		return err
 	}
 	ref, err := t.allowRef(s.Password)

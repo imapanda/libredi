@@ -1,5 +1,11 @@
 import type pg from "pg";
-import type { EndpointSecretInfo, EndpointSecretRepository } from "../configuration/secrets.ts";
+import {
+  type EndpointSecretInfo,
+  EndpointSecretNotFound,
+  type EndpointSecretRepository,
+} from "../configuration/secrets.ts";
+
+const FOREIGN_KEY_VIOLATION = "23503";
 
 /*
  * The sealed secrets of the endpoints on api.endpoint_secrets (0015). The api's role writes through
@@ -36,10 +42,18 @@ export class PgEndpointSecretRepository implements EndpointSecretRepository {
   }
 
   async put(endpointId: string, field: string, sealed: string): Promise<EndpointSecretInfo> {
-    const { rows } = await this.#pool.query<Omit<Row, "field">>(
-      "SELECT key_id, updated_at FROM api.put_endpoint_secret($1::bigint, $2, $3)",
-      [endpointId, field, sealed],
-    );
+    const { rows } = await this.#pool
+      .query<Omit<Row, "field">>(
+        "SELECT key_id, updated_at FROM api.put_endpoint_secret($1::bigint, $2, $3)",
+        [endpointId, field, sealed],
+      )
+      .catch((error: unknown) => {
+        // The endpoint went away since it was read.
+        if ((error as { code?: string }).code === FOREIGN_KEY_VIOLATION) {
+          throw new EndpointSecretNotFound("The endpoint no longer exists.");
+        }
+        throw error;
+      });
     const row = rows[0];
     if (row === undefined) throw new Error("api.put_endpoint_secret returned no row");
     return info({ field, ...row });

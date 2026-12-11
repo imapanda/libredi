@@ -489,7 +489,9 @@ export interface EndpointSecretList {
 }
 export interface NewEndpointSecret {
   /**
-   * The secret, such as a password or a private key file. Never returned.
+   * The secret, such as a password or a private key file: at most 16,384 bytes in UTF-8.
+   * Never returned.
+   *
    */
   value: string;
 }

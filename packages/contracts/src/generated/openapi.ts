@@ -678,6 +678,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "configuration"
         ],
         "summary": "Remove a secret of an endpoint",
+        "description": "The connectors stop at their next start-up if their configuration still names it: remove a\nsecret once no setting names it.\n",
         "x-libredi-role": "admin",
         "parameters": [
           {
@@ -724,7 +725,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "configuration"
         ],
         "summary": "Test the connection to an endpoint",
-        "description": "Asks the connectors, the only service that reaches partners (ADR 10), to reach the endpoint\nas a transfer would, step by step: name resolution, TCP, TLS (certificate and its expiry)\nor the SSH host key, authentication, listing the folder (a number of files, never their\nnames) and, with `write=true`, the right to write (a temporary file created then removed).\nThe steps are those of the connectors' answer, as is. A failed test is a 200 with `ok`\nfalse: the call worked, the endpoint did not. Errors are a code and a generic message, never\nwhat a server answered, and nothing secret. The test is in the audit log.\n\n`sftp-folder` (the SFTP gateway's folders) and `as2` cannot be tested: 422. So is an\nendpoint the connectors refuse to test (their 400): settings that do not fit its kind, or a\nsecret they may not read for a test, a variable neither their endpoints use nor with a\nprefix of `connectionTest.allowedEnvPrefixes`, a file outside `connectionTest.allowedDirs`,\nor a stored secret (`{\"stored\": \"<field>\"}`, #397) of an endpoint their configuration does\nnot have or sends elsewhere: a stored secret only goes where their configuration sends it.\nWhen the connectors cannot be reached, answer late (12 seconds), or are not configured for\nit: 503.\n",
+        "description": "Asks the connectors, the only service that reaches partners (ADR 10), to reach the endpoint\nas a transfer would, step by step: name resolution, TCP, TLS (certificate and its expiry)\nor the SSH host key, authentication, listing the folder (a number of files, never their\nnames) and, with `write=true`, the right to write (a temporary file created then removed).\nThe steps are those of the connectors' answer, as is. A failed test is a 200 with `ok`\nfalse: the call worked, the endpoint did not. Errors are a code and a generic message, never\nwhat a server answered, and nothing secret. The test is in the audit log.\n\n`sftp-folder` (the SFTP gateway's folders) and `as2` cannot be tested: 422. So is an\nendpoint the connectors refuse to test (their 400): settings that do not fit its kind, or a\nsecret they may not read for a test, a variable neither their endpoints use nor with a\nprefix of `connectionTest.allowedEnvPrefixes`, a file outside `connectionTest.allowedDirs`,\nor a stored secret (`{\"stored\": \"<field>\"}`, #397) of an endpoint their configuration does\nnot have or reaches another way (host, port, user, TLS mode, CA, SSH host key): a stored\nsecret only goes where, and as, their configuration sends it.\nWhen the connectors cannot be reached, answer late (12 seconds), or are not configured for\nit: 503.\n",
         "x-libredi-role": "operator",
         "parameters": [
           {
@@ -2555,7 +2556,7 @@ export const openapi: { readonly [key: string]: unknown } = {
             "type": "string",
             "minLength": 1,
             "maxLength": 16384,
-            "description": "The secret, such as a password or a private key file. Never returned."
+            "description": "The secret, such as a password or a private key file: at most 16,384 bytes in UTF-8.\nNever returned.\n"
           }
         }
       },

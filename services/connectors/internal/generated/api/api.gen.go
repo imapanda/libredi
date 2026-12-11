@@ -1134,7 +1134,8 @@ type NewEndpoint struct {
 
 // NewEndpointSecret defines model for NewEndpointSecret.
 type NewEndpointSecret struct {
-	// Value The secret, such as a password or a private key file. Never returned.
+	// Value The secret, such as a password or a private key file: at most 16,384 bytes in UTF-8.
+	// Never returned.
 	Value string `json:"value"`
 }
 

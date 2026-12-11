@@ -44,6 +44,12 @@ func storedTester(op Opener, endpoints map[string]Destination) *Tester {
 	return t
 }
 
+// sftpDest is the destination the connectors' configuration gives the SFTP endpoint of
+// storedSFTPSettings: same host, port, user and pinned host key.
+func sftpDest(p int, fp, host string) Destination {
+	return sftpDestination(remote.SFTPConfig{Host: host, Port: p, User: "edi", HostKeyFingerprint: fp})
+}
+
 func storedSFTPSettings(p int, fp, host string) map[string]any {
 	s := sftpSettings(p, fp, "PW")
 	s["password"] = map[string]string{"stored": "password"}
@@ -54,7 +60,7 @@ func storedSFTPSettings(p int, fp, host string) map[string]any {
 func TestAStoredSecretIsOpenedForTheEndpointAndSentToItsDestination(t *testing.T) {
 	p, fp := startSFTP(t)
 	op := &fakeOpener{}
-	tt := storedTester(op, map[string]Destination{"12": {Kind: "sftp", Host: "127.0.0.1", Port: p}})
+	tt := storedTester(op, map[string]Destination{"12": sftpDest(p, fp, "127.0.0.1")})
 	// Not even the environment variable PW is needed: the password is the stored one.
 	tt.Getenv = func(string) string { return "" }
 	res, err := tt.Run(t.Context(), Request{Kind: "sftp-remote", EndpointID: "12", Settings: settings(t, storedSFTPSettings(p, fp, "127.0.0.1"))})
@@ -65,7 +71,7 @@ func TestAStoredSecretIsOpenedForTheEndpointAndSentToItsDestination(t *testing.T
 		t.Errorf("calls = %v", op.calls)
 	}
 	// The host name is compared as the connection will use it: case and a final dot ignored.
-	tt.Endpoints["12"] = Destination{Kind: "sftp", Host: "LOCALHOST.", Port: p}
+	tt.Endpoints["12"] = sftpDest(p, fp, "LOCALHOST.")
 	if res, err := tt.Run(t.Context(), Request{Kind: "sftp-remote", EndpointID: "12", Settings: settings(t, storedSFTPSettings(p, fp, "localhost"))}); err != nil || !res.OK {
 		t.Errorf("the same host in another spelling: %s, %v", steps(res), err)
 	}
@@ -73,13 +79,22 @@ func TestAStoredSecretIsOpenedForTheEndpointAndSentToItsDestination(t *testing.T
 
 func TestAStoredSecretIsRefusedWhereTheConfigurationDoesNotSendIt(t *testing.T) {
 	p, fp := startSFTP(t)
-	good := map[string]Destination{"12": {Kind: "sftp", Host: "127.0.0.1", Port: p}}
+	good := map[string]Destination{"12": sftpDest(p, fp, "127.0.0.1")}
 	req := func(id string, s map[string]any) Request {
 		return Request{Kind: "sftp-remote", EndpointID: id, Settings: settings(t, s)}
 	}
 	own := storedSFTPSettings(p, fp, "127.0.0.1")
 	otherPort := storedSFTPSettings(p+1, fp, "127.0.0.1")
 	otherHost := storedSFTPSettings(p, fp, "localhost")
+	otherUser := storedSFTPSettings(p, fp, "127.0.0.1")
+	otherUser["user"] = "another"
+	otherKey := storedSFTPSettings(p, fp, "127.0.0.1")
+	otherKey["hostKeyFingerprint"] = "SHA256:" + strings.Repeat("A", 43)
+	knownHosts := storedSFTPSettings(p, fp, "127.0.0.1")
+	delete(knownHosts, "hostKeyFingerprint")
+	knownHosts["knownHostsFile"] = "/run/secrets/known_hosts"
+	// The Kelvin sign folds to "k" in Unicode, not in DNS.
+	kelvin := map[string]Destination{"12": sftpDest(p, fp, "loca\u212Ahost")}
 	cases := map[string]struct {
 		tester *Tester
 		req    Request
@@ -93,11 +108,19 @@ func TestAStoredSecretIsRefusedWhereTheConfigurationDoesNotSendIt(t *testing.T) 
 		"no configured ids":  {storedTester(&fakeOpener{}, nil), req("12", own)},
 		"another port":       {storedTester(&fakeOpener{}, good), req("12", otherPort)},
 		"another host":       {storedTester(&fakeOpener{}, good), req("12", otherHost)},
+		"another user":       {storedTester(&fakeOpener{}, good), req("12", otherUser)},
+		"another host key":   {storedTester(&fakeOpener{}, good), req("12", otherKey)},
+		"a known hosts file": {storedTester(&fakeOpener{}, good), req("12", knownHosts)},
+		"a non-ASCII host":   {storedTester(&fakeOpener{}, kelvin), req("12", storedSFTPSettings(p, fp, "localhost"))},
+		"ftp without TLS": {storedTester(&fakeOpener{}, map[string]Destination{"12": ftpDestination(remote.FTPConfig{Host: "127.0.0.1", Port: 21, User: "u"})}),
+			Request{Kind: "ftp-remote", EndpointID: "12", Settings: settings(t, map[string]any{"host": "127.0.0.1", "port": 21, "user": "u", "password": map[string]string{"stored": "password"}, "tls": "none"})}},
+		"ftp, another CA": {storedTester(&fakeOpener{}, map[string]Destination{"12": ftpDestination(remote.FTPConfig{Host: "127.0.0.1", Port: 21, User: "u"})}),
+			Request{Kind: "ftp-remote", EndpointID: "12", Settings: settings(t, map[string]any{"host": "127.0.0.1", "port": 21, "user": "u", "password": map[string]string{"stored": "password"}, "caFile": "/run/secrets/ca.pem"})}},
 		"another kind":       {storedTester(&fakeOpener{}, map[string]Destination{"12": {Kind: "ftp", Host: "127.0.0.1", Port: p}}), req("12", own)},
 		"a webhook endpoint": {storedTester(&fakeOpener{}, map[string]Destination{"12": {Kind: "webhook", Scheme: "https", Host: "127.0.0.1", Port: p}}), req("12", own)},
-		"mailbox, another port": {storedTester(&fakeOpener{}, map[string]Destination{"12": {Kind: "imap", Host: "127.0.0.1", Port: 993}}),
+		"mailbox, another port": {storedTester(&fakeOpener{}, map[string]Destination{"12": imapDestination(email.Server{Host: "127.0.0.1", User: "u"})}),
 			Request{Kind: "mailbox", EndpointID: "12", Settings: settings(t, map[string]any{"host": "127.0.0.1", "port": 143, "user": "u", "password": map[string]string{"stored": "password"}})}},
-		"ftp, another port": {storedTester(&fakeOpener{}, map[string]Destination{"12": {Kind: "ftp", Host: "127.0.0.1", Port: 21}}),
+		"ftp, another port": {storedTester(&fakeOpener{}, map[string]Destination{"12": ftpDestination(remote.FTPConfig{Host: "127.0.0.1", Port: 21, User: "u", TLS: "none"})}),
 			Request{Kind: "ftp-remote", EndpointID: "12", Settings: settings(t, map[string]any{"host": "127.0.0.1", "port": 2121, "user": "u", "password": map[string]string{"stored": "password"}, "tls": "none"})}},
 	}
 	var messages []string
@@ -122,7 +145,7 @@ func TestAStoredSecretIsRefusedWhereTheConfigurationDoesNotSendIt(t *testing.T) 
 func TestAStoredSecretThatCannotBeOpenedIsSecretUnavailable(t *testing.T) {
 	p, fp := startSFTP(t)
 	op := &fakeOpener{}
-	tt := storedTester(op, map[string]Destination{"12": {Kind: "sftp", Host: "127.0.0.1", Port: p}})
+	tt := storedTester(op, map[string]Destination{"12": sftpDest(p, fp, "127.0.0.1")})
 	s := storedSFTPSettings(p, fp, "127.0.0.1")
 	s["password"] = map[string]string{"stored": "other"}
 	res, err := tt.Run(t.Context(), Request{Kind: "sftp-remote", EndpointID: "12", Settings: settings(t, s)})
@@ -133,7 +156,7 @@ func TestAStoredSecretThatCannotBeOpenedIsSecretUnavailable(t *testing.T) {
 		t.Errorf("message = %q", res.Steps[0].Message)
 	}
 	// The mailbox goes the same way.
-	tt.Endpoints["12"] = Destination{Kind: "imap", Host: "127.0.0.1", Port: 993}
+	tt.Endpoints["12"] = imapDestination(email.Server{Host: "127.0.0.1", User: "u"})
 	res, err = tt.Run(t.Context(), Request{Kind: "mailbox", EndpointID: "12", Settings: settings(t, map[string]any{
 		"host": "127.0.0.1", "user": "u", "password": map[string]string{"stored": "nope"}})})
 	if err != nil || steps(res) != "authentication:SECRET_UNAVAILABLE" {
@@ -153,7 +176,7 @@ func TestOtherSecretsNeedNoStore(t *testing.T) {
 
 func TestHandlerPassesTheEndpointID(t *testing.T) {
 	p, fp := startSFTP(t)
-	tt := storedTester(&fakeOpener{}, map[string]Destination{"12": {Kind: "sftp", Host: "127.0.0.1", Port: p}})
+	tt := storedTester(&fakeOpener{}, map[string]Destination{"12": sftpDest(p, fp, "127.0.0.1")})
 	h := &Handler{Tester: tt, Secret: []byte("service-secret")}
 	call := func(body string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(http.MethodPost, "/v1/endpoints/test", strings.NewReader(body))
@@ -187,12 +210,12 @@ func TestDestinationsFromTheConfiguration(t *testing.T) {
 		{ID: "9", Name: "i", Kind: "folder", Folder: &dropfolder.Config{Dir: "/x"}},
 	}}
 	want := map[string]Destination{
-		"1": {Kind: "sftp", Host: "sftp.example", Port: 22},
-		"2": {Kind: "sftp", Host: "sftp.example", Port: 2222},
-		"3": {Kind: "ftp", Host: "ftp.example", Port: 21},
-		"4": {Kind: "ftp", Host: "ftp.example", Port: 990},
-		"5": {Kind: "imap", Host: "imap.example", Port: 993},
-		"6": {Kind: "imap", Host: "imap.example", Port: 143},
+		"1": {Kind: "sftp", Host: "sftp.example", Port: 22, Security: "ssh", HostKey: "\n\n"},
+		"2": {Kind: "sftp", Host: "sftp.example", Port: 2222, Security: "ssh", HostKey: "\n\n"},
+		"3": {Kind: "ftp", Host: "ftp.example", Port: 21, Security: "explicit"},
+		"4": {Kind: "ftp", Host: "ftp.example", Port: 990, Security: "implicit"},
+		"5": {Kind: "imap", Host: "imap.example", Port: 993, Security: "implicit"},
+		"6": {Kind: "imap", Host: "imap.example", Port: 143, Security: "starttls"},
 		"7": {Kind: "webhook", Scheme: "https", Host: "erp.example", Port: 443},
 		"8": {Kind: "webhook", Scheme: "http", Host: "erp.example", Port: 8080},
 	}

@@ -216,11 +216,17 @@ export function describeEndpointSecrets(
     });
 
     it("refuses a malformed field or value without quoting the value", async () => {
-      const { call, secretsOf, sftp, admin, lines } = await setup();
+      const { app, call, secretsOf, sftp, admin, lines } = await setup();
       const tooLong = `${PASSWORD}${"x".repeat(16_384)}`;
       const long = await call("PUT", `${secretsOf(sftp.id)}/password`, admin, { value: tooLong });
       expect(long.statusCode).toBe(400);
       expect(long.body).not.toContain(PASSWORD);
+      // 6,000 characters, 18,000 bytes: what is sealed is bounded in bytes.
+      const wide = await call("PUT", `${secretsOf(sftp.id)}/password`, admin, {
+        value: `${PASSWORD}${"€".repeat(6_000)}`,
+      });
+      expect(wide.statusCode).toBe(400);
+      expect(wide.body).not.toContain(PASSWORD);
       const empty = await call("PUT", `${secretsOf(sftp.id)}/password`, admin, { value: "" });
       expect(empty.statusCode).toBe(400);
       const other = await call("PUT", `${secretsOf(sftp.id)}/password`, admin, {
@@ -234,8 +240,29 @@ export function describeEndpointSecrets(
       });
       expect(field.statusCode).toBe(400);
       expect(field.body).not.toContain(PASSWORD);
+      // A body that is not JSON, such as a password badly escaped in a shell: not quoted back.
+      const broken = await app.inject({
+        method: "PUT",
+        url: `${secretsOf(sftp.id)}/password`,
+        headers: { authorization: `Bearer ${admin}`, "content-type": "application/json" },
+        payload: `{"value": "${PASSWORD}"x}`,
+      });
+      expect(broken.statusCode).toBe(400);
+      expect(broken.body).not.toContain(PASSWORD);
       expect(lines.join("\n")).not.toContain(PASSWORD);
       expect((await call("GET", secretsOf(sftp.id), admin)).json().items).toEqual([]);
+    });
+
+    it("stores a secret of the largest size, whatever its characters", async () => {
+      const { call, secretsOf, sftp, admin, sealedValue } = await setup();
+      // 16,384 bytes, in two- and one-byte characters.
+      const largest = `${"é".repeat(8_000)}${"k".repeat(384)}`;
+      const stored = await call("PUT", `${secretsOf(sftp.id)}/privateKey`, admin, {
+        value: largest,
+      });
+      expect(stored.statusCode).toBe(200);
+      const sealed = (await sealedValue(sftp.id, "privateKey")) as string;
+      expect(open(KEYRING, secretContext(sftp.id, "privateKey"), sealed).reveal()).toBe(largest);
     });
 
     it("answers 503 and stores nothing without master keys", async () => {

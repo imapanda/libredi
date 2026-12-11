@@ -14,7 +14,8 @@ const FIELD_PATTERN = "[a-z][a-zA-Z0-9\\-]{0,31}";
 /**
  * The sealed secrets of one endpoint. Everyone who sees the page reads the list (field, key
  * and date, never a value); administrators store and remove. The value lives in the input only:
- * it is cleared as soon as the request is sent, and never kept in state, a query key or a URL.
+ * it is cleared as soon as the request is sent, and never kept in state, a query key, a URL or
+ * the mutation's variables (which React Query keeps after the request).
  */
 export function EndpointSecrets({
   environment,
@@ -32,6 +33,8 @@ export function EndpointSecrets({
   const id = useId();
   const heading = useRef<HTMLHeadingElement>(null);
   const value = useRef<HTMLInputElement>(null);
+  /** The value on its way to the api: taken by the request, then forgotten. */
+  const sending = useRef<string | undefined>(undefined);
   const [field, setField] = useState("password");
   const [done, setDone] = useState<string | undefined>(undefined);
   const key = ["endpoint-secrets", environment, endpoint.id];
@@ -43,13 +46,16 @@ export function EndpointSecrets({
     queryFn: () => api.listEndpointSecrets({ params }),
   });
   const save = useMutation({
-    mutationFn: (variables: { field: string; value: string }) =>
-      api.setEndpointSecret({
-        params: { ...params, field: variables.field },
-        body: { value: variables.value },
-      }),
-    onSuccess: async (_stored, variables) => {
-      setDone(t("endpointSecrets.saved", { field: variables.field }));
+    mutationFn: (name: string) => {
+      const secret = sending.current ?? "";
+      sending.current = undefined;
+      return api.setEndpointSecret({
+        params: { ...params, field: name },
+        body: { value: secret },
+      });
+    },
+    onSuccess: async (_stored, name) => {
+      setDone(t("endpointSecrets.saved", { field: name }));
       await queryClient.invalidateQueries({ queryKey: key });
     },
   });
@@ -70,12 +76,12 @@ export function EndpointSecrets({
     event.preventDefault();
     const input = value.current;
     if (input === null) return;
-    const secret = input.value;
+    sending.current = input.value;
     // Cleared at once, whatever the answer: the value is never kept after it is sent.
     input.value = "";
     setDone(undefined);
     remove.reset();
-    save.mutate({ field, value: secret });
+    save.mutate(field);
   };
 
   return (

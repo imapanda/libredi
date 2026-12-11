@@ -12,8 +12,8 @@ import type { ConfigurationService } from "./service.ts";
 
 /** The setting a secret fills, such as `password`, `privateKey` or `secret`. */
 export const SECRET_FIELD = /^[a-z][a-zA-Z0-9-]{0,31}$/;
-/** Long enough for a private key file. */
-export const SECRET_MAX_LENGTH = 16_384;
+/** In bytes of UTF-8: long enough for a private key file. */
+export const SECRET_MAX_BYTES = 16_384;
 
 /** What is known of a stored secret: never its value. */
 export interface EndpointSecretInfo {
@@ -123,6 +123,9 @@ export class EndpointSecretService {
     value: string,
   ): Promise<{ endpointName: string; info: EndpointSecretInfo }> {
     if (!SECRET_FIELD.test(field)) throw new RangeError(`not a secret field: ${field}`);
+    if (value.length === 0 || Buffer.byteLength(value, "utf8") > SECRET_MAX_BYTES) {
+      throw new RangeError(`a secret is 1 to ${SECRET_MAX_BYTES} bytes in UTF-8`);
+    }
     const endpoint = await this.#configuration.getEndpoint(environment, endpointId);
     if (this.#keyring === undefined) {
       throw new EndpointSecretsUnavailable(

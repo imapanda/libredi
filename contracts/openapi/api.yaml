@@ -456,6 +456,9 @@ paths:
       operationId: deleteEndpointSecret
       tags: [configuration]
       summary: Remove a secret of an endpoint
+      description: |
+        The connectors stop at their next start-up if their configuration still names it: remove a
+        secret once no setting names it.
       x-libredi-role: admin
       parameters:
         - name: environment
@@ -499,7 +502,8 @@ paths:
         secret they may not read for a test, a variable neither their endpoints use nor with a
         prefix of `connectionTest.allowedEnvPrefixes`, a file outside `connectionTest.allowedDirs`,
         or a stored secret (`{"stored": "<field>"}`, #397) of an endpoint their configuration does
-        not have or sends elsewhere: a stored secret only goes where their configuration sends it.
+        not have or reaches another way (host, port, user, TLS mode, CA, SSH host key): a stored
+        secret only goes where, and as, their configuration sends it.
         When the connectors cannot be reached, answer late (12 seconds), or are not configured for
         it: 503.
       x-libredi-role: operator
@@ -1692,7 +1696,9 @@ components:
           type: string
           minLength: 1
           maxLength: 16384
-          description: The secret, such as a password or a private key file. Never returned.
+          description: |
+            The secret, such as a password or a private key file: at most 16,384 bytes in UTF-8.
+            Never returned.
     Mapping:
       type: object
       required: [id, name, latestVersion, createdAt]

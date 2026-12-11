@@ -278,9 +278,11 @@ read it back; only the connectors open a value, when they start.
   1. Put the new key first and keep the old ones after it:
      `LIBREDI_MASTER_KEYS=2030-12:<new>,2030-06:<old>`. Values sealed before still open.
   2. Restart the services that use them: `docker compose up --detach api connectors`.
-  3. Seal every stored value again under the new key:
-     `docker compose run --rm connectors rewrap-secrets`. It says how many it rewrapped, and
-     names any that does not open (exit code 1); a value an admin changed meanwhile is kept.
+  3. Seal every stored value again under the new key, with the connectors' own configuration
+     (the `CONNECTORS_CONFIG` and its file that your Compose override gives the service, for its
+     `database`): `docker compose run --rm connectors rewrap-secrets`. It says how many it
+     rewrapped, and names any that does not open (exit code 1); a value an admin changed
+     meanwhile is kept, already under the new key. Run it again until it rewraps nothing.
   4. Check that no value names the old key: the *Secrets* panel (or
      `GET .../endpoints/<id>/secrets`) gives the key of each. Then remove the old key from
      `LIBREDI_MASTER_KEYS` and restart again.
@@ -288,7 +290,9 @@ read it back; only the connectors open a value, when they start.
   secrets. Keep them apart from the backups, as safely. A lost key means storing every secret
   again.
 - **Without keys** the api answers 503 to storing a secret, and the connectors stop at start-up
-  if an endpoint names a stored secret.
+  if an endpoint names a stored secret. So do they when an endpoint of their configuration names a
+  secret that was never stored or was removed: store it before naming it, and remove a secret
+  only once the configuration no longer names it.
 
 ## Comparing with the provider during the pilot
 

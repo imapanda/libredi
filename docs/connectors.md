@@ -66,6 +66,8 @@ configuration, the endpoint names it with `{"stored": "<field>"}` where it would
 
 - The field (`password`, `privateKey`, `secret`) is the one the console stored, and the
   secret is the one sealed for this endpoint id: a value copied to another endpoint does not open.
+  Any stored field of the endpoint may fill any of its secret settings: what binds a secret is
+  its endpoint, and so its destination.
 - Only endpoints may have one. `database`, `intake.token` and `sftpGateway.password` stay `env` or
   `file`: they are what opens the stored ones. The configuration also needs `database`, and
   the service `LIBREDI_MASTER_KEYS` (`id:base64key` pairs, the first one current), the same
@@ -272,8 +274,10 @@ no value is ever logged.
 A stored secret (`{"stored": "password"}`) lets the console test an endpoint without ever
 seeing its password, but a request must not be able to send it elsewhere. It is opened only if
 the request has an `endpointId` and the connectors' configuration has an endpoint with that `id`,
-and only if the request's destination is that endpoint's: the same kind, and the same host
-and port (for a webhook, the same scheme too). Anything else is a 400 with the same generic
+and only if the request reaches that endpoint the way the configuration does: the same kind,
+host (ASCII, case and a final dot aside) and port, the same user, the same TLS mode and CA file,
+and for SFTP the same pinned host key settings (for a webhook, the same scheme too), so that a
+request cannot turn TLS off or pin another key. Anything else is a 400 with the same generic
 text, so a caller cannot send a stored password to a server of its choice, nor learn which
 endpoints and fields exist. A secret that is not stored for that field, or does not open, is the
 step `authentication` failing with `SECRET_UNAVAILABLE`. Without `LIBREDI_MASTER_KEYS` and

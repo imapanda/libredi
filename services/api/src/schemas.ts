@@ -175,7 +175,16 @@ export const EndpointSecret = z.strictObject({
   updatedAt: DateTime,
 });
 export const EndpointSecretList = list(EndpointSecret);
-export const NewEndpointSecret = z.strictObject({ value: z.string().min(1).max(16_384) });
+export const NewEndpointSecret = z.strictObject({
+  value: z
+    .string()
+    .min(1)
+    .max(16_384)
+    // What is sealed is the UTF-8 bytes, and what is stored is bounded.
+    .refine((value) => Buffer.byteLength(value, "utf8") <= 16_384, {
+      message: "The secret is longer than 16384 bytes in UTF-8.",
+    }),
+});
 
 export const Mapping = z.strictObject({
   id: z.string(),

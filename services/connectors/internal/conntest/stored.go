@@ -19,19 +19,75 @@ type Opener interface {
 	Open(ctx context.Context, endpointID, field string) ([]byte, error)
 }
 
-// Destination is where an endpoint connects: the only place a stored secret may be sent.
+// Destination is where an endpoint connects, and how: the only place, account and protection
+// a stored secret may be sent with. A request that changes any of them (another user, TLS
+// turned off, another CA, another pinned host key) is refused.
 type Destination struct {
-	Kind string // sftp, ftp, imap or webhook
+	Kind string // sftp, ftp, imap, smtp or webhook
 	// Scheme is the URL scheme of a webhook.
 	Scheme string
 	Host   string
 	Port   int
+	User   string
+	// Security is the effective protection: "ssh", or the TLS mode with its default applied.
+	Security string
+	CAFile   string
+	// HostKey is what pins the SSH host key: fingerprint, known hosts file and algorithms.
+	HostKey string
 }
 
-// same reports whether two destinations are the same place.
+// asciiHost is a host name for comparison: ASCII letters in lower case, without a final
+// dot; false for a name with other characters, which Unicode case folding could make look
+// like another (the Kelvin sign and "k").
+func asciiHost(host string) (string, bool) {
+	host = strings.TrimSuffix(host, ".")
+	for i := range len(host) {
+		if host[i] >= 0x80 {
+			return "", false
+		}
+	}
+	return strings.ToLower(host), host != ""
+}
+
+// same reports whether two destinations are the same place, reached the same way.
 func (d Destination) same(o Destination) bool {
-	return d.Kind == o.Kind && d.Scheme == o.Scheme && d.Port == o.Port &&
-		strings.EqualFold(strings.TrimSuffix(d.Host, "."), strings.TrimSuffix(o.Host, "."))
+	a, okA := asciiHost(d.Host)
+	b, okB := asciiHost(o.Host)
+	return okA && okB && a == b && d.Kind == o.Kind && d.Scheme == o.Scheme && d.Port == o.Port &&
+		d.User == o.User && d.Security == o.Security && d.CAFile == o.CAFile && d.HostKey == o.HostKey
+}
+
+func sftpDestination(c remote.SFTPConfig) Destination {
+	return Destination{Kind: service.KindSFTP, Host: c.Host, Port: sftpPort(c.Port), User: c.User,
+		Security: "ssh", HostKey: strings.Join([]string{c.HostKeyFingerprint, c.KnownHostsFile,
+			strings.Join(c.HostKeyAlgorithms, ",")}, "\n")}
+}
+
+func ftpDestination(c remote.FTPConfig) Destination {
+	security := c.TLS
+	if security == "" {
+		security = remote.FTPExplicitTLS
+	}
+	return Destination{Kind: service.KindFTP, Host: c.Host, Port: ftpPort(c.Port, c.TLS), User: c.User,
+		Security: security, CAFile: c.CAFile}
+}
+
+func imapDestination(s email.Server) Destination {
+	security := s.TLS
+	if security == "" {
+		security = email.TLSImplicit
+	}
+	return Destination{Kind: service.KindIMAP, Host: s.Host, Port: imapPort(s.Port, s.TLS), User: s.User,
+		Security: security, CAFile: s.CAFile}
+}
+
+func smtpDestination(s email.Server) Destination {
+	security := s.TLS
+	if security == "" {
+		security = email.TLSStartTLS
+	}
+	return Destination{Kind: service.KindSMTP, Host: s.Host, Port: s.Port, User: s.User,
+		Security: security, CAFile: s.CAFile}
 }
 
 func sftpPort(port int) int {
@@ -84,13 +140,13 @@ func DestinationsFrom(cfg *service.Config) map[string]Destination {
 		}
 		switch {
 		case e.SFTP != nil:
-			out[e.ID] = Destination{Kind: service.KindSFTP, Host: e.SFTP.Host, Port: sftpPort(e.SFTP.Port)}
+			out[e.ID] = sftpDestination(*e.SFTP)
 		case e.FTP != nil:
-			out[e.ID] = Destination{Kind: service.KindFTP, Host: e.FTP.Host, Port: ftpPort(e.FTP.Port, e.FTP.TLS)}
+			out[e.ID] = ftpDestination(*e.FTP)
 		case e.IMAP != nil:
-			out[e.ID] = Destination{Kind: service.KindIMAP, Host: e.IMAP.Host, Port: imapPort(e.IMAP.Port, e.IMAP.TLS)}
+			out[e.ID] = imapDestination(e.IMAP.Server)
 		case e.SMTP != nil:
-			out[e.ID] = Destination{Kind: service.KindSMTP, Host: e.SMTP.Host, Port: e.SMTP.Port}
+			out[e.ID] = smtpDestination(e.SMTP.Server)
 		case e.Webhook != nil:
 			if d, ok := webhookDestination(e.Webhook.URL); ok {
 				out[e.ID] = d

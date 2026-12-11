@@ -412,7 +412,7 @@ export const fr: Messages = {
   "endpoints.secretsLabel": "Secrets scellés de «\u00A0{name}\u00A0»",
   "endpointSecrets.title": "Secrets scellés de «\u00A0{name}\u00A0»",
   "endpointSecrets.hint":
-    'Un secret est scellé dès qu’il est enregistré et n’est plus jamais affiché. Nommez-le dans les paramètres ainsi\u00A0: {"stored": "<champ>"}\u00A0; les connecteurs le lisent au redémarrage.',
+    'Un secret est scellé dès qu’il est enregistré et n’est plus jamais affiché. Nommez-le dans les paramètres ainsi\u00A0: {"stored": "<champ>"}\u00A0; les connecteurs le lisent au redémarrage, et ne démarrent pas s’il manque un secret qu’ils nomment\u00A0: n’en supprimez un qu’une fois qu’aucun paramètre ne le nomme.',
   "endpointSecrets.loading": "Chargement des secrets…",
   "endpointSecrets.error": "Les secrets n’ont pas pu être chargés.",
   "endpointSecrets.empty": "Aucun secret n’est enregistré pour ce point d’échange.",
