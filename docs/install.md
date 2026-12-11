@@ -136,7 +136,8 @@ does.
 - **E-mail and staging**: `--email` writes `tls-extra.caddy` and points `LIBREDI_TLS_EXTRA` to it.
   While you test, add `acme_ca https://acme-staging-v02.api.letsencrypt.org/directory` to that file
   (the staging authority has no rate limit, and browsers do not trust it), then
-  `docker compose up --detach --wait proxy-tls`; remove the line when it works.
+  `docker compose restart proxy-tls` (Caddy reads its files when it starts); remove the line when it
+  works.
 - **HSTS** (`Strict-Transport-Security`) is sent for a real domain, for a year
   (`LIBREDI_HSTS_MAX_AGE` in `.env`), and never for `localhost`, where it would apply to every local
   server of the same name. A browser keeps it until `max-age` runs out: before giving a domain up,
@@ -303,14 +304,14 @@ step 7), and their files on the machine, which the worker reads. Copy the folder
 `config/flows/<folder>`, and add a `deliver.yaml` that names the connectors endpoint of the
 results. Then map the id the api gave the flow to its folder in `.env`, put the
 [registries](#the-edifact-registry) of your EDIFACT directories in `config/registries/`, and
-restart the worker. The registries are built with the command line, on a workstation with Node.js
-(`libredi registry build --out <folder>`): copy the `.json` files it writes into
-`config/registries/`.
+restart the worker (it reads them when it starts). The registries are built with the command line,
+on a workstation with Node.js (`libredi registry build --out <folder>`): copy the `.json` files it
+writes into `config/registries/`.
 
 ```bash
 cp -r ~/retail-orders config/flows/retail-orders        # your flow's folder
 printf 'endpoint: erp-orders\n' >config/flows/retail-orders/deliver.yaml
-echo "LIBREDI_FLOW_FOLDERS=1=retail-orders" >>.env       # the flow's id from the api
+sed -i 's/^LIBREDI_FLOW_FOLDERS=.*/LIBREDI_FLOW_FOLDERS=1=retail-orders/' .env   # the flow's id
 docker compose up --detach --wait worker
 ```
 
@@ -332,8 +333,9 @@ A message that stops at `failed` says why on its page; [troubleshooting](trouble
 
 Every transport is an endpoint of `config/connectors/connectors.json`, with its secrets in files of
 `config/secrets/`, and the same name as an endpoint of the api: [connectors](connectors.md) has
-every setting. After a change, `docker compose up --detach --wait connectors`; they refuse to start
-with a list of what is wrong.
+every setting. After a change, `docker compose restart connectors` (they read the file when they
+start), then `docker compose logs --tail 20 connectors`: they refuse to start with a list of what is
+wrong.
 
 - **A partner's own SFTP or FTP server**, polled for its files and pushed the results:
   `"kind": "sftp"` with the fingerprint of its host key (`hostKeyFingerprint`), which is required,
