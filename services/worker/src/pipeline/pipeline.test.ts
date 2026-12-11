@@ -240,9 +240,7 @@ describe("the pipeline of the worker", () => {
     expect(bytes).toBeLessThanOrEqual(12_000);
     // Room for a few issues all the same, the first ones, in order.
     expect(error.issues.length).toBeGreaterThan(0);
-    expect(error.issues.map((issue) => issue.offset)).toEqual(
-      error.issues.map((_, i) => i),
-    );
+    expect(error.issues.map((issue) => issue.offset)).toEqual(error.issues.map((_, i) => i));
     expect(error.issueCount).toBe(20);
   });
 
