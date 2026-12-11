@@ -25,7 +25,7 @@ cleanup() {
   if [ "$status" -ne 0 ]; then
     docker logs --tail 30 "$name-proxy" >&2 2>&1 || true
   fi
-  docker rm --force "$name-proxy" "$name-tls" "$name-services" "$name-web" >/dev/null 2>&1 || true
+  docker rm --force "$name-proxy" "$name-tls" "$name-services" "$name-mcp" "$name-web" >/dev/null 2>&1 || true
   docker network rm "$name" >/dev/null 2>&1 || true
   rm -rf "$work"
   exit "$status"
@@ -46,10 +46,13 @@ if [ -z "${PROXY_IMAGE:-}" ]; then
 fi
 docker network create "$name" >/dev/null
 
-# The services: api and mcp answer JSON with no policy of their own; web sends its own, as the
-# console does (services/web/server/static.ts).
-docker run --detach --name "$name-services" --network "$name" \
-  --network-alias api --network-alias mcp --entrypoint caddy "$image" \
+# The services: api answers with the X-Forwarded-For it receives and mcp with JSON, neither with a
+# policy of its own; web sends its own, as the console does (services/web/server/static.ts).
+docker run --detach --name "$name-services" --network "$name" --network-alias api \
+  --entrypoint caddy "$image" \
+  respond --listen :8080 '{http.request.header.X-Forwarded-For}' >/dev/null
+docker run --detach --name "$name-mcp" --network "$name" --network-alias mcp \
+  --entrypoint caddy "$image" \
   respond --listen :8080 --header 'Content-Type: application/json' '{"service":"stub"}' >/dev/null
 docker run --detach --name "$name-web" --network "$name" --network-alias web \
   --entrypoint caddy "$image" \
@@ -122,6 +125,12 @@ jq -e '.status == 413' "$work/413.json" >/dev/null || fail "the 413 problem has 
 # Requests per client address: the address the front gives, read from the right of
 # X-Forwarded-For. The requests above came from the address of the front itself, with a budget
 # of their own.
+# The api gets the address the proxy found, not the chain: it counts by it too.
+forwarded=$(curl --silent --max-time 5 --header "X-Forwarded-For: 198.51.100.9, 203.0.113.9" \
+  "$base/api/healthz")
+[ "$forwarded" = 203.0.113.9 ] ||
+  fail "the api received X-Forwarded-For \"$forwarded\", not the client address 203.0.113.9"
+
 client=203.0.113.7
 for n in $(seq 1 20); do
   code=$(status --header "X-Forwarded-For: $client" "$base/api/healthz") || code="no answer"

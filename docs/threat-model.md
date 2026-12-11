@@ -97,7 +97,7 @@ On `main`:
   HTTP to HTTPS; it is bound to `127.0.0.1` unless the operator says otherwise, and sends HSTS for
   a real domain, never for `localhost` (#396).
 - **Limits ahead of the api** (#396): the proxy limits requests per client address (IPv6 per
-  /64), the time to send headers, a body or nothing (idle), and the size of headers and bodies;
+  /56), the time to send headers, a body or nothing (idle), and the size of headers and bodies;
   the api limits requests per address and per checked token, the time each route takes, and the
   time of each SQL statement. `scripts/check-proxy.sh` checks the proxy's in CI, and
   `docs/operations.md` lists what to check before exposing the stack.
@@ -189,8 +189,8 @@ gap with the issue that tracks it. A row without a gap has none known today.
 | S | A web page reaches the local stack through DNS rebinding | Host allow-list, HTTP 421; `Origin` check of the MCP server (#334) | |
 | T, E | A known vulnerability of the proxy image | Built from Caddy's sources, pinned, scanned in CI (#346) | |
 | I | TLS is missing or weak once exposed | Loopback only by default; the `tls` profile (#309); Caddy's TLS 1.2 and 1.3 only; HSTS for a real domain, a year, no `includeSubDomains` (#396) | Run the checks of `docs/operations.md` on the pilot's domain |
-| D | Floods of requests or slow clients | Requests per client address at the proxy (counted from the right of `X-Forwarded-For`, only from trusted fronts), timeouts for headers, bodies and idle connections, sizes of headers and bodies (#396); requests per address and per token in the api; container limits (#306) | Connections at once from one address are not limited |
-| D | The proxy's own memory fills up | Counters per address only, never per token (a header anyone can make up), no metric per address, forgotten after their window (#396); 128 MiB limit (#306) | |
+| D | Floods of requests or slow clients | Requests per client address at the proxy (counted from the right of `X-Forwarded-For`, only from trusted fronts, then passed alone to the api), timeouts for headers, bodies and idle connections, sizes of headers and bodies (#396); requests per address and per token in the api; container limits (#306) | Connections at once from one address are not limited |
+| D | The proxy's own memory fills up | Counters per address only, never per token (a header anyone can make up), IPv6 per /56, no metric per address, forgotten within 10 s; 256 MiB, logs rotated (#396) | A flood from more addresses than that (a botnet) needs a front with DDoS protection |
 | E | A route exposes an internal service | Only `/api/*` and `/mcp/*` are routed; a test checks the routes | |
 
 ### `sftp-gateway`, `as2-gateway`, `connectors` (partner transports)

@@ -16,6 +16,9 @@
 		lb_try_interval 250ms
 		fail_duration 10s
 		max_fails 3
+		# The service counts requests by the client address this proxy found, not by the chain the
+		# client or a front may have sent (the api believes this proxy, on the private network).
+		header_up X-Forwarded-For {client_ip}
 		transport http {
 			dial_timeout 3s
 			# Idle connections to a service are dropped after 3 s, before the 5 s after which the
@@ -42,25 +45,27 @@
 }
 
 (libredi) {
-	# Requests per client address (#396), on every path and host name, before anything else:
+	# Requests per client address (#396), on every path and host name, before the routes:
 	# LIBREDI_PROXY_RATE_EVENTS within LIBREDI_PROXY_RATE_WINDOW, then 429 with Retry-After. IPv6
-	# addresses count by /64, the block one machine usually has. There is no limit per token here:
-	# it would count by a header anyone can make up, and every made-up token would take memory. The
-	# api limits each token once it has checked it.
+	# addresses count by /56, the block one customer site usually has, so that a /48 is 256
+	# counters and not 65,536. There is no limit per token here: it would count by a header anyone
+	# can make up, and every made-up token would take memory. The api limits each token once it
+	# has checked it.
 	rate_limit {
 		zone per_address {
 			key {client_ip}
 			events {$LIBREDI_PROXY_RATE_EVENTS:100}
 			window {$LIBREDI_PROXY_RATE_WINDOW:5s}
-			ipv6_prefix 64
+			ipv6_prefix 56
 		}
 		# Otherwise the module keeps metrics per key, that is per client address: memory that grows
 		# with every new client, for metrics that nothing reads (the admin endpoint is off).
 		disable_metrics
 		# Each refusal is logged with the client address it counted, not only the connection's.
 		log_key
-		# The addresses whose window is over are forgotten this often.
-		sweep_interval 15s
+		# The addresses whose window is over are forgotten this often. Each address holds a counter
+		# of LIBREDI_PROXY_RATE_EVENTS times 24 bytes (2.4 KiB by default) until then.
+		sweep_interval 5s
 	}
 
 	# An error of the proxy itself (a limit, a service that does not answer) is a problem document

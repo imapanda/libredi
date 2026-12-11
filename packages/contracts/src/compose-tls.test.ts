@@ -146,6 +146,8 @@ describe("the Caddyfiles", () => {
   it("believe X-Forwarded-For only on the plain proxy, read from the right", () => {
     expect(globalOf(plainFile)).toContain("trusted_proxies_strict");
     expect(tlsFile).not.toMatch(/trusted_proxies/);
+    // The services behind count by the address the proxy found, and by nothing a client wrote.
+    expect(routes).toContain("header_up X-Forwarded-For {client_ip}");
   });
 
   it("limit requests per client address, never per token, and keep no metric per address", () => {

@@ -43,12 +43,20 @@ openssl s_client -connect edi.example.org:443 -tls1_1 </dev/null           # mus
   for `localhost`, and without `includeSubDomains` or `preload`: the other names of your domain are
   not Libredi's to decide. Once a browser has seen it, it refuses plain HTTP for that name until
   `max-age` runs out: send `LIBREDI_HSTS_MAX_AGE=0` for a while before you give a domain up.
-- **Who the client is.** The proxy counts requests by client address. The `tls` profile takes the
-  address of the connection. The plain proxy is behind your own front (a tunnel, a reverse proxy):
-  it believes the `X-Forwarded-For` of the proxies in `LIBREDI_TRUSTED_PROXIES` (by default the
-  private ranges, which include a front on the same machine), read from the right, so a client
-  cannot pick its address by sending the header itself. If your front is elsewhere, list its
-  addresses there, or every client counts as the front.
+- **Who the client is.** The proxy counts requests by client address, and passes that address,
+  alone, to the api in `X-Forwarded-For`. The `tls` profile takes the address of the connection.
+  The plain proxy is behind your own front (a tunnel, a reverse proxy): it believes the
+  `X-Forwarded-For` of the proxies in `LIBREDI_TRUSTED_PROXIES` (by default the private ranges,
+  which include a front on the same machine), read from the right, so a client cannot pick its
+  address by writing the header itself. **Your front must add the client's address to
+  `X-Forwarded-For`** (Cloudflare Tunnel, nginx with `$proxy_add_x_forwarded_for` and Caddy do):
+  one that passes the client's header on untouched lets the client choose its address, and one
+  that sends none makes every client count as the front. If the front is not on this machine,
+  list its addresses in `LIBREDI_TRUSTED_PROXIES`. Check it: `docker compose logs proxy` shows
+  the address of each refused request (`key`), which must be the client's.
+- **IPv6 clients of the `tls` profile**: Docker hides their address unless it routes IPv6 itself
+  (`ip6tables`); without that, every IPv6 client counts as one, the gateway of the Compose network.
+  Check the `key` of a refusal, or publish the profile on IPv4 only.
 - **Security headers** on every answer: `X-Content-Type-Options`, `Referrer-Policy`,
   `X-Frame-Options`, `Cross-Origin-Opener-Policy`, `Cross-Origin-Resource-Policy`,
   `Permissions-Policy`, no `Server`; a `Content-Security-Policy` that lets nothing run on the JSON
@@ -59,7 +67,7 @@ The limits, each set in `.env` (empty: the default). A refused request gets a pr
 
 | Setting | Default | What it limits |
 | --- | --- | --- |
-| `LIBREDI_PROXY_RATE_EVENTS`, `_WINDOW` | `100`, `5s` | Requests per client address at the proxy (IPv6: per /64), every path; then 429 with `Retry-After` |
+| `LIBREDI_PROXY_RATE_EVENTS`, `_WINDOW` | `100`, `5s` | Requests per client address at the proxy (IPv6: per /56), every path; then 429 with `Retry-After` |
 | `LIBREDI_PROXY_HEADER_TIMEOUT` | `10s` | Sending the headers (slowloris) |
 | `LIBREDI_PROXY_BODY_TIMEOUT` | `30s` | Sending the whole request: 50 MiB needs about 14 Mbit/s |
 | `LIBREDI_PROXY_WRITE_TIMEOUT` | `3m` | Answering, including a client that reads slowly |
@@ -73,8 +81,11 @@ The limits, each set in `.env` (empty: the default). A refused request gets a pr
 | `LIBREDI_API_ROUTE_TIMEOUT_MS` | `30000` | Answering, once the request is in: 503 beyond (120 s for a promotion and a mapping run); also the longest SQL statement |
 
 A token is limited only once the api has checked it, never at the proxy: a limit there would count
-by a header anyone can make up, and every made-up token would take memory. The proxy logs each
-refusal (`docker compose logs proxy | grep "rate limit exceeded"`, with the address), and the api
+by a header anyone can make up, and every made-up token would take memory. Each address the proxy
+counts takes about 2.5 KiB for ten seconds (more with a larger `LIBREDI_PROXY_RATE_EVENTS`): its
+256 MiB hold tens of thousands of addresses at once. The proxy logs each refusal
+(`docker compose logs proxy | grep "rate limit exceeded"`, with the address as `key`; the log is
+rotated at 5 files of 10 MB), and the api
 each route that ran out of time (`"msg":"route timed out"`, with the route). A route that ran out of
 time is not cancelled: a change it asked for may still complete, so check before retrying it. What
 is not limited yet: the number of connections at once from one address.

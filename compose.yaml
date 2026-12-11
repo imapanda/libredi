@@ -218,10 +218,18 @@ services:
     cap_drop: [ALL]
     cap_add: [NET_BIND_SERVICE]
     security_opt: ["no-new-privileges:true"]
-    mem_limit: 128m
-    memswap_limit: 128m
+    # The counters of the rate limit take about 2.5 KiB per client address for 10 s: room for
+    # tens of thousands of addresses at once.
+    mem_limit: 256m
+    memswap_limit: 256m
     cpus: 0.5
     pids_limit: 128
+    # It logs every request it refuses: under a flood, the log must not fill the disk.
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "5"
     ports:
       - "127.0.0.1:${LIBREDI_PORT:-8080}:80"
     volumes:
@@ -270,10 +278,18 @@ services:
     cap_drop: [ALL]
     cap_add: [NET_BIND_SERVICE]
     security_opt: ["no-new-privileges:true"]
-    mem_limit: 128m
-    memswap_limit: 128m
+    # The counters of the rate limit take about 2.5 KiB per client address for 10 s: room for
+    # tens of thousands of addresses at once.
+    mem_limit: 256m
+    memswap_limit: 256m
     cpus: 0.5
     pids_limit: 128
+    # It logs every request it refuses: under a flood, the log must not fill the disk.
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "5"
     ports:
       - "${LIBREDI_TLS_BIND:-127.0.0.1}:80:80"
       - "${LIBREDI_TLS_BIND:-127.0.0.1}:443:443"

@@ -531,6 +531,13 @@ export async function postgresStorage(
       ? {}
       : { idle_in_transaction_session_timeout: options.idleInTransactionTimeoutMs }),
   });
+  // A session that PostgreSQL ends (one of the timeouts above, a restart) emits "error" on its
+  // client, or on the pool when the client is idle. Unheard, the event would stop the process; the
+  // query that used the client fails on its own, and the pool drops a client that is broken.
+  pool.on("error", () => {});
+  pool.on("connect", (client) => {
+    client.on("error", () => {});
+  });
   return {
     tokens: new PgTokens(pool),
     messages: new PgMessageRepository(pool),
