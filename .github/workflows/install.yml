@@ -1,0 +1,69 @@
+# Installs Libredi with scripts/install.sh on a fresh machine, on amd64 and arm64: a throw-away
+# Docker-in-Docker container with Docker Engine and Compose only (scripts/test-install.sh). It
+# checks that the stack starts healthy, that the first admin token works, that a second run changes
+# nothing, that a dry run changes nothing, and that no password or token is printed.
+#
+# - Pull requests that touch the install, and every Monday: this commit, its images built from the
+#   sources (about fifteen minutes). Not part of `CI result`.
+# - By hand, with a version: that release, from its download and its published images, as a user
+#   would install it.
+# See docs/ci-cd.md and docs/install.md.
+name: Install
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/install.yml"
+      - ".env.example"
+      - "compose.yaml"
+      - "compose.images.yaml"
+      - "infra/caddy/Caddyfile*"
+      - "infra/caddy/routes.caddy"
+      - "scripts/init-env.sh"
+      - "scripts/install.sh"
+      - "scripts/test-install.sh"
+  schedule:
+    - cron: "37 4 * * 1" # Mondays 04:37 UTC
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "A release to install from its download and published images (vX.Y.Z); empty: this commit, built"
+        required: false
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  install:
+    name: Install (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: read # to pull the published images while a package is still private
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install on a fresh machine, twice, and check it
+        env:
+          VERSION: ${{ inputs.version }}
+          GHCR_TOKEN: ${{ inputs.version != '' && secrets.GITHUB_TOKEN || '' }}
+        run: |
+          if [ -n "$VERSION" ]; then
+            GHCR_USER=$GITHUB_ACTOR scripts/test-install.sh --version "$VERSION"
+          else
+            scripts/test-install.sh
+          fi
