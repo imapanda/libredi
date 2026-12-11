@@ -84,9 +84,6 @@ const (
 // for bad credentials, 400 for a malformed request, 413 for a file over MaxSize, 422 when
 // the intake rejects the upload, and 503 when it fails (SFTPGo keeps the file).
 func (h *Hook) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	rc := http.NewResponseController(w)
-	_ = rc.SetReadDeadline(time.Now().Add(HookTimeout))
-	_ = rc.SetWriteDeadline(time.Now().Add(HookTimeout))
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
 		problem(w, http.StatusMethodNotAllowed)
@@ -107,13 +104,24 @@ func (h *Hook) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		h.slots = make(chan struct{}, n)
 	})
+	// A slot, for as long as SFTPGo waits: a request that gets none is sent again by the sweeper.
+	wait := time.NewTimer(HookTimeout)
+	defer wait.Stop()
 	select {
 	case h.slots <- struct{}{}:
 		defer func() { <-h.slots }()
 	case <-r.Context().Done():
-		problem(w, http.StatusServiceUnavailable) // SFTPGo gave up: the sweeper sends it again
+		problem(w, http.StatusServiceUnavailable)
+		return
+	case <-wait.C:
+		w.Header().Set("Retry-After", "60")
+		problem(w, http.StatusServiceUnavailable)
 		return
 	}
+	// The time to read the upload and answer starts with the slot, not with the request.
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Now().Add(HookTimeout))
+	_ = rc.SetWriteDeadline(time.Now().Add(HookTimeout))
 	limit := h.MaxSize
 	if limit <= 0 {
 		limit = 50 << 20
@@ -160,9 +168,12 @@ func (h *Hook) readUpload(ctx context.Context, body io.Reader, contentType strin
 		}
 		switch part.FormName() {
 		case FieldUser, FieldPath:
-			v, err := io.ReadAll(io.LimitReader(part, 4096))
+			v, err := io.ReadAll(io.LimitReader(part, 4097))
 			if err != nil {
 				return Upload{}, statusOf(err)
+			}
+			if len(v) > 4096 {
+				return Upload{}, http.StatusBadRequest // a name, not a file
 			}
 			if part.FormName() == FieldUser {
 				u.User = string(v)
@@ -170,8 +181,10 @@ func (h *Hook) readUpload(ctx context.Context, body io.Reader, contentType strin
 				u.Path = string(v)
 			}
 		case FieldFile:
-			if gotFile {
-				return Upload{}, http.StatusBadRequest // one file per upload
+			// One file, after the user and the path, as SFTPGo sends them: nothing is archived
+			// for a request that is refused anyway.
+			if gotFile || u.User == "" || u.Path == "" {
+				return Upload{}, http.StatusBadRequest
 			}
 			ref, size, err := h.Archive.Put(ctx, archive.AtMost(part, limit))
 			switch {

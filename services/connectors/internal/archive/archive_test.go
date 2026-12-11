@@ -3,6 +3,7 @@ package archive
 import (
 	"errors"
 	"io"
+	"math"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -61,4 +62,17 @@ func (c *countingReader) Read(p []byte) (int, error) {
 	clear(p)
 	c.n += int64(len(p))
 	return len(p), nil
+}
+
+// A size a hostile server lists can be negative, or the largest there is.
+func TestAtMostTakesAnyLimit(t *testing.T) {
+	if n, err := io.Copy(io.Discard, AtMost(strings.NewReader("x"), -5)); !errors.Is(err, ErrTooLarge) || n > 1 {
+		t.Fatalf("a negative limit: %d, %v; want nothing taken", n, err)
+	}
+	if n, err := io.Copy(io.Discard, AtMost(strings.NewReader("abc"), math.MaxInt64)); err != nil || n != 3 {
+		t.Fatalf("the largest limit: %d, %v", n, err)
+	}
+	if n, err := io.Copy(io.Discard, AtMost(strings.NewReader(""), 0)); err != nil || n != 0 {
+		t.Fatalf("an empty file at a limit of 0: %d, %v", n, err)
+	}
 }

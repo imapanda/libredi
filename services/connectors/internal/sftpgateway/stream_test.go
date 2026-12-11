@@ -135,3 +135,41 @@ func TestHookHandlesAtMostMaxConcurrentUploads(t *testing.T) {
 		t.Fatalf("the first upload got %d", code)
 	}
 }
+
+// A file sent before the user and the path, or a field longer than a name, is refused before
+// anything is archived.
+func TestHookArchivesNothingForARequestItRefuses(t *testing.T) {
+	root := t.TempDir()
+	h := &Hook{Archive: &archive.Filesystem{Root: root}, Username: "sftpgo", Password: []byte("secret"),
+		Intake: intakeFunc(func(context.Context, Upload) (string, error) { return "msg-1", nil })}
+	for name, fields := range map[string][][2]string{
+		"the file first":  {{FieldFile, "UNB'"}, {FieldUser, "retail"}, {FieldPath, "/in/a.edi"}},
+		"two files":       {{FieldUser, "retail"}, {FieldPath, "/in/a.edi"}, {FieldFile, "UNB'"}, {FieldFile, "UNB'"}},
+		"a path too long": {{FieldUser, "retail"}, {FieldPath, "/in/" + string(bytes.Repeat([]byte("a"), 5000))}, {FieldFile, "UNB'"}},
+	} {
+		var body bytes.Buffer
+		mw := multipart.NewWriter(&body)
+		for _, f := range fields {
+			if f[0] == FieldFile {
+				fw, _ := mw.CreateFormFile(FieldFile, "a.edi")
+				_, _ = io.WriteString(fw, f[1])
+			} else {
+				_ = mw.WriteField(f[0], f[1])
+			}
+		}
+		_ = mw.Close()
+		r := httptest.NewRequest(http.MethodPost, "/hooks/sftpgo/upload", &body)
+		r.Header.Set("Content-Type", mw.FormDataContentType())
+		r.SetBasicAuth("sftpgo", "secret")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("%s: status %d, want 400", name, w.Code)
+		}
+	}
+	// "two files" archived the first before it met the second: that object only.
+	objects, _ := filepath.Glob(filepath.Join(root, "objects", "*", "*", "*"))
+	if len(objects) > 1 {
+		t.Fatalf("archived %d objects for refused requests", len(objects))
+	}
+}

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"sync"
 )
 
@@ -115,7 +116,7 @@ func (c contextReader) Read(p []byte) (int, error) {
 
 // Limit is a, with Put through AtMost(max): what a source endpoint archives is never larger than
 // the endpoint allows, whatever the archive's own limit.
-func Limit(a Archive, max int64) Archive { return limited{a, max} }
+func Limit(a Archive, limit int64) Archive { return limited{a, limit} }
 
 type limited struct {
 	Archive
@@ -126,11 +127,12 @@ func (l limited) Put(ctx context.Context, r io.Reader) (Ref, int64, error) {
 	return l.Archive.Put(ctx, AtMost(r, l.max))
 }
 
-// AtMost reads r and fails with ErrTooLarge once r has more than max bytes, after reading at
-// most max+1 of them. A Put through it stores nothing larger, whatever the archive's own limit,
+// AtMost reads r and fails with ErrTooLarge once r has more than limit bytes, after reading at
+// most limit+1 of them. A Put through it stores nothing larger, whatever the archive's own limit,
 // and does not read an endless stream to its end: a file over the limit of its endpoint, or a
 // server that sends more than it listed, costs at most max+1 bytes of disk, then nothing.
-func AtMost(r io.Reader, max int64) io.Reader { return &atMost{r: r, left: max} }
+// A negative limit is 0 (a size a hostile server listed, for example).
+func AtMost(r io.Reader, limit int64) io.Reader { return &atMost{r: r, left: max(limit, 0)} }
 
 type atMost struct {
 	r    io.Reader
@@ -141,7 +143,7 @@ func (a *atMost) Read(p []byte) (int, error) {
 	if a.left < 0 {
 		return 0, fmt.Errorf("%w: over the limit", ErrTooLarge)
 	}
-	if int64(len(p)) > a.left+1 {
+	if a.left < math.MaxInt64 && int64(len(p)) > a.left+1 {
 		p = p[:a.left+1]
 	}
 	n, err := a.r.Read(p)
