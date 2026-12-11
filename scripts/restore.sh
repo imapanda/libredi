@@ -1,20 +1,33 @@
 #!/bin/sh
-# Restores a backup of scripts/backup.sh: the PostgreSQL database of the Compose stack and, when
-# given, the folder of a filesystem archive. The database is REPLACED by the one of the backup.
+# Restores a backup of scripts/backup.sh: the PostgreSQL database of the Compose stack, its roles
+# and, when given, the folder of a filesystem archive. The database is REPLACED by the one of the
+# backup.
 #
-#   scripts/restore.sh <backup folder> [--archive <archive folder>] --yes
+#   scripts/restore.sh <backup folder> (--signer <file> | --unsigned) [--identity <file>]
+#                      [--archive <archive folder>] --yes
 #
-# Everything is checked before anything changes. The stack must be running (docker compose up);
-# stop the services that write (api, worker, connectors) first. See docs/backup.md.
+# --signer    the SSH public key of the machine that made the backup (backup.sh --sign-key), default
+#             $LIBREDI_BACKUP_SIGNER: a backup it did not sign is refused. A restore runs the SQL of
+#             the backup as the superuser, so it must come from your server; age proves nothing
+#             about who wrote a file.
+# --unsigned  restore a backup without checking where it comes from (an old or unsigned backup).
+# --identity  the age private key of an encrypted backup; default $LIBREDI_BACKUP_IDENTITY.
+#
+# Everything is checked, decrypted and unpacked before anything changes. The stack must be running
+# (docker compose up); stop the services that write (api, worker, connectors) first.
+# See docs/backup.md.
 set -eu
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
 backup=""
 archive=""
+identity="${LIBREDI_BACKUP_IDENTITY:-}"
+signer="${LIBREDI_BACKUP_SIGNER:-}"
+unsigned=""
 yes=""
 
 usage() {
-  echo "Usage: scripts/restore.sh <backup folder> [--archive <archive folder>] --yes" >&2
+  echo "Usage: scripts/restore.sh <backup folder> (--signer <file> | --unsigned) [--identity <file>] [--archive <archive folder>] --yes" >&2
   exit 2
 }
 fail() {
@@ -25,6 +38,9 @@ fail() {
 while [ $# -gt 0 ]; do
   case "$1" in
     --archive) [ $# -ge 2 ] || usage; archive=$2; shift 2 ;;
+    --identity) [ $# -ge 2 ] || usage; identity=$2; shift 2 ;;
+    --signer) [ $# -ge 2 ] || usage; signer=$2; shift 2 ;;
+    --unsigned) unsigned=1; shift ;;
     --yes) yes=1; shift ;;
     -h | --help) usage ;;
     -*) echo "restore: unknown option $1" >&2; usage ;;
@@ -32,23 +48,127 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ -n "$backup" ] || usage
+[ -n "$signer" ] || [ -n "$unsigned" ] ||
+  fail "give the public key of the server that signed the backup (--signer), or --unsigned to restore it without checking where it comes from"
 
 compose() {
   docker compose --file "$repo/compose.yaml" "$@"
 }
+# A file mounted into a container: --volume splits on ':'.
+absolute() {
+  path=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+  case "$path" in *:* | *,*) fail "the path $path may not hold ':' or ','" ;; esac
+  echo "$path"
+}
 
-# 1. Check the backup.
-[ -f "$backup/database.dump" ] && [ -f "$backup/SHA256SUMS" ] ||
+umask 077
+work=$(mktemp -d)
+staging=""
+cleanup() {
+  status=$?
+  rm -rf "$work"
+  if [ -n "$staging" ]; then
+    chmod -R u+w "$staging" 2>/dev/null || true
+    rm -rf "$staging"
+  fi
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# 1. Check the backup: where it comes from, then the checksums of its files, without the key.
+[ -f "$backup/SHA256SUMS" ] || fail "$backup is not a backup of scripts/backup.sh"
+if [ -n "$signer" ]; then
+  [ -f "$signer" ] && [ -r "$signer" ] || fail "cannot read the signer's public key $signer"
+  ! grep -q 'PRIVATE KEY' "$signer" || fail "$signer is a private key: give the public one (.pub)"
+  command -v ssh-keygen >/dev/null 2>&1 || fail "ssh-keygen is needed to check the signature: install openssh-client"
+  [ -f "$backup/SHA256SUMS.sig" ] || fail "the backup is not signed: it cannot be shown to come from the signer"
+  grep -v -E '^[[:space:]]*(#|$)' "$signer" | head -n 1 | awk '{ print "libredi-backup " $1 " " $2 }' \
+    >"$work/allowed_signers"
+  ssh-keygen -Y verify -f "$work/allowed_signers" -I libredi-backup -n libredi-backup \
+    -s "$backup/SHA256SUMS.sig" <"$backup/SHA256SUMS" >/dev/null 2>&1 ||
+    fail "the signature does not match the signer's key: the backup was not made by that server, or it was changed"
+fi
+if [ -f "$backup/database.dump.age" ]; then
+  encrypted=1
+  [ -n "$identity" ] || fail "the backup is encrypted: give its private key with --identity"
+  [ -f "$identity" ] && [ -r "$identity" ] || fail "cannot read the identity file $identity"
+  identity=$(absolute "$identity")
+elif [ -f "$backup/database.dump" ]; then
+  encrypted=""
+else
   fail "$backup is not a backup of scripts/backup.sh"
-(cd "$backup" && sha256sum --check --quiet SHA256SUMS) || fail "the database dump is damaged"
+fi
+(cd "$backup" && sha256sum --check --quiet SHA256SUMS) || fail "the backup is damaged"
 if [ -n "$archive" ]; then
-  [ -d "$backup/archive-objects" ] || fail "$backup holds no archive objects"
-  bad=$(find "$backup/archive-objects" -type f | while read -r file; do
+  [ -f "$backup/archive.tar.age" ] || [ -d "$backup/archive-objects" ] ||
+    fail "$backup holds no archive objects"
+fi
+
+image=$(compose config --images postgres)
+# A container of the PostgreSQL image, as the caller, with no network, no capability and a
+# read-only file system: for age, and to unpack what a backup holds away from the host.
+contained() {
+  docker run --rm --interactive --network none --read-only --cap-drop ALL \
+    --security-opt no-new-privileges:true --user "$(id -u):$(id -g)" "$@"
+}
+# Writes a file of the backup on its output, decrypted with age when the backup is encrypted. The
+# plain bytes only travel through a pipe. A step of a pipeline that fails is written to
+# $work/failed: sh has no pipefail.
+open_file() {
+  if [ -n "$encrypted" ]; then
+    contained --volume "$identity:/run/libredi/identity:ro" --entrypoint age "$image" \
+      --decrypt --identity /run/libredi/identity <"$backup/$1.age"
+  else
+    cat "$backup/$1"
+  fi || echo "decrypting $1" >>"$work/failed"
+}
+check_failed() {
+  [ ! -s "$work/failed" ] || fail "$(tr '\n' ' ' <"$work/failed")failed: $1"
+}
+has() { [ -f "$backup/$1" ] || [ -f "$backup/$1.age" ]; }
+# The statements of roles.sql must not reach the server's log: they hold password verifiers.
+quiet_sql() {
+  echo "SET client_min_messages = warning; SET log_min_error_statement = panic; SET log_statement = 'none';"
+}
+
+# 2. Decrypt everything once before changing anything: the wrong key, or a damaged file, stops here.
+if [ -n "$encrypted" ]; then
+  for file in roles.sql database.dump; do
+    if has "$file"; then open_file "$file" >/dev/null; fi
+  done
+  check_failed "nothing was changed"
+fi
+if [ -n "$archive" ]; then
+  [ -d "$archive" ] || fail "$archive does not exist"
+  archive=$(absolute "$archive")
+  if [ -n "$encrypted" ]; then
+    # Unpacked by the tar of a container that sees nothing but the staging folder (beside the
+    # archive, on its file system): a crafted file cannot write elsewhere.
+    staging=$(mktemp -d "$archive/.restore.XXXXXX")
+    open_file archive.tar | contained --volume "$staging:/staging" --entrypoint tar "$image" \
+      -x -C /staging || echo "unpacking the archive" >>"$work/failed"
+    check_failed "nothing was changed"
+    objects="$staging/objects"
+  else
+    objects=$(cd "$backup/archive-objects" && pwd)
+  fi
+  [ -d "$objects" ] || fail "the backup holds no objects/ folder"
+  # Only folders and objects at their place: <2 hex>/<2 hex>/<64 hex>, named by their SHA-256.
+  odd=$(find "$objects" ! -type f ! -type d | head -n 5)
+  [ -z "$odd" ] || fail "the backup's archive holds links or special files: $odd"
+  bad=$(cd "$objects" && find . -type f | while read -r file; do
     name=$(basename "$file")
-    sum=$(sha256sum <"$file" | cut -d' ' -f1)
-    [ "$sum" = "$name" ] || echo "$name"
+    case "$file" in
+      ./[0-9a-f][0-9a-f]/[0-9a-f][0-9a-f]/*) ;;
+      *) echo "$file"; continue ;;
+    esac
+    prefix=$(echo "$name" | cut -c1-2)/$(echo "$name" | cut -c3-4)
+    [ "$file" = "./$prefix/$name" ] && [ "$(sha256sum <"$file" | cut -d' ' -f1)" = "$name" ] ||
+      echo "$file"
   done)
-  [ -z "$bad" ] || fail "damaged objects in the backup: $bad"
+  [ -z "$bad" ] || fail "damaged or misplaced objects in the backup: $(echo "$bad" | head -n 5 | tr '\n' ' ')"
 fi
 
 if [ -z "$yes" ]; then
@@ -57,28 +177,43 @@ if [ -z "$yes" ]; then
   exit 2
 fi
 
-# 2. The database, in one transaction: on an error nothing is changed.
-compose exec -T postgres pg_restore --username=libredi --dbname=libredi --clean --if-exists \
-  --no-owner --single-transaction --exit-on-error <"$backup/database.dump" ||
-  fail "pg_restore failed: the database is as it was before"
+# 3. The roles, each created only when it is missing (a backup older than the roles file has none).
+if has roles.sql; then
+  { quiet_sql && open_file roles.sql; } | compose exec -T postgres psql --username=libredi \
+    --dbname=libredi --set=ON_ERROR_STOP=1 --single-transaction --quiet >/dev/null ||
+    echo "creating the roles" >>"$work/failed"
+  check_failed "the data is as it was before"
+fi
 
-# 3. The archive: objects never change, so only missing or damaged ones are written.
+# 4. The database, in one transaction: on an error no data is changed. Objects get back their owner.
+open_file database.dump | compose exec -T postgres pg_restore --username=libredi --dbname=libredi \
+  --clean --if-exists --single-transaction --exit-on-error ||
+  echo "pg_restore" >>"$work/failed"
+check_failed "the data is as it was before (roles that were missing were created)"
+
+# 5. The archive: objects never change, so only missing or damaged ones are written, each under a
+# temporary name first, so that no service ever reads half an object.
 restored=0
 if [ -n "$archive" ]; then
+  # Folders and files as the archive makes them: readable by the group of the services.
+  umask 027
   mkdir -p "$archive/objects"
-  archive=$(cd "$archive" && pwd)
-  restored=$(cd "$backup/archive-objects" && find . -type f | while read -r file; do
+  (cd "$objects" && find . -type f) >"$work/objects"
+  while read -r file; do
     name=$(basename "$file")
     target="$archive/objects/$file"
     if [ -f "$target" ] && [ "$(sha256sum <"$target" | cut -d' ' -f1)" = "$name" ]; then
       continue
     fi
-    mkdir -p "$(dirname "$target")"
-    rm -f "$target"
-    cp "$file" "$target"
-    chmod 0440 "$target"
-    echo "$name"
-  done | wc -l | tr -d ' ')
+    if ! { mkdir -p "$(dirname "$target")" && rm -f "$target.restoring" &&
+      cp "$objects/$file" "$target.restoring" && chmod 0440 "$target.restoring" &&
+      mv -f "$target.restoring" "$target"; }; then
+      echo "writing the object $name" >>"$work/failed"
+      break
+    fi
+    restored=$((restored + 1))
+  done <"$work/objects"
+  check_failed "the database is restored, the archive is not complete: fix the cause and run again"
 fi
 
 echo "Restored the database and $restored archive objects from $backup"

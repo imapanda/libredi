@@ -4,9 +4,13 @@
 # authority, to try the profile on a machine.
 {
 	admin off
-	# Over HTTP/1.1 and HTTP/2 only: that is the TCP ports 80 and 443 and nothing else published.
+	# The limit of requests per client address (routes.caddy) runs before everything else.
+	order rate_limit before basic_auth
 	servers {
-		protocols h1 h2
+		# HTTP/1.1 and HTTP/2 only, timeouts, header size: shared with the plain proxy's Caddyfile.
+		# Clients reach this proxy directly: their address is the one of the connection, and no
+		# X-Forwarded-For is believed.
+		import server.caddy
 	}
 	# The global options of the operator: the file named by LIBREDI_TLS_EXTRA (an e-mail address for
 	# Let's Encrypt, its staging authority...). Empty unless the operator writes some.
@@ -16,6 +20,12 @@
 import routes.caddy
 
 {$LIBREDI_DOMAIN:localhost} {
+	# HSTS (#396): browsers then refuse plain HTTP for the domain, for max-age seconds (a year by
+	# default; LIBREDI_HSTS_MAX_AGE=0 tells them to forget it). Never for localhost, where it would
+	# apply to every local server of that name. No includeSubDomains or preload: the other names of
+	# the domain are not Libredi's to decide.
+	@hsts not host localhost
+	header @hsts Strict-Transport-Security "max-age={$LIBREDI_HSTS_MAX_AGE:31536000}"
 	import libredi
 }
 

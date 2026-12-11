@@ -2,6 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { type AuditLog, audit } from "../audit/log.ts";
 import type { ConfigurationService } from "../configuration/service.ts";
+import { SLOW_ROUTE_TIMEOUT_MS } from "../limits.ts";
 import { sendProblem } from "../problem.ts";
 import {
   MappingRunInput,
@@ -179,7 +180,8 @@ export function registerSampleRoutes(
   api.post(
     "/environments/:environment/mappings/:id/versions/:version/run",
     {
-      config: { access: "operator" },
+      // In the translator, which tries a run again when it does not answer.
+      config: { access: "operator", timeoutMs: SLOW_ROUTE_TIMEOUT_MS },
       schema: {
         params: RunParams,
         headers: IdempotencyHeaders,
