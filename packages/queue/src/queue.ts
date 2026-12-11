@@ -142,16 +142,27 @@ export class JobTimeoutError extends Error {
   override readonly name = "JobTimeoutError";
 }
 
+/**
+ * Why a job failed. `errorName` and `errorCode` are short tokens (the class and the code of the
+ * error, or `Error` when they are not), which a log line may carry; `error` is its text, which
+ * can quote a partner's document (a price, a GLN): it goes to the dead-letter row and to debug
+ * logs only (#400, ADR 14).
+ */
+export interface OutcomeError {
+  readonly errorName: string;
+  readonly errorCode?: string;
+  readonly error: string;
+}
+
 /** What became of a job read from a queue. */
 export type Outcome =
   | { readonly msgId: string; readonly result: "done" }
-  | {
+  | ({
       readonly msgId: string;
       readonly result: "retry";
       readonly delaySeconds: number;
-      readonly error: string;
-    }
-  | { readonly msgId: string; readonly result: "dead"; readonly error: string }
+    } & OutcomeError)
+  | ({ readonly msgId: string; readonly result: "dead" } & OutcomeError)
   /** Read, then handed back unhandled because the worker is stopping: visible again at once. */
   | { readonly msgId: string; readonly result: "released" }
   /** Another worker holds it now (the lease had ended): nothing of this attempt was kept. */
@@ -293,12 +304,12 @@ async function deadLetter(
   client: SqlClient,
   queue: string,
   row: Row,
-  reason: string,
+  why: OutcomeError,
 ): Promise<Outcome> {
   const letter: DeadLetter = {
     id: String(row.msg_id),
     message: row.message,
-    reason,
+    reason: why.error,
     attempts: row.read_ct,
   };
   try {
@@ -312,12 +323,20 @@ async function deadLetter(
     if (error instanceof LeaseLostError) return { msgId: row.msg_id, result: "lost" };
     throw error;
   }
-  return { msgId: row.msg_id, result: "dead", error: reason };
+  return { msgId: row.msg_id, result: "dead", ...why };
 }
 
-const reasonOf = (error: unknown): string => {
+/** A class name or a code fit for a log line: no spaces, no quoted value. */
+const SHORT_TOKEN = /^[A-Za-z][A-Za-z0-9_.:-]{0,63}$/;
+
+const reasonOf = (error: unknown): OutcomeError => {
   const { name, message: text } = message(error);
-  return `${name}: ${text}`;
+  const code = (error as { code?: unknown } | null)?.code;
+  return {
+    errorName: SHORT_TOKEN.test(name) ? name : "Error",
+    ...(typeof code === "string" && SHORT_TOKEN.test(code) ? { errorCode: code } : {}),
+    error: `${name}: ${text}`,
+  };
 };
 
 /** Runs the handler within the time limit; aborts `controller` when it is reached. */
@@ -380,12 +399,10 @@ export async function processJobs(
     }
     if (row.read_ct > policy.maxAttempts) {
       outcomes.push(
-        await deadLetter(
-          client,
-          queue,
-          row,
-          `poison: read ${row.read_ct} times without finishing, more than the ${policy.maxAttempts} attempts allowed`,
-        ),
+        await deadLetter(client, queue, row, {
+          errorName: "PoisonJob",
+          error: `poison: read ${row.read_ct} times without finishing, more than the ${policy.maxAttempts} attempts allowed`,
+        }),
       );
       continue;
     }
@@ -438,7 +455,7 @@ export async function processJobs(
         outcomes.push({ msgId: row.msg_id, result: "lost" });
         continue;
       }
-      outcomes.push({ msgId: row.msg_id, result: "retry", delaySeconds, error: reasonOf(error) });
+      outcomes.push({ msgId: row.msg_id, result: "retry", delaySeconds, ...reasonOf(error) });
     }
   }
   return outcomes;

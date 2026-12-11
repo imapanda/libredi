@@ -35,7 +35,16 @@ networks:
 # machine down by swapping. A host that needs other figures changes them in a compose.override.yaml.
 # compose.test.ts of packages/contracts checks that every service has all three and that none falls
 # under its budget.
+# Logs are customer data (ADR 14): rotated by size, about 100 MB a container at most, so that they
+# are not kept for ever. A log collector, if there is one, keeps them no longer than the messages.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 20m
+    max-file: "5"
+
 x-service: &service
+  logging: *logging
   restart: unless-stopped
   init: true
   read_only: true
@@ -65,6 +74,7 @@ x-archive-user: &archive-user "${LIBREDI_UID:?LIBREDI_UID is missing from .env, 
 services:
   postgres:
     build: ./infra/postgres
+    logging: *logging
     restart: unless-stopped
     security_opt: ["no-new-privileges:true"]
     # Shared buffers (128 MiB), one process per connection, and the queue: the busiest container.
@@ -283,6 +293,7 @@ services:
   # and scanned in CI like the services: it is the container that faces the network.
   proxy:
     build: ./infra/caddy
+    logging: *logging
     restart: unless-stopped
     networks: [edge]
     environment:
@@ -328,6 +339,7 @@ services:
     profiles: [tls]
     # The same image as the plain proxy: Caddy built from its sources (infra/caddy/Dockerfile).
     build: ./infra/caddy
+    logging: *logging
     restart: unless-stopped
     networks: [edge]
     command: ["caddy", "run", "--config", "/etc/caddy/Caddyfile.tls", "--adapter", "caddyfile"]

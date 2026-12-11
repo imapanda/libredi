@@ -213,7 +213,7 @@ gap with the issue that tracks it. A row without a gap has none known today.
 | R | Nobody knows who changed a mapping or what an assistant did | Audit log of changes, refused promotions and MCP calls (#344, #345, in review) | Durable storage (#237, in review) |
 | I | A user reads another environment's messages | Tokens limited to their environments, 404 for a message of another one (#361, in review) | Review every permission (#149) |
 | I | A tenant reads another tenant's data | One instance per customer today | Row-level security per tenant (#175) |
-| I | The text of an error quotes partner data (a price, a GLN, a name) | Logs keep the name, code and position of an error; its text only at debug level and in the dead-letter row (#277) | Decide what an error may quote, and whether logs are customer data (#400) |
+| I | The text of an error quotes partner data (a price, a GLN, a name) | Logs from `info` up, spans and alerts keep the name, code and position of an error; its text only in debug lines, the dead-letter row and the console (#277, #400, [ADR 14](adr/0014-what-errors-logs-and-alerts-quote.md)); logs are customer data, rotated by size | |
 | D | Expensive queries, large uploads | Pagination, a size limit on uploads (50 MiB), requests limited per client | Timeouts per route (#396) |
 | E | A role reaches an action it should not | Role per route from the contract (#264); every role × environments × route tested (#361, in review) | Review every permission (#149) |
 
@@ -289,7 +289,7 @@ the hosted offer.
 | P1 | **Guard outbound destinations** (SSRF) for webhooks, remote servers and the connection test | Done (#358); the connection test cannot read the service's own variables (#349) |
 | P2 | **Durable audit log**: #344 and #345 in memory now, a table in the M3 schema (#237), then decide whether promotions and invoices need signed entries | In review |
 | P2 | **Scope archive references to an environment**, so that a hash alone never reads a file (#93) | Open |
-| P2 | **Decide what an error may quote of a document**, and whether logs are customer data (#400) | Decision |
+| P2 | **Decide what an error may quote of a document**, and whether logs are customer data (#400) | Done ([ADR 14](adr/0014-what-errors-logs-and-alerts-quote.md)) |
 | P2 | **Quarantine poison files** (#275) and limit what a partner can send (#398) | Open |
 | P2 | **Workers in processes** for the mappings | Pool merged (#247); the translator's default in review (#381) |
 | P2 | **Neutralise formulas in CSV cells** written for the ERP | Done (#352) |
