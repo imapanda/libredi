@@ -14,6 +14,8 @@ export function fakeApi() {
   const messages: Message[] = [];
   /** The replays asked, with their idempotency key and body. */
   const replays: { id: string; key: string | null; body: unknown }[] = [];
+  /** The bulk replays asked (#124), with their idempotency key and body. */
+  const bulkReplays: { environment: string; key: string | null; body: unknown }[] = [];
   const contents = new Map<string, Uint8Array<ArrayBuffer>>();
   /** What the worker recorded of each message (#122), and the archived files they name. */
   const histories = new Map<string, Partial<Schemas["MessageHistory"]>>();
@@ -159,6 +161,55 @@ export function fakeApi() {
         body: JSON.parse(String(init?.body ?? "{}")),
       });
       return json(201, replay);
+    }
+    const bulkRoute = /^\/environments\/(\w+)\/messages\/replays$/.exec(path);
+    if (bulkRoute !== null && method === "POST") {
+      if (me.role === "viewer") return problem(403, "Forbidden");
+      if (bulkRoute[1] === "production" && me.role !== "admin") return problem(403, "Forbidden");
+      const key = new Headers(init?.headers).get("idempotency-key");
+      const body = JSON.parse(String(init?.body ?? "{}")) as { messageIds: string[] };
+      bulkReplays.push({ environment: bulkRoute[1] ?? "", key, body });
+      const items = body.messageIds.map((messageId) => {
+        const original = messages.find((m) => m.id === messageId && m.environment === bulkRoute[1]);
+        if (
+          original === undefined ||
+          !["failed", "delivered", "acknowledged"].includes(original.state)
+        ) {
+          return {
+            messageId,
+            outcome: "refused" as const,
+            replayId: null,
+            status: original === undefined ? 404 : 409,
+            detail:
+              original === undefined
+                ? "There is no message with this id in this environment."
+                : `A message is replayed once failed, delivered or acknowledged; this one is ${original.state}.`,
+          };
+        }
+        const n = String(messages.length + 1).padStart(12, "0");
+        const replay: Message = {
+          ...original,
+          id: `01900000-0000-7000-8000-${n}`,
+          state: "received",
+          replayOf: original.id,
+          receivedAt: "2026-11-02T10:00:00.000Z",
+        };
+        messages.push(replay);
+        return {
+          messageId,
+          outcome: "replayed" as const,
+          replayId: replay.id,
+          status: null,
+          detail: null,
+        };
+      });
+      const count = (outcome: string) => items.filter((item) => item.outcome === outcome).length;
+      return json(200, {
+        replayed: count("replayed"),
+        alreadyReplayed: 0,
+        refused: count("refused"),
+        items,
+      });
     }
     const messageRoute =
       /^\/messages\/([\w-]+)(\/content|\/history|\/files\/([0-9a-f]{64}))?$/.exec(path);
@@ -463,6 +514,9 @@ export function fakeApi() {
     fetch,
     calls,
     replays,
+    bulkReplays,
+    /** The messages as the api has them: a test may change one behind the console's back. */
+    messages,
     histories,
     addFile,
     clients,

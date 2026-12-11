@@ -1,15 +1,18 @@
 import type { Components } from "@libredi/contracts/api";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { type FormEvent, useId, useState } from "react";
+import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import {
   type EnvironmentKey,
   useAllowedEnvironments,
   useStartEnvironment,
 } from "../EnvironmentSelect.tsx";
+import { BULK_LIMIT, BulkReplayPanel } from "../features/bulk-replay/BulkReplayPanel.tsx";
+import { useBulkText } from "../features/bulk-replay/messages.ts";
 import { useI18n } from "../i18n/i18n.tsx";
 import { PageHeading } from "../PageHeading.tsx";
-import { useSession } from "../session.tsx";
+import { useMe, useSession } from "../session.tsx";
+import { mayReplay, REPLAYABLE } from "./ReplayPanel.tsx";
 
 type State = Components["schemas"]["Message"]["state"];
 const STATES: readonly State[] = [
@@ -72,10 +75,44 @@ export function MessagesPage() {
     unitDisplay: "narrow",
   });
   const items = messages.data?.pages.flatMap((page) => page.items) ?? [];
+  const bt = useBulkText();
+  const me = useMe();
+  // Bulk replay (#124): in the environment of the list, for those who may replay there.
+  const replays = mayReplay(me, filters.environment);
+  const [selection, setSelection] = useState<ReadonlySet<string>>(new Set());
+  const [capped, setCapped] = useState(false);
+  const replayable = items.filter((message) => REPLAYABLE.includes(message.state));
+  const selected = replayable.filter((message) => selection.has(message.id));
+  const most = Math.min(replayable.length, BULK_LIMIT);
+  const all = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (all.current !== null) {
+      all.current.indeterminate = selected.length > 0 && selected.length < most;
+    }
+  });
+  const toggle = (messageId: string) => {
+    setCapped(false);
+    setSelection((current) => {
+      const next = new Set(current);
+      if (next.has(messageId)) next.delete(messageId);
+      else if (next.size < BULK_LIMIT) next.add(messageId);
+      return next;
+    });
+  };
+  const toggleAll = () => {
+    const none = selected.length === most;
+    setSelection(new Set(none ? [] : replayable.slice(0, BULK_LIMIT).map((message) => message.id)));
+    setCapped(!none && replayable.length > BULK_LIMIT);
+  };
+  const clear = () => {
+    setSelection(new Set());
+    setCapped(false);
+  };
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
     setFilters(draft);
+    clear();
   };
   const field = <K extends keyof Filters>(key: K) => ({
     id: `${id}-${key}`,
@@ -130,6 +167,19 @@ export function MessagesPage() {
             <caption className="visually-hidden">{t("messages.title")}</caption>
             <thead>
               <tr>
+                {replays && (
+                  <th scope="col">
+                    <span className="visually-hidden">{bt("bulk.column")}</span>
+                    <input
+                      ref={all}
+                      type="checkbox"
+                      aria-label={bt("bulk.selectAll")}
+                      disabled={replayable.length === 0}
+                      checked={most > 0 && selected.length === most}
+                      onChange={toggleAll}
+                    />
+                  </th>
+                )}
                 <th scope="col">{t("messages.column.received")}</th>
                 <th scope="col">{t("messages.column.file")}</th>
                 <th scope="col">{t("messages.column.partner")}</th>
@@ -141,6 +191,21 @@ export function MessagesPage() {
             <tbody>
               {items.map((message) => (
                 <tr key={message.id}>
+                  {replays && (
+                    <td>
+                      {REPLAYABLE.includes(message.state) && (
+                        <input
+                          type="checkbox"
+                          aria-label={bt("bulk.select", {
+                            name: message.fileName ?? message.id,
+                          })}
+                          checked={selection.has(message.id)}
+                          disabled={!selection.has(message.id) && selection.size >= BULK_LIMIT}
+                          onChange={() => toggle(message.id)}
+                        />
+                      )}
+                    </td>
+                  )}
                   <td>{dates.format(new Date(message.receivedAt))}</td>
                   <th scope="row">
                     <Link to="/messages/$id" params={{ id: message.id }}>
@@ -165,6 +230,16 @@ export function MessagesPage() {
             >
               {t("messages.loadMore")}
             </button>
+          )}
+          {replays && replayable.length > 0 && (
+            <>
+              {capped && <p role="status">{bt("bulk.limit", { limit: String(BULK_LIMIT) })}</p>}
+              <BulkReplayPanel
+                environment={filters.environment}
+                selected={selected}
+                onClear={clear}
+              />
+            </>
           )}
         </>
       )}

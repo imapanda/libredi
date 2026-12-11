@@ -383,6 +383,7 @@ export const en = {
   "audit.action.alert-settings.test": "Test alert sent",
   "audit.action.mcp.call": "Call through the MCP server",
   "audit.action.message.replay": "Message replayed",
+  "audit.action.message.bulk-replay": "Messages replayed together",
   "endpoints.column.connection": "Connection",
   "endpoints.test": "Test",
   "endpoints.testLabel": "Test the connection to “{name}”",

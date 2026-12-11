@@ -9,7 +9,14 @@ import { roleAllows, useMe, useSession } from "../session.tsx";
 type Message = Components["schemas"]["Message"];
 
 /** The states a message is replayed from (decided for #98 on 2026-12-04). */
-const REPLAYABLE: readonly Message["state"][] = ["failed", "delivered", "acknowledged"];
+export const REPLAYABLE: readonly Message["state"][] = ["failed", "delivered", "acknowledged"];
+
+/** Whether a token replays in an environment: operators in test, admins of production there. */
+export function mayReplay(me: ReturnType<typeof useMe>, environment: string): boolean {
+  return environment === "production"
+    ? roleAllows(me.role, "admin") && me.environments.includes("production")
+    : roleAllows(me.role, "operator");
+}
 
 /**
  * Replays a message as a new one, linked to it (#124), with the mapping version chosen: a failed,
@@ -25,9 +32,7 @@ export function ReplayPanel({ message }: { message: Message }) {
   const id = useId();
   const me = useMe();
   const production = message.environment === "production";
-  const allowed = production
-    ? roleAllows(me.role, "admin") && me.environments.includes("production")
-    : roleAllows(me.role, "operator");
+  const allowed = mayReplay(me, message.environment);
   const offered = allowed && REPLAYABLE.includes(message.state);
   const redelivers = message.state !== "failed";
   const mappings = useQuery({

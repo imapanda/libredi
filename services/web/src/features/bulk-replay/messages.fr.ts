@@ -1,0 +1,27 @@
+import type { BulkMessages } from "./messages.ts";
+
+export const bulkFr: BulkMessages = {
+  "bulk.column": "Sélection",
+  "bulk.selectAll": "Sélectionner tous les messages affichés qui peuvent être rejoués",
+  "bulk.select": "Sélectionner {name}",
+  "bulk.title": "Rejouer les messages sélectionnés",
+  "bulk.selected": "Sélectionnés : {count} sur {limit} au plus par rejeu.",
+  "bulk.limit": "Un rejeu prend {limit} messages au plus : les autres n’ont pas été sélectionnés.",
+  "bulk.intro":
+    "Chaque message sélectionné est rejoué comme un nouveau message, à partir du même fichier, avec la version de mapping choisie. Les messages restent tels quels, et chaque nouveau message est lié à son original.",
+  "bulk.redeliver":
+    "Certains ont été livrés : leurs fichiers seront livrés à nouveau. Je confirme.",
+  "bulk.review": "Vérifier le rejeu (sélection : {count})",
+  "bulk.clear": "Vider la sélection",
+  "bulk.confirmTitle": "Confirmer le rejeu en {environment}",
+  "bulk.confirmCount": "Messages à rejouer : {count}.",
+  "bulk.confirmText":
+    "Avec la version {version} du mapping « {mapping} ». Chacun devient un nouveau message, lié à son original ; l’action et chaque rejeu vont au journal d’audit.",
+  "bulk.confirm": "Rejouer maintenant ({count})",
+  "bulk.cancel": "Annuler",
+  "bulk.error": "Les messages n’ont pas pu être rejoués.",
+  "bulk.result":
+    "Rejoués : {replayed}. Déjà rejoués par cette action : {already}. Refusés : {refused}.",
+  "bulk.replayedAs": "{message} rejoué comme",
+  "bulk.refusedBecause": "{message} refusé :",
+};

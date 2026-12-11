@@ -46,6 +46,23 @@ Everyone sees it.
   processed), then, once the worker processes messages (#316, in review), *Parsed*, *Validated*,
   *Mapped*, *Delivered*, *Acknowledged*, or *Failed*.
 - Open a message by its file name.
+- **Replay several messages** (#124): those who may replay in the environment of the list
+  (operators in test; admins of production there) get a box on each failed, delivered or
+  acknowledged message, and one to select every such message shown.
+  - **Limit**: one action takes 100 messages at most; selecting all keeps the newest 100, and
+    says so.
+  - **Choice**: a mapping version, the same for all, and a reason. When a delivered message is
+    selected, a box confirms that its files will be delivered again.
+  - **Confirmation**: *Review the replay* sends nothing. It shows where and how many, with the
+    mapping and version; only *Replay now* sends.
+  - **Outcome**: each message is replayed as a new message linked to its original, or refused
+    with the reason of the api (a message that moved on meanwhile, a draft in production). The
+    others go on. The page lists each outcome, with a link to each new message.
+  - **Retries**: the action has its own key, so sending it again gives back the replays it made
+    instead of making new ones.
+  - **Audit log**: each replay, and the action with its messages and replays
+    (*Messages replayed together*).
+  - **Api**: `POST /environments/{environment}/messages/replays`.
 
 ### The detail of a message
 
