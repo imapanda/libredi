@@ -90,11 +90,13 @@ describe("testing the connection to an endpoint", () => {
     expect(response.statusCode).toBe(200);
     expect(response.json()).toEqual(failedAtAuthentication);
     expect(response.body).not.toContain(SERVICE_SECRET);
-    // The settings go as they are: the secret by reference, resolved by the connectors.
+    // The settings go as they are: the secret by reference, resolved by the connectors, with the
+    // endpoint whose stored secrets they may open.
     expect(connectors.asked).toEqual([
       {
         authorization: `Bearer ${SERVICE_SECRET}`,
         body: {
+          endpointId: sftp.id,
           kind: "sftp-remote",
           settings: {
             host: "sftp.example.com",
@@ -242,7 +244,12 @@ describe("the tester of the deployment", () => {
         LIBREDI_CONNECTORS_URL: "http://connectors.internal:8080",
       });
       expect(tester).toBeInstanceOf(HttpEndpointTester);
-      await tester.test({ kind: "local-folder", settings: { dir: "/data/out" }, write: false });
+      await tester.test({
+        endpointId: "7",
+        kind: "local-folder",
+        settings: { dir: "/data/out" },
+        write: false,
+      });
       expect(asked).toEqual([`Bearer ${SERVICE_SECRET}`]);
     } finally {
       globalThis.fetch = original;
