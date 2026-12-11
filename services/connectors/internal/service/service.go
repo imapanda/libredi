@@ -10,9 +10,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -448,10 +450,23 @@ func decode(message []byte) (genjobs.JobEnvelope, Delivery, error) {
 		return env, d, fmt.Errorf("%w: payload: %w", errInvalidJob, err)
 	}
 	d.MessageID = *env.MessageID
-	if dropfolder.CheckName(d.FileName) != nil || !archive.Ref(d.Ref).Valid() {
+	if dropfolder.CheckDeliveryName(d.FileName) != nil || !archive.Ref(d.Ref).Valid() || !validContentType(d.ContentType) {
 		return env, d, fmt.Errorf("%w: payload fields", errInvalidJob)
 	}
 	return env, d, nil
+}
+
+// validContentType accepts an absent media type, or one of at most 255 bytes that parses as
+// type/subtype with parameters (#472): it goes into a webhook's Content-Type and a mail.
+func validContentType(v string) bool {
+	if v == "" {
+		return true
+	}
+	if len(v) > 255 || strings.ContainsAny(v, "\r\n") {
+		return false
+	}
+	_, _, err := mime.ParseMediaType(v)
+	return err == nil
 }
 
 // handle runs one transport.deliver job.

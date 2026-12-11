@@ -35,21 +35,35 @@ export function alertDeliveryId(eventId: string, channel: Channel): string {
 /** Whether a job's `messageId` is the delivery of an alert rather than a message. */
 export const isAlertDelivery = (messageId: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-8/i.test(messageId);
 
-/** A name for the file the connectors deliver: plain, one line, as transport.deliver takes it. */
-function fileName(text: string, extension: string): string {
+/**
+ * A name for the file the connectors deliver, as transport.deliver takes it (#472): one line,
+ * without the characters partners' systems store or show wrongly. A colon becomes a dash
+ * ("Production: ..." reads "Production - ..."); the other characters a name may not have become
+ * spaces; no space or dot at the ends; at most 200 bytes before the extension. The mail an alert
+ * goes by takes its subject from this name.
+ */
+export function fileName(text: string, extension: string): string {
   let plain = "";
   for (const character of text) {
     const code = character.codePointAt(0) as number;
     const unsafe =
-      character === "/" ||
-      character === "\\" ||
+      '/\\*?"<>|'.includes(character) ||
       code < 0x20 ||
-      code === 0x7f ||
-      code === 0x2028 ||
-      code === 0x2029;
-    plain += unsafe ? " " : character;
+      (code >= 0x7f && code <= 0x9f) ||
+      code === 0x061c ||
+      (code >= 0x200b && code <= 0x200f) ||
+      (code >= 0x2028 && code <= 0x202e) ||
+      (code >= 0x2060 && code <= 0x2069) ||
+      code === 0xfeff;
+    plain += character === ":" ? " - " : unsafe ? " " : character;
   }
-  return `${plain.split(/\s+/).join(" ").trim().slice(0, 200)}${extension}`;
+  let name = plain
+    .split(/\s+/)
+    .join(" ")
+    .replace(/ - ( - )+/g, " - ");
+  while (Buffer.byteLength(name, "utf8") > 200) name = Array.from(name).slice(0, -1).join("");
+  name = name.replace(/^[ .]+|[ .]+$/g, "");
+  return `${name === "" ? "alert" : name}${extension}`;
 }
 
 export interface AlertSendersOptions {

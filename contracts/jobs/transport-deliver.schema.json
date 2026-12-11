@@ -12,13 +12,20 @@
       "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$"
     },
     "fileName": {
-      "description": "Name the file gets at the destination: a plain name, without any directory.",
+      "description": "Name the file gets at the destination: a plain name, without any directory, that the file systems and the tools of a partner store and show as it is (#472). It has none of the characters Windows refuses (/ \\ : * ? \" < > |), no C0 or C1 control, no bidirectional or zero-width character, does not start or end with a space or a dot, and is not a name Windows reserves (CON, PRN, AUX, NUL, COM1 to COM9, LPT1 to LPT9, with or without an extension). At most 255 characters here; the producers and the connectors also keep it to 255 bytes of UTF-8.",
       "type": "string",
       "minLength": 1,
       "maxLength": 255,
-      "pattern": "^[^/\\\\\\u0000-\\u001f\\u007f]+$",
+      "pattern": "^[^ ./\\\\:*?\"<>|\\u0000-\\u001f\\u007f-\\u009f\\u061c\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u2069\\ufeff]([^/\\\\:*?\"<>|\\u0000-\\u001f\\u007f-\\u009f\\u061c\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u2069\\ufeff]*[^ ./\\\\:*?\"<>|\\u0000-\\u001f\\u007f-\\u009f\\u061c\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u2069\\ufeff])?$",
       "not": {
-        "enum": [".", ".."]
+        "anyOf": [
+          {
+            "enum": [".", ".."]
+          },
+          {
+            "pattern": "^([Cc][Oo][Nn]|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|[Cc][Oo][Mm][1-9]|[Ll][Pp][Tt][1-9])(\\..*)?$"
+          }
+        ]
       }
     },
     "archiveSha256": {
@@ -27,8 +34,10 @@
       "pattern": "^[0-9a-f]{64}$"
     },
     "contentType": {
-      "description": "Media type of the file, for transports that carry one (webhook, email). application/octet-stream when absent.",
-      "type": "string"
+      "description": "Media type of the file, for transports that carry one (webhook, email): type/subtype and optional parameters, such as text/csv; charset=utf-8. application/octet-stream when absent.",
+      "type": "string",
+      "maxLength": 255,
+      "pattern": "^[A-Za-z0-9!#$%&'*+.^_`|~-]+/[A-Za-z0-9!#$%&'*+.^_`|~-]+( *; *[A-Za-z0-9!#$%&'*+.^_`|~-]+=([A-Za-z0-9!#$%&'*+.^_`|~-]+|\"[^\"\\\\\\u0000-\\u001f\\u007f]*\"))*$"
     }
   }
 }

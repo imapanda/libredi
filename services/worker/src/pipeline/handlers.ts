@@ -26,7 +26,13 @@ import { type ErrorIssue, move, type State } from "@libredi/lifecycle";
 import { type Delivery, type Job, PermanentError, type SqlClient, sendJob } from "@libredi/queue";
 import { refusal } from "./acknowledgements.ts";
 import { isAlertDelivery } from "./alerts.ts";
-import { DELIVER_QUEUE, deliverJobs, MESSAGES_QUEUE, pipelineJobs } from "./jobs.ts";
+import {
+  DELIVER_QUEUE,
+  deliverJobs,
+  fitsAFileSystem,
+  MESSAGES_QUEUE,
+  pipelineJobs,
+} from "./jobs.ts";
 import {
   type Archive,
   type DocumentRecord,
@@ -451,15 +457,23 @@ export function createPipeline(dependencies: PipelineDependencies) {
     await next(client, job, "message.render", { outputs });
   }
 
-  /** Sends one archived file to the endpoint of a flow, by the connectors. */
+  /**
+   * Sends one archived file to the endpoint of a flow, by the connectors. The contract checks the
+   * name (#472); its length in bytes is checked here, as the contract only counts characters.
+   */
   const deliver = (
     client: SqlClient,
     job: Job,
     endpoint: string,
     output: OutputFile,
     contentType?: string,
-  ) =>
-    sendJob(client, deliverJobs, DELIVER_QUEUE, {
+  ) => {
+    if (!fitsAFileSystem(output.name)) {
+      throw new Error(
+        `the file name of the delivery is longer than 255 bytes: shorten the file name of the flow`,
+      );
+    }
+    return sendJob(client, deliverJobs, DELIVER_QUEUE, {
       type: "transport.deliver",
       version: 1,
       messageId: messageIdOf(job),
@@ -474,6 +488,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
         ...(contentType === undefined ? {} : { contentType }),
       },
     });
+  };
 
   /**
    * Outbound: the documents of the partner's mapping as one interchange with the envelope of the
