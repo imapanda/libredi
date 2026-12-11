@@ -4,6 +4,7 @@ import type { Transition } from "@libredi/lifecycle";
 import { compileMapping, type Mapping, MappingError } from "@libredi/mapping";
 import {
   type Archive,
+  type DocumentRecord,
   type Flow,
   type Flows,
   MappingFailed,
@@ -35,6 +36,43 @@ export class MemoryArchive implements Archive {
 export class MemoryMessageStore implements MessageStore {
   readonly messages = new Map<string, StoredMessage>();
   readonly transitions = new Map<string, Transition[]>();
+  /** The documents recorded, by message: one entry per position, from 1, with each form's SHA-256. */
+  readonly documents = new Map<
+    string,
+    {
+      position: number;
+      reference?: string;
+      messageType?: string;
+      messageVersion?: string;
+      edifact?: string;
+      canonical?: string;
+      sizes: Record<string, number>;
+    }[]
+  >();
+
+  async setDocuments(
+    _client: unknown,
+    id: string,
+    form: "edifact" | "canonical",
+    documents: readonly DocumentRecord[],
+  ): Promise<void> {
+    const rows = this.documents.get(id) ?? [];
+    this.documents.set(id, rows);
+    for (const [i, document] of documents.entries()) {
+      const position = i + 1;
+      let row = rows.find((r) => r.position === position);
+      if (row === undefined) {
+        row = { position, sizes: {} };
+        rows.push(row);
+        rows.sort((a, b) => a.position - b.position);
+      }
+      row[form] = document.sha256;
+      row.sizes[form] = document.size;
+      if (document.reference !== undefined) row.reference = document.reference;
+      if (document.messageType !== undefined) row.messageType = document.messageType;
+      if (document.messageVersion !== undefined) row.messageVersion = document.messageVersion;
+    }
+  }
 
   add(message: StoredMessage): void {
     this.messages.set(message.id, message);

@@ -5,7 +5,7 @@ import { migrate } from "./migrate.ts";
 import { PgDuplicateStore, recordIntake } from "./stores/duplicates.ts";
 import { PgMessageStore, PgReferences, type TransitionRecord } from "./stores/messages.ts";
 import { PgTokenRepository, type TokenRecord } from "./stores/tokens.ts";
-import { freshDatabase, TEST_DATABASE_URL, type TestDatabase } from "./testing.ts";
+import { freshDatabase, sqlState, TEST_DATABASE_URL, type TestDatabase } from "./testing.ts";
 
 /*
  * The stores of the services on the schema, each as the role of its service: the worker's message
@@ -154,6 +154,126 @@ describe.skipIf(TEST_DATABASE_URL === "")("the stores of the services", () => {
       expect(
         (await one("SELECT state, error FROM api.messages WHERE id = $1", [id])).error,
       ).toEqual({ code: "X", message: "No." });
+    });
+
+    it("keeps the error of a failed move in the history, and its issues in the message", async () => {
+      const id = await message();
+      const issues = [
+        {
+          code: "UNT_COUNT_MISMATCH",
+          severity: "error" as const,
+          message: "The count is wrong.",
+          expected: "12",
+          found: "11",
+          tag: "UNT",
+          element: 1,
+          component: null,
+          offset: 412,
+        },
+      ];
+      await as("libredi_worker", async (client) => {
+        await store.record(client, id, move("received", "parsed"));
+        await store.record(
+          client,
+          id,
+          move("parsed", "failed", {
+            error: {
+              code: "UNT_COUNT_MISMATCH",
+              message: "The count is wrong.",
+              issues,
+              issueCount: 1,
+            },
+          }),
+        );
+      });
+      const detail = (
+        await pool.query(
+          "SELECT detail FROM api.transitions WHERE message_id = $1 AND to_state = 'failed'",
+          [id],
+        )
+      ).rows[0]?.detail;
+      expect(detail.error).toEqual({ code: "UNT_COUNT_MISMATCH", message: "The count is wrong." });
+      expect(detail.at).toEqual(expect.any(String));
+      expect((await one("SELECT error FROM api.messages WHERE id = $1", [id])).error).toEqual({
+        code: "UNT_COUNT_MISMATCH",
+        message: "The count is wrong.",
+        issues,
+        issueCount: 1,
+      });
+    });
+
+    it("records the documents of a message form by form, at their positions, and replaces a form recorded again", async () => {
+      const id = await message();
+      const doc = (text: string, extra = {}) => ({
+        sha256: hex(text),
+        size: text.length,
+        ...extra,
+      });
+      await as("libredi_worker", async (client) => {
+        await store.setDocuments(client, id, "edifact", [
+          doc("tree 1", { reference: "1", messageType: "ORDERS", messageVersion: "D.96A" }),
+          doc("tree 2", { reference: "2", messageType: "ORDERS", messageVersion: "D.96A" }),
+        ]);
+        await store.setDocuments(client, id, "canonical", [doc("canonical 1"), doc("canonical 2")]);
+      });
+      const rows = async () =>
+        (
+          await pool.query(
+            `SELECT position::int AS position, reference, message_type, message_version,
+                    encode(edifact_sha256, 'hex') AS edifact, encode(canonical_sha256, 'hex') AS canonical
+              FROM api.documents WHERE message_id = $1 ORDER BY position`,
+            [id],
+          )
+        ).rows;
+      expect(await rows()).toEqual(
+        [
+          {
+            position: 1,
+            reference: "1",
+            message_type: "ORDERS",
+            message_version: "D.96A",
+            edifact: hex("tree 1"),
+            canonical: hex("canonical 1"),
+          },
+          {
+            position: 2,
+            reference: "2",
+            message_type: "ORDERS",
+            message_version: "D.96A",
+            edifact: hex("tree 2"),
+            canonical: hex("canonical 2"),
+          },
+        ].valueOf(),
+      );
+      const archived = await pool.query(
+        "SELECT size FROM api.archive_objects WHERE sha256 = decode($1, 'hex')",
+        [hex("tree 1")],
+      );
+      expect(Number(archived.rows[0]?.size)).toBe("tree 1".length);
+      await as("libredi_worker", (client) =>
+        store.setDocuments(client, id, "canonical", [doc("canonical again")]),
+      );
+      const after = await rows();
+      expect(after[0]?.canonical).toBe(hex("canonical again"));
+      expect(after[0]?.edifact).toBe(hex("tree 1"));
+      expect(after[1]?.canonical).toBe(hex("canonical 2"));
+    });
+
+    it("refuses an unknown form, and a document without its size", async () => {
+      const id = await message();
+      const call = (form: string, documents: unknown) =>
+        sqlState(() =>
+          as("libredi_worker", (client) =>
+            client.query("SELECT api.worker_record_documents($1, $2, $3::jsonb)", [
+              id,
+              form,
+              JSON.stringify(documents),
+            ]),
+          ),
+        );
+      expect(await call("pdf", [{ sha256: hex("a"), size: 1 }])).toBe("22023");
+      expect(await call("edifact", [{ sha256: hex("a") }])).toBe("22023");
+      expect(await call("edifact", [{ sha256: "nope", size: 1 }])).toBe("22023");
     });
 
     it("reads a replay with the message it repeats and the mapping versions chosen for it", async () => {
