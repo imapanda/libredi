@@ -1,4 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises";
+import { describeError } from "@libredi/service-kit";
 import { InvalidJobError, type Job, type JobTypes } from "./jobs.ts";
 
 /*
@@ -326,15 +327,13 @@ async function deadLetter(
   return { msgId: row.msg_id, result: "dead", ...why };
 }
 
-/** A class name or a code fit for a log line: no spaces, no quoted value. */
-const SHORT_TOKEN = /^[A-Za-z][A-Za-z0-9_.:-]{0,63}$/;
-
 const reasonOf = (error: unknown): OutcomeError => {
   const { name, message: text } = message(error);
-  const code = (error as { code?: unknown } | null)?.code;
+  // The same check as every log line's (service-kit): a token, and nothing like a GLN or a price.
+  const kind = describeError(error);
   return {
-    errorName: SHORT_TOKEN.test(name) ? name : "Error",
-    ...(typeof code === "string" && SHORT_TOKEN.test(code) ? { errorCode: code } : {}),
+    errorName: error instanceof Error ? kind.name : "Error",
+    ...(kind.code === undefined ? {} : { errorCode: kind.code }),
     error: `${name}: ${text}`,
   };
 };

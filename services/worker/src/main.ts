@@ -1,4 +1,4 @@
-import { runService } from "@libredi/service-kit";
+import { errorDetails, errorFields, runService } from "@libredi/service-kit";
 import { ConfigError, readConfig } from "./runtime/config.ts";
 import { leveled } from "./runtime/log.ts";
 import { type RunningWorker, startWorker } from "./runtime/start.ts";
@@ -16,10 +16,14 @@ if (process.argv[2] !== "healthcheck") {
   try {
     worker = await startWorker(readConfig(process.env), log);
   } catch (error) {
-    log({
-      level: "error",
-      msg: error instanceof ConfigError ? error.message : `cannot start: ${String(error)}`,
-    });
+    // A configuration error says what to set; any other is named by its kind, and its text,
+    // which says nothing of a document at start-up but may say more than needed, at debug (#400).
+    log(
+      error instanceof ConfigError
+        ? { level: "error", msg: error.message }
+        : { level: "error", msg: "cannot start", ...errorFields(error) },
+    );
+    log({ level: "debug", msg: "cannot start", ...errorDetails(error) });
     process.exit(2);
   }
 }

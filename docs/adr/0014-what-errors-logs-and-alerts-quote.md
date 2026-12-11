@@ -65,5 +65,8 @@ Where the text of a document may appear:
 - Finding a bug in production may need `LOG_LEVEL=debug` for a while; those lines are kept as
   customer data, and the level goes back to `info` after.
 - New code that logs an error uses `errorFields`, never the error itself; a reviewer checks it.
-- A retention of the messages, of their dead-letter rows and of the archive runs as a scheduled job
-  (`retention.sweep`, #241); until then they are kept until deleted by hand.
+- A retention of the messages, of their dead-letter rows and of the archive is to run as the
+  scheduled job `retention.sweep` (#241, declared, not run by a service yet); until then they are
+  kept until deleted by hand.
+- The worker writes no line under `LOG_LEVEL` any more: its `debug` line for each job done is
+  written only with `LOG_LEVEL=debug` (a note for the release).
