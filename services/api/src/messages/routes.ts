@@ -7,7 +7,7 @@ import {
   ArchivedFile,
   Message,
   MessageBulkReplay,
-  MessageBulkReplayItem,
+  type MessageBulkReplayItem,
   MessageBulkReplayResult,
   MessageHistory,
   MessageList,
@@ -459,7 +459,9 @@ export function registerMessageRoutes(
         replayed: result.replayed,
         alreadyReplayed: result.alreadyReplayed,
         refused: result.refused,
-        replayIds: items.flatMap((item) => (item.outcome === "replayed" ? [item.replayId ?? ""] : [])),
+        replayIds: items.flatMap((item) =>
+          item.outcome === "replayed" ? [item.replayId ?? ""] : [],
+        ),
       });
       return result;
     },
