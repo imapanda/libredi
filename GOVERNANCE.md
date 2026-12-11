@@ -66,6 +66,12 @@ A maintainer can step down at any time by telling the others. After about six mo
 activity, the other maintainers may ask a maintainer to step down, then remove their access and
 thank them for their work.
 
+## Code of conduct
+
+Everyone taking part in the project follows the [code of conduct](CODE_OF_CONDUCT.md). The
+maintainers are its Community Moderators: they receive reports privately on GitHub (there is no
+email address for reports), and a maintainer concerned by a report takes no part in handling it.
+
 ## Security
 
 Vulnerability reports are private and handled by the maintainers, following the
