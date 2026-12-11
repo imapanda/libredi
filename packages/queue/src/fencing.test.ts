@@ -111,6 +111,7 @@ describe("fencing, poison jobs and time limits", () => {
       {
         msgId: "1",
         result: "dead",
+        errorName: "PoisonJob",
         error: "poison: read 4 times without finishing, more than the 3 attempts allowed",
       },
     ]);

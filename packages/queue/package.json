@@ -14,6 +14,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@libredi/service-kit": "workspace:*",
     "ajv": "catalog:",
     "ajv-formats": "catalog:"
   },

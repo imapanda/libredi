@@ -11,7 +11,7 @@
   "reference": "ORD000042",
   "error": {
     "code": "MAPPING_FAILED",
-    "message": "The order has no delivery date: segment DTM+2 is missing."
+    "message": "The detail of the error, which can quote the file, is in the console: follow the link."
   },
   "link": "https://libredi.example.com/messages/0193a5f0-7c2e-7a41-9d52-4a3f0d9d7a11",
   "summary": "Production: message ORD000042 with Example Retail failed (MAPPING_FAILED)."
