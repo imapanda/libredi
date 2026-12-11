@@ -465,8 +465,9 @@ func validContentType(v string) bool {
 	if len(v) > 255 || strings.ContainsAny(v, "\r\n") {
 		return false
 	}
-	_, _, err := mime.ParseMediaType(v)
-	return err == nil
+	mediaType, _, err := mime.ParseMediaType(v)
+	kind, subtype, ok := strings.Cut(mediaType, "/")
+	return err == nil && ok && kind != "" && subtype != "" && !strings.Contains(subtype, "/")
 }
 
 // handle runs one transport.deliver job.
