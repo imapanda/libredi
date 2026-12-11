@@ -98,19 +98,23 @@ Caddy gets and renews by itself:
 1. **DNS**: an `A` record (and `AAAA` for IPv6) of your name, such as `edi.example.org`, pointing
    to the public address of the machine. Check it from elsewhere: `dig +short edi.example.org`.
 2. **Firewall**: the TCP ports **80** (Let's Encrypt's challenge, and the redirect to HTTPS) and
-   **443** open to the Internet, in the security group of the cloud provider and on the machine
-   (`ufw allow 80,443/tcp`).
+   **443** open to the Internet in the security group of the cloud provider. On the machine,
+   Docker publishes them itself: `ufw` and other host firewalls do **not** filter the ports Docker
+   publishes, so the cloud's security group (or Docker's `DOCKER-USER` chain) is where to limit who
+   may connect.
 3. **The install**: `--domain edi.example.org --email ops@example.org`, at the first install or on
    a later run. The certificate comes with the first request to `https://edi.example.org`;
    `docker compose logs proxy-tls` shows the challenge.
 
 Then `https://edi.example.org` serves the console, `/api` the api and `/mcp` the MCP server. The
-api and the MCP server answer only with an API token, apart from their health checks, and the
-console signs in with one. The plain proxy keeps listening on `127.0.0.1:8080` only, for you on
-the machine. A tunnel that terminates TLS (Cloudflare Tunnel, for example) is the other way, when
-the ports 80 and 443 cannot be opened: point it at the plain proxy, add its host name to
-`LIBREDI_HOSTS`, and, if the tunnel's end is not on this machine, its addresses to
-`LIBREDI_TRUSTED_PROXIES`, or the rate limit counts every client as the tunnel.
+api and the MCP server answer only with an API token, apart from their health checks; the console's
+pages are public files, and it signs in with a token to show any data. The plain proxy keeps
+listening on `127.0.0.1:8080` only, for you on the machine.
+
+A tunnel that terminates TLS (Cloudflare Tunnel, for example) is the other way, when the ports 80
+and 443 cannot be opened: point it at the plain proxy, add its host name to `LIBREDI_HOSTS`, and,
+if the tunnel's end is not on this machine, its addresses to `LIBREDI_TRUSTED_PROXIES`, or the rate
+limit counts every client as the tunnel.
 
 **Before partners reach it**, go through
 [Before exposing the stack](operations.md#before-exposing-the-stack): the certificate, the TLS
@@ -144,9 +148,10 @@ does.
 ## Sign in
 
 The install wrote the first admin token to `first-admin-token`. Open the console
-(`https://edi.example.org`, or `http://127.0.0.1:8080` on the machine) and sign in with it, then
-keep it in a password manager and delete the file. It can do everything, in test and production,
-for 90 days.
+(`https://edi.example.org`, or `http://127.0.0.1:8080` on the machine) and sign in with it, and keep
+it in a password manager. It can do everything, in test and production, for 90 days: once the
+first partner is set up (the steps below read the file), create a narrower token for every day,
+revoke the first one if another admin token exists, and delete the file.
 
 Give each person and each program its own token, with the least it needs: **Tokens** in the
 console, or `POST /api/tokens`. A token acts on `test` only unless it is given `production` too,
@@ -162,14 +167,17 @@ one partner in the `test` environment, in the folder of the installation (`~/lib
 itself, and promoting the flow to production, are in [partner onboarding](partner-onboarding.md).
 
 **1. The gateway.** It runs when the installation was made with `--sftp`. Partners reach it on the
-port `LIBREDI_SFTP_PORT` (`2022`), published on `LIBREDI_SFTP_BIND`: set `0.0.0.0` in `.env`, open
-that port in the firewall, and `docker compose up --detach --wait sftp-gateway`. Give partners the
-fingerprint of its host key, which they pin:
-`ssh-keyscan -p 2022 127.0.0.1 2>/dev/null | ssh-keygen -lf -`.
+port `LIBREDI_SFTP_PORT` (`2022`), published on `LIBREDI_SFTP_BIND`: set the public address of the
+machine (or `0.0.0.0`) in `.env`, then `docker compose up --detach --wait sftp-gateway`. Open that
+port in the cloud's security group to your partners' addresses only, when you know them: as for
+HTTPS, the host firewall does not filter it, and the gateway has no protection of its own against
+password guessing here (partners log in with keys). Give partners the fingerprint of its host key,
+which they pin: `ssh-keyscan -p 2022 127.0.0.1 2>/dev/null | ssh-keygen -lf -` (your port).
 
 **2. Its administrator.** SFTPGo is configured through its REST API, which stays on the machine.
-Add a password to `.env`, and this to `compose.override.yaml` (the file of your changes, which
-upgrades keep), then `docker compose up --detach --wait sftp-gateway`:
+Add a password to `.env`, and replace the `services: {}` of `compose.override.yaml` (the file of
+your changes, which upgrades keep) with the block below, then
+`docker compose up --detach --wait sftp-gateway`:
 
 ```bash
 echo "SFTPGO_ADMIN_PASSWORD=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')" >>.env
@@ -206,10 +214,15 @@ SFTPGo calls them with a password: both are files of `config/secrets/`. Then
 go ([connectors](connectors.md)):
 
 ```bash
-post tokens '{"name":"connectors intake","role":"operator","environments":["test"]}' |
+umask 077
+post tokens '{"name":"connectors intake","role":"operator","environments":["test"],"expiresInDays":365}' |
   jq -r .secret >config/secrets/intake-token
 head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >config/secrets/sftpgo-hook-password
 ```
+
+The intake token expires in a year: note the date, and rotate it before
+([operations](operations.md#api-tokens)). Production needs a token of its own, with
+`"environments":["production"]`, when the flow is promoted.
 
 ```json
 {
@@ -230,15 +243,25 @@ head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >config/secrets/sftpgo-hook-
 }
 ```
 
-`partners` maps the SFTPGo user (`retail`) to the id of the partner (`$partner`). `erp-orders` is
-the ERP's folder: mount it in `compose.override.yaml` (under `services:`), then restart the
-connectors and read what they say:
+`partners` maps the SFTPGo user (`retail`) to the id of the partner: replace `1` with the id that
+step 3 printed (`echo $partner`). `erp-orders` is the ERP's folder: mount it for the connectors, so
+that `compose.override.yaml` reads, whole:
 
 ```yaml
+services:
+  sftp-gateway:
+    environment:
+      SFTPGO_DATA_PROVIDER__CREATE_DEFAULT_ADMIN: "true"
+      SFTPGO_DEFAULT_ADMIN_USERNAME: admin
+      SFTPGO_DEFAULT_ADMIN_PASSWORD: ${SFTPGO_ADMIN_PASSWORD:?}
+    ports:
+      - "127.0.0.1:8090:8080"
   connectors:
     volumes:
       - ./data/erp:/srv/erp
 ```
+
+Then restart the connectors and read what they say:
 
 ```bash
 mkdir -p data/erp/in
@@ -253,9 +276,10 @@ rule that hands every file uploaded under `in/` to the connectors and then moves
 sftpgo=http://127.0.0.1:8090/api/v2
 token=$(printf 'user = "admin:%s"\n' "$(sed -n 's/^SFTPGO_ADMIN_PASSWORD=//p' .env)" |
   curl -sf -K - "$sftpgo/token" | jq -r .access_token)
-call() { curl -sf -H "Authorization: Bearer $token" -H 'content-type: application/json' -d @- "$sftpgo/$1"; }
+(umask 077 && printf 'Authorization: Bearer %s\n' "$token" >.sftpgo-auth)
+call() { curl -sf -H @.sftpgo-auth -H 'content-type: application/json' -d @- "$sftpgo/$1"; }
 jq -n --arg key "$(cat retail.pub)" '{username: "retail", status: 1, home_dir: "/srv/sftpgo/retail",
-  public_keys: [$key], permissions: {"/": ["*"]}}' | call users
+  public_keys: [$key], permissions: {"/": ["list", "upload", "create_dirs"]}}' | call users
 jq -c --rawfile pw config/secrets/sftpgo-hook-password \
   '.event_actions[0].options.http_config.password.payload = $pw | .event_actions[]' \
   infra/sftpgo/upload-rule.json | while IFS= read -r action; do printf '%s' "$action" | call eventactions; done
@@ -263,35 +287,46 @@ jq -c '.event_rules[0]' infra/sftpgo/upload-rule.json | call eventrules
 ```
 
 `retail.pub` is the partner's public SSH key, which it sends you. The partner logs in as `retail`
-with its key and uploads into `in/`.
+with its key, creates `in/` once, and uploads into it; it may list and upload, nothing else. To
+limit it further, SFTPGo's user has `filters.allowed_ip` (the partner's addresses) and
+`max_sessions`.
+
+Then close the administrator's door until you need it again: `rm .sftpgo-auth`, remove the
+`sftp-gateway` part of `compose.override.yaml` and the line `SFTPGO_ADMIN_PASSWORD` of `.env` (keep
+the password in your password manager), both together, and
+`docker compose up --detach --wait sftp-gateway`. The admin stays in SFTPGo's database; to add a
+partner, put both back.
 
 **6. The flow**: the mapping and the flow in the api ([partner onboarding](partner-onboarding.md),
 step 7), and their files on the machine, which the worker reads. Copy the folder of the flow (its
-`flow.yaml`, mappings and ERP format, as the reference flows of `examples/flows`) to
+`flow.yaml`, mappings and ERP format: `examples/flows` has three to start from) to
 `config/flows/<folder>`, and add a `deliver.yaml` that names the connectors endpoint of the
 results. Then map the id the api gave the flow to its folder in `.env`, put the
 [registries](#the-edifact-registry) of your EDIFACT directories in `config/registries/`, and
-restart the worker:
+restart the worker. The registries are built with the command line, on a workstation with Node.js
+(`libredi registry build --out <folder>`): copy the `.json` files it writes into
+`config/registries/`.
 
 ```bash
-cp -r flows/retail-orders config/flows/retail-orders
+cp -r ~/retail-orders config/flows/retail-orders        # your flow's folder
 printf 'endpoint: erp-orders\n' >config/flows/retail-orders/deliver.yaml
 echo "LIBREDI_FLOW_FOLDERS=1=retail-orders" >>.env       # the flow's id from the api
 docker compose up --detach --wait worker
 ```
 
-**7. A test file.** The partner, or you with its key, uploads a file into `in/`. It moves to
-`in/.processed/`, the console's **Messages** page shows its message, from `received` to
-`delivered`, and the ERP's file is in `data/erp/in/`:
+**7. A test file.** The partner, or you with its private key (`retail` below), creates `in/` and
+uploads a file into it; the first connection asks to accept the host key, to compare with the
+fingerprint of step 1. The file moves to `in/.processed/`, the console's **Messages** page shows
+its message, from `received` to `delivered`, and the ERP's file is in `data/erp/in/`:
 
 ```bash
-echo 'put po-0001.edi in/po-0001.edi' | sftp -b - -P 2022 -i retail retail@edi.example.org
+printf '%s\n' '-mkdir in' 'put po-0001.edi in/po-0001.edi' | sftp -b - -P 2022 -i retail retail@edi.example.org
 curl -sf -H @.auth "$api/messages?environment=test" | jq -r '.items[0].state'
 ```
 
 A message that stops at `failed` says why on its page; [troubleshooting](troubleshooting.md) and
 [operations](operations.md) say what to do. When the flow works in test, promote it
-([partner onboarding](partner-onboarding.md), step 7).
+([partner onboarding](partner-onboarding.md), step 7). Last, `rm .auth`: it holds your admin token.
 
 ## Email and webhooks
 
@@ -355,18 +390,19 @@ the crontab and the alerts.
 
 ## Upgrades
 
-Read the release notes of every version between yours and the new one, then, in the folder of the
-installation:
+Read the release notes of every version between yours and the new one, then take `install.sh` from
+the tag of the new release and run it on the installation:
 
 ```bash
-sh install.sh --upgrade --version v1.0.0 --backup-recipients /etc/libredi/backup-recipients.txt
+curl -fsSLO https://raw.githubusercontent.com/imapanda/libredi/v1.0.0/scripts/install.sh
+sh install.sh --upgrade --version v1.0.0 --dir ~/libredi \
+  --backup-recipients /etc/libredi/backup-recipients.txt
 ```
 
 It backs up first (with `scripts/backup.sh`; add `--backup-sign-key`, or `--backup-plaintext` for a
 test machine), then gets the files of the new release, adds the settings it needs to `.env`, pulls
 its images and starts it: the migrations run before the services take work. If something fails,
-restore the backup with the earlier version ([upgrades](upgrades.md)). Take `install.sh` from the
-tag of the new release.
+restore the backup with the earlier version ([upgrades](upgrades.md)).
 
 ## Everyday commands
 
