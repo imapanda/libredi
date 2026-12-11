@@ -99,14 +99,17 @@ flowchart LR
 ### End to end
 
 [`e2e.yml`](../.github/workflows/e2e.yml) runs [`scripts/e2e-compose.sh`](../scripts/e2e-compose.sh)
-by hand (**Run workflow**) and every night at 02:17 UTC. It is not required to merge: it builds
-every image and runs the whole chain with fictitious data, about ten minutes, too long for each
-pull request.
+by hand (**Run workflow**) and every night at 02:17 UTC, and on a pull request that changes the
+backup scripts or the restore drill. It is not required to merge: it builds every image and runs
+the whole chain with fictitious data, about twelve minutes, too long for each pull request.
 
 - **#114**: an ORDERS the partner uploads over SFTP to SFTPGo becomes the expected CSV in the ERP's
   folder, and its message is `delivered`.
 - **#115**: a despatch CSV from the ERP becomes a DESADV in the partner's folder, and the partner's
   CONTRL moves it to `acknowledged`.
+- **The restore drill** (`E2E_DRILL`, on unless unticked by hand): an encrypted, signed backup,
+  every volume destroyed, a restore, the same data row for row and the same archive byte for byte,
+  then a new order and despatch through the restored stack ([backup](backup.md#the-restore-drill)).
 
 The report, with the transitions of the messages, goes to the summary of the job. Run by hand
 with a number in **measure**, it also measures the chain (`e2e/measure.sh`, see

@@ -12,6 +12,8 @@
 #   E2E_KEEP=1 scripts/e2e-compose.sh # leaves the stack running to look at it
 #   E2E_MEASURE=200 scripts/e2e-compose.sh # then measures the chain (e2e/measure.sh)
 #   E2E_CHAOS=300 scripts/e2e-compose.sh   # then kills replicas under load (e2e/chaos.sh, #101)
+#   E2E_DRILL=1 scripts/e2e-compose.sh     # then backs up, destroys every volume and restores
+#                                          # (e2e/restore-drill.sh)
 #
 # Needs docker compose, node and pnpm (for the migrations and the registries), curl, sftp and
 # ssh-keygen. Fictitious data only.
@@ -254,4 +256,8 @@ fi
 
 if [ "${E2E_CHAOS:-}" != "" ]; then
   . ./e2e/chaos.sh
+fi
+
+if [ "${E2E_DRILL:-}" != "" ]; then
+  . ./e2e/restore-drill.sh
 fi

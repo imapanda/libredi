@@ -1,7 +1,7 @@
 #!/bin/sh
-# Restores a backup of scripts/backup.sh: the PostgreSQL database of the Compose stack, its roles
-# and, when given, the folder of a filesystem archive. The database is REPLACED by the one of the
-# backup.
+# Restores a backup of scripts/backup.sh: the PostgreSQL database of the Compose stack, its roles,
+# the SFTP gateway's database and host keys when the backup has them and, when given, the folder of
+# a filesystem archive. The databases and the host keys are REPLACED by those of the backup.
 #
 #   scripts/restore.sh <backup folder> (--signer <file> | --unsigned) [--identity <file>]
 #                      [--archive <archive folder>] --yes
@@ -14,7 +14,7 @@
 # --identity  the age private key of an encrypted backup; default $LIBREDI_BACKUP_IDENTITY.
 #
 # Everything is checked, decrypted and unpacked before anything changes. The stack must be running
-# (docker compose up); stop the services that write (api, worker, connectors) first.
+# (docker compose up); stop the services that write first (api, worker, connectors, sftp-gateway).
 # See docs/backup.md.
 set -eu
 
@@ -135,7 +135,7 @@ quiet_sql() {
 
 # 2. Decrypt everything once before changing anything: the wrong key, or a damaged file, stops here.
 if [ -n "$encrypted" ]; then
-  for file in roles.sql database.dump; do
+  for file in roles.sql database.dump sftpgo.dump sftpgo-keys.tar sftpgo-folders.tar; do
     if has "$file"; then open_file "$file" >/dev/null; fi
   done
   check_failed "nothing was changed"
@@ -171,6 +171,27 @@ if [ -n "$archive" ]; then
   [ -z "$bad" ] || fail "damaged or misplaced objects in the backup: $(echo "$bad" | head -n 5 | tr '\n' ' ')"
 fi
 
+# The SFTP gateway's host keys and folders go back into the volumes of this stack (found by the
+# labels Compose gives them), which must exist and not be in use.
+keys=""
+data=""
+if has sftpgo.dump || has sftpgo-keys.tar || has sftpgo-folders.tar; then
+  project=$(docker inspect --format '{{ index .Config.Labels "com.docker.compose.project" }}' \
+    "$(compose ps --quiet postgres)") || fail "the database does not run: start the stack first"
+  volume() {
+    found=$(docker volume ls --quiet --filter "label=com.docker.compose.project=$project" \
+      --filter "label=com.docker.compose.volume=$1")
+    [ -n "$found" ] ||
+      fail "the backup has the SFTP gateway's $1, and this stack has no volume for it: start the gateway once (COMPOSE_PROFILES=sftp docker compose up --wait), stop it, then restore"
+    echo "$found"
+  }
+  if has sftpgo-keys.tar; then keys=$(volume sftpgo-keys); fi
+  if has sftpgo-folders.tar; then data=$(volume sftpgo-data); fi
+  [ -z "$(docker ps --quiet --filter "label=com.docker.compose.project=$project" \
+    --filter label=com.docker.compose.service=sftp-gateway)" ] ||
+    fail "the SFTP gateway runs: stop it first (docker compose stop sftp-gateway)"
+fi
+
 if [ -z "$yes" ]; then
   echo "The backup is sound. Restoring REPLACES the database of the stack$([ -n "$archive" ] && echo " and adds the missing objects of $archive")." >&2
   echo "Run again with --yes to do it." >&2
@@ -191,7 +212,50 @@ open_file database.dump | compose exec -T postgres pg_restore --username=libredi
   echo "pg_restore" >>"$work/failed"
 check_failed "the data is as it was before (roles that were missing were created)"
 
-# 5. The archive: objects never change, so only missing or damaged ones are written, each under a
+# 5. The SFTP gateway: its database, created when missing (its role comes from roles.sql), then
+# restored like the other; its host keys replace those of the volume, with their owner.
+sftpgo=""
+if has sftpgo.dump; then
+  psql_stack() {
+    compose exec -T postgres psql --username=libredi --dbname=libredi --set=ON_ERROR_STOP=1 \
+      --quiet --tuples-only --no-align "$@"
+  }
+  if [ "$(psql_stack --command="SELECT count(*) FROM pg_catalog.pg_database WHERE datname = 'sftpgo'")" = 0 ]; then
+    owner=$(psql_stack --command="SELECT CASE WHEN EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'sftpgo') THEN 'sftpgo' ELSE 'libredi' END")
+    psql_stack --command="CREATE DATABASE sftpgo OWNER $owner" >/dev/null ||
+      fail "the database of the SFTP gateway could not be created"
+  fi
+  open_file sftpgo.dump | compose exec -T postgres pg_restore --username=libredi --dbname=sftpgo \
+    --clean --if-exists --single-transaction --exit-on-error ||
+    echo "pg_restore of sftpgo" >>"$work/failed"
+  check_failed "Libredi's database is restored, the SFTP gateway's is as it was before"
+  sftpgo="database"
+fi
+# Unpacks a tar of the backup into a volume, as root with the rights to give files their owner:
+# $3 runs before, the tar goes into the folder $4, then the rest of $4 runs.
+into_volume() {
+  open_file "$1" | docker run --rm --interactive --network none --read-only \
+    --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER \
+    --security-opt no-new-privileges:true --user 0:0 --volume "$2:/volume" --entrypoint sh "$image" \
+    -c "$3 tar -x --numeric-owner -C $4" || echo "restoring $1" >>"$work/failed"
+}
+if [ -n "$keys" ]; then
+  # Unpacked aside first, then put in place of the old keys: a cut stream leaves them as they were.
+  into_volume sftpgo-keys.tar "$keys" "rm -rf /volume/.restoring && mkdir /volume/.restoring &&" \
+    "/volume/.restoring && find /volume -mindepth 1 -maxdepth 1 ! -name .restoring -exec rm -rf {} + &&
+    cd /volume/.restoring && find . -mindepth 1 -maxdepth 1 -exec mv {} /volume/ \\; &&
+    cd / && rmdir /volume/.restoring"
+  check_failed "the databases are restored, the SFTP gateway's host keys may be incomplete: run again"
+  sftpgo="${sftpgo:+$sftpgo, }host keys"
+fi
+# The folders of the partners: created when missing, and the files that are there left alone.
+if [ -n "$data" ]; then
+  into_volume sftpgo-folders.tar "$data" "" /volume
+  check_failed "the databases and host keys are restored, the SFTP gateway's folders may be incomplete: run again"
+  sftpgo="${sftpgo:+$sftpgo, }folders"
+fi
+
+# 6. The archive: objects never change, so only missing or damaged ones are written, each under a
 # temporary name first, so that no service ever reads half an object.
 restored=0
 if [ -n "$archive" ]; then
@@ -216,4 +280,4 @@ if [ -n "$archive" ]; then
   check_failed "the database is restored, the archive is not complete: fix the cause and run again"
 fi
 
-echo "Restored the database and $restored archive objects from $backup"
+echo "Restored the database$([ -n "$sftpgo" ] && echo ", the SFTP gateway's $sftpgo,") and $restored archive objects from $backup"
