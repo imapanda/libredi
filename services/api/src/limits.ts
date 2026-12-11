@@ -1,0 +1,158 @@
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { sendProblem } from "./problem.ts";
+
+declare module "fastify" {
+  interface FastifyContextConfig {
+    /**
+     * Most milliseconds the route may take to answer once the request is received (body
+     * included), instead of the api's default (`ApiLimits.routeTimeoutMs`). Past it the caller
+     * gets 503; receiving the request is bounded by `requestTimeoutMs` instead.
+     */
+    timeoutMs?: number;
+  }
+}
+
+/**
+ * Size, rate and time limits of the api (#396). A client that floods, sends slowly or sends too
+ * much cannot hold a replica. The reverse proxy has limits of its own ahead of these
+ * (`infra/caddy/server.caddy` and `routes.caddy`).
+ */
+export interface ApiLimits {
+  /** Largest body of an ordinary request, in bytes; routes that take files set their own. */
+  readonly bodyBytes: number;
+  /** Requests of one client address to the authenticated API per minute, failed ones included. */
+  readonly requestsPerMinute: number;
+  /** Requests of one token per minute, whichever addresses they come from. */
+  readonly requestsPerMinutePerToken: number;
+  /** Receiving the headers of a request. */
+  readonly headersTimeoutMs: number;
+  /** Receiving the whole request, body included. */
+  readonly requestTimeoutMs: number;
+  /**
+   * How long an idle keep-alive connection stays open. Keep it above the 3 s after which the
+   * proxy drops its idle connections to the api, or the proxy can reuse one the api is closing.
+   */
+  readonly keepAliveTimeoutMs: number;
+  /**
+   * Answering a request once it is received, on routes without `config.timeoutMs`. Also the
+   * longest a PostgreSQL statement of the api may run.
+   */
+  readonly routeTimeoutMs: number;
+}
+
+export const DEFAULT_LIMITS: ApiLimits = {
+  bodyBytes: 1024 * 1024,
+  requestsPerMinute: 1200,
+  requestsPerMinutePerToken: 1200,
+  headersTimeoutMs: 10_000,
+  requestTimeoutMs: 30_000,
+  keepAliveTimeoutMs: 5_000,
+  routeTimeoutMs: 30_000,
+};
+
+/** Routes that run fixtures in the translator, a few seconds each, with retries. */
+export const SLOW_ROUTE_TIMEOUT_MS = 120_000;
+
+/** The largest delay of a Node.js timer, and of a timeout of PostgreSQL (a 32-bit integer). */
+export const MAX_TIMEOUT_MS = 2_147_483_647;
+
+/**
+ * How long a transaction of the api may stay idle in PostgreSQL: twice the longest route, since a
+ * promotion keeps its transaction open while its fixtures run in the translator.
+ */
+export function idleInTransactionTimeoutMs(limits: ApiLimits): number {
+  return Math.min(MAX_TIMEOUT_MS, 2 * Math.max(limits.routeTimeoutMs, SLOW_ROUTE_TIMEOUT_MS));
+}
+
+/** The variables of the environment that override a limit, and the limit each one sets. */
+export const LIMIT_VARIABLES = {
+  LIBREDI_API_REQUESTS_PER_MINUTE: "requestsPerMinute",
+  LIBREDI_API_REQUESTS_PER_MINUTE_PER_TOKEN: "requestsPerMinutePerToken",
+  LIBREDI_API_HEADERS_TIMEOUT_MS: "headersTimeoutMs",
+  LIBREDI_API_REQUEST_TIMEOUT_MS: "requestTimeoutMs",
+  LIBREDI_API_KEEP_ALIVE_TIMEOUT_MS: "keepAliveTimeoutMs",
+  LIBREDI_API_ROUTE_TIMEOUT_MS: "routeTimeoutMs",
+} as const satisfies Record<string, Exclude<keyof ApiLimits, "bodyBytes">>;
+
+/**
+ * The limits, with the defaults replaced by the variables of the environment that are set. An
+ * empty variable keeps the default (Compose passes unset ones as empty); anything but a whole
+ * number from 1 to MAX_TIMEOUT_MS stops the api at start-up rather than running it without a limit
+ * (a larger timer would fire at once).
+ */
+export function limitsFromEnv(env: NodeJS.ProcessEnv): ApiLimits {
+  const limits: Record<keyof ApiLimits, number> = { ...DEFAULT_LIMITS };
+  for (const [name, field] of Object.entries(LIMIT_VARIABLES)) {
+    const value = env[name];
+    if (value === undefined || value === "") continue;
+    const parsed = /^[1-9][0-9]*$/.test(value) ? Number(value) : Number.NaN;
+    if (!Number.isSafeInteger(parsed) || parsed > MAX_TIMEOUT_MS) {
+      throw new Error(`${name} must be a whole number from 1 to ${MAX_TIMEOUT_MS}, got "${value}"`);
+    }
+    limits[field] = parsed;
+  }
+  if (limits.headersTimeoutMs > limits.requestTimeoutMs) {
+    throw new Error(
+      "LIBREDI_API_HEADERS_TIMEOUT_MS must not be greater than LIBREDI_API_REQUEST_TIMEOUT_MS: the headers are part of the request",
+    );
+  }
+  return limits;
+}
+
+/**
+ * Bounds the time a route takes to answer, from the moment its request is received: an expensive
+ * query or a stuck dependency cannot hold a connection longer than that. The caller gets 503 and
+ * the connection is closed; the work is not cancelled, so a change may still complete, and the
+ * detail says to check before retrying. Registered in the authenticated plugin.
+ */
+export function registerRouteTimeouts(scope: FastifyInstance, defaultMs: number): void {
+  const timers = new WeakMap<FastifyRequest, NodeJS.Timeout>();
+  const clear = async (request: FastifyRequest) => {
+    clearTimeout(timers.get(request));
+    timers.delete(request);
+  };
+  // preHandler: after authentication and the body, so a slow upload is the request timeout's.
+  scope.addHook("preHandler", async (request, reply) => {
+    const ms = request.routeOptions.config.timeoutMs ?? defaultMs;
+    const timer = setTimeout(() => timedOut(request, reply, ms), ms);
+    timer.unref();
+    timers.set(request, timer);
+  });
+  scope.addHook("onResponse", clear);
+  scope.addHook("onRequestAbort", clear);
+}
+
+function timedOut(request: FastifyRequest, reply: FastifyReply, ms: number): void {
+  if (reply.sent || reply.raw.headersSent || reply.raw.destroyed) return;
+  request.log.warn(
+    { route: request.routeOptions.url, method: request.method, timeoutMs: ms },
+    "route timed out",
+  );
+  reply.header("connection", "close");
+  sendProblem(request, reply, 503, {
+    detail: `The request took more than ${ms / 1000} seconds. A change it asked for may still complete: check before you retry.`,
+  });
+}
+
+/**
+ * Limits the requests of each token, whichever addresses they come from, so that a token used
+ * from many places cannot flood the api. Keyed on the token the authentication found, never on a
+ * header: a made-up token is refused before it can count. Registered after the authentication.
+ */
+export function registerTokenRateLimit(scope: FastifyInstance, perMinute: number): void {
+  // A limiter of its own: the plugin's hooks run one limiter per request, the per-address one.
+  const limit = scope.createRateLimit({
+    max: perMinute,
+    timeWindow: 60_000,
+    keyGenerator: (request) => `token:${request.token?.id ?? ""}`,
+  });
+  scope.addHook("onRequest", async (request, reply) => {
+    if (request.token === null) return;
+    const result = await limit(request);
+    if (result.isAllowed || !result.isExceeded) return;
+    reply.header("retry-after", String(result.ttlInSeconds));
+    return sendProblem(request, reply, 429, {
+      detail: `A token may make ${perMinute} requests a minute. Retry in ${result.ttlInSeconds} seconds.`,
+    });
+  });
+}
