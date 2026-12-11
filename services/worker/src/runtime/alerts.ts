@@ -200,12 +200,12 @@ export class PgAlertStore implements AlertStore {
     await this.#client.query("SAVEPOINT alert_send");
     const { rows } = await this.#client.query(
       `INSERT INTO worker.alert_sends AS sends (key, status, at, delivery_id)
-         VALUES ($1, 'sending', $2, $3)
-       ON CONFLICT (key) DO UPDATE
-         SET status = 'sending', at = EXCLUDED.at, reason = NULL, attempts = sends.attempts + 1
-         WHERE sends.status = 'failed' AND sends.attempts < $5
-           AND sends.at <= $2::timestamptz - make_interval(secs => $4::double precision / 1000)
-       RETURNING key`,
+          VALUES ($1, 'sending', $2, $3)
+        ON CONFLICT (key) DO UPDATE
+          SET status = 'sending', at = EXCLUDED.at, reason = NULL, attempts = sends.attempts + 1
+          WHERE sends.status = 'failed' AND sends.attempts < $5
+            AND sends.at <= $2::timestamptz - make_interval(secs => $4::double precision / 1000)
+        RETURNING key`,
       [key, now, alertDeliveryIdOfKey(key), retryAfterMs, ALERT_ATTEMPTS],
     );
     if (rows.length === 0) {
@@ -228,10 +228,10 @@ export class PgAlertStore implements AlertStore {
     await this.#client.query("ROLLBACK TO SAVEPOINT alert_send");
     await this.#client.query(
       `INSERT INTO worker.alert_sends AS sends (key, status, at, delivery_id, reason)
-         VALUES ($1, 'failed', $2, $3, $4)
-       ON CONFLICT (key) DO UPDATE SET status = 'failed', at = EXCLUDED.at,
-         reason = EXCLUDED.reason, attempts = sends.attempts + 1
-         WHERE sends.status <> 'sent'`,
+          VALUES ($1, 'failed', $2, $3, $4)
+        ON CONFLICT (key) DO UPDATE SET status = 'failed', at = EXCLUDED.at,
+          reason = EXCLUDED.reason, attempts = sends.attempts + 1
+          WHERE sends.status <> 'sent'`,
       [key, now, alertDeliveryIdOfKey(key), reason.slice(0, 2000)],
     );
     await this.#client.query("RELEASE SAVEPOINT alert_send");
