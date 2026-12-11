@@ -133,8 +133,9 @@ which suits EDI files: the subject is the endpoint's `subject`, or else the file
 With `"body": "inline-text"` the file **is** the mail, a single `text/plain` part in
 UTF-8: that is how alerts reach a mailbox, the worker archiving the text of the alert
 under its subject followed by `.txt` (a colon written ` - `, and without the characters a file
-name may not have, above). The subject is the endpoint's `subject`, or else the file name
-without `.txt`. The file must be UTF-8 text of at most 256 KiB, with no control
+name may not have, above), and giving the job the subject itself (`subject`). The subject is
+the endpoint's `subject`, or else the job's, or else the file name without `.txt`. The file
+must be UTF-8 text of at most 256 KiB, with no control
 character but tab, line feed, carriage return and form feed; any other file fails at once,
 without a retry, with the code `NOT_TEXT`.
 

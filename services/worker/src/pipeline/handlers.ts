@@ -469,8 +469,10 @@ export function createPipeline(dependencies: PipelineDependencies) {
     contentType?: string,
   ) => {
     if (!fitsAFileSystem(output.name)) {
-      throw new Error(
-        `the file name of the delivery is longer than 255 bytes: shorten the file name of the flow`,
+      // Trying again gives the same name: the message fails, and says why.
+      // Its length only: a name can hold values of the document (#435).
+      throw new PermanentError(
+        `the file name of the delivery is ${Buffer.byteLength(output.name, "utf8")} bytes of UTF-8, more than 255: shorten the file names of the flow's format`,
       );
     }
     return sendJob(client, deliverJobs, DELIVER_QUEUE, {

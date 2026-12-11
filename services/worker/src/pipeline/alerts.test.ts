@@ -113,6 +113,8 @@ describe("alerts delivered by the connectors", () => {
         endpoint: "alerts-mail",
         // The subject, as a file name partners' systems keep (#472): "Production - ...".
         fileName: fileName(email.subject, ".txt"),
+        // The mail keeps the real subject, colon included: the job carries it.
+        subject: email.subject,
         contentType: "text/plain; charset=utf-8",
       },
     });
@@ -243,6 +245,8 @@ describe("the file name of an alert's delivery (#472)", () => {
       "a b c d e f g h i j k l.txt",
     );
     expect(fileName("  ..  ", ".txt")).toBe("alert.txt");
+    expect(fileName("CON", ".txt")).toBe("alert - CON.txt");
+    expect(fileName("nul ", ".log")).toBe("alert - nul.log");
   });
 
   it("stays within 255 bytes, cut on a character", () => {

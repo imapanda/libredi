@@ -39,8 +39,8 @@ export const isAlertDelivery = (messageId: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-
  * A name for the file the connectors deliver, as transport.deliver takes it (#472): one line,
  * without the characters partners' systems store or show wrongly. A colon becomes a dash
  * ("Production: ..." reads "Production - ..."); the other characters a name may not have become
- * spaces; no space or dot at the ends; at most 200 bytes before the extension. The mail an alert
- * goes by takes its subject from this name.
+ * spaces; no space or dot at the ends; at most 200 bytes before the extension; never a name
+ * Windows reserves. The mail keeps the real subject: the job carries it (`subject`).
  */
 export function fileName(text: string, extension: string): string {
   let plain = "";
@@ -57,13 +57,37 @@ export function fileName(text: string, extension: string): string {
       code === 0xfeff;
     plain += character === ":" ? " - " : unsafe ? " " : character;
   }
-  let name = plain
+  const spaced = plain
     .split(/\s+/)
     .join(" ")
     .replace(/ - ( - )+/g, " - ");
-  while (Buffer.byteLength(name, "utf8") > 200) name = Array.from(name).slice(0, -1).join("");
+  let name = "";
+  let bytes = 0;
+  for (const character of spaced) {
+    bytes += Buffer.byteLength(character, "utf8");
+    if (bytes > 200) break;
+    name += character;
+  }
   name = name.replace(/^[ .]+|[ .]+$/g, "");
-  return `${name === "" ? "alert" : name}${extension}`;
+  if (name === "") name = "alert";
+  else if (RESERVED.test(name)) name = `alert - ${name}`;
+  return `${name}${extension}`;
+}
+
+/** The names Windows reserves, as contracts/jobs/transport-deliver.schema.json lists them. */
+const RESERVED =
+  /^(con|prn|aux|nul|conin\$|conout\$|com[1-9\u00b9\u00b2\u00b3]|lpt[1-9\u00b9\u00b2\u00b3]) *(\..*)?$/i;
+
+/** The subject of an alert's mail, as transport.deliver takes it: one line, 255 characters. */
+function mailSubject(subject: string): string {
+  let line = "";
+  for (const character of subject) {
+    const code = character.codePointAt(0) as number;
+    const control =
+      code < 0x20 || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029;
+    line += control ? " " : character;
+  }
+  return Array.from(line.trim()).slice(0, 255).join("").trim() || "Libredi alert";
 }
 
 export interface AlertSendersOptions {
@@ -84,6 +108,7 @@ export function alertSenders(options: AlertSendersOptions): Senders {
     bytes: Uint8Array,
     name: string,
     contentType: string,
+    subject?: string,
   ) => {
     if (channel.endpoint === undefined) {
       throw new Error("the channel names no endpoint of the connectors to send it through");
@@ -95,7 +120,13 @@ export function alertSenders(options: AlertSendersOptions): Senders {
       messageId: alertDeliveryId(eventId, channel),
       environment,
       enqueuedAt: now().toISOString(),
-      payload: { endpoint: channel.endpoint, fileName: name, archiveSha256, contentType },
+      payload: {
+        endpoint: channel.endpoint,
+        fileName: name,
+        archiveSha256,
+        contentType,
+        ...(subject === undefined ? {} : { subject: mailSubject(subject) }),
+      },
     });
   };
   return {
@@ -109,6 +140,7 @@ export function alertSenders(options: AlertSendersOptions): Senders {
           new TextEncoder().encode(message.text),
           fileName(message.subject, ".txt"),
           "text/plain; charset=utf-8",
+          message.subject,
         );
       },
     },

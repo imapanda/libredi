@@ -68,6 +68,12 @@ describe("contracts/jobs/transport-deliver.schema.json", () => {
     ["nul.txt", false],
     ["Lpt1.csv", false],
     ["com9", false],
+    ["COM\u00b9.txt", false],
+    ["lpt\u00b3", false],
+    ["CONIN$", false],
+    ["conout$.log", false],
+    ["CON .txt", false],
+    ["COM\u00b9a.txt", true],
     ["a".repeat(256), false],
   ])("takes the file name %j: %s", (fileName, ok) => {
     expect(payload({ ...example.payload, fileName })).toBe(ok);
@@ -83,7 +89,24 @@ describe("contracts/jobs/transport-deliver.schema.json", () => {
     ["text/csv\r\nX-Injected: 1", false],
     [`text/${"a".repeat(260)}`, false],
     ["text /csv", false],
+    ['text/plain; name="caf\u00e9"', false],
+    ['text/plain; name="a\u2028b"', false],
   ])("takes the content type %j: %s", (contentType, ok) => {
     expect(payload({ ...example.payload, contentType })).toBe(ok);
+  });
+
+  it.each([
+    ["[Libredi] Production: certificate expiring", true],
+    ["a".repeat(255), true],
+    ["a".repeat(256), false],
+    ["two\nlines", false],
+    ["a\u2028b", false],
+    ["", false],
+  ])("takes the subject %j: %s", (subject, ok) => {
+    expect(payload({ ...example.payload, subject })).toBe(ok);
+  });
+
+  it("refuses a field the contract does not name, such as a misspelt one", () => {
+    expect(payload({ ...example.payload, fileNam: "orders.edi" })).toBe(false);
   });
 });

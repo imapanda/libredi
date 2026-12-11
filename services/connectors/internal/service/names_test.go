@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/dropfolder"
 )
 
@@ -45,6 +46,12 @@ var deliveryNames = []struct {
 	{"nul.txt", false},
 	{"Lpt1.csv", false},
 	{"com9", false},
+	{"COM\u00b9.txt", false}, // superscript one: reserved too
+	{"lpt\u00b3", false},
+	{"CONIN$", false},
+	{"conout$.log", false},
+	{"CON .txt", false}, // Windows ignores the spaces before the extension
+	{"COM\u00b9a.txt", true},
 	{strings.Repeat("a", 255), true},
 	{strings.Repeat("a", 256), false},
 	{strings.Repeat("é", 128), false}, // 128 characters, 256 bytes of UTF-8
@@ -78,6 +85,9 @@ func TestContentTypesOfADelivery(t *testing.T) {
 		{"text/csv\r\nX-Injected: 1", false},
 		{"text/" + strings.Repeat("a", 260), false},
 		{"text /csv", false},
+		{"text/csv; a=1; a=2", false},             // one parameter twice
+		{"text/plain; name=\"caf\u00e9\"", false}, // ASCII only: it goes into headers
+		{"text/plain; name=\"a\u2028b\"", false},  // a line separator
 	} {
 		if validContentType(c.contentType) != c.ok {
 			t.Errorf("validContentType(%q) = %v, want %v", c.contentType, !c.ok, c.ok)
@@ -87,5 +97,29 @@ func TestContentTypesOfADelivery(t *testing.T) {
 		if (err == nil) != c.ok {
 			t.Errorf("decode with the content type %q: %v, want ok %v", c.contentType, err, c.ok)
 		}
+	}
+}
+
+// The job's subject is the mail's when the endpoint has none (#472): an alert keeps its
+// "Production: ..." subject, which its file name cannot.
+func TestMailTakesTheSubjectOfTheJob(t *testing.T) {
+	a := &archive.Memory{}
+	ref, _, _ := a.Put(t.Context(), strings.NewReader("The certificate expires in 7 days.\n"))
+	s := &Service{archive: a}
+	d := Delivery{MessageID: "m1", FileName: "[Libredi] Production - certificate expiring.txt",
+		Subject: "[Libredi] Production: certificate expiring", Ref: string(ref)}
+	for _, body := range []string{BodyAttachment, BodyInlineText} {
+		m, err := s.mail(t.Context(), SMTPEndpoint{To: []string{"ops@libredi.test"}, Body: body}, d)
+		if err != nil || m.Subject != d.Subject {
+			t.Errorf("body %s: subject %q, %v; want the job's", body, m.Subject, err)
+		}
+	}
+	own := SMTPEndpoint{To: []string{"ops@libredi.test"}, Subject: "EDI files", Body: BodyInlineText}
+	if m, _ := s.mail(t.Context(), own, d); m.Subject != "EDI files" {
+		t.Errorf("subject %q, want the endpoint's own", m.Subject)
+	}
+	d.Subject = ""
+	if m, _ := s.mail(t.Context(), SMTPEndpoint{To: []string{"ops@libredi.test"}, Body: BodyInlineText}, d); m.Subject != "[Libredi] Production - certificate expiring" {
+		t.Errorf("subject %q, want the file name's without a subject in the job", m.Subject)
 	}
 }

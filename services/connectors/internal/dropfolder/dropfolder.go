@@ -119,15 +119,28 @@ func CheckDeliveryName(name string) error {
 			return bad()
 		}
 	}
+	// The name Windows sees: before the first dot, without the spaces it ignores there.
 	base, _, _ := strings.Cut(strings.ToUpper(name), ".")
+	base = strings.TrimRight(base, " ")
 	switch base {
-	case "CON", "PRN", "AUX", "NUL":
+	case "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$":
 		return bad()
 	}
-	if len(base) == 4 && (strings.HasPrefix(base, "COM") || strings.HasPrefix(base, "LPT")) && base[3] >= '1' && base[3] <= '9' {
+	if digit, ok := portDigit(base); ok && (digit >= '1' && digit <= '9' || digit == '¹' || digit == '²' || digit == '³') {
 		return bad()
 	}
 	return nil
+}
+
+// portDigit gives the one rune after COM or LPT, a superscript digit counting as one.
+func portDigit(base string) (rune, bool) {
+	for _, port := range []string{"COM", "LPT"} {
+		if rest, ok := strings.CutPrefix(base, port); ok && utf8.RuneCountInString(rest) == 1 {
+			r, _ := utf8.DecodeRuneInString(rest)
+			return r, true
+		}
+	}
+	return 0, false
 }
 
 // Write copies r into the folder as name, atomically, and never replaces an existing
