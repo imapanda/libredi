@@ -16,9 +16,12 @@ check and stops cleanly; with a database (below) it runs the pipeline of `src/pi
 | `LIBREDI_REGISTRIES_DIR` | none | The registries (JSON) of the EDIFACT directories the flows read and write |
 | `LIBREDI_WORKER_CONCURRENCY` | 4 | Jobs of the pipeline handled at the same time (ADR 12): as many consumers of `messages`, each with its own connection and heartbeat connection |
 | `LIBREDI_WORKER_BATCH` | 1 | Jobs each consumer reads at once; more than one leases jobs that wait behind the one in hand |
+| `LIBREDI_ALERTS_FILE` | `/etc/libredi/alerts/alerts.json` | Who is told of a failed, stuck or unacknowledged message, per environment ([`alerts.example.json`](alerts.example.json), [operations](../../docs/operations.md#alerts)). Without it nobody is, and the worker says so; a file it cannot use stops it at start |
+| `LIBREDI_WORKER_SCHEDULER_SECONDS` | 30 | How often each replica looks for the due jobs of `worker.schedules` |
 
 With a database, it consumes `messages` (the pipeline, with `LIBREDI_WORKER_CONCURRENCY`
-consumers) and `worker_events` (results of deliveries, one consumer), each consumer on its own
+consumers), `worker_events` (results of deliveries, one consumer) and `worker_schedules` (the
+scheduled jobs: the alert sweep of each environment, every minute, #420), each consumer on its own
 connection with a heartbeat connection for the leases, with the
 stores of `packages/db` (#318), whose functions are all the worker may call. On SIGTERM each
 consumer finishes the job in hand and hands the others back; a consumer whose database goes away
@@ -27,8 +30,26 @@ stops the process, to be restarted. The queues are created by the migration `001
 `src/runtime/runtime.test.ts` runs it on PostgreSQL (`scripts/test-database.sh`), as a login role
 of `libredi_worker`: an ORDERS recorded as the api's intake records it goes to `mapped` with one
 `transport.deliver` whose archived CSV is the reference flow's, then to `delivered` on the
-connectors' `transport.result`, every transition recorded under the worker's login role, and the
-worker stops cleanly.
+connectors' `transport.result`, every transition recorded under the worker's login role; a message
+left `received` for two hours is alerted through the scheduler, the sweep and a `transport.deliver`
+to the alert's endpoint; and the worker stops cleanly. `src/runtime/alerts.test.ts` checks the
+settings file, and the sweep on PostgreSQL: each alert once per channel with three replicas sweeping
+at once, sent again 5 minutes after the connectors could not deliver it, and given up after its
+sixth attempt.
+
+## Alerts and scheduled jobs (#420)
+
+Every replica calls `worker.run_due_schedules` every `LIBREDI_WORKER_SCHEDULER_SECONDS`; each period
+of a schedule sends one job to `worker_schedules`, whatever the number of replicas (migrations
+`0007` and `0016`). The schedules are one `alerts.sweep` per environment, every minute: it reads the
+messages of its environment received in the last 9 days (`api.worker_alert_messages`), finds the
+incidents with [`@libredi/alerts`](../../packages/alerts/README.md) under the settings of
+`LIBREDI_ALERTS_FILE`, and sends each alert once per channel as a `transport.deliver` to the
+endpoint the channel names, recorded in `worker.alert_sends` in the same transaction: at most 100
+incidents a sweep, one sweep at a time per environment (an advisory lock). A `transport.result` that
+says an alert failed marks it `failed`; the next sweep sends it again after 5 minutes, while the
+incident lasts, up to 6 attempts. Each replica also removes, every hour, the temporary files that
+interrupted writes left in the archive's `tmp/`.
 
 ## The pipeline of an inbound message
 
@@ -91,8 +112,17 @@ in the transaction that ends the delivery job. `createEventHandler` applies it:
 What the render step sends is recorded on the message (`SentInterchange`: reference, parties,
 messages). A CONTRL from a partner is a message of its own, with a `contrl.receive` job:
 
-- it is matched with the delivered messages of its environment that wait for one
-  ([`correlate`](../../packages/edifact/README.md), by reference and parties);
+- it answers for its own partner: the partner of the message, as the intake gave it (that of the
+  endpoint it came through). The sender (UNB) of each of its interchanges must be one of that
+  partner's identifiers (with their qualifier, when they have one), or it fails with
+  `CONTRL_SENDER_NOT_PARTNER`; a CONTRL with no partner fails with `CONTRL_NO_PARTNER`. In both
+  cases nothing else is touched. A partner that sends under an identifier it does not have yet
+  gets it added, then its CONTRL replayed;
+- it is matched only with the delivered messages sent to that partner that wait for one
+  ([`correlate`](../../packages/edifact/README.md), by reference and parties). Only the
+  interchanges it names are read, in one query on an index of their control references
+  (`api.worker_awaiting_acknowledgement_of`, migration `0017`, #426): the cost of a CONTRL does not
+  grow with the number of messages ever delivered;
 - accepted: the message moves `delivered` → `acknowledged`;
 - rejected, wholly or in part: `delivered` → `failed`, with the partner's reasons in plain words
   (the syntax error codes 0085, the segment and element at fault);
@@ -162,9 +192,12 @@ message's flow.
 `src/pipeline/contrl.test.ts`, with CONTRLs written by the engine's own `acknowledge()`, as the
 partner would: an accepted interchange is acknowledged; one sent with a wrong UNT count is
 rejected and the message fails with "the control count does not match what was received (code
-29)"; a CONTRL for an interchange never sent fails and touches nothing; a file without CONTRL
-fails; a delivered message without CONTRL raises the `missing-acknowledgement` alert after 4 hours,
-not before, and no more once the CONTRL comes.
+29)"; a CONTRL for an interchange never sent fails and touches nothing; a CONTRL is matched only
+with the interchanges sent to its own partner; the sender of each of its interchanges must be an
+identifier of that partner (with the qualifier, when the identifier has one), what is read of a
+damaged one included; one with no partner fails; a file without CONTRL fails; a delivered message
+without CONTRL raises the `missing-acknowledgement` alert after 4 hours, not before, and no more
+once the CONTRL comes.
 
 `src/pipeline/results.test.ts`: a delivered file moves its message to `delivered`, once; a failed
 one to `failed` with the connectors' error; a result for another file or after the message moved

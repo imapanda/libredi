@@ -1,0 +1,72 @@
+import type { Outcome } from "@libredi/queue";
+import { describe, expect, it } from "vitest";
+import { leveled, outcomeEntries } from "./log.ts";
+
+// Values of a partner's document, as an engine quotes them in an error (#400).
+const QUOTED = /12\.50|5412345000013|Example Retail/;
+
+describe("the worker's log lines", () => {
+  const dead: Outcome = {
+    msgId: "7",
+    result: "dead",
+    errorName: "MappingFailed",
+    errorCode: "MAPPING_FAILED",
+    error: "MappingFailed: price 12.50 for GLN 5412345000013 (Example Retail) is not a number",
+  };
+  const retry: Outcome = {
+    msgId: "8",
+    result: "retry",
+    delaySeconds: 20,
+    errorName: "FormatError",
+    error: "FormatError: line 3, cell 12.50",
+  };
+
+  it("say what kind of error a job had, and its text only at debug", () => {
+    for (const outcome of [dead, retry]) {
+      const entries = outcomeEntries("messages", outcome);
+      const shown = entries.filter((entry) => entry["level"] !== "debug");
+      expect(shown).toHaveLength(1);
+      expect(shown[0]).toMatchObject({
+        level: "info",
+        msg: "job",
+        queue: "messages",
+        msgId: outcome.msgId,
+        result: outcome.result,
+        errorName: outcome.result === "dead" ? "MappingFailed" : "FormatError",
+      });
+      expect(JSON.stringify(shown)).not.toMatch(QUOTED);
+      const debug = entries.filter((entry) => entry["level"] === "debug");
+      expect(debug).toEqual([
+        {
+          level: "debug",
+          msg: "job error",
+          queue: "messages",
+          msgId: outcome.msgId,
+          error: outcome.error,
+        },
+      ]);
+    }
+    expect(outcomeEntries("messages", { msgId: "9", result: "done" })).toEqual([
+      { level: "debug", msg: "job", queue: "messages", msgId: "9", result: "done" },
+    ]);
+  });
+
+  it("are written from the level of LOG_LEVEL up, info by default", () => {
+    const lines: Record<string, unknown>[] = [];
+    const write = (entry: Record<string, unknown>) => lines.push(entry);
+    const atInfo = leveled(write, {});
+    for (const entry of outcomeEntries("messages", dead)) atInfo(entry);
+    atInfo({ level: "error", msg: "cannot start" });
+    atInfo({ msg: "no level is info" });
+    expect(lines.map((line) => line["level"] ?? "info")).toEqual(["info", "error", "info"]);
+    expect(JSON.stringify(lines)).not.toMatch(QUOTED);
+
+    lines.length = 0;
+    const atDebug = leveled(write, { LOG_LEVEL: "debug" });
+    for (const entry of outcomeEntries("messages", dead)) atDebug(entry);
+    expect(lines.map((line) => line["level"])).toEqual(["info", "debug"]);
+    lines.length = 0;
+    leveled(write, { LOG_LEVEL: "warn" })({ level: "info", msg: "x" });
+    expect(lines).toEqual([]);
+  });
+});

@@ -1,0 +1,20 @@
+{
+  "consoleUrl": "https://edi.example.org",
+  "environments": {
+    "production": {
+      "failed": true,
+      "stuckAfterMinutes": 60,
+      "acknowledgementWithinMinutes": 1440,
+      "channels": [
+        { "type": "email", "to": ["edi-team@example.org"], "endpoint": "alerts-mail" },
+        { "type": "webhook", "url": "https://hooks.example.org/libredi", "endpoint": "alerts-hook" }
+      ]
+    },
+    "test": {
+      "failed": true,
+      "stuckAfterMinutes": null,
+      "acknowledgementWithinMinutes": null,
+      "channels": [{ "type": "email", "to": ["edi-team@example.org"], "endpoint": "alerts-mail" }]
+    }
+  }
+}
