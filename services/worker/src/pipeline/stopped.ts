@@ -1,4 +1,4 @@
-import { canMove, move } from "@libredi/lifecycle";
+import { move, type State } from "@libredi/lifecycle";
 import type { DeadLetter, SqlClient } from "@libredi/queue";
 import type { MessageStore } from "./ports.ts";
 
@@ -12,12 +12,25 @@ import type { MessageStore } from "./ports.ts";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ERROR_NAME = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
+const JOB_TYPE = /^[a-z][a-z0-9.-]{0,63}$/;
 
 const STEPS: Readonly<Record<string, string>> = {
   "message.parse": "reading the file",
   "message.map": "running the mappings",
   "message.render": "writing the ERP files",
   "contrl.receive": "reading the acknowledgement",
+};
+
+/**
+ * The states each step starts from. A job given up fails its message only while the message is
+ * still there: a stray or duplicate job of a message already past its step (mapped, delivered)
+ * must not fail it, or sending it back would deliver its file twice.
+ */
+const STEP_STATES: Readonly<Record<string, readonly State[]>> = {
+  "message.parse": ["received", "parsed"],
+  "message.map": ["validated"],
+  "message.render": ["mapped"],
+  "contrl.receive": ["received"],
 };
 
 export interface DeadLetterHandlerOptions {
@@ -39,9 +52,22 @@ export function createDeadLetterHandler(
   const { store, component = "worker", log } = options;
   return async (client, letter) => {
     const job = letter.message;
-    if (typeof job !== "object" || job === null) return;
-    const { messageId, type } = job as { messageId?: unknown; type?: unknown };
-    if (typeof messageId !== "string" || !UUID.test(messageId) || typeof type !== "string") return;
+    const { messageId, type } =
+      typeof job === "object" && job !== null
+        ? (job as { messageId?: unknown; type?: unknown })
+        : { messageId: undefined, type: undefined };
+    if (typeof messageId !== "string" || !UUID.test(messageId) || typeof type !== "string") {
+      // Not a job of a message (or not a job at all): nothing to fail, but someone should know.
+      log?.({
+        level: "error",
+        msg: "a job given up names no message",
+        // The type of a job read from the queue, when it looks like one (a letter may hold anything).
+        ...(typeof type === "string" && JOB_TYPE.test(type) ? { jobType: type } : {}),
+        attempts: letter.attempts,
+        errorName: errorName(letter.reason),
+      });
+      return;
+    }
     try {
       await stop(client, letter, messageId, type);
     } catch (error) {
@@ -60,8 +86,20 @@ export function createDeadLetterHandler(
 
   async function stop(client: SqlClient, letter: DeadLetter, messageId: string, type: string) {
     const message = await store.get(client, messageId);
-    // Final states, a message already failed or a duplicate: nothing to fail.
-    if (message === undefined || !canMove(message.state, "failed")) return;
+    const expected = STEP_STATES[type] ?? [];
+    if (message === undefined || !expected.includes(message.state)) {
+      // An unknown message, a step this hook does not know, or a message past the job's step
+      // (moved on by another attempt, failed, delivered...): left as it is.
+      log?.({
+        level: "warn",
+        msg: "a job given up for a message past its step: the message is left as it is",
+        messageId,
+        jobType: type,
+        ...(message === undefined ? {} : { state: message.state }),
+        errorName: errorName(letter.reason),
+      });
+      return;
+    }
     const step = STEPS[type] ?? `the step ${type}`;
     const text =
       `Processing stopped while ${step} after ${letter.attempts} attempt(s): ` +

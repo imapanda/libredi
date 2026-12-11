@@ -304,15 +304,21 @@ gives a job up:
 - **Its message is `failed`, at once**, with the code `PROCESSING_STOPPED` and a sentence that
   names the step, the attempts and the reason. It is moved in the same transaction as the letter,
   so the two never disagree. It shows in *Messages* with the state `failed`, in the alert on failed
-  messages, and on its page, which says what to do.
-- **An error log line** says so: `"msg":"message processing stopped"`, with the message id, the
-  type of the job and the kind of the error (never its text, ADR 14).
+  messages, and on its page, which says what to do. Only while the message is still at the job's
+  step: a stray or duplicate job of a message already further on (mapped, delivered) leaves it as
+  it is, with a `warn` line, so that a send-back never delivers a file twice.
+- **Error log lines** say so: the job's line (`"msg":"job"`, `"result":"dead"`) and
+  `"msg":"message processing stopped"`, with the message id, the type of the job and the kind of
+  the error (never its text, ADR 14). A retry or a lost lease is a `warn` line.
+- **Given up at once**, without the 50 minutes: a request the translator refuses (a 4xx but 408 and
+  429), and a step that finds its message moved on by another attempt.
 - **The letter keeps the whole error**, to read as above with `pgmq.q_messages_dlq`.
 
 **Send such a message back by replaying it**, once the cause is fixed: from its page, or many at
 once from *Messages* (state `failed`, select, *Replay*), with **the versions its flow runs now**,
 which the console proposes by default; or `POST /environments/{environment}/messages/{id}/replay`
-with no `mappings`. Do not move its letter back to `messages`: the message is `failed` now, and a
+with no `mappings` and an `Idempotency-Key` (required: a client that retries gets the same
+replay back). Do not move its letter back to `messages`: the message is `failed` now, and a
 step starts only from the state it expects, so the job would do nothing. Its letters stay as a
 record; empty the queue once read: `SELECT pgmq.purge_queue('messages_dlq');`.
 

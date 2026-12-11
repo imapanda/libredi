@@ -96,6 +96,14 @@ const IntakeHeaders = z.looseObject({
 export const BULK_REPLAYS_PER_MINUTE = 30;
 
 /**
+ * A replay needs its key: a client that sends it again, not knowing whether the first one was
+ * made, gets the same replay back instead of a second delivery of the file (#439).
+ */
+const ReplayHeaders = z.looseObject({
+  "idempotency-key": z.string().regex(/^[A-Za-z0-9._:-]{1,255}$/),
+});
+
+/**
  * A bulk replay needs its key, so that sending it again never replays twice. Each message gets
  * `<key>:<its id>`, which must fit the 255 characters of a key: the action's has 200 at most.
  */
@@ -381,7 +389,7 @@ export function registerMessageRoutes(
           environment: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/),
           id: z.string(),
         }),
-        headers: IntakeHeaders,
+        headers: ReplayHeaders,
         body: MessageReplay,
         response: { 200: Message, 201: Message },
       },

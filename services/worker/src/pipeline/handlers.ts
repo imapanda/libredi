@@ -258,7 +258,9 @@ export function createPipeline(dependencies: PipelineDependencies) {
   ) {
     const transition = move(from as never, to as never, details);
     if (!(await store.record(client, id, transition))) {
-      throw new Error(`message ${id} is no longer ${from}: another attempt moved it`);
+      // Another attempt moved it: a retry would find the same, so the job is given up at once (its
+      // dead letter leaves the message as the other attempt left it, #439).
+      throw new PermanentError(`message ${id} is no longer ${from}: another attempt moved it`);
     }
   }
 

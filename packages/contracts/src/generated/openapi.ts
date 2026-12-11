@@ -1207,7 +1207,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "messages"
         ],
         "summary": "Replay a message, as a new message",
-        "description": "Records a new message from the same archived file, linked to the original by `replayOf`,\nwith the mapping versions chosen, and starts its processing (decided for #98 on\n2026-12-04). The original stays as it is, with its history. A `failed`, `delivered` or\n`acknowledged` message is replayed (409 otherwise); a delivered one is delivered again.\nOperators replay in test; in production, admins of production, with promoted versions only\n(403 and 422 otherwise). Versions that do not exist: 422. Without `mappings`, the versions\nthe message's flow runs now (422 when it has no flow, or a flow without mappings): the\nway to send back a message whose processing stopped (`PROCESSING_STOPPED`, #439). The replay is in the audit log as\n`message.replay`. An `Idempotency-Key` makes a repeated request return the same replay\n(200); the key used for another message is refused (409). On PostgreSQL the versions must\nalso be those of the mappings of the message's flow, in order (`api.replay_message`).\n",
+        "description": "Records a new message from the same archived file, linked to the original by `replayOf`,\nwith the mapping versions chosen, and starts its processing (decided for #98 on\n2026-12-04). The original stays as it is, with its history. A `failed`, `delivered` or\n`acknowledged` message is replayed (409 otherwise); a delivered one is delivered again.\nOperators replay in test; in production, admins of production, with promoted versions only\n(403 and 422 otherwise). Versions that do not exist: 422. Without `mappings`, the versions\nthe message's flow runs now (422 when it has no flow, or a flow without mappings): the\nway to send back a message whose processing stopped (`PROCESSING_STOPPED`, #439). The replay is in the audit log as\n`message.replay`. The `Idempotency-Key` is required: a repeated request returns the same\nreplay (200); the key used for another message is refused (409). On PostgreSQL the versions must\nalso be those of the mappings of the message's flow, in order (`api.replay_message`).\n",
         "x-libredi-role": "operator",
         "parameters": [
           {
@@ -1230,7 +1230,8 @@ export const openapi: { readonly [key: string]: unknown } = {
           {
             "name": "Idempotency-Key",
             "in": "header",
-            "description": "Chosen by the caller, the same for every retry of one replay.",
+            "required": true,
+            "description": "Chosen by the caller, the same for every retry of one replay, so that a retry never\nreplays twice (a delivered message would be delivered again).\n",
             "schema": {
               "type": "string",
               "pattern": "^[A-Za-z0-9._:-]{1,255}$"

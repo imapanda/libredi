@@ -835,8 +835,8 @@ paths:
         (403 and 422 otherwise). Versions that do not exist: 422. Without `mappings`, the versions
         the message's flow runs now (422 when it has no flow, or a flow without mappings): the
         way to send back a message whose processing stopped (`PROCESSING_STOPPED`, #439). The replay is in the audit log as
-        `message.replay`. An `Idempotency-Key` makes a repeated request return the same replay
-        (200); the key used for another message is refused (409). On PostgreSQL the versions must
+        `message.replay`. The `Idempotency-Key` is required: a repeated request returns the same
+        replay (200); the key used for another message is refused (409). On PostgreSQL the versions must
         also be those of the mappings of the message's flow, in order (`api.replay_message`).
       x-libredi-role: operator
       parameters:
@@ -853,7 +853,10 @@ paths:
             type: string
         - name: Idempotency-Key
           in: header
-          description: Chosen by the caller, the same for every retry of one replay.
+          required: true
+          description: |
+            Chosen by the caller, the same for every retry of one replay, so that a retry never
+            replays twice (a delivered message would be delivered again).
           schema:
             type: string
             pattern: "^[A-Za-z0-9._:-]{1,255}$"

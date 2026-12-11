@@ -69,19 +69,21 @@ async function setup() {
   const intake = new IntakeService({ messages, queue });
   const audit = new MemoryAuditLog();
   const app = buildApp({ tokens, intake, configuration, audit });
+  let keys = 0;
   const replay = (
     environment: string,
     id: string,
     body: Record<string, unknown>,
     token = operator,
-    key?: string,
+    // A key of its own by default: each call is a new replay.
+    key: string | null = `replay-${++keys}`,
   ) =>
     app.inject({
       method: "POST",
       url: `/environments/${environment}/messages/${id}/replay`,
       headers: {
         authorization: `Bearer ${token}`,
-        ...(key === undefined ? {} : { "idempotency-key": key }),
+        ...(key === null ? {} : { "idempotency-key": key }),
       },
       payload: body,
     });
@@ -186,6 +188,8 @@ describe("replaying a message", () => {
     expect((await replay("test", "no-such-message", chosen)).statusCode).toBe(404);
     expect((await replay("test", FAILED, chosen, viewer)).statusCode).toBe(403);
     expect((await replay("test", FAILED, { mappings: [] })).statusCode).toBe(400);
+    // Without its key, a retry could replay twice: refused.
+    expect((await replay("test", FAILED, chosen, undefined, null)).statusCode).toBe(400);
   });
 });
 

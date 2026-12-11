@@ -49,38 +49,72 @@ describe("the hook of a dead-lettered pipeline job", () => {
     });
   });
 
-  it("fails a received message for message.parse, and names the other steps", async () => {
+  it("fails a message from the states its job's step starts from, and names the step", async () => {
     const { store, handle, last } = setup("received");
     await handle(client, letter("message.parse", "PermanentError: no flow", 1));
     expect(store.messages.get(ID)?.state).toBe("failed");
     expect(last()?.error?.message).toContain("while reading the file after 1 attempt(s)");
-    for (const [type, step] of [
-      ["message.render", "writing the ERP files"],
-      ["contrl.receive", "reading the acknowledgement"],
-      ["message.other", "the step message.other"],
+    for (const [type, state, step] of [
+      ["message.parse", "parsed", "reading the file"],
+      ["message.render", "mapped", "writing the ERP files"],
+      ["contrl.receive", "received", "reading the acknowledgement"],
     ] as const) {
-      const again = setup("mapped");
+      const again = setup(state);
       await again.handle(client, letter(type, "Error: x"));
       expect(again.last()?.error?.message).toContain(`while ${step} after`);
     }
   });
 
-  it("does nothing for a message already failed or acknowledged, an unknown one, or a letter that is no job", async () => {
-    for (const state of ["failed", "acknowledged", "duplicate"] as const) {
-      const { store, handle } = setup(state);
-      await handle(client, letter("message.map", "Error: x"));
-      expect(store.transitions.get(ID)).toEqual([]);
+  it("leaves a message past its job's step as it is, delivered ones included, and says so", async () => {
+    // A stray or duplicate job of a message another attempt took further: failing it would have
+    // a send-back deliver its file twice.
+    for (const [type, state] of [
+      ["message.map", "mapped"],
+      ["message.map", "delivered"],
+      ["message.parse", "validated"],
+      ["message.render", "delivered"],
+      ["message.render", "acknowledged"],
+      ["contrl.receive", "acknowledged"],
+      ["message.map", "failed"],
+      ["message.map", "duplicate"],
+      ["message.other", "received"],
+    ] as const) {
+      const { store, handle, logs } = setup(state);
+      await handle(client, letter(type, "TypeError: fetch failed"));
+      expect(store.transitions.get(ID), `${type} on ${state}`).toEqual([]);
+      expect(store.messages.get(ID)?.state).toBe(state);
+      expect(logs).toEqual([
+        {
+          level: "warn",
+          msg: "a job given up for a message past its step: the message is left as it is",
+          messageId: ID,
+          jobType: type,
+          state,
+          errorName: "TypeError",
+        },
+      ]);
     }
+  });
+
+  it("says when a job given up names no message, and touches nothing", async () => {
     const { store, handle, logs } = setup("validated");
     const unknown = "0190c2a4-7b2e-7c3d-8e4f-0000000000ff";
     await handle(client, letter("message.map", "Error: x", 5, unknown));
+    expect(logs.at(-1)).toMatchObject({ level: "warn", messageId: unknown });
+    logs.length = 0;
     await handle(client, letter("message.map", "Error: x", 5, "not a uuid"));
     await handle(client, letter("message.map", "Error: x", 5, null));
     for (const message of [null, "text", 3, { type: "message.map" }, { messageId: ID }]) {
       await handle(client, { id: "1", message, reason: "Error: x", attempts: 1 });
     }
     expect(store.transitions.get(ID)).toEqual([]);
-    expect(logs).toEqual([]);
+    expect(logs).toHaveLength(7);
+    for (const entry of logs) {
+      expect(entry).toMatchObject({ level: "error", msg: "a job given up names no message" });
+    }
+    expect(logs[0]).toMatchObject({ jobType: "message.map", attempts: 5, errorName: "Error" });
+    // A letter that is not a job names no type.
+    expect(logs[3]).not.toHaveProperty("jobType");
   });
 
   it("does nothing when another attempt moved the message meanwhile", async () => {
