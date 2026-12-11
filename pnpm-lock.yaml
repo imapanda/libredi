@@ -691,6 +691,9 @@ importers:
       '@libredi/registry':
         specifier: workspace:*
         version: link:../../packages/registry
+      '@libredi/secrets':
+        specifier: workspace:*
+        version: link:../../packages/secrets
       '@libredi/service-kit':
         specifier: workspace:*
         version: link:../../packages/service-kit
