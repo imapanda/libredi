@@ -1,53 +1,18 @@
-# The stack of compose.yaml, wired end to end for scripts/e2e-compose.sh: the services share the
-# database (each with its login role) and the archive volume, the worker reads the flows and
-# registries the script prepares, and the connectors poll a partner folder and deliver to an ERP
-# folder on the host; the archive is a folder of the run too. Fictitious data only. Not for
-# production: the folders are bind mounts, and every service that writes in them runs as the user
-# who runs the script (E2E_UID and E2E_GID), so that they read each other's archived files and the
-# script reads and removes what they write, whatever that user's id (1001 on GitHub's runners).
+# What scripts/e2e-compose.sh adds to compose.yaml, which it runs as an installation would: the
+# migrate service, the login roles, the archive and the configuration folder are those of
+# compose.yaml, in the folder of the run (LIBREDI_ARCHIVE_PATH, LIBREDI_CONFIG_PATH), and the
+# services run as the user who runs the script (LIBREDI_UID, LIBREDI_GID; 1001 on GitHub's runners),
+# so that the script reads and removes what they write. Added here: the connectors poll a partner
+# folder and deliver to an ERP folder on the host (e2e/connectors.json), with the intake token and
+# the hook password of the run; SFTPGo gets an admin of the run. Fictitious data only.
 services:
-  api:
-    user: "${E2E_UID:?}:${E2E_GID:?}"
-    environment:
-      LIBREDI_DATABASE_URL: postgres://libredi_api_login:${E2E_PASSWORD:?}@postgres:5432/libredi
-      LIBREDI_ARCHIVE_DIR: /var/lib/libredi/archive
-    volumes:
-      - ${E2E_DIR:?}/archive:/var/lib/libredi/archive
-
-  translator:
-    user: "${E2E_UID:?}:${E2E_GID:?}"
-    environment:
-      ARCHIVE_DIR: /var/lib/libredi/archive
-    volumes:
-      - ${E2E_DIR:?}/archive:/var/lib/libredi/archive
-
-  worker:
-    user: "${E2E_UID:?}:${E2E_GID:?}"
-    environment:
-      LIBREDI_DATABASE_URL: postgres://libredi_worker_login:${E2E_PASSWORD:?}@postgres:5432/libredi
-      LIBREDI_TRANSLATOR_URL: http://translator:8080
-      LIBREDI_ARCHIVE_DIR: /var/lib/libredi/archive
-      LIBREDI_FLOWS_DIR: /etc/libredi/flows
-      LIBREDI_FLOW_FOLDERS: ${E2E_FLOW_FOLDERS:?}
-      LIBREDI_REGISTRIES_DIR: /etc/libredi/registries
-    volumes:
-      - ${E2E_DIR:?}/archive:/var/lib/libredi/archive
-      - ${E2E_DIR:?}/flows:/etc/libredi/flows:ro
-      - ${E2E_DIR:?}/registries:/etc/libredi/registries:ro
-
   connectors:
-    user: "${E2E_UID:?}:${E2E_GID:?}"
     environment:
-      CONNECTORS_CONFIG: /etc/libredi/connectors.json
-      LIBREDI_DATABASE_URL: postgres://libredi_connectors_login:${E2E_PASSWORD:?}@postgres:5432/libredi
       LIBREDI_CONNECTORS_API_TOKEN: ${LIBREDI_ADMIN_TOKEN:?}
       LIBREDI_SFTPGO_HOOK_PASSWORD: ${E2E_HOOK_PASSWORD:?}
     volumes:
-      - ${E2E_DIR:?}/archive:/var/lib/libredi/archive
-      - ./e2e/connectors.json:/etc/libredi/connectors.json:ro
       - ${E2E_DIR:?}/partner:/srv/partner
       - ${E2E_DIR:?}/erp:/srv/erp
-
 
   # The partner's SFTP server (profile sftp of compose.yaml). An admin of this run only, so that
   # the script creates the partner's user and loads the upload rule (infra/sftpgo/upload-rule.json)
