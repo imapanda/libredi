@@ -42,6 +42,23 @@ export function createDeadLetterHandler(
     if (typeof job !== "object" || job === null) return;
     const { messageId, type } = job as { messageId?: unknown; type?: unknown };
     if (typeof messageId !== "string" || !UUID.test(messageId) || typeof type !== "string") return;
+    try {
+      await stop(client, letter, messageId, type);
+    } catch (error) {
+      // The queue rolls this back and dead-letters the job all the same: the message would stay
+      // as it was, with no error, as before #439. Say so, with the kind of the error only.
+      log?.({
+        level: "error",
+        msg: "message processing stopped, but the message could not be failed",
+        messageId,
+        jobType: type,
+        errorName: error instanceof Error && ERROR_NAME.test(error.name) ? error.name : "Error",
+      });
+      throw error;
+    }
+  };
+
+  async function stop(client: SqlClient, letter: DeadLetter, messageId: string, type: string) {
     const message = await store.get(client, messageId);
     // Final states, a message already failed or a duplicate: nothing to fail.
     if (message === undefined || !canMove(message.state, "failed")) return;
@@ -55,6 +72,9 @@ export function createDeadLetterHandler(
     });
     // False when another attempt moved the message meanwhile: then it is not ours to fail.
     if (!(await store.record(client, messageId, transition))) return;
+    // Written once the move is recorded, before the transaction of the letter commits: in the rare
+    // case where it then rolls back (the lease was lost), the line names a message that another
+    // worker goes on with.
     log?.({
       level: "error",
       msg: "message processing stopped",
@@ -63,5 +83,5 @@ export function createDeadLetterHandler(
       attempts: letter.attempts,
       errorName: errorName(letter.reason),
     });
-  };
+  }
 }

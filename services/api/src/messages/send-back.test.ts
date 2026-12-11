@@ -146,6 +146,18 @@ describe("sending back a message with the versions of its flow", () => {
     expect(again.json().id).toBe(response.json().id);
   });
 
+  it("gives a retry the replay it made, even once the flow has changed", async () => {
+    const { replay, flow, queue } = await setup();
+    const first = await replay(FAILED, {});
+    expect(first.statusCode).toBe(201);
+    // The flow no longer runs its mapping: resolving its versions now would be refused.
+    await configuration?.updateFlow("test", flow.id, { mappings: [] });
+    const again = await replay(FAILED, {});
+    expect(again.statusCode).toBe(200);
+    expect(again.json().id).toBe(first.json().id);
+    expect(queue.sent).toHaveLength(1);
+  });
+
   it("refuses a message without a flow, and says to choose the versions", async () => {
     const { bulk, audit, queue } = await setup();
     const result = (await bulk("test", { messageIds: [ACKNOWLEDGED] })).json();

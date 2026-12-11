@@ -348,20 +348,24 @@ export class IntakeService {
   }
 
   /**
-   * Replays a message as a new one (#124, decided for #98 on 2026-12-04): the same archived file,
-   * a new message linked to the original by `replayOf`, recorded with the mapping versions chosen,
-   * and its `message.parse` job sent in the same unit of work. The original keeps its state and
-   * history. The rules are the repository's (`api.replay_message` on PostgreSQL): a failed,
-   * delivered or acknowledged message; promoted versions only in production; the same
-   * Idempotency-Key gives back the same replay. The duplicate check is skipped: a replay is a
-   * deliberate resend. The worker reads the versions of the replay with the message, so the job
-   * carries none.
-   */
-  /**
    * The mapping versions the flow of a message runs now: what "send it back" replays with, when
    * the person does not choose. Refuses (ReplayRefused) a message that is not there in this
    * environment (404), or whose flow is unknown or runs no mapping (422).
    */
+  /**
+   * The replay an Idempotency-Key already made of this message, if any: a retry gets it back even
+   * when the versions it would resolve to have changed since.
+   */
+  async earlierReplay(
+    environment: string,
+    messageId: string,
+    idempotencyKey: string | undefined,
+  ): Promise<StoredMessage | undefined> {
+    if (idempotencyKey === undefined) return undefined;
+    const earlier = await this.#messages.findByIdempotencyKey(environment, idempotencyKey);
+    return earlier?.replayOf === messageId ? earlier : undefined;
+  }
+
   async flowVersions(
     environment: string,
     messageId: string,
@@ -378,12 +382,22 @@ export class IntakeService {
         422,
         flowId == null
           ? "The message has no flow: choose the mapping versions to replay it with."
-          : `Flow ${flowId} runs no mapping in ${environment}: choose the mapping versions to replay the message with.`,
+          : `The flow of the message (${flowId}) has no mapping in ${environment}: choose the mapping versions to replay it with.`,
       );
     }
     return steps;
   }
 
+  /**
+   * Replays a message as a new one (#124, decided for #98 on 2026-12-04): the same archived file,
+   * a new message linked to the original by `replayOf`, recorded with the mapping versions chosen,
+   * and its `message.parse` job sent in the same unit of work. The original keeps its state and
+   * history. The rules are the repository's (`api.replay_message` on PostgreSQL): a failed,
+   * delivered or acknowledged message; promoted versions only in production; the same
+   * Idempotency-Key gives back the same replay. The duplicate check is skipped: a replay is a
+   * deliberate resend. The worker reads the versions of the replay with the message, so the job
+   * carries none.
+   */
   async replay(request: ReplayRequest, policy: ReplayPolicy): Promise<IntakeResult> {
     const versions: ReplayVersion[] = [];
     for (const step of request.mappings) {

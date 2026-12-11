@@ -338,6 +338,13 @@ export function registerMessageRoutes(
     let order = asked;
     try {
       if (order.mappings === undefined) {
+        // A retry of a replay already made gives it back, whatever the flow runs now.
+        const earlier = await intake.earlierReplay(
+          order.environment,
+          order.id,
+          order.idempotencyKey,
+        );
+        if (earlier !== undefined) return { message: earlier, replayed: true };
         const mappings = await intake.flowVersions(order.environment, order.id, replayPolicy);
         order = { ...order, mappings };
       }

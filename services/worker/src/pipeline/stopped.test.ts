@@ -122,4 +122,26 @@ describe("the hook of a dead-lettered pipeline job", () => {
     expect(text.length).toBeLessThanOrEqual(2000);
     expect(text).toContain("Once the cause is fixed, replay the message.");
   });
+
+  it("says so when the message cannot be failed, and lets the queue roll it back", async () => {
+    const { store, logs } = setup("validated");
+    store.record = async () => {
+      throw Object.assign(new Error("permission denied for function try_transition"), {
+        name: "DatabaseError",
+      });
+    };
+    const handle = createDeadLetterHandler({ store, log: (entry) => logs.push(entry) });
+    await expect(handle(client, letter("message.map", "TypeError: fetch failed"))).rejects.toThrow(
+      /permission denied/,
+    );
+    expect(logs).toEqual([
+      {
+        level: "error",
+        msg: "message processing stopped, but the message could not be failed",
+        messageId: ID,
+        jobType: "message.map",
+        errorName: "DatabaseError",
+      },
+    ]);
+  });
 });
