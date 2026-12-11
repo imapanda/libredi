@@ -87,7 +87,18 @@ Four tabs follow; the arrow keys, Home and End move between them.
   delivered; *Show* displays a file as text, *Download* saves it.
 
 The api gives what the page shows: `GET /messages/{id}/history` and, for one document or output
-file of the message, `GET /messages/{id}/files/{sha256}`.
+file of the message, `GET /messages/{id}/files/{sha256}`. The history names what processed the
+message (#452):
+
+| Field | What it holds |
+| --- | --- |
+| `processedWith` | The flow (`id`, `name`) and the mapping versions of the last move to `mapped`, and when; null until the message is mapped |
+| `transitions[].mappings` | The versions each move ran with |
+| `outputs[].mappings` | The versions that made each output |
+| `replayedWith` | A replay: the versions it was given when it was replayed, which it runs instead of its flow's; null for a message that is not a replay |
+
+Each version is `{ versionId, mappingId, name, version }`: the version `version` of the mapping
+`mappingId`, named `name`, which `GET /mappings/{mappingId}/versions/{version}` reads.
 
 ## Partners
 
