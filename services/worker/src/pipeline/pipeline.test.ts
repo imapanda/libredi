@@ -15,6 +15,7 @@ import {
 import { databaseWithPgmq } from "@libredi/queue/testing";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { validationError } from "./handlers.ts";
 import {
   createPipeline,
   DELIVER_QUEUE,
@@ -147,6 +148,75 @@ describe("the pipeline of the worker", () => {
       flowId: "orders-to-csv",
       mappingVersionIds: [`${flow.mappings[0]?.name}@${flow.mappings[0]?.version}`],
     });
+  });
+
+  it("records the EDIFACT tree of each document at validated and its canonical document at mapped", async () => {
+    const id = await receive("examples/flows/orders-to-csv/fixtures/po-0100.edi");
+    await work();
+    const documents = store.documents.get(id) ?? [];
+    expect(documents.length).toBeGreaterThan(0);
+    for (const document of documents) {
+      expect(document.messageType).toBe("ORDERS");
+      expect(document.messageVersion).toBe("D.96A");
+      expect(document.reference).toBeTruthy();
+      for (const form of ["edifact", "canonical"] as const) {
+        const bytes = await archive.get(document[form] as string);
+        expect(document.sizes[form]).toBe(bytes.length);
+        expect(() => JSON.parse(new TextDecoder().decode(bytes))).not.toThrow();
+      }
+    }
+  });
+
+  it("records the trees but no canonical document when the mapping fails", async () => {
+    flow = await ordersFlow([
+      {
+        name: "refuses everything",
+        version: 3,
+        fields: { orderNumber: { expression: '$error("this order cannot be mapped")' } },
+      } as unknown as InboundFlow["mappings"][number],
+    ]);
+    const id = await receive("examples/flows/orders-to-csv/fixtures/po-0100.edi");
+    await work();
+    const documents = store.documents.get(id) ?? [];
+    expect(documents.length).toBeGreaterThan(0);
+    expect(documents.every((d) => d.edifact !== undefined && d.canonical === undefined)).toBe(true);
+  });
+
+  it("keeps the positions of the issues of a file that fails validation at parsed", async () => {
+    const id = await receive("samples/edifact/invalid/missing-mandatory-segment.edi");
+    await work();
+    const error = store.transitions.get(id)?.[1]?.error;
+    expect(error?.issueCount).toBeGreaterThan(0);
+    expect(error?.issues?.length).toBeGreaterThan(0);
+    expect(error?.issues?.[0]).toMatchObject({
+      code: "MISSING_MANDATORY_SEGMENT",
+      severity: "error",
+      offset: expect.any(Number),
+      tag: expect.anything(),
+    });
+    expect(error?.issues?.[0]).toHaveProperty("element");
+  });
+
+  it("bounds the error of a failed message: 500 long issues stay under the 16384 bytes of the column", () => {
+    const long = "x".repeat(5000);
+    const issues = Array.from({ length: 500 }, (_, i) => ({
+      code: "UNT_COUNT_MISMATCH" as const,
+      severity: "error" as const,
+      layer: "structure" as const,
+      position: { segment: i, tag: "UNT", element: 1, component: 1, repetition: null },
+      expected: long,
+      found: long,
+      message: long,
+      hint: long,
+      offset: 1_000_000 + i,
+      line: i + 1,
+      column: 1,
+    }));
+    const error = validationError(issues, 500);
+    expect(error.issues.length).toBeLessThanOrEqual(10);
+    expect(error.issueCount).toBe(500);
+    expect(JSON.stringify(error).length).toBeLessThan(16384);
+    expect(new TextEncoder().encode(JSON.stringify(error)).length).toBeLessThan(16384);
   });
 
   it("does each step once, however often its job is delivered", async () => {
