@@ -120,7 +120,12 @@ On `main`:
   links resolved, and environment variables only those an endpoint already uses or those under
   `connectionTest.allowedEnvPrefixes`; the service's own variables (`LIBREDI_DATABASE_URL`,
   `DATABASE_URL`, `PG*`, `CONNECTORS_API_SECRET*`) are always refused, so a request cannot send them
-  to a server it names. Refusals look the same whether the file or variable exists or not.
+  to a server it names; nor are the master keys and the secrets the configuration names outside its
+  endpoints. A variable or file an endpoint uses, and a drop folder, serve only the test of that
+  endpoint, by its id, at its own destination: the configuration holds every environment's
+  endpoints, and a test does not use another endpoint's secret (a file is compared by identity,
+  links and hard links included). Refusals look the same whether the file or variable exists or
+  not.
 - **Certificates and host keys watched** (#329): an alert before an endpoint's certificate expires
   and when an SFTP host key changes; alerts go once per incident by email and signed webhook (#281).
 - **The console** (#265) is served with a strict Content Security Policy (`script-src 'self'`, no

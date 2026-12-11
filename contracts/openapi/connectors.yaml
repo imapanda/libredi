@@ -16,10 +16,11 @@ info:
     names), and, on request, the right to write (a temporary file created then removed). The whole
     test takes at most 10 seconds. The request names secrets by reference, as endpoint settings do
     (`{"env": "NAME"}` or `{"file": "/run/secrets/name"}`), and the connectors resolve them in their
-    own environment: no secret travels, and none is ever in an answer. A variable must be one the
-    endpoints of the connectors' configuration use, or match one of its allowed prefixes, and is
-    never one of the service's own (database, service secret); a file must lie in an allowed folder. Errors are a code and a
-    generic message, never what a server answered.
+    own environment: no secret travels, and none is ever in an answer. A variable or a file an
+    endpoint of the connectors' configuration uses is read for a test of that endpoint only
+    (`endpointId`, at its own destination); another variable must match an allowed prefix, and
+    is never one of the service's own (database, service secret); a file must lie in an allowed
+    folder. Errors are a code and a generic message, never what a server answered.
   license:
     name: AGPL-3.0-only
     identifier: AGPL-3.0-only
@@ -84,11 +85,15 @@ components:
           type: string
           description: >-
             An environment variable of the connectors service: one an endpoint of their
-            configuration uses, for a test of that endpoint's own destination only, or one no
-            endpoint uses with an allowed prefix (`connectionTest.allowedEnvPrefixes`).
+            configuration uses, for a test of that endpoint only (the request's `endpointId`, at
+            its own destination), or one no endpoint uses with an allowed prefix
+            (`connectionTest.allowedEnvPrefixes`).
         file:
           type: string
-          description: A file the connectors service can read, such as a mounted Docker secret.
+          description: >-
+            A file the connectors service can read in an allowed folder, such as a mounted Docker
+            secret. A file an endpoint of their configuration uses, under any of its names, is
+            read for a test of that endpoint only, as a variable is.
         stored:
           type: string
           pattern: '^[a-z][a-zA-Z0-9-]{0,31}$'
@@ -121,9 +126,10 @@ components:
           type: string
           pattern: '^[1-9][0-9]{0,18}$'
           description: >-
-            The api's id of the endpoint tested. Needed when the settings hold a `stored` secret:
-            the connectors open the secret sealed for that endpoint, if their configuration has an
-            endpoint with this `id` and the request's destination is that endpoint's.
+            The api's id of the endpoint tested. Needed when the settings hold a `stored` secret or
+            a variable or file an endpoint of the configuration uses: the connectors use that
+            endpoint's secrets only, if their configuration has an endpoint with this `id` and the
+            request's destination is that endpoint's.
         write:
           description: >-
             Also check the right to write, by creating a temporary file (named `.libredi-test-*`) in

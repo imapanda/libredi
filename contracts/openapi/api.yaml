@@ -501,11 +501,12 @@ paths:
 
         `sftp-folder` (the SFTP gateway's folders) and `as2` cannot be tested: 422. So is an
         endpoint the connectors refuse to test (their 400): settings that do not fit its kind, or a
-        secret they may not read for a test: a variable or a stored secret (`{"stored": "<field>"}`,
-        #397) of an endpoint their configuration does not have or reaches another way (host, port,
-        user, TLS mode, CA, SSH host key), a variable no endpoint uses and without a prefix of
-        `connectionTest.allowedEnvPrefixes`, or a file outside `connectionTest.allowedDirs`. A
-        secret of an endpoint only goes where, and as, their configuration sends it.
+        secret they may not read for a test: a variable, a file or a stored secret
+        (`{"stored": "<field>"}`, #397) of an endpoint their configuration does not have under this
+        id or reaches another way (host, port, user, TLS mode, CA, SSH host key), a variable no
+        endpoint uses and without a prefix of `connectionTest.allowedEnvPrefixes`, or a file
+        outside `connectionTest.allowedDirs`. A secret of an endpoint is used for that endpoint's
+        test only, and only goes where, and as, their configuration sends it.
         When the connectors cannot be reached, answer late (12 seconds), or are not configured for
         it: 503.
       x-libredi-role: operator

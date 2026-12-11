@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -240,58 +242,232 @@ func TestDestinationsFromTheConfiguration(t *testing.T) {
 // connects, with its user and its protection.
 func TestAVariableOfAnEndpointGoesOnlyWhereThatEndpointConnects(t *testing.T) {
 	p, fp := startSFTP(t)
+	retail := func(id, host, variable string) service.Endpoint {
+		return service.Endpoint{ID: id, Name: "retail-" + id, Kind: "sftp", SFTP: &remote.SFTPConfig{
+			Host: host, Port: p, User: "edi", Password: secret.Ref{Env: variable}, HostKeyFingerprint: fp,
+		}}
+	}
 	cfg := &service.Config{
-		Endpoints: []service.Endpoint{{Name: "retail", Kind: "sftp", SFTP: &remote.SFTPConfig{
-			Host: "127.0.0.1", Port: p, User: "edi", Password: secret.Ref{Env: "RETAIL_PW"},
-			HostKeyFingerprint: fp,
-		}}},
+		Endpoints: []service.Endpoint{
+			retail("12", "127.0.0.1", "RETAIL_PW"),
+			// Another endpoint, such as the same partner in another environment, that connects
+			// elsewhere with the same variable, and one that connects where 12 does with its own.
+			retail("14", "localhost", "RETAIL_PW"),
+			retail("13", "127.0.0.1", "RETAIL_TEST_PW"),
+			// A webhook's secret is the webhook's: never a password of a connection test.
+			{ID: "15", Name: "hook", Kind: "webhook", Webhook: &webhook.Config{
+				URL: "https://hooks.example/edi", Secret: secret.Ref{Env: "HOOK_SECRET"}}},
+		},
 		// A prefix that covers the variable does not open it: it names an endpoint.
-		ConnectionTest: &service.ConnectionTestConfig{AllowedEnvPrefixes: []string{"RETAIL_", "LIBREDI_ENDPOINT_"}},
+		ConnectionTest: &service.ConnectionTestConfig{AllowedEnvPrefixes: []string{"RETAIL_", "HOOK_", "LIBREDI_ENDPOINT_"}},
 	}
 	read := 0
 	tt := tester()
 	tt.AllowedEnvs = nil
 	tt.Getenv = func(name string) string {
 		read++
-		return map[string]string{"RETAIL_PW": password, "LIBREDI_ENDPOINT_NEW_PW": password}[name]
+		return map[string]string{"RETAIL_PW": password, "RETAIL_TEST_PW": password, "HOOK_SECRET": password,
+			"LIBREDI_ENDPOINT_NEW_PW": password}[name]
 	}
 	tt.Configure(cfg)
-	withPassword := func(name string, change func(map[string]any)) Request {
+	request := func(id, name string, change func(map[string]any)) Request {
 		s := sftpSettings(p, fp, name)
 		if change != nil {
 			change(s)
 		}
-		return Request{Kind: "sftp-remote", Settings: settings(t, s)}
+		return Request{Kind: "sftp-remote", Settings: settings(t, s), EndpointID: id}
 	}
 
-	// Where the endpoint connects, as it connects: the test runs, with the secret.
-	res, err := tt.Run(t.Context(), withPassword("RETAIL_PW", nil))
-	if err != nil || !res.OK {
-		t.Fatalf("the endpoint's own destination: %s, %v", steps(res), err)
+	// The endpoint's own test, where it connects, as it connects: the test runs, with the secret.
+	for id, variable := range map[string]string{"12": "RETAIL_PW", "13": "RETAIL_TEST_PW"} {
+		res, err := tt.Run(t.Context(), request(id, variable, nil))
+		if err != nil || !res.OK {
+			t.Fatalf("endpoint %s, its own destination: %s, %v", id, steps(res), err)
+		}
 	}
 	read = 0
-	for name, change := range map[string]func(map[string]any){
-		"another port":     func(s map[string]any) { s["port"] = p + 1 },
-		"another host":     func(s map[string]any) { s["host"] = "localhost" },
-		"another user":     func(s map[string]any) { s["user"] = "someone" },
-		"another host key": func(s map[string]any) { s["hostKeyFingerprint"] = "SHA256:" + strings.Repeat("B", 43) },
+	for name, req := range map[string]Request{
+		"another port":     request("12", "RETAIL_PW", func(s map[string]any) { s["port"] = p + 1 }),
+		"another host":     request("12", "RETAIL_PW", func(s map[string]any) { s["host"] = "localhost" }),
+		"another user":     request("12", "RETAIL_PW", func(s map[string]any) { s["user"] = "someone" }),
+		"another host key": request("12", "RETAIL_PW", func(s map[string]any) { s["hostKeyFingerprint"] = "SHA256:" + strings.Repeat("B", 43) }),
+		"a host key file instead": request("12", "RETAIL_PW", func(s map[string]any) {
+			delete(s, "hostKeyFingerprint")
+			s["knownHostsFile"] = filepath.Join(os.TempDir(), "known_hosts")
+		}),
+		// The same destination, tested as another endpoint: its variable is not this one's.
+		"another endpoint's test":    request("13", "RETAIL_PW", nil),
+		"no endpoint":                request("", "RETAIL_PW", nil),
+		"an endpoint not configured": request("99", "RETAIL_PW", nil),
+		// The variable 12 and 14 share, tested as 14 at 12's destination: 14 connects elsewhere.
+		"a shared variable, at the other endpoint's destination": request("14", "RETAIL_PW", nil),
+		"a webhook's secret": request("15", "HOOK_SECRET", nil),
 	} {
-		_, err := tt.Run(t.Context(), withPassword("RETAIL_PW", change))
+		_, err := tt.Run(t.Context(), req)
 		if !errors.Is(err, ErrBadRequest) || !strings.Contains(err.Error(), "environment variable") {
 			t.Errorf("%s: %v, want the refusal of a variable", name, err)
 		}
 	}
 	if read != 0 {
-		t.Fatalf("the variable was read %d times for a refused test", read)
+		t.Fatalf("a variable was read %d times for a refused test", read)
 	}
 	// Another kind of endpoint, with the same variable: refused too.
-	_, err = tt.Run(t.Context(), Request{Kind: "ftp-remote", Settings: settings(t, map[string]any{
+	_, err := tt.Run(t.Context(), Request{Kind: "ftp-remote", EndpointID: "12", Settings: settings(t, map[string]any{
 		"host": "127.0.0.1", "port": p, "user": "edi", "password": map[string]string{"env": "RETAIL_PW"}, "tls": "none"})})
 	if !errors.Is(err, ErrBadRequest) {
 		t.Errorf("an FTP test with the SFTP endpoint's variable: %v", err)
 	}
 	// A variable no endpoint names, opened by a prefix, for an endpoint not configured yet.
-	if res, err := tt.Run(t.Context(), withPassword("LIBREDI_ENDPOINT_NEW_PW", nil)); err != nil || !res.OK {
+	if res, err := tt.Run(t.Context(), request("", "LIBREDI_ENDPOINT_NEW_PW", nil)); err != nil || !res.OK {
 		t.Errorf("a variable of a new endpoint: %s, %v", steps(res), err)
+	}
+}
+
+func TestAFileOfAnEndpointIsReadOnlyForItsOwnTest(t *testing.T) {
+	p, fp := startSFTP(t)
+	dir := t.TempDir()
+	file := filepath.Join(dir, "retail_pw")
+	if err := os.WriteFile(file, []byte(password+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Other names of the same file, in the allowed folder: a link, and a hard link.
+	link := filepath.Join(dir, "other_name")
+	if err := os.Symlink(file, link); err != nil {
+		t.Fatal(err)
+	}
+	hard := filepath.Join(dir, "hard_link")
+	if err := os.Link(file, hard); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &service.Config{
+		Endpoints: []service.Endpoint{{ID: "12", Name: "retail", Kind: "sftp", SFTP: &remote.SFTPConfig{
+			Host: "127.0.0.1", Port: p, User: "edi", Password: secret.Ref{File: file}, HostKeyFingerprint: fp,
+		}}},
+		ConnectionTest: &service.ConnectionTestConfig{AllowedDirs: []string{dir}},
+	}
+	tt := tester()
+	tt.Configure(cfg)
+	request := func(id, path string, change func(map[string]any)) Request {
+		s := sftpSettings(p, fp, "")
+		s["password"] = map[string]string{"file": path}
+		if change != nil {
+			change(s)
+		}
+		return Request{Kind: "sftp-remote", Settings: settings(t, s), EndpointID: id}
+	}
+	// The endpoint's own test reads it, under any of its names: the paths are allowed.
+	for _, path := range []string{file, link, hard, dir + "//retail_pw"} {
+		if res, err := tt.Run(t.Context(), request("12", path, nil)); err != nil || !res.OK {
+			t.Fatalf("the endpoint's own test, %s: %s, %v", path, steps(res), err)
+		}
+	}
+	for name, req := range map[string]Request{
+		"another endpoint's test":          request("13", file, nil),
+		"no endpoint":                      request("", file, nil),
+		"another name of the file":         request("13", link, nil),
+		"a hard link to the file":          request("13", hard, nil),
+		"another spelling of the file":     request("13", dir+"//retail_pw", nil),
+		"the endpoint, another host":       request("12", file, func(s map[string]any) { s["host"] = "localhost" }),
+		"the endpoint, another name, host": request("12", link, func(s map[string]any) { s["host"] = "localhost" }),
+	} {
+		_, err := tt.Run(t.Context(), req)
+		if !errors.Is(err, ErrBadRequest) || !strings.Contains(err.Error(), "not under a folder allowed") {
+			t.Errorf("%s: %v, want the refusal of a file", name, err)
+		}
+	}
+}
+
+func TestTheSecretsOfTheServiceAreNeverATestsSecrets(t *testing.T) {
+	p, fp := startSFTP(t)
+	dir := t.TempDir()
+	token := filepath.Join(dir, "intake_token")
+	apiSecret := filepath.Join(dir, "api_secret")
+	for _, f := range []string{token, apiSecret} {
+		if err := os.WriteFile(f, []byte(password), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := &service.Config{
+		Intake: &service.IntakeConfig{URL: "http://api:3000/messages", Environment: "test",
+			Token: secret.Ref{File: token}},
+		SFTPGateway: &service.SFTPGatewayConfig{Username: "hook", Password: secret.Ref{Env: "LIBREDI_HOOK_PW"}},
+		// Prefixes and folders that cover them do not open them.
+		ConnectionTest: &service.ConnectionTestConfig{AllowedDirs: []string{dir},
+			AllowedEnvPrefixes: []string{"LIBREDI_"}},
+	}
+	read := 0
+	tt := tester()
+	tt.AllowedEnvs = nil
+	tt.Getenv = func(name string) string {
+		read++
+		return password
+	}
+	tt.RefuseFile(apiSecret)
+	tt.Configure(cfg)
+	request := func(ref map[string]string) Request {
+		s := sftpSettings(p, fp, "")
+		s["password"] = ref
+		return Request{Kind: "sftp-remote", Settings: settings(t, s), EndpointID: "12"}
+	}
+	for name, ref := range map[string]map[string]string{
+		"the intake token":   {"file": token},
+		"the service secret": {"file": apiSecret},
+		"the gateway's":      {"env": "LIBREDI_HOOK_PW"},
+		"the master keys":    {"env": "LIBREDI_MASTER_KEYS"},
+		"the database":       {"env": "LIBREDI_DATABASE_URL"},
+	} {
+		if _, err := tt.Run(t.Context(), request(ref)); !errors.Is(err, ErrBadRequest) {
+			t.Errorf("%s: %v, want a refusal", name, err)
+		}
+	}
+	if read != 0 {
+		t.Fatalf("a variable was read %d times for a refused test", read)
+	}
+	// What the prefix is for still works.
+	if res, err := tt.Run(t.Context(), request(map[string]string{"env": "LIBREDI_ENDPOINT_NEW_PW"})); err != nil || !res.OK {
+		t.Errorf("a variable of a new endpoint: %s, %v", steps(res), err)
+	}
+}
+
+func TestTheDropFolderOfAnEndpointIsTestedOnlyAsThatEndpoint(t *testing.T) {
+	dir := t.TempDir()
+	drop := filepath.Join(dir, "retail")
+	if err := os.Mkdir(drop, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "retail-link")
+	if err := os.Symlink(drop, link); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(dir, "new")
+	if err := os.Mkdir(other, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &service.Config{
+		Endpoints: []service.Endpoint{{ID: "12", Name: "retail", Kind: "folder",
+			Folder: &dropfolder.Config{Dir: drop}}},
+		ConnectionTest: &service.ConnectionTestConfig{AllowedDirs: []string{dir}},
+	}
+	tt := tester()
+	tt.Configure(cfg)
+	test := func(id, path string) (Result, error) {
+		return tt.Run(t.Context(), Request{Kind: "local-folder", EndpointID: id, Write: true,
+			Settings: settings(t, map[string]any{"dir": path})})
+	}
+	for _, path := range []string{drop, link} {
+		if res, err := test("12", path); err != nil || !res.OK {
+			t.Fatalf("the endpoint's own folder, %s: %s, %v", path, steps(res), err)
+		}
+	}
+	for name, path := range map[string]string{"by its name": drop, "by a link": link} {
+		for _, id := range []string{"13", ""} {
+			if _, err := test(id, path); !errors.Is(err, ErrBadRequest) {
+				t.Errorf("another endpoint's test of the folder %s (%q): %v", name, id, err)
+			}
+		}
+	}
+	// A folder no endpoint uses, for an endpoint not configured yet.
+	if res, err := test("", other); err != nil || !res.OK {
+		t.Errorf("a new folder: %s, %v", steps(res), err)
 	}
 }

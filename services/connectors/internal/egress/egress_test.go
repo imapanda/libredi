@@ -81,6 +81,12 @@ func TestAnAddressWithAZoneIsCheckedWithoutIt(t *testing.T) {
 	if !allow.Allowed(netip.MustParseAddr("fd00::1%eth0")) {
 		t.Error("an allowed address with a zone refused")
 	}
+	// An entry of the allow-list with a zone would open the address on every interface.
+	for _, e := range []string{"fe80::1%eth0", "fe80::1%eth0/64"} {
+		if _, err := ParseAllow([]string{e}); err == nil {
+			t.Errorf("the entry %s accepted", e)
+		}
+	}
 }
 
 func TestTheAllowListOpensExceptions(t *testing.T) {

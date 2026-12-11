@@ -105,7 +105,7 @@ export class HttpEndpointTester implements EndpointTester {
     if (response.status === 400) {
       await response.body?.cancel();
       throw new EndpointTestRefused(
-        "The connectors cannot test this endpoint as it is configured: check its settings, and that each secret it names is a variable the connectors may read (one their endpoint uses, for that endpoint's own destination, or one with a prefix of connectionTest.allowedEnvPrefixes), a file under connectionTest.allowedDirs, or a stored secret of an endpoint their configuration has, with the same destination.",
+        "The connectors cannot test this endpoint as it is configured: check its settings, and that each secret it names is a variable or a file the connectors may read (one their endpoint with this id uses, at that endpoint's own destination, or else a variable with a prefix of connectionTest.allowedEnvPrefixes or a file under connectionTest.allowedDirs), or a stored secret of an endpoint their configuration has, with the same destination.",
       );
     }
     if (response.status === 401) {

@@ -93,6 +93,11 @@ func ParseAllow(entries []string) (Policy, error) {
 			p.Allow = append(p.Allow, prefix.Masked())
 		default:
 			if addr, err := netip.ParseAddr(e); err == nil {
+				// An address of one interface (fe80::1%eth0) would open it on every interface:
+				// the guard checks addresses without their zone.
+				if addr.Zone() != "" {
+					return Policy{}, fmt.Errorf("egress allow %q: an address of the allow-list has no zone", e)
+				}
 				p.Allow = append(p.Allow, netip.PrefixFrom(addr, addr.BitLen()))
 			} else {
 				p.AllowHosts = append(p.AllowHosts, strings.ToLower(strings.TrimSuffix(e, ".")))
