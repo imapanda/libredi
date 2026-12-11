@@ -48,7 +48,7 @@ As the user who will run it, on the machine:
 ```bash
 release=https://github.com/imapanda/libredi/releases/download/v1.0.0-rc.1
 curl -fsSLO "$release/install.sh" -O "$release/SHA256SUMS" -O "$release/SHA256SUMS.sigstore.json"
-sha256sum --check --ignore-missing SHA256SUMS            # install.sh: OK
+grep ' install.sh$' SHA256SUMS | sha256sum -c             # install.sh: OK
 less install.sh                                          # read it first
 sh install.sh --check                                    # only check the prerequisites
 sh install.sh --version v1.0.0-rc.1 --dry-run            # say what it would do, change nothing
@@ -64,10 +64,13 @@ installed, the script checks that signature too, and you can check it before you
 ```bash
 cosign verify-blob --bundle SHA256SUMS.sigstore.json SHA256SUMS \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  --certificate-identity https://github.com/imapanda/libredi/.github/workflows/bundle.yml@refs/heads/main
+  --certificate-identity https://github.com/imapanda/libredi/.github/workflows/bundle.yml@refs/heads/main \
+  --certificate-github-workflow-repository imapanda/libredi \
+  --certificate-github-workflow-trigger workflow_dispatch
 ```
 
-Without cosign, the checksums only prove that the files are the ones of the release page. The
+It needs cosign 3 or later. Without cosign, the checksums only prove that the files are the ones of
+the release page: a release page that was tampered with would pass. The
 images are signed by the workflow that built them, and [CI/CD](ci-cd.md#verifying-an-image) says
 how to check them before you start the stack.
 
@@ -413,7 +416,7 @@ installation:
 ```bash
 release=https://github.com/imapanda/libredi/releases/download/v1.0.0
 curl -fsSLO "$release/install.sh" -O "$release/SHA256SUMS"
-sha256sum --check --ignore-missing SHA256SUMS
+grep ' install.sh$' SHA256SUMS | sha256sum -c
 sh install.sh --upgrade --version v1.0.0 --dir ~/libredi \
   --backup-recipients /etc/libredi/backup-recipients.txt
 ```

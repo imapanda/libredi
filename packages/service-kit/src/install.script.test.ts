@@ -11,7 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 /*
  * scripts/install.sh with stand-ins for docker, curl and uname: its options, its prerequisites, its
@@ -123,7 +123,7 @@ describe("scripts/install.sh", () => {
     [["--email", "ops@example.org\nacme_ca http://x"], "--email expects an address"],
     [["--build"], "--build needs --source"],
     [["--source", "/nowhere"], "is not a checkout of Libredi"],
-    [["--source", root], "--source needs --build, or a --version"],
+    [["--source", root], "--source needs --build, --images <tag>, or a --version"],
     [["--dir", "/"], "--dir must name a folder"],
   ])("refuses the options %j before it does anything", (args, message) => {
     const result = install(args);
@@ -180,8 +180,26 @@ describe("scripts/install.sh", () => {
       "would download https://github.com/imapanda/libredi/releases/download/v1.2.3/libredi-1.2.3.tar.gz, check it against SHA256SUMS and its signature,",
     );
     expect(result.out).toContain("would set LIBREDI_VERSION in .env");
-    expect(result.out).toContain("Pulling the images of Libredi v1.2.3 from ghcr.io/imapanda");
+    expect(result.out).toContain("Pulling the images 1.2.3 of Libredi from ghcr.io/imapanda");
     expect(result.out).toContain(`would run: docker compose pull --quiet, in ${dir}`);
+  });
+
+  it("runs the published images of a tag with the files of a checkout", () => {
+    const dir = join(folder, "images");
+    const result = install(["--source", root, "--images", "edge", "--dir", dir, "--dry-run"]);
+    expect([result.status, result.err]).toEqual([0, ""]);
+    expect(result.out).toContain("would set LIBREDI_VERSION in .env");
+    expect(result.out).toContain("Pulling the images edge of Libredi from ghcr.io/imapanda");
+    for (const [args, message] of [
+      [["--images", "edge"], "--images goes with --source"],
+      [["--source", root, "--images", "edge", "--build"], "--images goes with --source"],
+      [["--source", root, "--images", "edge;id"], "--images expects a tag of the images"],
+      [["--source", root, "--images", "-rf"], "--images expects a tag of the images"],
+    ] as const) {
+      const refused = install([...args, "--dir", dir, "--dry-run"]);
+      expect([refused.status, refused.calls]).toEqual([1, []]);
+      expect(refused.err).toContain(message);
+    }
   });
 
   it("asks for a --version while there is no release", () => {
@@ -311,23 +329,30 @@ describe("scripts/install.sh", () => {
     // A release: an archive without compose.images.yaml (so that the install stops right after the
     // checks), its SHA256SUMS and a signature file; and a stand-in for cosign.
     const release = join(folder, "release");
-    mkdirSync(join(release, "libredi-1.0.0"), { recursive: true });
-    writeFileSync(join(release, "libredi-1.0.0", "compose.yaml"), "services: {}\n");
-    spawnSync("tar", ["-czf", "libredi-1.0.0.tar.gz", "libredi-1.0.0"], { cwd: release });
-    rmSync(join(release, "libredi-1.0.0"), { recursive: true });
-    writeFileSync(join(release, "SHA256SUMS.sigstore.json"), "{}\n");
-    const sum = spawnSync("sha256sum", ["libredi-1.0.0.tar.gz"], {
-      cwd: release,
-      encoding: "utf8",
-    });
-    const good = sum.stdout;
     const withCosign = join(folder, "cosign-bin");
-    mkdirSync(withCosign);
-    writeFileSync(
-      join(withCosign, "cosign"),
-      `#!/bin/sh\necho "cosign $*" >>"$CALLS"\nexit "\${STUB_COSIGN_STATUS:-0}"\n`,
-    );
-    chmodSync(join(withCosign, "cosign"), 0o755);
+    let good = "";
+    beforeAll(() => {
+      mkdirSync(join(release, "libredi-1.0.0"), { recursive: true });
+      writeFileSync(join(release, "libredi-1.0.0", "compose.yaml"), "services: {}\n");
+      const tar = spawnSync("tar", ["-czf", "libredi-1.0.0.tar.gz", "libredi-1.0.0"], {
+        cwd: release,
+      });
+      expect(tar.status).toBe(0);
+      rmSync(join(release, "libredi-1.0.0"), { recursive: true });
+      writeFileSync(join(release, "SHA256SUMS.sigstore.json"), "{}\n");
+      const sum = spawnSync("sha256sum", ["libredi-1.0.0.tar.gz"], {
+        cwd: release,
+        encoding: "utf8",
+      });
+      expect(sum.status).toBe(0);
+      good = sum.stdout;
+      mkdirSync(withCosign);
+      writeFileSync(
+        join(withCosign, "cosign"),
+        `#!/bin/sh\necho "cosign $*" >>"$CALLS"\n[ -z "\${STUB_COSIGN_STATUS:-}" ] || echo "stub cosign: no" >&2\nexit "\${STUB_COSIGN_STATUS:-0}"\n`,
+      );
+      chmodSync(join(withCosign, "cosign"), 0o755);
+    });
     let n = 0;
     const run = (sums: string, env: Record<string, string> = {}, cosign = true) => {
       writeFileSync(join(release, "SHA256SUMS"), sums);
@@ -337,7 +362,8 @@ describe("scripts/install.sh", () => {
         dir,
         ...install(
           ["--dir", dir, "--version", "v1.0.0"],
-          { STUB_RELEASE: release, ...env },
+          // Without the stand-in, a PATH of the system's tools only: no cosign of the host.
+          { STUB_RELEASE: release, ...(cosign ? {} : { PATH: `${bin}:/usr/bin:/bin` }), ...env },
           cosign ? `${withCosign}:` : "",
         ),
       };
@@ -371,7 +397,11 @@ describe("scripts/install.sh", () => {
     it("installs nothing when the signature of SHA256SUMS is not the release workflow's", () => {
       const result = run(good, { STUB_COSIGN_STATUS: "1" });
       expect(result.status).toBe(1);
-      expect(result.err).toContain("the signature of SHA256SUMS of v1.0.0 is not the one");
+      expect(result.err).toContain(
+        "cosign could not check that SHA256SUMS of v1.0.0 is signed by imapanda/libredi's release workflow",
+      );
+      // What cosign said is shown.
+      expect(result.err).toContain("stub cosign: no");
       expect(existsSync(result.dir)).toBe(false);
     });
 
@@ -384,10 +414,13 @@ describe("scripts/install.sh", () => {
 
     it("stops when a file of the release is missing", () => {
       rmSync(join(release, "SHA256SUMS.sigstore.json"));
-      const result = run(good);
-      expect(result.status).toBe(1);
-      expect(result.err).toContain("cannot download SHA256SUMS.sigstore.json of v1.0.0");
-      writeFileSync(join(release, "SHA256SUMS.sigstore.json"), "{}\n");
+      try {
+        const result = run(good);
+        expect(result.status).toBe(1);
+        expect(result.err).toContain("cannot download SHA256SUMS.sigstore.json of v1.0.0");
+      } finally {
+        writeFileSync(join(release, "SHA256SUMS.sigstore.json"), "{}\n");
+      }
     });
   });
 });

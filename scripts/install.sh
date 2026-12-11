@@ -19,6 +19,7 @@
 #   --sftp      also start the SFTP gateway for partners (docs/sftp-gateway.md)
 #   --source    take the files from this checkout instead of downloading a release
 #   --build     build the images from the files instead of pulling them (with --source)
+#   --images    with --source, run the published images of this tag instead (edge, sha-<commit>)
 #   --upgrade   move an installation to another --version, after a backup (docs/upgrades.md),
 #               encrypted to the age public keys of --backup-recipients <file> (default:
 #               $LIBREDI_BACKUP_RECIPIENTS), signed with --backup-sign-key <file> (default:
@@ -42,6 +43,7 @@ email=""
 port=""
 sftp=""
 source_dir=""
+images=""
 build=""
 upgrade=""
 backup_recipients=${LIBREDI_BACKUP_RECIPIENTS:-}
@@ -78,7 +80,7 @@ run() {
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --version | --dir | --domain | --email | --port | --source | --backup-recipients | --backup-sign-key)
+    --version | --dir | --domain | --email | --port | --source | --images | --backup-recipients | --backup-sign-key)
       [ $# -ge 2 ] || usage
       case "$1" in
         --backup-recipients) backup_recipients=$2 ;;
@@ -89,6 +91,7 @@ while [ $# -gt 0 ]; do
         --email) email=$2 ;;
         --port) port=$2 ;;
         --source) source_dir=$2 ;;
+        --images) images=$2 ;;
       esac
       shift 2
       ;;
@@ -135,12 +138,21 @@ if [ -n "$email" ]; then
   fi
 fi
 [ -z "$build" ] || [ -n "$source_dir" ] || fail "--build needs --source: a release runs its published images"
+if [ -n "$images" ]; then
+  [ -n "$source_dir" ] && [ -z "$build" ] && [ -z "$version" ] ||
+    fail "--images goes with --source, and without --build or --version"
+  # A tag of the images (docs/ci-cd.md, "Publishing"): letters, digits, '.', '_' and '-'.
+  case "$images" in
+    *[!A-Za-z0-9._-]* | [.-]*) fail "--images expects a tag of the images such as edge, not '$images'" ;;
+  esac
+  [ ${#images} -le 128 ] || fail "--images expects a tag of the images such as edge, not '$images'"
+fi
 if [ -n "$source_dir" ]; then
   [ -f "$source_dir/compose.yaml" ] && [ -f "$source_dir/scripts/init-env.sh" ] ||
     fail "--source $source_dir is not a checkout of Libredi (no compose.yaml)"
   source_dir=$(cd "$source_dir" && pwd)
-  [ -n "$build" ] || [ -n "$version" ] ||
-    fail "--source needs --build, or a --version whose published images to run"
+  [ -n "$build" ] || [ -n "$version" ] || [ -n "$images" ] ||
+    fail "--source needs --build, --images <tag>, or a --version whose published images to run"
 fi
 # The files of the backup before an upgrade, by absolute path: the backup runs in --dir.
 absolute() { case "$1" in /*) echo "$1" ;; *) echo "$(pwd)/$1" ;; esac; }
@@ -208,6 +220,7 @@ if [ -z "$version" ] && [ -z "$source_dir" ]; then
   version=$latest
 fi
 image_tag=${version#v}
+[ -z "$images" ] || image_tag=$images
 if [ -n "$source_dir" ]; then
   origin="source $source_dir"
 else
@@ -288,11 +301,15 @@ install_files() {
   # SHA256SUMS comes from the same release: its signature says who made it, the workflow that
   # builds the releases of this repository, certified by Sigstore.
   if command -v cosign >/dev/null 2>&1; then
-    cosign verify-blob --bundle "$work/SHA256SUMS.sigstore.json" \
+    if ! cosign verify-blob --bundle "$work/SHA256SUMS.sigstore.json" \
       --certificate-oidc-issuer https://token.actions.githubusercontent.com \
       --certificate-identity "https://github.com/$repository/.github/workflows/bundle.yml@refs/heads/main" \
-      "$work/SHA256SUMS" >/dev/null 2>&1 ||
-      fail "the signature of SHA256SUMS of $version is not the one of $repository's release workflow: not installed"
+      --certificate-github-workflow-repository "$repository" \
+      --certificate-github-workflow-trigger workflow_dispatch \
+      "$work/SHA256SUMS" >"$work/cosign.log" 2>&1; then
+      cat "$work/cosign.log" >&2
+      fail "cosign could not check that SHA256SUMS of $version is signed by $repository's release workflow (cosign 3 or later reads its signature): not installed"
+    fi
     echo "    $archive matches SHA256SUMS, signed by $repository's release workflow (cosign)"
   else
     echo "    $archive matches SHA256SUMS; install cosign to check the signature of SHA256SUMS too"
@@ -435,9 +452,9 @@ if [ -n "$build" ]; then
   compose up --build --detach --wait --wait-timeout 900 ||
     fail "the stack did not start: 'docker compose logs', in $dir, says why"
 else
-  step "Pulling the images of Libredi $version from $registry"
+  step "Pulling the images $image_tag of Libredi from $registry"
   compose pull --quiet ||
-    fail "cannot pull the images of $version from $registry"
+    fail "cannot pull the images $image_tag from $registry"
   step "Starting the stack"
   compose up --detach --wait --wait-timeout 600 ||
     fail "the stack did not start: 'docker compose logs', in $dir, says why"

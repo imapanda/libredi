@@ -44,11 +44,17 @@ the tag cannot be moved or deleted afterwards, so the checks come first.
 
 Releases are immutable once published, so their files are made before:
 
-1. **Bundle** (Actions, *Run workflow* on `main`, version `vX.Y.Z`) at the commit to tag: its run
-   is green, and its `headSha` is that commit (`gh run view <run> --json headSha`).
-2. `gh run download <run> --name bundle-X.Y.Z --dir bundle`, then
-   `cd bundle && sha256sum --check SHA256SUMS`.
-3. `gh release create vX.Y.Z --target <that commit> --notes-file notes.md bundle/*` (and
+1. **Bundle** (Actions, *Run workflow* on `main`, version `vX.Y.Z`, approved in the environment
+   `release`) at the commit to tag: its run is green, and its `headSha` is that commit
+   (`gh run list --workflow bundle.yml`, then `gh run view <run> --json headSha`). If `main` moved
+   since, run it again.
+2. `gh run download <run> --name bundle-X.Y.Z --dir bundle`, then check what will be published,
+   which cannot be changed afterwards: the signature of `SHA256SUMS`, the checksums, and the
+   attestations ([CI/CD](ci-cd.md#the-files-of-a-release)):
+   `cosign verify-blob --bundle bundle/SHA256SUMS.sigstore.json ... bundle/SHA256SUMS`,
+   `(cd bundle && sha256sum --check SHA256SUMS)`,
+   `gh attestation verify bundle/libredi-X.Y.Z.tar.gz --repo imapanda/libredi` (and `install.sh`).
+3. `gh release create vX.Y.Z --target <the headSha> --notes-file notes.md bundle/*` (and
    `--prerelease` for `-rc.N`): it uploads the files to a draft, then publishes it.
 
 ## After merging

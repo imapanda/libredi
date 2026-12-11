@@ -30,6 +30,9 @@ jobs:
     name: Bundle (${{ inputs.version }})
     # The signature names the workflow and the branch: main only, so that install.sh can pin it.
     if: github.ref == 'refs/heads/main' && github.repository == 'imapanda/libredi'
+    # The environment gates the signing: with required reviewers in its settings, a maintainer
+    # approves each run before the job gets the OIDC token that signs.
+    environment: release
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -55,6 +58,8 @@ jobs:
           cosign verify-blob --bundle SHA256SUMS.sigstore.json \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com \
             --certificate-identity "https://github.com/imapanda/libredi/.github/workflows/bundle.yml@refs/heads/main" \
+            --certificate-github-workflow-repository imapanda/libredi \
+            --certificate-github-workflow-trigger workflow_dispatch \
             SHA256SUMS
           sha256sum --check --strict SHA256SUMS
       - name: Attest the provenance of the archive and of install.sh

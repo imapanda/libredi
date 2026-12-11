@@ -25,7 +25,13 @@ version=${tag#v}
 mkdir -p "$out"
 [ -z "$(ls -A "$out")" ] || { echo "bundle: $out is not empty" >&2; exit 1; }
 archive="libredi-$version.tar.gz"
-git -C "$root" archive --format=tar --prefix="libredi-$version/" HEAD | gzip -9 -n >"$out/$archive"
+# In two steps: a pipe would hide a failure of git behind gzip's success.
+git -C "$root" archive --format=tar --prefix="libredi-$version/" --output="$out/libredi.tar" HEAD
+gzip -9 -n -c "$out/libredi.tar" >"$out/$archive"
+rm "$out/libredi.tar"
+# What install.sh needs is in it.
+tar -tzf "$out/$archive" | grep -qx "libredi-$version/compose.images.yaml" ||
+  { echo "bundle: $archive has no compose.images.yaml" >&2; exit 1; }
 git -C "$root" show HEAD:scripts/install.sh >"$out/install.sh"
 (cd "$out" && sha256sum "$archive" install.sh >SHA256SUMS)
 

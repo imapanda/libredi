@@ -264,7 +264,9 @@ are made first, by hand (**Actions**, **Bundle**, *Run workflow* on `main`, with
 the commit the release will be tagged on, and attached when the release is created: `gh release
 create` uploads them to a draft and publishes it only then ([release checklist](release-checklist.md)).
 The run also signs a provenance attestation of the archive and of `install.sh`, and checks the
-signature and the checksums as `install.sh` does. Nothing is published by the workflow.
+signature and the checksums as `install.sh` does. Nothing is published by the workflow. Its job
+runs in the environment `release`: with required reviewers set there, a maintainer approves each
+run before it may sign, so that a write token alone cannot have a version signed.
 
 `install.sh` checks the archive against `SHA256SUMS` before it uses a file of it, and, when cosign
 is installed, `SHA256SUMS` against its signature, pinned to the identity of `bundle.yml` on `main`.
@@ -273,7 +275,9 @@ To check them by hand:
 ```sh
 cosign verify-blob --bundle SHA256SUMS.sigstore.json SHA256SUMS \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  --certificate-identity https://github.com/imapanda/libredi/.github/workflows/bundle.yml@refs/heads/main
+  --certificate-identity https://github.com/imapanda/libredi/.github/workflows/bundle.yml@refs/heads/main \
+  --certificate-github-workflow-repository imapanda/libredi \
+  --certificate-github-workflow-trigger workflow_dispatch
 sha256sum --check SHA256SUMS
 gh attestation verify libredi-1.0.0.tar.gz --repo imapanda/libredi
 ```
