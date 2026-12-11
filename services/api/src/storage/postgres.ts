@@ -24,7 +24,7 @@ import {
   ReplayRefused,
   type StoredMessage,
 } from "../messages/repository.ts";
-import { PgConfigurationRepository } from "./configuration.ts";
+import { PgConfigurationRepository, wroteRow } from "./configuration.ts";
 
 /*
  * The api's ports on PostgreSQL (the schema of packages/db) and on the shared archive folder,
@@ -97,6 +97,24 @@ const containing = (text: string) =>
 type Db = pg.Pool | pg.PoolClient;
 
 /**
+ * The partner a message is recorded with, as SQL over the parameters named: the intake's, or, for a
+ * file of the ERP (no partner at intake), the partner of the first enabled flow of its endpoint in
+ * its direction. The insert stores this one, so the duplicate check and the lookup of an original
+ * must look for it too, or a second copy of an ERP file misses its original (#427).
+ */
+function recordedPartner(p: {
+  environment: string;
+  direction: string;
+  partner: string;
+  endpoint: string;
+}) {
+  return `coalesce(${p.partner}::bigint, (SELECT f.partner_id FROM api.flows f
+      JOIN api.environments fe ON fe.id = f.environment_id
+      WHERE fe.key = ${p.environment} AND f.enabled AND f.direction = ${p.direction}
+        AND f.source_endpoint_id::text = ${p.endpoint} ORDER BY f.id LIMIT 1))`;
+}
+
+/**
  * Runs `work` in a transaction of its own on the pool, or in a savepoint of the unit of work's
  * transaction: a statement refused there (a unique violation) is undone alone, and the
  * transaction can go on to say why.
@@ -148,12 +166,13 @@ export class PgMessageRepository implements MessageRepository {
         // given, so that an intake without one works on the schema of main.
         const [keyColumn, keyValue] =
           idempotencyKey === undefined ? ["", ""] : [", idempotency_key", ", $11"];
-        await client.query(
+        const recorded = await client.query(
           `WITH env AS (SELECT id FROM api.environments WHERE key = $2),
             ep AS (SELECT en.id FROM api.endpoints en JOIN env ON en.environment_id = env.id
                   WHERE en.id::text = $5),
             fl AS (SELECT f.id, f.partner_id FROM api.flows f JOIN env ON f.environment_id = env.id
-                  WHERE f.enabled AND f.direction = $3 AND f.source_endpoint_id = (SELECT id FROM ep) LIMIT 1),
+                  WHERE f.enabled AND f.direction = $3 AND f.source_endpoint_id = (SELECT id FROM ep)
+                  ORDER BY f.id LIMIT 1),
             fallback AS (SELECT min(f.id) AS id FROM api.flows f JOIN env ON f.environment_id = env.id
                   WHERE f.enabled AND f.direction = $3 AND f.partner_id = $4::bigint HAVING count(*) = 1)
           INSERT INTO api.messages (id, environment_id, direction, partner_id, endpoint_id, flow_id,
@@ -177,6 +196,9 @@ export class PgMessageRepository implements MessageRepository {
             ...(idempotencyKey === undefined ? [] : [idempotencyKey]),
           ],
         );
+        // Without the environment's row nothing is recorded: the unit of work must not go on to
+        // send the job of a message that does not exist (#419).
+        wroteRow(recorded, value.environment);
       });
     } catch (error) {
       const { code, constraint } = error as { code?: string; constraint?: string };
@@ -191,12 +213,25 @@ export class PgMessageRepository implements MessageRepository {
       if (code === UNIQUE_VIOLATION && constraint === "messages_same_content") {
         // The same file, from the same partner and direction, recorded at the same moment by
         // another request: the original is that one.
+        const partner = recordedPartner({
+          environment: "$1",
+          direction: "$2",
+          partner: "$3",
+          endpoint: "$5",
+        });
         const [original] = (
           await this.#pool.query<{ id: string }>(
             `SELECT m.id FROM api.messages m JOIN api.environments e ON e.id = m.environment_id
-              WHERE e.key = $1 AND m.direction = $2 AND m.partner_id IS NOT DISTINCT FROM $3::bigint
-                AND m.file_sha256 = decode($4, 'hex') AND m.duplicate_of IS NULL`,
-            [value.environment, value.direction, rowId(value.partnerId), value.fileSha256],
+              WHERE e.key = $1 AND m.direction = $2 AND m.partner_id IS NOT DISTINCT FROM ${partner}
+                AND m.file_sha256 = decode($4, 'hex') AND m.duplicate_of IS NULL
+                AND m.replay_of IS NULL`,
+            [
+              value.environment,
+              value.direction,
+              rowId(value.partnerId),
+              value.fileSha256,
+              value.endpointId,
+            ],
           )
         ).rows;
         if (original !== undefined) throw new ContentTaken(original.id);
@@ -331,17 +366,27 @@ export class PgDuplicateCheck implements DuplicateCheck {
   }
 
   async check(intake: DuplicateIntake): Promise<DuplicateVerdict> {
+    // The original is looked for with the partner the message will be recorded with (#427), and
+    // is never a replay, which is a message of its own with the same content.
+    const partner = recordedPartner({
+      environment: "$1",
+      direction: "$2",
+      partner: "$3",
+      endpoint: "$6",
+    });
     const [row] = (
       await this.#pool.query<{ id: string }>(
         `SELECT m.id FROM api.messages m JOIN api.environments e ON e.id = m.environment_id
-          WHERE e.key = $1 AND m.direction = $2 AND m.partner_id IS NOT DISTINCT FROM $3::bigint
-            AND m.file_sha256 = decode($4, 'hex') AND m.duplicate_of IS NULL AND m.id <> $5::uuid`,
+          WHERE e.key = $1 AND m.direction = $2 AND m.partner_id IS NOT DISTINCT FROM ${partner}
+            AND m.file_sha256 = decode($4, 'hex') AND m.duplicate_of IS NULL
+            AND m.replay_of IS NULL AND m.id <> $5::uuid`,
         [
           intake.environment,
           intake.direction,
           rowId(intake.partnerId),
           intake.contentSha256,
           intake.messageId,
+          intake.endpointId ?? null,
         ],
       )
     ).rows;

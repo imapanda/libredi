@@ -120,7 +120,7 @@ compose up --detach --wait postgres
 # (`compose up` below runs it again, as every start does, and it finds nothing left to do.)
 compose run --rm --no-deps migrate
 compose exec -T postgres psql --quiet --username=libredi --dbname=libredi --set ON_ERROR_STOP=1 <<SQL
-INSERT INTO api.environments (key, name) VALUES ('test', 'Test');
+-- The migrate service created the environments, test first (id 1), then production (#419).
 -- A partner belongs to one environment.
 INSERT INTO api.partners (environment_id, name) VALUES (1, 'Sample Retail');
 INSERT INTO api.endpoints (environment_id, partner_id, name, kind) VALUES

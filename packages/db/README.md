@@ -70,6 +70,14 @@ service cannot read or delete the jobs of a queue it was not given.
   [`ensureLogins`](src/logins.ts) creates `libredi_<service>_login`, or sets its password again,
   in one transaction, and sends the SCRAM-SHA-256 verifier rather than the password.
 
+- **The runner creates the environments.** The migrations create the table `environments` only;
+  [`ensureEnvironments`](src/environments.ts) adds `test` and `production` (the latter marked as
+  production) when they are missing, at each run (#419). It keeps the name of a row that is there,
+  marks `production` as production when an older setup left the flag off (the protections of
+  promotion and replay read it), and never takes the flag off. The api writes every row of
+  configuration and every message for an environment named by its key, and refuses with 503 a
+  write for one the database does not have.
+
 - **The worker never reads the tables of the api.** It changes a message through
   `api.record_transition` and numbers through `api.allocate_reference`. These are `SECURITY
   DEFINER` functions owned by `libredi_owner` (not a superuser), with a fixed `search_path`. They
