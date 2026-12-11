@@ -1,0 +1,139 @@
+#!/bin/sh
+# Says how PostgreSQL itself is doing: connections, long transactions, transaction ids left before
+# wraparound, WAL and replication slots, deadlocks, the size of each database, and the length and
+# age of every pgmq queue, dead-letter queues included. Quiet while all is well, so that it runs
+# from cron every minute, which mails what it prints (docs/operations.md#postgresql):
+#
+#   scripts/check-postgres.sh [--metrics <folder>] [--verbose]
+#
+# --metrics  a folder read by the textfile collector of node_exporter: the figures are written
+#            there, for the alerts and the dashboard of infra/observability (job libredi-host).
+# --verbose  also prints the figures when all is well.
+#
+# The queries run inside the container of PostgreSQL, as its superuser over the local socket: no
+# role, password or port to add. Exits 1 when a figure is past its threshold (below), 2 when
+# PostgreSQL does not answer (then the metrics say libredi_postgres_up 0). COMPOSE_PROJECT_NAME
+# selects another project.
+set -eu
+
+repo=$(cd "$(dirname "$0")/.." && pwd)
+metrics=""
+verbose=""
+
+usage() {
+  echo "Usage: scripts/check-postgres.sh [--metrics <folder>] [--verbose]" >&2
+  exit 2
+}
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --metrics) [ $# -ge 2 ] || usage; metrics=$2; shift 2 ;;
+    --verbose) verbose=1; shift ;;
+    -h | --help) usage ;;
+    *) echo "check-postgres: unknown argument $1" >&2; usage ;;
+  esac
+done
+if [ -n "$metrics" ]; then
+  [ -d "$metrics" ] && [ -w "$metrics" ] || { echo "check-postgres: cannot write in $metrics" >&2; exit 2; }
+fi
+
+# Thresholds, the same as the alerts of infra/observability/prometheus/alerts.yml.
+connections_ratio=80        # percent of the connections a client may open
+transaction_seconds=900     # a transaction running for 15 minutes holds locks and blocks vacuum
+idle_seconds=300            # a session idle in a transaction for 5 minutes, the same
+xid_age=1000000000          # half of the 2^31 transaction ids before wraparound
+queue_seconds=600           # the oldest job of a queue, as LibrediQueueStuck
+
+work=$(mktemp)
+trap 'rm -f "$work"' EXIT
+
+# One line per figure: `name{labels} value`, the names of the metrics without libredi_postgres_.
+# Every label value is a name of PostgreSQL: quotes and backslashes are escaped.
+status=0
+if ! docker compose --file "$repo/compose.yaml" exec -T postgres psql --username=libredi \
+  --dbname=libredi --set=ON_ERROR_STOP=1 --quiet --tuples-only --no-align >"$work" 2>&1 <<'SQL'; then
+SELECT 'connections_used ' || count(*) FROM pg_stat_activity WHERE backend_type = 'client backend';
+SELECT 'connections_max ' || (current_setting('max_connections')::int - current_setting('superuser_reserved_connections')::int);
+SELECT format('connections{state="%s"} %s', replace(coalesce(state, 'unknown'), '"', ''), count(*))
+  FROM pg_stat_activity WHERE backend_type = 'client backend' GROUP BY state;
+SELECT 'longest_transaction_seconds ' || coalesce(round(max(extract(epoch FROM now() - xact_start))), 0)
+  FROM pg_stat_activity
+  WHERE backend_type = 'client backend' AND state NOT LIKE 'idle%' AND pid <> pg_backend_pid();
+SELECT 'longest_idle_in_transaction_seconds ' || coalesce(round(max(extract(epoch FROM now() - state_change))), 0)
+  FROM pg_stat_activity WHERE state LIKE 'idle in transaction%';
+SELECT 'xid_age ' || max(age(datfrozenxid)) FROM pg_database;
+SELECT format('database_size_bytes{database="%s"} %s', replace(datname, '"', ''), pg_database_size(datname))
+  FROM pg_database WHERE NOT datistemplate;
+SELECT format('deadlocks_total{database="%s"} %s', replace(datname, '"', ''), deadlocks)
+  FROM pg_stat_database WHERE datname IS NOT NULL AND datname NOT LIKE 'template%';
+SELECT 'wal_bytes ' || coalesce(sum(size), 0) FROM pg_ls_waldir();
+SELECT 'replication_slots_inactive ' || count(*) FILTER (WHERE NOT active) FROM pg_replication_slots;
+SELECT format('queue_length{queue="%s"} %s', queue_name, queue_length) FROM pgmq.metrics_all();
+SELECT format('queue_oldest_message_age_seconds{queue="%s"} %s', queue_name, coalesce(oldest_msg_age_sec, 0))
+  FROM pgmq.metrics_all();
+SQL
+  echo "check-postgres: PostgreSQL does not answer: $(tail -n 1 "$work")" >&2
+  : >"$work"
+  status=2
+fi
+grep -v '^$' "$work" >"$work.figures" 2>/dev/null || true
+mv "$work.figures" "$work"
+value() { sed -n "s/^$1 //p" "$work" | head -n 1; }
+
+say() {
+  echo "check-postgres: WARNING: $*" >&2
+  [ "$status" -ne 0 ] || status=1
+}
+if [ "$status" -eq 0 ]; then
+  used=$(value connections_used)
+  max=$(value connections_max)
+  [ "$((used * 100))" -lt "$((max * connections_ratio))" ] ||
+    say "$used connections of $max: past $connections_ratio %"
+  longest=$(value longest_transaction_seconds)
+  [ "$longest" -lt "$transaction_seconds" ] ||
+    say "a transaction has run for $longest s: it holds its locks and stops vacuum (pg_stat_activity)"
+  idle=$(value longest_idle_in_transaction_seconds)
+  [ "$idle" -lt "$idle_seconds" ] ||
+    say "a session has been idle in a transaction for $idle s (pg_stat_activity)"
+  age=$(value xid_age)
+  [ "$age" -lt "$xid_age" ] ||
+    say "transaction ids are $age old: past half of the way to wraparound, vacuum must catch up"
+  slots=$(value replication_slots_inactive)
+  [ "$slots" -eq 0 ] ||
+    say "$slots inactive replication slots keep every WAL file: drop the ones no replica uses"
+  sed -n 's/^queue_length{queue="\(.*_dlq\)"} \([1-9][0-9]*\)$/\1 \2/p' "$work" |
+    while read -r queue length; do
+      echo "check-postgres: WARNING: $length jobs in the dead-letter queue $queue (docs/operations.md#the-dead-letter-queue)" >&2
+    done
+  [ -z "$(sed -n 's/^queue_length{queue=".*_dlq"} [1-9].*/x/p' "$work")" ] || status=1
+  sed -n 's/^queue_oldest_message_age_seconds{queue="\(.*\)"} \([0-9]*\).*$/\1 \2/p' "$work" |
+    while read -r queue seconds; do
+      [ "$seconds" -lt "$queue_seconds" ] ||
+        echo "check-postgres: WARNING: the oldest job of $queue has waited $seconds s (docs/operations.md#a-queue-that-does-not-drain)" >&2
+    done
+  [ -z "$(sed -n 's/^queue_oldest_message_age_seconds{queue=".*"} \([0-9]*\).*$/\1/p' "$work" |
+    awk -v limit="$queue_seconds" '$1 >= limit')" ] || status=1
+  if [ -n "$verbose" ] && [ "$status" -eq 0 ]; then
+    echo "check-postgres: $used connections of $max, longest transaction $longest s, idle in a transaction $idle s, transaction ids $age old"
+    sed -n 's/^queue_length{queue="\(.*\)"} \(.*\)$/check-postgres: queue \1: \2 jobs/p' "$work"
+  fi
+fi
+
+if [ -n "$metrics" ]; then
+  temporary=$(mktemp "$metrics/.libredi_postgres.prom.XXXXXX")
+  {
+    # One family after the other, as the text format of Prometheus wants them.
+    sed 's/[{ ].*//' "$work" | sort -u | while read -r family; do
+      echo "# TYPE libredi_postgres_$family $(case "$family" in *_total) echo counter ;; *) echo gauge ;; esac)"
+      grep "^${family}[{ ]" "$work" | sed 's/^/libredi_postgres_/'
+    done
+    echo "# HELP libredi_postgres_up 1 when scripts/check-postgres.sh could query PostgreSQL."
+    echo "# TYPE libredi_postgres_up gauge"
+    echo "libredi_postgres_up $([ "$status" -eq 2 ] && echo 0 || echo 1)"
+    echo "# HELP libredi_postgres_check_timestamp_seconds When scripts/check-postgres.sh last ran."
+    echo "# TYPE libredi_postgres_check_timestamp_seconds gauge"
+    echo "libredi_postgres_check_timestamp_seconds $(date +%s)"
+  } >"$temporary"
+  chmod 0644 "$temporary"
+  mv "$temporary" "$metrics/libredi_postgres.prom"
+fi
+exit "$status"

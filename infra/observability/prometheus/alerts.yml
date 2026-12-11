@@ -21,8 +21,12 @@ groups:
           summary: "{{ $value }} failed messages in {{ $labels.environment }}"
           description: "Failed messages wait for a person: read their explanation in the console, fix, and replay."
 
+      # The services' gauges, and scripts/check-postgres.sh for every queue (dead letters apart:
+      # they wait for a person, LibrediDeadLetters below).
       - alert: LibrediQueueStuck
-        expr: max by (queue) (libredi_queue_oldest_message_age_seconds) > 600
+        expr: >-
+          max by (queue) (libredi_queue_oldest_message_age_seconds
+          or libredi_postgres_queue_oldest_message_age_seconds{queue!~".+_dlq"}) > 600
         for: 5m
         labels:
           severity: critical
@@ -159,3 +163,101 @@ groups:
         annotations:
           summary: "Prometheus cannot reach node_exporter on {{ $labels.instance }}"
           description: "Storage and backups are not watched while it is down."
+
+  # PostgreSQL itself, from the file scripts/check-postgres.sh writes every minute for the textfile
+  # collector of node_exporter (job libredi-host); and the disks of the machine, from node_exporter.
+  # See docs/operations.md#postgresql.
+  - name: libredi-postgresql-and-host
+    rules:
+      - alert: LibrediPostgresDown
+        expr: max(libredi_postgres_up) == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "PostgreSQL does not answer"
+          description: "scripts/check-postgres.sh cannot query it: every service stops working. docker compose ps postgres, then its logs."
+
+      - alert: LibrediPostgresNotChecked
+        expr: >-
+          time() - max(libredi_postgres_check_timestamp_seconds) > 300
+          or (absent(libredi_postgres_check_timestamp_seconds) and on () (count(up{job="libredi-host"} == 1) > 0))
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "scripts/check-postgres.sh has not run for more than 5 minutes"
+          description: "Its cron job stopped, or it cannot write in the folder of the textfile collector: PostgreSQL and the queues are not watched."
+
+      - alert: LibrediPostgresConnectionsHigh
+        expr: max(libredi_postgres_connections_used / libredi_postgres_connections_max) > 0.8
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "PostgreSQL has used {{ $value | humanizePercentage }} of its connections"
+          description: "New connections will be refused: too many replicas, or connections that are not given back. See docs/operations.md#postgresql."
+
+      - alert: LibrediPostgresLongTransaction
+        expr: max(libredi_postgres_longest_transaction_seconds) > 900
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "A transaction has run for {{ $value | humanizeDuration }}"
+          description: "It holds its locks and stops vacuum from cleaning: find it in pg_stat_activity. See docs/operations.md#postgresql."
+
+      - alert: LibrediPostgresIdleInTransaction
+        expr: max(libredi_postgres_longest_idle_in_transaction_seconds) > 300
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "A session has been idle in a transaction for {{ $value | humanizeDuration }}"
+          description: "A client opened a transaction and stopped: it holds its locks. See docs/operations.md#postgresql."
+
+      - alert: LibrediPostgresWraparound
+        expr: max(libredi_postgres_xid_age) > 1000000000
+        for: 15m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Transaction ids are {{ $value | humanize }} old"
+          description: "Past half of the way to wraparound, where PostgreSQL stops taking writes: vacuum is not keeping up. See docs/operations.md#postgresql."
+
+      - alert: LibrediPostgresReplicationSlotInactive
+        expr: max(libredi_postgres_replication_slots_inactive) > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} inactive replication slots keep every WAL file"
+          description: "Libredi uses no replication: drop the slots no replica uses before the WAL fills the disk. See docs/operations.md#postgresql."
+
+      - alert: LibrediPostgresDeadlocks
+        expr: sum(increase(libredi_postgres_deadlocks_total[1h])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "PostgreSQL broke {{ $value | humanize }} deadlocks in the last hour"
+          description: "Each rolled a transaction back (its job is tried again). Read the PostgreSQL log for the statements. See docs/operations.md#postgresql."
+
+      - alert: LibrediDeadLetters
+        expr: max by (queue) (libredi_postgres_queue_length{queue=~".+_dlq"}) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} jobs wait in the dead-letter queue {{ $labels.queue }}"
+          description: "They failed on their last attempt and wait for a person. See docs/operations.md#the-dead-letter-queue."
+
+      - alert: LibrediHostDiskFilling
+        expr: >-
+          max by (instance, mountpoint) (1 - node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|nsfs|ramfs|fuse.*"}
+          / node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs|nsfs|ramfs|fuse.*"}) > 0.85
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.mountpoint }} on {{ $labels.instance }} is {{ $value | humanizePercentage }} full"
+          description: "Docker's images, build cache and container logs share the disk with the volumes: docker system df, docker image prune. See docs/operations.md#storage."
