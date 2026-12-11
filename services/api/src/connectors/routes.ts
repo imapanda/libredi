@@ -63,6 +63,7 @@ export function registerEndpointTestRoutes(
         });
       try {
         const result = await tester.test({
+          endpointId: endpoint.id,
           kind: endpoint.kind,
           settings: endpoint.settings,
           write,
