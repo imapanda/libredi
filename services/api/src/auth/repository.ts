@@ -73,12 +73,13 @@ export class InMemoryTokenRepository implements TokenRepository {
   ): Promise<StoredToken | undefined> {
     const token = this.#tokens.get(id);
     if (token === undefined) return token;
-    if (token.revokedAt !== null && token.revokedAt.getTime() <= at.getTime()) return token;
-    // No await between the check and the write: nothing else runs in between.
+    // No await between the check and the write: nothing else runs in between. The check sees the
+    // token as it is, revoked or retiring.
     check?.(
       token,
       [...this.#tokens.values()].filter((other) => other.role === "admin"),
     );
+    if (token.revokedAt !== null && token.revokedAt.getTime() <= at.getTime()) return token;
     const revoked = { ...token, revokedAt: at };
     this.#tokens.set(id, revoked);
     return revoked;

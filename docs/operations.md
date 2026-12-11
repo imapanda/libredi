@@ -348,7 +348,9 @@ tokens are kept in PostgreSQL: they survive restarts and serve every api replica
 a new token with the same name, role and environments, whose secret is in this answer only, and
 the old one keeps working for `graceHours` (24 by default, 0 to 168, 0 to cut it at once), so that
 its program takes the new secret without a gap. Then the old one answers 401; the console shows it
-*replaced* until then, and it can still be revoked sooner.
+*replaced* until then, and it can still be revoked sooner. **A secret that may have leaked** is
+cut at once: `"graceHours":0`, or revoke it. A revocation takes effect at once on every replica
+(it is dated five minutes back); a grace period counts on the clocks of the servers, kept in time.
 
 ```bash
 curl -s -H "Authorization: Bearer $ADMIN_TOKEN" -H 'content-type: application/json' \
@@ -356,7 +358,8 @@ curl -s -H "Authorization: Bearer $ADMIN_TOKEN" -H 'content-type: application/js
 # The tokens that expire within 30 days:
 curl -s -H "Authorization: Bearer $ADMIN_TOKEN" http://127.0.0.1:8080/api/tokens |
   jq -r --arg until "$(date -u -d '+30 days' +%FT%TZ)" \
-    '.items[] | select(.revokedAt == null and .expiresAt != null and .expiresAt < $until)
+    --arg now "$(date -u +%FT%TZ)" '.items[] | select(.revokedAt == null and .retiresAt == null
+      and .expiresAt != null and .expiresAt > $now and .expiresAt < $until)
       | "\(.expiresAt) \(.name) \(.id)"'
 curl -s -X DELETE -H "Authorization: Bearer $ADMIN_TOKEN" http://127.0.0.1:8080/api/tokens/<id>
 ```

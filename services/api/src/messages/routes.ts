@@ -97,7 +97,9 @@ export function registerMessageRoutes(
     result: { readonly message: StoredMessage; readonly replayed: boolean },
     via: "upload" | "archive",
   ) => {
-    if (log === undefined) return;
+    // A replay of the same request adds nothing: the first one is recorded, and replays cannot push
+    // out who sent a file.
+    if (log === undefined || result.replayed) return;
     await audit(log, request, {
       action: "message.receive",
       environment: result.message.environment,

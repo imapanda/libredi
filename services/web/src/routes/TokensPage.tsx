@@ -98,7 +98,7 @@ function TokensAdmin() {
                       : t(`tokens.status.${state}`)}
                   </td>
                   <td>
-                    {state === "active" && (
+                    {(state === "active" || state === "retiring") && (
                       <button
                         type="button"
                         aria-label={t("tokens.revokeLabel", { name: token.name })}

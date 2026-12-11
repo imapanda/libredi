@@ -62,6 +62,18 @@ export class TokenNotRotatable extends Error {
 /** The longest a token replaced by a rotation keeps working, in hours. */
 export const MAX_GRACE_HOURS = 168;
 
+/**
+ * An explicit revocation is dated this much before the request: a replica whose clock is behind
+ * refuses the token at once all the same. Only a rotation's grace period counts on the clocks
+ * (keep them in time with NTP).
+ */
+export const REVOCATION_MARGIN_MS = 5 * 60 * 1000;
+
+/** Active and not replaced: what the last admin token must be. */
+function isLasting(token: StoredToken, now: number): boolean {
+  return token.revokedAt === null && isActive(token, now);
+}
+
 // Compared with when the token id is unknown, so that a miss costs the same time as a hit.
 const DUMMY_HASH = hashSecret("no such token");
 
@@ -129,7 +141,10 @@ export class TokenService {
       environments.includes(environment),
     );
     if (token.role === "admin" && everywhere && createdBy?.bootstrap === true) {
-      await this.#repository.revoke(createdBy.id, createdAt);
+      await this.#repository.revoke(
+        createdBy.id,
+        new Date(createdAt.getTime() - REVOCATION_MARGIN_MS),
+      );
     }
     return { token, secret: generated.value };
   }
@@ -197,10 +212,13 @@ export class TokenService {
     }
     // Checked by the repository in the same step as the revocation: two admins revoking each other
     // at the same moment cannot both pass.
-    return this.#repository.revoke(id, now, (target, admins) => {
+    const at = new Date(now.getTime() - REVOCATION_MARGIN_MS);
+    return this.#repository.revoke(id, at, (target, admins) => {
       if (target.role !== "admin" || !isActive(target, now.getTime())) return;
+      // A replaced admin token, which retires soon, does not count: revoking its successor would
+      // leave nobody once it retires.
       const others = admins.filter(
-        (token) => token.id !== target.id && isActive(token, now.getTime()),
+        (token) => token.id !== target.id && isLasting(token, now.getTime()),
       );
       if (others.length === 0) throw new LastAdminToken();
       // Nor the last admin of an environment: production would have nobody left to promote to it.
@@ -249,7 +267,31 @@ export class TokenService {
       by,
     );
     const retiresAt = new Date(now.getTime() + options.graceHours * 60 * 60 * 1000);
-    const retiring = (await this.#repository.revoke(id, retiresAt)) ?? old;
+    // In one step with the retirement: of two rotations at the same moment, one only passes; the
+    // other's new token is revoked.
+    let retiring: StoredToken | undefined;
+    try {
+      retiring = await this.#repository.revoke(id, retiresAt, (target) => {
+        if (target.revokedAt !== null) {
+          throw new TokenNotRotatable(
+            "This token is revoked, expired or already replaced: create a new one instead.",
+          );
+        }
+      });
+    } catch (error) {
+      await this.#repository.revoke(
+        created.token.id,
+        new Date(now.getTime() - REVOCATION_MARGIN_MS),
+      );
+      throw error;
+    }
+    if (retiring === undefined) {
+      await this.#repository.revoke(
+        created.token.id,
+        new Date(now.getTime() - REVOCATION_MARGIN_MS),
+      );
+      return undefined;
+    }
     return { ...created, retiring };
   }
 
@@ -257,7 +299,7 @@ export class TokenService {
   async hasActiveAdmin(): Promise<boolean> {
     const now = this.#now().getTime();
     return (await this.#repository.list()).some(
-      (token) => token.role === "admin" && isActive(token, now),
+      (token) => token.role === "admin" && isLasting(token, now),
     );
   }
 }

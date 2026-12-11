@@ -624,15 +624,18 @@ export class PgTokens implements TokenRepository {
       );
       const tokens = new PgTokenRepository(client);
       const target = (await tokens.findById(id)) as StoredToken | undefined;
-      if (
-        target === undefined ||
-        (target.revokedAt !== null && target.revokedAt.getTime() <= at.getTime())
-      ) {
+      if (target === undefined) {
         await client.query("COMMIT");
         return target;
       }
+      // The check sees the token as it is, revoked or retiring (a rotation refuses one already
+      // replaced), under the lock.
       const admins = (await tokens.list()).filter((token) => token.role === "admin");
       check(target, admins as StoredToken[]);
+      if (target.revokedAt !== null && target.revokedAt.getTime() <= at.getTime()) {
+        await client.query("COMMIT");
+        return target;
+      }
       const revoked = await tokens.revoke(id, at);
       await client.query("COMMIT");
       return revoked as StoredToken | undefined;

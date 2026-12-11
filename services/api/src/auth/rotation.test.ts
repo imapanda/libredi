@@ -131,6 +131,46 @@ describe("rotating an API token (#149)", () => {
     expect((await rotate(root, revoked.token.id)).statusCode).toBe(409);
   });
 
+  it("does not count a replaced admin token as another admin (no lockout once it retires)", async () => {
+    let now = new Date("2026-12-11T22:00:00Z");
+    const tokens = new TokenService(new InMemoryTokenRepository(), () => now);
+    const only = await tokens.create({
+      name: "root",
+      role: "admin",
+      environments: ["test", "production"],
+    });
+    const app = buildApp({ tokens });
+    const as = (token: string, method: "POST" | "DELETE", url: string, body?: object) =>
+      app.inject({
+        method,
+        url,
+        headers: { authorization: `Bearer ${token}` },
+        ...(body === undefined ? {} : { payload: body }),
+      });
+    const rotated = (await as(only.secret, "POST", `/tokens/${only.token.id}/rotation`, {})).json();
+    // Revoking the successor would leave the retiring token alone, and nobody in 24 hours.
+    const refused = await as(only.secret, "DELETE", `/tokens/${rotated.token.id}`);
+    expect(refused.statusCode).toBe(409);
+    expect(await tokens.hasActiveAdmin()).toBe(true);
+    now = new Date(now.getTime() + 25 * HOUR);
+    expect((await tokens.verify(rotated.secret)).ok).toBe(true);
+  });
+
+  it("lets one of two rotations at the same moment through, and revokes the other's token", async () => {
+    const { root, erp, as, tokens, works } = await setup();
+    const answers = await Promise.all([
+      as(root, "POST", `/tokens/${erp.token.id}/rotation`, {}),
+      as(root, "POST", `/tokens/${erp.token.id}/rotation`, {}),
+    ]);
+    expect(answers.map((answer) => answer.statusCode).sort()).toEqual([201, 409]);
+    const winner = answers.find((answer) => answer.statusCode === 201)?.json();
+    expect(await works(winner.secret)).toBe(true);
+    const live = (await tokens.list()).filter(
+      (token) => token.name === "erp import" && token.revokedAt === null,
+    );
+    expect(live.map((token) => token.id)).toEqual([winner.token.id]);
+  });
+
   it("is for admins only", async () => {
     const { erp, as, tokens } = await setup();
     const operator = (
