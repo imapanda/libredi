@@ -91,6 +91,10 @@ password is needed to reach the data.
 | `POSTGRES_PASSWORD` | none: required | Password of the PostgreSQL user `libredi` |
 | `LIBREDI_PORT` | `8080` | Port of the reverse proxy, published on `127.0.0.1` only |
 | `LIBREDI_HOSTS` | `localhost 127.0.0.1` | Host names the proxy answers to; any other gets HTTP 421 |
+| `LIBREDI_TRUSTED_PROXIES` | `private_ranges` | Fronts whose `X-Forwarded-For` gives the client's address |
+
+Rate limits and timeouts of the proxy and of the api have defaults for a first exposure; each can
+be changed in `.env` ([Before exposing the stack](operations.md#before-exposing-the-stack)).
 
 What runs:
 
@@ -140,7 +144,9 @@ services start once it has succeeded (`docker compose logs migrate` says why whe
 
 The proxy listens on `127.0.0.1` on purpose. To reach Libredi from elsewhere, put your own reverse
 proxy or tunnel in front of it, with TLS and access control, and add its host name to
-`LIBREDI_HOSTS`. There is no login yet: do not expose the stack to the Internet.
+`LIBREDI_HOSTS`. If that front is not on this machine, list its addresses in
+`LIBREDI_TRUSTED_PROXIES`, or the rate limit counts every client as the front. There is no login
+yet: do not expose the stack to the Internet.
 
 ### HTTPS with the `tls` profile
 
@@ -170,9 +176,13 @@ COMPOSE_PROFILES=tls docker compose up --wait
   (Caddy renews them long before). To give one, or to use the staging authority while you test,
   copy `infra/caddy/tls-extra.default.caddy`, write the options in the copy, and set
   `LIBREDI_TLS_EXTRA` in `.env` to its path.
-- **HSTS** (`Strict-Transport-Security`) is not sent: a browser keeps it for months, and
-  for `localhost` it would apply to every local server of the same name. Add it with
-  `header Strict-Transport-Security "max-age=31536000"` in a copy of `routes.caddy` once you are sure.
+- **HSTS** (`Strict-Transport-Security`) is sent for a real domain, for a year
+  (`LIBREDI_HSTS_MAX_AGE` in `.env`), and never for `localhost`, where it would apply to every local
+  server of the same name. A browser keeps it until `max-age` runs out: before giving a domain up,
+  set `LIBREDI_HSTS_MAX_AGE=0` for a while.
+- **Before partners reach it**, go through the list of
+  [Before exposing the stack](operations.md#before-exposing-the-stack): the certificate, the TLS
+  versions, HSTS and the limits.
 - **Your own certificate**, or a tunnel that terminates TLS (Cloudflare Tunnel, for example), is
   still the way when port 80 cannot be reached from the Internet: put it in front of the plain proxy.
 
