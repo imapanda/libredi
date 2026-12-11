@@ -8,7 +8,8 @@ import (
 // Sender authentication modes for IMAPConfig.RequireAuthentication.
 const (
 	AuthDKIM  = "dkim"  // a dkim=pass whose signing domain (header.d) aligns with the From domain
-	AuthDMARC = "dmarc" // a dmarc=pass for the From domain (header.from)
+	AuthDMARC = "dmarc" // a dmarc=pass for the From domain (header.from); the default
+	AuthNone  = "none"  // no check: the From header is taken as the sender wrote it
 )
 
 var comments = regexp.MustCompile(`\([^()]*\)`)

@@ -82,7 +82,7 @@ func TestIMAPRequiresTheReceivingServersVerdict(t *testing.T) {
 	var rejected []string
 	p.Archive, p.Leases, p.Owner = &archive.Memory{}, &lease.Memory{}, "r1"
 	p.Deliver = func(context.Context, Received) error { return nil }
-	p.Rejected = func(_, id string) { rejected = append(rejected, id) }
+	p.Rejected = func(_, _, id string) { rejected = append(rejected, id) }
 	got, err := p.PollOnce(t.Context())
 	if err != nil || len(got) != 1 || got[0].MessageID != "2@partner.test" {
 		t.Fatalf("got %+v, %v", got, err)
@@ -147,7 +147,7 @@ func TestIMAPTrustsOnlyTheTopmostAuthenticationResults(t *testing.T) {
 	var rejected []string
 	p.Archive, p.Leases, p.Owner = &archive.Memory{}, &lease.Memory{}, "r1"
 	p.Deliver = func(context.Context, Received) error { return nil }
-	p.Rejected = func(_, id string) { rejected = append(rejected, id) }
+	p.Rejected = func(_, _, id string) { rejected = append(rejected, id) }
 	got, err := p.PollOnce(t.Context())
 	if err != nil || len(got) != 1 || got[0].MessageID != "2@partner.test" {
 		t.Fatalf("got %+v, %v", got, err)

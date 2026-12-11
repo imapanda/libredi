@@ -38,6 +38,12 @@ import (
 
 const testPassword = "not-a-real-password"
 
+// testMX is the authserv-id of the receiving mail server of the tests, which startIMAP
+// configures and whose DMARC pass the mails of message and mime822 carry.
+const testMX = "mx.libredi.test"
+
+func dmarcPass(from string) string { return testMX + "; dmarc=pass header.from=" + domainOf(from) }
+
 func env(name string) string {
 	if name == "MAIL_PASSWORD" {
 		return testPassword
@@ -92,6 +98,7 @@ func (l literal) Size() int64 { return int64(l.Len()) }
 func message(t *testing.T, from, id string, attachments map[string]string) []byte {
 	t.Helper()
 	var h gomail.Header
+	h.Set("Authentication-Results", dmarcPass(from))
 	h.SetAddressList("From", []*gomail.Address{{Address: from}})
 	h.SetAddressList("To", []*gomail.Address{{Address: "edi@libredi.test"}})
 	h.SetSubject("orders")
@@ -145,13 +152,19 @@ func startIMAP(t *testing.T, messages ...[]byte) (IMAPConfig, *imapmemserver.Use
 	return IMAPConfig{
 		Server: Server{Host: "127.0.0.1", Port: port, User: "edi", Password: secret.Ref{Env: "MAIL_PASSWORD"},
 			CAFile: caFile, Timeout: 5 * time.Second},
-		AllowedSenders: []string{"@partner.test"},
+		AllowedSenders: []string{"@partner.test"}, AuthServID: testMX,
 	}, user
 }
 
-// mime822 builds a mail from its MIME headers and body, with CRLF line ends.
+// mime822 builds a mail from its MIME headers and body, with CRLF line ends, and the DMARC
+// pass of the receiving server.
 func mime822(from, id, headers, body string) []byte {
-	m := "From: " + from + "\nTo: edi@libredi.test\nSubject: orders\nMessage-ID: <" + id + ">\n" +
+	return mailWith("Authentication-Results: "+dmarcPass(from)+"\n", from, id, headers, body)
+}
+
+// mailWith is mime822 with the given trace headers (each ending with a line feed) on top.
+func mailWith(trace, from, id, headers, body string) []byte {
+	m := trace + "From: " + from + "\nTo: edi@libredi.test\nSubject: orders\nMessage-ID: <" + id + ">\n" +
 		"MIME-Version: 1.0\n" + headers + "\n\n" + body
 	return []byte(strings.ReplaceAll(m, "\n", "\r\n"))
 }
@@ -199,7 +212,7 @@ func TestIMAPPollKeepsAllowedAttachmentsOnce(t *testing.T) {
 	}
 	p.Archive, p.Leases, p.Owner = a, &lease.Memory{}, "r1"
 	p.Deliver = func(context.Context, Received) error { return nil }
-	p.Rejected = func(from, _ string) { rejected = append(rejected, from) }
+	p.Rejected = func(reason, from, _ string) { rejected = append(rejected, reason+" "+from) }
 
 	// The third mail, from an allowed sender whatever the case, holds no file: an error, not a
 	// silent success.
@@ -210,7 +223,7 @@ func TestIMAPPollKeepsAllowedAttachmentsOnce(t *testing.T) {
 	if len(got) != 1 || got[0].Filename != "orders.edi" || got[0].MessageID != "1@partner.test" || a.Len() != 1 {
 		t.Fatalf("got %+v", got)
 	}
-	if len(rejected) != 1 || rejected[0] != "intruder@evil.test" {
+	if len(rejected) != 1 || rejected[0] != RefusedSender+" intruder@evil.test" {
 		t.Fatalf("rejected %v", rejected)
 	}
 	if n := unseen(t, user, "INBOX"); n != 0 {
@@ -502,6 +515,69 @@ func TestIMAPRunStopsOnARefusalOfTheEndpoint(t *testing.T) {
 	}
 }
 
+// By default, a mail is taken only with the DMARC pass of the receiving server for its From
+// domain: a mail from an allowed address without it goes to the error mailbox, with the reason.
+func TestIMAPRequiresADMARCPassByDefault(t *testing.T) {
+	attachment := "Content-Type: application/octet-stream\nContent-Disposition: attachment; filename=\"o.edi\""
+	from := "orders@partner.test"
+	cfg, user := startIMAP(t,
+		mailWith("", from, "1@partner.test", attachment, "UNH+1+ORDERS'"), // no verdict at all
+		mailWith("Authentication-Results: mx.evil.test; dmarc=pass header.from=partner.test\n", from, "2@partner.test",
+			attachment, "UNH+2+ORDERS'"), // the verdict of another server
+		mailWith("Authentication-Results: "+testMX+"; dmarc=fail header.from=partner.test\n", from, "3@partner.test",
+			attachment, "UNH+3+ORDERS'"), // a failed DMARC check
+		mailWith("Authentication-Results: "+testMX+"; dkim=pass header.d=partner.test\n", from, "4@partner.test",
+			attachment, "UNH+4+ORDERS'"), // DKIM only, while DMARC is required
+		mailWith("Authentication-Results: "+testMX+"; dmarc=pass header.from=partner.test\n", "orders@other.test",
+			"5@other.test", attachment, "UNH+5+ORDERS'"), // an allowed sender, with the pass of another domain
+		mime822(from, "6@partner.test", attachment, "UNH+6+ORDERS'"), // genuine
+	)
+	cfg.AllowedSenders = []string{"@partner.test", "@other.test"}
+	if err := user.Create("Errors", nil); err != nil {
+		t.Fatal(err)
+	}
+	cfg.ErrorMailbox = "Errors"
+	if cfg.RequireAuthentication != "" || cfg.Authentication() != AuthDMARC {
+		t.Fatalf("the test needs the default, got %q", cfg.RequireAuthentication)
+	}
+	p, err := NewPoller("mailbox-1", cfg, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rejected []string
+	p.Archive, p.Leases, p.Owner = &archive.Memory{}, &lease.Memory{}, "r1"
+	p.Deliver = func(context.Context, Received) error { return nil }
+	p.Rejected = func(reason, _, id string) { rejected = append(rejected, reason+" "+id) }
+	got, err := p.PollOnce(t.Context())
+	if err != nil || len(got) != 1 || got[0].MessageID != "6@partner.test" {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	want := []string{RefusedAuthentication + " 1@partner.test", RefusedAuthentication + " 2@partner.test",
+		RefusedAuthentication + " 3@partner.test", RefusedAuthentication + " 4@partner.test",
+		RefusedAuthentication + " 5@other.test"}
+	if strings.Join(rejected, ",") != strings.Join(want, ",") {
+		t.Fatalf("rejected %v, want %v", rejected, want)
+	}
+	if n := mailboxCount(t, user, "Errors"); n != 5 {
+		t.Fatalf("%d messages in Errors, want the 5 not authenticated", n)
+	}
+	if n := unseen(t, user, "INBOX"); n != 0 {
+		t.Fatalf("%d messages left unseen", n)
+	}
+
+	// The opt-out takes the From header as it is.
+	cfg2, _ := startIMAP(t, mailWith("", from, "7@partner.test", attachment, "UNH+7+ORDERS'"))
+	cfg2.RequireAuthentication, cfg2.AuthServID = AuthNone, ""
+	p2, err := NewPoller("mailbox-2", cfg2, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p2.Archive, p2.Leases, p2.Owner, p2.Deliver = &archive.Memory{}, &lease.Memory{}, "r1", p.Deliver
+	if got, err := p2.PollOnce(t.Context()); err != nil || len(got) != 1 {
+		t.Fatalf("with none: got %+v, %v", got, err)
+	}
+}
+
 type smtpBackend struct {
 	mu        sync.Mutex
 	messages  [][]byte
@@ -588,7 +664,8 @@ func TestSMTPSendRoundTrip(t *testing.T) {
 		t.Fatalf("got %q, %v, %d messages", id, err, len(be.messages))
 	}
 
-	icfg, _ := startIMAP(t, be.messages[0])
+	// The receiving server of the partner would add its verdict on top.
+	icfg, _ := startIMAP(t, append([]byte("Authentication-Results: "+dmarcPass("edi@libredi.test")+"\r\n"), be.messages[0]...))
 	icfg.AllowedSenders = []string{"edi@libredi.test"}
 	p, err := NewPoller("loop", icfg, env)
 	if err != nil {
@@ -665,9 +742,13 @@ func TestSMTPPermanentFailureIsNotRetried(t *testing.T) {
 
 func TestConfigValidation(t *testing.T) {
 	pw := secret.Ref{Env: "MAIL_PASSWORD"}
+	server := Server{Host: "h", User: "u", Password: pw}
 	bad := []interface{ Validate() error }{
-		IMAPConfig{Server: Server{Host: "h", User: "u", Password: pw}},                                               // no allowed sender
-		IMAPConfig{Server: Server{Host: "h", User: "u", Password: pw, TLS: TLSNone}, AllowedSenders: []string{"@a"}}, // password in clear
+		IMAPConfig{Server: server, AuthServID: testMX}, // no allowed sender
+		IMAPConfig{Server: Server{Host: "h", User: "u", Password: pw, TLS: TLSNone}, AllowedSenders: []string{"@a"}, AuthServID: testMX}, // password in clear
+		IMAPConfig{Server: server, AllowedSenders: []string{"@a"}},                                                                       // senders checked by default, but against no server
+		IMAPConfig{Server: server, AllowedSenders: []string{"@a"}, RequireAuthentication: AuthDKIM},                                      // the same with dkim
+		IMAPConfig{Server: server, AllowedSenders: []string{"@a"}, AuthServID: testMX, RequireAuthentication: "spf"},                     // no such check
 		SMTPConfig{Server: Server{Host: "h"}, From: "not an address"},
 		SMTPConfig{Server: Server{Host: "h", TLS: "maybe"}, From: "a@b.test"},
 	}
@@ -675,6 +756,19 @@ func TestConfigValidation(t *testing.T) {
 		if c.Validate() == nil {
 			t.Errorf("%+v accepted", c)
 		}
+	}
+	for _, c := range []IMAPConfig{
+		{Server: server, AllowedSenders: []string{"@a"}, AuthServID: testMX},
+		{Server: server, AllowedSenders: []string{"@a"}, AuthServID: testMX, RequireAuthentication: AuthDKIM},
+		{Server: server, AllowedSenders: []string{"@a"}, RequireAuthentication: AuthNone}, // the explicit opt-out
+	} {
+		if err := c.Validate(); err != nil {
+			t.Errorf("%+v refused: %v", c, err)
+		}
+	}
+	if err := (IMAPConfig{Server: server, AllowedSenders: []string{"@a"}}).Validate(); err == nil ||
+		!strings.Contains(err.Error(), "authServId is required") || !strings.Contains(err.Error(), "requireAuthentication: none") {
+		t.Errorf("the error does not say what to set: %v", err)
 	}
 	if !Allowed("Orders@Partner.Test", []string{"@partner.test"}) || Allowed("x@partner.test.evil", []string{"@partner.test"}) ||
 		Allowed("x@evil.test", []string{"partner.test"}) {

@@ -298,9 +298,14 @@ func (s *Service) addEndpoint(e Endpoint, getenv func(string) string, in *intake
 		p.Deliver = func(ctx context.Context, r email.Received) error {
 			return markRefusedFile(received(ctx, r.Filename, r.Ref, r.Size))
 		}
-		p.Rejected = func(from, id string) {
-			s.log.Warn("mail refused: sender not allowed", "endpoint", e.Name)
-			s.log.Debug("mail refused: sender not allowed", "endpoint", e.Name, "from", from, "mailMessageId", id)
+		// The reason is a code; who sent the mail and its id only go to the debug log.
+		p.Rejected = func(reason, from, id string) {
+			s.log.Warn("mail refused", "endpoint", e.Name, "errorCode", reason)
+			s.log.Debug("mail refused", "endpoint", e.Name, "errorCode", reason, "from", from, "mailMessageId", id)
+		}
+		if e.IMAP.Authentication() == email.AuthNone {
+			s.log.Warn("the senders of this mailbox are not checked (requireAuthentication: none): "+
+				"its From headers are taken as written", "endpoint", e.Name)
 		}
 		interval := time.Duration(e.Poll.Interval)
 		s.pollers = append(s.pollers, func(ctx context.Context) {

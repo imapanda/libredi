@@ -340,9 +340,11 @@ wrong.
 - **A partner's own SFTP or FTP server**, polled for its files and pushed the results:
   `"kind": "sftp"` with the fingerprint of its host key (`hostKeyFingerprint`), which is required,
   or `"kind": "ftp"` with `"tls": "explicit"`.
-- **Email**: `"kind": "imap"` polls a mailbox for attachments from `allowedSenders`; set
-  `requireAuthentication` to `dkim` or `dmarc`, with the `authServId` of your mail server, so that
-  only mail the server authenticated is taken. `"kind": "smtp"` sends files as attachments.
+- **Email**: `"kind": "imap"` polls a mailbox for attachments from `allowedSenders`, and takes
+  only the mail that your mail server authenticated: give the `authServId` it writes in its
+  `Authentication-Results` headers (required). The check is a DMARC pass by default;
+  `"requireAuthentication": "dkim"` asks for an aligned DKIM pass instead, and `"none"` turns it
+  off ([connectors](connectors.md#files-in)). `"kind": "smtp"` sends files as attachments.
 - **Webhooks**: `"kind": "webhook"` posts each file to an HTTPS address of the ERP or of a partner,
   signed with HMAC-SHA256 (`Libredi-Signature`) and with an `Idempotency-Key`. Libredi does not
   receive webhooks yet: a partner sends files over SFTP or email.

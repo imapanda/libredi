@@ -93,6 +93,17 @@ checks that the archive holds the object with that size. The idempotency key is
 removing it) gives one message. Only then is the remote file removed or moved, the
 drop-folder file moved to `done/`, or the mail flagged.
 
+An `imap` endpoint takes mail only from its `allowedSenders`, and by default only with the DMARC
+pass of the receiving mail server for the From domain: `requireAuthentication` is `dmarc` when
+empty, or `dkim` for a DKIM pass aligned with that domain. The verdict is read in the topmost
+`Authentication-Results` header that carries `authServId`, the authserv-id of the receiving
+server, which is therefore required. `"requireAuthentication": "none"` turns the check off and
+takes the From header as written, for a mailbox that only a trusted relay writes to; the service
+warns about it when it starts. A mail from a sender not allowed is marked as done, one whose
+sender is not authenticated goes to `errorMailbox`; both are logged as warnings with the code
+`SENDER_NOT_ALLOWED` or `SENDER_NOT_AUTHENTICATED`, and the address and the Message-ID only at
+the debug level.
+
 From a mail of an allowed sender, an `imap` endpoint takes the attachments, the parts that have
 a file name (inline, or `text/plain; name="orders.edi"`, as EDI translators often send them) and
 the parts of an EDI type (`application/edifact`, `application/edi-x12`,
