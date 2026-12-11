@@ -94,7 +94,7 @@ func TestAStoredSecretIsRefusedWhereTheConfigurationDoesNotSendIt(t *testing.T) 
 	delete(knownHosts, "hostKeyFingerprint")
 	knownHosts["knownHostsFile"] = "/run/secrets/known_hosts"
 	// The Kelvin sign folds to "k" in Unicode, not in DNS.
-	kelvin := map[string]Destination{"12": sftpDest(p, fp, "loca\u212Ahost")}
+	kelvin := map[string]Destination{"12": sftpDest(p, fp, "s\u212Ay.example")}
 	cases := map[string]struct {
 		tester *Tester
 		req    Request
@@ -111,7 +111,7 @@ func TestAStoredSecretIsRefusedWhereTheConfigurationDoesNotSendIt(t *testing.T) 
 		"another user":       {storedTester(&fakeOpener{}, good), req("12", otherUser)},
 		"another host key":   {storedTester(&fakeOpener{}, good), req("12", otherKey)},
 		"a known hosts file": {storedTester(&fakeOpener{}, good), req("12", knownHosts)},
-		"a non-ASCII host":   {storedTester(&fakeOpener{}, kelvin), req("12", storedSFTPSettings(p, fp, "localhost"))},
+		"a non-ASCII host":   {storedTester(&fakeOpener{}, kelvin), req("12", storedSFTPSettings(p, fp, "sky.example"))},
 		"ftp without TLS": {storedTester(&fakeOpener{}, map[string]Destination{"12": ftpDestination(remote.FTPConfig{Host: "127.0.0.1", Port: 21, User: "u"})}),
 			Request{Kind: "ftp-remote", EndpointID: "12", Settings: settings(t, map[string]any{"host": "127.0.0.1", "port": 21, "user": "u", "password": map[string]string{"stored": "password"}, "tls": "none"})}},
 		"ftp, another CA": {storedTester(&fakeOpener{}, map[string]Destination{"12": ftpDestination(remote.FTPConfig{Host: "127.0.0.1", Port: 21, User: "u"})}),

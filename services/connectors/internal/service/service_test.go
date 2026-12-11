@@ -477,7 +477,7 @@ func TestEndpointEnvsAreTheVariablesOfTheEndpoints(t *testing.T) {
 }
 
 const storedSFTP = `{"name":"acme","id":"12","kind":"sftp","push":{"dir":"/in"},
-  "sftp":{"host":"h.example","user":"u","password":{"stored":"password"},"hostKeyFingerprint":"SHA256:x"}}`
+	"sftp":{"host":"h.example","user":"u","password":{"stored":"password"},"hostKeyFingerprint":"SHA256:x"}}`
 
 func loadConfig(t *testing.T, body string) (*Config, error) {
 	t.Helper()
