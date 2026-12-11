@@ -31,6 +31,7 @@ export {
   recordIntake,
 } from "./stores/duplicates.ts";
 export {
+  type DocumentRecord,
   type MessageState,
   type OutputFileRecord,
   PgMessageStore,

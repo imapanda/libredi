@@ -64,17 +64,31 @@ docker compose up --build --wait          # builds the images, starts, waits unt
 curl http://127.0.0.1:8080/api/healthz    # {"status":"ok","service":"api"}
 ```
 
-On a fresh Linux server (amd64 or arm64), `scripts/install.sh` does the same in one command, after
-checking Docker, Compose and Git, as a user allowed to use Docker (it never runs `sudo`):
+On a Linux server (amd64 or arm64), `scripts/install.sh` installs a release in one command, as a
+user allowed to use Docker (it never runs `sudo`): it checks Docker Engine 28 or later and Compose
+2.24 or later, downloads the files of the release, creates `.env` with random passwords (never
+printed), pulls the signed images of the release from GitHub Container Registry, starts the stack,
+and writes a first admin token to `first-admin-token`, readable by you only:
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/imapanda/libredi/main/scripts/install.sh
-sh install.sh --check                      # only check the prerequisites
-sh install.sh --dir ~/libredi --port 8080  # the latest release, or main while there is none
+curl -fsSLO https://raw.githubusercontent.com/imapanda/libredi/v1.0.0/scripts/install.sh
+sh install.sh --check                                        # only check the prerequisites
+sh install.sh --version v1.0.0 --dry-run                     # say what it would do
+sh install.sh --version v1.0.0 --domain edi.example.org --email ops@example.org
 ```
 
-Read the script before running it. It refuses a folder that exists, and `--version` installs a
-given tag or branch.
+Read the script before running it, and take it from the tag of the release you install, as above,
+not from `main`. It trusts GitHub's HTTPS for the files of the release; the images are signed, and
+[CI/CD](ci-cd.md#verifying-an-image) says how to check them before you start the stack.
+
+`--domain` turns on HTTPS with Let's Encrypt (the `tls` profile below, on the ports 80 and 443),
+`--sftp` the SFTP gateway, `--port` the port of the plain proxy on `127.0.0.1`, `--dir` the folder
+(`~/libredi`). It can run again: it keeps `.env`, the data and the token, and changes only the
+settings named by its options; a run that failed is taken up where it stopped.
+`--upgrade --version <newer> --backup-recipients <file>` backs up, encrypted to your age keys
+([backup](backup.md)), then replaces the files of the release (edit `.env`, not `compose.yaml`:
+your changes to the files of a release are not kept). `--source <checkout> --build`
+installs a checkout, building its images.
 
 The services talk over the networks of `compose.yaml`. The `api` and the `connectors` share the
 internal `db` network: the connectors need PostgreSQL for their pgmq queues, so they stay on it, and

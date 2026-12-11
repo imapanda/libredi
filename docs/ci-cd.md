@@ -35,6 +35,7 @@ flowchart LR
 | [`links.yml`](../.github/workflows/links.yml)                 | weekly                         | External links in the documentation           |
 | [`image-scan.yml`](../.github/workflows/image-scan.yml)       | weekly                         | Vulnerabilities in the published images       |
 | [`images.yml`](../.github/workflows/images.yml)               | images PRs, `main`, `v*` tags  | Images on amd64 and arm64, published to GHCR  |
+| [`install.yml`](../.github/workflows/install.yml)             | install PRs, weekly, on demand | `scripts/install.sh` on a fresh machine       |
 | [`staedi-oracle.yml`](../.github/workflows/staedi-oracle.yml) | nightly, on demand             | The EDIFACT engine against StAEDI             |
 
 `ci.yml` runs these jobs in parallel:
@@ -100,14 +101,17 @@ flowchart LR
 ### End to end
 
 [`e2e.yml`](../.github/workflows/e2e.yml) runs [`scripts/e2e-compose.sh`](../scripts/e2e-compose.sh)
-by hand (**Run workflow**) and every night at 02:17 UTC. It is not required to merge: it builds
-every image and runs the whole chain with fictitious data, about ten minutes, too long for each
-pull request.
+by hand (**Run workflow**) and every night at 02:17 UTC, and on a pull request that changes the
+backup scripts or the restore drill. It is not required to merge: it builds every image and runs
+the whole chain with fictitious data, about twelve minutes, too long for each pull request.
 
 - **#114**: an ORDERS the partner uploads over SFTP to SFTPGo becomes the expected CSV in the ERP's
   folder, and its message is `delivered`.
 - **#115**: a despatch CSV from the ERP becomes a DESADV in the partner's folder, and the partner's
   CONTRL moves it to `acknowledged`.
+- **The restore drill** (`E2E_DRILL`, on unless unticked by hand): an encrypted, signed backup,
+  every volume destroyed, a restore, the same data row for row and the same archive byte for byte,
+  then a new order and despatch through the restored stack ([backup](backup.md#the-restore-drill)).
 
 The report, with the transitions of the messages, goes to the summary of the job. Run by hand
 with a number in **measure**, it also measures the chain (`e2e/measure.sh`, see
@@ -217,12 +221,32 @@ listed: `pnpm-lock.yaml` at the same commit is the list of them.
 
 #### Visibility of the packages
 
-A package that GitHub Container Registry creates is **private**, and its visibility can only be
-changed by its owner, in its settings on GitHub; no token of a workflow can. After the first
-publication of an image, set its package to public once: **Package settings**, **Danger Zone**,
-**Change visibility**, **Public**. Until then, pulling it needs a login. The packages are linked to
-this repository by the `org.opencontainers.image.source` label, and the workflow of the repository
-keeps its write access to them.
+The eight packages are **public**: anyone pulls the images without a login. They are linked to this
+public repository by the `org.opencontainers.image.source` label, and the workflow of the
+repository keeps its write access to them. Checked after the first publication, on 2026-12-11:
+anonymous pulls of `edge` work for every image, and `gh attestation verify` and `cosign verify`
+pass. A package that ever shows as private can only be made public by its owner, in its settings
+on GitHub (**Package settings**, **Danger Zone**, **Change visibility**); no token of a workflow
+can change it.
+
+### Install
+
+[`install.yml`](../.github/workflows/install.yml) runs
+[`scripts/test-install.sh`](../scripts/test-install.sh) on amd64 and arm64: `scripts/install.sh` on
+a fresh machine, a privileged Docker-in-Docker container with Docker Engine and Compose only. It
+checks that the stack is healthy, that the first admin token answers `GET /api/tokens`, that a
+second run changes neither `.env` nor the token, that a dry run changes nothing, that `.env` and the
+token are readable by their owner only, and that no password or token of `.env` was printed.
+
+- **Pull requests that touch the install** (the script, `init-env.sh`, the Compose files,
+  `.env.example`, the Caddyfiles) and every Monday: this commit, with `--source --build`, so its
+  images are built in the machine (about fifteen minutes). Not part of `CI result`.
+- **By hand with a version** (`vX.Y.Z`): that release, downloaded and run from its published
+  images, as a user installs it; a step of the [release checklist](release-checklist.md).
+
+The unit test of the script (`packages/service-kit/src/install.script.test.ts`, with stand-ins for
+`docker` and `curl`) runs in **Workspace** on every pull request: options, prerequisites, dry run,
+and the folders it refuses.
 
 ### DCO sign-off
 
@@ -321,6 +345,12 @@ service" in the [development guide](development.md), and add its image to the ma
   what it needs. `actions/checkout` never persists credentials.
 - **No `pull_request_target` or `workflow_run`.** Workflows never run untrusted code with
   write access or secrets.
+- **Checked without exceptions.** zizmor reports the rules above, but a comment can silence
+  it. [`check-workflows.sh`](../.github/scripts/check-workflows.sh) checks them again in the
+  `zizmor` job, with no way to switch a rule off, after
+  [`test-check-workflows.sh`](../.github/scripts/test-check-workflows.sh) has tested it. A pull
+  request can change both scripts and `ci.yml`, so they catch mistakes; the review of `.github/`
+  ([CONTRIBUTING.md](../CONTRIBUTING.md#pull-requests-from-outside)) stops malicious changes.
 - **Superseded runs are cancelled** on pull requests, never on `main`.
 
 ## Repository protection
@@ -341,8 +371,11 @@ updates, private vulnerability reporting, read-only `GITHUB_TOKEN` by default, S
 required for actions, and approval required before running workflows from first-time
 contributors' forks.
 
-The maintainer cannot approve their own pull requests, so no approval is required for now.
-When other maintainers join, require one approval from a code owner (`.github/CODEOWNERS`).
+The maintainer cannot approve their own pull requests, so no approval is required for now. A
+pull request from outside is still approved by a maintainer before it is merged
+([review rules](../CONTRIBUTING.md#pull-requests-from-outside)). When other maintainers join,
+require one approval from a code owner (`.github/CODEOWNERS`, which lists the sensitive paths
+one by one).
 
 ## Releases
 
