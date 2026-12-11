@@ -578,6 +578,9 @@ importers:
 
   packages/queue:
     dependencies:
+      '@libredi/service-kit':
+        specifier: workspace:*
+        version: link:../service-kit
       ajv:
         specifier: 'catalog:'
         version: 8.20.0

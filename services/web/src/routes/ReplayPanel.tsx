@@ -51,7 +51,12 @@ export function ReplayPanel({ message }: { message: Message }) {
           ...(reason.trim() === "" ? {} : { reason: reason.trim() }),
         },
       }),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["messages"] }),
+    // The list, and the history of this message, which names its replays.
+    onSuccess: () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["messages"] }),
+        queryClient.invalidateQueries({ queryKey: ["message-history", message.id] }),
+      ]),
   });
 
   if (!offered) return null;

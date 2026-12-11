@@ -1,3 +1,4 @@
+import { errorDetails, errorFields } from "@libredi/service-kit";
 import type pg from "pg";
 
 export type Log = (entry: Record<string, unknown>) => void;
@@ -70,8 +71,11 @@ export class Wakeup {
           level: "warn",
           msg: "notifications lost: polling until they are back",
           channel: this.#channel,
-          error: error === undefined ? undefined : String(error),
+          ...(error === undefined ? {} : errorFields(error)),
         });
+        if (error !== undefined) {
+          this.#log({ level: "debug", msg: "notifications lost", ...errorDetails(error) });
+        }
         this.#retry = setTimeout(() => void this.start(), this.#reconnectMs);
       };
       current.on("error", lost);
@@ -88,8 +92,9 @@ export class Wakeup {
         level: "warn",
         msg: "cannot listen for jobs: polling",
         channel: this.#channel,
-        error: String(error),
+        ...errorFields(error),
       });
+      this.#log({ level: "debug", msg: "cannot listen for jobs", ...errorDetails(error) });
       this.#retry = setTimeout(() => void this.start(), this.#reconnectMs);
     }
   }

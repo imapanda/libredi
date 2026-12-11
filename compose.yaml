@@ -35,7 +35,16 @@ networks:
 # machine down by swapping. A host that needs other figures changes them in a compose.override.yaml.
 # compose.test.ts of packages/contracts checks that every service has all three and that none falls
 # under its budget.
+# Logs are customer data (ADR 14): rotated by size, about 100 MB a container at most, so that they
+# are not kept for ever. A log collector, if there is one, keeps them no longer than the messages.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 20m
+    max-file: "5"
+
 x-service: &service
+  logging: *logging
   restart: unless-stopped
   init: true
   read_only: true
@@ -77,6 +86,7 @@ x-archive-user: &archive-user "${LIBREDI_UID:?LIBREDI_UID is missing from .env, 
 services:
   postgres:
     build: ./infra/postgres
+    logging: *logging
     restart: unless-stopped
     security_opt: ["no-new-privileges:true"]
     # Shared buffers (128 MiB), one process per connection, and the queue: the busiest container.
@@ -265,8 +275,9 @@ services:
   # SFTP server for partners and the ERP: SFTPGo, unmodified, configured by environment
   # variables only (docs/sftp-gateway.md). Off unless the "sftp" profile is on:
   #   COMPOSE_PROFILES=sftp docker compose up --wait
-  # SFTP is not HTTP, so it has its own port, on 127.0.0.1 only. Several replicas need a TCP
-  # load balancer and shared storage instead of this published port.
+  # SFTP is not HTTP, so it has its own port, published on LIBREDI_SFTP_BIND: 127.0.0.1 until you
+  # set it, 0.0.0.0 for partners to reach it. Several replicas need a TCP load balancer and shared
+  # storage instead of this published port.
   sftp-gateway:
     image: drakkan/sftpgo:v2.7.6-alpine@sha256:484f430b2115ec8e015644b1a5e54a5f5b8568f883cb5146e9043885f691d8f7
     profiles: [sftp]
@@ -287,7 +298,7 @@ services:
       - sftpgo-keys:/var/lib/sftpgo
       - sftpgo-data:/srv/sftpgo
     ports:
-      - "127.0.0.1:${LIBREDI_SFTP_PORT:-2022}:2022"
+      - "${LIBREDI_SFTP_BIND:-127.0.0.1}:${LIBREDI_SFTP_PORT:-2022}:2022"
     depends_on:
       postgres:
         condition: service_healthy
@@ -353,9 +364,10 @@ services:
   # stack publishes nothing but the proxy on 127.0.0.1 unless it is asked for:
   #   LIBREDI_DOMAIN=edi.example.org LIBREDI_TLS_BIND=0.0.0.0 docker compose --profile tls up --wait
   # It publishes the TCP ports 80 and 443 on LIBREDI_TLS_BIND, which is 127.0.0.1 until you set it:
-  # Let's Encrypt must reach port 80 to give a certificate, so a real domain needs 0.0.0.0. There is
-  # no login yet: do not do that before there is one. Without LIBREDI_DOMAIN it answers to
-  # `localhost` with a certificate of its own authority, to try it. See docs/install.md.
+  # Let's Encrypt must reach port 80 to give a certificate, so a real domain needs 0.0.0.0. Apart
+  # from health checks, the api and the MCP server answer only with an API token; the console signs
+  # in with one. Without LIBREDI_DOMAIN it answers to `localhost` with a certificate of its own
+  # authority, to try it. scripts/install.sh --domain sets all of it. See docs/install.md.
   proxy-tls:
     profiles: [tls]
     # The same image as the plain proxy: Caddy built from its sources (infra/caddy/Dockerfile).
