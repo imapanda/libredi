@@ -22,13 +22,14 @@ import {
   renderJson,
   renderXml,
 } from "@libredi/erp-formats";
-import { move, type State } from "@libredi/lifecycle";
+import { type ErrorIssue, move, type State } from "@libredi/lifecycle";
 import { type Delivery, type Job, PermanentError, type SqlClient, sendJob } from "@libredi/queue";
 import { refusal } from "./acknowledgements.ts";
 import { isAlertDelivery } from "./alerts.ts";
 import { DELIVER_QUEUE, deliverJobs, MESSAGES_QUEUE, pipelineJobs } from "./jobs.ts";
 import {
   type Archive,
+  type DocumentRecord,
   type Flow,
   type Flows,
   type InboundFlow,
@@ -124,13 +125,33 @@ function isContrl(bytes: Uint8Array): boolean {
   }
 }
 
+/**
+ * Issues an error keeps, for the console to point at them: api.messages.error holds at most 16384
+ * bytes, and ten issues bounded as below stay far under it.
+ */
+const MOST_ISSUES_KEPT = 10;
+
 /** The error of a failed message, from the first issues of a validation. */
-function validationError(issues: readonly ValidationIssue[], count: number) {
+export function validationError(issues: readonly ValidationIssue[], count: number) {
   const [first] = issues;
   const more = count > 1 ? ` (and ${count - 1} more)` : "";
   return {
     code: first?.code ?? "INVALID",
     message: `${first?.message ?? "The file is not valid."}${more}`.slice(0, 2000),
+    issues: issues.slice(0, MOST_ISSUES_KEPT).map(
+      (issue): ErrorIssue => ({
+        code: issue.code,
+        severity: issue.severity,
+        message: issue.message.slice(0, 300),
+        expected: issue.expected?.slice(0, 100) ?? null,
+        found: issue.found?.slice(0, 100) ?? null,
+        tag: issue.position.tag,
+        element: issue.position.element,
+        component: issue.position.component,
+        offset: issue.offset,
+      }),
+    ),
+    issueCount: count,
   };
 }
 
@@ -244,7 +265,14 @@ export function createPipeline(dependencies: PipelineDependencies) {
       return;
     }
     const archived: string[] = [];
-    for (const document of documents) archived.push(await archive.put(json(document)));
+    const records: DocumentRecord[] = [];
+    for (const document of documents) {
+      const canonical = json(document);
+      const sha256 = await archive.put(canonical);
+      archived.push(sha256);
+      records.push({ sha256, size: canonical.length });
+    }
+    await store.setDocuments(client, message.id, "canonical", records);
     await moved(client, message.id, "parsed", "validated", { component });
     await next(client, job, "message.map", { documents: archived });
   }
@@ -337,6 +365,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
     }
     const expected = `${flow.message.type} ${flow.message.version}.${flow.message.release} (${flow.message.agency})`;
     const documents: string[] = [];
+    const records: DocumentRecord[] = [];
     for (const unit of messagesOf(bytes)) {
       const id = [1, 2, 3, 4].map((c) => unit.unh.text(2, c) ?? "");
       const found = `${id[0]} ${id[1]}.${id[2]} (${id[3]})`;
@@ -350,8 +379,18 @@ export function createPipeline(dependencies: PipelineDependencies) {
         });
         return;
       }
-      documents.push(await archive.put(json(readMessage(unit, [...flow.registries]))));
+      const tree = json(readMessage(unit, [...flow.registries]));
+      const sha256 = await archive.put(tree);
+      documents.push(sha256);
+      records.push({
+        sha256,
+        size: tree.length,
+        ...(unit.unh.text(1) ? { reference: unit.unh.text(1) as string } : {}),
+        ...(id[0] ? { messageType: id[0] } : {}),
+        ...(id[1] && id[2] ? { messageVersion: `${id[1]}.${id[2]}` } : {}),
+      });
     }
+    await store.setDocuments(client, message.id, "edifact", records);
     await moved(client, message.id, "parsed", "validated", { component });
     await next(client, job, "message.map", { documents });
   }
@@ -383,6 +422,17 @@ export function createPipeline(dependencies: PipelineDependencies) {
       }
       outputs.push(current);
     }
+    // What the mappings gave: canonical documents inbound, the EDIFACT messages' trees outbound.
+    const records: DocumentRecord[] = [];
+    for (const sha256 of outputs) {
+      records.push({ sha256, size: (await archive.get(sha256)).byteLength });
+    }
+    await store.setDocuments(
+      client,
+      message.id,
+      flow.direction === "inbound" ? "canonical" : "edifact",
+      records,
+    );
     await moved(client, message.id, "validated", "mapped", {
       component,
       configuration: {
@@ -432,10 +482,14 @@ export function createPipeline(dependencies: PipelineDependencies) {
     const documents = await Promise.all(
       (job.payload["outputs"] as string[]).map((sha) => parsed(archive, sha)),
     );
-    const fail = (code: string, text: string) =>
+    const fail = (code: string, text: string, issueCount?: number) =>
       moved(client, message.id, "mapped", "failed", {
         component,
-        error: { code, message: text.slice(0, 2000) },
+        error: {
+          code,
+          message: text.slice(0, 2000),
+          ...(issueCount === undefined ? {} : { issueCount }),
+        },
       });
     const at = preparedAt(dependencies.now?.() ?? new Date());
     const write = (reference: string) =>
@@ -456,8 +510,9 @@ export function createPipeline(dependencies: PipelineDependencies) {
       const report = validate(write("PROVISIONAL"), { registries: [...flow.registries] });
       if (!report.valid) {
         const errors = report.issues.filter((issue) => issue.severity === "error");
-        const { code, message: text } = validationError(errors, report.errorCount);
-        return fail(code, `The EDIFACT file built is not valid: ${text}`);
+        const { code, message: text, issueCount } = validationError(errors, report.errorCount);
+        // The offsets are in the file built, not in the one received: only the count is kept.
+        return fail(code, `The EDIFACT file built is not valid: ${text}`, issueCount);
       }
     } catch (error) {
       if (error instanceof DocumentError) {
