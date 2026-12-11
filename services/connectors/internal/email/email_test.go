@@ -531,6 +531,9 @@ func TestIMAPRequiresADMARCPassByDefault(t *testing.T) {
 		mailWith("Authentication-Results: "+testMX+"; dmarc=pass header.from=partner.test\n", "orders@other.test",
 			"5@other.test", attachment, "UNH+5+ORDERS'"), // an allowed sender, with the pass of another domain
 		mime822(from, "6@partner.test", attachment, "UNH+6+ORDERS'"), // genuine
+		// A second From header: the verdict and the allow-list could be about different ones.
+		mailWith("Authentication-Results: "+dmarcPass(from)+"\nFrom: other@partner.test\n", from, "8@partner.test",
+			attachment, "UNH+8+ORDERS'"),
 	)
 	cfg.AllowedSenders = []string{"@partner.test", "@other.test"}
 	if err := user.Create("Errors", nil); err != nil {
@@ -554,12 +557,12 @@ func TestIMAPRequiresADMARCPassByDefault(t *testing.T) {
 	}
 	want := []string{RefusedAuthentication + " 1@partner.test", RefusedAuthentication + " 2@partner.test",
 		RefusedAuthentication + " 3@partner.test", RefusedAuthentication + " 4@partner.test",
-		RefusedAuthentication + " 5@other.test"}
+		RefusedAuthentication + " 5@other.test", RefusedAuthentication + " 8@partner.test"}
 	if strings.Join(rejected, ",") != strings.Join(want, ",") {
 		t.Fatalf("rejected %v, want %v", rejected, want)
 	}
-	if n := mailboxCount(t, user, "Errors"); n != 5 {
-		t.Fatalf("%d messages in Errors, want the 5 not authenticated", n)
+	if n := mailboxCount(t, user, "Errors"); n != 6 {
+		t.Fatalf("%d messages in Errors, want the 6 not authenticated", n)
 	}
 	if n := unseen(t, user, "INBOX"); n != 0 {
 		t.Fatalf("%d messages left unseen", n)
@@ -749,6 +752,7 @@ func TestConfigValidation(t *testing.T) {
 		IMAPConfig{Server: server, AllowedSenders: []string{"@a"}},                                                                       // senders checked by default, but against no server
 		IMAPConfig{Server: server, AllowedSenders: []string{"@a"}, RequireAuthentication: AuthDKIM},                                      // the same with dkim
 		IMAPConfig{Server: server, AllowedSenders: []string{"@a"}, AuthServID: testMX, RequireAuthentication: "spf"},                     // no such check
+		IMAPConfig{Server: server, AllowedSenders: []string{"@a"}, AuthServID: testMX, RequireAuthentication: "DMARC"},                   // in lower case only
 		SMTPConfig{Server: Server{Host: "h"}, From: "not an address"},
 		SMTPConfig{Server: Server{Host: "h", TLS: "maybe"}, From: "a@b.test"},
 	}

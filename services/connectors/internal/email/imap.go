@@ -268,8 +268,8 @@ func (p *Poller) process(ctx context.Context, client *imapclient.Client, h *leas
 	if err != nil && !gomessage.IsUnknownCharset(err) {
 		return nil, errors.Join(fmt.Errorf("parse: %w", err), p.failed(client, uids))
 	}
-	if mode := p.Config.Authentication(); mode != AuthNone &&
-		!Authenticated(reader.Header.Values("Authentication-Results"), domainOf(from), p.Config.AuthServID, mode) {
+	if mode := p.Config.Authentication(); mode != AuthNone && (!singleFrom(reader.Header, from) ||
+		!Authenticated(reader.Header.Values("Authentication-Results"), domainOf(from), p.Config.AuthServID, mode)) {
 		if p.Rejected != nil {
 			p.Rejected(RefusedAuthentication, from, env.MessageID)
 		}
@@ -400,6 +400,17 @@ func headerOf(part *mail.Part) (gomessage.Header, bool) {
 		return h.Header, true
 	}
 	return gomessage.Header{}, false
+}
+
+// singleFrom reports whether a mail has one From header, of one address, the one the IMAP
+// server read: the receiving server's verdict is about that header and the allow-list about
+// that address, so they must be the same.
+func singleFrom(h mail.Header, from string) bool {
+	if len(h.Values("From")) != 1 {
+		return false
+	}
+	list, err := h.AddressList("From")
+	return err == nil && len(list) == 1 && strings.EqualFold(list[0].Address, from)
 }
 
 // ediTypes are the media types of EDI interchanges (RFC 1767).

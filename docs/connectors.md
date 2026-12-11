@@ -97,7 +97,8 @@ An `imap` endpoint takes mail only from its `allowedSenders`, and by default onl
 pass of the receiving mail server for the From domain: `requireAuthentication` is `dmarc` when
 empty, or `dkim` for a DKIM pass aligned with that domain. The verdict is read in the topmost
 `Authentication-Results` header that carries `authServId`, the authserv-id of the receiving
-server, which is therefore required. `"requireAuthentication": "none"` turns the check off and
+server, which is therefore required; for DKIM only the signing domain (`header.d`) counts, and a
+mail must have a single From header, the address the allow-list checks. `"requireAuthentication": "none"` turns the check off and
 takes the From header as written, for a mailbox that only a trusted relay writes to; the service
 warns about it when it starts. A mail from a sender not allowed is marked as done, one whose
 sender is not authenticated goes to `errorMailbox`; both are logged as warnings with the code
