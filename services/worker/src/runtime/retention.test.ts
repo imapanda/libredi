@@ -398,13 +398,17 @@ describe.skipIf(TEST_DATABASE_URL === "")("the retention sweep on PostgreSQL", (
     ).rejects.toThrow(/permission denied/);
   });
 
-  it("does nothing for an environment the policy does not name", async () => {
+  it("leaves alone an environment of the schedules that the database does not have", async () => {
+    // The policy always has production (Libredi's defaults); this database has only test.
     const before = await messages();
+    const { rows: audit } = await owner.query("SELECT count(*)::int AS n FROM api.audit_log");
     logs.length = 0;
     await sweep(true, "production");
+    await sweep(false, "production");
     expect(await messages()).toEqual(before);
-    expect(logs).toEqual([
-      expect.objectContaining({ level: "debug", msg: expect.stringContaining("no retention") }),
-    ]);
+    expect(logs).toEqual([]);
+    expect((await owner.query("SELECT count(*)::int AS n FROM api.audit_log")).rows[0].n).toBe(
+      audit[0].n,
+    );
   });
 });
