@@ -88,7 +88,7 @@ containers have them.
 | `infra/postgres`, `infra/caddy` | Image of PostgreSQL with pgmq; image (Caddy built from its sources) and configuration of the reverse proxy. |
 | `compose.yaml`, `.env.example` | The stack on one machine. |
 | `tools/codegen` | Go module that pins the generators of the Go code (`oapi-codegen`, `go-jsonschema`). |
-| `scripts/` | `init-env.sh`, `new-admin-token.sh`, `check-pins.sh`, `check-derived-data.sh`, `generate-go.sh`, `smoke-image.sh`, `scan-image.sh`, `smoke-compose.sh`, `e2e-compose.sh`, `backup.sh`, `restore.sh`, `verify-backup.sh`, `check-storage.sh`, `install.sh`, `smoke-postgres-image.sh`, `staedi-oracle.sh`, `bench-gate.sh`, `chaos-queue.sh`, `check-observability.sh`, `test-archive-s3.sh`, `en16931-validate.sh`, `test-database.sh`. |
+| `scripts/` | `init-env.sh`, `new-admin-token.sh`, `check-pins.sh`, `check-derived-data.sh`, `generate-go.sh`, `smoke-image.sh`, `scan-image.sh`, `smoke-compose.sh`, `e2e-compose.sh`, `backup.sh`, `restore.sh`, `verify-backup.sh`, `check-storage.sh`, `install.sh`, `smoke-postgres-image.sh`, `staedi-oracle.sh`, `bench-gate.sh`, `chaos-queue.sh`, `check-observability.sh`, `test-archive-s3.sh`, `en16931-validate.sh`, `test-database.sh`, `smoke-proxy-image.sh`. |
 | `e2e/` | The end-to-end stack of `e2e-compose.sh` (`compose.e2e.yaml`, `connectors.json`), its measurements (`measure.sh`) and its chaos test (`chaos.sh`). |
 
 The `api` service runs Fastify with Zod schemas: it answers `GET /healthz` (liveness),
@@ -210,15 +210,18 @@ only. Business logic comes with the milestones of the [roadmap](roadmap.md).
 | `scripts/init-env.sh` | Create `.env` from `.env.example` with a random PostgreSQL password, a first admin API token and a secret shared by the api and the connectors; an existing `.env` is never overwritten. |
 | `scripts/new-admin-token.sh` | Write a new bootstrap admin token to `.env`, when the previous one expired or was used up; restart the api afterwards. |
 | `scripts/install.sh` | Install Libredi on a fresh Linux server with Docker Compose (`--check` only checks the prerequisites): see the [install guide](install.md). |
-| `scripts/smoke-image.sh api` | Build one image, run it locked down, check health, user and shutdown. |
+| `scripts/smoke-image.sh api` | Build one image, run it locked down, check health, user and shutdown (`LIBREDI_SMOKE_PREBUILT=1` tests the image already built). |
 | `scripts/scan-image.sh api` | Scan that image for vulnerabilities with Grype (needs `docker`, `jq`, `curl`). |
 | `scripts/smoke-compose.sh` | The acceptance test: whole stack, three workers, routes, network isolation, pgmq, an encrypted backup checked and restored. |
+| `scripts/scan-image.sh api [<image>]` | Scan that image for vulnerabilities with Grype, or pull and scan a published one such as `ghcr.io/imapanda/libredi-api:edge` (needs `docker`, `jq`, `curl`). |
 | `scripts/e2e-compose.sh` | End to end with fictitious data (#114 over SFTP, #115 with its CONTRL); `E2E_MEASURE=300` then measures the chain, `E2E_CHAOS=500` kills replicas under load (#101). It removes its stack, volumes and images at the end, failed or not (`E2E_KEEP=1` keeps them). Needs Docker Compose, Node, pnpm, `curl`, `sftp` and `ssh-keygen`. |
 | `scripts/backup.sh`, `scripts/restore.sh` | Back up, encrypted with age, and restore the database of the stack, its roles and a filesystem archive ([Backup and restore](backup.md)). |
 | `scripts/verify-backup.sh` | Restore a backup into a throwaway PostgreSQL with no network, and check the database and every archive object ([Backup and restore](backup.md#verify)). |
 | `scripts/check-storage.sh` | Say when the database, the archive or the backups fill up, in space or in files, for cron and node_exporter ([Backup and restore](backup.md#alerts)). |
 | `scripts/smoke-postgres-image.sh` | Build the PostgreSQL image, start it, check that a message goes through a pgmq queue. |
 | `scripts/check-observability.sh` | Check the alert rules, their unit tests and the scrape configuration of `infra/observability` with `promtool`, which it downloads at a pinned version; nothing is started ([Health dashboards](health-dashboards.md)). |
+| `scripts/smoke-proxy-image.sh` | Build the reverse proxy image, start it read-only, check its health check and its shutdown. |
+| `.github/scripts/build-image.sh`, `publish-image.sh`, `image-tags.sh` | How `images.yml` builds, tags and publishes the images to GitHub Container Registry ([CI/CD](ci-cd.md#publishing)); `test-image-tags.sh` tests the tags. |
 | `scripts/chaos-queue.sh` | The chaos test of the queue: worker replicas on a real PostgreSQL with pgmq (needs `docker`), killed, stopped and restarted at random; fails if a job is lost, applied twice or dead-lettered ([queue README](../packages/queue/README.md)). |
 | `scripts/test-archive-s3.sh` | Run the archive conformance suite against a real S3-compatible server, Versity S3 Gateway in a container (needs `docker`): see the [archive README](../packages/archive/README.md). |
 
@@ -285,7 +288,8 @@ directory.
 - `HEALTHCHECK` runs `main.js healthcheck` (or `connectors healthcheck`), which probes the
   local `/healthz`. Distroless has no `curl` or shell, so the binary checks itself.
 - `org.opencontainers.image.source` points to the repository, so that GitHub Container
-  Registry links an image to it.
+  Registry links an image to it. `images.yml` publishes every image on `main` and on release
+  tags, signed and attested ([CI/CD](ci-cd.md#publishing)).
 - Services stop cleanly on `SIGTERM`: no new connections, requests in flight finish, exit 0.
 
 One image and one CI job per service, and no service importing another service's code, are
@@ -301,8 +305,9 @@ To add a service, copy `services/api` (or `services/connectors`), then:
    [`dependabot.yml`](../.github/dependabot.yml);
 3. add it to `compose.yaml` with its networks, to the
    [Caddyfile](../infra/caddy/Caddyfile) if it must be reachable from outside, to the `case` of
-   `scripts/smoke-image.sh` and `scripts/scan-image.sh`, to the matrix of
-   [`image-scan.yml`](../.github/workflows/image-scan.yml) and to the Dockerfile list of
+   `scripts/smoke-image.sh`, `scripts/scan-image.sh` and `.github/scripts/build-image.sh`, to the
+   matrices of [`images.yml`](../.github/workflows/images.yml) and
+   [`image-scan.yml`](../.github/workflows/image-scan.yml), and to the Dockerfile list of
    `scripts/check-pins.sh`;
 4. run `pnpm install` and commit the lockfile: the CI and the Docker builds use
    `--frozen-lockfile`.

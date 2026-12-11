@@ -3,6 +3,9 @@
 # does not run as root and stops cleanly on SIGTERM. Used by CI and by developers.
 #
 #   scripts/smoke-image.sh api|worker|translator|mcp|web|connectors
+#
+# With LIBREDI_SMOKE_PREBUILT=1, it builds nothing and tests the image libredi/<service>:smoke that is
+# already there: images.yml builds it with Buildx, so that what it publishes is what was tested.
 set -eu
 
 service=${1:?usage: scripts/smoke-image.sh api|worker|translator|mcp|web|connectors}
@@ -10,15 +13,19 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 tag="libredi/$service:smoke"
 
 case "$service" in
-  connectors) docker build --tag "$tag" "$root/services/connectors" ;;
-  api | worker | translator | mcp | web)
-    docker build --tag "$tag" --file "$root/services/$service/Dockerfile" "$root"
-    ;;
+  connectors | api | worker | translator | mcp | web) ;;
   *)
     echo "unknown service: $service" >&2
     exit 2
     ;;
 esac
+if [ "${LIBREDI_SMOKE_PREBUILT:-}" = 1 ]; then
+  docker image inspect "$tag" >/dev/null
+elif [ "$service" = connectors ]; then
+  docker build --tag "$tag" "$root/services/connectors"
+else
+  docker build --tag "$tag" --file "$root/services/$service/Dockerfile" "$root"
+fi
 
 user=$(docker inspect --format '{{.Config.User}}' "$tag")
 case "$user" in
