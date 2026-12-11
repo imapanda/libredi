@@ -72,7 +72,10 @@ jobs:
           UPGRADE_FROM: ${{ inputs.upgrade_from }}
           GHCR_TOKEN: ${{ (inputs.version != '' || inputs.images != '' || inputs.upgrade_from != '') && secrets.GITHUB_TOKEN || '' }}
         run: |
-          if [ -n "$UPGRADE_FROM" ]; then
+          if [ -n "$UPGRADE_FROM" ] && [ -n "$VERSION" ]; then
+            echo "upgrade_from goes with images (or nothing: this commit, built), not with version" >&2
+            exit 1
+          elif [ -n "$UPGRADE_FROM" ]; then
             set -- --upgrade-from "$UPGRADE_FROM"
             [ -z "$IMAGES" ] || set -- "$@" --images "$IMAGES"
             GHCR_USER=$GITHUB_ACTOR scripts/test-install.sh "$@"

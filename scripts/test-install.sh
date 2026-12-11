@@ -37,6 +37,8 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ -z "$upgrade_from" ] || [ -z "$version" ] || { echo "$usage" >&2; exit 2; }
+[ -z "$upgrade_from" ] || [ "$upgrade_from" != "$images" ] ||
+  { echo "test-install: --upgrade-from and --images name the same images: nothing to upgrade" >&2; exit 2; }
 # They go into a command line of the test machine: letters, digits, '.', '_' and '-' only.
 for value in "$version" "$images" "$upgrade_from"; do
   case "$value" in
@@ -62,6 +64,18 @@ run_install() {
     fi
   } | tee -a "$out"
   [ "$(cat "$out.status" 2>/dev/null)" = 0 ] || fail "install.sh $* failed"
+}
+# The same, but says whether install.sh passed instead of failing the test.
+try_install() {
+  rm -f "$out.status"
+  {
+    if docker exec "$vm" sh -c "sh /src/scripts/install.sh $* 2>&1"; then
+      echo 0 >"$out.status"
+    else
+      echo "$?" >"$out.status"
+    fi
+  } | tee -a "$out"
+  [ "$(cat "$out.status" 2>/dev/null)" = 0 ]
 }
 # What the second run and the dry run must leave as it was. busybox has no sha256sum --quiet.
 unchanged() {
@@ -102,6 +116,18 @@ if [ -n "$upgrade_from" ]; then
       --header "content-type: application/json" --data "{\"name\":\"Before the upgrade\"}" \
       http://127.0.0.1:8080/api/environments/test/partners')
   [ "$code" = 201 ] || { on_vm 'cat /tmp/partner.json' >&2; fail "adding a partner before the upgrade answered $code"; }
+  echo "--- an upgrade whose backup fails: nothing is migrated, the old version runs again"
+  on_vm 'echo "not an age key" >/tmp/bad-recipients'
+  # shellcheck disable=SC2086
+  if try_install $options --upgrade --backup-recipients /tmp/bad-recipients; then
+    fail "an upgrade whose backup cannot be taken went on"
+  fi
+  running=$(on_vm 'cd /root/libredi && docker compose ps --format "{{.Service}} {{.Image}}" api worker connectors')
+  echo "$running"
+  [ "$(echo "$running" | grep -c "$upgrade_from")" = 3 ] ||
+    fail "the services of $upgrade_from did not start again after the failed backup"
+  on_vm 'curl --silent --fail --header @/tmp/h "http://127.0.0.1:8080/api/environments/test/partners" |
+    grep -q "Before the upgrade"' || fail "the partner is gone after the failed backup"
   echo "--- upgrade to $options"
   # shellcheck disable=SC2086
   run_install $options --upgrade --backup-plaintext

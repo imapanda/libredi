@@ -305,14 +305,60 @@ describe("scripts/install.sh", () => {
     expect(resumed.status).toBe(0);
     expect(resumed.out).toContain("and backing up Libredi images:sha-1111111 (source)");
 
-    // Once the backup is taken, it is not taken again.
+    // Once the backup is taken, it is not taken again, unless its folder is gone.
     writeFileSync(
       join(dir, ".libredi-install"),
       "version=images:sha-2222222\nfrom=source\nstate=incomplete\nprevious=images:sha-1111111 (source)\nbackup=backups/before-x\n",
     );
+    const gone = install([...args, "--backup-plaintext"]);
+    expect(gone.out).toContain("and backing up Libredi images:sha-1111111 (source)");
+    mkdirSync(join(dir, "backups", "before-x"), { recursive: true });
     const after = install(args);
     expect(after.status).toBe(0);
     expect(after.out).not.toContain("backing up");
+
+    // Towards other images while it is under way: what it replaces, and its backup, stay.
+    const elsewhere = ["--source", root, "--images", "sha-3333333", "--dir", dir, "--dry-run"];
+    const unasked = install(elsewhere);
+    expect(unasked.status).toBe(1);
+    expect(unasked.err).toContain(
+      "an upgrade of Libredi images:sha-1111111 (source) to images:sha-2222222 is under way",
+    );
+    const moved = install([...elsewhere, "--upgrade"]);
+    expect([moved.status, moved.err]).toEqual([0, ""]);
+    expect(moved.out).not.toContain("backing up");
+  });
+
+  it("starts a first installation that did not finish again, with another version", () => {
+    const dir = join(folder, "unfinished");
+    mkdirSync(dir);
+    writeFileSync(
+      join(dir, ".libredi-install"),
+      "version=v1.0.0\nfrom=release\nstate=incomplete\n",
+    );
+    const result = install(["--dir", dir, "--version", "v1.1.0", "--dry-run"]);
+    expect([result.status, result.err]).toEqual([0, ""]);
+    expect(result.out).not.toContain("backing up");
+    expect(result.out).toContain("would download");
+  });
+
+  it("refuses a marker that holds something else than what it writes", () => {
+    const dir = join(folder, "odd-marker");
+    mkdirSync(dir);
+    writeFileSync(
+      join(dir, ".libredi-install"),
+      "version=v1.0.0\x1b[2J\nfrom=release\nstate=complete\n",
+    );
+    const control = install(["--dir", dir, "--version", "v1.0.0", "--dry-run"]);
+    expect(control.status).toBe(1);
+    expect(control.err).toContain("holds something else than what this script writes");
+    writeFileSync(
+      join(dir, ".libredi-install"),
+      "version=v1.0.0\nfrom=release\nstate=incomplete\nprevious=v0.9.0 (release)\nbackup=/etc\n",
+    );
+    const outside = install(["--dir", dir, "--version", "v1.0.0", "--dry-run"]);
+    expect(outside.status).toBe(1);
+    expect(outside.err).toContain("names a backup outside");
   });
 
   it("replaces a release with a checkout only with --upgrade, after a backup", () => {

@@ -64,6 +64,10 @@ EOF
 }
 fail() {
   echo "install: $*" >&2
+  # After the backup of an upgrade, say where it is: the next run goes on, or it restores.
+  if [ -n "${previous:-}" ] && [ -n "${backup_done:-}" ]; then
+    echo "install: the backup of Libredi $previous is in $dir/$backup_done: run this again to go on, or roll back with it (docs/upgrades.md)" >&2
+  fi
   exit 1
 }
 step() {
@@ -238,9 +242,23 @@ if [ -f "$marker" ]; then
   # An upgrade under way: the version it replaces, and its backup once taken.
   previous=$(sed -n 's/^previous=//p' "$marker" | head -n 1)
   backup_done=$(sed -n 's/^backup=//p' "$marker" | head -n 1)
+  # What the marker holds is shown and compared, never run: printable text only, and a backup that
+  # is a folder of this installation's backups, still there (else it is taken again).
+  case "$installed$installed_from$installed_state$previous$backup_done" in
+    *[![:print:]]*) fail "$marker holds something else than what this script writes: check it" ;;
+  esac
+  case "$backup_done" in
+    "") ;;
+    backups/before-*) [ -d "$dir/$backup_done" ] || backup_done="" ;;
+    *) fail "$marker names a backup outside $dir/backups: check it" ;;
+  esac
   # The same release again, or the same images again, or a checkout built here again.
   if [ "$installed_from" = "$from" ] && [ "$installed" = "$label" ]; then
     same=1
+  elif [ -n "$previous" ] && [ -z "$upgrade" ]; then
+    fail "an upgrade of Libredi $previous to $installed is under way in $dir: to move it to the $origin instead, run again with --upgrade"
+  elif [ -z "$previous" ] && [ "${installed_state:-complete}" != complete ]; then
+    : # a first installation that did not finish: it starts again, with these files
   elif [ -z "$upgrade" ]; then
     fail "Libredi $installed ($installed_from) is installed in $dir: to replace it with the $origin, run again with --upgrade (docs/upgrades.md)"
   fi
@@ -248,8 +266,10 @@ elif [ -e "$dir" ] && [ -n "$(ls -A "$dir" 2>/dev/null)" ]; then
   fail "$dir exists and is not a Libredi installation: choose another --dir"
 fi
 [ -n "$installed" ] || [ -z "$upgrade" ] || fail "--upgrade needs an installation in $dir"
-# An upgrade starts here, or goes on: the backup of the version it replaces comes before the start.
-if [ -n "$installed" ] && [ -z "$same" ]; then
+# An upgrade starts here, or goes on (even towards another version: what it replaces, and the
+# backup of that, stay): the backup of the version it replaces comes before the start.
+if [ -n "$installed" ] && [ -z "$same" ] && [ -z "$previous" ] &&
+  [ "${installed_state:-complete}" = complete ]; then
   previous="$installed ($installed_from)"
   backup_done=""
 fi
@@ -279,7 +299,21 @@ write_marker() {
 # --- 3. The files ---------------------------------------------------------------------------------
 
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+# The services stopped for the backup of an upgrade start again if the run ends before the backup
+# is taken: interrupted, or failed.
+stopped=""
+cleanup() {
+  rm -rf "$work"
+  if [ -n "$stopped" ] && [ -z "$backup_done" ]; then
+    # shellcheck disable=SC2086 # a list of services
+    if (cd "$dir" && docker compose start $stopped) >/dev/null 2>&1; then
+      echo "install: the services stopped for the backup ($stopped) were started again" >&2
+    else
+      echo "install: start the services stopped for the backup again: docker compose start $stopped, in $dir" >&2
+    fi
+  fi
+}
+trap cleanup EXIT
 trap 'exit 130' INT TERM HUP
 chmod 700 "$work"
 
@@ -468,16 +502,23 @@ if [ -n "$previous" ] && [ -z "$backup_done" ]; then
   set -- "$@" --out "$backup_dir"
   [ -z "$archive_path" ] || set -- "$@" --archive "$archive_path"
   step "Stopping the services that take files ($takers), and backing up Libredi $previous"
+  # From here until the backup is taken, the end of the run (a failure, Ctrl-C) starts them again.
+  [ -n "$dry" ] || stopped=$takers
   # shellcheck disable=SC2086 # $takers is a list of services
-  compose stop $takers || fail "cannot stop $takers"
+  compose stop $takers || fail "cannot stop $takers: Libredi $previous is started again"
   if [ -n "$dry" ]; then
     echo "    would run: scripts/backup.sh $*, in $dir"
-  elif ! (cd "$dir" && mkdir -p backups && sh scripts/backup.sh "$@"); then
-    # shellcheck disable=SC2086
-    compose start $takers || true
-    fail "the backup failed, so nothing was migrated: Libredi $previous was started again; fix the backup and run this again"
+  else
+    # Only you may read the folder of the backups (backup.sh keeps each backup to you too).
+    (umask 077 && mkdir -p "$dir/backups") && chmod 700 "$dir/backups"
+    (cd "$dir" && sh scripts/backup.sh "$@") ||
+      fail "the backup failed, so nothing was migrated: Libredi $previous is started again; fix the backup and run this again"
+    [ -z "$backup_plaintext" ] ||
+      echo "    the backup is not encrypted: keep it on this machine, and delete it once the new version is proven"
   fi
   backup_done=$backup_dir
+  stopped=""
+  pulled=1
   write_marker incomplete
 fi
 
@@ -486,9 +527,11 @@ if [ -n "$build" ]; then
   compose up --build --detach --wait --wait-timeout 900 ||
     fail "the stack did not start: 'docker compose logs', in $dir, says why"
 else
-  step "Pulling the images $image_tag of Libredi from $registry"
-  compose pull --quiet ||
-    fail "cannot pull the images $image_tag from $registry"
+  if [ -z "${pulled:-}" ]; then
+    step "Pulling the images $image_tag of Libredi from $registry"
+    compose pull --quiet ||
+      fail "cannot pull the images $image_tag from $registry"
+  fi
   step "Starting the stack"
   compose up --detach --wait --wait-timeout 600 ||
     fail "the stack did not start: 'docker compose logs', in $dir, says why"
