@@ -34,8 +34,9 @@ notes say which version to upgrade through first.
 ## Running an upgrade
 
 1. **Read the release notes** of every version between yours and the new one.
-2. **Back up**: `scripts/backup.sh` (database and archive, [backup](backup.md)), and keep `.env`
-   aside. Do not delete the backup before the new version has run for a while.
+2. **Back up**: `scripts/backup.sh` (database, roles and archive, encrypted,
+   [backup](backup.md)), check it with `scripts/verify-backup.sh`, and keep `.env` aside. Do not
+   delete the backup before the new version has run for a while.
 3. **Upgrade the code**: `git fetch --tags && git checkout v<version>` (the images will come from
    the registry once releases publish them).
 4. **Start**: `docker compose up --build --wait`. The migrations run before the services take

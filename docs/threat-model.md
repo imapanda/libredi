@@ -266,9 +266,9 @@ gap with the issue that tracks it. A row without a gap has none known today.
 
 | | Threat | Mitigation | Gap |
 | --- | --- | --- | --- |
-| T | A stored file is changed | Content addressing: every read checks the SHA-256 (#229) | Backups checked by a scheduled restore (#402) |
-| I | A backup or a disk leaks | Endpoint secrets sealable (#301) | Store them sealed (#397); encrypt backups and the archive (#402) |
-| D | The database or the archive fills up | Retention per environment with a dry run (#241), container limits (#306), alerts on stuck queues and failing jobs | Alerts before storage fills up (#402) |
+| T | A stored file is changed | Content addressing: every read checks the SHA-256 (#229); backups checksummed and signed by the server, and restored and checked every week by `verify-backup.sh` (#402) | |
+| I | A backup or a disk leaks | Endpoint secrets sealable (#301); backups encrypted with age to public keys, the private key off the server, and signed by the server so that a restore refuses a forged one; the archive and the database on encrypted volumes or S3 default encryption, by decision ([backup](backup.md#the-archive-and-the-database-at-rest), #402) | Store secrets sealed (#397) |
+| D | The database or the archive fills up | Retention per environment with a dry run (#241), container limits (#306), alerts on stuck queues and failing jobs, alerts before the database, the archive or the backups fill up, in space or in files (#402) | |
 | E | A service uses another's tables | One schema and one role per service in the migrations (#237, in review) | |
 
 ### Supply chain and repository

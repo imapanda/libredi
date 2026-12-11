@@ -128,7 +128,8 @@ To update: `git pull`, `scripts/init-env.sh` (it adds the settings a new version
 
 - **The archive**, `LIBREDI_ARCHIVE_PATH` (`./data/archive`): every file received and sent, shared
   by the api, the worker, the translator and the connectors, which run as its owner. Back it up
-  with the database (`scripts/backup.sh --archive ./data/archive`).
+  with the database (`scripts/backup.sh --archive ./data/archive`, encrypted to your keys:
+  [backup and restore](backup.md)).
 - **The configuration**, `LIBREDI_CONFIG_PATH` (`./config`), read-only for the services:
   `connectors/connectors.json` and `secrets/` for the connectors
   ([connectors](connectors.md#in-compose)); `flows/` and `registries/` for the worker, with
@@ -187,9 +188,9 @@ COMPOSE_PROFILES=tls docker compose up --wait
 
 ### Backup
 
-The state is the PostgreSQL database, and the archive once there is one.
-`scripts/backup.sh` and `scripts/restore.sh` back them up and restore them, checking every file:
-see [Backup and restore](backup.md).
+The state is the PostgreSQL database and the archive. `scripts/backup.sh` backs them up, encrypted
+and signed, `scripts/verify-backup.sh` proves a backup restores, and `scripts/restore.sh` restores
+it, checking every file: see [Backup and restore](backup.md).
 
 ### Remove
 

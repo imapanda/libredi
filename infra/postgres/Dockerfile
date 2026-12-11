@@ -15,6 +15,10 @@ LABEL org.opencontainers.image.title="libredi-postgres" \
       org.opencontainers.image.licenses="PostgreSQL"
 # The base image lags behind Alpine's security fixes (libcurl, krb5, OpenSSL, zlib...): take them now.
 RUN apk upgrade --no-cache
+# age (https://age-encryption.org, BSD-3-Clause) encrypts the backups to public keys: the scripts of
+# docs/backup.md run it from this image, in a container with no network, so the operator installs
+# nothing and the version is the one tested. 1.3 and its security fixes only.
+RUN apk add --no-cache 'age~1.3'
 ADD --checksum=sha256:e861fcbd8c602df70a00eb9d230b1a2f591860a2230b9a6084172e3eff463642 \
     --chmod=0644 \
     https://raw.githubusercontent.com/pgmq/pgmq/v1.13.1/pgmq-extension/sql/pgmq.sql \
