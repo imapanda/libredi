@@ -158,8 +158,9 @@ The worker runs the flows the api stores, in each environment, never files (#452
 5. **Promote**: *Review and promote* shows the differences with production, field by field, and
    runs the checks. The promotion is refused, and nothing changes, while a fixture fails or a field
    has low confidence; once it passes, its mapping versions are frozen and production runs them.
-   Production never runs a draft: a message of a flow whose chain holds one fails with
-   `FLOW_NOT_CONFIGURED`.
+   Production runs promoted versions only: a message of a flow whose chain holds a draft or a
+   retired version fails with `FLOW_NOT_CONFIGURED`. A flow that sends CONTRLs is promoted once
+   production has an endpoint of the name it sends them to.
 
 ## 8. Compare with the provider during the pilot
 

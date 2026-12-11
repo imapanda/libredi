@@ -63,9 +63,15 @@ destination endpoint.
 | --- | --- |
 | A message runs the flow's mapping versions as they are when each step runs; the move to `mapped` and the output record their ids | The history says which versions produced the output |
 | A replay runs the versions recorded on it when it was replayed (`replay_mapping_version_ids`), not those of the flow | An operator who replays with a fixed version gets that version |
-| Production runs no draft: a flow whose chain holds one fails its messages | Only a promotion, after the fixtures pass, freezes versions for production |
+| Production runs promoted versions only: a flow whose chain holds a draft or a retired version fails its messages; a replay may run a retired version it was given | Only a promotion, after the fixtures pass, freezes versions for production; a version is retired, not deleted, to be replayed with |
 | A flow that cannot run fails the message with `FLOW_NOT_CONFIGURED` and the reason, from the step it was at | A configuration error is visible in the console, and fixed by a person; no dead letter |
 | Flows are kept in memory, and forgotten when the configuration changes | A trigger notifies `libredi_configuration` on each change (migration `0020`); each worker listens on a connection of its own. A flow is read again once it is a minute old in any case: a notification lost while the listener reconnected, or data a restore loaded, take effect within a minute |
+
+**Behind a connection pooler in transaction mode** (PgBouncer with `pool_mode = transaction`, the
+poolers of some managed databases), `LISTEN` gets nothing: the session that listens is not kept.
+The worker then hears of no change, and runs a changed flow once what it keeps of it is a minute
+old. Point `LIBREDI_DATABASE_URL` at PostgreSQL itself, or at a pooler in session mode, for a
+promotion to take effect at once; the pgmq wake-ups of the queues need it too.
 
 `LIBREDI_FLOWS_DIR` and `LIBREDI_FLOW_FOLDERS`, which earlier versions read, are ignored, with a
 warning at start: import those folders with `libredi flow import`

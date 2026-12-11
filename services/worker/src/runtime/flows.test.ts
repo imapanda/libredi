@@ -185,6 +185,15 @@ describe("a stored flow", () => {
     expect(refusal(draft)).toBe(
       'Flow 7: mapping "mapping 1" version 3 is a draft, and production runs promoted versions only: promote the flow.',
     );
+    // A retired version: never in the flow's chain, but a replay may run it.
+    const retired = {
+      ...record,
+      mappings: record.mappings.map((m) => ({ ...m, status: "retired" as const })),
+    };
+    expect(refusal(retired)).toBe(
+      'Flow 7: mapping "mapping 1" version 3 is retired, and production runs promoted versions only: promote the flow with a promoted version.',
+    );
+    expect(() => flowOfRecord(retired, [], ["40"])).not.toThrow();
     // A draft runs in test.
     expect(() =>
       flowOfRecord({ ...draft, environment: "test", isProduction: false }, []),

@@ -122,10 +122,18 @@ export function flowOfRecord(
   }
   if (record.mappings.length === 0) throw problem("it has no mapping.");
   if (record.isProduction) {
+    // The flow's own chain runs promoted versions only. A replay may run a retired one: a version
+    // is retired, not deleted, to be replayed with (api.replay_message refuses a draft there).
     const draft = record.mappings.find((mapping) => mapping.status === "draft");
     if (draft !== undefined) {
       throw problem(
         `mapping "${draft.name}" version ${draft.version} is a draft, and ${record.environment} runs promoted versions only: promote the flow.`,
+      );
+    }
+    const retired = record.mappings.find((mapping) => mapping.status !== "promoted");
+    if (chosen === undefined && retired !== undefined) {
+      throw problem(
+        `mapping "${retired.name}" version ${retired.version} is ${retired.status}, and ${record.environment} runs promoted versions only: promote the flow with a promoted version.`,
       );
     }
   }

@@ -13,6 +13,7 @@ import {
   FixturesBusy,
   PooledFixtureRunner,
 } from "./mappings.ts";
+import { InMemoryConfigurationRepository } from "./repository.ts";
 import { ConfigurationService, PromotionRefused } from "./service.ts";
 import { TranslatorFixtureRunner } from "./translator.ts";
 
@@ -209,6 +210,42 @@ export function describeConfigurationService(
         'Production has no endpoint named "retailer sftp": create it there first.',
       ]);
     });
+
+    it("refuses the promotion of a flow whose CONTRLs go to an endpoint production lacks (#452)", async () => {
+      const service = await makeService();
+      const { flow, partner, productionPartner } = await testFlow(service);
+      const problems = async () =>
+        (
+          (await service
+            .promoteFlow("test", flow.id)
+            .catch((error: unknown) => error)) as PromotionRefused
+        ).report?.problems;
+      await service.updateFlow("test", flow.id, { acknowledgement: "contrl", settings: {} });
+      expect(await problems()).toEqual([
+        "The flow sends CONTRLs and names no endpoint to send them to (settings.acknowledgements.endpoint).",
+      ]);
+      await service.createEndpoint("test", {
+        partnerId: partner.id,
+        name: "retailer-contrl",
+        kind: "sftp-remote",
+      });
+      await service.updateFlow("test", flow.id, {
+        settings: { acknowledgements: { endpoint: "retailer-contrl" } },
+      });
+      expect(await problems()).toEqual([
+        'Production has no endpoint named "retailer-contrl", where the flow sends its CONTRLs: create it there first.',
+      ]);
+      await service.createEndpoint("production", {
+        partnerId: productionPartner.id,
+        name: "retailer-contrl",
+        kind: "sftp-remote",
+      });
+      const { flow: promoted } = await service.promoteFlow("test", flow.id);
+      expect(promoted).toMatchObject({
+        acknowledgement: "contrl",
+        settings: { acknowledgements: { endpoint: "retailer-contrl" } },
+      });
+    });
   });
 
   describe(`partners per environment ${name}`, () => {
@@ -288,6 +325,25 @@ export function describeConfigurationService(
 }
 
 describeConfigurationService("in memory", async () => new ConfigurationService());
+
+describe("the promotion of a flow whose chain holds a retired version (#452)", () => {
+  it("is refused: production runs no retired version", async () => {
+    const repository = new InMemoryConfigurationRepository();
+    const service = new ConfigurationService({ repository });
+    const { flow, mapping, version } = await testFlow(service);
+    await repository.saveVersion({
+      ...version,
+      status: "retired",
+      promotedAt: new Date("2030-10-15T08:00:00Z"),
+    });
+    const refusal = (await service
+      .promoteFlow("test", flow.id)
+      .catch((error: unknown) => error)) as PromotionRefused;
+    expect(refusal.report.problems).toEqual([
+      `Mapping "${mapping.name}" version 1 is retired: chain a version that is not.`,
+    ]);
+  });
+});
 
 describe("partners per environment over HTTP (founder decision, 4 December 2026)", () => {
   it("lets an admin of test neither see nor change a partner of production", async () => {

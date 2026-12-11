@@ -339,7 +339,9 @@ describe.skipIf(TEST_DATABASE_URL === "")("the worker on PostgreSQL", () => {
     expect(await mappedWith(id)).toEqual([ids["v2"]]);
   }, 30_000);
 
-  it("runs no draft in production, and runs the version once it is promoted", async () => {
+  it("runs each environment's flow of the same message with its own versions, production promoted ones only", async () => {
+    // The same flow key in both environments: test chains the draft v2 (the test above),
+    // production the promoted v1.
     const flow = await newFlow(
       ids["production"] as string,
       ids["production partner"] as string,
@@ -347,8 +349,20 @@ describe.skipIf(TEST_DATABASE_URL === "")("the worker on PostgreSQL", () => {
     );
     await owner.query(
       "INSERT INTO api.flow_mappings (flow_id, position, mapping_version_id) VALUES ($1, 1, $2)",
-      [flow, ids["v2"]],
+      [flow, ids["v1"]],
     );
+    const inProduction = await receive("production", flow);
+    const inTest = await receive("test", ids["test flow"] as string);
+    expect((await until(inProduction, ["mapped", "failed"])).state).toBe("mapped");
+    expect((await until(inTest, ["mapped", "failed"])).state).toBe("mapped");
+    expect(await mappedWith(inProduction)).toEqual([ids["v1"]]);
+    expect(await mappedWith(inTest)).toEqual([ids["v2"]]);
+
+    // A draft in production's chain: refused, until it is promoted.
+    await owner.query("UPDATE api.flow_mappings SET mapping_version_id = $1 WHERE flow_id = $2", [
+      ids["v2"],
+      flow,
+    ]);
     const refused = await receive("production", flow);
     expect(await until(refused, ["mapped", "failed"])).toEqual({
       state: "failed",
@@ -361,9 +375,22 @@ describe.skipIf(TEST_DATABASE_URL === "")("the worker on PostgreSQL", () => {
       "UPDATE api.mapping_versions SET status = 'promoted', promoted_at = now() WHERE id = $1",
       [ids["v2"]],
     );
-    const id = await receive("production", flow);
-    expect((await until(id, ["mapped", "failed"])).state).toBe("mapped");
-    expect(await mappedWith(id)).toEqual([ids["v2"]]);
+    const promoted = await receive("production", flow);
+    expect((await until(promoted, ["mapped", "failed"])).state).toBe("mapped");
+    expect(await mappedWith(promoted)).toEqual([ids["v2"]]);
+
+    // A retired version left in production's chain runs no more.
+    await owner.query("UPDATE api.mapping_versions SET status = 'retired' WHERE id = $1", [
+      ids["v1"],
+    ]);
+    await owner.query("UPDATE api.flow_mappings SET mapping_version_id = $1 WHERE flow_id = $2", [
+      ids["v1"],
+      flow,
+    ]);
+    const retired = await receive("production", flow);
+    expect((await until(retired, ["mapped", "failed"])).error?.message).toContain(
+      'mapping "Distributor orders" version 1 is retired',
+    );
   }, 30_000);
 
   it("stops cleanly: the consumers finish and close their connections", async () => {

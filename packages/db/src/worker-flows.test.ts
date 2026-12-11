@@ -130,6 +130,11 @@ describe.skipIf(TEST_DATABASE_URL === "")("the flows of the worker", () => {
       ids["erp v1"],
     ]);
     expect(await mappings(["999999", ids["erp v1"] as string])).toEqual([ids["erp v1"]]);
+    // In the order given, not the flow's: a replay runs what it was given, as it was given.
+    expect(await mappings([ids["erp v1"] as string, ids["partner v1"] as string])).toEqual([
+      ids["erp v1"],
+      ids["partner v1"],
+    ]);
   });
 
   it("gives nothing for a flow that does not exist, and is for the worker only", async () => {

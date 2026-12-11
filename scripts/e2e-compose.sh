@@ -144,17 +144,6 @@ SQL
 
 compose up --detach --wait sftp-gateway
 
-# The reference flows, created through the api as an operator does, with the admin token of the
-# run: orders come over SFTP (sftp-gateway) and go to the ERP's folder; despatches come from the
-# ERP's folder and go to the partner's. The CONTRL dropped in partner-drop finds the partner's only
-# inbound flow.
-echo "Creating the flows through the api (libredi flow import)..."
-libredi() { LIBREDI_API_TOKEN="$LIBREDI_ADMIN_TOKEN" node packages/cli/src/main.ts "$@"; }
-libredi flow import examples/flows/orders-to-csv/flow.yaml --api "http://127.0.0.1:$E2E_API_PORT" \
-  --partner 'Sample Retail' --source sftp-gateway --destination erp-orders
-libredi flow import examples/flows/csv-to-desadv/flow.yaml --api "http://127.0.0.1:$E2E_API_PORT" \
-  --partner 'Sample Retail' --source erp-despatch --destination partner-in
-
 # The partner's SFTPGo user, with a key of this run, and the upload rule that posts each file
 # uploaded under /in to the connectors' hook. The user lets an API key act as it: the connectors'
 # sweeper (#421) lists and moves its files with the key of this run, made before they start.
@@ -185,6 +174,17 @@ E2E_SFTPGO_API_KEY=$(curl --silent --show-error --fail --header "Authorization: 
   "$sftpgo/apikeys" | node -e "process.stdin.on('data', (d) => console.log(JSON.parse(d).key))")
 
 compose up --detach --wait api worker translator connectors
+
+# The reference flows, created through the api as an operator does, with the admin token of the
+# run: orders come over SFTP (sftp-gateway) and go to the ERP's folder; despatches come from the
+# ERP's folder and go to the partner's. The CONTRL dropped in partner-drop finds the partner's only
+# inbound flow.
+echo "Creating the flows through the api (libredi flow import)..."
+libredi() { LIBREDI_API_TOKEN="$LIBREDI_ADMIN_TOKEN" node packages/cli/src/main.ts "$@"; }
+libredi flow import examples/flows/orders-to-csv/flow.yaml --api "http://127.0.0.1:$E2E_API_PORT" \
+  --partner 'Sample Retail' --source sftp-gateway --destination erp-orders
+libredi flow import examples/flows/csv-to-desadv/flow.yaml --api "http://127.0.0.1:$E2E_API_PORT" \
+  --partner 'Sample Retail' --source erp-despatch --destination partner-in
 
 partner_sftp() {
   sftp -q -b - -i "$work/partner.key" -P "$LIBREDI_SFTP_PORT" -o StrictHostKeyChecking=no \
