@@ -22,10 +22,15 @@ tools. It runs on one Linux machine with Docker Compose. AS2 (M8), French e-invo
 On a Linux server with Docker Engine 28 or later (amd64 or arm64):
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/imapanda/libredi/v1.0.0-rc.1/scripts/install.sh
+release=https://github.com/imapanda/libredi/releases/download/v1.0.0-rc.1
+curl -fsSLO "$release/install.sh" -O "$release/SHA256SUMS" -O "$release/SHA256SUMS.sigstore.json"
+grep ' install.sh$' SHA256SUMS | sha256sum -c
 sh install.sh --version v1.0.0-rc.1 --dry-run
 sh install.sh --version v1.0.0-rc.1 --domain edi.example.org --email ops@example.org
 ```
+
+`SHA256SUMS` lists the release's archive and `install.sh`, and is signed by the release workflow
+(`SHA256SUMS.sigstore.json`, checked by `install.sh` when cosign is installed).
 
 See the [install guide](https://github.com/imapanda/libredi/blob/v1.0.0-rc.1/docs/install.md). The images are on GitHub Container Registry,
 `ghcr.io/imapanda/libredi-<service>:1.0.0-rc.1`, for amd64 and arm64, signed with cosign (keyless)
@@ -33,8 +38,21 @@ and with provenance and SBOM attestations ([how to verify them](https://github.c
 
 ### Upgrade notes
 
-None: this is the first release. From here on, each release says what an upgrade needs
-([upgrades](https://github.com/imapanda/libredi/blob/v1.0.0-rc.1/docs/upgrades.md)), and `install.sh --upgrade` backs up before it changes anything.
+None from an earlier release: this is the first one. From here on, each release says what an
+upgrade needs ([upgrades](https://github.com/imapanda/libredi/blob/v1.0.0-rc.1/docs/upgrades.md)), and `install.sh --upgrade` backs up before it changes
+anything.
+
+**From a build of `main` before this release** (a pilot machine installed from a checkout):
+
+- **Fill in each partner's identifiers before upgrading.** An inbound interchange is now checked
+  against the partner of the endpoint it came through (#485): a file whose UNB sender is not one
+  of that partner's identifiers is refused (`SENDER_NOT_PARTNER`). [Upgrades](https://github.com/imapanda/libredi/blob/v1.0.0-rc.1/docs/upgrades.md)
+  has the step, and a check that lists the partners without identifiers before you upgrade.
+- **Set the master keys of the endpoints' secrets.** The passwords, keys and webhook secrets of the
+  endpoints are now stored sealed (#475), under the master keys `LIBREDI_MASTER_KEYS` of `.env`:
+  `scripts/init-env.sh`, which `install.sh` runs, adds one. Keep a copy of it apart from the
+  backups: without it, the stored secrets cannot be opened
+  ([operations](https://github.com/imapanda/libredi/blob/v1.0.0-rc.1/docs/operations.md#the-master-key-of-the-secrets)).
 
 ### Known limitations
 
@@ -42,8 +60,8 @@ None: this is the first release. From here on, each release says what an upgrade
 - **The SFTP gateway's users** are created through SFTPGo's REST API (the install guide has the
   commands), not from the console; files for a partner go to its own server, by mail or by webhook,
   not into its folder on the gateway.
-- **Endpoint secrets** are files on the machine (`config/secrets`); storing them sealed in the
-  database comes next (#147).
+- **The master keys of the endpoints' secrets** live in `.env`: lose `.env` and its copy, and the
+  stored secrets have to be entered again.
 - **One machine**: no high availability, no managed PostgreSQL or S3 archive in production yet.
 
 ### What is in it
@@ -193,10 +211,15 @@ Every change since the beginning of the project, by milestone of the [roadmap](h
 - Rate limits, timeouts and hsts at the proxy and the api before exposure ([#432](https://github.com/imapanda/libredi/pull/432))
 - Encrypted, signed and checked backups, and alerts before storage fills up ([#433](https://github.com/imapanda/libredi/pull/433))
 - Install a release from its published images, with https and a first admin token ([#434](https://github.com/imapanda/libredi/pull/434))
+- A restore drill in CI, and the SFTP gateway in the backups ([#436](https://github.com/imapanda/libredi/pull/436))
+- Watch postgresql itself and every pgmq queue, with alerts and a dashboard ([#443](https://github.com/imapanda/libredi/pull/443))
+- Alert sweeps on a schedule, and a contrl matched by the interchanges it names ([#447](https://github.com/imapanda/libredi/pull/447))
 - Fix: give every container a limit on memory, CPU and processes ([#306](https://github.com/imapanda/libredi/pull/306))
 - Fix: build the reverse proxy from Caddy's sources and scan its image ([#346](https://github.com/imapanda/libredi/pull/346))
 - Fix: refuse a sealed secret whose base64url is not canonical ([#384](https://github.com/imapanda/libredi/pull/384))
 - Fix: run the services as the caller, and read and clean up through a container ([#413](https://github.com/imapanda/libredi/pull/413))
+- Fix: record a second copy of an erp file as a duplicate, and never answer 201 for nothing stored ([#440](https://github.com/imapanda/libredi/pull/440))
+- Fix: send again the uploads a failed hook call left in the sftp gateway's in folders ([#446](https://github.com/imapanda/libredi/pull/446))
 
 ### M9, French e-invoicing (preparation)
 
@@ -204,5 +227,5 @@ Every change since the beginning of the project, by milestone of the [roadmap](h
 
 ### Also in this release
 
-27 documentation, 17 tests, 7 continuous integration, 2 refactoring, 2 build, and 16 dependency updates.
+29 documentation, 17 tests, 7 continuous integration, 2 refactoring, 2 build, 1 features without a milestone, and 16 dependency updates.
 
