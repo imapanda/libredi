@@ -97,6 +97,79 @@ export const MessageList = z.strictObject({
   nextCursor: z.string().nullable(),
 });
 
+const MessageState = Message.shape.state;
+const Sha256 = z.string().regex(/^[0-9a-f]{64}$/);
+
+/** A problem the worker found in the file, where it is: what the console points at (#122). */
+export const MessageErrorIssue = z.strictObject({
+  code: z.string(),
+  severity: z.enum(["error", "warning"]),
+  message: z.string(),
+  expected: z.string().nullable(),
+  found: z.string().nullable(),
+  tag: z.string().nullable(),
+  element: z.int().min(1).nullable(),
+  component: z.int().min(1).nullable(),
+  offset: z.int().min(0),
+});
+
+/** Why a message failed, in plain language, with its code. */
+const MessageError = z.strictObject({
+  code: z.string(),
+  message: z.string(),
+  issues: z.array(MessageErrorIssue),
+  issueCount: z.int().min(0).nullable(),
+});
+
+export const MessageTransition = z.strictObject({
+  from: MessageState,
+  to: MessageState,
+  at: DateTime,
+  component: z.string(),
+  flowId: z.string().nullable(),
+  mappingVersions: z.array(z.string()),
+  error: z.strictObject({ code: z.string(), message: z.string() }).nullable(),
+});
+
+const ArchivedObject = z.strictObject({ sha256: Sha256, size: z.int().min(0) });
+
+export const MessageDocument = z.strictObject({
+  position: z.int().min(1),
+  reference: z.string().nullable(),
+  messageType: z.string().nullable(),
+  messageVersion: z.string().nullable(),
+  edifact: ArchivedObject.nullable(),
+  canonical: ArchivedObject.nullable(),
+});
+
+export const MessageOutputFile = z.strictObject({
+  fileName: z.string(),
+  sha256: Sha256,
+  size: z.int().min(0),
+  deliveredAt: DateTime.nullable(),
+});
+
+export const MessageOutput = z.strictObject({
+  version: z.int().min(1),
+  createdAt: DateTime,
+  files: z.array(MessageOutputFile),
+});
+
+export const MessageReplayLink = z.strictObject({
+  id: z.string(),
+  state: MessageState,
+  receivedAt: DateTime,
+});
+
+export const MessageHistory = z.strictObject({
+  error: MessageError.nullable(),
+  transitions: z.array(MessageTransition),
+  transitionsTruncated: z.boolean(),
+  documents: z.array(MessageDocument),
+  outputs: z.array(MessageOutput),
+  replays: z.array(MessageReplayLink),
+});
+
 const EnvironmentKey = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/);
 const JsonObject = z.record(z.string(), z.unknown());
 const list = <T extends z.ZodType>(item: T) => z.strictObject({ items: z.array(item) });
@@ -462,6 +535,13 @@ export const COMPONENTS = {
   CreatedApiToken,
   Message,
   MessageList,
+  MessageErrorIssue,
+  MessageTransition,
+  MessageDocument,
+  MessageOutputFile,
+  MessageOutput,
+  MessageReplayLink,
+  MessageHistory,
   ArchivedFile,
   Environment,
   EnvironmentList,

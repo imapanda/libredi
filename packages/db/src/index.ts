@@ -1,4 +1,9 @@
 export {
+  DEFAULT_ENVIRONMENTS,
+  type EnvironmentRow,
+  ensureEnvironments,
+} from "./environments.ts";
+export {
   ensureLogins,
   LOGINS_LOCK,
   type Login,
@@ -26,6 +31,7 @@ export {
   recordIntake,
 } from "./stores/duplicates.ts";
 export {
+  type DocumentRecord,
   type MessageState,
   type OutputFileRecord,
   PgMessageStore,
