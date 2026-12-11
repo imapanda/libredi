@@ -30,6 +30,7 @@ output-options:
     - getMessageHistory
     - getMessageFile
     - replayMessage
+    - replayMessages
   exclude-schemas:
     - AlertChannelView
     - AlertChannelInput

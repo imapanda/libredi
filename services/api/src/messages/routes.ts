@@ -1,9 +1,18 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
-import { type AuditLog, audit } from "../audit/log.ts";
+import { type AuditDetails, type AuditLog, audit } from "../audit/log.ts";
 import { roleAllows } from "../auth/roles.ts";
 import { sendProblem } from "../problem.ts";
-import { ArchivedFile, Message, MessageHistory, MessageList, MessageReplay } from "../schemas.ts";
+import {
+  ArchivedFile,
+  Message,
+  MessageBulkReplay,
+  MessageBulkReplayItem,
+  MessageBulkReplayResult,
+  MessageHistory,
+  MessageList,
+  MessageReplay,
+} from "../schemas.ts";
 import { traceparentOf } from "../tracing.ts";
 import type { ZodTypeProvider } from "../zod.ts";
 import type { IntakeService, ReplayPolicy } from "./intake.ts";
@@ -80,6 +89,14 @@ const IntakeHeaders = z.looseObject({
     .string()
     .regex(/^[A-Za-z0-9._:-]{1,255}$/)
     .optional(),
+});
+
+/**
+ * A bulk replay needs its key, so that sending it again never replays twice. Each message gets
+ * `<key>:<its id>`, which must fit the 255 characters of a key: the action's has 200 at most.
+ */
+const BulkHeaders = z.looseObject({
+  "idempotency-key": z.string().regex(/^[A-Za-z0-9._:-]{1,200}$/),
 });
 
 export function registerMessageRoutes(
@@ -265,6 +282,69 @@ export function registerMessageRoutes(
     },
   );
 
+  /**
+   * Who may replay in an environment, decided for #98 on 2026-12-04: operators in test, admins of
+   * production there. The reason of a refusal, or undefined.
+   */
+  const roleRefusal = (request: FastifyRequest, environment: string): string | undefined => {
+    const role = request.token?.role ?? "viewer";
+    return replayPolicy.isProduction(environment) && !roleAllows(role, "admin")
+      ? `A message of production is replayed by an admin of production; the token has the ${role} role.`
+      : undefined;
+  };
+
+  /** Audits the replay of one message (`message.replay`): made, or refused and why. */
+  const auditReplay = (
+    request: FastifyRequest,
+    order: ReplayOrder,
+    outcome: "success" | "refused",
+    details: Record<string, string | null>,
+  ) =>
+    log === undefined
+      ? undefined
+      : audit(log, request, {
+          action: "message.replay",
+          environment: order.environment,
+          targetType: "message",
+          targetId: order.id,
+          outcome,
+          details: {
+            versions: order.mappings.map((m) => `${m.mappingId}@${m.version}`),
+            reason: order.reason ?? null,
+            ...details,
+          },
+        });
+
+  /** Replays one message, once the role is allowed, and audits it. Throws ReplayRefused. */
+  const replayOne = async (
+    request: FastifyRequest,
+    order: ReplayOrder,
+  ): Promise<{ message: StoredMessage; replayed: boolean }> => {
+    try {
+      const result = await intake.replay(
+        {
+          environment: order.environment,
+          messageId: order.id,
+          mappings: order.mappings,
+          reason: order.reason,
+          idempotencyKey: order.idempotencyKey,
+          tokenId: request.token?.id ?? "",
+          traceparent: traceparentOf(request.traceContext),
+        },
+        replayPolicy,
+      );
+      if (!result.replayed) {
+        await auditReplay(request, order, "success", { replayId: result.message.id });
+      }
+      return result;
+    } catch (error) {
+      if (error instanceof ReplayRefused) {
+        await auditReplay(request, order, "refused", { refusal: error.message });
+      }
+      throw error;
+    }
+  };
+
   app.withTypeProvider<ZodTypeProvider>().post(
     "/environments/:environment/messages/:id/replay",
     {
@@ -281,50 +361,107 @@ export function registerMessageRoutes(
     },
     async (request, reply) => {
       const { environment, id } = request.params;
-      // Decided for #98 on 2026-12-04: operators replay in test, admins of production there.
-      const production = replayPolicy.isProduction(environment);
-      const role = request.token?.role ?? "viewer";
-      const versions = request.body.mappings.map((m) => `${m.mappingId}@${m.version}`);
-      const record = (
-        outcome: "success" | "refused",
-        details: Record<string, string | null | readonly string[]>,
-      ) =>
+      const order: ReplayOrder = {
+        environment,
+        id,
+        mappings: request.body.mappings,
+        reason: request.body.reason,
+        idempotencyKey: request.headers["idempotency-key"],
+      };
+      const refusal = roleRefusal(request, environment);
+      if (refusal !== undefined) {
+        await auditReplay(request, order, "refused", { refusal: "role" });
+        return sendProblem(request, reply, 403, { detail: refusal });
+      }
+      const { message, replayed } = await replayOne(request, order);
+      reply.code(replayed ? 200 : 201);
+      return messageView(message);
+    },
+  );
+
+  app.withTypeProvider<ZodTypeProvider>().post(
+    "/environments/:environment/messages/replays",
+    {
+      config: { access: "operator" },
+      schema: {
+        params: z.strictObject({ environment: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/) }),
+        headers: BulkHeaders,
+        body: MessageBulkReplay,
+        response: { 200: MessageBulkReplayResult },
+      },
+    },
+    async (request, reply) => {
+      const { environment } = request.params;
+      const key = request.headers["idempotency-key"];
+      const { mappings, reason } = request.body;
+      // The same message twice in one action is replayed once.
+      const ids = [...new Set(request.body.messageIds)];
+      const versions = mappings.map((m) => `${m.mappingId}@${m.version}`);
+      const summary = (outcome: "success" | "refused" | "error", details: AuditDetails) =>
         log === undefined
           ? undefined
           : audit(log, request, {
-              action: "message.replay",
+              action: "message.bulk-replay",
               environment,
-              targetType: "message",
-              targetId: id,
+              targetType: "messages",
+              targetId: key,
               outcome,
-              details: { versions, reason: request.body.reason ?? null, ...details },
+              details: { versions, reason: reason ?? null, messageIds: ids, ...details },
             });
-      if (production && !roleAllows(role, "admin")) {
-        await record("refused", { refusal: "role" });
-        return sendProblem(request, reply, 403, {
-          detail: `A message of production is replayed by an admin of production; the token has the ${role} role.`,
-        });
+      const refusal = roleRefusal(request, environment);
+      if (refusal !== undefined) {
+        await summary("refused", { refusal: "role" });
+        return sendProblem(request, reply, 403, { detail: refusal });
       }
+      const items: z.input<typeof MessageBulkReplayItem>[] = [];
       try {
-        const { message, replayed } = await intake.replay(
-          {
-            environment,
-            messageId: id,
-            mappings: request.body.mappings,
-            reason: request.body.reason,
-            idempotencyKey: request.headers["idempotency-key"],
-            tokenId: request.token?.id ?? "",
-            traceparent: traceparentOf(request.traceContext),
-          },
-          replayPolicy,
-        );
-        if (!replayed) await record("success", { replayId: message.id });
-        reply.code(replayed ? 200 : 201);
-        return messageView(message);
+        for (const id of ids) {
+          try {
+            // One key per message, made from the action's: the same action sent again gives
+            // back the replays it made, and makes those it did not.
+            const { message, replayed } = await replayOne(request, {
+              environment,
+              id,
+              mappings,
+              reason,
+              idempotencyKey: `${key}:${id}`,
+            });
+            items.push({
+              messageId: id,
+              outcome: replayed ? "already-replayed" : "replayed",
+              replayId: message.id,
+              status: null,
+              detail: null,
+            });
+          } catch (error) {
+            if (!(error instanceof ReplayRefused)) throw error;
+            items.push({
+              messageId: id,
+              outcome: "refused",
+              replayId: null,
+              status: error.statusCode,
+              detail: error.message,
+            });
+          }
+        }
       } catch (error) {
-        if (error instanceof ReplayRefused) await record("refused", { refusal: error.message });
+        await summary("error", { done: items.length });
         throw error;
       }
+      const count = (outcome: string) => items.filter((item) => item.outcome === outcome).length;
+      const result = {
+        replayed: count("replayed"),
+        alreadyReplayed: count("already-replayed"),
+        refused: count("refused"),
+        items,
+      };
+      await summary("success", {
+        replayed: result.replayed,
+        alreadyReplayed: result.alreadyReplayed,
+        refused: result.refused,
+        replayIds: items.flatMap((item) => (item.outcome === "replayed" ? [item.replayId ?? ""] : [])),
+      });
+      return result;
     },
   );
 
@@ -349,6 +486,15 @@ const MESSAGE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 /** The message of an id, or undefined: an id that is not a UUID names none, without a query. */
 function found(intake: IntakeService, id: string): Promise<StoredMessage | undefined> {
   return MESSAGE_ID.test(id) ? intake.get(id) : Promise.resolve(undefined);
+}
+
+/** One message to replay, as a request asks for it. */
+interface ReplayOrder {
+  readonly environment: string;
+  readonly id: string;
+  readonly mappings: readonly { readonly mappingId: string; readonly version: number }[];
+  readonly reason: string | undefined;
+  readonly idempotencyKey: string | undefined;
 }
 
 /** Whether the caller's token has the environment of a record it asks for by id. */

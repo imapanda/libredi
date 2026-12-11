@@ -1274,6 +1274,63 @@ export const openapi: { readonly [key: string]: unknown } = {
         }
       }
     },
+    "/environments/{environment}/messages/replays": {
+      "post": {
+        "operationId": "replayMessages",
+        "tags": [
+          "messages"
+        ],
+        "summary": "Replay several messages, each as a new message",
+        "description": "Replays the messages named, at most 100, one after the other, as `replayMessage` does\neach: a new message linked to its original, the same mapping versions for all, and the\nsame rules (states, roles, promoted versions in production). A message the rules refuse\nis reported with its status and reason, and the others go on. Each replay is in the audit\nlog as `message.replay`, and the action as `message.bulk-replay`, with the messages named\nand the replays made. The `Idempotency-Key` is required: each message is replayed with\n`<key>:<its id>`, so the same action sent again gives back the replays it made\n(`already-replayed`) and makes only those that are missing.\n",
+        "x-libredi-role": "operator",
+        "parameters": [
+          {
+            "name": "environment",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,31}$"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "description": "Chosen by the caller, the same for every retry of one action.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._:-]{1,200}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MessageBulkReplay"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "What became of each message named, in the order given.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageBulkReplayResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
     "/messages": {
       "get": {
         "operationId": "listMessages",
@@ -3488,6 +3545,116 @@ export const openapi: { readonly [key: string]: unknown } = {
           }
         }
       },
+      "MessageBulkReplay": {
+        "type": "object",
+        "description": "Several messages to replay with the same mapping versions, and why.",
+        "required": [
+          "messageIds",
+          "mappings"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "messageIds": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 100,
+            "items": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+            }
+          },
+          "mappings": {
+            "type": "array",
+            "description": "The mapping versions to run, in the order they run; each must exist.",
+            "minItems": 1,
+            "maxItems": 10,
+            "items": {
+              "$ref": "#/components/schemas/FlowMapping"
+            }
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 500,
+            "description": "Why they are replayed, for the people who read their history."
+          }
+        }
+      },
+      "MessageBulkReplayItem": {
+        "type": "object",
+        "description": "What became of one message of a bulk replay.",
+        "required": [
+          "messageId",
+          "outcome",
+          "replayId",
+          "status",
+          "detail"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "messageId": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "replayed",
+              "already-replayed",
+              "refused"
+            ]
+          },
+          "replayId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The new message, when it was replayed now or by an earlier send."
+          },
+          "status": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "For a refusal, the status a single replay would have had (404, 409, 422)."
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "For a refusal, why."
+          }
+        }
+      },
+      "MessageBulkReplayResult": {
+        "type": "object",
+        "required": [
+          "replayed",
+          "alreadyReplayed",
+          "refused",
+          "items"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "replayed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "alreadyReplayed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "refused": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MessageBulkReplayItem"
+            }
+          }
+        }
+      },
       "ArchivedFile": {
         "type": "object",
         "description": "A file a connector received and wrote to the archive.",
@@ -3962,7 +4129,8 @@ export const openapi: { readonly [key: string]: unknown } = {
           "alert-settings.test",
           "sample.validate",
           "mcp.call",
-          "message.replay"
+          "message.replay",
+          "message.bulk-replay"
         ]
       },
       "AuditVia": {

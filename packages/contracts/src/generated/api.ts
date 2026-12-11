@@ -36,7 +36,8 @@ export type AuditAction =
   | "alert-settings.test"
   | "sample.validate"
   | "mcp.call"
-  | "message.replay";
+  | "message.replay"
+  | "message.bulk-replay";
 /**
  * How the action came: the console or the MCP server (which say so in a `Libredi-Client`
  * header, `console` or `mcp`), or the api called directly. Informative: the token is what
@@ -294,6 +295,9 @@ export interface Components {
     MessageReplayLink: MessageReplayLink;
     MessageHistory: MessageHistory;
     MessageReplay: MessageReplay;
+    MessageBulkReplay: MessageBulkReplay;
+    MessageBulkReplayItem: MessageBulkReplayItem;
+    MessageBulkReplayResult: MessageBulkReplayResult;
     ArchivedFile: ArchivedFile;
     MessageList: MessageList;
     EndpointTestResult: EndpointTestResult;
@@ -959,6 +963,92 @@ export interface MessageReplay {
    * Why it is replayed, for the people who read its history.
    */
   reason?: string;
+}
+/**
+ * Several messages to replay with the same mapping versions, and why.
+ */
+export interface MessageBulkReplay {
+  /**
+   * @minItems 1
+   * @maxItems 100
+   */
+  messageIds: [string, ...string[]];
+  /**
+   * The mapping versions to run, in the order they run; each must exist.
+   *
+   * @minItems 1
+   * @maxItems 10
+   */
+  mappings:
+    | [FlowMapping]
+    | [FlowMapping, FlowMapping]
+    | [FlowMapping, FlowMapping, FlowMapping]
+    | [FlowMapping, FlowMapping, FlowMapping, FlowMapping]
+    | [FlowMapping, FlowMapping, FlowMapping, FlowMapping, FlowMapping]
+    | [FlowMapping, FlowMapping, FlowMapping, FlowMapping, FlowMapping, FlowMapping]
+    | [FlowMapping, FlowMapping, FlowMapping, FlowMapping, FlowMapping, FlowMapping, FlowMapping]
+    | [
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping
+      ]
+    | [
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping
+      ]
+    | [
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping
+      ];
+  /**
+   * Why they are replayed, for the people who read their history.
+   */
+  reason?: string;
+}
+/**
+ * What became of one message of a bulk replay.
+ */
+export interface MessageBulkReplayItem {
+  messageId: string;
+  outcome: "replayed" | "already-replayed" | "refused";
+  /**
+   * The new message, when it was replayed now or by an earlier send.
+   */
+  replayId: string | null;
+  /**
+   * For a refusal, the status a single replay would have had (404, 409, 422).
+   */
+  status: number | null;
+  /**
+   * For a refusal, why.
+   */
+  detail: string | null;
+}
+export interface MessageBulkReplayResult {
+  replayed: number;
+  alreadyReplayed: number;
+  refused: number;
+  items: MessageBulkReplayItem[];
 }
 /**
  * A file a connector received and wrote to the archive.

@@ -81,6 +81,33 @@ export const MessageReplay = z.strictObject({
   reason: z.string().max(500).optional(),
 });
 
+/** Messages replayed at most by one bulk action: the confirmation names each of them. */
+export const BULK_REPLAY_LIMIT = 100;
+
+const MessageId = Message.shape.id;
+
+/** How several messages are replayed at once, each as a new message linked to it (#124). */
+export const MessageBulkReplay = z.strictObject({
+  messageIds: z.array(MessageId).min(1).max(BULK_REPLAY_LIMIT),
+  mappings: MessageReplay.shape.mappings,
+  reason: MessageReplay.shape.reason,
+});
+
+export const MessageBulkReplayItem = z.strictObject({
+  messageId: z.string(),
+  outcome: z.enum(["replayed", "already-replayed", "refused"]),
+  replayId: z.string().nullable(),
+  status: z.int().nullable(),
+  detail: z.string().nullable(),
+});
+
+export const MessageBulkReplayResult = z.strictObject({
+  replayed: z.int().min(0),
+  alreadyReplayed: z.int().min(0),
+  refused: z.int().min(0),
+  items: z.array(MessageBulkReplayItem),
+});
+
 export const ArchivedFile = z.strictObject({
   environment: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/),
   archiveSha256: z.string().regex(/^[0-9a-f]{64}$/),
@@ -482,6 +509,7 @@ export const AuditAction = z.enum([
   "sample.validate",
   "mcp.call",
   "message.replay",
+  "message.bulk-replay",
 ]);
 export const AuditVia = z.enum(["api", "console", "mcp"]);
 export const AuditEntry = z.strictObject({
@@ -542,6 +570,9 @@ export const COMPONENTS = {
   MessageOutput,
   MessageReplayLink,
   MessageHistory,
+  MessageBulkReplay,
+  MessageBulkReplayItem,
+  MessageBulkReplayResult,
   ArchivedFile,
   Environment,
   EnvironmentList,
