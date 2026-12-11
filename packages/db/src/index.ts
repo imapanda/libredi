@@ -1,4 +1,13 @@
 export {
+  ensureLogins,
+  LOGINS_LOCK,
+  type Login,
+  LoginError,
+  loginsFromEnv,
+  SERVICE_LOGINS,
+  scramVerifier,
+} from "./logins.ts";
+export {
   MIGRATION_LOCK,
   MIGRATIONS,
   type MigrateOptions,

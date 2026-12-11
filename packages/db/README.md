@@ -37,8 +37,9 @@ const { applied, unknown } = await migrate({ connection: process.env.LIBREDI_DAT
   Migrations are therefore written expand then contract: add, deploy, then remove in a later
   release.
 - **Who runs them**: a role that may create schemas and roles, the owner of the database (the
-  `POSTGRES_USER` of [`compose.yaml`](../../compose.yaml)). It can be the api at startup or a
-  one-shot command before the services start; that choice belongs to the api issue.
+  `POSTGRES_USER` of [`compose.yaml`](../../compose.yaml)). In Compose, the one-shot `migrate`
+  service runs [`src/main.ts`](src/main.ts), bundled in the api's image as `dist/migrate.js`, before
+  the services start.
 
 ## Roles and schemas
 
@@ -63,6 +64,11 @@ service cannot read or delete the jobs of a queue it was not given.
   ```sql
   CREATE ROLE libredi_api_login LOGIN PASSWORD '...' IN ROLE libredi_api;
   ```
+
+  The runner does it after the migrations for each service whose password is set
+  (`LIBREDI_API_DB_PASSWORD`, `LIBREDI_WORKER_DB_PASSWORD`, `LIBREDI_CONNECTORS_DB_PASSWORD`):
+  [`ensureLogins`](src/logins.ts) creates `libredi_<service>_login`, or sets its password again,
+  in one transaction, and sends the SCRAM-SHA-256 verifier rather than the password.
 
 - **The worker never reads the tables of the api.** It changes a message through
   `api.record_transition` and numbers through `api.allocate_reference`. These are `SECURITY
