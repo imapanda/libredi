@@ -239,19 +239,69 @@ export class PgMessageStore {
     ]);
   }
 
-  /** The identifiers of the partner of a message, in its environment (migration 0016). */
-  async senders(
+  /**
+   * The delivered outbound messages sent to `partner` in an environment whose interchange has one
+   * of `references` (what a CONTRL of that partner names), in one query (#426), with the
+   * interchange they sent.
+   */
+  async sentTo(
     client: SqlClient,
-    id: string,
-  ): Promise<{ readonly qualifier: string; readonly value: string }[]> {
-    return (
-      await client.query<{ qualifier: string; value: string }>(
-        "SELECT qualifier, value FROM api.worker_partner_identifiers($1)",
-        [id],
-      )
-    ).rows.map((row) => ({ qualifier: row.qualifier, value: row.value }));
+    environment: "test" | "production",
+    partner: string,
+    references: readonly string[],
+  ): Promise<WorkerMessage[]> {
+    const rows = (
+      await client.query<{
+        id: string;
+        flow_id: string | null;
+        partner_id: string | null;
+        file_sha256: string;
+        file_name: string | null;
+        since: Date;
+        sender_id: string;
+        sender_qualifier: string;
+        recipient_id: string;
+        recipient_qualifier: string;
+        control_reference: string;
+      }>("SELECT * FROM api.worker_awaiting_acknowledgement_of($1, $2, $3)", [
+        environment,
+        bigintId(partner, "partner"),
+        [...new Set(references)],
+      ])
+    ).rows;
+    return rows.map((row) => ({
+      id: row.id,
+      environment,
+      flowId: row.flow_id === null ? "" : String(row.flow_id),
+      state: "delivered",
+      fileSha256: row.file_sha256,
+      since: new Date(row.since),
+      ...(row.file_name === null ? {} : { fileName: row.file_name }),
+      ...(row.partner_id === null ? {} : { partner: String(row.partner_id) }),
+      sent: {
+        reference: row.control_reference,
+        sender: row.sender_id,
+        recipient: row.recipient_id,
+        ...(row.sender_qualifier === "" ? {} : { senderQualifier: row.sender_qualifier }),
+        ...(row.recipient_qualifier === "" ? {} : { recipientQualifier: row.recipient_qualifier }),
+      },
+    }));
   }
 
+  /** The identifiers of a partner (value and qualifier, empty when the scheme has none). */
+  async partnerIdentifiers(
+    client: SqlClient,
+    partner: string,
+  ): Promise<{ value: string; qualifier: string }[]> {
+    return (
+      await client.query<{ value: string; qualifier: string }>(
+        "SELECT value, qualifier FROM api.worker_partner_identifiers($1)",
+        [bigintId(partner, "partner")],
+      )
+    ).rows.map((row) => ({ value: row.value, qualifier: row.qualifier }));
+  }
+
+  /** The delivered outbound messages of an environment, with the interchange they sent. */
   async awaitingAcknowledgement(
     client: SqlClient,
     environment: "test" | "production",

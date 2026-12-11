@@ -35,13 +35,6 @@ export interface StoredMessage {
   readonly partner?: string;
 }
 
-/** An identifier of a partner, as configured: UNB gives it as identification and qualifier. */
-export interface PartnerIdentifier {
-  /** The EDIFACT qualifier (14 for a GLN, ZZ...), empty when the identifier has none. */
-  readonly qualifier: string;
-  readonly value: string;
-}
-
 export interface OutputFile {
   readonly name: string;
   readonly sha256: string;
@@ -90,16 +83,29 @@ export interface MessageStore {
   ): Promise<"unknown" | "already" | "some" | "all">;
   /** Records what an outbound message sent, for the acknowledgement to come. */
   setSent(client: SqlClient, id: string, sent: SentInterchange): Promise<void>;
-  /**
-   * The identifiers of the partner of a message, in its environment: an inbound interchange must
-   * come from one of them. Empty for a message without a partner, or a partner without any.
-   */
-  senders(client: SqlClient, id: string): Promise<readonly PartnerIdentifier[]>;
-  /** The delivered messages of an environment that wait for an acknowledgement. */
+  /** The delivered outbound messages of an environment, with what they sent. */
   awaitingAcknowledgement(
     client: SqlClient,
     environment: "test" | "production",
   ): Promise<StoredMessage[]>;
+  /**
+   * The delivered outbound messages sent to `partner` whose interchange has one of `references`:
+   * what a CONTRL of that partner may answer.
+   */
+  sentTo(
+    client: SqlClient,
+    environment: "test" | "production",
+    partner: string,
+    references: readonly string[],
+  ): Promise<StoredMessage[]>;
+  /** The identifiers of a partner, with their qualifier (empty when the scheme has none). */
+  partnerIdentifiers(client: SqlClient, partner: string): Promise<readonly PartnerIdentifier[]>;
+}
+
+/** An identifier of a partner, as its settings give it: what its interchanges say it is. */
+export interface PartnerIdentifier {
+  readonly value: string;
+  readonly qualifier: string;
 }
 
 /** The content-addressed archive: bytes in, their SHA-256 out (#229). */
