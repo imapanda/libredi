@@ -47,7 +47,7 @@ export interface LibrediApi {
   /** Replay several messages, each as a new message. */
   replayMessages(input: { params: { environment: string }; headers: { "Idempotency-Key": string }; body: Schemas["MessageBulkReplay"] }, options?: CallOptions): Promise<Schemas["MessageBulkReplayResult"]>;
   /** Replay a message, as a new message. */
-  replayMessage(input: { params: { environment: string; id: string }; headers?: { "Idempotency-Key"?: string }; body: Schemas["MessageReplay"] }, options?: CallOptions): Promise<Schemas["Message"]>;
+  replayMessage(input: { params: { environment: string; id: string }; headers: { "Idempotency-Key": string }; body: Schemas["MessageReplay"] }, options?: CallOptions): Promise<Schemas["Message"]>;
   /** List the partners of an environment. */
   listPartners(input: { params: { environment: string } }, options?: CallOptions): Promise<Schemas["PartnerList"]>;
   /** Create a partner in an environment. */

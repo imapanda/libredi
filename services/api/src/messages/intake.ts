@@ -350,11 +350,6 @@ export class IntakeService {
   }
 
   /**
-   * The mapping versions the flow of a message runs now: what "send it back" replays with, when
-   * the person does not choose. Refuses (ReplayRefused) a message that is not there in this
-   * environment (404), or whose flow is unknown or runs no mapping (422).
-   */
-  /**
    * The replay an Idempotency-Key already made of this message, if any: a retry gets it back even
    * when the versions it would resolve to have changed since.
    */
@@ -368,6 +363,11 @@ export class IntakeService {
     return earlier?.replayOf === messageId ? earlier : undefined;
   }
 
+  /**
+   * The mapping versions the flow of a message runs now: what "send it back" replays with, when
+   * the person does not choose. Refuses (ReplayRefused) a message that is not there in this
+   * environment (404), or whose flow is unknown or runs no mapping (422).
+   */
   async flowVersions(
     environment: string,
     messageId: string,
