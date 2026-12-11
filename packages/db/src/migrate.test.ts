@@ -134,26 +134,26 @@ describe.skipIf(TEST_DATABASE_URL === "")("migrate, on PostgreSQL", () => {
   it("refuses a migration changed after it was applied, or numbered before the last one", async () => {
     database = await freshDatabase();
     const migrations = await copy();
-    await writeFile(join(migrations, "0017_later.sql"), "SELECT 1;\n");
+    await writeFile(join(migrations, "0018_later.sql"), "SELECT 1;\n");
     await migrate({ connection: database.url, directory: migrations });
 
-    await writeFile(join(migrations, "0017_later.sql"), "SELECT 2;\n");
+    await writeFile(join(migrations, "0018_later.sql"), "SELECT 2;\n");
     const changed = migrate({ connection: database.url, directory: migrations });
     await expect(changed).rejects.toThrow(MigrationError);
-    await expect(changed).rejects.toThrow("migration 17 (later) was applied, then changed");
+    await expect(changed).rejects.toThrow("migration 18 (later) was applied, then changed");
 
-    await writeFile(join(migrations, "0017_later.sql"), "SELECT 1;\n");
-    await writeFile(join(migrations, "0016_forgotten.sql"), "SELECT 1;\n");
+    await writeFile(join(migrations, "0018_later.sql"), "SELECT 1;\n");
+    await writeFile(join(migrations, "0017_forgotten.sql"), "SELECT 1;\n");
     await expect(migrate({ connection: database.url, directory: migrations })).rejects.toThrow(
-      "migration 16 (forgotten) is older than 17, already applied",
+      "migration 17 (forgotten) is older than 18, already applied",
     );
   });
 
   it("tells of versions this code does not have, applied by a newer release", async () => {
     database = await freshDatabase();
     const migrations = await copy();
-    await writeFile(join(migrations, "0018_newer.sql"), "SELECT 1;\n");
+    await writeFile(join(migrations, "0019_newer.sql"), "SELECT 1;\n");
     await migrate({ connection: database.url, directory: migrations });
-    expect(await migrate({ connection: database.url })).toEqual({ applied: [], unknown: [18] });
+    expect(await migrate({ connection: database.url })).toEqual({ applied: [], unknown: [19] });
   });
 });

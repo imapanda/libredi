@@ -49,23 +49,45 @@ Everyone sees it.
 
 ### The detail of a message
 
-- **The facts**: its id, environment, direction, partner, state, size and SHA-256; a duplicate
-  links to the original.
-- **What happened**: when it was received; the steps of the worker appear there once it processes
-  messages.
-- **The file as received**, segment by segment, with the byte where each starts, and *Download the
-  file*. Only the first 2,000 segments are shown.
-- **Problems** (#335): the file is checked in the browser with the validator of the
-  gateway, and each problem is explained in plain language: what is wrong, a link to its segment
-  (the row is marked), what was expected and found, and what to do, from the catalogue of
-  [validation errors](validation-errors.md). Without the registry of the directory, the browser
-  checks the file, its character set and its envelopes; the structure and the values of each
-  message need the registry.
+Everyone sees it; a token sees only the messages of its environments (#122).
+
+- **The facts**: its id, environment, direction, partner, state, size and SHA-256. A duplicate
+  links to its original, a replay to the message it repeats, and a replayed message to each of
+  its replays, with their state.
+- **Why it failed**: the error the worker recorded, in plain language, with its code. When the
+  file failed validation, *See where in the file* opens the file at its problems.
 - **Replay** (#370): a failed, delivered or acknowledged message is replayed as a new message
   from the same file, linked to it, with the mapping version chosen and a reason. Operators replay
   in test; in production, admins of production, with promoted versions only. Replaying a
   delivered message delivers its file again, which the panel asks to confirm. The original keeps
   its state and history, and the replay is in the audit log.
+
+Four tabs follow; the arrow keys, Home and End move between them.
+
+- **What happened**, oldest first, each with its time:
+  - the reception;
+  - every move between states, with the component and the mapping versions, and the error of a
+    move to *Failed* as it was then;
+  - each output written and each file delivered;
+  - each replay, linked.
+- **File as received**, segment by segment, with the byte where each starts, and *Download the
+  file*. Only the first 2,000 segments are shown. **Problems** (#335) explains each problem in
+  plain language: what is wrong, a link to its segment (the row is marked), what was expected
+  and found, and what to do, from the catalogue of [validation errors](validation-errors.md):
+  - once the worker has validated the file with the rules of its flow, the first ten problems it
+    found and how many there were;
+  - before that, the check of the browser, which has no registry of the directory: the file can
+    be read, its character set, and its envelopes.
+- **Documents**: each document of the file in its two forms, side by side, as trees to unfold,
+  each with *Download*. Inbound, the EDIFACT message read from the file and the canonical
+  document the mappings gave; outbound, the canonical document read from the ERP file and the
+  EDIFACT message the mappings wrote. A form a step did not make says so. A document is loaded
+  when opened.
+- **Outputs**: each run of the mappings, with its files, their size and when each was
+  delivered; *Show* displays a file as text, *Download* saves it.
+
+The api gives what the page shows: `GET /messages/{id}/history` and, for one document or output
+file of the message, `GET /messages/{id}/files/{sha256}`.
 
 ## Partners
 

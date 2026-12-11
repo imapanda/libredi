@@ -1,14 +1,26 @@
+import type { Components } from "@libredi/contracts/api";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useEffect, useId, useMemo, useState } from "react";
+import { saveBytes } from "../download.ts";
 import { checkFile } from "../features/errors/check.ts";
 import { ProblemMark, rowsWithProblems, segmentRowId } from "../features/errors/rows.tsx";
+import { DocumentsPanel } from "../features/message-detail/DocumentsPanel.tsx";
+import { FileProblem } from "../features/message-detail/FileProblem.tsx";
+import { useDetailText } from "../features/message-detail/messages.ts";
+import { OutputsPanel } from "../features/message-detail/OutputsPanel.tsx";
+import { panelIdOf, Tabs } from "../features/message-detail/Tabs.tsx";
+import { TimelinePanel } from "../features/message-detail/TimelinePanel.tsx";
+import { workerCheck } from "../features/message-detail/timeline.ts";
 import { useI18n } from "../i18n/i18n.tsx";
 import { PageHeading } from "../PageHeading.tsx";
 import { ProblemMessage } from "../ProblemMessage.tsx";
 import { decodeFile, splitSegments } from "../segments.ts";
 import { useSession } from "../session.tsx";
 import { ReplayPanel } from "./ReplayPanel.tsx";
+
+type History = Components["schemas"]["MessageHistory"];
+type TabId = "timeline" | "raw" | "documents" | "outputs";
 
 // Loaded when a file is shown: it brings the catalogue of the errors, in two languages.
 const ErrorPanel = lazy(() =>
@@ -18,13 +30,75 @@ const ErrorPanel = lazy(() =>
 /** Segments shown at most: a larger file is downloaded rather than displayed. */
 const SHOWN = 2000;
 
+/** Why the message failed, as the worker said it, above everything else. */
+function Failure({
+  error,
+  onWhere,
+}: {
+  error: NonNullable<History["error"]>;
+  onWhere: () => void;
+}) {
+  const dt = useDetailText();
+  const id = useId();
+  return (
+    <section aria-labelledby={`${id}-title`} className="failure">
+      <h2 id={`${id}-title`}>{dt("detail.failure.title")}</h2>
+      <p lang="en">{error.message}</p>
+      <p>
+        {dt("detail.failure.code")} <code>{error.code}</code>
+      </p>
+      {error.issues.length > 0 && (
+        <p>
+          <button type="button" onClick={onWhere}>
+            {dt("detail.failure.where")}
+          </button>
+        </p>
+      )}
+    </section>
+  );
+}
+
+/** A panel that needs the history: while it loads, or when it cannot. */
+function WithHistory({
+  history,
+  children,
+}: {
+  history: { isPending: boolean; isError: boolean; error: unknown; data?: History | undefined };
+  children: (history: History) => React.ReactNode;
+}) {
+  const dt = useDetailText();
+  if (history.data !== undefined) return children(history.data);
+  if (history.isError)
+    return <FileProblem error={history.error} text={dt("detail.history.error")} />;
+  return <p role="status">{dt("detail.history.loading")}</p>;
+}
+
+/**
+ * One message (#122): what it is, why it failed, and four views of it in tabs: what happened
+ * (every move, output, delivery and replay), the file as received with its problems, its documents
+ * in their two forms side by side, and its outputs.
+ */
 export function MessagePage() {
-  const { t, language } = useI18n();
-  const { api } = useSession();
   const { id } = useParams({ from: "/messages/$id" });
+  // A page of its own per message: going to a replay or an original starts from its first tab.
+  return <MessageDetail key={id} id={id} />;
+}
+
+function MessageDetail({ id }: { id: string }) {
+  const { t, language } = useI18n();
+  const dt = useDetailText();
+  const { api } = useSession();
+  const tabsId = useId();
+  const [tab, setTab] = useState<TabId>("timeline");
+  // Set by "See where in the file": the panel of the file takes the focus once shown.
+  const [focusFile, setFocusFile] = useState(false);
   const message = useQuery({
     queryKey: ["message", id],
     queryFn: () => api.getMessage({ params: { id } }),
+  });
+  const history = useQuery({
+    queryKey: ["message-history", id],
+    queryFn: () => api.getMessageHistory({ params: { id } }),
   });
   const content = useQuery({
     queryKey: ["message-content", id],
@@ -39,33 +113,101 @@ export function MessagePage() {
     enabled: content.data !== undefined,
     staleTime: Number.POSITIVE_INFINITY,
   });
-  const dates = new Intl.DateTimeFormat(language, { dateStyle: "medium", timeStyle: "medium" });
+  useEffect(() => {
+    if (!focusFile || tab !== "raw") return;
+    document.getElementById(panelIdOf(tabsId, "raw"))?.focus();
+    setFocusFile(false);
+  }, [focusFile, tab, tabsId]);
   const sizes = new Intl.NumberFormat(language, {
     style: "unit",
     unit: "byte",
     unitDisplay: "long",
   });
 
+  // Kept across renders: a tab change must not split and mark 2,000 segments again.
+  const segments = useMemo(
+    () => (content.data === undefined ? [] : splitSegments(decodeFile(content.data), SHOWN + 1)),
+    [content.data],
+  );
+  const rows = useMemo(
+    () => ({
+      starts: segments.map((segment) => segment.offset),
+      shown: Math.min(segments.length, SHOWN),
+    }),
+    [segments],
+  );
+  // What the worker found, with the rules of the flow, is more than this browser can check.
+  const found = useMemo(() => workerCheck(history.data?.error ?? null), [history.data]);
+  const marked = useMemo(
+    () => rowsWithProblems(found ?? check.data, rows),
+    [found, check.data, rows],
+  );
+
   if (message.isPending) return <p role="status">{t("message.loading")}</p>;
   if (message.isError) return <ProblemMessage error={message.error} message="message.error" />;
   const m = message.data;
-  const segments =
-    content.data === undefined ? [] : splitSegments(decodeFile(content.data), SHOWN + 1);
-  const rows = {
-    starts: segments.map((segment) => segment.offset),
-    shown: Math.min(segments.length, SHOWN),
-  };
-  const marked = rowsWithProblems(check.data, rows);
+  const replays = history.data?.replays ?? [];
 
-  const download = () => {
-    if (content.data === undefined) return;
-    const url = URL.createObjectURL(new Blob([content.data], { type: "application/octet-stream" }));
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = m.fileName ?? `${m.id}.edi`;
-    link.click();
-    URL.revokeObjectURL(url);
-  };
+  const raw = (
+    <>
+      <h2 className="visually-hidden">{t("message.raw")}</h2>
+      {content.isSuccess && (
+        <Suspense fallback={null}>
+          <ErrorPanel
+            check={found ?? check.data}
+            rows={rows}
+            {...(found === undefined ? {} : { scope: dt("detail.worker.scope") })}
+          />
+        </Suspense>
+      )}
+      {content.isPending ? (
+        <p role="status">{t("message.rawLoading")}</p>
+      ) : content.isError ? (
+        <ProblemMessage error={content.error} message="message.rawError" />
+      ) : (
+        <>
+          <button
+            type="button"
+            onClick={() => saveBytes(content.data, m.fileName ?? `${m.id}.edi`)}
+          >
+            {t("message.download")}
+          </button>
+          {segments.length > SHOWN && (
+            <p className="hint">{t("message.truncated", { count: String(SHOWN) })}</p>
+          )}
+          <table className="segments">
+            <caption className="visually-hidden">{t("message.raw")}</caption>
+            <thead>
+              <tr>
+                <th scope="col">{t("message.segment")}</th>
+                <th scope="col">{t("message.offset")}</th>
+                <th scope="col">{t("message.text")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {segments.slice(0, SHOWN).map((segment, index) => (
+                <tr
+                  key={segment.offset}
+                  id={segmentRowId(index + 1)}
+                  tabIndex={-1}
+                  className={marked.has(index + 1) ? "has-problem" : undefined}
+                >
+                  <th scope="row">
+                    {index + 1}
+                    {marked.has(index + 1) && <ProblemMark />}
+                  </th>
+                  <td>{segment.offset}</td>
+                  <td>
+                    <code>{segment.text}</code>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
+      )}
+    </>
+  );
 
   return (
     <section>
@@ -110,6 +252,19 @@ export function MessagePage() {
             </dd>
           </>
         )}
+        {replays.length > 0 && (
+          <>
+            <dt>{dt("detail.replays")}</dt>
+            {replays.map((replay) => (
+              <dd key={replay.id}>
+                <Link to="/messages/$id" params={{ id: replay.id }}>
+                  <code>{replay.id}</code>
+                </Link>{" "}
+                ({t(`state.${replay.state}`)})
+              </dd>
+            ))}
+          </>
+        )}
         <dt>{t("messages.column.size")}</dt>
         <dd>{sizes.format(m.size)}</dd>
         <dt>{t("message.sha256")}</dt>
@@ -118,67 +273,54 @@ export function MessagePage() {
         </dd>
       </dl>
 
-      <h2>{t("message.timeline")}</h2>
-      <ol>
-        <li>
-          {t("message.receivedAt", { date: dates.format(new Date(m.receivedAt)) })}
-          {m.state === "duplicate" ? ` ${t("message.notProcessed")}` : ""}
-        </li>
-      </ol>
-      <p className="hint">{t("message.timelineHint")}</p>
-
-      {content.isSuccess && (
-        <Suspense fallback={null}>
-          <ErrorPanel check={check.data} rows={rows} />
-        </Suspense>
+      {history.data !== undefined && history.data.error !== null && (
+        <Failure
+          error={history.data.error}
+          onWhere={() => {
+            setTab("raw");
+            setFocusFile(true);
+          }}
+        />
       )}
 
       <ReplayPanel message={m} />
 
-      <h2>{t("message.raw")}</h2>
-      {content.isPending ? (
-        <p role="status">{t("message.rawLoading")}</p>
-      ) : content.isError ? (
-        <ProblemMessage error={content.error} message="message.rawError" />
-      ) : (
-        <>
-          <button type="button" onClick={download}>
-            {t("message.download")}
-          </button>
-          {segments.length > SHOWN && (
-            <p className="hint">{t("message.truncated", { count: String(SHOWN) })}</p>
-          )}
-          <table className="segments">
-            <caption className="visually-hidden">{t("message.raw")}</caption>
-            <thead>
-              <tr>
-                <th scope="col">{t("message.segment")}</th>
-                <th scope="col">{t("message.offset")}</th>
-                <th scope="col">{t("message.text")}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {segments.slice(0, SHOWN).map((segment, index) => (
-                <tr
-                  key={segment.offset}
-                  id={segmentRowId(index + 1)}
-                  tabIndex={-1}
-                  className={marked.has(index + 1) ? "has-problem" : undefined}
-                >
-                  <th scope="row">
-                    {index + 1}
-                    {marked.has(index + 1) && <ProblemMark />}
-                  </th>
-                  <td>{segment.offset}</td>
-                  <td>
-                    <code>{segment.text}</code>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </>
-      )}
+      <Tabs
+        label={dt("detail.tabs")}
+        baseId={tabsId}
+        selected={tab}
+        onSelect={setTab}
+        tabs={[
+          {
+            id: "timeline",
+            label: dt("detail.tab.timeline"),
+            panel: (
+              <WithHistory history={history}>
+                {(data) => <TimelinePanel message={m} history={data} />}
+              </WithHistory>
+            ),
+          },
+          { id: "raw", label: dt("detail.tab.raw"), panel: raw },
+          {
+            id: "documents",
+            label: dt("detail.tab.documents"),
+            panel: (
+              <WithHistory history={history}>
+                {(data) => <DocumentsPanel message={m} history={data} />}
+              </WithHistory>
+            ),
+          },
+          {
+            id: "outputs",
+            label: dt("detail.tab.outputs"),
+            panel: (
+              <WithHistory history={history}>
+                {(data) => <OutputsPanel messageId={m.id} history={data} />}
+              </WithHistory>
+            ),
+          },
+        ]}
+      />
     </section>
   );
 }

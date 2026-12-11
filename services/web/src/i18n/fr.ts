@@ -218,11 +218,6 @@ export const fr: Messages = {
   "replay.done": "Rejoué comme un nouveau message :",
   "replay.error": "Le message n’a pas pu être rejoué.",
   "message.sha256": "SHA-256",
-  "message.timeline": "Historique",
-  "message.receivedAt": "Reçu le {date}.",
-  "message.notProcessed": "Enregistré comme doublon\u00A0: non traité.",
-  "message.timelineHint":
-    "L’analyse, la validation, la transformation et la livraison apparaîtront ici quand le worker traitera les messages.",
   "message.raw": "Fichier reçu",
   "message.rawLoading": "Chargement du fichier…",
   "message.rawError": "Le fichier n’a pas pu être lu.",

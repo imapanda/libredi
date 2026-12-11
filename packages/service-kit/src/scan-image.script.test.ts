@@ -197,6 +197,25 @@ describe.skipIf(!hasJq)("scripts/scan-image.sh", () => {
     expect(proxy.summary).toContain("### Image libredi/proxy");
   });
 
+  it("pulls and scans a published image instead, when it is given one", () => {
+    const published = scan(["api", "ghcr.io/imapanda/libredi-api:edge"], {
+      STUB_FINDINGS: findings([]),
+    });
+    expect(published.status).toBe(0);
+    expect(published.docker).toEqual(["pull --quiet ghcr.io/imapanda/libredi-api:edge"]);
+    expect(published.summary).toContain("### Image ghcr.io/imapanda/libredi-api:edge");
+    const pinned = `ghcr.io/imapanda/libredi-api@sha256:${"a".repeat(64)}`;
+    expect(scan(["api", pinned], { STUB_FINDINGS: findings([]) }).docker).toEqual([
+      `pull --quiet ${pinned}`,
+    ]);
+    // What is not an image reference reaches neither docker nor Grype.
+    for (const bad of ["ghcr.io/x:edge;id", "--help", "ghcr.io/x:$(id)", "a b"]) {
+      const refused = scan(["api", bad], { STUB_FINDINGS: findings([]) });
+      expect([refused.status, refused.docker]).toEqual([2, []]);
+      expect(refused.err).toContain("is not an image reference");
+    }
+  });
+
   it("refuses a service it does not know, and a missing one, before it does anything", () => {
     const unknown = scan(["frontend"], { STUB_FINDINGS: findings([]) });
     expect([unknown.status, unknown.err]).toEqual([2, "unknown service: frontend\n"]);

@@ -10,6 +10,7 @@ import { EndpointSecretService, keyringFromEnv } from "./configuration/secrets.t
 import { ConfigurationService } from "./configuration/service.ts";
 import { directoryArchive, TranslatorFixtureRunner } from "./configuration/translator.ts";
 import { endpointTesterFromEnv } from "./connectors/endpoint-test.ts";
+import { idleInTransactionTimeoutMs, limitsFromEnv } from "./limits.ts";
 import { IntakeService } from "./messages/intake.ts";
 import { databaseCheck } from "./readiness.ts";
 import { loadSampleLibrary } from "./samples/library.ts";
@@ -70,6 +71,8 @@ export async function createApiServer(
     redact: ["req.headers.authorization", "req.headers.cookie"],
   },
 ): Promise<ApiServer> {
+  // First: a wrong limit stops the api before it connects to anything.
+  const limits = limitsFromEnv(env);
   // On PostgreSQL and the shared archive folder when LIBREDI_DATABASE_URL is set; in memory
   // otherwise: tokens and messages then last until the process stops.
   const databaseUrl = env["LIBREDI_DATABASE_URL"];
@@ -79,6 +82,11 @@ export async function createApiServer(
       : await postgresStorage(
           databaseUrl,
           env["LIBREDI_ARCHIVE_DIR"] || "/var/lib/libredi/archive",
+          {
+            // No statement may outlive the route that runs it.
+            statementTimeoutMs: limits.routeTimeoutMs,
+            idleInTransactionTimeoutMs: idleInTransactionTimeoutMs(limits),
+          },
         );
   // The bundle of the image places the worker of the mapping pool next to main.js; from source,
   // the pool finds its own.
@@ -129,6 +137,7 @@ export async function createApiServer(
       ...(existsSync(fileURLToPath(bundledSampleWorker)) ? { workerUrl: bundledSampleWorker } : {}),
     }),
     readiness: { database: databaseCheck(env) },
+    limits,
     ...(intake === undefined ? {} : { intake }),
     configuration,
     endpointSecrets,

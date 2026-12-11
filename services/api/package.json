@@ -6,7 +6,7 @@
   "license": "AGPL-3.0-only",
   "type": "module",
   "scripts": {
-    "build": "esbuild main=src/main.ts mapping-worker=../../packages/mapping/src/worker.ts sample-worker=src/samples/worker.ts --bundle --platform=node --format=esm --target=node26 --sourcemap --outdir=dist \"--banner:js=import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\"",
+    "build": "esbuild main=src/main.ts mapping-worker=../../packages/mapping/src/worker.ts sample-worker=src/samples/worker.ts migrate=../../packages/db/src/main.ts --bundle --platform=node --format=esm --target=node26 --sourcemap --outdir=dist \"--banner:js=import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\"",
     "dev": "node --watch src/main.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"

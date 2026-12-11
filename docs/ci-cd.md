@@ -9,9 +9,10 @@ flowchart LR
     pr["Pull request"] --> checks["Required checks<br/>CI result, PR title, DCO, CodeQL"]
     checks --> merge["Squash merge<br/>into main"]
     merge --> post["On main: CI, CodeQL,<br/>Scorecard"]
+    merge --> edge["Images on GHCR<br/>tag edge"]
     merge --> rp["Release PR updated<br/>(release-please)"]
     rp -->|merged| release["Tag vX.Y.Z +<br/>GitHub Release"]
-    release -.-> images["Container images<br/>(when services exist)"]
+    release --> images["Images on GHCR<br/>tag X.Y.Z, signed"]
 ```
 
 1. A contributor opens a pull request against `main`. Workflows run on every push to it.
@@ -32,8 +33,9 @@ flowchart LR
 | [`scorecard.yml`](../.github/workflows/scorecard.yml)         | `main`, weekly                 | OpenSSF Scorecard and README badge            |
 | [`release.yml`](../.github/workflows/release.yml)             | `main`                         | Release pull request, tags and releases       |
 | [`links.yml`](../.github/workflows/links.yml)                 | weekly                         | External links in the documentation           |
-| [`image-scan.yml`](../.github/workflows/image-scan.yml)       | weekly                         | Vulnerabilities in the images of the services |
-| [`images.yml`](../.github/workflows/images.yml)               | pull requests (images), weekly | Images built and run on amd64 and arm64       |
+| [`image-scan.yml`](../.github/workflows/image-scan.yml)       | weekly                         | Vulnerabilities in the published images       |
+| [`images.yml`](../.github/workflows/images.yml)               | images PRs, `main`, `v*` tags  | Images on amd64 and arm64, published to GHCR  |
+| [`install.yml`](../.github/workflows/install.yml)             | install PRs, weekly, on demand | `scripts/install.sh` on a fresh machine       |
 | [`staedi-oracle.yml`](../.github/workflows/staedi-oracle.yml) | nightly, on demand             | The EDIFACT engine against StAEDI             |
 
 `ci.yml` runs these jobs in parallel:
@@ -113,37 +115,135 @@ with a number in **measure**, it also measures the chain (`e2e/measure.sh`, see
 [the first measurements](research/measurements-2026-12.md)). The chaos test of #101 runs by hand
 only, `E2E_CHAOS=500 scripts/e2e-compose.sh`.
 
-### Multi-architecture images
+### Container images
 
-[`images.yml`](../.github/workflows/images.yml) builds the image of each service, and the PostgreSQL
-image, **natively** on both architectures: a matrix of image × architecture on `ubuntu-24.04`
-(amd64) and `ubuntu-24.04-arm` (arm64), with no emulation, which is slow and hides what only fails
-on arm64. Each job:
+[`images.yml`](../.github/workflows/images.yml) builds the image of each service, the PostgreSQL
+image and the reverse proxy **natively** on both architectures: a matrix of image × architecture on
+`ubuntu-24.04` (amd64) and `ubuntu-24.04-arm` (arm64), with no emulation, which is slow and hides
+what only fails on arm64. Each job:
 
 1. checks that Docker runs on the architecture the job is named for;
-2. builds the image and runs it as `ci.yml` does: `scripts/smoke-image.sh` for the five services
-   (read-only, no capabilities, healthy, not root, clean stop on `SIGTERM`), and
-   `scripts/smoke-postgres-image.sh` for PostgreSQL (accepts connections over TCP, and a message goes
-   through a pgmq queue);
+2. builds the image with Buildx ([`build-image.sh`](../.github/scripts/build-image.sh)) and runs it
+   as `ci.yml` does: `scripts/smoke-image.sh` for the five services and the console (read-only, no
+   capabilities, healthy, not root, clean stop on `SIGTERM`), `scripts/smoke-postgres-image.sh` for
+   PostgreSQL (accepts connections over TCP, and a message goes through a pgmq queue), and
+   `scripts/smoke-proxy-image.sh` for the proxy (read-only, only `NET_BIND_SERVICE`, answers its
+   health check, clean stop);
 3. checks that the image is for that architecture, and writes its size in the summary of the job.
 
-It runs on the pull requests that can break a build on one architecture only (the Dockerfiles,
-`infra/postgres`, the two smoke scripts, the workflow itself, `.dockerignore`), every Monday, and on
-demand; a Dependabot update of a base image therefore shows whether it has an arm64 variant. It is
-not part of `CI result`, and not a required check: `ci.yml` keeps testing the amd64 image of what a
-pull request touches.
+On the pull requests that can break a build on one architecture only (the Dockerfiles, `infra/caddy`,
+`infra/postgres`, the smoke scripts, the scripts and the workflow itself, `.dockerignore`), every
+Monday, and on demand, that is all it does, with a read-only token; a Dependabot update of a base
+image therefore shows whether it has an arm64 variant. It is not part of `CI result`, and not a
+required check: `ci.yml` keeps testing the amd64 image of what a pull request touches.
 
-**Nothing is pushed or published.** The workflow has `contents: read` only: no login to a registry,
-no package, no attestation. Publishing the images to GitHub Container Registry is a decision of the
-maintainer, because it makes packages public. What it adds to this workflow, on a release only:
+#### Publishing
 
-- `packages: write` and a login to `ghcr.io`, and the push of each architecture **by digest**
-  (`docker/build-push-action`, `push-by-digest=true`);
-- a job that merges the digests of the two architectures into one tag with
-  `docker buildx imagetools create`;
-- an SBOM and a signed build provenance attestation (`actions/attest`, with `id-token: write` and
-  `attestations: write`), checked with `gh attestation verify`;
-- the visibility of each package set to public in its settings.
+On a push to `main` (except one that changes only documentation) and on a tag `v*`, the same jobs
+then publish what they have just tested to GitHub Container Registry, with the `GITHUB_TOKEN` of the
+run and no other secret. A **preflight** job runs first: it refuses a tag that is not a semantic
+version, and a tag whose commit is not on `main`, before anything is built.
+
+| Image                                  | From                                 |
+| -------------------------------------- | ------------------------------------ |
+| `ghcr.io/imapanda/libredi-api`         | `services/api/Dockerfile`            |
+| `ghcr.io/imapanda/libredi-worker`      | `services/worker/Dockerfile`         |
+| `ghcr.io/imapanda/libredi-translator`  | `services/translator/Dockerfile`     |
+| `ghcr.io/imapanda/libredi-mcp`         | `services/mcp/Dockerfile`            |
+| `ghcr.io/imapanda/libredi-web`         | `services/web/Dockerfile`            |
+| `ghcr.io/imapanda/libredi-connectors`  | `services/connectors/Dockerfile`     |
+| `ghcr.io/imapanda/libredi-postgres`    | `infra/postgres/Dockerfile`          |
+| `ghcr.io/imapanda/libredi-proxy`       | `infra/caddy/Dockerfile`             |
+
+1. **Build** (image × architecture, `packages: write`): after the smoke test, the image is built
+   again from the cache of the tested build, so with the same layers, with an SBOM (SPDX, made by
+   BuildKit) and a provenance attestation (SLSA, `mode=max`), and pushed **by digest**, without a
+   tag. Docker's image store could not hold the attestations of the tested build, hence the second
+   build; it takes seconds.
+2. **Publish** (one job per image, once **every** build passed; `packages: write`, `id-token: write`,
+   `attestations: write`): [`publish-image.sh`](../.github/scripts/publish-image.sh) joins the two
+   architectures into one multi-architecture image with `docker buildx imagetools create`, under the
+   tag of the commit or of the version only, with the OCI labels of the image, the version and the
+   commit as annotations of the index (the registry shows the description). Then the image is
+   **signed with cosign, keyless**: the certificate is issued by Sigstore to the identity of this
+   workflow, through the OIDC token of the run, and the signature is logged in Rekor.
+   [`actions/attest`](https://github.com/actions/attest) gives the index a signed **provenance
+   attestation**, and the image of each architecture a signed **SBOM attestation**, stored on GitHub
+   and pushed to the registry. Only then do the tags that move (`edge`; `X.Y`, `X`, `latest`) point
+   to the index, so they never name an image that is not signed and attested.
+
+The tags come from [`image-tags.sh`](../.github/scripts/image-tags.sh), tested by
+`test-image-tags.sh` in the same workflow:
+
+| Git ref              | Tags                                              |
+| -------------------- | ------------------------------------------------- |
+| `main`               | `sha-<first 7 characters of the commit>`, `edge`  |
+| `vX.Y.Z`             | `X.Y.Z`, `X.Y`, `X` (not when `X` is 0), `latest` |
+| `vX.Y.Z-<pre>`       | `X.Y.Z-<pre>` only: a pre-release moves no tag    |
+
+Any other tag is refused, so nothing is published under a name nobody chose. A running publication
+is never cancelled; GitHub keeps one run waiting behind it and replaces it with a newer one, so runs
+publish in the order of the commits and `edge` ends on the last one. A fork publishes nothing
+(`github.repository` is checked). `latest`, `X` and `X.Y` follow the last tag pushed: tag a fix of an
+older line only once a newer release exists in the same line, never after a newer major or minor
+version (before 1.0 there is one line, so this cannot happen).
+
+#### Verifying an image
+
+With the [GitHub CLI](https://cli.github.com/), the provenance (that the image was built by this
+workflow, from this repository, at this commit), then the SBOM of the image of one architecture,
+whose digest `imagetools inspect` lists:
+
+```sh
+gh attestation verify oci://ghcr.io/imapanda/libredi-api:1.0.0 --repo imapanda/libredi
+docker buildx imagetools inspect ghcr.io/imapanda/libredi-api:1.0.0   # the linux/amd64 digest
+gh attestation verify oci://ghcr.io/imapanda/libredi-api@sha256:<digest> --repo imapanda/libredi \
+  --predicate-type https://spdx.dev/Document/v2.3
+```
+
+With [cosign](https://docs.sigstore.dev/cosign/), the signature, for an image of a release tag
+(for `edge`, the identity ends in `@refs/heads/main`):
+
+```sh
+cosign verify ghcr.io/imapanda/libredi-api:1.0.0 \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity https://github.com/imapanda/libredi/.github/workflows/images.yml@refs/tags/v1.0.0
+```
+
+The SBOM that BuildKit attached to each architecture can be read without a tool of ours:
+`docker buildx imagetools inspect ghcr.io/imapanda/libredi-api:1.0.0 --format '{{ json .SBOM }}'`.
+It lists the packages of the final image, so the Alpine packages, Node.js and, for the Go images,
+the Go modules compiled in. The npm packages that esbuild bundled into a Node.js service are not
+listed: `pnpm-lock.yaml` at the same commit is the list of them.
+
+#### Visibility of the packages
+
+The eight packages are **public**: anyone pulls the images without a login. They are linked to this
+public repository by the `org.opencontainers.image.source` label, and the workflow of the
+repository keeps its write access to them. Checked after the first publication, on 2026-12-11:
+anonymous pulls of `edge` work for every image, and `gh attestation verify` and `cosign verify`
+pass. A package that ever shows as private can only be made public by its owner, in its settings
+on GitHub (**Package settings**, **Danger Zone**, **Change visibility**); no token of a workflow
+can change it.
+
+### Install
+
+[`install.yml`](../.github/workflows/install.yml) runs
+[`scripts/test-install.sh`](../scripts/test-install.sh) on amd64 and arm64: `scripts/install.sh` on
+a fresh machine, a privileged Docker-in-Docker container with Docker Engine and Compose only. It
+checks that the stack is healthy, that the first admin token answers `GET /api/tokens`, that a
+second run changes neither `.env` nor the token, that a dry run changes nothing, that `.env` and the
+token are readable by their owner only, and that no password or token of `.env` was printed.
+
+- **Pull requests that touch the install** (the script, `init-env.sh`, the Compose files,
+  `.env.example`, the Caddyfiles) and every Monday: this commit, with `--source --build`, so its
+  images are built in the machine (about fifteen minutes). Not part of `CI result`.
+- **By hand with a version** (`vX.Y.Z`): that release, downloaded and run from its published
+  images, as a user installs it; a step of the [release checklist](release-checklist.md).
+
+The unit test of the script (`packages/service-kit/src/install.script.test.ts`, with stand-ins for
+`docker` and `curl`) runs in **Workspace** on every pull request: options, prerequisites, dry run,
+and the folders it refuses.
 
 ### DCO sign-off
 
@@ -165,7 +265,8 @@ own, pinned to GitHub Actions like the other required checks.
 of a service with [Grype](https://github.com/anchore/grype) (`api`, `worker`, `translator`, `mcp`,
 `web`, `connectors`, `postgres` for the PostgreSQL image of `infra/postgres`, or `proxy` for the
 reverse proxy of `infra/caddy`). It is the same script in CI and on a developer's machine, and it
-only builds and reads: **nothing is pushed or published**.
+only builds, or pulls a published image given as a second argument, and reads: **nothing is
+pushed**.
 
 - **What fails the build**: a vulnerability of severity *High* or *Critical* for which a fixed
   version of the package exists. One that nobody can fix yet (no fix, "won't fix", or an
@@ -177,11 +278,14 @@ only builds and reads: **nothing is pushed or published**.
 - **Which image**: in `ci.yml`, the image that `scripts/smoke-image.sh` has just built and run
   (`libredi/<service>:smoke`), so nothing is built twice. The scan is a step of the job of the
   service, hence part of `CI result`, and runs under the same path filters as the job.
-- **Weekly**: [`image-scan.yml`](../.github/workflows/image-scan.yml) builds the images of the
-  services, PostgreSQL and the proxy from `main` every Monday and scans them, because the database
-  of vulnerabilities moves without any change of ours: the same image can pass on Friday and fail on
-  Monday. Run it by hand from the Actions tab (*Run workflow*) to check a fix. A failure of this run
-  is the signal to update a base image or a package.
+- **Weekly**: [`image-scan.yml`](../.github/workflows/image-scan.yml) pulls the **published**
+  images of the services, PostgreSQL and the proxy (`edge`, the last build of `main`) from GitHub
+  Container Registry every Monday, on an amd64 and an arm64 runner, and scans them, because the
+  database of vulnerabilities moves without any change of ours: the same image can pass on Friday
+  and fail on Monday. Run it by hand
+  from the Actions tab (*Run workflow*) with the tag of a release, such as `1.0.0`, to check what
+  users of that release run. A failure of this run is the signal to update a base image or a
+  package: the merge publishes a new `edge`, and a patch release a new version.
 - **Grype is pinned**: the script downloads one version of the release (`GRYPE_VERSION`) and
   checks its SHA-256 against the value written in the script, one for each platform, before it
   runs it; a download that does not match is deleted and the build fails. The script does not use
@@ -227,11 +331,8 @@ and the differences accepted with their reasons).
 
 Add the job to `ci.yml` and list it in the `needs` of `ci-result`. Branch protection only
 requires `CI result`, so the ruleset does not change. For a new service, see "One image per
-service" in the [development guide](development.md). Still to come:
-
-- on release, the publication of the multi-architecture images to GitHub Container Registry with an
-  SBOM and a signed build provenance attestation (see "Multi-architecture images" above);
-- per-service benchmarks.
+service" in the [development guide](development.md), and add its image to the matrices of
+`images.yml` and `image-scan.yml` and to `build-image.sh`. Still to come: per-service benchmarks.
 
 ## Conventions enforced by the workflows
 

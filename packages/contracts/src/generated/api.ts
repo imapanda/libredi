@@ -291,6 +291,13 @@ export interface Components {
     PromotionReport: PromotionReport;
     PromotionResult: PromotionResult;
     Message: Message;
+    MessageErrorIssue: MessageErrorIssue;
+    MessageTransition: MessageTransition;
+    MessageDocument: MessageDocument;
+    MessageOutputFile: MessageOutputFile;
+    MessageOutput: MessageOutput;
+    MessageReplayLink: MessageReplayLink;
+    MessageHistory: MessageHistory;
     MessageReplay: MessageReplay;
     ArchivedFile: ArchivedFile;
     MessageList: MessageList;
@@ -758,6 +765,171 @@ export interface Message {
    */
   replayOf: string | null;
   receivedAt: string;
+}
+/**
+ * A problem the worker found in the file, and where it is.
+ */
+export interface MessageErrorIssue {
+  /**
+   * The code of the validator (docs/validation-errors.md).
+   */
+  code: string;
+  severity: "error" | "warning";
+  message: string;
+  expected: string | null;
+  found: string | null;
+  /**
+   * The tag of the segment at fault.
+   */
+  tag: string | null;
+  element: number | null;
+  component: number | null;
+  /**
+   * Offset in the file of the byte at fault, from 0.
+   */
+  offset: number;
+}
+/**
+ * A move of a message from one state to another, never changed afterwards.
+ */
+export interface MessageTransition {
+  from:
+    | "received"
+    | "duplicate"
+    | "parsed"
+    | "validated"
+    | "mapped"
+    | "delivered"
+    | "acknowledged"
+    | "failed";
+  to:
+    | "received"
+    | "duplicate"
+    | "parsed"
+    | "validated"
+    | "mapped"
+    | "delivered"
+    | "acknowledged"
+    | "failed";
+  at: string;
+  /**
+   * What moved it (`worker`, `api`).
+   */
+  component: string;
+  flowId: string | null;
+  /**
+   * The mapping versions the move ran with.
+   */
+  mappingVersions: string[];
+  /**
+   * For a move to `failed`, why, as it was then.
+   */
+  error: {
+    code: string;
+    message: string;
+  } | null;
+}
+/**
+ * A document of a message, in its two forms. Inbound, the EDIFACT message read from the file
+ * and the canonical document the mappings gave; outbound, the canonical document read from
+ * the ERP file and the EDIFACT message the mappings wrote.
+ *
+ */
+export interface MessageDocument {
+  position: number;
+  /**
+   * UNH 0062, inbound.
+   */
+  reference: string | null;
+  messageType: string | null;
+  messageVersion: string | null;
+  /**
+   * The EDIFACT message as a JSON tree, in the archive.
+   */
+  edifact: {
+    sha256: string;
+    size: number;
+  } | null;
+  /**
+   * The canonical document, in the archive.
+   */
+  canonical: {
+    sha256: string;
+    size: number;
+  } | null;
+}
+export interface MessageOutputFile {
+  fileName: string;
+  sha256: string;
+  size: number;
+  /**
+   * When the connectors said it was delivered.
+   */
+  deliveredAt: string | null;
+}
+/**
+ * The files a run of the mappings of a message gave.
+ */
+export interface MessageOutput {
+  version: number;
+  createdAt: string;
+  files: MessageOutputFile[];
+}
+/**
+ * A message that replays this one.
+ */
+export interface MessageReplayLink {
+  id: string;
+  state:
+    | "received"
+    | "duplicate"
+    | "parsed"
+    | "validated"
+    | "mapped"
+    | "delivered"
+    | "acknowledged"
+    | "failed";
+  receivedAt: string;
+}
+/**
+ * What happened to a message since it was received.
+ */
+export interface MessageHistory {
+  /**
+   * Why the message failed, in plain language, while it is failed.
+   */
+  error: {
+    code: string;
+    message: string;
+    /**
+     * The first problems of a file that failed validation, with their positions.
+     */
+    issues: MessageErrorIssue[];
+    /**
+     * Every problem found, when the worker counted them.
+     */
+    issueCount: number | null;
+  } | null;
+  /**
+   * Oldest first, at most 500.
+   */
+  transitions: MessageTransition[];
+  /**
+   * True when the message has more moves than those given.
+   */
+  transitionsTruncated: boolean;
+  /**
+   * In the order of the file, at most 1,000.
+   */
+  documents: MessageDocument[];
+  /**
+   * Oldest first.
+   */
+  outputs: MessageOutput[];
+  /**
+   * The messages that replay this one, newest first, at most 100.
+   */
+  replays: MessageReplayLink[];
 }
 /**
  * How a message is replayed.

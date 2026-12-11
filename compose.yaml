@@ -1,11 +1,16 @@
 # Libredi on one machine. See docs/development.md.
 #
-#   scripts/init-env.sh                       once: creates .env with a password
+#   scripts/init-env.sh                       once: .env with passwords, ./config and ./data/archive
 #   docker compose up --build --wait          starts everything and waits until healthy
 #   docker compose up --scale worker=5 --wait add replicas, for example 5 workers
 #
 # No service publishes a port: they are reached through the proxy, so any number of
 # replicas can run. Only the proxy listens on the host, on 127.0.0.1.
+#
+# Before the services, the one-shot `migrate` applies the database migrations and gives the api,
+# the worker and the connectors their login roles. The services that share the archive (api,
+# worker, translator, connectors) run as the user who owns its folder on the host,
+# LIBREDI_UID:LIBREDI_GID, so that each reads what the others archived (docs/install.md).
 name: libredi
 
 # Networks enforce who may talk to whom (docs/architecture.md, ADR 2):
@@ -44,6 +49,31 @@ x-service: &service
   cpus: 1
   pids_limit: 256
 
+# Limits of both reverse proxies (#396): requests per client address, timeouts, the largest body of
+# the api. Unset or empty in .env: these defaults, the same as in infra/caddy. docs/operations.md
+# ("Before exposing the stack") says what each one does.
+x-proxy-limits: &proxy-limits
+  LIBREDI_PROXY_RATE_EVENTS: ${LIBREDI_PROXY_RATE_EVENTS:-100}
+  LIBREDI_PROXY_RATE_WINDOW: ${LIBREDI_PROXY_RATE_WINDOW:-5s}
+  LIBREDI_PROXY_HEADER_TIMEOUT: ${LIBREDI_PROXY_HEADER_TIMEOUT:-10s}
+  LIBREDI_PROXY_BODY_TIMEOUT: ${LIBREDI_PROXY_BODY_TIMEOUT:-30s}
+  LIBREDI_PROXY_WRITE_TIMEOUT: ${LIBREDI_PROXY_WRITE_TIMEOUT:-3m}
+  LIBREDI_PROXY_IDLE_TIMEOUT: ${LIBREDI_PROXY_IDLE_TIMEOUT:-2m}
+  LIBREDI_PROXY_API_MAX_BODY: ${LIBREDI_PROXY_API_MAX_BODY:-50MiB}
+
+# The archive of every file received and sent (@libredi/archive): a folder of the host, shared by
+# the services that read or write it, which run as the user who owns it. scripts/init-env.sh
+# creates it and scripts/backup.sh copies it. In ./data by default, which Git ignores: it holds
+# partners' files. It must exist: Docker would otherwise create it for root, and no service could
+# write in it.
+x-archive: &archive
+  type: bind
+  source: ${LIBREDI_ARCHIVE_PATH:-./data/archive}
+  target: /var/lib/libredi/archive
+  bind:
+    create_host_path: false
+x-archive-user: &archive-user "${LIBREDI_UID:?LIBREDI_UID is missing from .env, run scripts/init-env.sh}:${LIBREDI_GID:?LIBREDI_GID is missing from .env, run scripts/init-env.sh}"
+
 services:
   postgres:
     build: ./infra/postgres
@@ -70,35 +100,98 @@ services:
       retries: 12
       start_period: 10s
 
+  # Applies the migrations (packages/db), then creates or updates the login role of each service
+  # with its password from .env, and exits. It runs at every `docker compose up`: what is already
+  # applied is skipped. It is the only container with the password of the database's owner.
+  migrate:
+    <<: *service
+    restart: "no"
+    cpus: 0.5
+    networks: [db]
+    # The image of the api, which ships the runner and the migrations (services/api/Dockerfile).
+    build:
+      context: .
+      dockerfile: services/api/Dockerfile
+    command: ["node", "dist/migrate.js"]
+    # The image's health check probes the api; this container only runs and exits.
+    healthcheck:
+      disable: true
+    environment:
+      LIBREDI_DATABASE_URL: postgres://libredi:${POSTGRES_PASSWORD:?Run scripts/init-env.sh, or copy .env.example to .env and set POSTGRES_PASSWORD}@postgres:5432/libredi
+      LIBREDI_API_DB_PASSWORD: ${LIBREDI_API_DB_PASSWORD:?LIBREDI_API_DB_PASSWORD is missing from .env, run scripts/init-env.sh}
+      LIBREDI_WORKER_DB_PASSWORD: ${LIBREDI_WORKER_DB_PASSWORD:?LIBREDI_WORKER_DB_PASSWORD is missing from .env, run scripts/init-env.sh}
+      LIBREDI_CONNECTORS_DB_PASSWORD: ${LIBREDI_CONNECTORS_DB_PASSWORD:?LIBREDI_CONNECTORS_DB_PASSWORD is missing from .env, run scripts/init-env.sh}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   api:
     <<: *service
+    user: *archive-user
     networks: [edge, db]
     build:
       context: .
       dockerfile: services/api/Dockerfile
     environment:
+      LIBREDI_DATABASE_URL: postgres://libredi_api_login:${LIBREDI_API_DB_PASSWORD:?Run scripts/init-env.sh}@postgres:5432/libredi
+      LIBREDI_ARCHIVE_DIR: /var/lib/libredi/archive
       LIBREDI_ADMIN_TOKEN: ${LIBREDI_ADMIN_TOKEN:-}
       # Shared with the connectors, which the api calls for connection tests (empty: tests off).
       CONNECTORS_API_SECRET: ${CONNECTORS_API_SECRET:-}
       # Seals the secrets of the endpoints an admin stores (empty: storing one answers 503).
       LIBREDI_MASTER_KEYS: ${LIBREDI_MASTER_KEYS:-}
+      # Limits of the api (#396); empty: the defaults of services/api/src/limits.ts.
+      LIBREDI_API_REQUESTS_PER_MINUTE: ${LIBREDI_API_REQUESTS_PER_MINUTE:-}
+      LIBREDI_API_REQUESTS_PER_MINUTE_PER_TOKEN: ${LIBREDI_API_REQUESTS_PER_MINUTE_PER_TOKEN:-}
+      LIBREDI_API_HEADERS_TIMEOUT_MS: ${LIBREDI_API_HEADERS_TIMEOUT_MS:-}
+      LIBREDI_API_REQUEST_TIMEOUT_MS: ${LIBREDI_API_REQUEST_TIMEOUT_MS:-}
+      LIBREDI_API_KEEP_ALIVE_TIMEOUT_MS: ${LIBREDI_API_KEEP_ALIVE_TIMEOUT_MS:-}
+      LIBREDI_API_ROUTE_TIMEOUT_MS: ${LIBREDI_API_ROUTE_TIMEOUT_MS:-}
+    volumes:
+      - *archive
     depends_on:
-      postgres:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
 
   worker:
     <<: *service
+    user: *archive-user
     networks: [db, work]
     build:
       context: .
       dockerfile: services/worker/Dockerfile
+    environment:
+      LIBREDI_DATABASE_URL: postgres://libredi_worker_login:${LIBREDI_WORKER_DB_PASSWORD:?Run scripts/init-env.sh}@postgres:5432/libredi
+      LIBREDI_TRANSLATOR_URL: http://translator:8080
+      LIBREDI_ARCHIVE_DIR: /var/lib/libredi/archive
+      # The flows (a folder each, with its flow.yaml) and the registries of the EDIFACT
+      # directories, from the configuration folder. LIBREDI_FLOW_FOLDERS maps the ids of the flows
+      # in the database to their folders, such as 1=orders-to-csv,2=csv-to-desadv.
+      LIBREDI_FLOWS_DIR: /etc/libredi/flows
+      LIBREDI_FLOW_FOLDERS: ${LIBREDI_FLOW_FOLDERS:-}
+      LIBREDI_REGISTRIES_DIR: /etc/libredi/registries
+    volumes:
+      - *archive
+      - type: bind
+        source: ${LIBREDI_CONFIG_PATH:-./config}/flows
+        target: /etc/libredi/flows
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${LIBREDI_CONFIG_PATH:-./config}/registries
+        target: /etc/libredi/registries
+        read_only: true
+        bind:
+          create_host_path: false
     depends_on:
-      postgres:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
 
   # The translator is pure (bytes in, result out): it has no database access.
   translator:
     <<: *service
+    user: *archive-user
     # A worker process of the mapping pool takes about 77 MiB, and the pool has one per CPU.
     mem_limit: 768m
     memswap_limit: 768m
@@ -108,6 +201,10 @@ services:
     build:
       context: .
       dockerfile: services/translator/Dockerfile
+    environment:
+      ARCHIVE_DIR: /var/lib/libredi/archive
+    volumes:
+      - *archive
 
   # The MCP server only talks to the api (through the proxy network).
   mcp:
@@ -132,8 +229,12 @@ services:
       context: .
       dockerfile: services/web/Dockerfile
 
+  # Its endpoints are in connectors/connectors.json of the configuration folder (docs/connectors.md),
+  # and the secrets they name by file in its secrets/ folder, mounted at /etc/libredi/secrets: not
+  # /run/secrets, which connection tests may read, so that no test sends them to a host it names.
   connectors:
     <<: *service
+    user: *archive-user
     # Go: 50 MiB at rest, and the buffers of the transfers that are running.
     mem_limit: 256m
     memswap_limit: 256m
@@ -141,13 +242,29 @@ services:
     networks: [db, egress]
     build: ./services/connectors
     environment:
+      CONNECTORS_CONFIG: /etc/libredi/connectors/connectors.json
+      LIBREDI_DATABASE_URL: postgres://libredi_connectors_login:${LIBREDI_CONNECTORS_DB_PASSWORD:?Run scripts/init-env.sh}@postgres:5432/libredi
       # The api's calls carry it (contracts/openapi/connectors.yaml); empty, every call is refused.
       CONNECTORS_API_SECRET: ${CONNECTORS_API_SECRET:-}
       # Opens the stored secrets of the endpoints, and rewraps them after a rotation.
       LIBREDI_MASTER_KEYS: ${LIBREDI_MASTER_KEYS:-}
+    volumes:
+      - *archive
+      - type: bind
+        source: ${LIBREDI_CONFIG_PATH:-./config}/connectors
+        target: /etc/libredi/connectors
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${LIBREDI_CONFIG_PATH:-./config}/secrets
+        target: /etc/libredi/secrets
+        read_only: true
+        bind:
+          create_host_path: false
     depends_on:
-      postgres:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
 
   # SFTP server for partners and the ERP: SFTPGo, unmodified, configured by environment
   # variables only (docs/sftp-gateway.md). Off unless the "sftp" profile is on:
@@ -192,21 +309,34 @@ services:
     restart: unless-stopped
     networks: [edge]
     environment:
+      <<: *proxy-limits
       # Host names the proxy answers to; any other Host header gets 421 (DNS rebinding).
       LIBREDI_HOSTS: ${LIBREDI_HOSTS:-localhost 127.0.0.1}
+      # The proxies in front of this one (a tunnel, your own reverse proxy), whose X-Forwarded-For
+      # gives the address of the client; `private_ranges` covers one on this machine.
+      LIBREDI_TRUSTED_PROXIES: ${LIBREDI_TRUSTED_PROXIES:-private_ranges}
     read_only: true
     tmpfs: [/data, /config]
     cap_drop: [ALL]
     cap_add: [NET_BIND_SERVICE]
     security_opt: ["no-new-privileges:true"]
-    mem_limit: 128m
-    memswap_limit: 128m
+    # The counters of the rate limit take about 2.5 KiB per client address for 10 s: room for
+    # tens of thousands of addresses at once.
+    mem_limit: 256m
+    memswap_limit: 256m
     cpus: 0.5
     pids_limit: 128
+    # It logs every request it refuses: under a flood, the log must not fill the disk.
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "5"
     ports:
       - "127.0.0.1:${LIBREDI_PORT:-8080}:80"
     volumes:
       - ./infra/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./infra/caddy/server.caddy:/etc/caddy/server.caddy:ro
       - ./infra/caddy/routes.caddy:/etc/caddy/routes.caddy:ro
     depends_on:
       api:
@@ -238,18 +368,30 @@ services:
     networks: [edge]
     command: ["caddy", "run", "--config", "/etc/caddy/Caddyfile.tls", "--adapter", "caddyfile"]
     environment:
+      <<: *proxy-limits
       LIBREDI_DOMAIN: ${LIBREDI_DOMAIN:-localhost}
       # The only host name it answers to, as for the plain proxy (DNS rebinding).
       LIBREDI_HOSTS: ${LIBREDI_DOMAIN:-localhost}
+      # Strict-Transport-Security, in seconds, for a real domain (never for localhost): 0 tells the
+      # browsers to forget it.
+      LIBREDI_HSTS_MAX_AGE: ${LIBREDI_HSTS_MAX_AGE:-31536000}
     read_only: true
     tmpfs: [/config]
     cap_drop: [ALL]
     cap_add: [NET_BIND_SERVICE]
     security_opt: ["no-new-privileges:true"]
-    mem_limit: 128m
-    memswap_limit: 128m
+    # The counters of the rate limit take about 2.5 KiB per client address for 10 s: room for
+    # tens of thousands of addresses at once.
+    mem_limit: 256m
+    memswap_limit: 256m
     cpus: 0.5
     pids_limit: 128
+    # It logs every request it refuses: under a flood, the log must not fill the disk.
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "5"
     ports:
       - "${LIBREDI_TLS_BIND:-127.0.0.1}:80:80"
       - "${LIBREDI_TLS_BIND:-127.0.0.1}:443:443"
@@ -258,6 +400,7 @@ services:
       # would reach the limits of Let's Encrypt.
       - caddy-data:/data
       - ./infra/caddy/Caddyfile.tls:/etc/caddy/Caddyfile.tls:ro
+      - ./infra/caddy/server.caddy:/etc/caddy/server.caddy:ro
       - ./infra/caddy/routes.caddy:/etc/caddy/routes.caddy:ro
       - ${LIBREDI_TLS_EXTRA:-./infra/caddy/tls-extra.default.caddy}:/etc/caddy/tls-extra.caddy:ro
     depends_on:

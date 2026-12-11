@@ -1,15 +1,29 @@
 #!/usr/bin/env node
 /*
  * Applies the migrations to the database of LIBREDI_DATABASE_URL, as a role that may create
- * schemas and roles (the owner of the database):
+ * schemas and roles (the owner of the database), then gives each service whose password is set
+ * its login role (src/logins.ts): LIBREDI_API_DB_PASSWORD, LIBREDI_WORKER_DB_PASSWORD,
+ * LIBREDI_CONNECTORS_DB_PASSWORD.
  *
  *   LIBREDI_DATABASE_URL=postgres://libredi:...@localhost:5432/libredi pnpm --filter @libredi/db migrate
+ *
+ * compose.yaml runs it as its `migrate` service, from the image of the api, before the services.
  */
+import { ensureLogins, LoginError, loginsFromEnv } from "./logins.ts";
 import { MigrationError, migrate } from "./migrate.ts";
 
 const url = process.env["LIBREDI_DATABASE_URL"];
 if (url === undefined || url === "") {
   process.stderr.write("libredi-migrate: set LIBREDI_DATABASE_URL to the database to migrate\n");
+  process.exit(2);
+}
+let logins: ReturnType<typeof loginsFromEnv>;
+try {
+  logins = loginsFromEnv(process.env);
+} catch (error) {
+  process.stderr.write(
+    `libredi-migrate: ${error instanceof Error ? error.message : String(error)}\n`,
+  );
   process.exit(2);
 }
 try {
@@ -24,9 +38,11 @@ try {
       `the database also has ${result.unknown.join(", ")}, from a newer release\n`,
     );
   }
+  await ensureLogins(url, logins);
+  for (const login of logins) process.stdout.write(`login role ${login.role} ready\n`);
 } catch (error) {
   process.stderr.write(
     `libredi-migrate: ${error instanceof Error ? error.message : String(error)}\n`,
   );
-  process.exitCode = error instanceof MigrationError ? 1 : 3;
+  process.exitCode = error instanceof MigrationError || error instanceof LoginError ? 1 : 3;
 }

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { migrate } from "@libredi/db";
+import { migrate, PgMessageStore } from "@libredi/db";
 import { freshDatabase, TEST_DATABASE_URL, type TestDatabase } from "@libredi/db/testing";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -239,6 +239,134 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
         "SELECT action, entity_id FROM api.audit_log WHERE action = 'message.replay'",
       );
       expect(audit.rows).toEqual([{ action: "message.replay", entity_id: original.id }]);
+    });
+
+    it("reads the history the worker records: moves, errors and their positions, documents, outputs, replays (#122)", async () => {
+      const messages = new PgMessageRepository(api);
+      const value = message({ endpointId: await endpointId("partner-drop") });
+      await messages.insert(value);
+      const flow = String(
+        (await owner.query("SELECT flow_id FROM api.messages WHERE id = $1", [value.id])).rows[0]
+          .flow_id,
+      );
+      // Written as the worker writes it: its store, its role.
+      const worker = new pg.Pool({
+        connectionString: database.url,
+        max: 1,
+        options: "-c role=libredi_worker",
+      });
+      const at = (second: number) => new Date(`2026-11-30T10:00:0${second}.000Z`);
+      const issue = {
+        code: "UNKNOWN_CODE",
+        severity: "error" as const,
+        message: "Code 999 is not in the list.",
+        expected: null,
+        found: "999",
+        tag: "BGM",
+        element: 1,
+        component: null,
+        offset: 74,
+      };
+      try {
+        const store = new PgMessageStore();
+        await store.record(worker, value.id, {
+          from: "received",
+          to: "parsed",
+          at: at(1),
+          component: "worker",
+        });
+        await store.setDocuments(worker, value.id, "edifact", [
+          {
+            sha256: hex("tree"),
+            size: 10,
+            reference: "1",
+            messageType: "ORDERS",
+            messageVersion: "D.96A",
+          },
+        ]);
+        await store.record(worker, value.id, {
+          from: "parsed",
+          to: "validated",
+          at: at(2),
+          component: "worker",
+        });
+        await store.setDocuments(worker, value.id, "canonical", [
+          { sha256: hex("canonical"), size: 20 },
+        ]);
+        await store.record(worker, value.id, {
+          from: "validated",
+          to: "mapped",
+          at: at(3),
+          component: "worker",
+          configuration: { flowId: flow, mappingVersionIds: ["orders-in@2"] },
+        });
+        await store.setOutputs(worker, value.id, [
+          { name: "orders.csv", sha256: hex("csv"), size: 5 },
+        ]);
+        await store.markDelivered(worker, value.id, hex("csv"), at(4));
+        await store.record(worker, value.id, {
+          from: "mapped",
+          to: "failed",
+          at: at(5),
+          component: "worker",
+          error: {
+            code: "UNKNOWN_CODE",
+            message: "Code 999 is not in the list.",
+            issues: [issue],
+            issueCount: 3,
+          },
+        });
+      } finally {
+        await worker.end();
+      }
+      const replay = uuidv7(Date.now());
+      await owner.query(
+        `INSERT INTO api.messages (id, environment_id, direction, partner_id, file_sha256, state, replay_of, received_at)
+          SELECT $1, environment_id, direction, partner_id, file_sha256, 'received', id, '2026-11-30T11:00:00Z'
+          FROM api.messages WHERE id = $2`,
+        [replay, value.id],
+      );
+
+      const history = await messages.history(value.id);
+      expect(history?.transitions.map((t) => [t.from, t.to, t.component, t.flowId])).toEqual([
+        ["received", "parsed", "worker", flow],
+        ["parsed", "validated", "worker", flow],
+        ["validated", "mapped", "worker", flow],
+        ["mapped", "failed", "worker", flow],
+      ]);
+      expect(history?.transitions[2]?.mappingVersions).toEqual(["orders-in@2"]);
+      expect(history?.transitions[3]?.error).toEqual({
+        code: "UNKNOWN_CODE",
+        message: "Code 999 is not in the list.",
+      });
+      expect(history?.transitionsTruncated).toBe(false);
+      expect(history?.error).toEqual({
+        code: "UNKNOWN_CODE",
+        message: "Code 999 is not in the list.",
+        issues: [issue],
+        issueCount: 3,
+      });
+      expect(history?.documents).toEqual([
+        {
+          position: 1,
+          reference: "1",
+          messageType: "ORDERS",
+          messageVersion: "D.96A",
+          edifact: { sha256: hex("tree"), size: 10 },
+          canonical: { sha256: hex("canonical"), size: 20 },
+        },
+      ]);
+      expect(history?.outputs).toEqual([
+        {
+          version: 1,
+          createdAt: expect.any(Date),
+          files: [{ fileName: "orders.csv", sha256: hex("csv"), size: 5, deliveredAt: at(4) }],
+        },
+      ]);
+      expect(history?.replays).toEqual([
+        { id: replay, state: "received", receivedAt: new Date("2026-11-30T11:00:00Z") },
+      ]);
+      expect(await messages.history(uuidv7(Date.now()))).toBeUndefined();
     });
 
     it("lists newest first, filtered by state, partner, dates and text, a page at a time", async () => {

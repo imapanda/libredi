@@ -213,11 +213,6 @@ export const en = {
   "replay.done": "Replayed as a new message:",
   "replay.error": "The message could not be replayed.",
   "message.sha256": "SHA-256",
-  "message.timeline": "What happened",
-  "message.receivedAt": "Received on {date}.",
-  "message.notProcessed": "Recorded as a duplicate: not processed.",
-  "message.timelineHint":
-    "Parsing, validation, mapping and delivery appear here once the worker processes messages.",
   "message.raw": "File as received",
   "message.rawLoading": "Loading the file…",
   "message.rawError": "The file could not be read.",

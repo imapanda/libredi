@@ -432,6 +432,132 @@ func (e MessageState) Valid() bool {
 	}
 }
 
+// Defines values for MessageErrorIssueSeverity.
+const (
+	MessageErrorIssueSeverityError   MessageErrorIssueSeverity = "error"
+	MessageErrorIssueSeverityWarning MessageErrorIssueSeverity = "warning"
+)
+
+// Valid indicates whether the value is a known member of the MessageErrorIssueSeverity enum.
+func (e MessageErrorIssueSeverity) Valid() bool {
+	switch e {
+	case MessageErrorIssueSeverityError:
+		return true
+	case MessageErrorIssueSeverityWarning:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for MessageReplayLinkState.
+const (
+	MessageReplayLinkStateAcknowledged MessageReplayLinkState = "acknowledged"
+	MessageReplayLinkStateDelivered    MessageReplayLinkState = "delivered"
+	MessageReplayLinkStateDuplicate    MessageReplayLinkState = "duplicate"
+	MessageReplayLinkStateFailed       MessageReplayLinkState = "failed"
+	MessageReplayLinkStateMapped       MessageReplayLinkState = "mapped"
+	MessageReplayLinkStateParsed       MessageReplayLinkState = "parsed"
+	MessageReplayLinkStateReceived     MessageReplayLinkState = "received"
+	MessageReplayLinkStateValidated    MessageReplayLinkState = "validated"
+)
+
+// Valid indicates whether the value is a known member of the MessageReplayLinkState enum.
+func (e MessageReplayLinkState) Valid() bool {
+	switch e {
+	case MessageReplayLinkStateAcknowledged:
+		return true
+	case MessageReplayLinkStateDelivered:
+		return true
+	case MessageReplayLinkStateDuplicate:
+		return true
+	case MessageReplayLinkStateFailed:
+		return true
+	case MessageReplayLinkStateMapped:
+		return true
+	case MessageReplayLinkStateParsed:
+		return true
+	case MessageReplayLinkStateReceived:
+		return true
+	case MessageReplayLinkStateValidated:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for MessageTransitionFrom.
+const (
+	MessageTransitionFromAcknowledged MessageTransitionFrom = "acknowledged"
+	MessageTransitionFromDelivered    MessageTransitionFrom = "delivered"
+	MessageTransitionFromDuplicate    MessageTransitionFrom = "duplicate"
+	MessageTransitionFromFailed       MessageTransitionFrom = "failed"
+	MessageTransitionFromMapped       MessageTransitionFrom = "mapped"
+	MessageTransitionFromParsed       MessageTransitionFrom = "parsed"
+	MessageTransitionFromReceived     MessageTransitionFrom = "received"
+	MessageTransitionFromValidated    MessageTransitionFrom = "validated"
+)
+
+// Valid indicates whether the value is a known member of the MessageTransitionFrom enum.
+func (e MessageTransitionFrom) Valid() bool {
+	switch e {
+	case MessageTransitionFromAcknowledged:
+		return true
+	case MessageTransitionFromDelivered:
+		return true
+	case MessageTransitionFromDuplicate:
+		return true
+	case MessageTransitionFromFailed:
+		return true
+	case MessageTransitionFromMapped:
+		return true
+	case MessageTransitionFromParsed:
+		return true
+	case MessageTransitionFromReceived:
+		return true
+	case MessageTransitionFromValidated:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for MessageTransitionTo.
+const (
+	MessageTransitionToAcknowledged MessageTransitionTo = "acknowledged"
+	MessageTransitionToDelivered    MessageTransitionTo = "delivered"
+	MessageTransitionToDuplicate    MessageTransitionTo = "duplicate"
+	MessageTransitionToFailed       MessageTransitionTo = "failed"
+	MessageTransitionToMapped       MessageTransitionTo = "mapped"
+	MessageTransitionToParsed       MessageTransitionTo = "parsed"
+	MessageTransitionToReceived     MessageTransitionTo = "received"
+	MessageTransitionToValidated    MessageTransitionTo = "validated"
+)
+
+// Valid indicates whether the value is a known member of the MessageTransitionTo enum.
+func (e MessageTransitionTo) Valid() bool {
+	switch e {
+	case MessageTransitionToAcknowledged:
+		return true
+	case MessageTransitionToDelivered:
+		return true
+	case MessageTransitionToDuplicate:
+		return true
+	case MessageTransitionToFailed:
+		return true
+	case MessageTransitionToMapped:
+		return true
+	case MessageTransitionToParsed:
+		return true
+	case MessageTransitionToReceived:
+		return true
+	case MessageTransitionToValidated:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for NewApiTokenEnvironments.
 const (
 	NewApiTokenEnvironmentsProduction NewApiTokenEnvironments = "production"
@@ -1089,12 +1215,102 @@ type MessageDirection string
 // MessageState Where the message is in its processing (docs/architecture.md). The intake records `received` or `duplicate`.
 type MessageState string
 
+// MessageDocument A document of a message, in its two forms. Inbound, the EDIFACT message read from the file
+// and the canonical document the mappings gave; outbound, the canonical document read from
+// the ERP file and the EDIFACT message the mappings wrote.
+type MessageDocument struct {
+	// Canonical The canonical document, in the archive.
+	Canonical *struct {
+		Sha256 string `json:"sha256"`
+		Size   int    `json:"size"`
+	} `json:"canonical"`
+
+	// Edifact The EDIFACT message as a JSON tree, in the archive.
+	Edifact *struct {
+		Sha256 string `json:"sha256"`
+		Size   int    `json:"size"`
+	} `json:"edifact"`
+	MessageType    *string `json:"messageType"`
+	MessageVersion *string `json:"messageVersion"`
+	Position       int     `json:"position"`
+
+	// Reference UNH 0062, inbound.
+	Reference *string `json:"reference"`
+}
+
+// MessageErrorIssue A problem the worker found in the file, and where it is.
+type MessageErrorIssue struct {
+	// Code The code of the validator (docs/validation-errors.md).
+	Code      string  `json:"code"`
+	Component *int    `json:"component"`
+	Element   *int    `json:"element"`
+	Expected  *string `json:"expected"`
+	Found     *string `json:"found"`
+	Message   string  `json:"message"`
+
+	// Offset Offset in the file of the byte at fault, from 0.
+	Offset   int                       `json:"offset"`
+	Severity MessageErrorIssueSeverity `json:"severity"`
+
+	// Tag The tag of the segment at fault.
+	Tag *string `json:"tag"`
+}
+
+// MessageErrorIssueSeverity defines model for MessageErrorIssue.Severity.
+type MessageErrorIssueSeverity string
+
+// MessageHistory What happened to a message since it was received.
+type MessageHistory struct {
+	// Documents In the order of the file, at most 1,000.
+	Documents []MessageDocument `json:"documents"`
+
+	// Error Why the message failed, in plain language, while it is failed.
+	Error *struct {
+		Code string `json:"code"`
+
+		// IssueCount Every problem found, when the worker counted them.
+		IssueCount *int `json:"issueCount"`
+
+		// Issues The first problems of a file that failed validation, with their positions.
+		Issues  []MessageErrorIssue `json:"issues"`
+		Message string              `json:"message"`
+	} `json:"error"`
+
+	// Outputs Oldest first.
+	Outputs []MessageOutput `json:"outputs"`
+
+	// Replays The messages that replay this one, newest first, at most 100.
+	Replays []MessageReplayLink `json:"replays"`
+
+	// Transitions Oldest first, at most 500.
+	Transitions []MessageTransition `json:"transitions"`
+
+	// TransitionsTruncated True when the message has more moves than those given.
+	TransitionsTruncated bool `json:"transitionsTruncated"`
+}
+
 // MessageList defines model for MessageList.
 type MessageList struct {
 	Items []Message `json:"items"`
 
 	// NextCursor Where the next page starts, or null on the last page.
 	NextCursor *string `json:"nextCursor"`
+}
+
+// MessageOutput The files a run of the mappings of a message gave.
+type MessageOutput struct {
+	CreatedAt time.Time           `json:"createdAt"`
+	Files     []MessageOutputFile `json:"files"`
+	Version   int                 `json:"version"`
+}
+
+// MessageOutputFile defines model for MessageOutputFile.
+type MessageOutputFile struct {
+	// DeliveredAt When the connectors said it was delivered.
+	DeliveredAt *time.Time `json:"deliveredAt"`
+	FileName    string     `json:"fileName"`
+	Sha256      string     `json:"sha256"`
+	Size        int        `json:"size"`
 }
 
 // MessageReplay How a message is replayed.
@@ -1105,6 +1321,42 @@ type MessageReplay struct {
 	// Reason Why it is replayed, for the people who read its history.
 	Reason *string `json:"reason,omitempty"`
 }
+
+// MessageReplayLink A message that replays this one.
+type MessageReplayLink struct {
+	Id         string                 `json:"id"`
+	ReceivedAt time.Time              `json:"receivedAt"`
+	State      MessageReplayLinkState `json:"state"`
+}
+
+// MessageReplayLinkState defines model for MessageReplayLink.State.
+type MessageReplayLinkState string
+
+// MessageTransition A move of a message from one state to another, never changed afterwards.
+type MessageTransition struct {
+	At time.Time `json:"at"`
+
+	// Component What moved it (`worker`, `api`).
+	Component string `json:"component"`
+
+	// Error For a move to `failed`, why, as it was then.
+	Error *struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	} `json:"error"`
+	FlowId *string               `json:"flowId"`
+	From   MessageTransitionFrom `json:"from"`
+
+	// MappingVersions The mapping versions the move ran with.
+	MappingVersions []string            `json:"mappingVersions"`
+	To              MessageTransitionTo `json:"to"`
+}
+
+// MessageTransitionFrom defines model for MessageTransition.From.
+type MessageTransitionFrom string
+
+// MessageTransitionTo defines model for MessageTransition.To.
+type MessageTransitionTo string
 
 // NewApiToken defines model for NewApiToken.
 type NewApiToken struct {
