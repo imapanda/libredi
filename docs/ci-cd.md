@@ -321,6 +321,12 @@ service" in the [development guide](development.md), and add its image to the ma
   what it needs. `actions/checkout` never persists credentials.
 - **No `pull_request_target` or `workflow_run`.** Workflows never run untrusted code with
   write access or secrets.
+- **Checked without exceptions.** zizmor reports the rules above, but a comment can silence
+  it. [`check-workflows.sh`](../.github/scripts/check-workflows.sh) checks them again in the
+  `zizmor` job, with no way to switch a rule off, after
+  [`test-check-workflows.sh`](../.github/scripts/test-check-workflows.sh) has tested it. A pull
+  request can change both scripts and `ci.yml`, so they catch mistakes; the review of `.github/`
+  ([CONTRIBUTING.md](../CONTRIBUTING.md#pull-requests-from-outside)) stops malicious changes.
 - **Superseded runs are cancelled** on pull requests, never on `main`.
 
 ## Repository protection
@@ -341,8 +347,11 @@ updates, private vulnerability reporting, read-only `GITHUB_TOKEN` by default, S
 required for actions, and approval required before running workflows from first-time
 contributors' forks.
 
-The maintainer cannot approve their own pull requests, so no approval is required for now.
-When other maintainers join, require one approval from a code owner (`.github/CODEOWNERS`).
+The maintainer cannot approve their own pull requests, so no approval is required for now. A
+pull request from outside is still approved by a maintainer before it is merged
+([review rules](../CONTRIBUTING.md#pull-requests-from-outside)). When other maintainers join,
+require one approval from a code owner (`.github/CODEOWNERS`, which lists the sensitive paths
+one by one).
 
 ## Releases
 

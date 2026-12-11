@@ -217,6 +217,7 @@ only. Business logic comes with the milestones of the [roadmap](roadmap.md).
 | `scripts/backup.sh`, `scripts/restore.sh` | Back up and restore the database of the stack and a filesystem archive ([Backup and restore](backup.md)). |
 | `scripts/smoke-postgres-image.sh` | Build the PostgreSQL image, start it, check that a message goes through a pgmq queue. |
 | `scripts/smoke-proxy-image.sh` | Build the reverse proxy image, start it read-only, check its health check and its shutdown. |
+| `.github/scripts/check-workflows.sh` | Check that no workflow uses `pull_request_target` or `workflow_run`, that each starts with `permissions: {}` and never asks for `read-all` or `write-all`, and that no checkout keeps the token ([CI/CD](ci-cd.md#conventions-enforced-by-the-workflows)); `test-check-workflows.sh` tests it. |
 | `.github/scripts/build-image.sh`, `publish-image.sh`, `image-tags.sh` | How `images.yml` builds, tags and publishes the images to GitHub Container Registry ([CI/CD](ci-cd.md#publishing)); `test-image-tags.sh` tests the tags. |
 | `scripts/check-observability.sh` | Check the alert rules and the scrape configuration of `infra/observability` with `promtool`, which it downloads at a pinned version; nothing is started ([Health dashboards](health-dashboards.md)). |
 | `scripts/chaos-queue.sh` | The chaos test of the queue: worker replicas on a real PostgreSQL with pgmq (needs `docker`), killed, stopped and restarted at random; fails if a job is lost, applied twice or dead-lettered ([queue README](../packages/queue/README.md)). |
