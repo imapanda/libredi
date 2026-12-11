@@ -21,6 +21,64 @@ clone, or the folder of `scripts/install.sh`).
 5. **The backup of the night** is there, and the one of the week was restored somewhere
    ([below](#backups-and-restore)).
 
+## Before exposing the stack
+
+On `main` since #396. The stack listens on `127.0.0.1` until you publish it, with the `tls`
+profile or a front of your own ([install](install.md#reaching-it-from-another-machine)). Before
+partners or the Internet reach it, check these, on the machine itself:
+
+```bash
+scripts/check-proxy.sh       # the limits below, on the proxy image this checkout builds
+curl -sI https://edi.example.org/api/healthz | grep -i strict-transport   # max-age=31536000
+curl -s -o /dev/null -w '%{http_code}\n' http://edi.example.org/          # 308, to HTTPS
+openssl s_client -connect edi.example.org:443 -servername edi.example.org </dev/null \
+  2>/dev/null | openssl x509 -noout -issuer -enddate                       # Let's Encrypt, valid
+openssl s_client -connect edi.example.org:443 -tls1_1 </dev/null           # must fail
+```
+
+- **TLS**: Caddy's defaults, which Libredi does not change: TLS 1.2 and 1.3 only, modern cipher
+  suites, certificates renewed well before they expire. An external test of the server (SSL Labs'
+  for example) should show the same.
+- **HSTS** is sent by the `tls` profile for a real domain, for a year (`LIBREDI_HSTS_MAX_AGE`), never
+  for `localhost`, and without `includeSubDomains` or `preload`: the other names of your domain are
+  not Libredi's to decide. Once a browser has seen it, it refuses plain HTTP for that name until
+  `max-age` runs out: send `LIBREDI_HSTS_MAX_AGE=0` for a while before you give a domain up.
+- **Who the client is.** The proxy counts requests by client address. The `tls` profile takes the
+  address of the connection. The plain proxy is behind your own front (a tunnel, a reverse proxy):
+  it believes the `X-Forwarded-For` of the proxies in `LIBREDI_TRUSTED_PROXIES` (by default the
+  private ranges, which include a front on the same machine), read from the right, so a client
+  cannot pick its address by sending the header itself. If your front is elsewhere, list its
+  addresses there, or every client counts as the front.
+- **Security headers** on every answer: `X-Content-Type-Options`, `Referrer-Policy`,
+  `X-Frame-Options`, `Cross-Origin-Opener-Policy`, `Cross-Origin-Resource-Policy`,
+  `Permissions-Policy`, no `Server`; a `Content-Security-Policy` that lets nothing run on the JSON
+  of the api and of the MCP server, while the console keeps its own.
+
+The limits, each set in `.env` (empty: the default). A refused request gets a problem document
+(`application/problem+json`), like the api's own errors.
+
+| Setting | Default | What it limits |
+| --- | --- | --- |
+| `LIBREDI_PROXY_RATE_EVENTS`, `_WINDOW` | `100`, `5s` | Requests per client address at the proxy (IPv6: per /64), every path; then 429 with `Retry-After` |
+| `LIBREDI_PROXY_HEADER_TIMEOUT` | `10s` | Sending the headers (slowloris) |
+| `LIBREDI_PROXY_BODY_TIMEOUT` | `30s` | Sending the whole request: 50 MiB needs about 14 Mbit/s |
+| `LIBREDI_PROXY_WRITE_TIMEOUT` | `3m` | Answering, including a client that reads slowly |
+| `LIBREDI_PROXY_IDLE_TIMEOUT` | `2m` | An idle keep-alive connection |
+| `LIBREDI_PROXY_API_MAX_BODY` | `50MiB` | A body for `/api` (413 beyond); `/mcp` takes 1 MiB, the console 64 KiB |
+| `LIBREDI_API_REQUESTS_PER_MINUTE` | `1200` | Requests to the api per client address, failed ones included |
+| `LIBREDI_API_REQUESTS_PER_MINUTE_PER_TOKEN` | `1200` | Requests per API token, whichever addresses they come from |
+| `LIBREDI_API_HEADERS_TIMEOUT_MS` | `10000` | Sending the headers to the api |
+| `LIBREDI_API_REQUEST_TIMEOUT_MS` | `30000` | Sending the whole request to the api: raise with the proxy's body timeout |
+| `LIBREDI_API_KEEP_ALIVE_TIMEOUT_MS` | `5000` | An idle connection to the api; keep it above 3 s, the proxy's own |
+| `LIBREDI_API_ROUTE_TIMEOUT_MS` | `30000` | Answering, once the request is in: 503 beyond (120 s for a promotion and a mapping run); also the longest SQL statement |
+
+A token is limited only once the api has checked it, never at the proxy: a limit there would count
+by a header anyone can make up, and every made-up token would take memory. The proxy logs each
+refusal (`docker compose logs proxy | grep "rate limit exceeded"`, with the address), and the api
+each route that ran out of time (`"msg":"route timed out"`, with the route). A route that ran out of
+time is not cancelled: a change it asked for may still complete, so check before retrying it. What
+is not limited yet: the number of connections at once from one address.
+
 ## Health of the services and their logs
 
 On `main`.

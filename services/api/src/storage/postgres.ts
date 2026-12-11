@@ -501,12 +501,36 @@ export interface PostgresStorage {
   close(): Promise<void>;
 }
 
+export interface PostgresStorageOptions {
+  /**
+   * Longest a statement may run before PostgreSQL cancels it (#396): an expensive query cannot
+   * hold a connection of the pool. None by default.
+   */
+  readonly statementTimeoutMs?: number;
+  /**
+   * Longest a transaction may stay open and idle before PostgreSQL ends its session: one left
+   * open by a fault would hold its locks. Above the longest route, since a promotion keeps its
+   * transaction open while the fixtures run. None by default.
+   */
+  readonly idleInTransactionTimeoutMs?: number;
+}
+
 /** Everything the api keeps, on PostgreSQL and on the archive folder shared with the services. */
 export async function postgresStorage(
   databaseUrl: string,
   archiveDir: string,
+  options: PostgresStorageOptions = {},
 ): Promise<PostgresStorage> {
-  const pool = new pg.Pool({ connectionString: databaseUrl, max: 10 });
+  const pool = new pg.Pool({
+    connectionString: databaseUrl,
+    max: 10,
+    ...(options.statementTimeoutMs === undefined
+      ? {}
+      : { statement_timeout: options.statementTimeoutMs }),
+    ...(options.idleInTransactionTimeoutMs === undefined
+      ? {}
+      : { idle_in_transaction_session_timeout: options.idleInTransactionTimeoutMs }),
+  });
   return {
     tokens: new PgTokens(pool),
     messages: new PgMessageRepository(pool),
