@@ -7,8 +7,8 @@ Grafana dashboards and Prometheus alerts for a running Libredi, on the metrics t
 | File | Shows |
 | --- | --- |
 | [`prometheus.yml`](../infra/observability/prometheus/prometheus.yml) | A scrape configuration for the Compose stack: every replica of each service, labelled `service`; and node_exporter on the machine (job `libredi-host`) |
-| [`alerts.yml`](../infra/observability/prometheus/alerts.yml) | A service down, a queue not drained, failing jobs, dead-lettered jobs, more than 5 % server errors; and, once the worker exposes them, failed messages and overdue acknowledgements. Storage filling up and backups missing or not checked ([backup alerts](backup.md#alerts)) |
-| [`alerts.test.yml`](../infra/observability/prometheus/alerts.test.yml) | Unit tests of the alerts on storage and backups (`promtool test rules`) |
+| [`alerts.yml`](../infra/observability/prometheus/alerts.yml) | A service down, a queue not drained, failing jobs, dead-lettered jobs, more than 5 % server errors, failed messages, a message stuck in a step for an hour, an acknowledgement awaited for more than a day, message figures no longer counted. Storage filling up and backups missing or not checked ([backup alerts](backup.md#alerts)) |
+| [`alerts.test.yml`](../infra/observability/prometheus/alerts.test.yml) | Unit tests of the alerts on messages, jobs, storage and backups (`promtool test rules`) |
 | [`libredi-services.json`](../infra/observability/grafana/libredi-services.json) | Replicas up, requests per second, server errors, latency, requests in flight, CPU, memory, heap, event loop lag and spans, by service |
 | [`libredi-messages.json`](../infra/observability/grafana/libredi-messages.json) | Queues (depth, oldest job, wait, outcome and duration of jobs) and, once exposed, messages, translation and transports |
 
@@ -39,15 +39,40 @@ From `@libredi/service-kit`, for every service, with the names of its documentat
 | `libredi_job_wait_seconds`, `libredi_job_duration_seconds` | `queue`, `type` | Wait in the queue, duration of jobs |
 | `tracing_spans_exported_total`, `tracing_spans_dropped_total` | | Spans sent and lost |
 
+The worker counts its jobs on the same `libredi_jobs_total`, `libredi_job_wait_seconds` and
+`libredi_job_duration_seconds`, and reads `libredi_queue_depth` and
+`libredi_queue_oldest_message_age_seconds` every 30 seconds, for its queues `messages` and
+`worker_events`; the connectors, in Go, for theirs. A job dead-lettered before its handler ran
+(unreadable, or read too often) is counted with `type="unknown"`.
+
+From the api, counted in the database every minute while `METRICS_PORT` is set
+(`services/api/src/metrics.ts`). Every replica of the api tells the same figures: take their `max`
+by environment, never their `sum`.
+
+| Metric | Labels | Panels |
+| --- | --- | --- |
+| `libredi_messages_in_state` | `environment`, `state` | Failed, in progress; alert on failed messages |
+| `libredi_message_oldest_in_progress_seconds` | `environment` | Alert when a message stays in a step (received to mapped) for an hour |
+| `libredi_acknowledgements_awaited` | `environment` | Delivered outbound messages that wait for a CONTRL |
+| `libredi_acknowledgement_oldest_wait_seconds` | `environment` | Oldest acknowledgement awaited; alert past a day |
+| `libredi_message_figures_timestamp_seconds` | | Alert when the api stops counting |
+
+These are the conditions of the in-app alerts of `@libredi/alerts` (failed, stuck, not
+acknowledged), told to Prometheus as well: they reach the operator through Alertmanager when the
+worker or the connectors, which send the in-app alerts, are down. Without `METRICS_PORT` on the api,
+none of them is counted, and the alerts that read them stay silent.
+
+Each count reads the whole of `api.messages` (no index has `state`, on purpose): cheap at the
+pilot's volumes, every minute and per replica of the api; watch its time past a few million
+messages.
+
 **Proposed**, for the services that do the work, which do not expose them yet. The panels that read
 them stay empty until then; rename here if their authors choose other names:
 
 | Metric | Type | Labels | Would come from |
 | --- | --- | --- | --- |
 | `libredi_messages_total` | counter | `environment`, `direction`, `state` | worker: each transition into `state` |
-| `libredi_messages_in_state` | gauge | `environment`, `state` | worker: messages in each state now, read from the database |
 | `libredi_message_processing_seconds` | histogram | `environment`, `direction` | worker: from receipt to delivery |
-| `libredi_acknowledgements_overdue` | gauge | `environment` | worker: interchanges whose acknowledgement is late |
 | `libredi_translation_duration_seconds` | histogram | `operation` (`parse`, `validate`, `map`, `render`) | translator |
 | `libredi_mapping_errors_total` | counter | `code` (the codes of the mapping runner) | translator |
 | `libredi_transfers_total` | counter | `protocol`, `direction`, `outcome` | connectors, gateways |
@@ -63,6 +88,14 @@ every alert and the templates of their annotations, and when the alerts on stora
 fire. It downloads promtool from the release of Prometheus, at a pinned version and checksum,
 and needs no Docker. CI runs it when `infra/observability` or the script changes.
 
-Not checked yet: the queries of the dashboards (promtool does not read Grafana files), the import
-into a real Grafana, and the alerts of the services against real series. The stack has no
+`packages/contracts/src/observability-metrics.test.ts`, in `pnpm verify`, checks that every metric
+an alert reads is exported: registered by a service, by a file of a package that a service uses,
+or written by a script of `scripts/`. A rule over a series that nothing writes never fires, and
+`promtool test rules` cannot tell, since its tests write the series. The dashboards may also read
+the metrics of the table "Proposed" above, and a metric of that table that a service exports
+fails the test until it moves to the tables of live metrics.
+
+Not checked yet: the PromQL of the dashboards beyond their metric names (promtool does not read
+Grafana files), the import into a real Grafana, and the alerts of the services against real
+series. The stack has no
 Prometheus or Grafana add-on; running them is a choice of the deployment.

@@ -31,10 +31,10 @@
           "uid": "${datasource}"
         },
         "query": {
-          "query": "label_values(libredi_messages_total, environment)",
+          "query": "label_values(libredi_messages_in_state, environment)",
           "refId": "env"
         },
-        "definition": "label_values(libredi_messages_total, environment)",
+        "definition": "label_values(libredi_messages_in_state, environment)",
         "includeAll": true,
         "multi": true,
         "current": {},
@@ -200,7 +200,7 @@
       },
       "targets": [
         {
-          "expr": "sum(libredi_messages_in_state{state=\"failed\", environment=~\"$environment\"})",
+          "expr": "sum(max by (environment) (libredi_messages_in_state{state=\"failed\", environment=~\"$environment\"}))",
           "legendFormat": "failed",
           "datasource": {
             "type": "prometheus",
@@ -238,7 +238,7 @@
       },
       "targets": [
         {
-          "expr": "sum(libredi_messages_in_state{state=~\"received|parsed|validated|mapped\", environment=~\"$environment\"})",
+          "expr": "sum(max by (environment, state) (libredi_messages_in_state{state=~\"received|parsed|validated|mapped\", environment=~\"$environment\"}))",
           "legendFormat": "in progress",
           "datasource": {
             "type": "prometheus",
@@ -290,8 +290,8 @@
     },
     {
       "type": "stat",
-      "title": "Acknowledgements overdue",
-      "description": "Interchanges whose CONTRL, APERAK or MDN did not come in time.",
+      "title": "Oldest acknowledgement awaited",
+      "description": "How long the oldest interchange delivered to a partner has waited for its CONTRL. The alert LibrediAcknowledgementsOverdue fires past a day.",
       "id": 7,
       "datasource": {
         "type": "prometheus",
@@ -305,6 +305,7 @@
       },
       "fieldConfig": {
         "defaults": {
+          "unit": "s",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -314,7 +315,7 @@
               },
               {
                 "color": "orange",
-                "value": 1
+                "value": 86400
               }
             ]
           }
@@ -330,8 +331,8 @@
       },
       "targets": [
         {
-          "expr": "sum(libredi_acknowledgements_overdue{environment=~\"$environment\"})",
-          "legendFormat": "overdue",
+          "expr": "max(libredi_acknowledgement_oldest_wait_seconds{environment=~\"$environment\"})",
+          "legendFormat": "oldest wait",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"

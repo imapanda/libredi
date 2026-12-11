@@ -1,5 +1,6 @@
 import { PgMessageStore, PgReferences } from "@libredi/db";
-import { consume, type SqlClient } from "@libredi/queue";
+import type { SqlClient } from "@libredi/queue";
+import { readMetricsPort } from "@libredi/service-kit";
 import pg from "pg";
 import { createEventHandler, createPipeline } from "../pipeline/handlers.ts";
 import { EVENTS_QUEUE, eventJobs, MESSAGES_QUEUE, pipelineJobs } from "../pipeline/jobs.ts";
@@ -8,6 +9,7 @@ import type { MessageStore, References } from "../pipeline/ports.ts";
 import { folderArchive } from "./archive.ts";
 import type { WorkerConfig } from "./config.ts";
 import { folderFlows, loadRegistries } from "./flows.ts";
+import { consumeCounted, watchQueues } from "./metrics.ts";
 import { HttpTranslator } from "./translator.ts";
 import { Wakeup } from "./wakeup.ts";
 
@@ -83,7 +85,7 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
     // `concurrency` jobs of the pipeline at a time, one per consumer and connection (ADR 12).
     ...Array.from({ length: config.concurrency }, () =>
       run(MESSAGES_QUEUE, (client, heartbeat) =>
-        consume(client, pipelineJobs, MESSAGES_QUEUE, pipeline, {
+        consumeCounted(client, pipelineJobs, MESSAGES_QUEUE, pipeline, {
           signal: stop.signal,
           batch: config.batch,
           visibilitySeconds: 60,
@@ -94,7 +96,7 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
       ),
     ),
     run(EVENTS_QUEUE, (client, heartbeat) =>
-      consume(client, eventJobs, EVENTS_QUEUE, events, {
+      consumeCounted(client, eventJobs, EVENTS_QUEUE, events, {
         signal: stop.signal,
         batch: config.batch,
         heartbeat,
@@ -103,6 +105,17 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
       }),
     ),
   ]);
+  // The depth and age of the worker's queues, for LibrediQueueStuck: only when metrics are served.
+  const watching =
+    readMetricsPort() === undefined
+      ? Promise.resolve()
+      : watchQueues({
+          connect,
+          queues: [MESSAGES_QUEUE, EVENTS_QUEUE],
+          intervalMs: 30_000,
+          signal: stop.signal,
+          log,
+        });
   // A consumer that fails (the database went away) stops the service: the orchestrator restarts it.
   running.catch((error: unknown) => {
     log({ level: "error", msg: "a consumer stopped", error: String(error) });
@@ -115,6 +128,7 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
     },
     closed: async () => {
       await running.catch(() => undefined);
+      await watching.catch(() => undefined);
       await Promise.all([...wakeups.values()].map((wakeup) => wakeup.close()));
       await Promise.all(clients.map((client) => client.end().catch(() => undefined)));
     },

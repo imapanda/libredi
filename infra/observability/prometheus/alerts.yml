@@ -12,14 +12,25 @@ groups:
           summary: "No replica of {{ $labels.service }} answers"
           description: "Prometheus has not reached any replica of {{ $labels.service }} for 2 minutes."
 
+      # The api counts the messages in the database every minute (services/api/src/metrics.ts);
+      # each of its replicas tells the same figures: their max, never their sum.
       - alert: LibrediMessagesFailed
-        expr: sum by (environment) (libredi_messages_in_state{state="failed"}) > 0
+        expr: max by (environment) (libredi_messages_in_state{state="failed"}) > 0
         for: 5m
         labels:
           severity: warning
         annotations:
           summary: "{{ $value }} failed messages in {{ $labels.environment }}"
           description: "Failed messages wait for a person: read their explanation in the console, fix, and replay."
+
+      - alert: LibrediMessagesStuck
+        expr: max by (environment) (libredi_message_oldest_in_progress_seconds) > 3600
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "A message of {{ $labels.environment }} has been in a step of processing for more than an hour"
+          description: "Nothing moves it on: LibrediServiceDown or LibrediQueueStuck say which service, and its history in the console shows the step."
 
       - alert: LibrediQueueStuck
         expr: max by (queue) (libredi_queue_oldest_message_age_seconds) > 600
@@ -49,14 +60,25 @@ groups:
           summary: "Jobs of type {{ $labels.type }} in {{ $labels.queue }} failed on their last attempt"
           description: "They will not be retried: read the logs of the worker, fix the cause, and replay the messages."
 
+      # A day by default: set the delay that your partners agreed to. A partner that never sends a
+      # CONTRL leaves its messages `delivered`: silence this alert for it (docs/operations.md).
       - alert: LibrediAcknowledgementsOverdue
-        expr: sum by (environment) (libredi_acknowledgements_overdue) > 0
+        expr: max by (environment) (libredi_acknowledgement_oldest_wait_seconds) > 24 * 3600
         for: 15m
         labels:
           severity: warning
         annotations:
-          summary: "Acknowledgements overdue in {{ $labels.environment }}"
-          description: "A partner did not acknowledge an interchange in time (CONTRL, APERAK or MDN)."
+          summary: "An interchange sent in {{ $labels.environment }} has waited more than a day for its acknowledgement"
+          description: "A partner did not send the CONTRL of an interchange delivered to them. The console lists the messages still delivered: ask the partner, or send again."
+
+      - alert: LibrediMessageFiguresStale
+        expr: time() - max(libredi_message_figures_timestamp_seconds) > 600
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The api has not counted the messages for more than 10 minutes"
+          description: "The alerts on failed messages and acknowledgements are blind meanwhile. Read the logs of the api (cannot count the messages for the metrics) and its readiness."
 
       - alert: LibrediServerErrors
         expr: >-
