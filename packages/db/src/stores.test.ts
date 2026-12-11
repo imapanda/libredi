@@ -221,7 +221,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the stores of the services", () => {
           await pool.query(
             `SELECT position::int AS position, reference, message_type, message_version,
                     encode(edifact_sha256, 'hex') AS edifact, encode(canonical_sha256, 'hex') AS canonical
-               FROM api.documents WHERE message_id = $1 ORDER BY position`,
+              FROM api.documents WHERE message_id = $1 ORDER BY position`,
             [id],
           )
         ).rows;
