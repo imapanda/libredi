@@ -153,8 +153,9 @@ Then, in the console:
    has low confidence; once it passes, production uses the flow and its mapping versions are
    frozen.
 
-The worker that processes messages through the flow is in review (#316, #319): until it is merged,
-the files of the flow are received and archived, and the chain runs with `libredi convert`.
+On a Compose installation, the worker also reads the files of the flow from `config/flows`, with
+the id of the flow mapped to its folder in `.env` ([install](install.md#first-partner-over-sftp),
+step 6).
 
 ## 8. Compare with the provider during the pilot
 
