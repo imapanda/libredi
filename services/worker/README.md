@@ -113,7 +113,10 @@ What the render step sends is recorded on the message (`SentInterchange`: refere
 messages). A CONTRL from a partner is a message of its own, with a `contrl.receive` job:
 
 - it is matched with the delivered messages of its environment that wait for one
-  ([`correlate`](../../packages/edifact/README.md), by reference and parties);
+  ([`correlate`](../../packages/edifact/README.md), by reference and parties). Only the
+  interchanges it names are read, in one query on an index of their control references
+  (`api.worker_awaiting_acknowledgement_of`, migration `0017`, #426): the cost of a CONTRL does not
+  grow with the number of messages ever delivered;
 - accepted: the message moves `delivered` → `acknowledged`;
 - rejected, wholly or in part: `delivered` → `failed`, with the partner's reasons in plain words
   (the syntax error codes 0085, the segment and element at fault);

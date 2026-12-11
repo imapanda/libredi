@@ -70,12 +70,17 @@ export class MemoryMessageStore implements MessageStore {
     if (message !== undefined) this.messages.set(id, { ...message, sent });
   }
 
-  async awaitingAcknowledgement(_client: unknown, environment: string): Promise<StoredMessage[]> {
+  async awaitingAcknowledgement(
+    _client: unknown,
+    environment: string,
+    references?: readonly string[],
+  ): Promise<StoredMessage[]> {
     return [...this.messages.values()].filter(
       (message) =>
         message.environment === environment &&
         message.state === "delivered" &&
-        message.sent !== undefined,
+        message.sent !== undefined &&
+        (references === undefined || references.includes(message.sent.reference)),
     );
   }
 

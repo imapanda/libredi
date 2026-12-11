@@ -258,6 +258,65 @@ describe.skipIf(TEST_DATABASE_URL === "")("the stores of the services", () => {
         await as("libredi_worker", (client) => store.awaitingAcknowledgement(client, "test")),
       ).toEqual([]);
     });
+
+    it("finds only the interchanges a CONTRL names, in one query, whatever was delivered before (#426)", async () => {
+      const sent = async (reference: string) => {
+        const id = await message("outbound");
+        await as("libredi_worker", async (client) => {
+          for (const [from, to] of [
+            ["received", "parsed"],
+            ["parsed", "validated"],
+            ["validated", "mapped"],
+            ["mapped", "delivered"],
+          ] as const) {
+            await store.record(client, id, move(from, to));
+          }
+          await store.setSent(client, id, {
+            reference,
+            sender: "9520000000035",
+            recipient: "9520000000011",
+          });
+        });
+        return id;
+      };
+      const named = await sent("IC000951");
+      for (const reference of ["IC000952", "IC000953", "IC000954"]) await sent(reference);
+      const queries: string[] = [];
+      const found = await as("libredi_worker", (client) =>
+        store.awaitingAcknowledgement(
+          {
+            query: (text: string, values?: unknown[]) => {
+              queries.push(text);
+              return client.query(text, values);
+            },
+          } as typeof client,
+          "test",
+          ["IC000951", "IC009999"],
+        ),
+      );
+      expect(found.map((m) => [m.id, m.state, m.sent])).toEqual([
+        [
+          named,
+          "delivered",
+          { reference: "IC000951", sender: "9520000000035", recipient: "9520000000011" },
+        ],
+      ]);
+      expect(queries).toHaveLength(1);
+      // Of another environment, or not delivered any more: not found.
+      expect(
+        await as("libredi_worker", (client) =>
+          store.awaitingAcknowledgement(client, "production", ["IC000951"]),
+        ),
+      ).toEqual([]);
+      await as("libredi_worker", (client) =>
+        store.record(client, named, move("delivered", "acknowledged")),
+      );
+      expect(
+        await as("libredi_worker", (client) =>
+          store.awaitingAcknowledgement(client, "test", ["IC000951"]),
+        ),
+      ).toEqual([]);
+    });
   });
 
   describe("the worker's numbering", () => {

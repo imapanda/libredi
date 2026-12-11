@@ -557,7 +557,12 @@ export function createPipeline(dependencies: PipelineDependencies) {
       return;
     }
     await moved(client, contrlMessage.id, "received", "parsed", { component });
-    const awaiting = await store.awaitingAcknowledgement(client, contrlMessage.environment);
+    // Only the interchanges the CONTRL names (#426): the cost does not grow with the history.
+    const awaiting = await store.awaitingAcknowledgement(
+      client,
+      contrlMessage.environment,
+      reading.acknowledgements.map((acknowledgement) => acknowledgement.reference),
+    );
     const bySent = new Map(awaiting.map((message) => [message.sent as SentInterchange, message]));
     const { correlations } = correlate(reading.acknowledgements, [...bySent.keys()]);
     const problems: string[] = [];

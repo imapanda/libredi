@@ -189,10 +189,55 @@ export class PgMessageStore {
     ]);
   }
 
+  /**
+   * The delivered outbound messages of an environment, with the interchange they sent. With
+   * `references` (what a CONTRL names), only those whose interchange has one of them, in one query
+   * (#426); without, all of them, as the acknowledgement alerts read them.
+   */
   async awaitingAcknowledgement(
     client: SqlClient,
     environment: "test" | "production",
+    references?: readonly string[],
   ): Promise<WorkerMessage[]> {
+    if (references !== undefined) {
+      const rows = (
+        await client.query<{
+          id: string;
+          flow_id: string | null;
+          partner_id: string | null;
+          file_sha256: string;
+          file_name: string | null;
+          since: Date;
+          sender_id: string;
+          sender_qualifier: string;
+          recipient_id: string;
+          recipient_qualifier: string;
+          control_reference: string;
+        }>("SELECT * FROM api.worker_awaiting_acknowledgement_of($1, $2)", [
+          environment,
+          [...new Set(references)],
+        ])
+      ).rows;
+      return rows.map((row) => ({
+        id: row.id,
+        environment,
+        flowId: row.flow_id === null ? "" : String(row.flow_id),
+        state: "delivered",
+        fileSha256: row.file_sha256,
+        since: new Date(row.since),
+        ...(row.file_name === null ? {} : { fileName: row.file_name }),
+        ...(row.partner_id === null ? {} : { partner: String(row.partner_id) }),
+        sent: {
+          reference: row.control_reference,
+          sender: row.sender_id,
+          recipient: row.recipient_id,
+          ...(row.sender_qualifier === "" ? {} : { senderQualifier: row.sender_qualifier }),
+          ...(row.recipient_qualifier === ""
+            ? {}
+            : { recipientQualifier: row.recipient_qualifier }),
+        },
+      }));
+    }
     const rows = (
       await client.query<{
         id: string;
