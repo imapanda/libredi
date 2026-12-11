@@ -35,8 +35,9 @@ envelope, which is checked without a registry). `expected` and `found` are short
   the consequences, such as every segment that is missing after the cut; the report says it is not
   `complete`. A missing composite is one issue, not one for each of its components.
 - **The text of the file is quoted with care.** A reference or a count taken from the file is cut
-  after 32 characters and its control characters are shown as `?`, so that a message can be put in
-  a log as it is.
+  after 32 characters and its control characters are shown as `?`. A message with such values is
+  shown in the console and kept with the message; log lines from `info` up and alerts carry only
+  its code and position ([ADR 14](adr/0014-what-errors-logs-and-alerts-quote.md)).
 - `formatIssue(issue)` writes an issue as a block for a terminal or a log.
 - **A partner can change the severity of a code**, for one flow, or drop it: see
   [Partner overrides](partner-overrides.md). The codes under File integrity cannot be changed.

@@ -58,6 +58,11 @@ A span that fails says the same, `RangeError` or `MappingError TIMEOUT`, because
 collector. Do the same in new code: `logger.error("...", errorFields(error))`, and the text only
 through `logger.debug("...", errorDetails(error))`.
 
+**Logs are customer data**, at every level ([ADR 14](adr/0014-what-errors-logs-and-alerts-quote.md)):
+Compose rotates the logs of each container by size (at most 5 files of 20 MB), and a collector, if
+there is one, keeps them no longer than the messages. The alerts follow the same rule as the logs:
+the code of an error and a link to the console, never its text.
+
 ## Metrics
 
 Prometheus text format, on a port **of its own**: set `METRICS_PORT` (for example `9464`) and
