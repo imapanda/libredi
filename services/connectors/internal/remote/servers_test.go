@@ -25,6 +25,7 @@ import (
 	"github.com/spf13/afero"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/imapanda/libredi/services/connectors/internal/config"
 	"github.com/imapanda/libredi/services/connectors/internal/secret"
 )
 
@@ -104,7 +105,7 @@ func startSFTP(t *testing.T) (SFTPConfig, *faults) {
 	port := ln.Addr().(*net.TCPAddr).Port
 	return SFTPConfig{
 		Host: "127.0.0.1", Port: port, User: "edi", Password: secret.Ref{Env: "TEST_PASSWORD"},
-		HostKeyFingerprint: ssh.FingerprintSHA256(signer.PublicKey()), Timeout: 5 * time.Second,
+		HostKeyFingerprint: ssh.FingerprintSHA256(signer.PublicKey()), Timeout: config.Duration(5 * time.Second),
 	}, f
 }
 
@@ -191,6 +192,6 @@ func startFTPS(t *testing.T) (FTPConfig, afero.Fs) {
 	p, _ := strconv.Atoi(port)
 	return FTPConfig{
 		Host: "127.0.0.1", Port: p, User: "edi", Password: secret.Ref{Env: "TEST_PASSWORD"}, CAFile: caFile,
-		Timeout: 5 * time.Second,
+		Timeout: config.Duration(5 * time.Second),
 	}, fs
 }

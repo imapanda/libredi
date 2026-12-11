@@ -80,7 +80,8 @@ optionally a `partner` id passed to the intake.
 | `smtp` | no | to `to`, with `subject`, as an attachment or as the body (`body`, below) |
 | `webhook` | no (inbound webhooks go through the api) | signed POST |
 
-Durations are strings such as `"30s"` or `"2m"`.
+Durations are strings such as `"30s"` or `"2m"`, the `timeout` of a transport section too (an
+integer is still read as nanoseconds, as earlier versions wrote it).
 
 ## Files in
 
@@ -268,5 +269,3 @@ others back to the queue for another replica, then stops its HTTP server: within
 ## Not there yet
 
 - S3 archives: the Go side reads and writes the filesystem layout only.
-- The `timeout` fields of the transport sections are integer nanoseconds, unlike the
-  top-level durations.

@@ -19,6 +19,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/imapanda/libredi/services/connectors/internal/certcheck"
+	"github.com/imapanda/libredi/services/connectors/internal/config"
 	"github.com/imapanda/libredi/services/connectors/internal/egress"
 	"github.com/imapanda/libredi/services/connectors/internal/email"
 	"github.com/imapanda/libredi/services/connectors/internal/remote"
@@ -197,7 +198,7 @@ func (t *Tester) ftp(r *run, req Request) error {
 		return err
 	}
 	if d, ok := r.ctx.Deadline(); ok {
-		cfg.Timeout = time.Until(d)
+		cfg.Timeout = config.Duration(time.Until(d))
 	}
 	dial, err := cfg.Dialer(t.Getenv)
 	if err != nil {
