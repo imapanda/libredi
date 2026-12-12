@@ -112,7 +112,7 @@ The limits, each set in `.env` (empty: the default). A refused request gets a pr
 | `LIBREDI_PROXY_BODY_TIMEOUT` | `30s` | Sending the whole request: 50 MiB needs about 14 Mbit/s |
 | `LIBREDI_PROXY_WRITE_TIMEOUT` | `3m` | Answering, including a client that reads slowly |
 | `LIBREDI_PROXY_IDLE_TIMEOUT` | `2m` | An idle keep-alive connection |
-| `LIBREDI_PROXY_API_MAX_BODY` | `50MiB` | A body for `/api` (413 beyond); `/mcp` takes 1 MiB, the console 64 KiB |
+| `LIBREDI_PROXY_API_MAX_BODY` | `50MiB` | A body for `/api` (413 beyond); `/mcp` takes 1.5 MiB (a sample of 1 MiB as base64), the console 64 KiB |
 | `LIBREDI_API_REQUESTS_PER_MINUTE` | `1200` | Requests to the api per client address, failed ones included. The address is the one the proxy or the MCP server forwards (`X-Forwarded-For`), believed only from them: `LIBREDI_TRUSTED_FORWARDERS` of the api, `proxy,proxy-tls,mcp` in `compose.yaml` |
 | `LIBREDI_API_REQUESTS_PER_MINUTE_PER_TOKEN` | `1200` | Requests per API token, whichever addresses they come from |
 | `LIBREDI_API_HEADERS_TIMEOUT_MS` | `10000` | Sending the headers to the api |

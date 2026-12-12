@@ -22,6 +22,9 @@ export const CONTRL_ERROR_CODES: Readonly<Partial<Record<IssueCode, string>>> = 
   UNT_COUNT_MISMATCH: "29",
   UNE_COUNT_MISMATCH: "29",
   UNZ_COUNT_MISMATCH: "29",
+  // Lower level empty: an interchange or a group without messages.
+  EMPTY_INTERCHANGE: "32",
+  EMPTY_GROUP: "32",
   UNSUPPORTED_SYNTAX_VERSION: "2",
   UNSUPPORTED_CHARSET: "2",
   MISSING_MANDATORY_ELEMENT: "13",
