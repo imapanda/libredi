@@ -555,6 +555,8 @@ export const en = {
   "firstRun.message.title": "A test message",
   "firstRun.message.text":
     "Send the example file to the intake of the test environment, then open the message to see what happened to it, or why it failed.",
+  "firstRun.message.noExample":
+    "This flow was not made from an example here: send it a file of the partner from its endpoint, or make a flow from an example above.",
   "firstRun.message.send": "Send the example file {file}",
   "firstRun.message.for": "For the partner {partner}.",
   "firstRun.message.sent": "The file {file} was sent.",

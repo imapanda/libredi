@@ -110,15 +110,16 @@ describe("the first-run guide", () => {
         identifiers,
       })),
     ).toEqual([
-      {
-        environment: "test",
-        name: "Retailer",
-        identifiers: [{ scheme: "gln", qualifier: "14", value: "9520000000011" }],
-      },
+      // Production first: a refusal there comes while the form is still open to try again.
       {
         environment: "production",
         name: "Retailer",
         identifiers: [{ scheme: "gln", qualifier: "14", value: "9520000000028" }],
+      },
+      {
+        environment: "test",
+        name: "Retailer",
+        identifiers: [{ scheme: "gln", qualifier: "14", value: "9520000000011" }],
       },
     ]);
     const next = await step("An endpoint");
@@ -253,6 +254,20 @@ describe("the first-run guide", () => {
     // The step is done, from the data: a message exists in test.
     const heading = await step("A test message");
     await waitFor(() => expect(heading.closest("li")?.textContent).toContain("Done"));
+  });
+
+  it("sends no example file to a flow that was not made from an example, and says why", async () => {
+    const api = fakeApi();
+    seedPartner(api);
+    seedEndpoint(api);
+    seedFlow(api);
+    const custom = api.config.flows[0];
+    if (custom !== undefined) custom.name = "Invoices of a bakery";
+    await open(api);
+    await step("A test message");
+    expect(await screen.findByText(/^This flow was not made from an example here/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Send the example file/ })).toBeNull();
+    expect(api.config.intakes).toEqual([]);
   });
 
   it("links the promotion to the flow of the guide", async () => {

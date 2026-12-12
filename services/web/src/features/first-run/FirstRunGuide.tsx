@@ -110,7 +110,8 @@ function GuideBody({
   });
 
   const headings = useRef<(HTMLHeadingElement | null)[]>([]);
-  const focusNext = useRef(false);
+  // The step that was current when an action succeeded: the focus moves once another one is.
+  const focusFrom = useRef<number | null>(null);
   const queries = [partners, endpoints, flows, messages, ...(production ? [productionFlows] : [])];
   const failed = queries.find((query) => query.isError);
   const loading = queries.some((query) => query.isPending);
@@ -134,13 +135,18 @@ function GuideBody({
 
   // After an action succeeds, the focus goes to the heading of the step that is now current.
   useEffect(() => {
-    if (!focusNext.current || loading) return;
-    focusNext.current = false;
+    if (focusFrom.current === null || loading || current === focusFrom.current) return;
+    focusFrom.current = null;
     if (current >= 0) headings.current[current]?.focus();
     else headingRef.current?.focus();
   }, [current, loading, headingRef]);
   const progressed = () => {
-    focusNext.current = true;
+    const from = current;
+    focusFrom.current = from;
+    // Not later than this: a change that a refetch brings much later must not take the focus.
+    setTimeout(() => {
+      if (focusFrom.current === from) focusFrom.current = null;
+    }, 5000);
   };
 
   const testPartners = partners.data?.items ?? [];
@@ -149,8 +155,8 @@ function GuideBody({
   const target: Flow | undefined =
     testFlows.find((flow) => EXAMPLES.some((example) => example.flowName === flow.name)) ??
     testFlows[0];
-  const targetExample =
-    EXAMPLES.find((example) => example.flowName === target?.name) ?? (EXAMPLES[0] as ExampleFlow);
+  // A flow that did not come from an example has no file of ours to send.
+  const targetExample = EXAMPLES.find((example) => example.flowName === target?.name);
 
   const heading = (index: number, key: Parameters<typeof t>[0]) => (
     <h3
@@ -271,21 +277,27 @@ function PartnerStep({
   const save = useMutation({
     mutationFn: async () => {
       setStatus("");
-      const created = await api.createPartner({
-        params: { environment: "test" },
-        body: { name: name.trim(), identifiers: [test] },
-      });
+      const named = name.trim();
+      // A partner of that name already made (by an earlier try) is kept, not made twice.
+      const ensure = async (environment: "test" | "production", identifier: Identifier) =>
+        (await api.listPartners({ params: { environment } })).items.find(
+          (partner) => partner.name === named,
+        ) ??
+        (await api.createPartner({
+          params: { environment },
+          body: { name: named, identifiers: [identifier] },
+        }));
+      // Production first: the test partner marks the step done and closes the form, so a refusal
+      // in production must come while the form is still there to try again.
+      if (alsoProduction) await ensure("production", live);
+      const created = await ensure("test", test);
       onProgress();
       await queryClient.invalidateQueries({ queryKey: ["partners"] });
-      setStatus(t("firstRun.partner.createdTest", { name: created.name }));
-      if (alsoProduction) {
-        await api.createPartner({
-          params: { environment: "production" },
-          body: { name: name.trim(), identifiers: [live] },
-        });
-        await queryClient.invalidateQueries({ queryKey: ["partners"] });
-        setStatus(t("firstRun.partner.createdBoth", { name: created.name }));
-      }
+      setStatus(
+        t(alsoProduction ? "firstRun.partner.createdBoth" : "firstRun.partner.createdTest", {
+          name: created.name,
+        }),
+      );
     },
   });
 
@@ -354,7 +366,7 @@ function PartnerStep({
         </p>
       )}
       {state === "current" && (
-        <form onSubmit={submit} aria-label={t("firstRun.partner.title")}>
+        <form onSubmit={submit}>
           <label htmlFor={`${id}-name`}>{t("partners.column.name")}</label>
           <input
             id={`${id}-name`}
@@ -507,7 +519,6 @@ function FlowStep({
       )}
       {state === "current" && (
         <form
-          aria-label={t("firstRun.flow.title")}
           onSubmit={(event) => {
             event.preventDefault();
             create.mutate();
@@ -574,7 +585,7 @@ function MessageStep({
 }: {
   state: StepState;
   flow: Flow | undefined;
-  example: ExampleFlow;
+  example: ExampleFlow | undefined;
   partner: Partner | undefined;
   firstMessageId: string | undefined;
   onProgress: () => void;
@@ -584,23 +595,30 @@ function MessageStep({
   const queryClient = useQueryClient();
   const [status, setStatus] = useState("");
   const [sent, setSent] = useState<string | undefined>();
+  // One key per intake, kept until it succeeds: a click again after a lost answer is the same
+  // intake, not a second message. Another flow or example is another intake.
+  const key = useRef<string | null>(null);
+  useEffect(() => {
+    key.current = null;
+  }, [flow?.id, example?.flowName]);
 
   const send = useMutation({
-    mutationFn: (key: string) =>
+    mutationFn: ({ key: idempotencyKey, file }: { key: string; file: ExampleFlow["fixture"] }) =>
       api.receiveMessage({
         query: {
           environment: "test",
           ...(flow === undefined ? {} : { partnerId: flow.partnerId }),
-          fileName: example.fixture.fileName,
+          fileName: file.fileName,
         },
-        headers: { "Idempotency-Key": key },
-        body: new TextEncoder().encode(example.fixture.text),
+        headers: { "Idempotency-Key": idempotencyKey },
+        body: new TextEncoder().encode(file.text),
       }),
-    onSuccess: async (message) => {
+    onSuccess: async (message, { file }) => {
+      key.current = null;
       onProgress();
       setSent(message.id);
       await queryClient.invalidateQueries({ queryKey: ["messages"] });
-      setStatus(t("firstRun.message.sent", { file: example.fixture.fileName }));
+      setStatus(t("firstRun.message.sent", { file: file.fileName }));
     },
   });
   const messageId = sent ?? firstMessageId;
@@ -608,15 +626,18 @@ function MessageStep({
   return (
     <>
       <p>{t("firstRun.message.text")}</p>
-      {state === "current" && (
+      {state === "current" && example === undefined && (
+        <p className="hint">{t("firstRun.message.noExample")}</p>
+      )}
+      {state === "current" && example !== undefined && (
         <p>
           <button
             type="button"
             disabled={send.isPending || flow === undefined}
             onClick={() => {
               setStatus("");
-              // One key per click: a retry of this click would be the same intake.
-              send.mutate(newKey());
+              key.current ??= newKey();
+              send.mutate({ key: key.current, file: example.fixture });
             }}
           >
             {t("firstRun.message.send", { file: example.fixture.fileName })}

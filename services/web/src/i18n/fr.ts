@@ -571,6 +571,8 @@ export const fr: Messages = {
   "firstRun.message.title": "Un message de test",
   "firstRun.message.text":
     "Envoyez le fichier d’exemple à la réception de l’environnement de test, puis ouvrez le message pour voir ce qui lui est arrivé, ou pourquoi il a échoué.",
+  "firstRun.message.noExample":
+    "Ce flux n’a pas été créé à partir d’un exemple ici : envoyez-lui un fichier du partenaire par son point d’accès, ou créez un flux à partir d’un exemple ci-dessus.",
   "firstRun.message.send": "Envoyer le fichier d’exemple {file}",
   "firstRun.message.for": "Pour le partenaire {partner}.",
   "firstRun.message.sent": "Le fichier {file} a été envoyé.",
