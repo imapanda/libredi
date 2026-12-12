@@ -65,6 +65,7 @@ async function receive(bytes: Uint8Array, withAcknowledgements = true): Promise<
     flowId: "distributor-orders",
     state: "received",
     fileSha256,
+    partner: "1",
   });
   await sendJob(db, pipelineJobs, MESSAGES_QUEUE, {
     type: "message.parse",
@@ -110,6 +111,8 @@ beforeEach(async () => {
   await createQueue(db, DELIVER_QUEUE);
   archive = new MemoryArchive();
   store = new MemoryMessageStore();
+  // The UNB sender of the distributor's interchanges.
+  store.identifiers.set("1", [{ qualifier: "14", value: "9520000000011" }]);
 }, 20_000);
 afterEach(() => db.close());
 
@@ -142,6 +145,26 @@ describe("the CONTRL the worker sends back", () => {
     const [first] = await contrls();
     expect(first?.reading.acknowledgements[0]?.outcome).not.toBe("accepted");
     expect(JSON.stringify(first?.reading.acknowledgements[0])).toContain('"29"');
+  });
+
+  it("sends no CONTRL for an interchange that is not from the partner of its endpoint", async () => {
+    // The partner of the endpoint is not the company the interchange names as its sender.
+    store.identifiers.set("1", [{ qualifier: "14", value: "9520000000059" }]);
+    const id = await receive(new Uint8Array(await read(ASKS)));
+    expect(await contrls()).toEqual([]);
+    expect(store.transitions.get(id)?.map((t) => `${t.from}>${t.to}`)).toEqual(["received>failed"]);
+    expect(store.transitions.get(id)?.[0]?.error?.code).toBe("SENDER_NOT_PARTNER");
+  });
+
+  it("sends no CONTRL either for a damaged file from another sender", async () => {
+    store.identifiers.set("1", [{ qualifier: "14", value: "9520000000059" }]);
+    // The same envelope fault as above, which alone would get a rejecting CONTRL.
+    const damaged = new TextDecoder()
+      .decode(await read(ASKS))
+      .replace(/UNT\+(\d+)\+1'/, (_all, n) => `UNT+${Number(n) + 2}+1'`);
+    const id = await receive(new TextEncoder().encode(damaged));
+    expect(await contrls()).toEqual([]);
+    expect(store.transitions.get(id)?.[0]?.error?.code).toBe("SENDER_NOT_PARTNER");
   });
 
   it("sends nothing to an interchange that does not ask, nor for a flow without an acknowledgement endpoint", async () => {
