@@ -5,6 +5,8 @@
 #
 #   scripts/test-install.sh                       installs this checkout, building its images
 #   scripts/test-install.sh --version vX.Y.Z      installs that release with its published images
+#   scripts/test-install.sh --images <tag>        installs this checkout with the published images
+#                                                 of that tag (edge, sha-<commit>)
 #
 # It installs, checks that the stack is healthy and that the first admin token works, runs the
 # install again and checks that nothing changed (.env, the token), checks that a dry run changes
@@ -18,15 +20,18 @@ DIND_IMAGE=docker:29.10.2-dind@sha256:4dda1d83098d4c558ba4699e172b396c85b8c1f93e
 root=$(cd "$(dirname "$0")/.." && pwd)
 vm=libredi-test-install-$$
 version=""
+images=""
+usage="usage: scripts/test-install.sh [--version vX.Y.Z | --images <tag>]"
 
 case "${1:-}" in
   "") ;;
-  --version) version=${2:?usage: scripts/test-install.sh [--version vX.Y.Z]} ;;
-  *) echo "usage: scripts/test-install.sh [--version vX.Y.Z]" >&2; exit 2 ;;
+  --version) version=${2:?$usage} ;;
+  --images) images=${2:?$usage} ;;
+  *) echo "$usage" >&2; exit 2 ;;
 esac
-# It goes into a command line of the test machine: letters, digits, '.' and '-' only.
-case "$version" in
-  *[!0-9A-Za-z.-]* | -*) echo "test-install: '$version' is not a version" >&2; exit 2 ;;
+# They go into a command line of the test machine: letters, digits, '.', '_' and '-' only.
+case "$version$images" in
+  *[!0-9A-Za-z._-]* | -*) echo "test-install: '$version$images' is not a version or a tag" >&2; exit 2 ;;
 esac
 
 fail() {
@@ -71,6 +76,8 @@ fi
 
 if [ -n "$version" ]; then
   options="--version $version --dir /root/libredi --port 8080"
+elif [ -n "$images" ]; then
+  options="--source /src --images $images --dir /root/libredi --port 8080"
 else
   options="--source /src --build --dir /root/libredi --port 8080"
 fi
