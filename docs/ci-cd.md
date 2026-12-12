@@ -113,6 +113,12 @@ the whole chain with fictitious data, about twelve minutes, too long for each pu
 - **#452**: the two flows are created through the api; the flow of orders is promoted to
   production, which runs its promoted mapping version only while test runs a new draft, and the
   new version once it is promoted too (`e2e/promotion.sh`).
+- **Three connectors replicas** (`E2E_REPLICAS=60`, `e2e/replicas.sh`, #109): a burst of 60
+  orders dropped at once in the partner's folder, which three replicas of the connectors poll under
+  their leases. Each order must be one message and one CSV, and the replicas' own counters, added
+  up, must count each file received once and delivered once: a file two replicas polled would be
+  counted twice, though the api records it once. PostgreSQL's advisory locks are sampled meanwhile:
+  none held by two sessions, and the leases moved between replicas.
 - **The restore drill** (`E2E_DRILL`, on unless unticked by hand): an encrypted, signed backup,
   every volume destroyed, a restore, the same data row for row and the same archive byte for byte,
   then a new order and despatch through the restored stack ([backup](backup.md#the-restore-drill)).
@@ -256,6 +262,10 @@ token are readable by their owner only, and that no password or token of `.env` 
   images, as a user installs it; a step of the [release checklist](release-checklist.md).
 - **By hand with images** (`edge`, `sha-<commit>`): this commit's files with the published images
   of that tag, to try the images of `main` on a fresh machine before a release.
+- **By hand with `upgrade_from`** (a tag of images): an upgrade test instead. It installs those
+  images, adds a partner, then runs `install.sh --upgrade` to the images of `images` (or to this
+  commit, built), and checks that the partner is still there, that a backup was taken, and that
+  the upgrade completed. The upgrade drill of [upgrades](upgrades.md) covers more data.
 
 The unit test of the script (`packages/service-kit/src/install.script.test.ts`, with stand-ins for
 `docker` and `curl`) runs in **Workspace** on every pull request: options, prerequisites, dry run,

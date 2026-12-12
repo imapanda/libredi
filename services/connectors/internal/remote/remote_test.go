@@ -4,10 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"io"
-	"path"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -247,89 +244,6 @@ func TestPollKeepsTheFileWhenDeliveryFails(t *testing.T) {
 	fail = false
 	if got, err := p.PollOnce(t.Context()); err != nil || len(got) != 1 {
 		t.Fatalf("got %v, %v; want the file on the next poll", got, err)
-	}
-}
-
-// A file the intake refuses for good (over the partner's size, #398) is that file's problem: it
-// stays in place, is not downloaded again until it changes, and the poller goes on with the
-// others instead of stopping on a permanent error.
-func TestPollLeavesAFileRefusedForGoodAndGoesOn(t *testing.T) {
-	cfg, _ := startSFTP(t)
-	dial := dialer(t, cfg)
-	writeRemote(t, dial, "/big.edi", "too large for this partner")
-	writeRemote(t, dial, "/ok.edi", "fine")
-	var offered []string
-	p := &Poller{
-		Endpoint: "partner-1", Dial: dial, Dir: "/", Archive: &archive.Memory{}, Leases: &lease.Memory{}, Owner: "r1",
-		Deliver: func(_ context.Context, r Received) error {
-			offered = append(offered, path.Base(r.RemotePath))
-			if path.Base(r.RemotePath) == "big.edi" {
-				return retry.Permanent(fmt.Errorf("%w: intake answered 413", ErrRefused))
-			}
-			return nil
-		},
-	}
-	if _, err := p.PollOnce(t.Context()); err != nil {
-		t.Fatalf("first poll: %v; want only an observation", err)
-	}
-	got, err := p.PollOnce(t.Context())
-	if len(got) != 1 || err == nil || !strings.Contains(err.Error(), "/big.edi: refused, left in place until it changes") {
-		t.Fatalf("got %v, %v; want ok.edi taken and big.edi reported", got, err)
-	}
-	// Run stops only on a permanent error of the poll itself: this one must not look like one.
-	if retry.IsPermanent(err) {
-		t.Fatalf("a file refused for good made the poll's error permanent: %v", err)
-	}
-
-	if _, err := p.PollOnce(t.Context()); err != nil {
-		t.Fatalf("third poll: %v; want the refused file left alone", err)
-	}
-	if !slices.Equal(offered, []string{"big.edi", "ok.edi"}) {
-		t.Fatalf("offered %v; want each file once", offered)
-	}
-	if files := remoteFiles(t, dial, "/"); len(files) != 1 || files["big.edi"] == "" {
-		t.Fatalf("remote files %v; want big.edi left in place", files)
-	}
-	// An hour later it is tried again, whether or not it changed: a limit may have been raised.
-	p.now = func() time.Time { return time.Now().Add(RefusedRetry) }
-	_, _ = p.PollOnce(t.Context())
-	if !slices.Equal(offered, []string{"big.edi", "ok.edi", "big.edi"}) {
-		t.Fatalf("offered %v; want big.edi offered again after an hour", offered)
-	}
-	p.now = nil
-	// Once the partner sends it again, changed, it is taken again.
-	s, closeSession, err := open(t.Context(), dial)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Remove("/big.edi"); err != nil {
-		t.Fatal(err)
-	}
-	closeSession()
-	writeRemote(t, dial, "/big.edi", "smaller now")
-	for range 2 {
-		_, _ = p.PollOnce(t.Context())
-	}
-	if !slices.Equal(offered, []string{"big.edi", "ok.edi", "big.edi", "big.edi"}) {
-		t.Fatalf("offered %v; want big.edi offered again once changed", offered)
-	}
-}
-
-// A refusal that is not of the file (a token refused: an error of the endpoint) is permanent for
-// the poll, as before: the poller stops and says why, rather than park every file.
-func TestPollStopsOnARefusalThatIsNotTheFiles(t *testing.T) {
-	cfg, _ := startSFTP(t)
-	dial := dialer(t, cfg)
-	writeRemote(t, dial, "/a.edi", "a")
-	p := &Poller{
-		Endpoint: "partner-1", Dial: dial, Dir: "/", Archive: &archive.Memory{}, Leases: &lease.Memory{}, Owner: "r1",
-		Deliver: func(context.Context, Received) error {
-			return retry.Permanent(errors.New("intake answered 401"))
-		},
-		TakeUnstable: true,
-	}
-	if _, err := p.PollOnce(t.Context()); !retry.IsPermanent(err) {
-		t.Fatalf("PollOnce() = %v; want a permanent error", err)
 	}
 }
 

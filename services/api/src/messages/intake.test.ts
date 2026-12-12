@@ -916,6 +916,8 @@ describe("ids, cursors and uploads (#469)", () => {
         url,
         headers: {
           authorization: `Bearer ${operator}`,
+          // A replay needs its key (#439); a file sent does not.
+          ...(url.endsWith("/replay") ? { "idempotency-key": "replay-1" } : {}),
           ...(payload instanceof Uint8Array ? { "content-type": "application/octet-stream" } : {}),
         },
         ...(payload === undefined

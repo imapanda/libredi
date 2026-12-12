@@ -11,7 +11,8 @@ messages, with every difference understood. This page says what "long enough", "
 "understood" mean, how [`libredi compare`](../packages/cli/README.md#libredi-compare) checks it,
 and what is done with a difference.
 
-The real messages, the files of both sides and the reports stay in the private pilot environment
+How to set the pilot up and run it day to day is in the [shadow pilot](pilot.md) kit. The real
+messages, the files of both sides and the reports stay in the private pilot environment
 ([#160](https://github.com/imapanda/libredi/issues/160)): never on GitHub, never on a shared
 server. What reaches GitHub is counts and decisions, without a partner name, a number or a value
 taken from a real message.
@@ -48,7 +49,14 @@ echo $?   # 0: identical; 1: differences; 2, 3 or 4: the check itself did not ru
   own way: the order, invoice or despatch number. A file with no reference, or with the reference
   of another, is reported as not readable and counts as a difference.
 - **Normalization.** The byte order mark, the line endings, the padding, the decimal mark and the
-  zeros that do not count are never differences. Anything else is.
+  zeros that do not count are never differences. Anything else is, and one exception: a number
+  written with the other decimal mark where it may also be a thousands separator (`1.500` in a
+  format with a decimal comma) is not read as a number, so `1.500` against `1,500` is a
+  difference, with its reason in the report: it goes in the log like any other (#536).
+- **Nothing compared is not a clean day.** Links to files are followed; subfolders and hidden
+  entries are listed as not compared. Two folders with no file to compare end with status 1
+  ("Nothing was compared"); a day without traffic is compared with `--allow-empty`, and its
+  report says so (#535).
 - **`--sort` and `--ignore` are rules of the pilot**, written once per flow in the private log with
   their reason ("the provider numbers lines from 0", "the creation time differs by nature"), and
   reviewed at the end. A column ignored without a written reason fails criterion 5.
