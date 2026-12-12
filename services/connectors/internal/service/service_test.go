@@ -621,6 +621,10 @@ func TestNewSecretStore(t *testing.T) {
 		t.Fatalf("store: %v, %v", s, err)
 	}
 	closer()
+	// The environment of each endpoint id, as the configuration gives it (#578).
+	if len(s.Environments) == 0 {
+		t.Errorf("no environments: %v", s.Environments)
+	}
 	// With the api's public key: it must be the current key's, checked at start-up.
 	ring, _ := secret.ParseKeyring(key)
 	if s, closer, err := NewSecretStore(t.Context(), stored, env(key, ring.PublicKey())); err != nil || s == nil {

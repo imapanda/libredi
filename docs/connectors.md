@@ -108,7 +108,10 @@ configuration, the endpoint names it with `{"stored": "<field>"}` where it would
 
 - The field (`password`, `privateKey`, `secret`) is the one the console stored, and the
   secret is the one sealed for this endpoint id in its environment: a value copied to another
-  endpoint, field or environment does not open.
+  endpoint, field or environment does not open. The endpoint of the api behind the `id` must
+  serve the environment of the endpoint that names it (#578): a test endpoint copied from a
+  production one, `id` included, stops the start-up, naming the endpoint, the id and both
+  environments (`OTHER_ENVIRONMENT`), rather than send production's credential to the test host.
   Any stored field of the endpoint may fill any of its secret settings: what binds a secret is
   its endpoint, and so its destination.
 - Only endpoints may have one. `database`, `intake.token` and `sftpGateway.password` stay `env` or
