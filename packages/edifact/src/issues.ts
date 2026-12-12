@@ -189,7 +189,7 @@ export const ISSUE_CATALOGUE = {
     meaning:
       "An interchange holds no message and no group between its UNB and UNZ: what ISO 9735 calls a lower level that is empty. The position is its UNZ.",
     message: "The interchange holds no message and no group.",
-    hint: "Send an interchange only with the messages it carries; a test of the link is sent with a message too.",
+    hint: "Send an interchange only with the messages it carries.",
     example: {},
   },
   EMPTY_GROUP: {
