@@ -452,7 +452,7 @@ func (s *Service) addEndpoint(e Endpoint, getenv func(string) string, in *intake
 			}
 			// Streamed from the archive, signed then sent: never held whole. A file the archive
 			// does not have fails at once (s.open's error is permanent).
-			_, err := snd.SendFrom(ctx, d.MessageID, contentType, func() (io.ReadCloser, error) { return s.open(ctx, d.Ref) })
+			_, err := snd.SendFrom(ctx, deliveryKey(d), contentType, func() (io.ReadCloser, error) { return s.open(ctx, d.Ref) })
 			return err
 		}
 	}
@@ -508,7 +508,7 @@ func (c corruptedIsPermanent) Read(p []byte) (int, error) {
 // the body of the mail (an alert, whose text the worker archived under the subject's
 // name); a file that is not text is refused, without a retry.
 func (s *Service) mail(ctx context.Context, e SMTPEndpoint, d Delivery) (email.Mail, error) {
-	m := email.Mail{To: e.To, Subject: e.Subject, MessageID: d.MessageID + "@connectors.libredi"}
+	m := email.Mail{To: e.To, Subject: e.Subject, MessageID: deliveryKey(d) + "@connectors.libredi"}
 	if e.Body != BodyInlineText {
 		if m.Subject == "" {
 			m.Subject = d.FileName
@@ -534,8 +534,23 @@ func (s *Service) mail(ctx context.Context, e SMTPEndpoint, d Delivery) (email.M
 	return m, err
 }
 
-// writeFolder writes into an ERP drop folder. A retry that finds the same bytes already
-// there (in the folder or already moved to its done folder) counts as delivered.
+// deliveryKey names one delivery: the same on every retry of it, and another for each file
+// a message delivers, to each endpoint (#424: a message can deliver a header file and a
+// lines file to one ERP). It is the Idempotency-Key of a webhook and the left part of a
+// mail's Message-ID, so a receiver that drops a call it already had drops only a retry.
+// Each field is prefixed with its length: no field can run into the next.
+func deliveryKey(d Delivery) string {
+	h := sha256.New()
+	for _, field := range []string{d.MessageID, d.Endpoint, d.FileName, d.Ref} {
+		_, _ = fmt.Fprintf(h, "%d:%s;", len(field), field)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// writeFolder writes into an ERP drop folder. A retry that finds the same bytes in the
+// folder counts as delivered, once the marker that announces them is there too in the
+// marker mode (#425: the first try may have stopped between the file and its marker). Only
+// the folder is looked at: a file the ERP has already taken away is written again.
 func (s *Service) writeFolder(ctx context.Context, folder dropfolder.Config, d Delivery) error {
 	body, err := s.open(ctx, d.Ref)
 	if err != nil {
@@ -551,7 +566,7 @@ func (s *Service) writeFolder(ctx context.Context, folder dropfolder.Config, d D
 	case checkErr != nil:
 		return errors.Join(err, checkErr) // tried again: the file could not be read
 	case same:
-		return nil
+		return dropfolder.WriteMarker(ctx, folder, d.FileName)
 	}
 	return retry.Permanent(err) // another file under that name: a person must look
 }
@@ -690,7 +705,8 @@ func (s *Service) Run(ctx context.Context, grace time.Duration) {
 	<-ctx.Done()
 	if s.consumer != nil {
 		report := s.consumer.Stop(grace)
-		s.log.Info("jobs stopped", "finished", report.Finished, "released", report.Released)
+		s.log.Info("jobs stopped", "finished", report.Finished, "released", report.Released,
+			"completing", report.Completing)
 	}
 	wg.Wait()
 	s.Close()

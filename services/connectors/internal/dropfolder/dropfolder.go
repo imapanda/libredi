@@ -122,6 +122,30 @@ func Write(ctx context.Context, c Config, name string, r io.Reader) error {
 	return nil
 }
 
+// WriteMarker creates the marker of name in the marker mode, when it is not there yet, and
+// does nothing in the stable mode. It completes a Write that stopped between the file and
+// its marker.
+func WriteMarker(ctx context.Context, c Config, name string) error {
+	if err := c.Validate(); err != nil {
+		return err
+	}
+	if c.Pickup != PickupMarker {
+		return nil
+	}
+	if err := CheckName(name); err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(c.Dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	if err := publish(ctx, root, name+c.MarkerSuffix, strings.NewReader("")); !errors.Is(err, ErrExists) {
+		return err
+	}
+	return nil
+}
+
 func publish(ctx context.Context, root *os.Root, name string, r io.Reader) error {
 	random := make([]byte, 8)
 	_, _ = rand.Read(random)
