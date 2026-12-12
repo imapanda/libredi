@@ -362,7 +362,7 @@ them for the last hour (`libredi_postgres_duplicate_interchanges_last_hour`), wh
 - **A partner whose control references start again** (a new system, a counter reset): its new
   orders are refused as duplicates of old ones. In the console (*Messages*, state `duplicate`),
   compare each with its original; replay those that are new, and ask the partner to number its
-  interchanges on from where it was.
+  interchanges on from where it was. A replay claims nothing: replay each such message once.
 - **A replay of a file that failed its checks** claims nothing, as the file did not: if the partner
   has also sent it again, corrected, both reach the ERP. Before replaying such a message, look for a
   later message of the partner with the same interchange.

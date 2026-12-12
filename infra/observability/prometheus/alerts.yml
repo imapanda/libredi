@@ -19,7 +19,7 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: "{{ $value }} files of interchanges received already, in the last hour, in {{ $labels.environment }}"
+          summary: "Interchanges received already in {{ $labels.environment }}, files in the last hour: {{ $value }}"
           description: "Not processed, and answered with a CONTRL that rejects them as duplicates (26). A partner that sent them again is fine; a partner whose control references start again loses real orders: look at the duplicates in the console, and replay those that are new. See docs/operations.md#interchanges-received-again."
 
       - alert: LibrediMessagesFailed

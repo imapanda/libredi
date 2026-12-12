@@ -98,11 +98,14 @@ fi
 # migration 0031 there is nothing to count. The transitions are found by their time (BRIN).
 if [ "$up" -eq 1 ] && ! psql_into "$work.messages" <<'SQL'; then
 SELECT format('duplicate_interchanges_last_hour{environment="%s"} %s', translate(e.key, '"\', ''),
-    count(t.id))
+    count(d.id))
   FROM api.environments e
-  LEFT JOIN api.messages m ON m.environment_id = e.id AND m.state = 'duplicate'
-  LEFT JOIN api.transitions t ON t.message_id = m.id AND t.to_state = 'duplicate'
-    AND t.at > now() - interval '1 hour' AND t.detail ->> 'duplicate' = 'interchange'
+  LEFT JOIN (
+    SELECT t.id, m.environment_id
+    FROM api.transitions t JOIN api.messages m ON m.id = t.message_id
+    WHERE t.at > now() - interval '1 hour' AND t.to_state = 'duplicate'
+      AND t.detail ->> 'duplicate' = 'interchange'
+  ) d ON d.environment_id = e.id
   GROUP BY e.key;
 SQL
   echo "check-postgres: cannot count the interchanges received again: $(tail -n 1 "$work.messages.err")" >&2
