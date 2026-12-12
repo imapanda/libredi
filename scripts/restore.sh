@@ -335,4 +335,4 @@ if [ -n "$archive" ]; then
   check_failed "the database is restored, the archive is not complete: fix the cause and run again"
 fi
 
-echo "Restored the database$([ -n "$sftpgo" ] && echo ", the SFTP gateway's $sftpgo,")$([ -n "$config_files" ] && echo ", $config_files files of the configuration") and $restored archive objects from $backup"
+echo "Restored the database$([ -n "$sftpgo" ] && echo ", the SFTP gateway's $sftpgo")$([ -n "$config_files" ] && echo ", $config_files files of the configuration") and $restored archive objects from $backup"
