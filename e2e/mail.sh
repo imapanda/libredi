@@ -1,12 +1,12 @@
 # Sourced by scripts/e2e-compose.sh, which calls its three functions in turn: mail in, a webhook out
 # and mail out, end to end, with fictitious data only.
 #
-# A second partner, Sample Mail Retail, mails a fictitious ORDERS that asks for an acknowledgement
-# (UNB 0031) to Libredi's mailbox on a test mail server (GreenMail, service mail of
+# A second partner, Sample Mail Retail (GLN 9520000000042), mails a fictitious ORDERS that asks for
+# an acknowledgement (UNB 0031) to Libredi's mailbox on a test mail server (GreenMail, service mail of
 # e2e/compose.e2e.yaml), with the verdict its receiving server would add on top (a DMARC pass in
 # Authentication-Results). The connectors poll the mailbox over IMAPS, checking the server's
 # certificate of the run (endpoint partner-mail), and hand the order to the intake. The worker maps
-# it through the reference flow orders-to-csv, posts the CSV to the ERP as a signed webhook
+# it through the reference flow orders-to-csv, imported for this partner through the api, posts the CSV to the ERP as a signed webhook
 # (erp-webhook, to the service webhook-sink, which writes each request to the run's folder), and
 # mails the CONTRL back to the partner (partner-mail-out, SMTP). The script checks the CSV against
 # the reference flow's, the signature, the CONTRL in the partner's mailbox, and the message
@@ -19,8 +19,8 @@ mail_query() {
   compose exec -T postgres psql --quiet --tuples-only --no-align --username=libredi --dbname=libredi -c "$1"
 }
 
-# Before the stack starts: the mail server's certificate and the secrets of the run, the flow's
-# folder, and the profile of the two services.
+# Before the stack starts: the mail server's certificate and the secrets of the run, and the
+# profile of the two services.
 mail_prepare() {
   export E2E_MAIL_PASSWORD E2E_SMTP_PORT E2E_IMAP_PORT
   E2E_MAIL_PASSWORD=$(random)
@@ -39,29 +39,28 @@ mail_prepare() {
   rm "$work/mail/key.pem"
   printf '%s' "$E2E_MAIL_PASSWORD" >"$config/secrets/mail-password"
   printf '%s' "$(random)" >"$config/secrets/webhook-secret"
-  cp -r examples/flows/orders-to-csv "$config/flows/orders-by-mail"
-  printf 'endpoint: erp-webhook\nacknowledgements:\n  endpoint: partner-mail-out\n' \
-    >"$config/flows/orders-by-mail/deliver.yaml"
 }
 
-# Once the schema exists, before the services start: the partner, its mailbox endpoint, its flow
-# and the numbering of its CONTRLs, found by name rather than by id; the flow's folder for the
-# worker; the endpoints for the connectors; then the mail server and the webhook receiver.
+# Once the schema exists, before the services start: the partner and its GLN (the sender of its
+# interchanges: the worker refuses a file from anyone else), the endpoints of its mail and of the
+# ERP's webhook, and the numbering of its CONTRLs, found by name rather than by id; the endpoints
+# for the connectors; then the mail server and the webhook receiver. Its flow is imported through
+# the api once the stack runs (mail_check).
 mail_database() {
   compose exec -T postgres psql --quiet --username=libredi --dbname=libredi --set ON_ERROR_STOP=1 <<SQL
 INSERT INTO api.partners (environment_id, name) VALUES (1, 'Sample Mail Retail');
+INSERT INTO api.partner_identifiers (environment_id, partner_id, scheme, qualifier, value)
+  SELECT 1, id, 'gln', '14', '9520000000042' FROM api.partners WHERE name = 'Sample Mail Retail';
 INSERT INTO api.endpoints (environment_id, partner_id, name, kind)
-  SELECT 1, id, 'partner-mail', 'mailbox' FROM api.partners WHERE name = 'Sample Mail Retail';
-INSERT INTO api.flows (environment_id, partner_id, name, direction, message_type, message_version, source_endpoint_id)
-  SELECT 1, p.id, 'Mail orders to the ERP', 'inbound', 'ORDERS', 'D.96A', e.id
-  FROM api.partners p JOIN api.endpoints e ON e.partner_id = p.id AND e.name = 'partner-mail'
-  WHERE p.name = 'Sample Mail Retail';
+  SELECT 1, id, endpoint.name, 'mailbox' FROM api.partners,
+    (VALUES ('partner-mail'), ('partner-mail-out')) AS endpoint (name)
+  WHERE api.partners.name = 'Sample Mail Retail';
+INSERT INTO api.endpoints (environment_id, partner_id, name, kind)
+  VALUES (1, NULL, 'erp-webhook', 'http-webhook');
 INSERT INTO api.reference_counters (environment_id, partner_id, kind, next_value, prefix, width)
   SELECT 1, id, 'interchange', 1, 'MC', 6 FROM api.partners WHERE name = 'Sample Mail Retail';
 SQL
   mail_partner=$(mail_query "SELECT id FROM api.partners WHERE name = 'Sample Mail Retail'")
-  mail_flow=$(mail_query "SELECT id FROM api.flows WHERE name = 'Mail orders to the ERP'")
-  export LIBREDI_FLOW_FOLDERS="$LIBREDI_FLOW_FOLDERS,$mail_flow=orders-by-mail"
   PARTNER="$mail_partner" node -e "
     const { readFileSync, writeFileSync } = require('node:fs');
     const file = '$config/connectors/connectors.json';
@@ -79,9 +78,16 @@ SQL
 # Once the stack runs: the partner's order by mail, then what comes out.
 mail_check() {
   echo
+  echo "The flow of orders by mail, imported through the api for Sample Mail Retail..."
+  libredi flow import examples/flows/orders-to-csv/flow.yaml --api "http://127.0.0.1:$E2E_API_PORT" \
+    --partner 'Sample Mail Retail' --source partner-mail --destination erp-webhook \
+    --acknowledgements partner-mail-out
   echo "The partner mails a fictitious ORDERS that asks for an acknowledgement..."
-  # The reference order with UNB 0031 = 1: acknowledgement requested.
-  sed "/^UNB+/s/'\$/++++1'/" examples/flows/orders-to-csv/fixtures/po-0100.edi >"$work/mail/order.edi"
+  # The reference order, sent by this partner's GLN, with UNB 0031 = 1: acknowledgement requested.
+  sed -e "/^UNB+/s/+9520000000011:14+/+9520000000042:14+/" -e "/^UNB+/s/'\$/++++1'/" \
+    examples/flows/orders-to-csv/fixtures/po-0100.edi >"$work/mail/order.edi"
+  grep -q '^UNB+UNOA:3+9520000000042:14+.*++++1' "$work/mail/order.edi" ||
+    { echo "The order by mail does not have its sender and its acknowledgement request" >&2; exit 1; }
   # order_mail <file> <trace header or empty>: the order as the partner's mail server delivers it.
   order_mail() {
     {
