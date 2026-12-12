@@ -9,6 +9,7 @@ The `libredi` command line program. Today it has five commands:
 | `libredi compare <ours> <theirs>` | Compares the ERP files that two tools wrote for the same messages, such as Libredi and the provider it replaces, field by field, as text or as JSON ([#161](https://github.com/imapanda/libredi/issues/161)) |
 | `libredi test <mapping>` | Runs the fixtures of a mapping in the sandbox and shows how the output differs from what they expect ([#62](https://github.com/imapanda/libredi/issues/62)) |
 | `libredi pilot day <pilot.yaml>` | Compares the ERP files of a day from Libredi and from the EDI provider, for each flow of the shadow pilot, and writes the reports of the day and the count of clean working days ([#161](https://github.com/imapanda/libredi/issues/161)) |
+| `libredi flow import <flow.yaml>` | Imports a flow file, its mappings and its ERP format into a test environment through the api, which the worker runs ([#452](https://github.com/imapanda/libredi/issues/452)) |
 | `libredi registry build` | Builds the EDIFACT definition registry from the UN/ECE directories ([Registry generator](../../docs/registry-generator.md)) |
 
 ```bash
@@ -341,6 +342,30 @@ is summed up in `summary.json` and `summary.md`: the counts of each flow, the ru
 reasons, and the working days in a row without a difference. Without `--date`, the day before, in
 the time zone of the pilot file. The status is 0 when every flow is identical, 1 when one differs,
 2 on a usage error, 3 when the pilot file cannot be read or a flow could not be compared.
+
+## `libredi flow import`
+
+```text
+libredi flow import <flow.yaml> --api <url> --partner <name> --destination <endpoint>
+  [--environment <key>] [--source <endpoint>] [--acknowledgements <endpoint>] [--json]
+```
+
+The worker runs the flows the api stores, never files ([#452](https://github.com/imapanda/libredi/issues/452)).
+This command writes a flow file there, through the api, with the admin token in
+`LIBREDI_API_TOKEN`. The file is checked first as `libredi convert` checks it. Then:
+
+- each mapping is found by its name, or created, and its document becomes a new draft version,
+  unless a version has the same document, which is used instead;
+- the flow of the same partner, direction and message in the environment (`test` by default) is
+  updated, or created, with the ERP format and the envelope in its settings
+  ([contracts/flow](../../contracts/flow/README.md#in-the-database)), the versions in its chain, and
+  its endpoints, which must exist: `--destination` is where the worker delivers, `--source` where
+  the files come from, `--acknowledgements` where the CONTRLs go. The file and the options are
+  what the flow becomes: an update replaces its settings, endpoints and acknowledgement.
+
+Production is reached by promotion only: the api refuses an import there. The exit status is 0
+when the flow is imported, 1 when the api refuses it or the partner or an endpoint is missing, 2 on
+a usage error, 3 when the flow cannot be read, 4 on another failure.
 
 ## Tests
 
