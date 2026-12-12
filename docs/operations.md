@@ -300,8 +300,7 @@ docker compose exec postgres psql -U libredi -d libredi -c "SELECT m.id, m.state
 
 **Send it again** (redrive), only for a message still `mapped`: `redrive` of `@libredi/queue`
 moves letters back to their queue as new jobs, with their attempts counted from 1, one transaction
-each, so a letter is either back or still dead. The operator's command,
-`libredi-worker redrive <queue>`, comes with the worker (#319); until then, for a letter of the
+each, so a letter is either back or still dead. No command wraps it yet; for a letter of the
 connectors, the same in SQL, in one transaction:
 
 ```bash
@@ -316,6 +315,38 @@ What a delivery sent twice does depends on the endpoint:
 - **A drop folder or an SFTP server**: there is no key. The connector compares by SHA-256: a file
   already there with the same content counts as delivered, and a different file under the same
   name is refused (`CONFLICT`) rather than overwritten.
+
+### A letter of the worker's pipeline (`messages_dlq`)
+
+A pipeline job (reading, mapping, writing the ERP files) is tried again for about 50 minutes
+(16 attempts, the delay doubling from 5 s up to 5 minutes), so an outage of the translator, the
+archive's disk or the database that ends within that time needs nobody (#439). When the worker
+gives a job up:
+
+- **Its message is `failed`, at once**, with the code `PROCESSING_STOPPED` and a sentence that
+  names the step, the attempts and the reason. It is moved in the same transaction as the letter,
+  so the two never disagree. It shows in *Messages* with the state `failed`, in the alert on failed
+  messages, and on its page, which says what to do. Only while the message is still at the job's
+  step: a stray or duplicate job of a message already further on (mapped, delivered) leaves it as
+  it is, with a `warn` line, so that a send-back never delivers a file twice.
+- **Error log lines** say so: the job's line (`"msg":"job"`, `"result":"dead"`) and
+  `"msg":"message processing stopped"`, with the message id, the type of the job and the kind of
+  the error (never its text, ADR 14). A retry or a lost lease is a `warn` line.
+- **Given up at once**, without the 50 minutes: a request the translator refuses (a 4xx but 408 and
+  429), and a step that finds its message moved on by another attempt.
+- **The letter keeps the whole error**, to read as above with `pgmq.q_messages_dlq`.
+
+**Send such a message back by replaying it**, once the cause is fixed: from its page, or many at
+once from *Messages* (state `failed`, select, *Replay*), with **the versions its flow runs now**,
+which the console proposes by default; or `POST /environments/{environment}/messages/{id}/replay`
+with no `mappings` and an `Idempotency-Key` (required: a client that retries gets the same
+replay back). Do not move its letter back to `messages`: the message is `failed` now, and a
+step starts only from the state it expects, so the job would do nothing. Its letters stay as a
+record; empty the queue once read: `SELECT pgmq.purge_queue('messages_dlq');`.
+
+An ERP file that the ERP format cannot write from what the mappings gave (a value it requires is
+missing from the partner's document) fails the message with `ERP_FILE_NOT_WRITTEN` and the
+reason, rather than leaving it `mapped` with a letter.
 
 ## A failed message, and replay
 
@@ -332,8 +363,9 @@ segment and what to do (#335); the codes and what to do are in
 
 2. **Fix the cause**: the partner sends a corrected file (it arrives as a new message), or the
    mapping or the partner overrides are changed, tested (`libredi test`) and promoted.
-3. **Replay** the message with the current or a chosen mapping version (#271; from the console,
-   #370). A replay is a **new message**, linked to the original, which keeps its state and history;
+3. **Replay** the message with the versions its flow runs now (the default, #439) or a chosen
+   mapping version (#271; from the console, #370; many at once from *Messages*, #124). A replay
+   is a **new message**, linked to the original, which keeps its state and history;
    it is recorded in the audit log and delivered on purpose, with its own idempotency key. A failed,
    delivered or acknowledged message can be replayed, not one still in progress. In production,
    only promoted mapping versions can be chosen. A request repeated with the same Idempotency-Key
