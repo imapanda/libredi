@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,7 +20,7 @@ const libredi = (lines: readonly string[]) => `\uFEFF${lines.join("\r\n")}\r\n`;
 /** The same order as a fictitious provider writes it: no BOM, LF, decimal point, other zeros. */
 const provider = [
   "H;order;1;PO-0100;2030-10-15;2030-10-22;EUR;9520000000011;SAMPLE RETAIL SA;9520000000035;9520000000028",
-  "L;1;9520000010010;SUP-001;SAMPLE BISCUITS 200G;12.000;PCE;1.0",
+  "L;1;9520000010010;SUP-001;SAMPLE BISCUITS 200G;12.0;PCE;1.0",
   "L;2;9520000010027;SUP-002;SAMPLE JUICE 1L;24;PCE;2.5",
   "L;3;9520000010034;SUP-003;SAMPLE COFFEE 250G;6;PCE;12",
 ];
@@ -75,7 +75,14 @@ describe("libredi compare", () => {
     expect(ran.status).toBe(1);
     expect(JSON.parse(ran.out)).toEqual({
       result: "different",
-      summary: { identical: 0, different: 1, onlyOurs: 0, onlyTheirs: 0, unreadable: 0 },
+      summary: {
+        identical: 0,
+        different: 1,
+        onlyOurs: 0,
+        onlyTheirs: 0,
+        unreadable: 0,
+        skipped: 0,
+      },
       files: [
         {
           result: "different",
@@ -103,6 +110,7 @@ describe("libredi compare", () => {
           ],
         },
       ],
+      skipped: [],
     });
   });
 
@@ -149,7 +157,7 @@ describe("libredi compare", () => {
       // The provider names its files its own way, and lacks PO-3 but has PO-4.
       await write("provider/0001.orders.csv", theirs(order("PO-1", provider)));
       const changed = order("PO-2", provider);
-      changed[1] = (changed[1] as string).replace("12.000", "13");
+      changed[1] = (changed[1] as string).replace("12.0;", "13;");
       await write("provider/0002.orders.csv", theirs(changed));
       await write("provider/0004.orders.csv", theirs(order("PO-4", provider)));
       await write("provider/.hidden", "not compared");
@@ -173,7 +181,8 @@ describe("libredi compare", () => {
           '  line 2, line, column 6 QUANTITY: ours "12", theirs "13"',
           "PO-3 (po-3.orders.csv): only in ours",
           "PO-4 (0004.orders.csv): only in theirs",
-          "Identical: 1, different: 1, only in ours: 1, only in theirs: 1, not readable: 0.",
+          `${join(theirFolder, ".hidden")}: not compared: hidden`,
+          "Identical: 1, different: 1, only in ours: 1, only in theirs: 1, not readable: 0, not compared: 1.",
           "",
         ].join("\n"),
       );
@@ -189,7 +198,11 @@ describe("libredi compare", () => {
         onlyOurs: 3,
         onlyTheirs: 3,
         unreadable: 0,
+        skipped: 1,
       });
+      expect(report.skipped).toEqual([
+        { side: "theirs", path: join(theirFolder, ".hidden"), reason: "hidden" },
+      ]);
     });
 
     it("is identical when every pair is", async () => {
@@ -205,6 +218,110 @@ describe("libredi compare", () => {
         "Identical: 3, different: 0, only in ours: 0, only in theirs: 0, not readable: 0.",
       );
     });
+  });
+
+  describe("folders that hold more than files (#535)", () => {
+    it("compares a link to a file as the file", async () => {
+      const changed = [...provider];
+      changed[1] = (changed[1] as string).replace("12.0;", "7;");
+      await write("store/ours/po.orders.csv", libredi(ours));
+      await write("store/theirs/po.orders.csv", theirs(changed));
+      await mkdir(join(work, "linked/ours"), { recursive: true });
+      await mkdir(join(work, "linked/theirs"), { recursive: true });
+      await symlink(
+        join(work, "store/ours/po.orders.csv"),
+        join(work, "linked/ours/po.orders.csv"),
+      );
+      await symlink(
+        join(work, "store/theirs/po.orders.csv"),
+        join(work, "linked/theirs/po.orders.csv"),
+      );
+      const ran = await cli([
+        "compare",
+        join(work, "linked/ours"),
+        join(work, "linked/theirs"),
+        "--flow",
+        FLOW,
+      ]);
+      expect(ran.status).toBe(1);
+      expect(ran.out).toContain('column 6 QUANTITY: ours "12", theirs "7"');
+      expect(ran.out).toContain("Identical: 0, different: 1,");
+    });
+
+    it("lists what it does not compare: a subfolder, a hidden entry, a link to a folder or to nothing", async () => {
+      await write("mixed/ours/po.orders.csv", libredi(ours));
+      await write("mixed/theirs/po.orders.csv", theirs(provider));
+      await write("mixed/theirs/2030-10-15/po.orders.csv", theirs(provider));
+      await write("mixed/theirs/.swap", "x");
+      await symlink(join(work, "mixed/theirs/2030-10-15"), join(work, "mixed/ours/day"));
+      await symlink(join(work, "nowhere.csv"), join(work, "mixed/ours/gone.orders.csv"));
+      const a = join(work, "mixed/ours");
+      const b = join(work, "mixed/theirs");
+      const ran = await cli(["compare", a, b, "--flow", FLOW]);
+      expect([ran.status, ran.err]).toEqual([0, ""]);
+      expect(ran.out).toBe(
+        [
+          "po.orders.csv: identical (4 records)",
+          `${join(a, "day")}: not compared: a link to a folder`,
+          `${join(a, "gone.orders.csv")}: not compared: a link to nothing`,
+          `${join(b, ".swap")}: not compared: hidden`,
+          `${join(b, "2030-10-15")}: not compared: a subfolder, whose files are not compared`,
+          "Identical: 1, different: 0, only in ours: 0, only in theirs: 0, not readable: 0, not compared: 4.",
+          "",
+        ].join("\n"),
+      );
+    });
+
+    it("fails when nothing was compared, unless --allow-empty", async () => {
+      await write("empty/ours/2030-10-15/po.orders.csv", libredi(ours));
+      await write("empty/theirs/2030-10-15/po.orders.csv", theirs(provider));
+      const a = join(work, "empty/ours");
+      const b = join(work, "empty/theirs");
+      const ran = await cli(["compare", a, b, "--flow", FLOW]);
+      expect(ran.status).toBe(1);
+      expect(ran.out.split("\n").slice(-3)).toEqual([
+        "Identical: 0, different: 0, only in ours: 0, only in theirs: 0, not readable: 0, not compared: 2.",
+        "Nothing was compared: neither folder holds a file. For a day without files, --allow-empty.",
+        "",
+      ]);
+      const json = await cli(["compare", a, b, "--flow", FLOW, "--json"]);
+      expect(json.status).toBe(1);
+      expect(JSON.parse(json.out)).toMatchObject({
+        result: "empty",
+        summary: { identical: 0, skipped: 2 },
+        files: [],
+      });
+      const allowed = await cli(["compare", a, b, "--flow", FLOW, "--allow-empty"]);
+      expect(allowed.status).toBe(0);
+      expect(allowed.out).toContain(
+        "Nothing was compared: neither folder holds a file (--allow-empty).",
+      );
+      await mkdir(join(work, "bare/ours"), { recursive: true });
+      await mkdir(join(work, "bare/theirs"), { recursive: true });
+      const bare = await cli([
+        "compare",
+        join(work, "bare/ours"),
+        join(work, "bare/theirs"),
+        "--flow",
+        FLOW,
+      ]);
+      expect(bare.status).toBe(1);
+    });
+  });
+
+  it("finds 1,500 and a grouped 1.500 different, and says why (#536)", async () => {
+    const grouped = [...provider];
+    grouped[3] = (grouped[3] as string).replace(
+      "SAMPLE COFFEE 250G;6;",
+      "SAMPLE COFFEE 250G;6.000;",
+    );
+    const a = await write("m/orders.csv", libredi(ours));
+    const b = await write("n/orders.csv", theirs(grouped));
+    const ran = await cli(["compare", a, b, "--flow", FLOW]);
+    expect(ran.status).toBe(1);
+    expect(ran.out).toContain(
+      'column 6 QUANTITY: ours "6", theirs "6.000" (written with the other decimal mark than the column\'s, which may also be a thousands separator: not read as a number)',
+    );
   });
 
   describe("usage and unreadable inputs", () => {

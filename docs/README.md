@@ -11,6 +11,7 @@
 | [Pilot exit criteria](pilot-exit-criteria.md) | When the shadow pilot with the current EDI provider ends (decided on 2026-12-04), how `libredi compare` checks it, and what is done with a difference |
 | [Architecture decisions](adr/) | The decisions of the project, one file each, numbered in the order they were accepted |
 | [Threat model](threat-model.md) | Draft: assets, actors, trust boundaries, the controls on `main` and in review, the threats by service (STRIDE), and what to do first, by priority |
+| [Security operations](security-operations.md) | For the operator: where each key and secret lives and who holds it, when and how to change each, and what to do when a token, a partner credential, a key or a partner account leaks |
 | [Research: standards](research/standards.md) | EDIFACT, licensing constraints, message priorities, French e-invoicing |
 | [Research: open source](research/open-source.md) | Bots EDI and alternatives, reusable building blocks, market |
 | [Research: languages](research/languages.md) | Language per service, benchmarks, rewrite triggers |

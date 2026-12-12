@@ -173,6 +173,17 @@ describe("the pipeline of the worker", () => {
     });
   });
 
+  it("delivers an interchange followed by padding up to the end of the file (#544)", async () => {
+    const file = await read("examples/flows/orders-to-csv/fixtures/po-0100.edi");
+    // Spaces, NUL bytes and the end of file of DOS tools, as a mainframe or a VAN may add.
+    const padded = Buffer.concat([file, Buffer.from("   \0\0\x1a", "latin1")]);
+    const id = await receiveBytes(new Uint8Array(padded));
+    const outcomes = await work();
+    expect(outcomes.map((outcome) => outcome.result)).toEqual(["done", "done", "done"]);
+    expect(store.messages.get(id)?.state).toBe("mapped");
+    expect(await deliveries()).toHaveLength(1);
+  });
+
   it("records the EDIFACT tree of each document at validated and its canonical document at mapped", async () => {
     const id = await receive("examples/flows/orders-to-csv/fixtures/po-0100.edi");
     await work();
