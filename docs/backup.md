@@ -76,7 +76,7 @@ exists, and removes what it wrote if it fails half-way:
 | `database.dump.age` | `pg_dump` of the database, in its custom format (compressed, restored object by object), with the owner of each object |
 | `roles.sql.age` | The roles of the database (the groups of the services and their login roles, with their password verifiers, not the superuser of `.env`), which `pg_dump` leaves out: a backup restores into a new PostgreSQL. Saved: login, inherit, connection limit, password and memberships; other attributes (`CREATEDB`, `VALID UNTIL`, `ALTER ROLE ... SET`), which Libredi's roles do not use, are not |
 | `sftpgo.dump.age`, `sftpgo-keys.tar.age`, `sftpgo-folders.tar.age` | The SFTP gateway, when the stack has one (profile `sftp`): its database (the partners' users, their keys, the upload rule); its host keys, which partners pin (a server restored with new host keys would be refused by every partner); and the folders of its files, without the files, because SFTPGo refuses a partner whose home folder is missing |
-| `config.tar.age` | The configuration folder (`LIBREDI_CONFIG_PATH`, `./config` by default, or `--config`): the flows, mappings, ERP formats and `deliver.yaml` that the worker runs, `connectors.json` with every endpoint and the SFTP gateway's users, the registries, the alert settings. Without `secrets/` and `alertmanager/`, which hold passwords and keys (below), unless `--config-secrets`. `--no-config` leaves the folder out |
+| `config.tar.age` | The configuration folder (`LIBREDI_CONFIG_PATH`, `./config` by default, or `--config`): `connectors.json` with every endpoint and the SFTP gateway's users, the registries and the alert settings that the worker reads (the flows are in the database, #452). Without `secrets/` and `alertmanager/`, which hold passwords and keys (below), unless `--config-secrets`. `--no-config` leaves the folder out |
 | `archive.tar.age` | The objects of the archive, when `--archive` is given. Each object is named by the SHA-256 of its bytes: the script checks every one first and refuses to back up a damaged archive |
 | `backup.txt` | When, the version of PostgreSQL, the latest migration, the number of objects, the public keys it is encrypted to, and the fingerprint of the key that signed it |
 | `SHA256SUMS` | The checksums of the files above as written, so a backup is checked without its key |
@@ -178,8 +178,8 @@ To restore on a new machine:
    them.
 2. Start the database alone, and the SFTP gateway once if you use it, so that its volumes exist:
    `docker compose up --detach --wait postgres sftp-gateway`, then
-   `docker compose stop sftp-gateway`. Not the whole stack: the worker cannot start without the
-   flows that `.env` names, which come back with the restore.
+   `docker compose stop sftp-gateway`. Not the whole stack: the services that write must be
+   stopped during a restore, and they would start on a configuration without your endpoints.
 3. Restore (above), then `docker compose up --wait`.
 
 Backups made before the roles were saved (no `roles.sql`) restore on a cluster that has the roles
@@ -278,7 +278,7 @@ the ERP, a despatch back with its CONTRL), then loses everything and restores it
 4. The messages, their transitions, the audit log, the archive objects, the numbering, the queues
    and the migrations must be the same row for row, and the archive and configuration files byte
    for byte.
-5. The stack works again: the worker loads its flows from the restored folder; the partner sends
+5. The stack works again: the worker loads the registries of the restored folder; the partner sends
    a new order with a client that refuses any host key but the one it saw before, and it reaches
    the ERP; the next despatch is interchange `IC000902`, not a second `IC000901`.
 

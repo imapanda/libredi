@@ -1,0 +1,209 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/imapanda/libredi/services/connectors/internal/archive"
+	"github.com/imapanda/libredi/services/connectors/internal/dropfolder"
+	"github.com/imapanda/libredi/services/connectors/internal/generated/api"
+	genjobs "github.com/imapanda/libredi/services/connectors/internal/generated/jobs"
+	"github.com/imapanda/libredi/services/connectors/internal/jobs"
+	"github.com/imapanda/libredi/services/connectors/internal/secret"
+	"github.com/imapanda/libredi/services/connectors/internal/sftpgateway"
+)
+
+// #437: every endpoint serves one environment, its own or the intake's; a name may be used
+// once per environment.
+func TestEndpointsServeOneEnvironment(t *testing.T) {
+	const intake = `"intake":{"url":"http://api","environment":"test","token":{"env":"T"}},`
+	for name, c := range map[string]struct {
+		body string
+		want string // part of the error; empty means valid
+	}{
+		"one name in two environments": {`{"archiveDir":"/a",` + intake + `"endpoints":[
+			{"name":"erp-orders","kind":"folder","folder":{"dir":"/t"}},
+			{"name":"erp-orders","environment":"production","kind":"folder","folder":{"dir":"/p"}}]}`, ""},
+		"one name twice in one environment": {`{"archiveDir":"/a",` + intake + `"endpoints":[
+			{"name":"erp-orders","kind":"folder","folder":{"dir":"/t"}},
+			{"name":"erp-orders","environment":"test","kind":"folder","folder":{"dir":"/p"}}]}`,
+			`endpoint "erp-orders" is defined twice in the environment test`},
+		"no environment and no intake": {`{"archiveDir":"/a","endpoints":[
+			{"name":"erp-orders","kind":"folder","folder":{"dir":"/t"}}]}`, "needs an environment"},
+		"an environment the api does not have": {`{"archiveDir":"/a","endpoints":[
+			{"name":"erp-orders","environment":"staging","kind":"folder","folder":{"dir":"/t"}}]}`,
+			`environment "staging" is not test or production`},
+		"an intake of another environment": {`{"archiveDir":"/a","intake":{"url":"http://api","environment":"prod","token":{"env":"T"}},"endpoints":[]}`,
+			"intake.environment must be test or production"},
+		"one folder polled by two endpoints": {`{"archiveDir":"/a",` + intake + `"endpoints":[
+			{"name":"erp-out","kind":"folder","folder":{"dir":"/srv/erp/out"},"poll":{"interval":"10s"}},
+			{"name":"erp-out","environment":"production","kind":"folder","folder":{"dir":"/srv/erp/out/"},"poll":{"interval":"10s"}}]}`,
+			"poll the same folder /srv/erp/out"},
+		"a gateway user of another environment": {`{"archiveDir":"/a",` + intake + `"endpoints":[],
+			"sftpGateway":{"username":"sftpgo","password":{"env":"P"},"environments":{"retail":"prod"}}}`,
+			`user "retail": "prod" is not test or production`},
+	} {
+		_, err := loadConfig(t, c.body)
+		switch {
+		case c.want == "" && err != nil:
+			t.Errorf("%s: %v", name, err)
+		case c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)):
+			t.Errorf("%s: got %v, want an error with %q", name, err, c.want)
+		}
+	}
+}
+
+func envelopeIn(t *testing.T, environment, messageID string, payload map[string]any) json.RawMessage {
+	t.Helper()
+	b, err := json.Marshal(map[string]any{"type": DeliverJobType, "version": 1, "messageId": messageID,
+		"environment": environment, "enqueuedAt": time.Now().UTC().Format(time.RFC3339), "payload": payload})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// #437: a test delivery goes to the test endpoint of that name, a production one to the
+// production endpoint, and a job naming an endpoint of the other environment only is not
+// sent anywhere: it fails at once with WRONG_ENVIRONMENT.
+func TestDeliveriesGoOnlyToAnEndpointOfTheirEnvironment(t *testing.T) {
+	root := t.TempDir()
+	testDir, prodDir, onlyProd := filepath.Join(root, "test"), filepath.Join(root, "prod"), filepath.Join(root, "only-prod")
+	for _, d := range []string{testDir, prodDir, onlyProd} {
+		if err := os.MkdirAll(d, 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := &Config{
+		ArchiveDir: filepath.Join(root, "archive"),
+		Intake:     &IntakeConfig{URL: "http://api.invalid", Token: secret.Ref{Env: "T"}, Environment: "test"},
+		Deliver:    &DeliverConfig{},
+		Endpoints: []Endpoint{
+			{Name: "erp-orders", Kind: KindFolder, Folder: &dropfolder.Config{Dir: testDir}},
+			{Name: "erp-orders", Environment: "production", Kind: KindFolder, Folder: &dropfolder.Config{Dir: prodDir}},
+			{Name: "partner-out", Environment: "production", Kind: KindFolder, Folder: &dropfolder.Config{Dir: onlyProd}},
+		},
+	}
+	for i := range cfg.Endpoints {
+		if err := cfg.Endpoints[i].Folder.Validate(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	queue := &jobs.Memory{} // instead of a database: Validate would want one for deliver
+	svc, err := New(t.Context(), cfg, func(string) string { return "tok" }, slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Options{Queue: queue})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { svc.Run(ctx, time.Second); close(done) }()
+	defer func() { cancel(); <-done }()
+
+	put := func(content string) string {
+		ref, _, err := svc.archive.Put(t.Context(), strings.NewReader(content))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(ref)
+	}
+	testRef, prodRef := put("UNH+1+ORDERS+TEST'"), put("UNH+1+ORDERS+PROD'")
+	for _, j := range []json.RawMessage{
+		envelopeIn(t, "test", "11111111-1111-4111-8111-111111111111",
+			map[string]any{"endpoint": "erp-orders", "fileName": "orders.edi", "archiveSha256": testRef}),
+		envelopeIn(t, "production", "22222222-2222-4222-8222-222222222222",
+			map[string]any{"endpoint": "erp-orders", "fileName": "orders.edi", "archiveSha256": prodRef}),
+		envelopeIn(t, "test", "33333333-3333-4333-8333-333333333333",
+			map[string]any{"endpoint": "partner-out", "fileName": "desadv.edi", "archiveSha256": testRef}),
+	} {
+		if _, err := queue.Send(t.Context(), DefaultQueue, j, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	eventually(t, "the deliveries", func() bool {
+		s, _ := queue.Stats(t.Context(), DefaultQueue)
+		return s.Depth == 0 && s.InFlight == 0
+	})
+	for dir, want := range map[string]string{testDir: "UNH+1+ORDERS+TEST'", prodDir: "UNH+1+ORDERS+PROD'"} {
+		if b, err := os.ReadFile(filepath.Join(dir, "orders.edi")); err != nil || string(b) != want {
+			t.Errorf("%s holds %q, %v; want %q", dir, b, err, want)
+		}
+	}
+	if entries, _ := os.ReadDir(onlyProd); len(entries) != 0 {
+		t.Fatalf("a test delivery reached the production endpoint: %v", entries)
+	}
+	results, err := queue.Claim(t.Context(), ResultQueue, 10, time.Minute)
+	if err != nil || len(results) != 3 {
+		t.Fatalf("results %d, %v", len(results), err)
+	}
+	codes := map[string]string{}
+	for _, r := range results {
+		var env genjobs.JobEnvelope
+		if err := json.Unmarshal(r.Message, &env); err != nil {
+			t.Fatal(err)
+		}
+		code := ""
+		if e, ok := env.Payload["error"].(map[string]any); ok {
+			code, _ = e["code"].(string)
+		}
+		codes[*env.MessageID] = env.Payload["outcome"].(string) + " " + code
+	}
+	want := map[string]string{
+		"11111111-1111-4111-8111-111111111111": "delivered ",
+		"22222222-2222-4222-8222-222222222222": "delivered ",
+		"33333333-3333-4333-8333-333333333333": "failed WRONG_ENVIRONMENT",
+	}
+	for id, w := range want {
+		if codes[id] != w {
+			t.Errorf("message %s: %q, want %q", id, codes[id], w)
+		}
+	}
+}
+
+// #437: a file received at an endpoint is recorded in the endpoint's environment, and an
+// upload to the SFTP gateway in its user's.
+func TestReceivedFilesAreRecordedInTheEnvironmentOfTheirEndpoint(t *testing.T) {
+	var got []api.ArchivedFile
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var f api.ArchivedFile
+		_ = json.NewDecoder(r.Body).Decode(&f)
+		got = append(got, f)
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"id":"msg-1"}`))
+	}))
+	defer srv.Close()
+	cfg := &Config{Intake: &IntakeConfig{URL: srv.URL, Token: secret.Ref{Env: "T"}, Environment: "test"},
+		SFTPGateway: &SFTPGatewayConfig{Environments: map[string]string{"retail-prod": "production"}}}
+	in, err := newIntake(cfg.Intake, func(string) string { return "tok" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := archive.Ref(strings.Repeat("ab", 32))
+	prod := Endpoint{Name: "partner-sftp", Environment: "production"}
+	if err := receive(t.Context(), in, cfg.EndpointEnvironment(prod), prod.Name, "", "a.edi", ref, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := receive(t.Context(), in, cfg.EndpointEnvironment(Endpoint{Name: "erp-out"}), "erp-out", "", "b.csv", ref, 1); err != nil {
+		t.Fatal(err)
+	}
+	gateway := &sftpgateway.APIIntake{Client: in, Environment: cfg.GatewayEnvironment}
+	for _, user := range []string{"retail-prod", "retail-test"} {
+		if _, err := gateway.Receive(t.Context(), sftpgateway.Upload{User: user, Path: "/in/o.edi", Ref: ref, Size: 1,
+			IdempotencyKey: "sftp:" + user}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(got) != 4 || got[0].Environment != "production" || got[1].Environment != "test" ||
+		got[2].Environment != "production" || got[3].Environment != "test" {
+		t.Fatalf("environments recorded: %+v", got)
+	}
+}
