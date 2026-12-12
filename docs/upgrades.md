@@ -31,6 +31,19 @@ supported, how to run one, and the rules a change must follow to keep them safe.
 A release can end a supported path only in a major version (or a minor one before 1.0), and its
 notes say which version to upgrade through first.
 
+**Migration 0022** (the endpoints' secrets sealed to a public key) is not expand-then-contract:
+it recreates `connectors.endpoint_secret` with another shape and stores only values of the new
+format (`lsec2`). An api or connectors image from before it fails on stored secrets once it has
+run. So:
+
+- **Upgrading across it** is not rolling: stop the api and the connectors, run the upgrade, and
+  start both together with the new version.
+- **Going back** to a version before it restores the database from the backup taken before the
+  upgrade (the row above); running the earlier images on the upgraded database does not work.
+- **Its check of the stored values is `NOT VALID`**: values of the former format (`lsec1`) stay
+  until they are stored again ([operations](operations.md#the-sealing-keys-of-the-secrets)).
+  Never `VALIDATE` that constraint while any is left: it would fail.
+
 ## Running an upgrade
 
 1. **Read the release notes** of every version between yours and the new one.
