@@ -334,11 +334,11 @@ jq -c '.event_rules[0]' infra/sftpgo/upload-rule.json | call eventrules
 `ssh-keygen -t ed25519 -N '' -f retail`). The partner logs in as `retail` with its key only
 (`denied_login_methods`: `password-over-SSH`, not `password`, which SFTPGo applies to the
 sweeper's API key too), and uploads into `in/`, made for it above, with two sessions at once at
-most (`max_sessions`). It may do nothing outside `in/`, not even create a folder; inside, the sweeper acts as it
-(`allow_api_key_auth`), and reads (`download`) and moves (`rename`) a file left there. To limit
-it further, SFTPGo's user has `filters.allowed_ip` (the partner's addresses). Before real
-traffic, the [go-live checklist](go-live-checklist.md) checks every user: keys only, a session
-limit, and the sweeper's access.
+most (`max_sessions`). It may do nothing outside `in/`, not even create a folder; inside, the
+sweeper acts as it (`allow_api_key_auth`), and reads (`download`) and moves (`rename`) a file
+left there. To limit it further, SFTPGo's user has `filters.allowed_ip` (the partner's
+addresses). Before real traffic, the [go-live checklist](go-live-checklist.md) checks every user:
+keys only, a session limit, and the sweeper's access.
 
 Then close the administrator's door until you need it again: `rm .sftpgo-auth`, remove the
 `sftp-gateway` part of `compose.override.yaml` and the line `SFTPGO_ADMIN_PASSWORD` of `.env` (keep
