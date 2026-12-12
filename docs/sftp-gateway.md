@@ -263,10 +263,12 @@ permissions, not `*`:
 ```
 
 `download` and `rename` in `/in` are for the [sweeper](#files-left-in-in), which acts as the user
-to read a file left there and move it. No `create_symlinks`, `chmod`, `chown`, `chtimes` or
-`delete` unless a partner needs it. Keys only: deny `password-over-SSH` and
-`keyboard-interactive` (`filters.denied_login_methods`); denying `password` would also refuse the
-sweeper's API key.
+to read a file left there and move it. With `list` alone on `/`, the user cannot create `in/`
+(SFTPGo checks `create_dirs` on the parent): make it when you create the user,
+`docker compose exec sftp-gateway mkdir -p /srv/sftpgo/<user>/in`. No `create_symlinks`,
+`chmod`, `chown`, `chtimes` or `delete` unless a partner needs it. Keys only: deny
+`password-over-SSH` and `keyboard-interactive` (`filters.denied_login_methods`); denying
+`password` would also refuse the sweeper's API key.
 
 ## Not decided yet
 

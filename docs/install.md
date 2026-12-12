@@ -323,6 +323,7 @@ jq -n --arg key "$(cat retail.pub)" '{username: "retail", status: 1, home_dir: "
   permissions: {"/": ["list"], "/in": ["list", "upload", "overwrite", "create_dirs", "rename", "download"]},
   filters: {denied_login_methods: ["password-over-SSH", "keyboard-interactive"], allow_api_key_auth: true}}' |
   call users
+docker compose exec sftp-gateway mkdir -p /srv/sftpgo/retail/in    # its in/ folder, made for it
 jq -c --rawfile pw config/secrets/sftpgo-hook-password \
   '.event_actions[0].options.http_config.password.payload = $pw | .event_actions[]' \
   infra/sftpgo/upload-rule.json | while IFS= read -r action; do printf '%s' "$action" | call eventactions; done
@@ -332,8 +333,8 @@ jq -c '.event_rules[0]' infra/sftpgo/upload-rule.json | call eventrules
 `retail.pub` is the partner's public SSH key, which it sends you (for this walk-through, make one:
 `ssh-keygen -t ed25519 -N '' -f retail`). The partner logs in as `retail` with its key only
 (`denied_login_methods`: `password-over-SSH`, not `password`, which SFTPGo applies to the
-sweeper's API key too), creates `in/` once, and uploads into it, with two sessions at once at most
-(`max_sessions`). It may do nothing outside `in/`; inside, the sweeper acts as it
+sweeper's API key too), and uploads into `in/`, made for it above, with two sessions at once at
+most (`max_sessions`). It may do nothing outside `in/`, not even create a folder; inside, the sweeper acts as it
 (`allow_api_key_auth`), and reads (`download`) and moves (`rename`) a file left there. To limit
 it further, SFTPGo's user has `filters.allowed_ip` (the partner's addresses). Before real
 traffic, the [go-live checklist](go-live-checklist.md) checks every user: keys only, a session
@@ -401,14 +402,14 @@ another machine, from the addresses of the [registry generator](registry-generat
 `scripts/build-registries.sh --offline ~/unece`. The checksums are checked either way, and the
 archives are never committed anywhere ([offline mode](registry-generator.md#offline-mode)).
 
-**7. A test file.** The partner, or you with its private key (`retail` below), creates `in/` and
-uploads a file into it, here the fictitious order of the reference flow, sent by the GLN of
+**7. A test file.** The partner, or you with its private key (`retail` below), uploads a file into
+`in/`, here the fictitious order of the reference flow, sent by the GLN of
 step 3; the first connection asks to accept the host key, to compare with the
 fingerprint of step 1. The file moves to `in/.processed/`, the console's **Messages** page shows
 its message, from `received` to `delivered`, and the ERP's file is in `data/erp/in/`:
 
 ```bash
-printf '%s\n' '-mkdir in' 'put examples/flows/orders-to-csv/fixtures/po-0100.edi in/po-0100.edi' |
+printf '%s\n' 'put examples/flows/orders-to-csv/fixtures/po-0100.edi in/po-0100.edi' |
   sftp -b - -P 2022 -i retail retail@edi.example.org
 curl -sf -H @.auth "$api/messages?environment=test" | jq -r '.items[0].state'
 ```

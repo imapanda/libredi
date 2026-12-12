@@ -20,7 +20,8 @@
 set -eu
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
-# The image of the services' build stage, and the pnpm of package.json.
+# The image of the services' build stage, and the pnpm of package.json (pinned by version, as the
+# Dockerfiles install it; the packages it installs are pinned by pnpm-lock.yaml).
 image=node:26.13.1-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5
 pnpm=pnpm@12.15.0
 
