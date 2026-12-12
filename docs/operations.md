@@ -212,7 +212,7 @@ tells no one, and says so at start (`no alert settings` in `docker compose logs 
 | --- | --- |
 | `failed` | A message is `failed` |
 | `stuck` | A message has stayed in `received`, `parsed`, `validated` or `mapped` for `stuckAfterMinutes` |
-| `missing-acknowledgement` | A message has been `delivered` for `acknowledgementWithinMinutes` and no CONTRL or MDN acknowledged it |
+| `missing-acknowledgement` | An outbound message has been `delivered` to its partner for `acknowledgementWithinMinutes` and no CONTRL or MDN acknowledged it (an inbound message, delivered to the ERP, waits for none) |
 
 **Set them up** in `alerts/alerts.json` of the configuration folder (`./config` by default), from
 [`alerts.example.json`](../services/worker/alerts.example.json), then restart the worker
@@ -439,8 +439,8 @@ docker system df
 
 | The volume | Likely cause | What to do |
 | --- | --- | --- |
-| `database` | Messages and the audit log grow with traffic, and nothing purges them yet ([what is kept](#what-is-kept-and-for-how-long)); a queue that does not drain; dead tuples after a large purge | Drain or [redrive](#the-dead-letter-queue) the queues; `VACUUM (ANALYZE)` the largest tables; grow the volume |
-| `archive` | Every file received or sent is kept: no service runs the retention policy yet ([#456](https://github.com/imapanda/libredi/issues/456)) | Grow the volume, or move the archive to S3. Never delete objects by hand: the database refers to them |
+| `database` | Messages and the audit log grow with traffic, and messages go only once [retention](#retention) is applied; a queue that does not drain; dead tuples after a large purge | Check what retention reports, and apply it; drain or [redrive](#the-dead-letter-queue) the queues; `VACUUM (ANALYZE)` the largest tables; grow the volume |
+| `archive` | Every file received or sent is kept as long as a message refers to it, so until [retention](#retention), once applied, removes the message | Check what retention reports, and apply it; grow the volume, or move the archive to S3. Never delete objects by hand: the database refers to them |
 | `backups` | Old generations are kept | Remove the oldest once they are copied off the machine; grow the target |
 | any, out of files | The archive is one file per object, small files | Move the archive to a file system made with more inodes (`mkfs.ext4 -N`), or to S3 |
 | any, filling fast | A partner sends far more than usual, or a loop | The messages of the last hour by partner in the console; [limits per partner](https://github.com/imapanda/libredi/issues/398) |
@@ -452,26 +452,96 @@ are capped at 100 MB (below).
 
 ## What is kept, and for how long
 
-What Libredi keeps today, and what removes it. No business data is purged on a schedule yet: the
-retention policy exists, and running it is [#456](https://github.com/imapanda/libredi/issues/456).
+What Libredi keeps, and what removes it. Messages and their files go with
+[retention](#retention), which is a dry run until you apply it: until then, nothing of the business
+data is removed.
 
 | What | Kept | What removes it |
 | --- | --- | --- |
-| Messages, their transitions, documents and outputs (`api.*`) | For ever | Nothing yet: what the database keeps is to decide (#456) |
-| The audit log (`api.audit_log`) | For ever | Nothing, by design: no service may change or remove an entry |
-| Archive files | For ever, today | The [retention policy](../contracts/retention/README.md) (by environment and document type; production: 6 years, 10 for invoices), applied by `@libredi/archive`, which no service or command runs yet (#456). It removes a file only when every message that refers to it is past its retention |
+| Messages, their transitions, interchanges, documents and outputs (`api.*`) | Their retention, from when they were received: production 6 years, 10 for invoices; test 90 days ([policy](../contracts/retention/README.md)). Longer while on legal hold, or while a later duplicate of them stays | The [retention](#retention) sweep of the worker, every hour, once `LIBREDI_RETENTION_APPLY=on`; until then it only reports them |
+| The audit log (`api.audit_log`) | For ever | Nothing, by design: no service may change or remove an entry. It says what each retention sweep removed |
+| Archive files | As long as a message refers to them | The retention sweep, an hour after the last message that referred to them went |
 | Jobs of the queues (`pgmq.q_*`) | Until they are done: a job done is deleted, not archived (the `pgmq.a_*` tables stay empty) | The service that does the job |
 | Dead letters (`<queue>_dlq`) | Until a person sends them again or removes them | [A person](#the-dead-letter-queue) |
-| Alerts sent (`worker.alert_sends`, once [#447](https://github.com/imapanda/libredi/pull/447) is merged) | 90 days after they were sent | The alert sweep of the worker |
+| Alerts sent (`worker.alert_sends`) | 90 days after they were sent | The alert sweep of the worker |
 | Files left in the SFTP gateway (`in/.processed` of each partner) | For ever | Nothing: they are copies of what the archive holds; remove old ones by hand if needed |
 | Logs of the containers | 100 MB per container: 5 files of 20 MB (of 10 MB for the proxies) | Docker, the oldest file first (`logging` in `compose.yaml`) |
-| Backups | As your schedule keeps them | Your clean-up ([backup](backup.md#schedule)) |
+| Backups | As your schedule keeps them | Your clean-up ([backup](backup.md#schedule)): a backup still holds what retention removed after it was made |
 | API tokens | Expired and revoked ones stay listed | Nothing: they no longer open anything |
 
-The database and the archive therefore grow with the traffic, for now: watch them with
-`scripts/check-storage.sh` ([above](#storage)) and plan the size of the disk for a year of traffic.
-At 100,000 orders a day, the database grows by a few GiB a month
+Until retention is applied, the database and the archive grow with the traffic: watch them with
+`scripts/check-storage.sh` ([above](#storage)) and plan the size of the disk for the retention of
+production. At 100,000 orders a day, the database grows by a few GiB a month
 ([performance](performance.md#end-to-end-on-the-compose-stack)).
+
+## Retention
+
+Every hour, the worker sweeps each environment (`retention-test` and `retention-production` in
+`worker.schedules`, on a queue of their own, `worker_retention`, so that no alert waits behind
+them) with the [retention policy](../contracts/retention/README.md) of
+`config/retention/retention.json`, or Libredi's defaults without that file. It is a **dry run** by
+default: it only logs what is past its retention.
+
+```bash
+docker compose logs worker | grep '"msg":"retention'
+```
+
+`retention is a dry run` gives, for an environment, how many messages are past their retention
+(`pastRetention`, counted up to 100,000), the oldest (`oldest`), and how many more would be without
+their legal hold (`onLegalHold`).
+
+> **Applying retention deletes business data for good**, from the database and from the archive:
+> messages, their history and their files. Only a backup made before brings them back. Before you
+> apply it, read the dry run, check the policy with whoever is in charge of your legal
+> obligations, and check that last night's backup is there and was verified
+> ([backups](#backups-and-restore)).
+
+Then apply it: `LIBREDI_RETENTION_APPLY=on` in `.env`, and `docker compose up --wait worker`. The
+worker says at start which policy it uses and whether it applies it, and warns of a retention below
+the defaults.
+
+What a sweep that applies does:
+
+- It removes the messages past their retention, oldest first, with their transitions,
+  interchanges, documents and outputs: 1,000 a job, each job its own transaction, and a follow-up
+  job right after while more is due (up to 100 an hour per environment). A message's retention
+  counts from when it was received, on the database's clock, by the type of its messages (its
+  flow's and its documents'), and the longest when it has several. `retention applied` in the log
+  says how many went, and `more: true` when a follow-up takes the rest.
+- **Only what is done with goes.** A message still in progress (`received`, `parsed`,
+  `validated`, `mapped`) never goes: it needs a person or the worker, and the alerts say so. A
+  `failed` message that nobody handled, or a `delivered` one whose acknowledgement may still come,
+  goes 30 days after its retention; an `acknowledged` one or a `duplicate` at its retention.
+- **The database refuses** a retention under a day, and under a year in an environment marked as
+  production (`is_production`), whatever the policy file says.
+- It writes one entry in the audit log (`retention.apply`, by the `worker`): how many messages
+  and files, received from when to when, and the policy.
+- An archived file goes once no message refers to it: from the database at once, from the archive
+  at the first sweep an hour later, unless something refers to it again by then. When a service
+  records the same bytes again, its row cancels the removal; while the worker is removing that
+  file, the row is refused at once, and the intake answers 503 with `Retry-After`, so that the
+  service's retry stores the bytes again. Each record also checks, in its transaction, that its
+  file is there: the worker and the api store again the bytes they hold, and a file of the
+  connectors that went makes the intake answer 503, for the connectors to write it again. A file
+  that cannot be removed (a permission, a disk error) is tried again an hour later.
+- An original that a partner sent again stays as long as the duplicate that refers to it, and goes
+  with it (`keptForDuplicates`).
+- A message on **legal hold** stays, with its files, whatever its age. Setting or lifting a hold
+  writes an entry in the audit log (`message.legal-hold`, `message.legal-hold-lifted`), with the
+  database role that did it. Hold one, or every message of a partner, until the hold is lifted:
+
+  ```bash
+  docker compose exec postgres psql -U libredi -d libredi -c "UPDATE api.messages SET legal_hold = true WHERE partner_id = (SELECT id FROM api.partners WHERE name = 'Sample Retail');"
+  ```
+
+What it does not do:
+
+- **It cannot be undone**, except from a backup made before it. A backup restored later brings
+  back what was removed since: the next sweep removes it again.
+- A dead letter of a removed message can no longer be sent again: it fails as the message is not
+  known.
+- It does not touch the audit log, the SFTP gateway's copies, or an environment that is not in
+  `worker.schedules` (only `test` and `production` are).
 
 ## What loses data
 

@@ -64,6 +64,17 @@ function isJobEnvironment(environment: string): environment is "test" | "product
 }
 
 /** A reference that does not match what the archive or the configuration holds. */
+/**
+ * The bytes were removed from the archive by retention between their write and their record (the
+ * archive had them, from a message past its retention): the caller writes them again and retries.
+ */
+export class ArchiveObjectGone extends Error {
+  override readonly name = "ArchiveObjectGone";
+  readonly statusCode = 503;
+  readonly expose = true;
+  readonly retryAfterSeconds = 5;
+}
+
 export class ArchiveMismatch extends Error {
   override readonly name = "ArchiveMismatch";
   readonly statusCode = 422;
@@ -154,6 +165,11 @@ interface RecordedFile {
   readonly sha256: string;
   readonly size: number;
   readonly receivedAt: Date;
+  /**
+   * Run in the unit of work, right after the record: from then on, the record holds back any
+   * removal of the bytes by retention (packages/db 0021), so they must be in the archive now.
+   */
+  readonly ensureArchived?: () => Promise<void>;
 }
 
 /**
@@ -206,7 +222,8 @@ export class IntakeService {
     await this.#limit(request.environment, limited, request.bytes.byteLength);
     // 1. The bytes, before anything refers to them.
     const stored = await this.#archive.put(request.bytes, { expectedSha256: sha256 });
-    // 2. The record.
+    // 2. The record. The bytes again in its transaction, if retention removed them in between (the
+    // archive had them, from a message past its retention, and skipped the write).
     return this.#record({
       ...request,
       direction: "inbound",
@@ -214,6 +231,11 @@ export class IntakeService {
       size: stored.size,
       receivedAt: this.#now(),
       limited,
+      ensureArchived: async () => {
+        if ((await this.#archive.stat(sha256)) === undefined) {
+          await this.#archive.put(request.bytes, { expectedSha256: sha256 });
+        }
+      },
     });
   }
 
@@ -259,7 +281,21 @@ export class IntakeService {
     }
     // A time to come is the api's: a file cannot count in windows that have not started (#480).
     const receivedAt = new Date(Math.min(request.receivedAt.getTime(), this.#now().getTime()));
-    return this.#record({ ...request, ...origin, receivedAt, limited });
+    return this.#record({
+      ...request,
+      ...origin,
+      receivedAt,
+      limited,
+      // The connector wrote the bytes; if retention removed them before this record, it writes
+      // them again and retries (503).
+      ensureArchived: async () => {
+        if ((await this.#archive.stat(request.sha256)) === undefined) {
+          throw new ArchiveObjectGone(
+            `The archive object ${request.sha256} was removed while it was recorded: write the file again, then send the request again.`,
+          );
+        }
+      },
+    });
   }
 
   /**
@@ -429,6 +465,7 @@ export class IntakeService {
       receivedAt: file.receivedAt,
     };
     await ports.messages.insert(message, file.idempotencyKey);
+    await file.ensureArchived?.();
     // A duplicate is recorded, never processed: only an original starts the pipeline.
     if (message.state === "received" && isJobEnvironment(message.environment)) {
       await ports.queue.send(MESSAGES_QUEUE, {
