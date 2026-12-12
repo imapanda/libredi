@@ -147,8 +147,9 @@ curl -s -H "Authorization: Bearer $ADMIN_TOKEN" -H 'content-type: application/js
 
 Then, in the console:
 
-1. **Partners**: the partner and its identifiers, including the one its CONTRL comes from (its
-   UNB sender): a CONTRL from an identifier the partner does not have is refused.
+1. **Partners**: the partner and its identifiers, among them the one its interchanges and its CONTRL
+   give as sender (UNB), with its qualifier: without it, every inbound file of the partner is
+   refused ([`SENDER_NOT_PARTNER`](validation-errors.md#sender_not_partner)), and its CONTRL too.
 2. **Endpoints**, in test: how its files come and go, secrets by name only.
 3. **Flows**, in test: *New flow*, with the partner, the message, the endpoints and the mapping at
    its new version. Run test files through it.
