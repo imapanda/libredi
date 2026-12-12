@@ -93,9 +93,12 @@ is cut there, and the file is reported once until it changes; a download that en
 tried again at the next poll. Neither leaves anything in the archive. The archive itself takes
 no file over the largest `maxFileBytes` of the configuration.
 
-A mailbox reads a message as it comes. A message or an attachment over its limit goes to the
-error mailbox, reported once: the connectors close the connection rather than read the rest,
-and move the message through a new one, in the same poll (at most 8 such cuts a poll).
+A mailbox reads a message at most `maxMessageSize` bytes, whatever size the server gives:
+a message over it is reported once and goes to the error mailbox. The connectors close the
+connection rather than read the rest, and move the message through a new one, in the same
+poll (at most 8 such cuts a poll). A message within the limit is held while it is read, and
+an attachment over the endpoint's `maxFileBytes` sends the message to the error mailbox,
+reported once.
 
 Deliveries stream the archived file too: to a drop folder, and to a webhook, which reads it
 once to sign it and once more to send it. `deliver.concurrency` is at most 16. A delivery to a
@@ -228,6 +231,17 @@ checks that the archive holds the object with that size. The idempotency key is
 removing it) gives one message. Only then is the remote file removed or moved, the
 drop-folder file moved to `done/`, or the mail flagged.
 
+From a mail of an allowed sender, an `imap` endpoint takes the attachments, the parts that have
+a file name (inline, or `text/plain; name="orders.edi"`, as EDI translators often send them) and
+the parts of an EDI type (`application/edifact`, `application/edi-x12`,
+`application/edi-consent`). It keeps their bytes as sent: a text part is not converted from its
+charset, so an interchange in ISO 8859-1 stays as it was. The text of the mail and the pictures
+of an HTML body (inline, with a `Content-ID`) are not files. A mail without any file is never
+consumed silently: it goes to `errorMailbox`, or is marked as seen when there is none, and is
+reported as a failed poll (`poll failed` in the logs, `libredi_connector_poll_errors_total`). So
+does a mail that does not parse, with a part in a transfer encoding that cannot be decoded, or
+with more than 100 files; such a mail delivers none of its files.
+
 The pollers and the SFTP gateway hook record files through one client
 (`services/connectors/internal/intake`), built on the Go client generated from
 `contracts/openapi/api.yaml`, so the request, the headers (bearer token, `traceparent`) and the
@@ -243,8 +257,14 @@ the endpoint, the file name and the archive reference. The consumer
 file and completes the job; a transport failure is retried with backoff, then
 dead-lettered to `connectors_deliver_dlq`. A job for
 an unknown endpoint, of another type or version, or with an invalid payload is
-dead-lettered at once. Retries do not duplicate: the SFTP and FTP pushes and the drop
-folder find the same bytes already there; webhooks carry the message id as
+dead-lettered at once. Every job is first checked against the schemas of `contracts/jobs`
+(the envelope and the payload, formats and patterns included), embedded in the binary by
+`scripts/generate-go.sh` (`internal/jobschema`, #401); its dead letter says where and which
+rule, never a value of the job, and a job whose envelope breaks its schema gets no result. A job
+over 64 KiB, with two keys that differ only in case (Go would read the one the schema did not
+check), or with a number written with an exponent is refused before that.
+Retries do not duplicate: the SFTP and FTP pushes and the drop folder find the same bytes
+already there; webhooks carry the message id as
 `Idempotency-Key`; mails carry a Message-ID derived from it.
 
 An `smtp` endpoint sends the file as an attachment by default (`"body": "attachment"`),
@@ -255,6 +275,10 @@ under its subject followed by `.txt`. The subject is the endpoint's `subject`, o
 file name without `.txt`. The file must be UTF-8 text of at most 256 KiB, with no control
 character but tab, line feed, carriage return and form feed; any other file fails at once,
 without a retry, with the code `NOT_TEXT`.
+
+A mail is sent once: when the relay has accepted it (its answer to the end of the data), an
+error that follows, such as a `QUIT` that fails because the relay closed the connection, is
+ignored instead of sending the mail again.
 
 ## Outbound destinations
 
