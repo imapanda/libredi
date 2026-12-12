@@ -26,6 +26,8 @@ export type AuditAction =
   | "endpoint.create"
   | "endpoint.update"
   | "endpoint.test"
+  | "endpoint-secret.set"
+  | "endpoint-secret.delete"
   | "mapping.create"
   | "mapping.run"
   | "mapping-version.create"
@@ -271,6 +273,9 @@ export interface Components {
     EndpointList: EndpointList;
     NewEndpoint: NewEndpoint;
     EndpointUpdate: EndpointUpdate;
+    EndpointSecret: EndpointSecret;
+    EndpointSecretList: EndpointSecretList;
+    NewEndpointSecret: NewEndpointSecret;
     Mapping: Mapping;
     MappingList: MappingList;
     NewMapping: NewMapping;
@@ -478,6 +483,28 @@ export interface EndpointUpdate {
     [k: string]: unknown;
   };
   enabled?: boolean;
+}
+export interface EndpointSecret {
+  /**
+   * The setting the secret fills, such as `password`, `privateKey` or `secret`.
+   */
+  field: string;
+  /**
+   * The master key that seals it; another than the current one until a rewrap.
+   */
+  keyId: string;
+  updatedAt: string;
+}
+export interface EndpointSecretList {
+  items: EndpointSecret[];
+}
+export interface NewEndpointSecret {
+  /**
+   * The secret, such as a password or a private key file: at most 16,384 bytes in UTF-8.
+   * Never returned.
+   *
+   */
+  value: string;
 }
 export interface Mapping {
   id: string;
