@@ -18,7 +18,7 @@ simple one, one with many lines, and the unusual cases the guide mentions.
 - **Anonymize what you share.** Fixtures, issues and conversations with an assistant work as well
   with fictitious names, identifiers and amounts; keep the structure, which is what a mapping
   needs.
-- **Take them in privately**, in review (#343): with `--drafts`, the local MCP server's
+- **Take them in privately**: with `--drafts`, the local MCP server's
   `ingest_specification` turns a PDF into text page by page on your machine (nothing is sent
   anywhere, pages without text are named so that nobody guesses them), and `ingest_samples` copies
   the samples, each with its SHA-256, into a folder only you can read.
@@ -126,7 +126,8 @@ every partner whose mappings produce the same canonical document.
 Then run the whole chain on the samples: a flow file names the mappings, the ERP format and the
 envelope of outbound interchanges, and [`libredi convert`](../packages/cli/README.md#libredi-convert)
 turns a sample into the files of the ERP, or the files of the ERP into an interchange, checked by
-the validator on the EDIFACT side. The reference flows of `examples/flows` show three of them.
+the validator on the EDIFACT side. The reference flows of `examples/flows` show such chains, in
+both directions: orders, order responses, despatch advices and invoices.
 
 ## 7. Put it in test, and promote it
 
