@@ -1,10 +1,12 @@
 #!/bin/sh
 # Restores a backup of scripts/backup.sh: the PostgreSQL database of the Compose stack, its roles,
-# the SFTP gateway's database and host keys when the backup has them and, when given, the folder of
-# a filesystem archive. The databases and the host keys are REPLACED by those of the backup.
+# the SFTP gateway's database and host keys when the backup has them, the configuration folder when
+# the backup has it and, when given, the folder of a filesystem archive. The databases and the host
+# keys are REPLACED by those of the backup; the files of the configuration that the backup has
+# replace those of the folder, and the others (its secrets/, kept apart) are left as they are.
 #
 #   scripts/restore.sh <backup folder> (--signer <file> | --unsigned) [--identity <file>]
-#                      [--archive <archive folder>] --yes
+#                      [--archive <archive folder>] [--config <folder> | --no-config] --yes
 #
 # --signer    the SSH public key of the machine that made the backup (backup.sh --sign-key), default
 #             $LIBREDI_BACKUP_SIGNER: a backup it did not sign is refused. A restore runs the SQL of
@@ -12,6 +14,10 @@
 #             about who wrote a file.
 # --unsigned  restore a backup without checking where it comes from (an old or unsigned backup).
 # --identity  the age private key of an encrypted backup; default $LIBREDI_BACKUP_IDENTITY.
+# --config    where the configuration folder of the backup goes; default LIBREDI_CONFIG_PATH (of
+#             .env), or ./config, beside compose.yaml, which scripts/init-env.sh creates. Restored
+#             as root, its files are given to the owner of the folder (LIBREDI_UID).
+# --no-config leave the configuration folder as it is.
 #
 # Everything is checked, decrypted and unpacked before anything changes. The stack must be running
 # (docker compose up); stop the services that write first (api, worker, connectors, sftp-gateway).
@@ -21,13 +27,15 @@ set -eu
 repo=$(cd "$(dirname "$0")/.." && pwd)
 backup=""
 archive=""
+config=""
+no_config=""
 identity="${LIBREDI_BACKUP_IDENTITY:-}"
 signer="${LIBREDI_BACKUP_SIGNER:-}"
 unsigned=""
 yes=""
 
 usage() {
-  echo "Usage: scripts/restore.sh <backup folder> (--signer <file> | --unsigned) [--identity <file>] [--archive <archive folder>] --yes" >&2
+  echo "Usage: scripts/restore.sh <backup folder> (--signer <file> | --unsigned) [--identity <file>] [--archive <archive folder>] [--config <folder> | --no-config] --yes" >&2
   exit 2
 }
 fail() {
@@ -38,6 +46,8 @@ fail() {
 while [ $# -gt 0 ]; do
   case "$1" in
     --archive) [ $# -ge 2 ] || usage; archive=$2; shift 2 ;;
+    --config) [ $# -ge 2 ] || usage; config=$2; shift 2 ;;
+    --no-config) no_config=1; shift ;;
     --identity) [ $# -ge 2 ] || usage; identity=$2; shift 2 ;;
     --signer) [ $# -ge 2 ] || usage; signer=$2; shift 2 ;;
     --unsigned) unsigned=1; shift ;;
@@ -48,6 +58,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ -n "$backup" ] || usage
+[ -z "$config" ] || [ -z "$no_config" ] || fail "give --config or --no-config, not both"
 [ -n "$signer" ] || [ -n "$unsigned" ] ||
   fail "give the public key of the server that signed the backup (--signer), or --unsigned to restore it without checking where it comes from"
 
@@ -136,7 +147,7 @@ quiet_sql() {
 
 # 2. Decrypt everything once before changing anything: the wrong key, or a damaged file, stops here.
 if [ -n "$encrypted" ]; then
-  for file in roles.sql database.dump sftpgo.dump sftpgo-keys.tar sftpgo-folders.tar; do
+  for file in roles.sql database.dump sftpgo.dump sftpgo-keys.tar sftpgo-folders.tar config.tar; do
     if has "$file"; then open_file "$file" >/dev/null; fi
   done
   check_failed "nothing was changed"
@@ -172,6 +183,35 @@ if [ -n "$archive" ]; then
   [ -z "$bad" ] || fail "damaged or misplaced objects in the backup: $(echo "$bad" | head -n 5 | tr '\n' ' ')"
 fi
 
+# The configuration folder: unpacked by the tar of a container that sees nothing but a staging
+# folder, as the caller, then checked: files and folders only, nothing outside.
+config_files=""
+if has config.tar && [ -z "$no_config" ]; then
+  if [ -z "$config" ]; then
+    config=${LIBREDI_CONFIG_PATH:-$(sed -n 's/^LIBREDI_CONFIG_PATH=//p' "$repo/.env" 2>/dev/null |
+      tail -n 1 | sed -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'\$/\\1/")}
+    case "${config:=./config}" in /*) ;; *) config="$repo/$config" ;; esac
+  fi
+  [ -d "$config" ] ||
+    fail "the configuration folder $config does not exist: run scripts/init-env.sh first, or give --config"
+  config=$(absolute "$config")
+  # Never the root or the folder of Libredi itself, and nothing a link could lead elsewhere: run as
+  # root, the copy would write through a link, and the files go to the folder's owner.
+  case "$config" in / | "$repo") fail "$config is not a configuration folder" ;; esac
+  [ ! -f "$config/compose.yaml" ] || fail "$config is the folder of Libredi, not its configuration folder"
+  links=$(find "$config" -type l | head -n 3 | tr '\n' ' ')
+  [ -z "$links" ] || fail "the configuration folder holds symbolic links ($links): remove them, or restore with --no-config"
+  mkdir "$work/config"
+  open_file config.tar | contained --volume "$work/config:/staging" --entrypoint tar "$image" \
+    -x -C /staging || echo "unpacking the configuration" >>"$work/failed"
+  check_failed "nothing was changed"
+  odd=$(find "$work/config" ! -type f ! -type d | head -n 5)
+  [ -z "$odd" ] || fail "the backup's configuration holds links or special files: $odd"
+  config_files=$(find "$work/config" -type f | wc -l | tr -d ' ')
+elif [ -n "$config" ]; then
+  fail "$backup holds no configuration folder (a backup made before it was backed up, or with --no-config)"
+fi
+
 # The SFTP gateway's host keys and folders go back into the volumes of this stack (found by the
 # labels Compose gives them), which must exist and not be in use.
 keys=""
@@ -194,7 +234,7 @@ if has sftpgo.dump || has sftpgo-keys.tar || has sftpgo-folders.tar; then
 fi
 
 if [ -z "$yes" ]; then
-  echo "The backup is sound. Restoring REPLACES the database of the stack$([ -n "$archive" ] && echo " and adds the missing objects of $archive")." >&2
+  echo "The backup is sound. Restoring REPLACES the database of the stack$([ -n "$config_files" ] && echo ", the $config_files files of the configuration in $config,")$([ -n "$archive" ] && echo " and adds the missing objects of $archive")." >&2
   echo "Run again with --yes to do it." >&2
   exit 2
 fi
@@ -254,6 +294,32 @@ if [ -n "$data" ]; then
   into_volume sftpgo-folders.tar "$data" "" /volume
   check_failed "the databases and host keys are restored, the SFTP gateway's folders may be incomplete: run again"
   sftpgo="${sftpgo:+$sftpgo, }folders"
+fi
+
+# The configuration: the files of the backup replace those of the folder, the others stay (the
+# secrets/ that were kept apart). Restored as root, everything is given to the folder's owner, so
+# that the services, which run as that user, can read it.
+if [ -n "$config_files" ]; then
+  # What the folder held, kept beside it (readable by the caller only: it holds the secrets too).
+  before=""
+  if [ -n "$(find "$config" -mindepth 1 -print -quit)" ]; then
+    before="$config.before-restore-$(date -u +%Y%m%dT%H%M%SZ).tar"
+    tar -C "$config" -cf "$before" . || echo "keeping the configuration as it was" >>"$work/failed"
+    check_failed "the databases are restored, the configuration is as it was"
+  fi
+  # The folder keeps its own owner and mode: copying the staging folder's "." would give it theirs.
+  root_owner=$(stat -c '%u:%g' "$config")
+  root_mode=$(stat -c '%a' "$config")
+  # With the modes of the backup (a file of secrets/ stays 600, a flow 644).
+  cp -R -p "$work/config/." "$config/" || echo "copying the configuration" >>"$work/failed"
+  if [ "$(id -u)" = 0 ]; then
+    chown "$root_owner" "$config" || echo "giving $config back to $root_owner" >>"$work/failed"
+    (cd "$work/config" && find . -mindepth 1) | while read -r path; do
+      chown -h "$root_owner" "$config/$path" || echo "giving $path to $root_owner" >>"$work/failed"
+    done
+  fi
+  chmod "$root_mode" "$config" || echo "giving $config back its mode" >>"$work/failed"
+  check_failed "the databases are restored, the configuration may be incomplete: run again"
 fi
 
 # 6. The archive: objects never change, so only missing or damaged ones are written, a few
@@ -333,4 +399,14 @@ if [ -n "$archive" ]; then
   check_failed "the database is restored, the archive is not complete: fix the cause and run again"
 fi
 
-echo "Restored the database$([ -n "$sftpgo" ] && echo ", the SFTP gateway's $sftpgo,") and $restored archive objects from $backup"
+# The secret files that the endpoints name, which a backup does not hold by default: put them back.
+if [ -n "$config_files" ] && [ -f "$config/connectors/connectors.json" ]; then
+  missing=$(grep -o '"/etc/libredi/secrets/[^"]*"' "$config/connectors/connectors.json" | tr -d '"' |
+    sed 's|^/etc/libredi/secrets/||' | sort -u | while read -r name; do
+      [ -e "$config/secrets/$name" ] || printf '%s ' "$name"
+    done)
+  [ -z "$missing" ] ||
+    echo "restore: connectors.json names secret files that are not in $config/secrets: $missing- put them back from where you keep them, or the connectors will not start" >&2
+fi
+[ -z "${before:-}" ] || echo "The configuration as it was before is in $before"
+echo "Restored the database$([ -n "$sftpgo" ] && echo ", the SFTP gateway's $sftpgo")$([ -n "$config_files" ] && echo ", $config_files files of the configuration") and $restored archive objects from $backup"
