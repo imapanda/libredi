@@ -98,9 +98,10 @@ describe("normalizeValue", () => {
     ["1234.567", "1234.567"],
     ["1.5000", "1.5"],
     ["1,500", "1.5"],
-    ["1.500", "1.500"],
-    ["-12.000", "-12.000"],
-    [" 999.000 ", "999.000"],
+    // Kept as written, behind a NUL that no number read starts with.
+    ["1.500", "\u00001.500"],
+    ["-12.000", "\u0000-12.000"],
+    [" 999.000 ", "\u0000999.000"],
   ])("reads the number %j as %j", (text, normalized) => {
     expect(normalizeValue(decimal, text)).toBe(normalized);
   });
@@ -108,10 +109,22 @@ describe("normalizeValue", () => {
   it("reads 1,500 as 1500 or 1.5 by the decimal mark of the column, never both", () => {
     const point: Column = { ...decimal, decimalMark: "." };
     expect(normalizeValue(point, "1.500")).toBe("1.5");
-    expect(normalizeValue(point, "1,500")).toBe("1,500");
+    expect(normalizeValue(point, "1,500")).toBe("\u00001,500");
     expect(normalizeValue(point, "1,5")).toBe("1.5");
     expect(normalizeValue(decimal, "1,500")).not.toBe(normalizeValue(decimal, "1.500"));
     expect(normalizeValue(point, "1,500")).not.toBe(normalizeValue(point, "1.500"));
+    // A kept value never equals a number read, whatever its last digits (#536).
+    for (const [kept, read] of [
+      ["1.123", "1,123"],
+      ["1.123", "1,1230"],
+      ["-1.123", "-1,123"],
+      ["12.345", "12,345"],
+    ] as const) {
+      expect(normalizeValue(decimal, kept)).not.toBe(normalizeValue(decimal, read));
+      expect(normalizeValue(point, kept.replace(".", ","))).not.toBe(
+        normalizeValue(point, read.replace(",", ".")),
+      );
+    }
   });
 
   it("leaves a string and a record code as written", () => {
@@ -136,7 +149,7 @@ describe("normalizeValue", () => {
           // The column's mark is ","; "." is read as one unless it may group thousands (1.500).
           const grouped = mark === "." && after.length === 3 && /^[1-9][0-9]{0,2}$/.test(whole);
           expect(normalizeValue(decimal, written)).toBe(
-            grouped ? written : normalizeValue(decimal, plain),
+            grouped ? `\u0000${written}` : normalizeValue(decimal, plain),
           );
         },
       ),
@@ -198,6 +211,13 @@ describe("compareFiles", () => {
     const same = [...ours];
     same[3] = "L;3;SUP-003;6,000";
     expect(compare(same).result).toBe("identical");
+    const close = [...ours];
+    close[3] = "L;3;SUP-003;1.123";
+    const ourClose = [...ours];
+    ourClose[3] = "L;3;SUP-003;1,123";
+    expect(compareFiles(csv, "invoices.csv", ourFile(ourClose), theirFile(close)).result).toBe(
+      "different",
+    );
   });
 
   it("aligns the records so that a missing line does not shift every line after it", () => {

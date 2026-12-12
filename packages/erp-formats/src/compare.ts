@@ -153,6 +153,9 @@ export function compareFiles(
   };
 }
 
+/** Before a value kept as written because its mark may group thousands: no number starts so. */
+const KEPT = "\u0000";
+
 /** A number as written: sign, digits before the mark, the mark, digits after. */
 const NUMBER = /^([+-]?)([0-9]*)(?:([.,])([0-9]*))?$/;
 
@@ -183,8 +186,9 @@ export function otherMarkMayBeGrouping(column: Column, text: string): boolean {
  * The value of a column, normalized as the format allows: a number without the zeros that do not
  * count, with a point as decimal mark. The column's own decimal mark is read as one; the other
  * mark too, except where it may be a thousands separator (otherMarkMayBeGrouping), since reading
- * it there could make two different numbers equal. A value that is not read as a number stays as
- * written, so that it shows as different from a number.
+ * it there could make two different numbers equal: such a value is kept as written, behind a NUL,
+ * so that it never equals a number read (1.123 kept must not equal 1,123 read as 1.123). Any other
+ * value that is not read as a number stays as written, so that it shows as different from a number.
  */
 export function normalizeValue(column: Column, text: string): string {
   if (column.value !== undefined || column.type === "string") return text;
@@ -192,7 +196,7 @@ export function normalizeValue(column: Column, text: string): string {
   const trimmed = text.trim();
   const match = NUMBER.exec(trimmed);
   if (!match || ((match[2] ?? "") === "" && (match[4] ?? "") === "")) return text;
-  if (otherMarkMayBeGrouping(column, trimmed)) return trimmed;
+  if (otherMarkMayBeGrouping(column, trimmed)) return `${KEPT}${trimmed}`;
   const digits = match[2] ?? "";
   let first = 0;
   while (first < digits.length && digits[first] === "0") first++;
