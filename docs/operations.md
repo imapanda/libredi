@@ -572,7 +572,7 @@ start the earlier version again.
 On `main` (#329): the connectors check the certificate of every TLS endpoint (FTPS, SMTPS, IMAPS,
 HTTPS webhooks) and the host key of every SFTP server, every 12 hours. They alert 30, 7 and 1 days
 before expiry, on expiry, on an untrusted certificate and on a host key that is not the pinned one;
-the gauge `libredi_connector_certificate_days_left{endpoint}` shows the days left.
+the gauge `libredi_connector_certificate_days_left{endpoint,environment}` shows the days left.
 
 - **A partner's certificate expires**: ask the partner for the new one, and its date of change.
   Nothing to change on our side for a certificate signed by a trusted authority.

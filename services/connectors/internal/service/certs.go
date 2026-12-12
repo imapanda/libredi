@@ -48,10 +48,10 @@ func hostPort(host string, port, def int) string {
 
 // certTargets lists what to check for each endpoint; endpoints without TLS or SSH have
 // nothing to check.
-func certTargets(endpoints []Endpoint) ([]certcheck.Target, error) {
+func certTargets(cfg *Config) ([]certcheck.Target, error) {
 	var out []certcheck.Target
-	for _, e := range endpoints {
-		t := certcheck.Target{Endpoint: e.Name}
+	for _, e := range cfg.Endpoints {
+		t := certcheck.Target{Endpoint: e.Name, Environment: cfg.EndpointEnvironment(e)}
 		var caFile string
 		switch {
 		case e.SFTP != nil:
