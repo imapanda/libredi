@@ -17,4 +17,6 @@ export const WORKER_TITLES_FR: Readonly<Record<string, string>> = {
   CONTRL_NO_PARTNER: "Un accusé de réception (CONTRL) venu d’aucun partenaire",
   CONTRL_SENDER_NOT_PARTNER:
     "L’expéditeur de l’accusé de réception (CONTRL) n’est pas son partenaire",
+  TOO_MANY_MESSAGES:
+    "Le fichier contient trop de messages\u00A0: demandez au partenaire de le scinder",
 };

@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { openapi } from "@libredi/contracts/openapi";
-import { keyringFrom } from "@libredi/secrets";
+import { keyringFrom, sealKeyOf } from "@libredi/secrets";
 import { describe, expect, it } from "vitest";
 import { buildApp } from "../app.ts";
 import { InMemoryTokenRepository } from "../auth/repository.ts";
@@ -99,15 +99,17 @@ describe("the audit log covers every write (#149)", () => {
     ).secret;
     const log = new MemoryAuditLog();
     const configuration = new ConfigurationService();
-    // A fictitious master key, for tests only.
-    const keyring = keyringFrom(
-      `test-1:${Buffer.from(Array.from({ length: 32 }, (_, i) => i + 7)).toString("base64")}`,
+    // The public key of a fictitious private key, for tests only: what the api seals to.
+    const sealKey = sealKeyOf(
+      keyringFrom(
+        `test-1:${Buffer.from(Array.from({ length: 32 }, (_, i) => i + 7)).toString("base64")}`,
+      ),
     );
     const app = buildApp({
       tokens,
       audit: log,
       configuration,
-      endpointSecrets: new EndpointSecretService({ configuration, keyring }),
+      endpointSecrets: new EndpointSecretService({ configuration, sealKey }),
     });
     const recorded = new Set<string>();
     /** Calls an operation, and checks that the log gained the one entry it declares. */

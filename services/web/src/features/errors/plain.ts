@@ -33,6 +33,7 @@ const WORKER_TITLES: Record<Language, Readonly<Record<string, string>>> = {
     SENDER_NOT_PARTNER: "The sender of the file is not the partner it came from",
     CONTRL_NO_PARTNER: "An acknowledgement (CONTRL) that came from no partner",
     CONTRL_SENDER_NOT_PARTNER: "The sender of the acknowledgement (CONTRL) is not its partner",
+    TOO_MANY_MESSAGES: "The file holds too many messages: ask the partner to split it",
   },
   fr: WORKER_TITLES_FR,
 };

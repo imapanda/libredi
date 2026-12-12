@@ -223,8 +223,10 @@ describe("a pool of processes", () => {
       limits: { timeoutMs: 60_000 },
     });
     try {
+      // Each exhausts a 32 MiB heap in about a second, on jsonata 2.2 as on 2.3; the sort of a
+      // million elements no longer does since 2.3, whose $sort holds far less memory (#409).
       const exhausting = [
-        "$count($sort([1..1000000], function($a, $b){ $a < $b }))",
+        '$count([1..999999].{"n": $string($)})',
         "$count($keys($merge([1..999999].{$string($): 1})))",
       ];
       for (let round = 0; round < 3; round++) {

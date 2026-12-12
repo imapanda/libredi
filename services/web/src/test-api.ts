@@ -37,7 +37,7 @@ export function fakeApi() {
     secrets: new Map<string, Schemas["EndpointSecret"][]>(),
     /** The PUTs of sealed secrets, as sent (the value included, so a test can check it). */
     secretPuts: [] as { path: string; body: unknown }[],
-    /** True when the api has no master keys: every secret route answers 503. */
+    /** True when the api has no public sealing key: every secret route answers 503. */
     secretsUnavailable: false,
     /** What sample validation answers, and the bodies it received. */
     sampleLibrary: { registries: [], overrides: [] } as Schemas["SampleLibraryView"],
@@ -333,7 +333,7 @@ export function fakeApi() {
           type: "about:blank",
           title: "Service Unavailable",
           status: 503,
-          detail: "Set LIBREDI_MASTER_KEYS to store secrets.",
+          detail: "Set LIBREDI_SEAL_PUBLIC_KEY to store secrets.",
         });
       }
       if (field === undefined && method === "GET") return json(200, { items: stored });
@@ -535,6 +535,21 @@ export function fakeApi() {
     }
     const revoke = /^\/tokens\/(\w+)$/.exec(path);
     if (revoke !== null && method === "DELETE") {
+      // As the api: the last active admin token is never revoked (409, with what to do). The api
+      // also refuses the last admin of one environment, and counts retiring tokens apart: not
+      // modelled here.
+      const activeAdmins = [...tokens.values()].filter(
+        (token) => token.role === "admin" && token.revokedAt == null,
+      );
+      if (activeAdmins.length === 1 && activeAdmins[0]?.id === revoke[1]) {
+        return json(409, {
+          type: "about:blank",
+          title: "Conflict",
+          status: 409,
+          detail:
+            "This is the last active admin token: revoking it would lock every administrator out. Create another admin token first.",
+        });
+      }
       for (const [secret, token] of tokens) {
         if (token.id === revoke[1])
           tokens.set(secret, { ...token, revokedAt: "2026-11-02T00:00:00.000Z" });
