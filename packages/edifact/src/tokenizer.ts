@@ -334,6 +334,8 @@ export class Tokenizer implements Iterable<TokenBatch> {
           n++;
           pos += SERVICE_STRING_LENGTH;
           segment = 0;
+          // A UNA starts an interchange: what follows it is no longer after a UNZ.
+          isUnz = false;
           continue;
         }
 

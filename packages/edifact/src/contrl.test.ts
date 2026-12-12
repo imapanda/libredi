@@ -913,6 +913,21 @@ describe("the counting of positions in a CONTRL (#541)", () => {
     expect(lines).toContain("UCI+IC1+A:1+B:1+4+29+UNZ+2'");
   });
 
+  it("places a segment missing at the end of a message at its last segment, before UNT", () => {
+    // UNS is mandatory: missing before UNT, it is placed at DTM, the third segment.
+    const lines = written(
+      "UNH+1+ORDERS:D:96A:UN'BGM+220+PO1+9'DTM+137:20301015:102'UNT+4+1'UNZ+1+IC1'",
+    );
+    expect(lines.filter((line) => line.startsWith("UCS"))).toEqual(["UCS+3+13'"]);
+  });
+
+  it("counts the elements of a group's UNE from its tag as well", () => {
+    // The UNE gives 2 messages, the group has 1: its count, the first data element, is position 2.
+    const grouped =
+      "UNG+ORDERS+A:1+B:1+301015:0830+G1+UN+D:96A'UNH+1+ORDERS:D:96A:UN'UNT+2+1'UNE+2+G1'UNZ+1+IC1'";
+    expect(written(grouped)).toContain("UCI+IC1+A:1+B:1+4+29+UNE+2'");
+  });
+
   it("reads back what it wrote in the numbering of the issues", () => {
     const bytes = bytesOf(
       `${ASKING_UNB}UNH+1+ORDERS:D:96A:UN'BGM+220+${"9".repeat(40)}+9'DTM+137:20301015:102'UNS+S'UNT+5+1'UNZ+1+IC1'`,

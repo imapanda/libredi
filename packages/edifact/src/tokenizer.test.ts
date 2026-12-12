@@ -249,6 +249,10 @@ describe("padding after the last UNZ (#544)", () => {
     );
   });
 
+  it("is still an error after a UNA that starts another interchange", () => {
+    expect(failure(`${interchange}UNA:+.? '   `).code).toBe("INVALID_SEGMENT_TAG");
+  });
+
   it("is still an error when anything but padding follows, even far after", () => {
     expect(failure(`${interchange}   \0X`).code).toBe("INVALID_SEGMENT_TAG");
   });
