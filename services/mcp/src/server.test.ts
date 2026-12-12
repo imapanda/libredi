@@ -269,6 +269,20 @@ describe("the mcp service over HTTP", () => {
     expect(await response.json()).toEqual({ status: "ok", service: SERVICE });
   });
 
+  it("marks every answer as data, a refusal included, whatever proxy is in front", async () => {
+    for (const response of [
+      await fetch(`${bases[0]}/healthz`),
+      await fetch(`${bases[0]}/`, { method: "POST", body: "{}" }),
+    ]) {
+      expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(response.headers.get("content-security-policy")).toBe(
+        "default-src 'none'; frame-ancestors 'none'; sandbox",
+      );
+      expect(response.headers.get("cross-origin-resource-policy")).toBe("same-origin");
+      expect(response.headers.get("cache-control")).toBe("no-store");
+    }
+  });
+
   it("asks for an API token, and refuses one the api does not know", async () => {
     const none = await fetch(`${bases[0]}/`, { method: "POST", body: "{}" });
     expect(none.status).toBe(401);

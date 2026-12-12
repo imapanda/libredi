@@ -1,10 +1,12 @@
 import {
   acknowledge,
   buildInterchange,
+  checkParties,
   correlate,
   DocumentError,
   ParseError,
   parseMessages,
+  partyError,
   readContrl,
   readMessage,
   type SentInterchange,
@@ -646,7 +648,22 @@ export function createPipeline(dependencies: PipelineDependencies) {
       });
       return "failed";
     }
+    // The trees of the messages, which the console shows, a refused message's too.
     await store.setDocuments(client, message.id, "edifact", records);
+    // The flow's expected parties, when it lists some for its environment: a message that names
+    // another party, or not the one expected, is refused before it is mapped.
+    if (flow.parties !== undefined) {
+      // Read again message by message, as the documents were.
+      const problems = checkParties(parseMessages(bytes), flow.parties);
+      if (problems.length > 0) {
+        await moved(client, message.id, "parsed", "failed", {
+          component,
+          error: partyError(problems),
+        });
+        // Not processed: its CONTRL rejects it, as for any file that fails here (#540).
+        return "failed";
+      }
+    }
     await moved(client, message.id, "parsed", "validated", { component });
     await next(client, job, "message.map", { documents });
     return "validated";
@@ -769,12 +786,23 @@ export function createPipeline(dependencies: PipelineDependencies) {
     // First with a provisional reference: an interchange that cannot leave spends no number, so
     // the numbers the partner receives have no gap.
     try {
-      const report = validate(write("PROVISIONAL"), { registries: [...flow.registries] });
+      const provisional = write("PROVISIONAL");
+      const report = validate(provisional, { registries: [...flow.registries] });
       if (!report.valid) {
         const errors = report.issues.filter((issue) => issue.severity === "error");
         const { code, message: text, issueCount } = validationError(errors, report.errorCount);
         // The offsets are in the file built, not in the one received: only the count is kept.
         return fail(code, `The EDIFACT file built is not valid: ${text}`, issueCount);
+      }
+      // The parties the messages built name, against the flow's expected ones: an interchange to
+      // the wrong party never leaves, and spends no number.
+      if (flow.parties !== undefined) {
+        const problems = checkParties(parseMessages(provisional), flow.parties, "the file built");
+        if (problems.length > 0) {
+          // As for validation, the positions are in the file built: only the count is kept.
+          const { code, message: text, issueCount } = partyError(problems);
+          return fail(code, text, issueCount);
+        }
       }
     } catch (error) {
       if (error instanceof DocumentError) {

@@ -1,3 +1,5 @@
+import { safeFileName } from "../../download.ts";
+
 /*
  * Where the editor reads and writes a mapping. The API does not store mappings yet (#288): today
  * a file of this device is opened and the result downloaded. The page only knows this
@@ -41,7 +43,7 @@ export function localFileStore(): MappingStore {
       try {
         const link = document.createElement("a");
         link.href = url;
-        link.download = name;
+        link.download = safeFileName(name);
         link.click();
       } finally {
         // After the click has started the download.

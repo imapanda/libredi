@@ -69,6 +69,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("migrate, on PostgreSQL", () => {
       return rows.map((row) => row.name);
     });
     expect(tables).toEqual([
+      "alert_acknowledgements",
       "archive_objects",
       "audit_log",
       "deliveries",
