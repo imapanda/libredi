@@ -27,6 +27,13 @@ export interface WorkerConfig {
    * polling as the fallback; off: polling only.
    */
   readonly notify: boolean;
+  /**
+   * The alert settings of each environment (#420): a JSON file of the configuration folder. Without
+   * it, nobody is told of a failed, stuck or unacknowledged message, and the worker says so.
+   */
+  readonly alertsFile: string;
+  /** How often each replica looks for due schedules (worker.schedules), in seconds. */
+  readonly schedulerSeconds: number;
 }
 
 export class ConfigError extends Error {
@@ -72,6 +79,10 @@ export function readConfig(env: Readonly<Record<string, string | undefined>>): W
     throw new ConfigError("LIBREDI_WORKER_NOTIFY is on or off");
   }
   const notify = notifySetting === "on";
+  const schedulerSeconds = Number(env["LIBREDI_WORKER_SCHEDULER_SECONDS"] ?? "30");
+  if (!Number.isInteger(schedulerSeconds) || schedulerSeconds < 1 || schedulerSeconds > 3600) {
+    throw new ConfigError("LIBREDI_WORKER_SCHEDULER_SECONDS is a whole number from 1 to 3600");
+  }
   return {
     databaseUrl: url("LIBREDI_DATABASE_URL"),
     translatorUrl: url("LIBREDI_TRANSLATOR_URL"),
@@ -82,5 +93,7 @@ export function readConfig(env: Readonly<Record<string, string | undefined>>): W
     batch,
     concurrency,
     notify,
+    alertsFile: env["LIBREDI_ALERTS_FILE"] || "/etc/libredi/alerts/alerts.json",
+    schedulerSeconds,
   };
 }

@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -30,6 +31,8 @@ import (
 	"github.com/imapanda/libredi/services/connectors/internal/obs"
 	"github.com/imapanda/libredi/services/connectors/internal/remote"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
+	"github.com/imapanda/libredi/services/connectors/internal/sealedstore"
+	"github.com/imapanda/libredi/services/connectors/internal/secret"
 	"github.com/imapanda/libredi/services/connectors/internal/sftpgateway"
 	"github.com/imapanda/libredi/services/connectors/internal/webhook"
 )
@@ -72,10 +75,70 @@ type Delivery struct {
 type Options struct {
 	Queue   jobs.Queue    // instead of pgmq on Config.Database
 	Metrics *obs.Registry // where to count jobs, files and queues; nil counts nothing
+	// Secrets opens the endpoints' stored secrets ({"stored": "<field>"}); see
+	// NewSecretStore. Needed when an endpoint has one.
+	Secrets SecretOpener
+}
+
+// SecretOpener opens the secret stored in a field of an endpoint (sealedstore.Store).
+type SecretOpener interface {
+	Open(ctx context.Context, endpointID, field string) ([]byte, error)
+}
+
+// NewSecretStore builds the store of the endpoints' sealed secrets: the database of the
+// configuration and the keyring of LIBREDI_MASTER_KEYS. It returns nil, with no error, when
+// the configuration has no database or no stored secret and the keyring is not set; a keyring
+// that is set but bad is an error, and so is a stored secret without a keyring. The close
+// function releases the connections.
+func NewSecretStore(ctx context.Context, cfg *Config, getenv func(string) string) (*sealedstore.Store, func(), error) {
+	needed := cfg.HasStoredSecrets()
+	value := getenv("LIBREDI_MASTER_KEYS")
+	if cfg.Database.IsZero() || (!needed && strings.TrimSpace(value) == "") {
+		return nil, func() {}, nil
+	}
+	ring, err := secret.ParseKeyring(value)
+	if err != nil {
+		return nil, nil, err
+	}
+	dsn, err := cfg.Database.Resolve(getenv)
+	if err != nil {
+		return nil, nil, err
+	}
+	pool, err := pgxpool.New(ctx, string(dsn))
+	if err != nil {
+		return nil, nil, fmt.Errorf("database: %w", err)
+	}
+	return &sealedstore.Store{DB: pool, Keyring: ring}, pool.Close, nil
+}
+
+// openStored opens the stored secrets of e, in place. A failure names the endpoint, the field
+// and the code, never a value.
+func openStored(ctx context.Context, e *Endpoint, opener SecretOpener) error {
+	fields := secret.StoredFields(e)
+	if len(fields) == 0 {
+		return nil
+	}
+	if opener == nil {
+		return errors.New("stored secrets need a database and LIBREDI_MASTER_KEYS")
+	}
+	var errs []error
+	opened := map[string][]byte{}
+	for _, field := range fields {
+		value, err := opener.Open(ctx, e.ID, field)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("stored secret %q (%s): %w", field, secret.CodeOf(err), err))
+			continue
+		}
+		opened[field] = value
+	}
+	if err := errors.Join(errs...); err != nil {
+		return err
+	}
+	return secret.OpenStored(e, func(field string) ([]byte, error) { return opened[field], nil })
 }
 
 type serviceMetrics struct {
-	received, delivered, pollErrors, depth, oldest, certDays *obs.Metric
+	received, delivered, pollErrors, depth, oldest, certDays, swept *obs.Metric
 }
 
 func newServiceMetrics(r *obs.Registry) *serviceMetrics {
@@ -90,6 +153,7 @@ func newServiceMetrics(r *obs.Registry) *serviceMetrics {
 		depth:      r.Gauge("libredi_queue_depth", "Messages waiting in a queue", "queue"),
 		oldest:     r.Gauge("libredi_queue_oldest_message_age_seconds", "Age of the oldest message waiting in a queue", "queue"),
 		certDays:   r.Gauge("libredi_connector_certificate_days_left", "Days before the TLS certificate of an endpoint expires", "endpoint"),
+		swept:      r.Counter("libredi_sftp_gateway_swept_total", "Files a failed hook call left in an in folder of the SFTP gateway, by what the sweeper did", "outcome"),
 	}
 }
 
@@ -150,16 +214,26 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 		if err != nil {
 			return nil, fmt.Errorf("sftpGateway: %w", err)
 		}
+		gatewayIntake := &sftpgateway.APIIntake{Client: in, Partners: g.Partners}
 		s.hook = &sftpgateway.Hook{
-			Intake:   &sftpgateway.APIIntake{Client: in, Partners: g.Partners},
+			Intake:   gatewayIntake,
 			Archive:  s.archive,
 			Username: g.Username,
 			Password: password,
+		}
+		if sw := g.Sweep; sw != nil {
+			if err := s.addSweeper(g, sw, gatewayIntake, getenv, leaser, owner); err != nil {
+				return nil, err
+			}
 		}
 	}
 
 	var errs []error
 	for _, e := range cfg.Endpoints {
+		if err := openStored(ctx, &e, opt.Secrets); err != nil {
+			errs = append(errs, fmt.Errorf("endpoint %q: %w", e.Name, err))
+			continue
+		}
 		if err := s.addEndpoint(e, getenv, in, leaser, owner); err != nil {
 			errs = append(errs, fmt.Errorf("endpoint %q: %w", e.Name, err))
 		}
@@ -521,6 +595,50 @@ func (s *Service) Close() {
 		c()
 	}
 	s.closers = nil
+}
+
+// sweepLease is the lease the sweeper of the SFTP gateway runs under: one replica sweeps.
+const sweepLease = "sftp-gateway-sweep"
+
+// addSweeper adds the sweeper of the SFTP gateway to the pollers (#421).
+func (s *Service) addSweeper(g *SFTPGatewayConfig, sw *SweepConfig, in sftpgateway.Intake, getenv func(string) string, leaser lease.Leaser, owner string) error {
+	key, err := sw.APIKey.Resolve(getenv)
+	if err != nil {
+		return fmt.Errorf("sftpGateway.sweep: %w", err)
+	}
+	key = bytes.TrimSpace(key) // a key read from a file usually ends with a new line
+	client := &http.Client{
+		Timeout: 2 * time.Minute,
+		// The key is a header of every request: a redirect must not carry it elsewhere.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	sweeper := &sftpgateway.Sweeper{
+		// SFTPGo is on the private network, like the api: not a partner's destination.
+		API:     &sftpgateway.API{URL: sw.URL, Key: key, Client: client},
+		Users:   sweepUsers(g),
+		After:   time.Duration(sw.After),
+		Intake:  in,
+		Archive: s.archive,
+		Log:     s.log.With("component", "sftp-gateway-sweep"),
+	}
+	interval := time.Duration(sw.Interval)
+	if interval <= 0 {
+		interval = 5 * time.Minute
+	}
+	ttl := max(2*interval, time.Minute)
+	sweep := func(ctx context.Context) ([]dropfolder.Received, error) {
+		return nil, lease.Hold(ctx, leaser, sweepLease, owner, ttl, func(ctx context.Context, _ *lease.Held) error {
+			report, err := sweeper.Sweep(ctx)
+			for outcome, n := range map[string]int{"recorded": report.Recorded, "rejected": report.Rejected, "failed": report.Failed} {
+				for range n {
+					s.metrics.inc(func(m *serviceMetrics) *obs.Metric { return m.swept }, outcome)
+				}
+			}
+			return err
+		})
+	}
+	s.pollers = append(s.pollers, func(ctx context.Context) { s.every(ctx, interval, "sftp-gateway", sweep) })
+	return nil
 }
 
 // HookPath is where SFTPGo's upload action posts (infra/sftpgo/upload-rule.json).
