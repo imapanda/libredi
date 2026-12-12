@@ -1,8 +1,11 @@
 import { createHash } from "node:crypto";
+import { incidentId } from "@libredi/alerts";
 import { migrate, PgMessageStore } from "@libredi/db";
 import { freshDatabase, TEST_DATABASE_URL, type TestDatabase } from "@libredi/db/testing";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { AlertIncidentService } from "../alerts/incidents.ts";
+import { AlertSettingsService } from "../alerts/service.ts";
 import { describeTokenRepository } from "../auth/repository.test.ts";
 import type { TokenRepository } from "../auth/repository.ts";
 import { TokenNotRotatable, TokenService } from "../auth/service.ts";
@@ -14,6 +17,7 @@ import {
   type StoredMessage,
 } from "../messages/repository.ts";
 import { uuidv7 } from "../messages/uuid.ts";
+import { PgAcknowledgementStore, PgAlertMessageSource } from "./alerts.ts";
 import { EnvironmentMissing } from "./configuration.ts";
 import {
   PgDuplicateCheck,
@@ -610,6 +614,97 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
       });
       expect(ids(window)).toEqual([marked[1]?.id]);
       expect(await messages.list({ environment: "other", limit: 10 })).toEqual([]);
+    });
+  });
+
+  describe("the alerts of the console", () => {
+    it("finds the failed and the stuck messages and keeps the acknowledgements, once", async () => {
+      const messages = new PgMessageRepository(api);
+      const hoursAgo = (hours: number) => new Date(Date.now() - hours * 3_600_000);
+      const failed = message({ receivedAt: hoursAgo(3), fileName: "failed-alert.edi" });
+      const stuck = message({ receivedAt: hoursAgo(2), fileName: "stuck-alert.edi" });
+      const fresh = message({ receivedAt: new Date(), fileName: "fresh-alert.edi" });
+      for (const value of [failed, stuck, fresh]) await messages.insert(value);
+      const worker = new pg.Pool({
+        connectionString: database.url,
+        max: 1,
+        options: "-c role=libredi_worker",
+      });
+      try {
+        await new PgMessageStore().record(worker, failed.id, {
+          from: "received",
+          to: "failed",
+          at: hoursAgo(2.5),
+          component: "worker",
+          error: { code: "EDI-STRUCTURE-001", message: "The interchange is not closed." },
+        });
+      } finally {
+        await worker.end();
+      }
+
+      const settings = new AlertSettingsService();
+      const store = new PgAcknowledgementStore(api);
+      const incidents = new AlertIncidentService(settings, new PgAlertMessageSource(api), store);
+      const listed = await incidents.list("test", 500);
+      expect(listed.truncated).toBe(false);
+      const mine = listed.items
+        .filter((item) => [failed.id, stuck.id, fresh.id].includes(item.messageId))
+        .sort((a, b) => a.kind.localeCompare(b.kind));
+      expect(mine.map((item) => [item.messageId, item.kind, item.fileName, item.partner])).toEqual([
+        [failed.id, "failed", "failed-alert.edi", "Sample Retail"],
+        [stuck.id, "stuck", "stuck-alert.edi", "Sample Retail"],
+      ]);
+      expect(mine[0]?.error).toEqual({
+        code: "EDI-STRUCTURE-001",
+        message: "The interchange is not closed.",
+      });
+      expect(mine[0]?.incident).toBe(
+        incidentId("failed", {
+          id: failed.id,
+          environment: "test",
+          state: "failed",
+          since: mine[0]?.since as Date,
+        }),
+      );
+      expect((await incidents.list("production", 500)).items).toEqual([]);
+
+      const first = await incidents.acknowledge("test", mine[0]?.incident as string, {
+        tokenId: "token-1",
+        note: "On it",
+      });
+      expect(first?.created).toBe(true);
+      const second = await incidents.acknowledge("test", mine[0]?.incident as string, {
+        tokenId: "token-2",
+        note: null,
+      });
+      expect(second?.created).toBe(false);
+      expect(second?.item.acknowledged).toEqual(first?.item.acknowledged);
+      const after = (await incidents.list("test", 500)).items.find(
+        (item) => item.messageId === failed.id,
+      );
+      expect(after?.acknowledged).toEqual({
+        at: expect.any(Date),
+        tokenId: "token-1",
+        note: "On it",
+      });
+      expect(
+        await incidents.acknowledge("test", "0".repeat(64), { tokenId: "t", note: null }),
+      ).toBe(undefined);
+      // The worker never reads them.
+      await expect(
+        (async () => {
+          const reader = new pg.Pool({
+            connectionString: database.url,
+            max: 1,
+            options: "-c role=libredi_worker",
+          });
+          try {
+            await reader.query("SELECT 1 FROM api.alert_acknowledgements");
+          } finally {
+            await reader.end();
+          }
+        })(),
+      ).rejects.toThrow(/permission denied/);
     });
   });
 
