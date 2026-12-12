@@ -198,7 +198,8 @@ overdue, certificates about to expire (#329).
 Above the settings, **What waits for a person** lists the messages of the environment chosen that
 the worker alerts on now: failed, stuck in a step, or delivered and not acknowledged in time,
 oldest first, with the message (a link to it), the partner, since when, why (the error's code and
-sentence) and whether someone is on it. The list is read again every minute. Operators in test,
+sentence) and whether someone is on it. The list is read again every minute; it reads the
+messages of the last 9 days, 5,000 at most, and says when there are more than it shows. Operators in test,
 and admins of production in production, press **Acknowledge** on a row, with an optional note;
 the row then reads "Acknowledged by" the token and the date, and the audit log has
 `alert.acknowledge`. Viewers see the list without the button. Acknowledging stops nothing: the

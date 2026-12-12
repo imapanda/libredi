@@ -462,7 +462,8 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
       const store = new PgAcknowledgementStore(api);
       const incidents = new AlertIncidentService(settings, new PgAlertMessageSource(api), store);
       const listed = await incidents.list("test", 500);
-      const mine = listed
+      expect(listed.truncated).toBe(false);
+      const mine = listed.items
         .filter((item) => [failed.id, stuck.id, fresh.id].includes(item.messageId))
         .sort((a, b) => a.kind.localeCompare(b.kind));
       expect(mine.map((item) => [item.messageId, item.kind, item.fileName, item.partner])).toEqual([
@@ -494,7 +495,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
       });
       expect(second?.created).toBe(false);
       expect(second?.item.acknowledged).toEqual(first?.item.acknowledged);
-      const after = (await incidents.list("test", 500)).find(
+      const after = (await incidents.list("test", 500)).items.find(
         (item) => item.messageId === failed.id,
       );
       expect(after?.acknowledged).toEqual({

@@ -2918,13 +2918,18 @@ components:
             - type: "null"
     AlertIncidentList:
       type: object
-      required: [items]
+      required: [items, truncated]
       additionalProperties: false
       properties:
         items:
           type: array
           items:
             $ref: "#/components/schemas/AlertIncident"
+        truncated:
+          type: boolean
+          description: |
+            More incidents than listed: past `limit`, or past the 5,000 messages one listing reads
+            (the newest are then not listed, and cannot be acknowledged until older ones end).
     AlertAcknowledge:
       type: object
       additionalProperties: false

@@ -1341,6 +1341,12 @@ export interface AlertIncident {
 }
 export interface AlertIncidentList {
   items: AlertIncident[];
+  /**
+   * More incidents than listed: past `limit`, or past the 5,000 messages one listing reads
+   * (the newest are then not listed, and cannot be acknowledged until older ones end).
+   *
+   */
+  truncated: boolean;
 }
 export interface AlertAcknowledge {
   note?: string;

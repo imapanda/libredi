@@ -7,6 +7,7 @@ import type {
   AlertMessage,
   AlertMessageSource,
 } from "../alerts/incidents.ts";
+import { MAX_CANDIDATES } from "../alerts/incidents.ts";
 
 /*
  * What the console's list of alerts reads and writes on PostgreSQL, as libredi_api: the messages
@@ -14,9 +15,6 @@ import type {
  * tables the api may read) and the acknowledgements of api.alert_acknowledgements (migration
  * 0024), which the api alone reads and writes.
  */
-
-/** The most messages one listing reads: far above what a person can act on. */
-const MAX_CANDIDATES = 5000;
 
 interface MessageRow {
   id: string;
@@ -61,7 +59,7 @@ export class PgAlertMessageSource implements AlertMessageSource {
             OR (m.state = 'delivered'
                 AND $5::timestamptz IS NOT NULL AND entered.since <= $5))
         ORDER BY entered.since, m.id
-        LIMIT ${MAX_CANDIDATES}`,
+        LIMIT ${MAX_CANDIDATES + 1}`,
       [environment, query.receivedAfter, query.failed, query.stuckSince, query.unacknowledgedSince],
     );
     return rows.map((row) => {

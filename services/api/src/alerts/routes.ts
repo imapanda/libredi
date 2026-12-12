@@ -122,8 +122,8 @@ export function registerAlertRoutes(
     },
     async (request) => {
       const limit = request.query.limit === undefined ? DEFAULT_LIMIT : Number(request.query.limit);
-      const items = await incidents.list(request.params.environment, limit);
-      return { items: items.map(incidentView) };
+      const { items, truncated } = await incidents.list(request.params.environment, limit);
+      return { items: items.map(incidentView), truncated };
     },
   );
 
@@ -145,6 +145,15 @@ export function registerAlertRoutes(
       const { environment, incident } = request.params;
       const role = request.token?.role ?? "viewer";
       if (environment === "production" && !roleAllows(role, "admin")) {
+        // Refused, and recorded as such, as a refused replay is.
+        await audit(log, request, {
+          action: "alert.acknowledge",
+          environment,
+          targetType: "incident",
+          targetId: incident,
+          outcome: "refused",
+          details: { incident, refusal: "role" },
+        });
         return sendProblem(request, reply, 403, {
           detail: `An incident of production is acknowledged by an admin of production; the token has the ${role} role.`,
         });

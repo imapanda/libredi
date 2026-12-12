@@ -163,7 +163,11 @@ describe("the incidents of an environment", () => {
   it("lists at most the limit, 100 by default, and refuses a limit beyond 500", async () => {
     const many = Array.from({ length: 120 }, (_, index) => message("failed", index + 1));
     const { call } = await setup(many);
-    expect((await call("GET", "/environments/test/alerts")).json().items).toHaveLength(100);
+    const page = (await call("GET", "/environments/test/alerts")).json();
+    expect(page.items).toHaveLength(100);
+    // More than listed: the page says so.
+    expect(page.truncated).toBe(true);
+    expect((await call("GET", "/environments/test/alerts?limit=500")).json().truncated).toBe(false);
     const three = (await call("GET", "/environments/test/alerts?limit=3")).json().items;
     expect(three.map((item: { messageId: string }) => item.messageId)).toEqual(
       many
@@ -248,6 +252,13 @@ describe("acknowledging an incident", () => {
     const prod = await setup([production]);
     const productionUrl = `/environments/production/alerts/${incidentId("failed", production.snapshot)}/acknowledge`;
     expect((await prod.call("POST", productionUrl, "operator", {})).statusCode).toBe(403);
+    // The refusal is in the audit log, as a refused replay is.
+    const [refused] = (await prod.audit.list({ limit: 5 })).items;
+    expect(refused).toMatchObject({
+      action: "alert.acknowledge",
+      outcome: "refused",
+      details: { refusal: "role" },
+    });
     expect((await prod.call("POST", productionUrl, "admin", {})).statusCode).toBe(201);
   });
 

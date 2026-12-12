@@ -361,6 +361,8 @@ export const fr: Messages = {
   "alerts.waiting.loading": "Chargement de ce qui attend quelqu’un…",
   "alerts.waiting.error": "Ce qui attend quelqu’un n’a pas pu être chargé.",
   "alerts.waiting.empty": "Rien n’attend quelqu’un.",
+  "alerts.waiting.truncated":
+    "Seuls les plus anciens sont listés : il y en a d’autres. Traitez ceux-ci d’abord, ou cherchez dans Messages.",
   "alerts.waiting.caption": "Incidents de l’environnement {environment}",
   "alerts.waiting.column.kind": "Nature",
   "alerts.waiting.column.message": "Message",

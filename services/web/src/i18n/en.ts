@@ -348,6 +348,8 @@ export const en = {
   "alerts.waiting.loading": "Loading what waits for a person…",
   "alerts.waiting.error": "What waits for a person could not be loaded.",
   "alerts.waiting.empty": "Nothing waits for a person.",
+  "alerts.waiting.truncated":
+    "Only the oldest are listed: there are more. Deal with these first, or look in Messages.",
   "alerts.waiting.caption": "Incidents of the {environment} environment",
   "alerts.waiting.column.kind": "Kind",
   "alerts.waiting.column.message": "Message",

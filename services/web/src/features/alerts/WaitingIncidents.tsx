@@ -65,33 +65,36 @@ export function WaitingIncidents({ environment }: { environment: EnvironmentKey 
       ) : incidents.data.items.length === 0 ? (
         <p role="status">{t("alerts.waiting.empty")}</p>
       ) : (
-        <table>
-          <caption className="visually-hidden">
-            {t("alerts.waiting.caption", { environment })}
-          </caption>
-          <thead>
-            <tr>
-              <th scope="col">{t("alerts.waiting.column.kind")}</th>
-              <th scope="col">{t("alerts.waiting.column.message")}</th>
-              <th scope="col">{t("alerts.waiting.column.partner")}</th>
-              <th scope="col">{t("alerts.waiting.column.since")}</th>
-              <th scope="col">{t("alerts.waiting.column.why")}</th>
-              <th scope="col">{t("alerts.waiting.column.state")}</th>
-            </tr>
-          </thead>
-          <tbody>
-            {incidents.data.items.map((incident) => (
-              <IncidentRow
-                key={incident.incident}
-                environment={environment}
-                incident={incident}
-                may={may}
-                dates={dates}
-                onDone={setDone}
-              />
-            ))}
-          </tbody>
-        </table>
+        <>
+          {incidents.data.truncated && <p className="hint">{t("alerts.waiting.truncated")}</p>}
+          <table>
+            <caption className="visually-hidden">
+              {t("alerts.waiting.caption", { environment })}
+            </caption>
+            <thead>
+              <tr>
+                <th scope="col">{t("alerts.waiting.column.kind")}</th>
+                <th scope="col">{t("alerts.waiting.column.message")}</th>
+                <th scope="col">{t("alerts.waiting.column.partner")}</th>
+                <th scope="col">{t("alerts.waiting.column.since")}</th>
+                <th scope="col">{t("alerts.waiting.column.why")}</th>
+                <th scope="col">{t("alerts.waiting.column.state")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {incidents.data.items.map((incident) => (
+                <IncidentRow
+                  key={incident.incident}
+                  environment={environment}
+                  incident={incident}
+                  may={may}
+                  dates={dates}
+                  onDone={setDone}
+                />
+              ))}
+            </tbody>
+          </table>
+        </>
       )}
       <div aria-live="polite">{done !== null && <p role="status">{done}</p>}</div>
     </section>

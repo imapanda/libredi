@@ -238,12 +238,10 @@ export function fakeApi() {
       if (path.endsWith("/alert-settings")) return json(200, alertsOf(environment ?? ""));
       if (path.endsWith("/alerts")) {
         const limit = Number(url.searchParams.get("limit") ?? "100");
-        return json(200, {
-          items: config.incidents
-            .filter((entry) => entry.environment === environment)
-            .map((entry) => entry.item)
-            .slice(0, limit),
-        });
+        const all = config.incidents
+          .filter((entry) => entry.environment === environment)
+          .map((entry) => entry.item);
+        return json(200, { items: all.slice(0, limit), truncated: all.length > limit });
       }
     }
     const acknowledge = /^\/environments\/(\w+)\/alerts\/(\w+)\/acknowledge$/.exec(path);

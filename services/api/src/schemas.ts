@@ -402,7 +402,11 @@ export const AlertIncident = z.strictObject({
   error: z.strictObject({ code: z.string(), message: z.string() }).nullable(),
   acknowledged: AlertAcknowledgement.nullable(),
 });
-export const AlertIncidentList = z.strictObject({ items: z.array(AlertIncident) });
+export const AlertIncidentList = z.strictObject({
+  items: z.array(AlertIncident),
+  /** More incidents than listed: past `limit`, or past the messages one listing reads. */
+  truncated: z.boolean(),
+});
 export const AlertAcknowledge = z.strictObject({ note: z.string().max(500).optional() });
 const UsageCounters = {
   received: z.int().min(0),

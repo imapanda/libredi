@@ -97,6 +97,12 @@ export interface AlertIncidentItem {
   readonly acknowledged: Acknowledgement | null;
 }
 
+/**
+ * The most messages one listing reads: far above what a person can act on. A source gives one
+ * more when there are more, so that the list says it was cut.
+ */
+export const MAX_CANDIDATES = 5000;
+
 /** The incidents of an environment now, found as the worker's sweeps find them. */
 export class AlertIncidentService {
   readonly #settings: AlertSettingsService;
@@ -116,22 +122,35 @@ export class AlertIncidentService {
     this.#now = now;
   }
 
-  /** Oldest first, at most `limit`. */
-  async list(environment: Environment, limit: number): Promise<AlertIncidentItem[]> {
-    return (await this.#all(environment)).slice(0, limit);
+  /**
+   * Oldest first, at most `limit`; `truncated` when there were more, or when the messages read
+   * reached {@link MAX_CANDIDATES} (the newest are then not listed).
+   */
+  async list(
+    environment: Environment,
+    limit: number,
+  ): Promise<{ items: AlertIncidentItem[]; truncated: boolean }> {
+    const { items, capped } = await this.#read(environment);
+    return { items: items.slice(0, limit), truncated: capped || items.length > limit };
   }
 
   async #all(environment: Environment): Promise<AlertIncidentItem[]> {
+    return (await this.#read(environment)).items;
+  }
+
+  async #read(environment: Environment): Promise<{ items: AlertIncidentItem[]; capped: boolean }> {
     const settings = await this.#settings.get(environment);
     const now = this.#now();
     const ago = (minutes: number | null) =>
       minutes === null ? null : new Date(now.getTime() - minutes * MINUTE);
-    const messages = await this.#source.candidates(environment, {
+    const read = await this.#source.candidates(environment, {
       receivedAfter: new Date(now.getTime() - ALERT_WINDOW_DAYS * DAY),
       failed: settings.failed,
       stuckSince: ago(settings.stuckAfterMinutes),
       unacknowledgedSince: ago(settings.acknowledgementWithinMinutes),
     });
+    const capped = read.length > MAX_CANDIDATES;
+    const messages = read.slice(0, MAX_CANDIDATES);
     const names = new Map(messages.map((message) => [message.snapshot.id, message.fileName]));
     const incidents = findIncidents(
       messages.map((message) => message.snapshot),
@@ -146,7 +165,7 @@ export class AlertIncidentService {
       environment,
       incidents.map((incident) => incident.id),
     );
-    return incidents.map(({ id, kind, message }) => ({
+    const items = incidents.map(({ id, kind, message }) => ({
       incident: id,
       kind,
       messageId: message.id,
@@ -157,6 +176,7 @@ export class AlertIncidentService {
       error: message.error === undefined ? null : { ...message.error },
       acknowledged: acknowledged.get(id) ?? null,
     }));
+    return { items, capped };
   }
 
   /**

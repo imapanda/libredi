@@ -4726,7 +4726,8 @@ export const openapi: { readonly [key: string]: unknown } = {
       "AlertIncidentList": {
         "type": "object",
         "required": [
-          "items"
+          "items",
+          "truncated"
         ],
         "additionalProperties": false,
         "properties": {
@@ -4735,6 +4736,10 @@ export const openapi: { readonly [key: string]: unknown } = {
             "items": {
               "$ref": "#/components/schemas/AlertIncident"
             }
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "More incidents than listed: past `limit`, or past the 5,000 messages one listing reads\n(the newest are then not listed, and cannot be acknowledged until older ones end).\n"
           }
         }
       },
