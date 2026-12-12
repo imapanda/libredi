@@ -16,6 +16,8 @@
 #   scripts/e2e-compose.sh            # runs, checks, and removes the stack, its volumes and its images
 #   E2E_KEEP=1 scripts/e2e-compose.sh # leaves the stack running to look at it
 #   E2E_MEASURE=200 scripts/e2e-compose.sh # then measures the chain (e2e/measure.sh)
+#   E2E_REPLICAS=60 scripts/e2e-compose.sh # then three connectors replicas take each file once
+#                                          # (e2e/replicas.sh, #109)
 #   E2E_CHAOS=300 scripts/e2e-compose.sh   # then kills replicas under load (e2e/chaos.sh, #101)
 #   E2E_DRILL=1 scripts/e2e-compose.sh     # then backs up, destroys every volume and restores
 #                                          # (e2e/restore-drill.sh)
@@ -303,6 +305,10 @@ if [ "${E2E_MEASURE:-}" != "" ]; then
   echo
   echo "Measuring with $E2E_MEASURE orders per run (e2e/measure.sh)..."
   . ./e2e/measure.sh
+fi
+
+if [ "${E2E_REPLICAS:-}" != "" ]; then
+  . ./e2e/replicas.sh
 fi
 
 if [ "${E2E_CHAOS:-}" != "" ]; then
