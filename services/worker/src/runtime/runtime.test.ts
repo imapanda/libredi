@@ -321,7 +321,12 @@ describe.skipIf(TEST_DATABASE_URL === "")("the worker on PostgreSQL", () => {
     for (let i = 0; i < 100 && (await alerts()).length === 0; i++)
       await new Promise((r) => setTimeout(r, 100));
     const [alert] = await alerts();
+    // The file is named for partners' file systems, a colon read as a dash (#472); the mail
+    // keeps the real subject, which the job carries.
     expect(alert?.message.payload["fileName"]).toMatch(
+      /^\[Libredi\] Test - message .* received since .*\.txt$/,
+    );
+    expect(alert?.message.payload["subject"]).toMatch(
       /^\[Libredi\] Test: message .* received since/,
     );
     const archive = await folderArchive(join(scratch, "archive"));

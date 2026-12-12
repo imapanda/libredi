@@ -85,9 +85,9 @@ func TestContentTypesOfADelivery(t *testing.T) {
 		{"text/csv\r\nX-Injected: 1", false},
 		{"text/" + strings.Repeat("a", 260), false},
 		{"text /csv", false},
-		{"text/csv; a=1; a=2", false},             // one parameter twice
-		{"text/plain; name=\"caf\u00e9\"", false}, // ASCII only: it goes into headers
-		{"text/plain; name=\"a\u2028b\"", false},  // a line separator
+		{"text/csv; a=1; a=2", false},                    // one parameter twice
+		{"text/plain; name=\"r\u00e9sum\u00e9\"", false}, // ASCII only: it goes into headers
+		{"text/plain; name=\"a\u2028b\"", false},         // a line separator
 	} {
 		if validContentType(c.contentType) != c.ok {
 			t.Errorf("validContentType(%q) = %v, want %v", c.contentType, !c.ok, c.ok)

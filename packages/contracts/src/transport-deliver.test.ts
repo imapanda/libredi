@@ -89,7 +89,7 @@ describe("contracts/jobs/transport-deliver.schema.json", () => {
     ["text/csv\r\nX-Injected: 1", false],
     [`text/${"a".repeat(260)}`, false],
     ["text /csv", false],
-    ['text/plain; name="caf\u00e9"', false],
+    ['text/plain; name="r\u00e9sum\u00e9"', false],
     ['text/plain; name="a\u2028b"', false],
   ])("takes the content type %j: %s", (contentType, ok) => {
     expect(payload({ ...example.payload, contentType })).toBe(ok);
@@ -107,6 +107,6 @@ describe("contracts/jobs/transport-deliver.schema.json", () => {
   });
 
   it("refuses a field the contract does not name, such as a misspelt one", () => {
-    expect(payload({ ...example.payload, fileNam: "orders.edi" })).toBe(false);
+    expect(payload({ ...example.payload, filename: "orders.edi" })).toBe(false);
   });
 });
