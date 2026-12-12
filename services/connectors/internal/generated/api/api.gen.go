@@ -15,6 +15,27 @@ import (
 	"time"
 )
 
+// Defines values for AlertIncidentKind.
+const (
+	AlertIncidentKindFailed                 AlertIncidentKind = "failed"
+	AlertIncidentKindMissingAcknowledgement AlertIncidentKind = "missing-acknowledgement"
+	AlertIncidentKindStuck                  AlertIncidentKind = "stuck"
+)
+
+// Valid indicates whether the value is a known member of the AlertIncidentKind enum.
+func (e AlertIncidentKind) Valid() bool {
+	switch e {
+	case AlertIncidentKindFailed:
+		return true
+	case AlertIncidentKindMissingAcknowledgement:
+		return true
+	case AlertIncidentKindStuck:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ApiTokenEnvironments.
 const (
 	ApiTokenEnvironmentsProduction ApiTokenEnvironments = "production"
@@ -35,6 +56,7 @@ func (e ApiTokenEnvironments) Valid() bool {
 
 // Defines values for AuditAction.
 const (
+	AuditActionAlertAcknowledge     AuditAction = "alert.acknowledge"
 	AuditActionAlertSettingsSave    AuditAction = "alert-settings.save"
 	AuditActionAlertSettingsTest    AuditAction = "alert-settings.test"
 	AuditActionEndpointCreate       AuditAction = "endpoint.create"
@@ -63,6 +85,8 @@ const (
 // Valid indicates whether the value is a known member of the AuditAction enum.
 func (e AuditAction) Valid() bool {
 	switch e {
+	case AuditActionAlertAcknowledge:
+		return true
 	case AuditActionAlertSettingsSave:
 		return true
 	case AuditActionAlertSettingsTest:
@@ -886,6 +910,58 @@ func (e UsageRowDirection) Valid() bool {
 	default:
 		return false
 	}
+}
+
+// AlertAcknowledge defines model for AlertAcknowledge.
+type AlertAcknowledge struct {
+	Note *string `json:"note,omitempty"`
+}
+
+// AlertAcknowledgement defines model for AlertAcknowledgement.
+type AlertAcknowledgement struct {
+	At   time.Time `json:"at"`
+	Note *string   `json:"note"`
+
+	// TokenId The id of the token that acknowledged.
+	TokenId string `json:"tokenId"`
+}
+
+// AlertIncident defines model for AlertIncident.
+type AlertIncident struct {
+	Acknowledged *AlertAcknowledgement `json:"acknowledged"`
+
+	// Error Why the message failed, when it did.
+	Error *struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	} `json:"error"`
+	FileName *string `json:"fileName"`
+
+	// Incident The identifier of the incident, the one the alerts carry.
+	Incident  string            `json:"incident"`
+	Kind      AlertIncidentKind `json:"kind"`
+	MessageId string            `json:"messageId"`
+
+	// Partner The name of the partner, when the message has one.
+	Partner *string `json:"partner"`
+
+	// Since When the message entered its state.
+	Since time.Time `json:"since"`
+
+	// State The state of the message.
+	State string `json:"state"`
+}
+
+// AlertIncidentKind defines model for AlertIncidentKind.
+type AlertIncidentKind string
+
+// AlertIncidentList defines model for AlertIncidentList.
+type AlertIncidentList struct {
+	Items []AlertIncident `json:"items"`
+
+	// Truncated More incidents than listed: past `limit`, or past the 5,000 messages one listing reads
+	// (the newest are then not listed, and cannot be acknowledged until older ones end).
+	Truncated bool `json:"truncated"`
 }
 
 // ApiToken defines model for ApiToken.
