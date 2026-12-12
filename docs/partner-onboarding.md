@@ -157,7 +157,8 @@ The worker runs the flows the api stores, in each environment, never files (#452
    file is imported. Tell the partner that a file is taken whole or not at all: when one message of
    an interchange is wrong, the CONTRL rejects the whole interchange (`UCI` action 4) and names the
    message at fault, and the partner sends the interchange again, corrected
-   ([worker](../services/worker/README.md#acknowledgements-contrl)).
+   ([worker](../services/worker/README.md#acknowledgements-contrl)). A file holds at most 10,000
+   messages ([`TOO_MANY_MESSAGES`](validation-errors.md#too_many_messages)).
 4. **Flows**, in the console: run test files through the flow. A test flow runs its current
    versions, drafts included; a new version runs from the next message, without a restart.
 5. **Promote**: *Review and promote* shows the differences with production, field by field, and

@@ -3,10 +3,8 @@ import {
   buildInterchange,
   correlate,
   DocumentError,
-  type InterchangeSummary,
   type Message,
   ParseError,
-  parseInterchanges,
   parseMessages,
   readContrl,
   readMessage,
@@ -99,7 +97,18 @@ export interface PipelineDependencies {
    * on saves, per message, two jobs sent, read and deleted, and four transactions.
    */
   readonly chainSteps?: boolean;
+  /** Most messages of an inbound file: {@link MOST_MESSAGES_PER_FILE}, unless a test says less. */
+  readonly mostMessagesPerFile?: number;
 }
+
+/**
+ * Most messages of one inbound file. Every message of a file is a document that the jobs of the
+ * file map, render and record one after the other within their time limit, and the validation
+ * keeps a record of each for the CONTRL: a file of more fails with `TOO_MANY_MESSAGES` before any
+ * of that, and the partner is asked to split it. Files are read message by message, so the size
+ * of a file of fewer messages does not matter, up to what the intake takes.
+ */
+export const MOST_MESSAGES_PER_FILE = 10_000;
 
 /** The id of a row of api.mapping_versions. */
 const VERSION_ID = /^[1-9][0-9]{0,18}$/;
@@ -123,17 +132,45 @@ const json = (value: unknown) => encoder.encode(JSON.stringify(value));
 const parsed = async (archive: Archive, sha256: string): Promise<unknown> =>
   JSON.parse(new TextDecoder().decode(await archive.get(sha256)));
 
-/** The messages of a file, those in groups included. */
-function messagesOf(bytes: Uint8Array): Message[] {
-  return parseInterchanges(bytes).interchanges.flatMap((interchange) =>
-    interchange.items.flatMap((item) =>
-      item.kind === "message"
-        ? [item]
-        : item.kind === "group"
-          ? item.items.filter((inner): inner is Message => inner.kind === "message")
-          : [],
-    ),
-  );
+/** Whether an error is the engine's, for a file that cannot be read (as opposed to a fault of ours). */
+const cannotBeRead = (error: unknown): error is TokenizeError | ParseError =>
+  error instanceof TokenizeError || error instanceof ParseError;
+
+/**
+ * How many messages a file holds, counted message by message as they are read (the memory of one
+ * message at a time), up to `most`: past it, the rest is not read. A file that cannot be read to
+ * its end counts the messages before the damage; its validation says what is wrong.
+ */
+function countMessages(bytes: Uint8Array, most: number): number {
+  let count = 0;
+  try {
+    for (const _message of parseMessages(bytes)) {
+      count += 1;
+      if (count >= most) break;
+    }
+  } catch (error) {
+    if (!cannotBeRead(error)) throw error;
+  }
+  return count;
+}
+
+/**
+ * The sender (UNB) of each interchange of a file that names one, read message by message, for a
+ * file too large to summarise: an interchange is known by its messages, so one without any is
+ * not seen. A file that cannot be read to its end gives the senders before the damage.
+ */
+function* sendersOf(bytes: Uint8Array): Generator<{ index: number; sender: string[] }> {
+  let last = -1;
+  try {
+    for (const message of parseMessages(bytes)) {
+      const { index, unb } = message.interchange;
+      if (index === last || unb === null) continue;
+      last = index;
+      yield { index, sender: [unb.text(2, 1) ?? "", unb.text(2, 2) ?? ""] };
+    }
+  } catch (error) {
+    if (!cannotBeRead(error)) throw error;
+  }
 }
 
 /**
@@ -150,7 +187,7 @@ function contrlSenders(bytes: Uint8Array): PartnerIdentifier[] {
       senders.push({ value: unb?.text(2, 1) ?? "", qualifier: unb?.text(2, 2) ?? "" });
     }
   } catch (error) {
-    if (!(error instanceof TokenizeError || error instanceof ParseError)) throw error;
+    if (!cannotBeRead(error)) throw error;
   }
   return senders;
 }
@@ -161,10 +198,14 @@ const senderText = (sender: PartnerIdentifier): string =>
     ? "(missing)"
     : `${sender.value}${sender.qualifier === "" ? "" : `:${sender.qualifier}`}`;
 
-/** Whether a file holds CONTRL messages: its first message is one. A file that cannot be read is not. */
+/**
+ * Whether a file holds CONTRL messages: its first message is one, read alone. A file whose first
+ * message cannot be read is not.
+ */
 function isContrl(bytes: Uint8Array): boolean {
   try {
-    return messagesOf(bytes)[0]?.unh.text(2, 1) === "CONTRL";
+    for (const message of parseMessages(bytes)) return message.unh.text(2, 1) === "CONTRL";
+    return false;
   } catch {
     return false;
   }
@@ -358,13 +399,31 @@ export function createPipeline(dependencies: PipelineDependencies) {
     await next(client, job, "message.map", { documents: archived });
   }
 
+  const mostMessages = dependencies.mostMessagesPerFile ?? MOST_MESSAGES_PER_FILE;
+
+  /** Fails a file of more than {@link MOST_MESSAGES_PER_FILE} messages, read no further. */
+  async function tooManyMessages(client: SqlClient, message: StoredMessage): Promise<void> {
+    await moved(client, message.id, "received", "failed", {
+      component,
+      error: {
+        code: "TOO_MANY_MESSAGES",
+        message: `The file holds more than ${mostMessages} messages, the most the worker processes in one file: it is not processed, and gets no acknowledgement. Ask the partner to send them in several files.`,
+      },
+    });
+  }
+
   async function parse(job: Job, client: SqlClient): Promise<void> {
     const message = await messageOf(client, job);
     if (message.state !== "received") return; // done already
     const bytes = await archive.get(message.fileSha256);
     // A CONTRL from the partner arrives like any file of its endpoint: the intake cannot tell it
     // apart, the worker can, from UNH. An ERP file is never one. It needs no flow.
-    if (isContrl(bytes)) return receiveContrl(job, client);
+    if (isContrl(bytes)) {
+      if (countMessages(bytes, mostMessages + 1) > mostMessages) {
+        return tooManyMessages(client, message);
+      }
+      return receiveContrl(job, client);
+    }
     const flow = await flowOf(client, message);
     if (flow === undefined) return;
     if (flow.direction === "outbound") return parseErpFile(job, client, message, flow);
@@ -388,7 +447,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
   async function notFromPartner(
     client: SqlClient,
     message: StoredMessage,
-    interchanges: readonly InterchangeSummary[],
+    interchanges: Iterable<{ readonly index: number; readonly sender: readonly string[] | null }>,
   ): Promise<string | null> {
     if (message.partner === undefined) {
       return "The file came from no partner, so the sender of its interchanges cannot be checked: it is not processed.";
@@ -398,7 +457,8 @@ export function createPipeline(dependencies: PipelineDependencies) {
       return "The partner the file came from has no identifiers, so the sender of its interchanges cannot be checked: it is not processed. Add to the partner the identifier its interchanges give as sender (UNB).";
     }
     for (const interchange of interchanges) {
-      const [id, qualifier = ""] = interchange.sender ?? [];
+      if (interchange.sender === null) continue;
+      const [id, qualifier = ""] = interchange.sender;
       const known = identifiers.some(
         (identifier) =>
           identifier.value === id &&
@@ -467,16 +527,26 @@ export function createPipeline(dependencies: PipelineDependencies) {
     flow: InboundFlow,
     bytes: Uint8Array,
   ): Promise<"refused" | "failed" | "validated"> {
+    // A file of too many messages is not validated, which keeps a record of each: its senders are
+    // checked message by message, then it fails, without an acknowledgement.
+    if (countMessages(bytes, mostMessages + 1) > mostMessages) {
+      const refusal = await notFromPartner(client, message, sendersOf(bytes));
+      if (refusal === null) {
+        await tooManyMessages(client, message);
+      } else {
+        await moved(client, message.id, "received", "failed", {
+          component,
+          error: { code: "SENDER_NOT_PARTNER", message: refusal },
+        });
+      }
+      return "refused";
+    }
     // The summary of each interchange gives its sender (UNB).
     const report = validate(bytes, { registries: [...flow.registries], summary: true });
     // Before anything else reads the file, even a file that cannot be read whole: that it comes
     // from the partner of its endpoint. Every interchange whose UNB names a sender is checked, so
     // that a damaged file from another sender gets no acknowledgement either.
-    const refusal = await notFromPartner(
-      client,
-      message,
-      report.interchanges.filter((interchange) => interchange.sender !== null),
-    );
+    const refusal = await notFromPartner(client, message, report.interchanges);
     if (refusal !== null) {
       await moved(client, message.id, "received", "failed", {
         component,
@@ -506,7 +576,26 @@ export function createPipeline(dependencies: PipelineDependencies) {
     const expected = `${flow.message.type} ${flow.message.version}.${flow.message.release} (${flow.message.agency})`;
     const documents: string[] = [];
     const records: DocumentRecord[] = [];
-    for (const unit of messagesOf(bytes)) {
+    // Message by message, as the validation read it: the memory of one message at a time.
+    const units = parseMessages(bytes)[Symbol.iterator]();
+    for (;;) {
+      let read: IteratorResult<Message>;
+      try {
+        read = units.next();
+      } catch (error) {
+        // The validation read the file whole, so this is a limit of the reading, not of the file.
+        if (!cannotBeRead(error)) throw error;
+        await moved(client, message.id, "parsed", "failed", {
+          component,
+          error: {
+            code: error.code,
+            message: `The file cannot be read message by message: ${error.detail}`.slice(0, 2000),
+          },
+        });
+        return "failed";
+      }
+      if (read.done === true) break;
+      const unit = read.value;
       const id = [1, 2, 3, 4].map((c) => unit.unh.text(2, c) ?? "");
       const found = `${id[0]} ${id[1]}.${id[2]} (${id[3]})`;
       if (found !== expected) {
