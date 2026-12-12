@@ -502,9 +502,10 @@ describe("compileMapping", () => {
       await expect(one(`$toMillis("2030-02-30T10:00+01:00", "${picture}")`)).rejects.toMatchObject({
         code: "EXPRESSION_FAILED",
       });
-      // JSONata reads a negative offset with minutes an hour off (-03:30 as -02:30): refused
-      // rather than an hour wrong.
-      await expect(one(`$toMillis("2030-02-15T10:00-03:30", "${picture}")`)).rejects.toMatchObject({
+      // A negative offset with minutes, which jsonata 2.2 read an hour off (#502), and an impossible
+      // date in it.
+      expect(await one(`$toMillis("2030-02-15T10:00-03:30", "${picture}")`)).toBe(1897392600000);
+      await expect(one(`$toMillis("2030-02-30T10:00-03:30", "${picture}")`)).rejects.toMatchObject({
         code: "EXPRESSION_FAILED",
       });
     });
