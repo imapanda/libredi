@@ -100,6 +100,21 @@ describe.skipIf(TEST_DATABASE_URL === "")("specifications on PostgreSQL", () => 
     expect(await service.list("test")).not.toContainEqual(info);
   });
 
+  it("refuses a production environment in the database too, behind the routes", async () => {
+    await expect(
+      service.ingest("production", { name: "guide", kind: "sample", content: Buffer.from("UNA") }),
+    ).rejects.toMatchObject({ statusCode: 409 });
+    const state = await api
+      .query(
+        "INSERT INTO api.specifications (id, environment_id, kind, name, size, sha256, sealed) SELECT gen_random_uuid(), id, 'sample', 'p', 1, decode(repeat('00', 32), 'hex'), 'lsec1.k1.x' FROM api.environments WHERE key = 'production'",
+      )
+      .then(
+        () => null,
+        (error: { code?: string }) => error.code,
+      );
+    expect(state).toBe("23514");
+  });
+
   it("lets the api read, insert and delete, never change a row", async () => {
     const state = async (sql: string) => {
       try {

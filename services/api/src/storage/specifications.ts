@@ -10,6 +10,7 @@ const UNIQUE_VIOLATION = "23505";
 /** An id that cannot be a uuid names nothing: it never reaches a query that would refuse it. */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const FOREIGN_KEY_VIOLATION = "23503";
+const CHECK_VIOLATION = "23514";
 
 /*
  * A partner's specifications and samples (#143) on api.specifications (migration specifications):
@@ -116,6 +117,10 @@ export class PgSpecificationRepository implements SpecificationRepository {
         }
         if (code === FOREIGN_KEY_VIOLATION) {
           throw new SpecificationError(404, "There is no such partner in this environment.");
+        }
+        // The trigger of the table: a production environment, past the check of the routes.
+        if (code === CHECK_VIOLATION) {
+          throw new SpecificationError(409, "Specifications are kept in a test environment only.");
         }
         throw error;
       });

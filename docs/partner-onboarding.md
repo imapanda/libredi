@@ -19,7 +19,7 @@ simple one, one with many lines, and the unusual cases the guide mentions.
 - **Anonymize what you share.** Fixtures, issues and conversations with an assistant work as well
   with fictitious names, identifiers and amounts; keep the structure, which is what a mapping
   needs.
-- **Take them in privately**, in review (#343): with `--drafts`, the local MCP server's
+- **Take them in privately** (#343): with `--drafts`, the local MCP server's
   `ingest_specification` turns a PDF into text page by page on your machine (nothing is sent
   anywhere, pages without text are named so that nobody guesses them), and `ingest_samples` copies
   the samples, each with its SHA-256, into a folder only you can read. On a running instance, the
