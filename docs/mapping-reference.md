@@ -173,6 +173,10 @@ length, string length, padding, the size of its output (10,000,000 characters of
 [`@libredi/mapping`](../packages/mapping/README.md#what-a-mapping-cannot-do) lists them with their
 error codes.
 
+The lookup tables cannot be changed by an expression: each compiled mapping reads its own frozen
+copy, so a document never changes the output of the next ones
+([#539](https://github.com/imapanda/libredi/issues/539)).
+
 ## Testing and reviewing
 
 - `libredi test <mapping>` runs every fixture in the sandbox and shows each difference with its

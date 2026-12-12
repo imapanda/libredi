@@ -97,6 +97,10 @@ its heap over the same channel.
 
 - **Expressions are compiled once** per mapping and per worker (the pool keeps the last 32 mappings
   in each worker), then evaluated with the input, `$root`, `$lookups` and `$index` as bindings.
+- **The lookup tables are copied and frozen** when a mapping is compiled (#539): the transform
+  operator, with `$clone` bound to a function that gives its argument, would otherwise change
+  them in place for the documents that follow. A write to them fails the document; the caller's
+  object is neither changed nor frozen.
 - **The items of a `forEach` are mapped one after the other**, so that the error reported is always
   that of the first failing item. The reference evaluator maps them side by side; the output is the
   same.

@@ -484,3 +484,32 @@ describe.each(["thread", "process"] as const)("the order of the output, in a %s"
     }
   });
 });
+
+describe("the lookup tables of a mapping kept by a worker (#539)", () => {
+  it("stay the same for the documents that follow one that tries to change them", async () => {
+    const mapping = {
+      lookups: { units: { PCE: "PCE" } },
+      fields: {
+        a: {
+          expression:
+            'poke ? ($clone := function($o){ $o }; $x := $lookups ~> | units | {"PCE": "XXX"} |; "poked")',
+        },
+        unit: { expression: '$lookup($lookups.units, "PCE")' },
+      },
+    } as unknown as Mapping;
+    const pool = createMappingPool({ size: 1 });
+    try {
+      expect(await pool.run(mapping, {})).toEqual({ unit: "PCE" });
+      // Refused (a frozen table), or written to a copy (jsonata 2.3): never to the table.
+      const poked = await pool.run(mapping, { poke: true }).catch((error: unknown) => error);
+      expect(poked).toSatisfy(
+        (value) =>
+          (value as { code?: string }).code === "EXPRESSION_FAILED" ||
+          (value as { unit?: string }).unit === "PCE",
+      );
+      expect(await pool.run(mapping, {})).toEqual({ unit: "PCE" });
+    } finally {
+      await pool.close();
+    }
+  });
+});

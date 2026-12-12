@@ -365,6 +365,25 @@ function compileExpression(source: string, field: string, limits: Limits): Expre
   return expression;
 }
 
+/**
+ * The lookup tables of a mapping, copied and frozen at every depth (#539): every document of the
+ * mapping reads the same tables, which no expression can change for the documents that follow
+ * (the transform operator, with `$clone` bound to a function that gives its argument, would
+ * otherwise change them in place), and the caller's object is left alone. The tables are JSON.
+ */
+function frozenCopy<T>(value: T): T {
+  const copy = JSON.parse(JSON.stringify(value)) as T;
+  const stack: unknown[] = [copy];
+  while (stack.length > 0) {
+    const item = stack.pop();
+    if (typeof item === "object" && item !== null) {
+      Object.freeze(item);
+      stack.push(...Object.values(item));
+    }
+  }
+  return copy;
+}
+
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
@@ -491,7 +510,7 @@ function measure(value: unknown, field: string, budget: Budget, limit: number): 
 export function compileMapping(mapping: Mapping, limits: Limits = DEFAULT_LIMITS): CompiledMapping {
   checkShape(mapping);
   const root = compileFields(mapping.fields, "", limits);
-  const lookups = mapping.lookups ?? {};
+  const lookups = frozenCopy(mapping.lookups ?? {});
 
   return {
     async run(input) {

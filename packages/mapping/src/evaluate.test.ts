@@ -322,6 +322,32 @@ describe("compileMapping", () => {
   });
 
   describe("depends on the input alone", () => {
+    it("gives the same output whatever the documents before it tried on the lookups (#539)", async () => {
+      const mapping = {
+        lookups: { units: { PCE: "PCE" } },
+        fields: {
+          a: {
+            expression:
+              'poke ? ($clone := function($o){ $o }; $x := $lookups ~> | units | {"PCE": "XXX"} |; "poked")',
+          },
+          unit: { expression: '$lookup($lookups.units, "PCE")' },
+        },
+      };
+      const compiled = compileMapping(mapping);
+      expect(await compiled.run({})).toEqual({ unit: "PCE" });
+      // Refused (a frozen table), or written to a copy (jsonata 2.3): never to the table.
+      const poked = await compiled.run({ poke: true }).catch((error: unknown) => error);
+      expect(poked).toSatisfy(
+        (value) =>
+          (value as { code?: string }).code === "EXPRESSION_FAILED" ||
+          (value as { unit?: string }).unit === "PCE",
+      );
+      expect(await compiled.run({})).toEqual({ unit: "PCE" });
+      // The caller's tables are neither changed nor frozen.
+      expect(mapping.lookups).toEqual({ units: { PCE: "PCE" } });
+      expect(Object.isFrozen(mapping.lookups.units)).toBe(false);
+    });
+
     it("reads a timestamp without an offset as UTC, whatever the time zone of the machine", async () => {
       const mapping = {
         fields: {
