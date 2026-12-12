@@ -148,6 +148,8 @@ services:
       LIBREDI_ADMIN_TOKEN: ${LIBREDI_ADMIN_TOKEN:-}
       # Shared with the connectors, which the api calls for connection tests (empty: tests off).
       CONNECTORS_API_SECRET: ${CONNECTORS_API_SECRET:-}
+      # Seals the secrets of the endpoints an admin stores (empty: storing one answers 503).
+      LIBREDI_MASTER_KEYS: ${LIBREDI_MASTER_KEYS:-}
       # Limits of the api (#396); empty: the defaults of services/api/src/limits.ts.
       LIBREDI_API_REQUESTS_PER_MINUTE: ${LIBREDI_API_REQUESTS_PER_MINUTE:-}
       LIBREDI_API_REQUESTS_PER_MINUTE_PER_TOKEN: ${LIBREDI_API_REQUESTS_PER_MINUTE_PER_TOKEN:-}
@@ -194,6 +196,13 @@ services:
       - type: bind
         source: ${LIBREDI_CONFIG_PATH:-./config}/registries
         target: /etc/libredi/registries
+        read_only: true
+        bind:
+          create_host_path: false
+      # alerts.json: who is told of a failed, stuck or unacknowledged message (docs/operations.md).
+      - type: bind
+        source: ${LIBREDI_CONFIG_PATH:-./config}/alerts
+        target: /etc/libredi/alerts
         read_only: true
         bind:
           create_host_path: false
@@ -259,6 +268,8 @@ services:
       LIBREDI_DATABASE_URL: postgres://libredi_connectors_login:${LIBREDI_CONNECTORS_DB_PASSWORD:?Run scripts/init-env.sh}@postgres:5432/libredi
       # The api's calls carry it (contracts/openapi/connectors.yaml); empty, every call is refused.
       CONNECTORS_API_SECRET: ${CONNECTORS_API_SECRET:-}
+      # Opens the stored secrets of the endpoints, and rewraps them after a rotation.
+      LIBREDI_MASTER_KEYS: ${LIBREDI_MASTER_KEYS:-}
     volumes:
       - *archive
       - type: bind
