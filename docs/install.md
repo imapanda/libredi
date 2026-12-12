@@ -415,7 +415,10 @@ curl -sf -H @.auth "$api/messages?environment=test" | jq -r '.items[0].state'
 ```
 
 A message that stops at `failed` says why on its page; [troubleshooting](troubleshooting.md) and
-[operations](operations.md) say what to do. When the flow works in test, promote it
+[operations](operations.md) say what to do. Once the cause is fixed (the partner's identifier,
+say), **replay** the message from its page: uploading the same file again, under the same name,
+is taken as the same upload and gives no new message
+([#579](https://github.com/imapanda/libredi/issues/579)). When the flow works in test, promote it
 ([partner onboarding](partner-onboarding.md), step 7). Last, `rm .auth`: it holds your admin token.
 
 ## Email and webhooks

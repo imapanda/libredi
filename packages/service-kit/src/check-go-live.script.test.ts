@@ -129,7 +129,7 @@ function layout() {
   );
   writeFileSync(
     join(install, "scripts/check-stack.sh"),
-    `#!/bin/sh\necho "Services"\necho "  ok       api: 1 running, healthy"\n[ -z "\${STUB_STACK_DOWN:-}" ] || { echo "  PROBLEM  api: not started"; exit 1; }\n`,
+    `#!/bin/sh\necho "Services"\necho "  ok       api: 1 running, healthy"\n[ -z "\${STUB_STACK_TEST:-}" ] || { echo "  PROBLEM  test: 2 failed messages wait for a person"; [ -n "\${STUB_STACK_DOWN:-}" ] || { echo "1 problems need a person"; exit 1; }; }\n[ -z "\${STUB_STACK_DOWN:-}" ] || { echo "  PROBLEM  api: not started"; exit 1; }\n`,
   );
   chmodSync(join(install, "scripts/check-stack.sh"), 0o755);
   writeFileSync(
@@ -493,6 +493,18 @@ describe("scripts/check-go-live.sh", () => {
     expect(problems(run.out)).toEqual([
       "only half of the seal key pair is in .env (LIBREDI_SEAL_PUBLIC_KEY and LIBREDI_SEAL_PRIVATE_KEYS): scripts/init-env.sh adds it (docs/operations.md)",
     ]);
+  });
+
+  it("takes the failed messages of test as notes, not as a go-live problem", () => {
+    const run = check({ STUB_STACK_TEST: "1" });
+    expect(problems(run.out)).toEqual([]);
+    expect(run.out).toContain("    note     test: 2 failed messages wait for a person");
+    expect(run.out).not.toContain("problems need a person");
+    expect(run.out).toContain("ok       check-stack.sh: nothing needs a person outside test");
+    expect(run.status).toBe(0);
+    const both = check({ STUB_STACK_TEST: "1", STUB_STACK_DOWN: "1" });
+    expect(problems(both.out)).toEqual(["check-stack.sh found what needs a person (above)"]);
+    expect(both.status).toBe(1);
   });
 
   it("checks no gateway when the stack has none, and stops on a wrong option", () => {

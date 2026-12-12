@@ -101,8 +101,16 @@ set --
 [ -z "$metrics" ] || set -- "$@" --metrics "$metrics"
 status=0
 "$repo/scripts/check-stack.sh" "$@" >"$work/stack" 2>&1 || status=$?
-sed 's/^/  /' "$work/stack"
-if [ "$status" -eq 0 ]; then ok "check-stack.sh: nothing needs a person"; else
+# Failed or stuck messages of test are what test is for: shown, as notes, never a go-live problem.
+sed -e 's/^  PROBLEM  test: /  note     test: /' -e '/^[0-9][0-9]* problems need a person$/d' \
+  "$work/stack" | sed 's/^/  /'
+in_stack=$(grep -c '^  PROBLEM  ' "$work/stack" || true)
+in_test=$(grep -c '^  PROBLEM  test: ' "$work/stack" || true)
+if [ "$status" -eq 0 ]; then
+  ok "check-stack.sh: nothing needs a person"
+elif [ "$status" -eq 1 ] && [ "$in_stack" -gt 0 ] && [ "$in_stack" -eq "$in_test" ]; then
+  ok "check-stack.sh: nothing needs a person outside test, whose failed messages are notes here"
+else
   problem "check-stack.sh found what needs a person (above)"
 fi
 
