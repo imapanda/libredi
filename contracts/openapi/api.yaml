@@ -1448,7 +1448,8 @@ paths:
         signed webhook through a `webhook` endpoint, of kind `test`
         (contracts/alerts/alert-event.schema.json). The worker logs `test alert sent`; a delivery
         that fails is in the connectors' logs. Without saved settings with a channel, 409: the api
-        cannot tell the channels of the worker's file.
+        cannot tell the channels of the worker's file. While a test alert waits for the next sweep
+        of the environment, another is 409 too.
       x-libredi-role: admin
       x-libredi-audit: alert-settings.test
       parameters:

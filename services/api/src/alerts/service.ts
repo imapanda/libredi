@@ -7,6 +7,12 @@ export class InvalidAlertSettings extends Error {
   readonly statusCode = 400;
 }
 
+/** A test alert asked while another waits for the environment's next sweep (HTTP 409). */
+export class TestAlertWaiting extends Error {
+  override readonly name = "TestAlertWaiting";
+  readonly statusCode = 409;
+}
+
 /** A test alert asked without a channel to send it to (HTTP 409). */
 export class NoAlertChannel extends Error {
   override readonly name = "NoAlertChannel";
@@ -46,13 +52,17 @@ export interface TestAlert {
  * that reaches the Internet (ADR 10), like any alert. In memory for the tests.
  */
 export interface AlertOutbox {
-  request(alert: TestAlert): Promise<void>;
+  /** Records the request: false when one already waits for the environment's next sweep. */
+  request(alert: TestAlert): Promise<boolean>;
 }
 
+/** In memory, with no sweep to take them: every request after the first of an environment waits. */
 export class MemoryAlertOutbox implements AlertOutbox {
   readonly requested: TestAlert[] = [];
-  async request(alert: TestAlert): Promise<void> {
+  async request(alert: TestAlert): Promise<boolean> {
+    if (this.requested.some((waiting) => waiting.environment === alert.environment)) return false;
     this.requested.push(alert);
+    return true;
   }
 }
 
@@ -154,7 +164,11 @@ export class AlertSettingsService {
       );
     }
     const id = randomBytes(32).toString("hex");
-    await this.#outbox.request({ id, environment });
+    if (!(await this.#outbox.request({ id, environment }))) {
+      throw new TestAlertWaiting(
+        "A test alert already waits for the next sweep of this environment, within a minute.",
+      );
+    }
     return { id, channels };
   }
 }

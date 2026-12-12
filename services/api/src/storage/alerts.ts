@@ -204,12 +204,15 @@ export class PgAlertOutbox implements AlertOutbox {
     this.#pool = pool;
   }
 
-  async request(alert: TestAlert): Promise<void> {
-    await this.#pool.query(
+  async request(alert: TestAlert): Promise<boolean> {
+    // One request at most waits per environment (the unique index of migration 0030).
+    const { rowCount } = await this.#pool.query(
       `INSERT INTO api.alert_tests (id, environment_id)
-          SELECT $1, id FROM api.environments WHERE key = $2`,
+          SELECT $1, id FROM api.environments WHERE key = $2
+        ON CONFLICT (environment_id) WHERE taken_at IS NULL DO NOTHING`,
       [alert.id, alert.environment],
     );
+    return rowCount === 1;
   }
 }
 

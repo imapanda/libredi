@@ -381,7 +381,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the alert sweep on PostgreSQL", () =>
     }
   });
 
-  it("sends a test alert asked through the api to each channel, once (#548)", async () => {
+  it("sends a test alert asked through the api to each saved channel, once (#548)", async () => {
     await clear();
     const id = "7e".repeat(32);
     await owner.query("INSERT INTO api.alert_tests (id, environment_id) VALUES ($1, $2)", [
@@ -389,7 +389,25 @@ describe.skipIf(TEST_DATABASE_URL === "")("the alert sweep on PostgreSQL", () =>
       environment,
     ]);
     const now = new Date(Date.now() + 6 * 3_600_000);
+    // While the file's settings are used, the request waits: the api counted the saved channels.
     await sweep(now);
+    expect(
+      (await owner.query("SELECT taken_at FROM api.alert_tests WHERE id = $1", [id])).rows[0]
+        .taken_at,
+    ).toBeNull();
+    // Saved through the api: the next sweep takes it.
+    await owner.query(
+      "INSERT INTO api.alert_settings (environment_id, settings) VALUES ($1, $2::jsonb)",
+      [
+        environment,
+        JSON.stringify({ ...example.environments.production, consoleUrl: example.consoleUrl }),
+      ],
+    );
+    try {
+      await sweep(new Date(now.getTime() + 60_000));
+    } finally {
+      await owner.query("DELETE FROM api.alert_settings");
+    }
     const channels = settings.get("production")?.channels ?? [];
     const tests = (await deliveries()).filter((job) =>
       channels.some((channel) => job.messageId === alertDeliveryId(id, channel)),
@@ -424,7 +442,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the alert sweep on PostgreSQL", () =>
         .taken_at,
     ).not.toBeNull();
     await clear();
-    await sweep(new Date(now.getTime() + 60_000));
+    await sweep(new Date(now.getTime() + 120_000));
     expect(
       (await deliveries()).filter((job) =>
         channels.some((channel) => job.messageId === alertDeliveryId(id, channel)),

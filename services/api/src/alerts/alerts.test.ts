@@ -139,6 +139,10 @@ describe("alert settings", () => {
     // The event id its receivers see, as an incident's.
     expect(sent.json()).toEqual({ id: expect.stringMatching(/^[0-9a-f]{64}$/), channels: 2 });
     expect(outbox.requested).toEqual([{ id: sent.json().id, environment: "production" }]);
+    // One waits for the next sweep: another is refused until it is taken.
+    const again = await call("POST", "/environments/production/alert-settings/test");
+    expect(again.statusCode).toBe(409);
+    expect(again.json().detail).toMatch(/already waits for the next sweep/);
   });
 
   it("refuse an environment the token does not have, known or not (#274: fail closed)", async () => {

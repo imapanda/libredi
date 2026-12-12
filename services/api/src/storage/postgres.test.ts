@@ -592,11 +592,15 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
         // A test alert is a request the worker's next sweep takes, once.
         const asked = await settings.sendTest("test");
         expect(asked).toEqual({ id: expect.stringMatching(/^[0-9a-f]{64}$/), channels: 2 });
+        // One request at most waits per environment.
+        await expect(settings.sendTest("test")).rejects.toThrow(/already waits/);
         const taken = await reader.query("SELECT id FROM api.worker_take_alert_tests('test')");
         expect(taken.rows).toEqual([{ id: asked.id }]);
         expect(
           (await reader.query("SELECT id FROM api.worker_take_alert_tests('test')")).rows,
         ).toEqual([]);
+        // Taken: another may be asked.
+        expect((await settings.sendTest("test")).id).not.toBe(asked.id);
       } finally {
         await reader.end();
       }

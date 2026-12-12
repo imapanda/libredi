@@ -314,7 +314,7 @@ export async function sweepSettings(
   environment: Environment,
   file: AlertSettingsByEnvironment,
   log: Log,
-): Promise<AlertSettings | undefined> {
+): Promise<{ readonly settings: AlertSettings; readonly saved: boolean } | undefined> {
   const { rows } = await client.query<{ settings: unknown }>(
     "SELECT api.worker_alert_settings($1) AS settings",
     [environment],
@@ -322,7 +322,10 @@ export async function sweepSettings(
   const saved = rows[0]?.settings;
   if (saved !== null && saved !== undefined) {
     try {
-      return parseAlertSettings({ environments: { [environment]: saved } }).get(environment);
+      const settings = parseAlertSettings({ environments: { [environment]: saved } }).get(
+        environment,
+      );
+      if (settings !== undefined) return { settings, saved: true };
     } catch (error) {
       log({
         level: "error",
@@ -332,7 +335,8 @@ export async function sweepSettings(
       });
     }
   }
-  return file.get(environment);
+  const settings = file.get(environment);
+  return settings === undefined ? undefined : { settings, saved: false };
 }
 
 /**
@@ -346,8 +350,9 @@ export async function sweepSettings(
 export function createAlertSweep(options: AlertSweepOptions) {
   return async (job: Job, client: SqlClient): Promise<void> => {
     const environment = job.environment as Environment;
-    const settings = await sweepSettings(client, environment, options.settings, options.log);
-    if (settings === undefined || settings.channels.length === 0) return;
+    const found = await sweepSettings(client, environment, options.settings, options.log);
+    if (found === undefined || found.settings.channels.length === 0) return;
+    const { settings } = found;
     const { rows: lock } = await client.query<{ locked: boolean }>(
       "SELECT pg_try_advisory_xact_lock(hashtext($1)) AS locked",
       [`libredi.alerts.sweep.${environment}`],
@@ -355,16 +360,18 @@ export function createAlertSweep(options: AlertSweepOptions) {
     if (lock[0]?.locked !== true) return;
     const now = options.now?.() ?? new Date();
     const senders = alertSenders({ client, archive: options.archive, environment, now: () => now });
-    await sendTestAlerts(client, settings, senders, options.log);
-    const found = findIncidents(await alertMessages(client, settings, now), settings, now);
+    // Test alerts go to the channels saved through the api, which the api counted: a request
+    // waits while the file's settings are used.
+    if (found.saved) await sendTestAlerts(client, settings, senders, options.log);
+    const incidents = findIncidents(await alertMessages(client, settings, now), settings, now);
     const keys = (incident: Incident) =>
       settings.channels.map((channel) => `${incident.id}:${channelKey(channel)}`);
     const { rows: done } = await client.query<{ key: string }>(
       "SELECT key FROM worker.alert_sends WHERE key = ANY($1) AND status = 'sent'",
-      [found.flatMap(keys)],
+      [incidents.flatMap(keys)],
     );
     const sent = new Set(done.map((row) => row.key));
-    const pending = found.filter((incident) => keys(incident).some((key) => !sent.has(key)));
+    const pending = incidents.filter((incident) => keys(incident).some((key) => !sent.has(key)));
     const report = await sendAlerts(pending.slice(0, SWEEP_INCIDENTS), settings, {
       store: new PgAlertStore(client),
       senders,
@@ -403,16 +410,35 @@ async function sendTestAlerts(
   );
   for (const test of rows) {
     const event = testAlertEvent({ id: test.id, requestedAt: test.requested_at }, settings);
+    let sent = 0;
     for (const channel of settings.channels) {
-      if (channel.type === "email") await senders.mail.send(alertEmail(event, channel.to), channel);
-      else await senders.webhook(channel, event);
+      // A savepoint per channel: a channel that cannot be sent is logged, and neither the other
+      // channels nor the sweep's incidents are held back by it. The request stays taken.
+      await client.query("SAVEPOINT test_alert");
+      try {
+        if (channel.type === "email") {
+          await senders.mail.send(alertEmail(event, channel.to), channel);
+        } else await senders.webhook(channel, event);
+        await client.query("RELEASE SAVEPOINT test_alert");
+        sent++;
+      } catch (error) {
+        await client.query("ROLLBACK TO SAVEPOINT test_alert");
+        log({
+          level: "error",
+          msg: "a test alert could not be sent to a channel",
+          environment: settings.environment,
+          alertId: test.id,
+          endpoint: channel.endpoint,
+          error: (error as Error).message,
+        });
+      }
     }
     log({
       level: "info",
       msg: "test alert sent",
       environment: settings.environment,
       alertId: test.id,
-      channels: settings.channels.length,
+      channels: sent,
     });
   }
 }
@@ -436,7 +462,7 @@ export function alertResult(log: Log): AlertResult {
       // A test alert (#548), which is not sent again, or an alert the sweeps no longer track.
       log({
         level: "warn",
-        msg: "an alert was not delivered (a test alert is not sent again): check the endpoint of its channel",
+        msg: "an alert was not delivered, and is not sent again (a test alert, or one the sweeps no longer track): check the endpoint of its channel",
         deliveryId,
         error,
       });
