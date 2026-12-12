@@ -318,6 +318,41 @@ describe("buildInterchange", () => {
     expect(built([message("ORDERS", document)])).toContain("PRI+AAA:-1.25'");
   });
 
+  it.each([
+    ["012", "12"],
+    ["02.50", "2.50"],
+    ["24.", "24"],
+    [".5", "0.5"],
+    ["-.5", "-0.5"],
+    ["-0012.3400", "-12.3400"],
+    ["000", "0"],
+    ["0.50", "0.50"],
+    ["-1.25", "-1.25"],
+  ])("reads the number %s as %s, the form of a canonical decimal (#534)", (written, read) => {
+    const priced = (price: string) => ({
+      BGM: { e1: { c1: "220" }, e2: "PO-0042" },
+      SG25: [{ LIN: { e1: "1" }, SG28: [{ PRI: { e1: { c1: "AAA", c2: price } } }] }],
+      UNS: { e1: "S" },
+    });
+    const comma = {
+      component: 0x3a,
+      element: 0x2b,
+      decimalMark: 0x2c,
+      release: 0x3f,
+      repetition: null,
+      terminator: 0x27,
+    };
+    for (const text of [
+      built([message("ORDERS", priced(written))]),
+      built([message("ORDERS", priced(written))], { ...ENVELOPE, separators: comma }),
+    ]) {
+      const [one] = messagesOf(encode(text));
+      const back = readMessage(one as Message, corpusRegistries) as Record<string, unknown>;
+      const line = (back["SG25"] as Record<string, unknown>[])[0] as Record<string, unknown>;
+      expect(line["SG28"]).toEqual([{ PRI: { e1: { c1: "AAA", c2: read } } }]);
+    }
+  });
+
   it("names the second place of a tag in one group TAG_2", () => {
     const registry: RegistryView = {
       ...(corpusRegistries[0] as RegistryView),

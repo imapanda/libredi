@@ -203,14 +203,17 @@ Result: 2 of 2 fixtures fail.
 
 Each difference gives the path of the value, then what was expected and what came out (`changed`),
 or only one of them (`missing`, `not expected`); the first 20 are shown for each fixture. A fixture
-that fails gives the error code of the runner and the field. A last line, `Low confidence, to
-review before promotion: ...`, lists the fields of `low` confidence, which block promotion to
-production; they do not change the exit status.
+that fails gives the error code of the runner and the field. A fixture that no real message
+gives fails too, with `FIXTURE_INVALID` after what its run gave: its canonical side is not a
+valid canonical document (`contracts/canonical/v1`), or the input of an inbound EDIFACT mapping
+holds a number, a boolean or `null` where the reader gives text (#537). A last line, `Low
+confidence, to review before promotion: ...`, lists the fields of `low` confidence, which block
+promotion to production; they do not change the exit status.
 
 | Status | Meaning |
 | --- | --- |
 | 0 | Every fixture gives what it expects |
-| 1 | A fixture gives something else, fails, or goes over a limit |
+| 1 | A fixture gives something else, fails, goes over a limit, or is not one a real message can give |
 | 2 | The command line is wrong |
 | 3 | The file cannot be read, is not YAML, does not follow the schema, has an expression that does not parse or calls an unavailable function such as `$eval`: nothing is run |
 | 4 | Something else went wrong: the output cannot be written, or a bug |

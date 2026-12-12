@@ -1,0 +1,945 @@
+/**
+ * The JSON Schemas of the canonical documents, version 1, as data.
+ *
+ * Generated from contracts/canonical/v1/*.schema.json by src/generate-types.ts.
+ * Do not edit: change the contract, then run `pnpm --filter @libredi/contracts generate`.
+ * The tests fail when this file is out of date.
+ */
+
+export const canonicalSchemas: {
+  readonly common: { readonly [key: string]: unknown };
+  readonly documents: { readonly [documentType: string]: { readonly [key: string]: unknown } };
+} = {
+  "common": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://raw.githubusercontent.com/imapanda/libredi/main/contracts/canonical/v1/common.schema.json",
+    "title": "Canonical documents, shared definitions (version 1)",
+    "description": "Building blocks shared by the order, order response, despatch advice and invoice schemas. Not a document by itself.",
+    "$defs": {
+      "decimal": {
+        "title": "Decimal",
+        "description": "A decimal number written as text, so that no digit is lost: no exponent, no thousands separator, a point as decimal mark. Compare values as numbers: 5.5 and 5.50 are the same rate.",
+        "type": "string",
+        "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+        "examples": [
+          "12",
+          "2.50"
+        ]
+      },
+      "unsignedDecimal": {
+        "title": "UnsignedDecimal",
+        "description": "A decimal that cannot be negative: a price, a rate, the amount of a discount or a charge.",
+        "type": "string",
+        "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]+)?$"
+      },
+      "documentFunction": {
+        "title": "DocumentFunction",
+        "description": "Whether a document is the first one, replaces an earlier one with the same number or cancels it. Absent means original.",
+        "enum": [
+          "original",
+          "replacement",
+          "cancellation"
+        ]
+      },
+      "gln": {
+        "title": "Gln",
+        "description": "Global Location Number, 13 digits. The check digit is verified by the validator, not by this schema.",
+        "type": "string",
+        "pattern": "^[0-9]{13}$"
+      },
+      "gtin": {
+        "title": "Gtin",
+        "description": "Global Trade Item Number: 8, 12, 13 or 14 digits.",
+        "type": "string",
+        "pattern": "^([0-9]{8}|[0-9]{12,14})$"
+      },
+      "sscc": {
+        "title": "Sscc",
+        "description": "Serial Shipping Container Code, 18 digits.",
+        "type": "string",
+        "pattern": "^[0-9]{18}$"
+      },
+      "currency": {
+        "title": "CurrencyCode",
+        "description": "Three upper-case letters (ISO 4217).",
+        "type": "string",
+        "pattern": "^[A-Z]{3}$"
+      },
+      "country": {
+        "title": "CountryCode",
+        "description": "Two upper-case letters (ISO 3166-1 alpha-2).",
+        "type": "string",
+        "pattern": "^[A-Z]{2}$"
+      },
+      "unit": {
+        "title": "UnitCode",
+        "description": "Unit of measure as a short upper-case code (UN/ECE Recommendation 20, for example PCE). The code list is not part of this schema.",
+        "type": "string",
+        "pattern": "^[A-Z0-9]{2,3}$"
+      },
+      "date": {
+        "title": "CalendarDate",
+        "description": "A calendar date, YYYY-MM-DD.",
+        "type": "string",
+        "format": "date"
+      },
+      "moment": {
+        "title": "Moment",
+        "description": "A date, or a date and time with a UTC offset (RFC 3339). A mapping adds the offset of the partner when the message has none.",
+        "anyOf": [
+          {
+            "type": "string",
+            "format": "date"
+          },
+          {
+            "type": "string",
+            "format": "date-time"
+          }
+        ]
+      },
+      "identifier": {
+        "title": "Identifier",
+        "description": "A document number, item number or other reference chosen by a partner.",
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 70
+      },
+      "text": {
+        "title": "Text",
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 1000
+      },
+      "notes": {
+        "title": "Notes",
+        "description": "Free text, one entry per note.",
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/text"
+        }
+      },
+      "lineNumber": {
+        "title": "LineNumber",
+        "description": "Position of a line in its document, starting at 1.",
+        "type": "integer",
+        "minimum": 1
+      },
+      "address": {
+        "title": "Address",
+        "type": "object",
+        "properties": {
+          "street": {
+            "$ref": "#/$defs/text"
+          },
+          "city": {
+            "$ref": "#/$defs/text"
+          },
+          "postalCode": {
+            "$ref": "#/$defs/identifier"
+          },
+          "country": {
+            "$ref": "#/$defs/country"
+          }
+        },
+        "minProperties": 1,
+        "additionalProperties": false
+      },
+      "party": {
+        "title": "Party",
+        "description": "A company or a location. The GLN is the usual key; other identifiers (VAT number, SIRET) go in `identifiers`.",
+        "type": "object",
+        "properties": {
+          "gln": {
+            "$ref": "#/$defs/gln"
+          },
+          "name": {
+            "$ref": "#/$defs/text"
+          },
+          "address": {
+            "$ref": "#/$defs/address"
+          },
+          "identifiers": {
+            "type": "array",
+            "items": {
+              "title": "PartyIdentifier",
+              "type": "object",
+              "properties": {
+                "scheme": {
+                  "description": "Lower case name of the numbering scheme, for example vat or siret.",
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9-]*$"
+                },
+                "value": {
+                  "$ref": "#/$defs/identifier"
+                }
+              },
+              "required": [
+                "scheme",
+                "value"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "minProperties": 1,
+        "additionalProperties": false
+      },
+      "reference": {
+        "title": "Reference",
+        "description": "A pointer to another document, a contract or any other reference carried by the message. `label` says what an `other` reference is.",
+        "type": "object",
+        "properties": {
+          "type": {
+            "enum": [
+              "order",
+              "orderResponse",
+              "despatchAdvice",
+              "invoice",
+              "contract",
+              "other"
+            ]
+          },
+          "value": {
+            "$ref": "#/$defs/identifier"
+          },
+          "label": {
+            "$ref": "#/$defs/text"
+          },
+          "date": {
+            "$ref": "#/$defs/date"
+          }
+        },
+        "required": [
+          "type",
+          "value"
+        ],
+        "additionalProperties": false
+      },
+      "product": {
+        "title": "Product",
+        "description": "Identifies an item by at least one of its GTIN, the supplier's number, the buyer's number or its description.",
+        "type": "object",
+        "properties": {
+          "gtin": {
+            "$ref": "#/$defs/gtin"
+          },
+          "supplierItemId": {
+            "$ref": "#/$defs/identifier"
+          },
+          "buyerItemId": {
+            "$ref": "#/$defs/identifier"
+          },
+          "description": {
+            "$ref": "#/$defs/text"
+          }
+        },
+        "minProperties": 1,
+        "additionalProperties": false
+      },
+      "quantity": {
+        "title": "Quantity",
+        "type": "object",
+        "properties": {
+          "value": {
+            "$ref": "#/$defs/decimal"
+          },
+          "unit": {
+            "$ref": "#/$defs/unit"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "additionalProperties": false
+      },
+      "unitPrice": {
+        "title": "UnitPrice",
+        "description": "Net price of `basisQuantity` units (one unit when absent), in the currency of the document.",
+        "type": "object",
+        "properties": {
+          "amount": {
+            "$ref": "#/$defs/unsignedDecimal"
+          },
+          "basisQuantity": {
+            "$ref": "#/$defs/unsignedDecimal"
+          }
+        },
+        "required": [
+          "amount"
+        ],
+        "additionalProperties": false
+      },
+      "taxCategory": {
+        "title": "TaxCategory",
+        "description": "How a line is taxed. The rate tells apart the standard, reduced and other non-zero rates.",
+        "enum": [
+          "standard",
+          "zero",
+          "exempt",
+          "reverseCharge",
+          "intraCommunity",
+          "export",
+          "notSubject"
+        ]
+      },
+      "tax": {
+        "title": "Tax",
+        "description": "The tax category and its rate in percent, for example 20 or 5.5.",
+        "type": "object",
+        "properties": {
+          "category": {
+            "$ref": "#/$defs/taxCategory"
+          },
+          "rate": {
+            "$ref": "#/$defs/unsignedDecimal"
+          }
+        },
+        "required": [
+          "category"
+        ],
+        "additionalProperties": false
+      },
+      "adjustment": {
+        "title": "Adjustment",
+        "description": "A discount (allowance) or an extra cost (charge) on a line or on the whole document. The amount is positive.",
+        "type": "object",
+        "properties": {
+          "kind": {
+            "enum": [
+              "allowance",
+              "charge"
+            ]
+          },
+          "amount": {
+            "$ref": "#/$defs/unsignedDecimal"
+          },
+          "reason": {
+            "$ref": "#/$defs/text"
+          },
+          "tax": {
+            "$ref": "#/$defs/tax"
+          }
+        },
+        "required": [
+          "kind",
+          "amount"
+        ],
+        "additionalProperties": false
+      },
+      "package": {
+        "title": "Package",
+        "description": "A logistic unit, with the lines it holds and the packages inside it (a pallet holding cartons).",
+        "type": "object",
+        "properties": {
+          "sscc": {
+            "$ref": "#/$defs/sscc"
+          },
+          "type": {
+            "enum": [
+              "pallet",
+              "carton",
+              "container",
+              "other"
+            ]
+          },
+          "contents": {
+            "type": "array",
+            "items": {
+              "title": "PackageContent",
+              "description": "A quantity of the despatch line `lineNumber` held by the package.",
+              "type": "object",
+              "properties": {
+                "lineNumber": {
+                  "$ref": "#/$defs/lineNumber"
+                },
+                "quantity": {
+                  "$ref": "#/$defs/quantity"
+                },
+                "batchNumber": {
+                  "$ref": "#/$defs/identifier"
+                },
+                "expiryDate": {
+                  "$ref": "#/$defs/date"
+                }
+              },
+              "required": [
+                "lineNumber",
+                "quantity"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "packages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/package"
+            }
+          }
+        },
+        "minProperties": 1,
+        "additionalProperties": false
+      }
+    }
+  },
+  "documents": {
+    "order": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "https://raw.githubusercontent.com/imapanda/libredi/main/contracts/canonical/v1/order.schema.json",
+      "title": "Order",
+      "description": "A purchase order from a buyer to a supplier (canonical document, version 1).",
+      "type": "object",
+      "properties": {
+        "documentType": {
+          "const": "order"
+        },
+        "schemaVersion": {
+          "const": 1
+        },
+        "documentFunction": {
+          "$ref": "common.schema.json#/$defs/documentFunction"
+        },
+        "documentNumber": {
+          "$ref": "common.schema.json#/$defs/identifier"
+        },
+        "issueDate": {
+          "$ref": "common.schema.json#/$defs/moment"
+        },
+        "requestedDeliveryDate": {
+          "$ref": "common.schema.json#/$defs/date"
+        },
+        "currency": {
+          "$ref": "common.schema.json#/$defs/currency"
+        },
+        "parties": {
+          "type": "object",
+          "properties": {
+            "buyer": {
+              "$ref": "common.schema.json#/$defs/party"
+            },
+            "supplier": {
+              "$ref": "common.schema.json#/$defs/party"
+            },
+            "shipTo": {
+              "$ref": "common.schema.json#/$defs/party"
+            },
+            "invoicee": {
+              "$ref": "common.schema.json#/$defs/party"
+            }
+          },
+          "required": [
+            "buyer",
+            "supplier"
+          ],
+          "additionalProperties": false
+        },
+        "references": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/reference"
+          }
+        },
+        "notes": {
+          "$ref": "common.schema.json#/$defs/notes"
+        },
+        "lines": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/line"
+          }
+        }
+      },
+      "required": [
+        "documentType",
+        "schemaVersion",
+        "documentNumber",
+        "issueDate",
+        "parties",
+        "lines"
+      ],
+      "additionalProperties": false,
+      "$defs": {
+        "line": {
+          "title": "OrderLine",
+          "description": "`quantity` is the ordered quantity.",
+          "type": "object",
+          "properties": {
+            "lineNumber": {
+              "$ref": "common.schema.json#/$defs/lineNumber"
+            },
+            "product": {
+              "$ref": "common.schema.json#/$defs/product"
+            },
+            "quantity": {
+              "$ref": "common.schema.json#/$defs/quantity"
+            },
+            "unitPrice": {
+              "$ref": "common.schema.json#/$defs/unitPrice"
+            },
+            "requestedDeliveryDate": {
+              "$ref": "common.schema.json#/$defs/date"
+            },
+            "notes": {
+              "$ref": "common.schema.json#/$defs/notes"
+            }
+          },
+          "required": [
+            "lineNumber",
+            "product",
+            "quantity"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    "orderResponse": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "https://raw.githubusercontent.com/imapanda/libredi/main/contracts/canonical/v1/order-response.schema.json",
+      "title": "OrderResponse",
+      "description": "The answer of a supplier to an order: accepted, changed or rejected, as a whole and line by line (canonical document, version 1).",
+      "type": "object",
+      "properties": {
+        "documentType": {
+          "const": "orderResponse"
+        },
+        "schemaVersion": {
+          "const": 1
+        },
+        "documentFunction": {
+          "$ref": "common.schema.json#/$defs/documentFunction"
+        },
+        "documentNumber": {
+          "$ref": "common.schema.json#/$defs/identifier"
+        },
+        "issueDate": {
+          "$ref": "common.schema.json#/$defs/moment"
+        },
+        "responseStatus": {
+          "enum": [
+            "accepted",
+            "changed",
+            "rejected"
+          ]
+        },
+        "confirmedDeliveryDate": {
+          "$ref": "common.schema.json#/$defs/date"
+        },
+        "currency": {
+          "$ref": "common.schema.json#/$defs/currency"
+        },
+        "parties": {
+          "type": "object",
+          "properties": {
+            "buyer": {
+              "$ref": "common.schema.json#/$defs/party"
+            },
+            "supplier": {
+              "$ref": "common.schema.json#/$defs/party"
+            },
+            "shipTo": {
+              "$ref": "common.schema.json#/$defs/party"
+            }
+          },
+          "required": [
+            "buyer",
+            "supplier"
+          ],
+          "additionalProperties": false
+        },
+        "references": {
+          "description": "Includes the reference to the order that is answered.",
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/reference"
+          }
+        },
+        "notes": {
+          "$ref": "common.schema.json#/$defs/notes"
+        },
+        "lines": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/line"
+          }
+        }
+      },
+      "required": [
+        "documentType",
+        "schemaVersion",
+        "documentNumber",
+        "issueDate",
+        "responseStatus",
+        "parties",
+        "lines"
+      ],
+      "additionalProperties": false,
+      "$defs": {
+        "line": {
+          "title": "OrderResponseLine",
+          "description": "`confirmedQuantity` is zero for a rejected line, and `unitPrice` is the confirmed price.",
+          "type": "object",
+          "properties": {
+            "lineNumber": {
+              "$ref": "common.schema.json#/$defs/lineNumber"
+            },
+            "product": {
+              "$ref": "common.schema.json#/$defs/product"
+            },
+            "status": {
+              "enum": [
+                "accepted",
+                "changed",
+                "rejected"
+              ]
+            },
+            "orderedQuantity": {
+              "$ref": "common.schema.json#/$defs/quantity"
+            },
+            "confirmedQuantity": {
+              "$ref": "common.schema.json#/$defs/quantity"
+            },
+            "unitPrice": {
+              "$ref": "common.schema.json#/$defs/unitPrice"
+            },
+            "notes": {
+              "$ref": "common.schema.json#/$defs/notes"
+            }
+          },
+          "required": [
+            "lineNumber",
+            "product",
+            "status"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    "despatchAdvice": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "https://raw.githubusercontent.com/imapanda/libredi/main/contracts/canonical/v1/despatch-advice.schema.json",
+      "title": "DespatchAdvice",
+      "description": "A supplier's notice that goods are on their way: what is shipped, and optionally how it is packed, down to the SSCC of each logistic unit (canonical document, version 1).",
+      "type": "object",
+      "properties": {
+        "documentType": {
+          "const": "despatchAdvice"
+        },
+        "schemaVersion": {
+          "const": 1
+        },
+        "documentFunction": {
+          "$ref": "common.schema.json#/$defs/documentFunction"
+        },
+        "documentNumber": {
+          "$ref": "common.schema.json#/$defs/identifier"
+        },
+        "issueDate": {
+          "$ref": "common.schema.json#/$defs/moment"
+        },
+        "despatchDate": {
+          "$ref": "common.schema.json#/$defs/moment"
+        },
+        "estimatedDeliveryDate": {
+          "$ref": "common.schema.json#/$defs/moment"
+        },
+        "parties": {
+          "type": "object",
+          "properties": {
+            "supplier": {
+              "$ref": "common.schema.json#/$defs/party"
+            },
+            "buyer": {
+              "$ref": "common.schema.json#/$defs/party"
+            },
+            "shipFrom": {
+              "$ref": "common.schema.json#/$defs/party"
+            },
+            "shipTo": {
+              "$ref": "common.schema.json#/$defs/party"
+            }
+          },
+          "required": [
+            "buyer",
+            "supplier"
+          ],
+          "additionalProperties": false
+        },
+        "references": {
+          "description": "Includes the orders that are delivered.",
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/reference"
+          }
+        },
+        "notes": {
+          "$ref": "common.schema.json#/$defs/notes"
+        },
+        "lines": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/line"
+          }
+        },
+        "packages": {
+          "description": "The logistic units, outermost first. Their contents point at the lines above.",
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/package"
+          }
+        }
+      },
+      "required": [
+        "documentType",
+        "schemaVersion",
+        "documentNumber",
+        "issueDate",
+        "parties",
+        "lines"
+      ],
+      "additionalProperties": false,
+      "$defs": {
+        "line": {
+          "title": "DespatchLine",
+          "description": "`quantity` is the despatched quantity.",
+          "type": "object",
+          "properties": {
+            "lineNumber": {
+              "$ref": "common.schema.json#/$defs/lineNumber"
+            },
+            "product": {
+              "$ref": "common.schema.json#/$defs/product"
+            },
+            "quantity": {
+              "$ref": "common.schema.json#/$defs/quantity"
+            },
+            "notes": {
+              "$ref": "common.schema.json#/$defs/notes"
+            }
+          },
+          "required": [
+            "lineNumber",
+            "product",
+            "quantity"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    "invoice": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "https://raw.githubusercontent.com/imapanda/libredi/main/contracts/canonical/v1/invoice.schema.json",
+      "title": "Invoice",
+      "description": "An invoice or a credit note, with its lines, taxes and totals (canonical document, version 1). Amounts of a credit note are positive: `invoiceKind` says which way they go.",
+      "type": "object",
+      "properties": {
+        "documentType": {
+          "const": "invoice"
+        },
+        "schemaVersion": {
+          "const": 1
+        },
+        "invoiceKind": {
+          "enum": [
+            "invoice",
+            "creditNote"
+          ]
+        },
+        "documentNumber": {
+          "$ref": "common.schema.json#/$defs/identifier"
+        },
+        "issueDate": {
+          "$ref": "common.schema.json#/$defs/moment"
+        },
+        "deliveryDate": {
+          "$ref": "common.schema.json#/$defs/date"
+        },
+        "currency": {
+          "$ref": "common.schema.json#/$defs/currency"
+        },
+        "parties": {
+          "type": "object",
+          "properties": {
+            "supplier": {
+              "$ref": "common.schema.json#/$defs/party"
+            },
+            "buyer": {
+              "$ref": "common.schema.json#/$defs/party"
+            },
+            "invoicee": {
+              "$ref": "common.schema.json#/$defs/party"
+            },
+            "shipTo": {
+              "$ref": "common.schema.json#/$defs/party"
+            }
+          },
+          "required": [
+            "buyer",
+            "supplier"
+          ],
+          "additionalProperties": false
+        },
+        "references": {
+          "description": "Includes the orders and despatch advices that are invoiced, and the invoice a credit note corrects.",
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/reference"
+          }
+        },
+        "payment": {
+          "type": "object",
+          "properties": {
+            "dueDate": {
+              "$ref": "common.schema.json#/$defs/date"
+            },
+            "terms": {
+              "$ref": "common.schema.json#/$defs/text"
+            },
+            "iban": {
+              "type": "string",
+              "pattern": "^[A-Z]{2}[0-9]{2}[A-Z0-9]{1,30}$"
+            }
+          },
+          "minProperties": 1,
+          "additionalProperties": false
+        },
+        "notes": {
+          "$ref": "common.schema.json#/$defs/notes"
+        },
+        "lines": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/line"
+          }
+        },
+        "adjustments": {
+          "description": "Discounts and charges on the whole invoice.",
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/adjustment"
+          }
+        },
+        "taxSubtotals": {
+          "description": "One entry per tax category and rate.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "title": "TaxSubtotal",
+            "type": "object",
+            "properties": {
+              "category": {
+                "$ref": "common.schema.json#/$defs/taxCategory"
+              },
+              "rate": {
+                "$ref": "common.schema.json#/$defs/unsignedDecimal"
+              },
+              "taxableAmount": {
+                "$ref": "common.schema.json#/$defs/decimal"
+              },
+              "taxAmount": {
+                "$ref": "common.schema.json#/$defs/decimal"
+              },
+              "exemptionReason": {
+                "$ref": "common.schema.json#/$defs/text"
+              }
+            },
+            "required": [
+              "category",
+              "taxableAmount",
+              "taxAmount"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "totals": {
+          "description": "`netTotal` adds the lines and the adjustments, without tax; `grossTotal` adds the tax; `payableAmount` is the gross total minus `prepaidAmount`.",
+          "type": "object",
+          "properties": {
+            "netTotal": {
+              "$ref": "common.schema.json#/$defs/decimal"
+            },
+            "taxTotal": {
+              "$ref": "common.schema.json#/$defs/decimal"
+            },
+            "grossTotal": {
+              "$ref": "common.schema.json#/$defs/decimal"
+            },
+            "prepaidAmount": {
+              "$ref": "common.schema.json#/$defs/decimal"
+            },
+            "payableAmount": {
+              "$ref": "common.schema.json#/$defs/decimal"
+            }
+          },
+          "required": [
+            "netTotal",
+            "taxTotal",
+            "grossTotal",
+            "payableAmount"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "documentType",
+        "schemaVersion",
+        "invoiceKind",
+        "documentNumber",
+        "issueDate",
+        "currency",
+        "parties",
+        "lines",
+        "taxSubtotals",
+        "totals"
+      ],
+      "additionalProperties": false,
+      "$defs": {
+        "line": {
+          "title": "InvoiceLine",
+          "description": "`lineAmount` is the quantity times the price, after the line adjustments, without tax.",
+          "type": "object",
+          "properties": {
+            "lineNumber": {
+              "$ref": "common.schema.json#/$defs/lineNumber"
+            },
+            "product": {
+              "$ref": "common.schema.json#/$defs/product"
+            },
+            "quantity": {
+              "$ref": "common.schema.json#/$defs/quantity"
+            },
+            "unitPrice": {
+              "$ref": "common.schema.json#/$defs/unitPrice"
+            },
+            "adjustments": {
+              "type": "array",
+              "items": {
+                "$ref": "common.schema.json#/$defs/adjustment"
+              }
+            },
+            "lineAmount": {
+              "$ref": "common.schema.json#/$defs/decimal"
+            },
+            "tax": {
+              "$ref": "common.schema.json#/$defs/tax"
+            },
+            "notes": {
+              "$ref": "common.schema.json#/$defs/notes"
+            }
+          },
+          "required": [
+            "lineNumber",
+            "product",
+            "quantity",
+            "unitPrice",
+            "lineAmount",
+            "tax"
+          ],
+          "additionalProperties": false
+        }
+      }
+    }
+  }
+};

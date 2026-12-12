@@ -5,8 +5,8 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import { parse } from "yaml";
-import type { Mapping } from "./evaluate.ts";
-import { canonicalJson, createMappingPool, type MappingPool } from "./pool.ts";
+import { compileMapping, type Mapping } from "./evaluate.ts";
+import { createMappingPool, type MappingPool } from "./pool.ts";
 import { example, exampleNames } from "./testing.ts";
 
 const one = (expression: string): Mapping => ({ fields: { a: { expression } } });
@@ -355,11 +355,12 @@ describe("the key of a mapping", () => {
       const fields = { a: { expression: "n * 2" } };
       keys.add((await pool.run({ formatVersion: 1, fields } as Mapping, {}))["key"]);
       keys.add((await pool.run({ fields, formatVersion: 1 } as Mapping, {}))["key"]);
-      expect(keys.size).toBe(2); // one("n * 2"), and the same with formatVersion in any order
+      // Two orders are two mappings: the order of the fields is the order of the output (#533).
+      expect(keys.size).toBe(3);
       const [key] = keys;
       expect(key).toBe(
         createHash("sha256")
-          .update(canonicalJson(one("n * 2")))
+          .update(JSON.stringify(one("n * 2")))
           .digest("hex"),
       );
       const other = await pool.run(one("n * 3"), {});
@@ -367,12 +368,6 @@ describe("the key of a mapping", () => {
     } finally {
       await pool.close();
     }
-  });
-
-  it("sorts the keys of every object, at every depth, and keeps arrays in order", () => {
-    expect(canonicalJson({ b: 1, a: { d: [2, { y: 1, x: 2 }], c: null } })).toBe(
-      '{"a":{"c":null,"d":[2,{"x":2,"y":1}]},"b":1}',
-    );
   });
 });
 
@@ -454,6 +449,69 @@ describe("a worker process that runs out of heap", () => {
     } finally {
       await pool.close();
       rmSync(folder, { recursive: true, force: true });
+    }
+  });
+});
+
+// The order of the output is the order the fields are written in, in the pool as in the preview:
+// an XML or JSON file of the ERP follows it (#533). diffJson ignores order, so compare the text.
+describe.each(["thread", "process"] as const)("the order of the output, in a %s", (isolation) => {
+  it("is the order the fields are written in, at every depth, as compileMapping gives it", async () => {
+    const mapping = {
+      fields: {
+        orderNumber: { expression: "number" },
+        date: { expression: "date" },
+        lines: {
+          forEach: "lines",
+          fields: { sku: { expression: "sku" }, quantity: { expression: "qty" } },
+        },
+      },
+    } as unknown as Mapping;
+    const input = { number: "PO-1", date: "2030-10-15", lines: [{ sku: "A", qty: "2" }] };
+    const written =
+      '{"orderNumber":"PO-1","date":"2030-10-15","lines":[{"sku":"A","quantity":"2"}]}';
+    expect(JSON.stringify(await compileMapping(mapping).run(input))).toBe(written);
+    const pool = createMappingPool({ size: 1, isolation });
+    try {
+      expect(JSON.stringify(await pool.run(mapping, input))).toBe(written);
+      // The same fields in another order give that order.
+      const reversed = {
+        fields: { date: { expression: "date" }, orderNumber: { expression: "number" } },
+      } as unknown as Mapping;
+      expect(JSON.stringify(await pool.run(reversed, input))).toBe(
+        '{"date":"2030-10-15","orderNumber":"PO-1"}',
+      );
+    } finally {
+      await pool.close();
+    }
+  });
+});
+
+describe("the lookup tables of a mapping kept by a worker (#539)", () => {
+  it("stay the same for the documents that follow one that tries to change them", async () => {
+    const mapping = {
+      lookups: { units: { PCE: "PCE" } },
+      fields: {
+        a: {
+          expression:
+            'poke ? ($clone := function($o){ $o }; $x := $lookups ~> | units | {"PCE": "XXX"} |; "poked")',
+        },
+        unit: { expression: '$lookup($lookups.units, "PCE")' },
+      },
+    } as unknown as Mapping;
+    const pool = createMappingPool({ size: 1 });
+    try {
+      expect(await pool.run(mapping, {})).toEqual({ unit: "PCE" });
+      // Refused (a frozen table), or written to a copy (jsonata 2.3): never to the table.
+      const poked = await pool.run(mapping, { poke: true }).catch((error: unknown) => error);
+      expect(poked).toSatisfy(
+        (value) =>
+          (value as { code?: string }).code === "EXPRESSION_FAILED" ||
+          (value as { unit?: string }).unit === "PCE",
+      );
+      expect(await pool.run(mapping, {})).toEqual({ unit: "PCE" });
+    } finally {
+      await pool.close();
     }
   });
 });

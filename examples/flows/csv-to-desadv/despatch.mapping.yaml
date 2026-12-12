@@ -131,14 +131,33 @@ fixtures:
   - name: a line spread over two pallets
     input:
       rows:
-        - { despatch_number: DES-0003, despatch_date: "2030-10-20", sscc: "395200000000000012", line: "1", gtin: "9520000010010", quantity: "40", unit: PCE }
-        - { despatch_number: DES-0003, despatch_date: "2030-10-20", sscc: "395200000000000029", line: "1", gtin: "9520000010010", quantity: "8", unit: PCE }
+        - despatch_number: DES-0003
+          despatch_date: "2030-10-20"
+          supplier_gln: "9520000000035"
+          buyer_gln: "9520000000011"
+          sscc: "395200000000000012"
+          line: "1"
+          gtin: "9520000010010"
+          quantity: "40"
+          unit: PCE
+        - despatch_number: DES-0003
+          despatch_date: "2030-10-20"
+          supplier_gln: "9520000000035"
+          buyer_gln: "9520000000011"
+          sscc: "395200000000000029"
+          line: "1"
+          gtin: "9520000010010"
+          quantity: "8"
+          unit: PCE
     expected:
       documentType: despatchAdvice
       schemaVersion: 1
       documentNumber: DES-0003
       issueDate: "2030-10-20"
       despatchDate: "2030-10-20"
+      parties:
+        supplier: { gln: "9520000000035" }
+        buyer: { gln: "9520000000011" }
       lines:
         - { lineNumber: 1, product: { gtin: "9520000010010" }, quantity: { value: "48", unit: PCE } }
       packages:

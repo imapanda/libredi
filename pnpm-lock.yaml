@@ -344,6 +344,9 @@ importers:
       '@libredi/api-client':
         specifier: workspace:*
         version: link:../api-client
+      '@libredi/contracts':
+        specifier: workspace:*
+        version: link:../contracts
       '@libredi/edifact':
         specifier: workspace:*
         version: link:../edifact
@@ -377,6 +380,13 @@ importers:
         version: 5.1.2(@types/node@26.6.11)(jsdom@31.0.1)(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(yaml@2.9.1))
 
   packages/contracts:
+    dependencies:
+      ajv:
+        specifier: 'catalog:'
+        version: 8.20.0
+      ajv-formats:
+        specifier: 'catalog:'
+        version: 3.0.1(ajv@8.20.0)
     devDependencies:
       '@seriousme/openapi-schema-validator':
         specifier: 'catalog:'
@@ -384,12 +394,6 @@ importers:
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.11
-      ajv:
-        specifier: 'catalog:'
-        version: 8.20.0
-      ajv-formats:
-        specifier: 'catalog:'
-        version: 3.0.1(ajv@8.20.0)
       fast-check:
         specifier: 'catalog:'
         version: 4.11.0

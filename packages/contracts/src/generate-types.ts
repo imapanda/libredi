@@ -115,6 +115,28 @@ export const mappingSchema: { readonly [key: string]: unknown } = ${JSON.stringi
 `);
 }
 
+/**
+ * TypeScript source that holds the JSON Schemas of the canonical documents as data, by document
+ * type, with the definitions they share, so that the canonical side of a fixture is checked
+ * without reading contracts/ at run time (`./fixtures.ts`, #537).
+ */
+export function generateCanonicalSchemas(): Promise<string> {
+  const documents = Object.fromEntries(
+    CANONICAL_DOCUMENTS.map(({ type, file }) => [
+      type,
+      loadJson(`canonical/v1/${file}.schema.json`),
+    ]),
+  );
+  const schemas = { common: loadJson("canonical/v1/common.schema.json"), documents };
+  return Promise.resolve(`${banner("The JSON Schemas of the canonical documents, version 1, as data.", "contracts/canonical/v1/*.schema.json")}
+
+export const canonicalSchemas: {
+  readonly common: { readonly [key: string]: unknown };
+  readonly documents: { readonly [documentType: string]: { readonly [key: string]: unknown } };
+} = ${JSON.stringify(schemas, null, 2)};
+`);
+}
+
 /** TypeScript source for the envelope of the jobs in the queue. */
 export async function generateJobTypes(
   envelope: unknown = loadJson("jobs/job-envelope.schema.json"),
@@ -133,6 +155,7 @@ export const GENERATED = [
   { file: "jobs.ts", generate: generateJobTypes },
   { file: "openapi.ts", generate: generateOpenApiDocument },
   { file: "mapping-schema.ts", generate: generateMappingSchema },
+  { file: "canonical-schemas.ts", generate: generateCanonicalSchemas },
 ].map((entry) => ({ ...entry, path: `${generatedDir}${entry.file}` }));
 
 if (import.meta.main) {

@@ -379,6 +379,43 @@ describe("compileMapping", () => {
   });
 
   describe("depends on the input alone", () => {
+    it("gives the same output whatever the documents before it tried on the lookups (#539)", async () => {
+      const mapping = {
+        lookups: { units: { PCE: "PCE" } },
+        fields: {
+          a: {
+            expression:
+              'poke ? ($clone := function($o){ $o }; $x := $lookups ~> | units | {"PCE": "XXX"} |; "poked")',
+          },
+          unit: { expression: '$lookup($lookups.units, "PCE")' },
+        },
+      };
+      const compiled = compileMapping(mapping);
+      expect(await compiled.run({})).toEqual({ unit: "PCE" });
+      // Refused (a frozen table), or written to a copy (jsonata 2.3): never to the table.
+      const poked = await compiled.run({ poke: true }).catch((error: unknown) => error);
+      expect(poked).toSatisfy(
+        (value) =>
+          (value as { code?: string }).code === "EXPRESSION_FAILED" ||
+          (value as { unit?: string }).unit === "PCE",
+      );
+      expect(await compiled.run({})).toEqual({ unit: "PCE" });
+      // The caller's tables are neither changed nor frozen.
+      expect(mapping.lookups).toEqual({ units: { PCE: "PCE" } });
+      expect(Object.isFrozen(mapping.lookups.units)).toBe(false);
+    });
+
+    it("compiles a lookup table of hundreds of thousands of keys", async () => {
+      const table = Object.fromEntries(
+        Array.from({ length: 300_000 }, (_, i) => [`k${i}`, `v${i}`]),
+      );
+      const compiled = compileMapping({
+        lookups: { codes: table },
+        fields: { a: { expression: '$lookup($lookups.codes, "k299999")' } },
+      });
+      expect(await compiled.run({})).toEqual({ a: "v299999" });
+    });
+
     it("reads a timestamp without an offset as UTC, whatever the time zone of the machine", async () => {
       const mapping = {
         fields: {
@@ -414,6 +451,123 @@ describe("compileMapping", () => {
       await expect(
         compileMapping({ fields: { a: { expression: '$toMillis("15/10/2030")' } } }).run({}),
       ).rejects.toMatchObject({ code: "EXPRESSION_FAILED", field: "a" });
+    });
+  });
+
+  describe("refuses a date or a time that does not exist (#538)", () => {
+    /** The value of one field, or the error of the document. */
+    const one = (expression: string, input: Record<string, unknown> = {}) =>
+      compileMapping({ fields: { v: { expression } } })
+        .run(input)
+        .then((output) => output["v"]);
+    const recipe = '$fromMillis($toMillis(d, "[Y0001][M01][D01]"), "[Y0001]-[M01]-[D01]")';
+
+    it.each([
+      ["20300231", "a 31 February"],
+      ["20301315", "a 13th month"],
+      ["20300229", "a 29 February out of a leap year"],
+      ["20300100", "a day 0"],
+      ["15102030", "a date written DDMMCCYY where the picture says CCYYMMDD"],
+    ])("with a picture: %s, %s", async (d) => {
+      await expect(one(recipe, { d })).rejects.toMatchObject({ code: "EXPRESSION_FAILED" });
+    });
+
+    it("with a picture, reads every date that exists as before", async () => {
+      expect(await one(recipe, { d: "20300215" })).toBe("2030-02-15");
+      expect(await one(recipe, { d: "20320229" })).toBe("2032-02-29");
+      expect(await one(recipe, { d: "20301231" })).toBe("2030-12-31");
+      // Not the picture: nothing, as JSONata gives it, and the field is left out.
+      expect(await one(recipe, { d: "2030-02-15" })).toBeUndefined();
+      // Leading zeros where the picture has none, and a month by its name, as JSONata reads them.
+      expect(await one('$toMillis("2030-02-05", "[Y0001]-[M1]-[D1]")')).toBe(1896480000000);
+      expect(await one('$toMillis("15 February 2030", "[D1] [MNn] [Y0001]")')).toBe(1897344000000);
+      expect(await one('$toMillis("2030-046", "[Y0001]-[d001]")')).toBe(1897344000000);
+    });
+
+    it("with a picture, refuses a time that does not exist", async () => {
+      const picture = "[Y0001][M01][D01][H01][m01]";
+      expect(await one(`$toMillis("203002151230", "${picture}")`)).toBe(1897389000000);
+      for (const d of ["203002152530", "203002151260", "203002152400"]) {
+        await expect(one(`$toMillis("${d}", "${picture}")`)).rejects.toMatchObject({
+          code: "EXPRESSION_FAILED",
+        });
+      }
+    });
+
+    it("with a time zone in the picture, checks the date in the offset it was given in", async () => {
+      const picture = "[Y0001]-[M01]-[D01]T[H01]:[m01][Z]";
+      expect(await one(`$toMillis("2030-02-15T10:00+01:00", "${picture}")`)).toBe(1897376400000);
+      expect(await one(`$toMillis("2030-02-15T10:00-05:00", "${picture}")`)).toBe(1897398000000);
+      expect(await one(`$toMillis("2030-02-15T10:00+05:30", "${picture}")`)).toBe(1897360200000);
+      await expect(one(`$toMillis("2030-02-30T10:00+01:00", "${picture}")`)).rejects.toMatchObject({
+        code: "EXPRESSION_FAILED",
+      });
+      // A negative offset with minutes, which jsonata 2.2 read an hour off (#502), and an impossible
+      // date in it.
+      expect(await one(`$toMillis("2030-02-15T10:00-03:30", "${picture}")`)).toBe(1897392600000);
+      await expect(one(`$toMillis("2030-02-30T10:00-03:30", "${picture}")`)).rejects.toMatchObject({
+        code: "EXPRESSION_FAILED",
+      });
+    });
+
+    it.each([
+      "2030-02-31",
+      "2030-13-01",
+      "2030-00-10",
+      "2030-01-00",
+      "2030-04-31",
+      "2030-02-29",
+      "2030-25",
+      "2030-02-15+01:00",
+      "2030-02-15.5",
+      "2030-02-15T24:30:00",
+      "2030-02-15T24:00:00.5Z",
+      "2030-02-15T10:00:00+24:00",
+    ])("without a picture: %s, the same way in every engine", async (timestamp) => {
+      await expect(one(`$toMillis("${timestamp}")`)).rejects.toMatchObject({
+        code: "EXPRESSION_FAILED",
+      });
+    });
+
+    it("without a picture, gives what Date.parse gives for every timestamp that exists", async () => {
+      expect(await one('$toMillis("2032-02-29")')).toBe(Date.parse("2032-02-29"));
+      expect(await one('$toMillis("2000-02-29T12:00:00")')).toBe(
+        Date.parse("2000-02-29T12:00:00Z"),
+      );
+      expect(await one('$toMillis("0050-02-15")')).toBe(Date.parse("0050-02-15"));
+      expect(await one('$toMillis("2030-02-15T24:00:00Z")')).toBe(Date.parse("2030-02-16"));
+      expect(await one('$toMillis("2030-02-15T10:00:00.1239Z")')).toBe(1897380000123);
+      expect(await one('$toMillis("2030-02-15T10:00:00+0130")')).toBe(
+        Date.parse("2030-02-15T10:00:00+01:30"),
+      );
+      await fc.assert(
+        fc.asyncProperty(
+          fc.date({
+            min: new Date("0000-01-01T00:00:00Z"),
+            max: new Date("9999-12-31T23:59:59.999Z"),
+            noInvalidDate: true,
+          }),
+          fc.constantFrom("", "+02:00", "-0545"),
+          async (date, offset) => {
+            const iso = date.toISOString();
+            const timestamp = offset === "" ? iso : iso.replace("Z", offset);
+            expect(await one("$toMillis(t)", { t: timestamp })).toBe(Date.parse(timestamp));
+            const day = iso.slice(0, 10);
+            expect(await one("$toMillis(t)", { t: day })).toBe(Date.parse(day));
+          },
+        ),
+      );
+    });
+
+    it("refuses a number that JSON cannot hold, rather than giving null", async () => {
+      await expect(one("n", { n: Number.NaN })).rejects.toMatchObject({
+        code: "EXPRESSION_FAILED",
+        field: "v",
+      });
+      await expect(one("x", { x: { deep: [1, Number.POSITIVE_INFINITY] } })).rejects.toMatchObject({
+        code: "EXPRESSION_FAILED",
+        field: "v",
+      });
     });
   });
 

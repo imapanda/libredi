@@ -169,7 +169,11 @@ fixtures:
 Running the mapping on `input` must give exactly `expected`. A revision can be promoted to
 production only when all its fixtures pass. For an inbound mapping `expected` is a canonical
 document and for an outbound one `input` is; either way it must be valid against its schema.
-Fixtures contain fictitious data only.
+The input of an inbound EDIFACT mapping holds text only, as the reader gives every value as a
+string: a fixture comparing with an unquoted `21` would pass and never match a message. `libredi
+test`, the MCP tool `test_mapping` and the promotion gate check both, and fail such a fixture
+with `FIXTURE_INVALID`, after what its run gave
+([#537](https://github.com/imapanda/libredi/issues/537)). Fixtures contain fictitious data only.
 
 ## Confidence and specification references
 
