@@ -12,6 +12,7 @@ import {
   type MessageState,
   sendAlerts,
 } from "@libredi/alerts";
+import { parseMessages } from "@libredi/edifact";
 import type { Job, SqlClient } from "@libredi/queue";
 import { alertDeliveryIdOfKey, alertSenders } from "../pipeline/alerts.ts";
 import type { AlertResult } from "../pipeline/handlers.ts";
@@ -287,6 +288,84 @@ export async function alertMessages(
   }));
 }
 
+/**
+ * Whether the interchange built for a message asks its partner for a CONTRL (UNB 0031 = 1): only
+ * then is an acknowledgement waited for (#572). Read from the files of its latest output, as the
+ * partner received them, so that a flow changed since does not change the answer. A file that is
+ * not EDIFACT asks for nothing (an inbound message's file for the ERP). Undefined when a file cannot
+ * be read from the archive: the alert is then kept.
+ */
+export async function askedForAcknowledgement(
+  client: SqlClient,
+  archive: Archive,
+  messageId: string,
+): Promise<boolean | undefined> {
+  const { rows } = await client.query<{ sha256: string }>(
+    "SELECT sha256 FROM api.worker_output_files($1)",
+    [messageId],
+  );
+  if (rows.length === 0) return undefined;
+  let asked = false;
+  for (const row of rows) {
+    let bytes: Uint8Array;
+    try {
+      bytes = await archive.get(row.sha256);
+    } catch {
+      return undefined;
+    }
+    try {
+      for (const message of parseMessages(bytes)) {
+        if (message.interchange.unb?.text(9) === "1") asked = true;
+      }
+    } catch {
+      // Not EDIFACT, or not only: what it holds asks for nothing more than what was read.
+    }
+  }
+  return asked;
+}
+
+/** The answers of askedForAcknowledgement a sweep keeps: a built interchange never changes. */
+export const ASKED_KEPT = 200_000;
+/** The files a sweep reads at most to find out; the other messages wait for the next sweeps. */
+export const ASKED_READS = 2_000;
+
+/**
+ * The messages that still alert once the delivered ones whose interchange asked for no CONTRL are
+ * left out. The answers are kept in `asked` (oldest out first past ASKED_KEPT); a message not
+ * checked yet, past ASKED_READS reads in this sweep, is left for the next.
+ */
+export async function waitedForAcknowledgement(
+  client: SqlClient,
+  archive: Archive,
+  messages: readonly MessageSnapshot[],
+  asked: Map<string, boolean>,
+): Promise<{ messages: MessageSnapshot[]; unchecked: number }> {
+  const kept: MessageSnapshot[] = [];
+  let reads = 0;
+  let unchecked = 0;
+  for (const message of messages) {
+    if (message.state !== "delivered") {
+      kept.push(message);
+      continue;
+    }
+    let answer = asked.get(message.id);
+    if (answer === undefined) {
+      if (reads >= ASKED_READS) {
+        unchecked++;
+        continue;
+      }
+      reads++;
+      answer = await askedForAcknowledgement(client, archive, message.id);
+      if (answer !== undefined) {
+        if (asked.size >= ASKED_KEPT) asked.delete(asked.keys().next().value as string);
+        asked.set(message.id, answer);
+      }
+    }
+    if (answer !== false) kept.push(message);
+  }
+  return { messages: kept, unchecked };
+}
+
 export interface AlertSweepOptions {
   readonly settings: AlertSettingsByEnvironment;
   readonly archive: Archive;
@@ -305,6 +384,8 @@ export const SWEEP_INCIDENTS = 100;
  * that a long list of old ones never hides a new one.
  */
 export function createAlertSweep(options: AlertSweepOptions) {
+  // Whether each delivered message's interchange asked for a CONTRL, for the replica's lifetime.
+  const asked = new Map<string, boolean>();
   return async (job: Job, client: SqlClient): Promise<void> => {
     const environment = job.environment as Environment;
     const settings = options.settings.get(environment);
@@ -315,7 +396,21 @@ export function createAlertSweep(options: AlertSweepOptions) {
     );
     if (lock[0]?.locked !== true) return;
     const now = options.now?.() ?? new Date();
-    const found = findIncidents(await alertMessages(client, settings, now), settings, now);
+    const { messages, unchecked } = await waitedForAcknowledgement(
+      client,
+      options.archive,
+      await alertMessages(client, settings, now),
+      asked,
+    );
+    if (unchecked > 0) {
+      options.log({
+        level: "debug",
+        msg: "delivered messages whose request for an acknowledgement is read at the next sweeps",
+        environment,
+        unchecked,
+      });
+    }
+    const found = findIncidents(messages, settings, now);
     const keys = (incident: Incident) =>
       settings.channels.map((channel) => `${incident.id}:${channelKey(channel)}`);
     const { rows: done } = await client.query<{ key: string }>(
