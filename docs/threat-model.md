@@ -1,11 +1,16 @@
 # Threat model
 
-> Status: **draft, for review** (updated 4 December 2026). It follows the services of
+> Status: **draft, for review** (updated 12 December 2026). It follows the services of
 > [ADR 10](adr/0010-service-boundaries-and-communication.md) and the
 > [architecture](architecture.md). It says what protects each service on `main`, what is in review
 > and where, what is still missing with the issue that tracks it, and in which order to do it
 > ([what to do first](#what-to-do-first)). Review it again at each milestone, and before any public
 > exposure.
+
+Scope of the first production, decided on 11 December 2026: one Linux machine running Docker
+Compose behind Caddy, with SFTP and FTP, email and webhooks as the transports; the images are
+published on GitHub's registry. AS2 (OpenAS2, ADR 13) and the e-invoicing platforms come after
+v1.0, Kubernetes later still (#176). The rows on AS2 below describe a design, not a deployment.
 
 Method: [STRIDE](https://learn.microsoft.com/en-us/azure/security/develop/threat-modeling-tool-threats)
 per service and per trust boundary. S: spoofing, T: tampering, R: repudiation, I: information
@@ -26,11 +31,11 @@ disclosure, D: denial of service, E: elevation of privilege.
 
 | Actor | Trust | Reaches |
 | --- | --- | --- |
-| Trading partners | Authenticated per partner, not trusted: their files are hostile input. A partner belongs to one environment (#389, in review) | `sftp-gateway`, `as2-gateway` (OpenAS2, ADR 13 in review, #394), mailboxes, polled by `connectors` |
+| Trading partners | Authenticated per partner, not trusted: their files are hostile input. A partner belongs to one environment (#389) | `sftp-gateway`, mailboxes, their own servers polled by `connectors`; `as2-gateway` (OpenAS2, ADR 13) after v1.0 |
 | The ERP and its integrators | Authenticated, trusted for their own company only | Drop folders, `api` |
-| Console users | API tokens with a role: viewer, operator, admin (#264), limited to their environments (#361, in review) | `web`, `api` |
-| AI assistants | The token, and so the role and the environments, of the user who connected them; read tools only on the remote server (#334); write tools in test only (ADR 8) | `mcp`, then `api`; locally `libredi-mcp` |
-| Operators | Full access to the host, the database, the archive and the master keys | Everything |
+| Console users | API tokens with a role: viewer, operator, admin (#264), limited to their environments, `test` only by default (#361) | `web`, `api` |
+| AI assistants | The token, and so the role and the environments, of the user who connected them; read tools on the remote server (#334), and tools that try things in test only, with dry runs and idempotency keys (#366, #372, ADR 8) | `mcp`, then `api`; locally `libredi-mcp` |
+| Operators | Full access to the host, the database, the archive and the master keys; one machine for the first production | Everything |
 | Other tenants (hosted offer) | Must never see each other (#175) | Their own data only |
 | The supply chain | Dependencies, base images, GitHub Actions, contributors | The code and the images |
 
@@ -106,6 +111,15 @@ On `main`:
   service at start-up. Tokens are stored as SHA-256 hashes; the bootstrap token works 24 hours and
   only until an admin token is created. Requests are limited per client. An intake is one unit of
   work, and the check of the last admin token is atomic with its revocation (#376).
+- **Environments** (#361, #389): a token has the environments it was given, `test` only by
+  default, and cannot give one it lacks; a route that names an environment answers 403 without it,
+  a message of another environment 404; promotion needs production. Partners belong to one
+  environment, and endpoints and flows refer only to partners of theirs. A replay is a new message
+  linked to the original (#370): an operator replays in test, an admin of production there.
+- **The database** (#237, #327, #379, #380, #430): tokens, configuration and messages on
+  PostgreSQL; one schema and one group role per service (the worker cannot read the api's tables,
+  the api cannot change a message's state); each service logs in with its own role, created by the
+  one-shot `migrate` service, the only one of Libredi's services with the owner's password.
 - **Files archived first, idempotently** (#273): the bytes are written to the archive before the
   message is recorded, and a file is attributed to the partner of the endpoint it came through,
   never to another one named in the request (#326, #331). The archive is content-addressed: every
@@ -125,6 +139,10 @@ On `main`:
   and when an SFTP host key changes; alerts go once per incident by email and signed webhook (#281).
 - **The console** (#265) is served with a strict Content Security Policy (`script-src 'self'`, no
   inline script) and renders file content as text.
+- **Audit log** (#344, #345): who, what, when, on what, where and the outcome, for tokens,
+  configuration, promotions (refused ones too), alert settings and every call of the remote MCP
+  server; never secrets, setting values, file contents or addresses; no write route; an admin page
+  in the console. The api still keeps it in memory, even on PostgreSQL (#468, in review: #484).
 - **Mail from partners** (#308): a message is accepted only if the topmost `Authentication-Results`
   header, written by the receiving server and carrying its configured authserv-id, says
   `dkim=pass` aligned with the From domain, or `dmarc=pass`; a forged header lower down is ignored.
@@ -140,16 +158,19 @@ On `main`:
 - **Mappings run in a sandbox** ([`@libredi/mapping`](../packages/mapping/README.md)): no
   `$eval` or clock, limits on time, depth, sequences, strings, output size as JSON (#236) and heap;
   a mapping is compiled once per worker however often it is parsed (#330). The pool can run its
-  workers as child processes, so that memory exhaustion ends a child, never the pool (#247).
+  workers as child processes, so that memory exhaustion ends a child, never the pool (#247), and the
+  translator does so by default, stopping them after 30 s without work (#381).
 - **Queues**: jobs are taken with leases and fenced by the attempt read, poison and stuck jobs are
   given up to a dead-letter queue (#300, #312), and the chaos test kills replicas under load and
   checks that no job is lost or applied twice (#293, closing #101).
-- **Remote MCP server** (#334): read-only tools over Streamable HTTP, behind an API token checked
-  with the api on every request, so the api's role decides what is read; requests whose `Origin`
-  is not allowed get 403 (`MCP_ALLOWED_ORIGINS`, empty by default); partner text between
-  untrusted-content markers.
+- **Remote MCP server** (#334): tools over Streamable HTTP, behind an API token checked with the
+  api on every request, so the api's role and environments decide what is read; requests whose
+  `Origin` is not allowed get 403 (`MCP_ALLOWED_ORIGINS`, empty by default); partner text between
+  untrusted-content markers; 300 calls a minute per token. The tools that act (validate a sample,
+  run a mapping) work in test only, with a dry run and an idempotency key (#366, #372).
 - **The local MCP server only reads**, only inside the folders it is given, and marks text taken
-  from files as untrusted ([local MCP server](mcp-local.md)).
+  from files as untrusted ([local MCP server](mcp-local.md)); a partner's specification and samples
+  are taken in on the machine, into a folder only the user can read (#343).
 - **Endpoint secrets sealed at rest** (#301, #397): envelope encryption (AES-256-GCM data key
   wrapped by a master key), bound to its context (`endpoint:<id>:<field>`) so that a sealed value
   copied to another row does not open; rotation with a rewrap; a `Secret` type that never prints.
@@ -157,29 +178,43 @@ On `main`:
   or not; no answer, log or audit entry holds a value; the MCP server has no tool for them. Only
   the connectors open them, and send a stored secret only where their own configuration sends that
   endpoint, the connection test included. The master keys are in the environment, never in the
-  database or its backups.
-- **Backups** of the database and the archive, with a restore that is tested (#270).
-- **Logs, traces and metrics** follow a message across services; logs keep the name, code and
-  position of an error, its text only at debug level (#277).
+  database or its backups. The api holds them too, to seal; next, it seals to a public key whose
+  private key only the connectors hold.
+- **Backups** of the database, the archive and the SFTP gateway (#270, #436): encrypted with age
+  to public keys and signed by the server (#433, #402), with a check for the operator to run
+  every week, and a restore drill in CI every night (#436).
+- **Logs, traces and metrics** follow a message across services; logs, spans and alerts keep the
+  name, code and position of an error, never a value of a document (#277, #435,
+  [ADR 14](adr/0014-what-errors-logs-and-alerts-quote.md)). PostgreSQL itself, every queue and the
+  disks are watched, with alerts (#443).
 - **Supply chain**: CodeQL, OpenSSF Scorecard, zizmor on the workflows, dependency review on pull
   requests, Dependabot with a 7-day cooldown, pnpm `minimumReleaseAge` and no install scripts unless
   allowed, actions pinned by commit, signed commits and DCO, required checks and linear history on
-  `main`, secret scanning with push protection.
+  `main`, secret scanning with push protection, review rules for pull requests from outside
+  (#438). The published images are built on native runners, signed with cosign (keyless) and
+  attested with their provenance and an SBOM per architecture (#429); an installation pulls those
+  of a release by its version (#434, [install](install.md)), and `cosign verify` or
+  `gh attestation verify` check them ([CI/CD](ci-cd.md)).
 - **No real partner data in the repository**: fictitious samples only, and a guard that keeps
   UN/EDIFACT directories and registries out of Git (ADR 7).
 
-In review (open pull requests):
+In review (open pull requests, 12 December 2026):
 
 | Pull request | What it adds |
 | --- | --- |
-| #344, #345 | **Audit log**: who, what, when, on what, where and the outcome, for tokens, configuration, promotions (refused ones too), alert settings and every call of the remote MCP server; never secrets, setting values, file contents or addresses; no write route; 300 MCP calls a minute per token; an admin page in the console. In memory (10,000 entries) until the M3 schema |
-| #361 | **Tokens limited to their environments** (closes #274): `test` only by default; a token cannot give an environment it lacks; every route that names an environment answers 403 without it, a message of another environment 404; promotion needs production; an admin sees and revokes only tokens of its own environments; a contract test covers every role × environments × route |
-| #389 | **Partners per environment**: identifiers attribute files to a partner of one environment, so an admin of test cannot change those of production; endpoints and flows refer only to partners of their environment; promotion copies a partner to production and is refused when its identifiers name another partner there |
-| #237, #327, #379, #380 | **The M3 schema and the api on PostgreSQL**: one schema and one role per service (the worker cannot read api tables, the api cannot change a state directly or touch the audit log), tokens and configuration in the database, so the api can run several replicas |
-| #381 | **Mapping workers as processes by default** in the translator, stopped after 30 s without work; a document that exhausts memory gets 422 `OUT_OF_MEMORY` and the service keeps answering |
-| #394, #342 | **ADR 13, OpenAS2 as the AS2 gateway**, measured: unsigned, wrongly signed and changed messages refused (`reject_unsigned_messages=true`, not upstream's default); OpenAS2 does not detect duplicates, so the intake's SHA-256 deduplication stays the guarantee; our own image without its embedded database; a separate container (GPL-3.0); supervision after a hard stop. The Go prototype becomes the AS2 test partner |
-| #343 | **Private ingestion** of a specification and samples by the local MCP server: text extracted on the machine, samples copied with their SHA-256 into a folder only the user can read |
-| #357, #336 | The connection test and the alert settings in the console, behind the api's roles and environments |
+| #442 | **Every permission reviewed** (#149): a matrix of every operation and MCP tool, with its role and environments, generated from the contract and checked by tests that fail on an undeclared route or tool |
+| #460, #484 | **The audit log complete and durable**: every write route declares its entry, a test fails otherwise; API tokens rotated without downtime; the log in the database, shared by the replicas and append-only for the api (#468) |
+| #497 | **The connection test uses only the secrets of its own endpoint**: a variable, file or drop folder an endpoint uses serves only a test of that endpoint, at its own destination; the service's own secrets never |
+| #459 | **Test and production apart in the connectors** (#437): each endpoint has an environment; a delivery goes only through an endpoint of its job's environment, and a received file is recorded in its endpoint's |
+| #485 | **The sender checked**: an inbound interchange must come from an identifier of the partner of its endpoint |
+| #480, #490 | **What a partner can send is limited** (#398) at the intake, whatever the transport; SFTP uploads streamed to the archive, polled files limited in size |
+| #487 | **The SFTP gateway safe to publish**: keys only, SFTPGo's defender on, connections capped |
+| #489 | **Mailbox intake checks the sender by default**: a DKIM or DMARC pass is required unless turned off |
+| #473 | **Jobs validated on read** (#401) by the connectors: a job that breaks its schema is dead-lettered at once |
+| #491 | **The MCP traffic limited per client and per token** by the api, after authentication |
+| #450 | **The SFTP isolation proved** (#399): a partner's account cannot reach another partner's folder, links included |
+| #458, #496 | **What is kept and for how long**: container logs capped; the retention policy run every hour, a dry run until it is turned on (#456) |
+| #467, #498 | **Backups and alerts checked**: a restore takes only the files the signed checksums list; a dead man's switch for the alerts |
 
 ## Threats by service
 
@@ -203,7 +238,7 @@ gap with the issue that tracks it. A row without a gap has none known today.
 | --- | --- | --- | --- |
 | S | Someone sends files as a partner | SFTP keys per partner (SFTPGo, #289, #292); mail only with an aligned DKIM or DMARC pass of the receiving server (#308); AS2 messages refused unless signed with the partner's certificate (ADR 13, #394, in review) | AS2 certificate management and rotation (#169), the OpenAS2 gateway itself (#168) |
 | S | A partner's certificate expires or its SFTP host key changes unnoticed | Alerts before expiry and on a changed host key (#329) | |
-| T | A file is changed in transit or after receipt | AS2 signature and MIC in the MDN (ADR 13, in review); archived by SHA-256 before acknowledgement (#273), checked on every read (#229) | |
+| T | A file is changed in transit or after receipt | AS2 signature and MIC in the MDN (ADR 13, after v1.0); archived by SHA-256 before acknowledgement (#273), checked on every read (#229) | |
 | T | A file is processed twice (an AS2 resend, a poll that repeats) | Deduplication by SHA-256 at the intake (#273, #376); OpenAS2 does not detect duplicates, so this stays the guarantee (ADR 13) | |
 | R | A partner denies sending, or we cannot prove we delivered | Archive of raw files, signed MDN, CONTRL; audit log (#344, in review) | Durable, append-only audit log in the M3 schema (#237, in review) |
 | I | A partner reads another partner's folder | One SFTPGo account per partner, limited to its folder (#289) | A test that proves it (#399) |
@@ -211,14 +246,16 @@ gap with the issue that tracks it. A row without a gap has none known today.
 | I | Secrets of an endpoint leak from the database or a backup | Stored sealed, opened by the connectors only (#301, #397); the connection test passes secrets by reference, never reads the service's own variables (#349), and sends a stored secret only to the destination of the connectors' configuration, with its user, TLS mode and host key | A changed secret reaches the connectors when they restart |
 | D | Huge or endless uploads, too many connections, a file that fails on every poll | Container limits (#306) | Size, rate and quotas per partner (#398); quarantine of poison files (#275) |
 | E | `connectors` reaches an address chosen by a user or a partner (SSRF): a webhook, a remote server, the connection test, the URL an AS2 message names for its MDN | Every outbound connection checked after resolution, internal ranges refused unless allowed, no redirects (#358); AS2 MDNs only to the configured URL (#342, ADR 13) | |
+| T, I | A test delivery reaches a production partner, or a production file is recorded in test: the connectors route by endpoint name | Flows, partners and tokens of an environment never name another's (#361, #389) | Endpoints with an environment in the connectors (#437, in review: #459) |
+| S, T | Another partner's interchange comes in through a partner's endpoint | The file is the endpoint's partner's (#326, #331) | The sender of each interchange checked against the partner's identifiers (in review: #485) |
 
 ### `api`
 
 | | Threat | Mitigation | Gap |
 | --- | --- | --- | --- |
 | S | Calls without a valid identity | API tokens on every route, roles, hashes only (#264) | |
-| S | Tokens lost on restart, or not shared between replicas | Tokens and configuration on PostgreSQL (#327, #380, in review) | |
-| T | Configuration changed in production | Promotion from test only, with the report of what blocks it; promotion needs a token with production (#361, in review) | |
+| S | Tokens lost on restart, or not shared between replicas | Tokens and configuration on PostgreSQL (#327, #380) | |
+| T | Configuration changed in production | Promotion from test only, with the report of what blocks it; promotion needs a token with production (#361) | |
 | T | A service changes what is not its own | One schema and one role per service; the api cannot change a message state or the audit log (#237, in review) | |
 | R | Nobody knows who changed a mapping or what an assistant did | Audit log of changes, refused promotions and MCP calls (#344, #345, in review) | Durable storage (#237, in review) |
 | I | A user reads another environment's messages | Tokens limited to their environments, 404 for a message of another one (#361, in review) | Review every permission (#149) |
@@ -234,7 +271,7 @@ gap with the issue that tracks it. A row without a gap has none known today.
 | T | A job is replayed or forged in the queue | Idempotent consumers, jobs written with the state change in one transaction (ADR 10); leases and fencing (#300, #312) | |
 | R | A delivery without trace | State history of every message (architecture) | |
 | D | A poison job blocks a queue | Retries with backoff, then a dead-letter queue and redrive (#312); the chaos test kills replicas under load (#293) | Quarantine of poison files (#275) |
-| E | A job payload makes the worker write elsewhere | Payloads carry references and have JSON Schemas (`contracts/jobs`) | Validate every job on read (#401) |
+| E | A job payload makes the worker write elsewhere | Payloads carry references and have JSON Schemas (`contracts/jobs`); the worker validates the jobs it reads | The connectors' consumers (#401, in review: #473) |
 
 ### `translator` (parser, validator, mapping runner, ERP formats)
 
@@ -243,8 +280,8 @@ gap with the issue that tracks it. A row without a gap has none known today.
 | T | A partner file makes the translation wrong without an error | Validation before and after conversion, positioned errors, round-trip tests, strict ERP readers fuzzed with damaged files (#259); numbers read with the interchange's decimal mark (#235, #387) | |
 | T | A CSV written for the ERP runs as a formula when a person opens it in a spreadsheet | `formulaGuard` of each CSV format (#352): an apostrophe in front by default, or the document refused, or `none` for an ERP without a spreadsheet. The XML writer escapes every value, and there is no XML reader, so no external entities | |
 | I | A mapping reads what it should not | Runs in the sandbox without network, file system or database; the service has no database access | |
-| I | Any holder of a file's hash can read it through the translator | The translator is on the internal network only | Scope archive references to an environment (#93) |
-| D | A mapping or a file exhausts CPU or memory | Sandbox limits, output size bounded as JSON (#236), memory budgets of the parser; workers in child processes (#247), by default in the translator (#381, in review) | |
+| I | Any holder of a file's hash can read it through the translator | The translator is on the internal network only | Scope archive references to an environment (no issue yet) |
+| D | A mapping or a file exhausts CPU or memory | Sandbox limits, output size bounded as JSON (#236), memory budgets of the parser; workers in child processes (#247), by default in the translator (#381) | |
 | E | A mapping escapes the sandbox | No `$eval`, JSONata looks up own properties only; an audit found no escape (#231 to #234); a child process also contains an engine bug (#247, #381) | |
 
 ### `mcp` and the local MCP server
@@ -254,7 +291,7 @@ gap with the issue that tracks it. A row without a gap has none known today.
 | S | An assistant acts without the user's consent | The remote server checks the user's token with the api on every request and acts with its role and environments (#334, #361) | |
 | S | A web page calls the remote server from the user's browser | `Origin` refused unless allowed (#334) | |
 | T | A file steers the assistant (prompt injection) | Text from files and users between untrusted-content markers that the text cannot close; read tools only (#334); write tools only in test, promotion is human (ADR 8) | Action tools come with #141, each reviewed against this row |
-| R | An assistant's action cannot be traced | Every call recorded under the caller's token (#345, #344, in review) | Durable storage (#237, in review) |
+| R | An assistant's action cannot be traced | Every call recorded under the caller's token (#345, #344) | Durable storage (#468, in review: #484) |
 | I | Partner data reaches the model provider | The user's own model and key; privacy notes ([local MCP server](mcp-local.md)); private ingestion on the machine (#343, in review) | |
 | D | An assistant floods the api | 300 MCP calls a minute per token (#344, in review) | |
 | E | An assistant reads files outside its scope through the local server | Folders given at start, links resolved, registry folders checked file by file | |
@@ -263,7 +300,7 @@ gap with the issue that tracks it. A row without a gap has none known today.
 
 | | Threat | Mitigation | Gap |
 | --- | --- | --- | --- |
-| S, E | Cross-site request forgery, token theft | Bearer token in a header, not a cookie, so no CSRF; kept in session storage unless the user asks to stay signed in; selects offer only the token's environments (#361, in review) | |
+| S, E | Cross-site request forgery, token theft | Bearer token in a header, not a cookie, so no CSRF; kept in session storage unless the user asks to stay signed in; selects offer only the token's environments (#361) | |
 | I | Partner data shown in the browser runs as script (XSS) | React renders text; strict Content Security Policy, no inline script, no `eval` (#265) | |
 
 ### PostgreSQL and the archive
@@ -280,8 +317,8 @@ gap with the issue that tracks it. A row without a gap has none known today.
 
 | | Threat | Mitigation | Gap |
 | --- | --- | --- | --- |
-| T | A compromised dependency, action or image | Pinned versions and digests, 7-day cooldown, dependency review, Scorecard, zizmor, every image scanned (#245, #346) | SBOM and signed images when they are published (#18) |
-| T | A third-party component of a gateway is weak or abandoned | OpenAS2 in its own container, our own image built from a tagged commit, the AS2 test partner as a fallback (ADR 13, in review) | |
+| T | A compromised dependency, action or image | Pinned versions and digests, 7-day cooldown, dependency review, Scorecard, zizmor, every image scanned (#245, #346); published images signed with cosign, with provenance and an SBOM (#429) | |
+| T | A third-party component of a gateway is weak or abandoned | SFTPGo pinned by digest; OpenAS2 (after v1.0) in its own container, our own image built from a tagged commit, the AS2 test partner as a fallback (ADR 13) | |
 | T | A malicious pull request | Required checks, DCO, signed commits, zizmor and `check-workflows.sh` on the workflows, no `pull_request_target`, the review rules for pull requests from outside and the sensitive paths in `CODEOWNERS` (#403) | A second maintainer, so that a code owner's approval can be required |
 | I | Secrets or real partner data committed | Fictitious samples only, derived-data guard, secret scanning with push protection | |
 
@@ -302,16 +339,18 @@ the hosted offer.
 | P2 | **Scope archive references to an environment**, so that a hash alone never reads a file (#93) | Open |
 | P2 | **Decide what an error may quote of a document**, and whether logs are customer data (#400) | Done ([ADR 14](adr/0014-what-errors-logs-and-alerts-quote.md)) |
 | P2 | **Quarantine poison files** (#275) and limit what a partner can send (#398) | Open |
-| P2 | **Workers in processes** for the mappings | Pool merged (#247); the translator's default in review (#381) |
+| P2 | **Workers in processes** for the mappings | Done (#247, #381) |
+| P2 | **Keep test and production apart in the connectors** (#437) and **check each interchange's sender** | In review (#459, #485) |
 | P2 | **Neutralise formulas in CSV cells** written for the ERP | Done (#352) |
 | P2 | **Prove the SFTP isolation** between partners (#399) and **validate jobs on read** (#401) | Open |
 | P3 | **Container limits and readiness**: limits are in place (#306); a readiness that stops routing to a replica that is full is not | Half done |
-| P3 | Encrypt and verify backups and the archive (#402); row-level security per tenant (#175); SBOM and signed images (#18); review rules for outside contributors (#403) | Review rules in review (#403); the rest open |
+| P3 | Encrypt and verify backups and the archive (#402); row-level security per tenant (#175); SBOM and signed images (#18); review rules for outside contributors (#403) | Done except row-level security (#433, #429, #438); one instance per customer until then |
 
 ## Open questions for review
 
-1. **Exposure before #396 and #361.** Is "never exposed until P1 is done" enough, or should the
-   proxy refuse non-local clients by default?
+1. **One connectors process for both environments.** It holds the endpoints and the secrets of
+   test and production, kept apart by their ids and environments (#459, #497): is a deployment per
+   environment worth its cost, at least for the hosted offer?
 2. **Process isolation for mappings.** #381 measures it: is the cost per idle replica, with
    workers stopped after 30 s, acceptable for the hosted offer?
 3. **Audit log integrity.** Is an append-only table enough, or do invoices and promotions need
@@ -323,6 +362,7 @@ the hosted offer.
 
 ## Not covered yet
 
-AS2 in production form (OpenAS2 integrated, certificates in the database: issues #168 and #169),
-the French e-invoicing platforms (M9), the hosted infrastructure and its operators (M10), and
-physical security: each gets its section when its design exists.
+AS2 in production form (OpenAS2 integrated, certificates in the database: issues #168 and #169)
+and the French e-invoicing platforms (M9), both after v1.0; Kubernetes (#176), the hosted
+infrastructure and its operators (M10); and physical security: each gets its section when its
+design exists. The first production is one machine: its operators and its host are trusted.
