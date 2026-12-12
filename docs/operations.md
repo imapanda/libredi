@@ -177,8 +177,9 @@ tells no one; without a file it says so at start (`no alert settings` in
   in the file below, with `PUT /api/environments/{environment}/alert-settings`; `GET` reads them
   back with `savedAt`, and the console's *Alerts* page shows them. They are kept in the database
   (`api.alert_settings`, migration 0030), and **every sweep reads them**: a change applies within
-  a minute, without a restart, and they take the place of the file's entry for that environment.
-  Saving is in the audit log (`alert-settings.save`).
+  a minute, without a restart, and they take the place of the file's entry for that environment:
+  saved with no channel, they turn its alerts off, whatever the file says. Saving is in the audit
+  log (`alert-settings.save`).
 - **In the file** `alerts/alerts.json` of the configuration folder (`./config` by default), from
   [`alerts.example.json`](../services/worker/alerts.example.json), then restart the worker
   (`docker compose up --detach worker`). An environment with settings saved through the API does

@@ -2025,7 +2025,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "alerts"
         ],
         "summary": "Save the alert settings of an environment",
-        "description": "Replaces the settings of the environment, in the database. **The worker's sweeps read them\nwithin a minute, without a restart, instead of the environment's entry of its file**\n(#548). Each channel names the outbound endpoint of the connectors that sends it (`smtp`\nfor an email, `webhook` for a webhook), which holds the credentials and the signing\nsecret: no secret is sent or kept here. Settings that the alerts package refuses (an\naddress that is not one, http to another machine, an endpoint name that is not one...)\nare 400 with every problem.\n",
+        "description": "Replaces the settings of the environment, in the database. **The worker's sweeps read them\nwithin a minute, without a restart, instead of the environment's entry of its file**\n(#548). Each channel names the outbound endpoint of the connectors that sends it (`smtp`\nfor an email, `webhook` for a webhook), which holds the credentials and the signing\nsecret: no secret is sent or kept here. Settings that the alerts package refuses (an\naddress that is not one, http to another machine, an endpoint name that is not one...)\nare 400 with every problem. Saved settings without a channel turn the environment's alerts\noff, whatever the file says.\n",
         "x-libredi-role": "admin",
         "x-libredi-audit": "alert-settings.save",
         "parameters": [

@@ -1410,7 +1410,8 @@ paths:
         for an email, `webhook` for a webhook), which holds the credentials and the signing
         secret: no secret is sent or kept here. Settings that the alerts package refuses (an
         address that is not one, http to another machine, an endpoint name that is not one...)
-        are 400 with every problem.
+        are 400 with every problem. Saved settings without a channel turn the environment's alerts
+        off, whatever the file says.
       x-libredi-role: admin
       x-libredi-audit: alert-settings.save
       parameters:

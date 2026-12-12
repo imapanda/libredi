@@ -65,7 +65,7 @@ async function signIn(user: ReturnType<typeof userEvent.setup>, token: string, l
 
 /** The console starts on production for those who may; these tests look at test. */
 async function onTest(user: ReturnType<typeof userEvent.setup>) {
-  const select = await screen.findByLabelText(/environment/i);
+  const select = await screen.findByLabelText("Environment");
   await user.selectOptions(select, "test");
 }
 
@@ -156,7 +156,7 @@ describe("what waits for a person", () => {
   it("passes the accessibility audit, in French", async () => {
     const { user, token } = setup("operator", undefined, "fr");
     await signIn(user, token, "fr");
-    const select = await screen.findByLabelText(/environnement/i);
+    const select = await screen.findByLabelText("Environnement");
     await user.selectOptions(select, "test");
     await screen.findByRole("table", { name: "Incidents de l’environnement test" });
     expect(screen.getByRole("button", { name: "Acquitter orders-1.edi" })).toBeTruthy();

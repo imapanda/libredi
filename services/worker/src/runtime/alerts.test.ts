@@ -329,12 +329,17 @@ describe.skipIf(TEST_DATABASE_URL === "")("the alert sweep on PostgreSQL", () =>
   });
 
   it("uses the settings saved through the api over the file's, at the next sweep (#548)", async () => {
+    // The shape the api saves (services/api/src/storage/postgres.test.ts reads it back through
+    // api.worker_alert_settings): an entry of the file, without the environment or any secret.
     const saved = {
       failed: true,
       stuckAfterMinutes: null,
-      acknowledgementWithinMinutes: null,
+      acknowledgementWithinMinutes: 1440,
       consoleUrl: "https://edi.example.org",
-      channels: [{ type: "email", to: ["night-desk@example.org"], endpoint: "saved-mail" }],
+      channels: [
+        { type: "email", to: ["night-desk@example.org"], endpoint: "saved-mail" },
+        { type: "webhook", url: "https://hooks.example.org/night", endpoint: "saved-hook" },
+      ],
     };
     const save = (value: unknown) =>
       owner.query(
@@ -351,7 +356,9 @@ describe.skipIf(TEST_DATABASE_URL === "")("the alert sweep on PostgreSQL", () =>
       await sweep(new Date(now));
       const sent = await deliveries();
       expect(sent.length).toBeGreaterThan(0);
-      expect(new Set(sent.map((job) => job.payload["endpoint"]))).toEqual(new Set(["saved-mail"]));
+      expect(new Set(sent.map((job) => job.payload["endpoint"]))).toEqual(
+        new Set(["saved-mail", "saved-hook"]),
+      );
 
       // Settings this worker cannot use are logged, and the sweep falls back on the file's.
       await clear();

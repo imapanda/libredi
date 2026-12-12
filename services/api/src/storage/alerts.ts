@@ -159,7 +159,8 @@ export class PgAlertSettingsRepository implements AlertSettingsRepository {
       settings: {
         ...rest,
         environment,
-        channels: channels.map((channel) =>
+        // A row edited by hand may hold anything; the worker then logs it and uses its file.
+        channels: (Array.isArray(channels) ? channels : []).map((channel) =>
           channel.type === "email" ? channel : { ...channel, secret: "" },
         ),
       },
