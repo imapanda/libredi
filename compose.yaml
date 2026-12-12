@@ -315,6 +315,39 @@ services:
       SFTPGO_DATA_PROVIDER__SSLMODE: "0" # internal network only
       SFTPGO_DATA_PROVIDER__CREATE_DEFAULT_ADMIN: "false"
       SFTPGO_HTTPD__BINDINGS__0__ENABLE_WEB_CLIENT: "false"
+      # Partners reach it from the Internet (#464). Its defender bans an address whose logins fail:
+      # a refused key of a known user scores 1, an unknown user name 3, going over the connection
+      # rate or the connections of an address 3, and an address that reaches 10 within 10 minutes
+      # is banned for 30 minutes, longer each time. Docs: sftp-gateway.md, "Against password
+      # guessing and floods".
+      SFTPGO_COMMON__DEFENDER__ENABLED: "true"
+      # In memory: one replica. Several share their bans with `provider` (PostgreSQL).
+      SFTPGO_COMMON__DEFENDER__DRIVER: memory
+      SFTPGO_COMMON__DEFENDER__THRESHOLD: ${LIBREDI_SFTP_BAN_SCORE:-10}
+      SFTPGO_COMMON__DEFENDER__SCORE_VALID: "1"
+      SFTPGO_COMMON__DEFENDER__SCORE_INVALID: "3"
+      SFTPGO_COMMON__DEFENDER__SCORE_LIMIT_EXCEEDED: "3"
+      SFTPGO_COMMON__DEFENDER__OBSERVATION_TIME: "10"
+      SFTPGO_COMMON__DEFENDER__BAN_TIME: ${LIBREDI_SFTP_BAN_MINUTES:-30}
+      # Room for the addresses of a wide attack: an entry costs little.
+      SFTPGO_COMMON__DEFENDER__ENTRIES_SOFT_LIMIT: "1000"
+      SFTPGO_COMMON__DEFENDER__ENTRIES_HARD_LIMIT: "1500"
+      # Connections at once, per address and in all; a session idle for 5 minutes is closed. New
+      # SFTP connections of an address: 10 a second, bursts of 20. The REST API, on the machine
+      # only, is not counted.
+      SFTPGO_COMMON__MAX_PER_HOST_CONNECTIONS: ${LIBREDI_SFTP_CONNECTIONS_PER_ADDRESS:-20}
+      SFTPGO_COMMON__MAX_TOTAL_CONNECTIONS: ${LIBREDI_SFTP_CONNECTIONS:-200}
+      SFTPGO_COMMON__IDLE_TIMEOUT: "5"
+      SFTPGO_COMMON__RATE_LIMITERS__0__AVERAGE: "10"
+      SFTPGO_COMMON__RATE_LIMITERS__0__PERIOD: "1000"
+      SFTPGO_COMMON__RATE_LIMITERS__0__BURST: "20"
+      SFTPGO_COMMON__RATE_LIMITERS__0__TYPE: "2"
+      SFTPGO_COMMON__RATE_LIMITERS__0__PROTOCOLS: SSH
+      SFTPGO_COMMON__RATE_LIMITERS__0__GENERATE_DEFENDER_EVENTS: "true"
+      # Keys only: no password guessing at all. A partner that cannot use a key needs
+      # LIBREDI_SFTP_PASSWORD_LOGIN=true and a long password. No keyboard-interactive login.
+      SFTPGO_SFTPD__PASSWORD_AUTHENTICATION: ${LIBREDI_SFTP_PASSWORD_LOGIN:-false}
+      SFTPGO_SFTPD__KEYBOARD_INTERACTIVE_AUTHENTICATION: "false"
       # Atomic uploads: a file is written under a hidden temporary name and renamed into the
       # partner's folder once complete, and removed if the upload fails. SFTPGo's default (0) writes
       # in place, so the sweeper of the connectors (#421) could take a stalled or broken upload
