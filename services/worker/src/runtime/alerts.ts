@@ -12,8 +12,10 @@ import {
   type MessageState,
   sendAlerts,
 } from "@libredi/alerts";
-import { parseMessages } from "@libredi/edifact";
+import { ArchiveError } from "@libredi/archive";
+import { parseInterchanges } from "@libredi/edifact";
 import type { Job, SqlClient } from "@libredi/queue";
+import { errorFields } from "@libredi/service-kit";
 import { alertDeliveryIdOfKey, alertSenders } from "../pipeline/alerts.ts";
 import type { AlertResult } from "../pipeline/handlers.ts";
 import type { Archive } from "../pipeline/ports.ts";
@@ -288,40 +290,48 @@ export async function alertMessages(
   }));
 }
 
+/** Whether a file is an EDIFACT interchange: it starts with UNA or UNB, after a byte order mark. */
+function looksLikeEdifact(bytes: Uint8Array): boolean {
+  const head = new TextDecoder().decode(bytes.subarray(0, 64)).replace(/^\uFEFF?\s*/, "");
+  return head.startsWith("UNA") || head.startsWith("UNB");
+}
+
 /**
  * Whether the interchange built for a message asks its partner for a CONTRL (UNB 0031 = 1): only
  * then is an acknowledgement waited for (#572). Read from the files of its latest output, as the
  * partner received them, so that a flow changed since does not change the answer. A file that is
- * not EDIFACT asks for nothing (an inbound message's file for the ERP). Undefined when a file cannot
- * be read from the archive: the alert is then kept.
+ * not EDIFACT asks for nothing (an inbound message's file for the ERP). When in doubt the answer is
+ * true, and the alert is kept: no output, a file that is no longer in the archive, an EDIFACT file
+ * that cannot be read. Throws when the archive itself fails: the answer is then not known yet.
  */
 export async function askedForAcknowledgement(
   client: SqlClient,
   archive: Archive,
   messageId: string,
-): Promise<boolean | undefined> {
+): Promise<boolean> {
   const { rows } = await client.query<{ sha256: string }>(
     "SELECT sha256 FROM api.worker_output_files($1)",
     [messageId],
   );
-  if (rows.length === 0) return undefined;
-  let asked = false;
+  if (rows.length === 0) return true;
   for (const row of rows) {
     let bytes: Uint8Array;
     try {
       bytes = await archive.get(row.sha256);
-    } catch {
-      return undefined;
+    } catch (error) {
+      if (error instanceof ArchiveError && error.code === "NOT_FOUND") return true;
+      throw error;
     }
+    if (!looksLikeEdifact(bytes)) continue;
     try {
-      for (const message of parseMessages(bytes)) {
-        if (message.interchange.unb?.text(9) === "1") asked = true;
-      }
+      const { interchanges } = parseInterchanges(bytes);
+      if (interchanges.length === 0) return true;
+      if (interchanges.some((interchange) => interchange.unb?.text(9) === "1")) return true;
     } catch {
-      // Not EDIFACT, or not only: what it holds asks for nothing more than what was read.
+      return true;
     }
   }
-  return asked;
+  return false;
 }
 
 /** The answers of askedForAcknowledgement a sweep keeps: a built interchange never changes. */
@@ -329,20 +339,31 @@ export const ASKED_KEPT = 200_000;
 /** The files a sweep reads at most to find out; the other messages wait for the next sweeps. */
 export const ASKED_READS = 2_000;
 
+export interface WaitedFor {
+  /** The messages that still alert. */
+  readonly messages: MessageSnapshot[];
+  /** Delivered messages left for the next sweeps, their answer not known yet. */
+  readonly unchecked: number;
+  /** The failure of the archive that stopped the reading, if one did. */
+  readonly error?: unknown;
+}
+
 /**
  * The messages that still alert once the delivered ones whose interchange asked for no CONTRL are
- * left out. The answers are kept in `asked` (oldest out first past ASKED_KEPT); a message not
- * checked yet, past ASKED_READS reads in this sweep, is left for the next.
+ * left out. The answers are kept in `asked` (oldest out first past ASKED_KEPT). A message not
+ * checked yet, past ASKED_READS reads in this sweep or once the archive failed, is left for the
+ * next sweeps rather than alerted on a guess.
  */
 export async function waitedForAcknowledgement(
   client: SqlClient,
   archive: Archive,
   messages: readonly MessageSnapshot[],
   asked: Map<string, boolean>,
-): Promise<{ messages: MessageSnapshot[]; unchecked: number }> {
+): Promise<WaitedFor> {
   const kept: MessageSnapshot[] = [];
   let reads = 0;
   let unchecked = 0;
+  let failure: { error: unknown } | undefined;
   for (const message of messages) {
     if (message.state !== "delivered") {
       kept.push(message);
@@ -350,20 +371,24 @@ export async function waitedForAcknowledgement(
     }
     let answer = asked.get(message.id);
     if (answer === undefined) {
-      if (reads >= ASKED_READS) {
+      if (failure !== undefined || reads >= ASKED_READS) {
         unchecked++;
         continue;
       }
       reads++;
-      answer = await askedForAcknowledgement(client, archive, message.id);
-      if (answer !== undefined) {
-        if (asked.size >= ASKED_KEPT) asked.delete(asked.keys().next().value as string);
-        asked.set(message.id, answer);
+      try {
+        answer = await askedForAcknowledgement(client, archive, message.id);
+      } catch (error) {
+        failure = { error };
+        unchecked++;
+        continue;
       }
+      if (asked.size >= ASKED_KEPT) asked.delete(asked.keys().next().value as string);
+      asked.set(message.id, answer);
     }
-    if (answer !== false) kept.push(message);
+    if (answer) kept.push(message);
   }
-  return { messages: kept, unchecked };
+  return { messages: kept, unchecked, ...(failure === undefined ? {} : { error: failure.error }) };
 }
 
 export interface AlertSweepOptions {
@@ -396,15 +421,23 @@ export function createAlertSweep(options: AlertSweepOptions) {
     );
     if (lock[0]?.locked !== true) return;
     const now = options.now?.() ?? new Date();
-    const { messages, unchecked } = await waitedForAcknowledgement(
+    const { messages, unchecked, error } = await waitedForAcknowledgement(
       client,
       options.archive,
       await alertMessages(client, settings, now),
       asked,
     );
-    if (unchecked > 0) {
+    if (error !== undefined) {
       options.log({
-        level: "debug",
+        level: "warn",
+        msg: "cannot read the archive to know which delivered messages wait for a CONTRL: their alerts wait",
+        environment,
+        unchecked,
+        ...errorFields(error),
+      });
+    } else if (unchecked > 0) {
+      options.log({
+        level: "info",
         msg: "delivered messages whose request for an acknowledgement is read at the next sweeps",
         environment,
         unchecked,

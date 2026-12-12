@@ -2,6 +2,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { incidentId } from "@libredi/alerts";
+import { ArchiveError } from "@libredi/archive";
 import { migrate } from "@libredi/db";
 import { freshDatabase, TEST_DATABASE_URL, type TestDatabase } from "@libredi/db/testing";
 import type { Job } from "@libredi/queue";
@@ -157,16 +158,34 @@ describe("the acknowledgement an interchange asks for (#572)", () => {
     since: new Date("2030-10-14T10:00:00Z"),
   });
 
-  it("reads UNB 0031 from the file sent, and keeps the alert when the file is not there", async () => {
+  // The archive of the worker says NOT_FOUND for an object it does not have; a failing one throws.
+  const gone = "f".repeat(64);
+  const broken = "e".repeat(64);
+  const store = {
+    put: (bytes: Uint8Array) => archive.put(bytes),
+    get: async (sha256: string) => {
+      if (sha256 === gone) throw new ArchiveError("NOT_FOUND", "no such object", sha256);
+      if (sha256 === broken) throw new Error("EIO: i/o error");
+      return archive.get(sha256);
+    },
+  };
+
+  it("reads UNB 0031 from the file sent, and keeps the alert when in doubt", async () => {
     files.set("asks", [await archive.put(interchange("IC000101", true))]);
     files.set("silent", [await archive.put(interchange("IC000102", false))]);
     files.set("csv", [await archive.put(new TextEncoder().encode("H;PO-0100;2030-10-15\n"))]);
-    files.set("gone", ["f".repeat(64)]);
-    expect(await askedForAcknowledgement(client, archive, "asks")).toBe(true);
-    expect(await askedForAcknowledgement(client, archive, "silent")).toBe(false);
-    expect(await askedForAcknowledgement(client, archive, "csv")).toBe(false);
-    expect(await askedForAcknowledgement(client, archive, "gone")).toBeUndefined();
-    expect(await askedForAcknowledgement(client, archive, "no output")).toBeUndefined();
+    const cut = interchange("IC000103", true).subarray(0, 90);
+    files.set("cut", [await archive.put(cut)]);
+    files.set("gone", [gone]);
+    files.set("broken", [broken]);
+    expect(await askedForAcknowledgement(client, store, "asks")).toBe(true);
+    expect(await askedForAcknowledgement(client, store, "silent")).toBe(false);
+    expect(await askedForAcknowledgement(client, store, "csv")).toBe(false);
+    // Cut after its UNB: what the partner received still asked.
+    expect(await askedForAcknowledgement(client, store, "cut")).toBe(true);
+    expect(await askedForAcknowledgement(client, store, "gone")).toBe(true);
+    expect(await askedForAcknowledgement(client, store, "no output")).toBe(true);
+    await expect(askedForAcknowledgement(client, store, "broken")).rejects.toThrow("EIO");
   });
 
   it("leaves out the delivered messages that asked for nothing, and reads each file once", async () => {
@@ -174,14 +193,25 @@ describe("the acknowledgement an interchange asks for (#572)", () => {
     const failed = { ...delivered("failed"), state: "failed" as const };
     const messages = [failed, ...["asks", "silent", "csv", "gone"].map(delivered)];
     queries = 0;
-    const first = await waitedForAcknowledgement(client, archive, messages, asked);
-    expect(first.messages.map((message) => message.id)).toEqual(["failed", "asks", "gone"]);
-    expect(first.unchecked).toBe(0);
+    const first = await waitedForAcknowledgement(client, store, messages, asked);
+    expect(first).toEqual({
+      messages: [failed, delivered("asks"), delivered("gone")],
+      unchecked: 0,
+    });
     expect(queries).toBe(4);
-    // Known now, but for the file that could not be read: it is looked for again.
-    const again = await waitedForAcknowledgement(client, archive, messages, asked);
+    const again = await waitedForAcknowledgement(client, store, messages, asked);
     expect(again.messages.map((message) => message.id)).toEqual(["failed", "asks", "gone"]);
-    expect(queries).toBe(5);
+    expect(queries).toBe(4);
+  });
+
+  it("stops reading when the archive fails, and leaves the messages for the next sweeps", async () => {
+    const asked = new Map<string, boolean>();
+    const messages = ["broken", "asks", "silent"].map(delivered);
+    const result = await waitedForAcknowledgement(client, store, messages, asked);
+    expect(result.messages).toEqual([]);
+    expect(result.unchecked).toBe(3);
+    expect(String(result.error)).toContain("EIO");
+    expect(asked.size).toBe(0);
   });
 
   it("reads a bounded number of files per sweep, and leaves the others for the next", async () => {
