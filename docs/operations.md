@@ -305,8 +305,9 @@ docker compose exec postgres psql -U libredi -d libredi -v ON_ERROR_STOP=1 -c "B
 
 What a delivery sent twice does depends on the endpoint:
 
-- **A webhook**: the message id is the idempotency key of the call, so an ERP that checks it
-  imports the file once.
+- **A webhook**: the call carries a key of the delivery as `Idempotency-Key` (the SHA-256 of the
+  message id, the endpoint, the file name and the file's SHA-256), so an ERP that checks it
+  imports the file once. Two files of one message have two keys.
 - **A drop folder or an SFTP server**: there is no key. The connector compares by SHA-256: a file
   already there with the same content counts as delivered, and a different file under the same
   name is refused (`CONFLICT`) rather than overwritten.
@@ -580,7 +581,7 @@ start the earlier version again.
 On `main` (#329): the connectors check the certificate of every TLS endpoint (FTPS, SMTPS, IMAPS,
 HTTPS webhooks) and the host key of every SFTP server, every 12 hours. They alert 30, 7 and 1 days
 before expiry, on expiry, on an untrusted certificate and on a host key that is not the pinned one;
-the gauge `libredi_connector_certificate_days_left{endpoint}` shows the days left.
+the gauge `libredi_connector_certificate_days_left{endpoint,environment}` shows the days left.
 
 - **A partner's certificate expires**: ask the partner for the new one, and its date of change.
   Nothing to change on our side for a certificate signed by a trusted authority.

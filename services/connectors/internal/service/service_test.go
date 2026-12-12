@@ -236,8 +236,11 @@ func TestServiceReceivesAndDelivers(t *testing.T) {
 		t.Fatalf("drop folder: %q, %v", b, err)
 	}
 	hooksMu.Lock()
-	if len(hooks) != 1 || hooks[0] != "22222222-2222-4222-8222-222222222222" {
-		t.Fatalf("webhooks %v", hooks)
+	// The key of the delivery, not the message id (#424).
+	wantKey := deliveryKey(Delivery{MessageID: "22222222-2222-4222-8222-222222222222", Endpoint: "erp-hook",
+		FileName: "orders.edi", Ref: string(ref)})
+	if len(hooks) != 1 || hooks[0] != wantKey {
+		t.Fatalf("webhooks %v, want the key %s", hooks, wantKey)
 	}
 	hooksMu.Unlock()
 	dead := queue.Dead(DefaultQueue)
@@ -405,7 +408,7 @@ func TestSMTPEndpointSendsTheFileAsBodyOrAttachment(t *testing.T) {
 	d := Delivery{FileName: "[Libredi] Certificate expiring.txt", ContentType: "text/plain", Ref: string(alert), MessageID: "m1"}
 
 	m, err := s.mail(t.Context(), SMTPEndpoint{To: []string{"ops@libredi.test"}}, d)
-	if err != nil || len(m.Attachments) != 1 || m.Subject != d.FileName || m.MessageID != "m1@connectors.libredi" {
+	if err != nil || len(m.Attachments) != 1 || m.Subject != d.FileName || m.MessageID != deliveryKey(d)+"@connectors.libredi" {
 		t.Fatalf("attachment by default: %+v, %v", m, err)
 	}
 	inline := SMTPEndpoint{To: []string{"ops@libredi.test"}, Body: BodyInlineText}
@@ -480,7 +483,7 @@ func TestEndpointEnvsAreTheVariablesOfTheEndpoints(t *testing.T) {
 	}
 }
 
-const storedSFTP = `{"name":"acme","id":"12","kind":"sftp","push":{"dir":"/in"},
+const storedSFTP = `{"name":"acme","id":"12","kind":"sftp","environment":"test","push":{"dir":"/in"},
 	"sftp":{"host":"h.example","user":"u","password":{"stored":"password"},"hostKeyFingerprint":"SHA256:x"}}`
 
 func loadConfig(t *testing.T, body string) (*Config, error) {
