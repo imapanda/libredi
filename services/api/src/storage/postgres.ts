@@ -602,23 +602,23 @@ export class PgMessageFigures implements MessageFiguresSource {
   async read(): Promise<MessageFigures> {
     const states = await this.#pool.query<{ environment: string; state: string; count: string }>(
       `SELECT e.key AS environment, s.state, count(m.id) AS count
-       FROM api.environments e
-       CROSS JOIN api.message_states s
-       LEFT JOIN api.messages m ON m.environment_id = e.id AND m.state = s.state
-       GROUP BY e.key, s.state`,
+        FROM api.environments e
+        CROSS JOIN api.message_states s
+        LEFT JOIN api.messages m ON m.environment_id = e.id AND m.state = s.state
+        GROUP BY e.key, s.state`,
     );
     // `since`: when the message entered its state, its last transition or its receipt.
     const inProgress = await this.#pool.query<{ environment: string; oldest_seconds: number }>(
       `SELECT e.key AS environment,
-         coalesce(extract(epoch FROM now() - min(w.since)), 0)::float8 AS oldest_seconds
-       FROM api.environments e
-       LEFT JOIN LATERAL (
-         SELECT coalesce((SELECT max(t.at) FROM api.transitions t WHERE t.message_id = m.id),
-             m.received_at) AS since
-         FROM api.messages m
-         WHERE m.environment_id = e.id AND m.state IN ('received', 'parsed', 'validated', 'mapped')
-       ) w ON true
-       GROUP BY e.key`,
+          coalesce(extract(epoch FROM now() - min(w.since)), 0)::float8 AS oldest_seconds
+        FROM api.environments e
+        LEFT JOIN LATERAL (
+          SELECT coalesce((SELECT max(t.at) FROM api.transitions t WHERE t.message_id = m.id),
+              m.received_at) AS since
+          FROM api.messages m
+          WHERE m.environment_id = e.id AND m.state IN ('received', 'parsed', 'validated', 'mapped')
+        ) w ON true
+        GROUP BY e.key`,
     );
     const acknowledgements = await this.#pool.query<{
       environment: string;
@@ -626,17 +626,17 @@ export class PgMessageFigures implements MessageFiguresSource {
       oldest_seconds: number;
     }>(
       `SELECT e.key AS environment, count(w.id) AS awaited,
-         coalesce(extract(epoch FROM now() - min(w.since)), 0)::float8 AS oldest_seconds
-       FROM api.environments e
-       LEFT JOIN LATERAL (
-         SELECT m.id,
-           coalesce((SELECT max(t.at) FROM api.transitions t WHERE t.message_id = m.id),
-             m.received_at) AS since
-         FROM api.messages m
-         WHERE m.environment_id = e.id AND m.direction = 'outbound' AND m.state = 'delivered'
-           AND EXISTS (SELECT FROM api.interchanges i WHERE i.message_id = m.id)
-       ) w ON true
-       GROUP BY e.key`,
+          coalesce(extract(epoch FROM now() - min(w.since)), 0)::float8 AS oldest_seconds
+        FROM api.environments e
+        LEFT JOIN LATERAL (
+          SELECT m.id,
+            coalesce((SELECT max(t.at) FROM api.transitions t WHERE t.message_id = m.id),
+              m.received_at) AS since
+          FROM api.messages m
+          WHERE m.environment_id = e.id AND m.direction = 'outbound' AND m.state = 'delivered'
+            AND EXISTS (SELECT FROM api.interchanges i WHERE i.message_id = m.id)
+        ) w ON true
+        GROUP BY e.key`,
     );
     return {
       states: states.rows.map((row) => ({
@@ -744,12 +744,18 @@ export class PgTokens implements TokenRepository {
       );
       const tokens = new PgTokenRepository(client);
       const target = (await tokens.findById(id)) as StoredToken | undefined;
-      if (target === undefined || target.revokedAt !== null) {
+      if (target === undefined) {
         await client.query("COMMIT");
         return target;
       }
+      // The check sees the token as it is, revoked or retiring (a rotation refuses one already
+      // replaced), under the lock.
       const admins = (await tokens.list()).filter((token) => token.role === "admin");
       check(target, admins as StoredToken[]);
+      if (target.revokedAt !== null && target.revokedAt.getTime() <= at.getTime()) {
+        await client.query("COMMIT");
+        return target;
+      }
       const revoked = await tokens.revoke(id, at);
       await client.query("COMMIT");
       return revoked as StoredToken | undefined;

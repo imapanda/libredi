@@ -130,9 +130,9 @@ export async function watchQueues(options: QueueWatchOptions): Promise<void> {
         for (const queue of options.queues) {
           const { rows } = await client.query<{ depth: string; oldest: number }>(
             `SELECT count(*) FILTER (WHERE vt <= clock_timestamp()) AS depth,
-               coalesce(extract(epoch FROM clock_timestamp()
-                 - min(enqueued_at) FILTER (WHERE vt <= clock_timestamp())), 0)::float8 AS oldest
-             FROM pgmq.q_${queue}`,
+                coalesce(extract(epoch FROM clock_timestamp()
+                  - min(enqueued_at) FILTER (WHERE vt <= clock_timestamp())), 0)::float8 AS oldest
+              FROM pgmq.q_${queue}`,
           );
           depth.set({ queue }, Number(rows[0]?.depth ?? 0));
           oldest.set({ queue }, Math.max(0, Number(rows[0]?.oldest ?? 0)));
