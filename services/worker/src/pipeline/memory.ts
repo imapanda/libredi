@@ -10,11 +10,13 @@ import {
   FlowNotConfigured,
   type FlowRequest,
   type Flows,
+  type InterchangeKey,
   MappingFailed,
   type MessageStore,
   type OutputFile,
   type PartnerIdentifier,
   type References,
+  type RepeatedInterchange,
   type StoredMessage,
   type Translator,
 } from "./ports.ts";
@@ -85,6 +87,40 @@ export class MemoryMessageStore implements MessageStore {
   add(message: StoredMessage): void {
     this.messages.set(message.id, message);
     this.transitions.set(message.id, []);
+  }
+
+  /** The message of the original of each interchange claimed, by environment and UNB key. */
+  readonly interchanges = new Map<string, string>();
+
+  async claimInterchanges(
+    _client: unknown,
+    id: string,
+    keys: readonly InterchangeKey[],
+  ): Promise<RepeatedInterchange[]> {
+    const message = this.messages.get(id);
+    if (message === undefined || message.replayOf !== undefined) return [];
+    const keyOf = (key: InterchangeKey) =>
+      JSON.stringify([
+        message.environment,
+        key.sender,
+        key.senderQualifier,
+        key.recipient,
+        key.recipientQualifier,
+        key.reference,
+      ]);
+    // As the unique index does: a key claimed earlier in the same file repeats it too.
+    const claimed = new Map<string, string>();
+    const repeated: RepeatedInterchange[] = [];
+    for (const [i, key] of keys.entries()) {
+      const original = claimed.get(keyOf(key)) ?? this.interchanges.get(keyOf(key));
+      if (original === undefined || (original === id && !claimed.has(keyOf(key)))) {
+        claimed.set(keyOf(key), id);
+      } else {
+        repeated.push({ position: i + 1, originalMessageId: original });
+      }
+    }
+    if (repeated.length === 0) for (const key of claimed.keys()) this.interchanges.set(key, id);
+    return repeated;
   }
 
   async get(_client: unknown, id: string): Promise<StoredMessage | undefined> {

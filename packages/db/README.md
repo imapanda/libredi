@@ -327,6 +327,23 @@ with `CONTRL_SENDER_NOT_PARTNER` (0017).
   with the transition, the code, the partner and the endpoint), written by a trigger whoever makes
   the move, as for a late delivery (0008).
 
+### Inbound interchanges received again ([`0031`](migrations/0031_inbound_interchanges.sql))
+
+The second duplicate key of ADR 5, for inbound files (#556): the same interchange (environment,
+sender, recipient and control reference of its UNB) is processed once, in whatever file it comes.
+The intake checks the content only; the worker claims the interchanges of a file once it has
+validated it, in the transaction of the step.
+
+- `api.worker_claim_interchanges(message, interchanges)` inserts them into `api.interchanges`,
+  whose unique index of 0008 makes one original of each key, and gives back those an original
+  holds already, with the original's message. It claims all or none: a file that also repeats an
+  interchange, or holds one twice, claims nothing, so that its new interchanges stay free. Two
+  copies claimed at the same moment wait for each other on the index. A replay claims nothing
+  new (0008 marks its interchanges).
+- `api.worker_mark_duplicate(message, component, original)` moves a received message to
+  `duplicate` of its original, which `api.try_transition` cannot say. The move adds an entry to the
+  audit log (`message.duplicate-interchange`, with the original, the partner and the endpoint).
+
 ## What the load test of PR #201 changed
 
 The exploratory load test (`docs/research/pgmq-load-test.md`, draft PR #201) measured a throwaway

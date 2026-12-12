@@ -93,8 +93,26 @@ SQL
   echo "check-postgres: cannot read the queues: $(tail -n 1 "$work.queues.err")" >&2
   status=2
 fi
+# The interchanges the worker recorded as received already in the last hour, by environment
+# (#556): a partner that sends again, or whose control references start again. Apart: before
+# migration 0031 there is nothing to count. The transitions are found by their time (BRIN).
+if [ "$up" -eq 1 ] && ! psql_into "$work.messages" <<'SQL'; then
+SELECT format('duplicate_interchanges_last_hour{environment="%s"} %s', translate(e.key, '"\', ''),
+    count(d.id))
+  FROM api.environments e
+  LEFT JOIN (
+    SELECT t.id, m.environment_id
+    FROM api.transitions t JOIN api.messages m ON m.id = t.message_id
+    WHERE t.at > now() - interval '1 hour' AND t.to_state = 'duplicate'
+      AND t.detail ->> 'duplicate' = 'interchange'
+  ) d ON d.environment_id = e.id
+  GROUP BY e.key;
+SQL
+  echo "check-postgres: cannot count the interchanges received again: $(tail -n 1 "$work.messages.err")" >&2
+  status=2
+fi
 # Only lines shaped like a figure: a warning of docker compose must not reach the metrics.
-cat "$work.server" "$work.queues" 2>/dev/null |
+cat "$work.server" "$work.queues" "$work.messages" 2>/dev/null |
   grep -E '^[a-z_]+(\{[a-z_]+="[^"\\]*"\})? -?[0-9]+(\.[0-9]+)?$' >"$work" || true
 # A figure, or 0 when it is missing (its query failed, which was said).
 value() {

@@ -459,8 +459,8 @@ partner says which of them it uses.
 
 ## Refused before the checks
 
-The worker gives these codes to a file it refuses before it checks the file against the registries.
-The message fails at `received` and nothing reads its documents.
+The worker gives these codes to a file it refuses before it processes it. The message fails at
+`received` and nothing reads its documents.
 
 ### `SENDER_NOT_PARTNER`
 
@@ -497,3 +497,27 @@ send them in several files.
 
 What to do: Ask the partner to send its messages in several files, then tell the partner that this
 one was not processed.
+
+### `INTERCHANGE_RECEIVED_ALREADY`
+
+**Some interchanges of the file were received already.** Severity: error.
+
+An interchange is the same when its sender, recipient and control reference (UNB) are, in the
+environment, whatever file it comes in. A valid file whose interchanges were all received already
+is not processed: it is recorded as a `duplicate` of the first, and the audit log records it
+(`message.duplicate-interchange`). A file is processed whole, so one that repeats some of its
+interchanges among new ones, or holds the same one twice, fails with this code and claims none of
+them. The CONTRL of either rejects the interchanges received already with 26 (duplicate detected),
+and the new ones with the file, so that the partner knows. A file that failed its checks is not
+an original: the partner may send the same interchange again, corrected. One that failed later,
+at its mapping, is: once the flow is fixed, replay it. `LibrediInterchangesReceivedAgain` alerts
+on them ([operations](operations.md#interchanges-received-again)).
+
+Message: Some interchanges of the file were received already (interchange 1 was received already,
+in message 0192e4a8-0000-7000-8000-000000000001): a file is processed whole, so it is not
+processed, and its acknowledgement rejects them all, those received already as duplicates. Ask
+the partner to send its new interchanges again, in a file of their own.
+
+What to do: Ask the partner to send the new interchanges of the file again, in a file of their
+own. If the original was replayed or must be processed again, replay the original rather than the
+copy.

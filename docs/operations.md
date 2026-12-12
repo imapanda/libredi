@@ -422,6 +422,27 @@ version missing, no ERP format or destination endpoint, a draft in production. T
 which. Fix the flow (import it again in test, then promote it), then replay the message: retrying
 the job would find the same flow.
 
+## Interchanges received again
+
+The worker processes an interchange once, whatever file it comes in: one whose sender, recipient
+and control reference (UNB) were received already in the environment is recorded as a `duplicate`
+of the first, not processed, and answered with a CONTRL that rejects it with 26 (duplicate
+detected); a file that repeats some of its interchanges among new ones fails whole with
+[`INTERCHANGE_RECEIVED_ALREADY`](validation-errors.md#interchange_received_already) (#556). The
+audit log records each (`message.duplicate-interchange`), and `scripts/check-postgres.sh` counts
+them for the last hour (`libredi_postgres_duplicate_interchanges_last_hour`), which
+`LibrediInterchangesReceivedAgain` alerts on.
+
+- **A partner that sent a file again** (a retry of its own, a second route): nothing to do, the
+  first was processed.
+- **A partner whose control references start again** (a new system, a counter reset): its new
+  orders are refused as duplicates of old ones. In the console (*Messages*, state `duplicate`),
+  compare each with its original; replay those that are new, and ask the partner to number its
+  interchanges on from where it was. A replay claims nothing: replay each such message once.
+- **A replay of a file that failed its checks** claims nothing, as the file did not: if the partner
+  has also sent it again, corrected, both reach the ERP. Before replaying such a message, look for a
+  later message of the partner with the same interchange.
+
 ## Backups and restore
 
 On `main` (#270, encrypted and checked since #402). Full reference, with the cron lines:

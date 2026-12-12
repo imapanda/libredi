@@ -84,6 +84,11 @@ export interface ContrlOptions {
    * message gets a UCM of its own with the code; null for one it does not refuse.
    */
   readonly refusedMessage?: (message: MessageSummary) => string | null;
+  /**
+   * With `rejected`: likewise for an interchange without an error of its own, such as 26
+   * (duplicate detected) for one received already. Its UCI gives the code.
+   */
+  readonly refusedInterchange?: (interchange: InterchangeSummary) => string | null;
 }
 
 /** How the interchange was received: accepted whole, in part, or rejected. */
@@ -297,7 +302,7 @@ export function contrlData(
         ? [ACTION.accepted]
         : summary.errorCount > 0 && summary.firstError !== null
           ? [ACTION.rejected, ...why(summary.firstError)]
-          : [ACTION.rejected]),
+          : [ACTION.rejected, ...refusedHere(options, summary)]),
     ],
   };
   // Each message, unless the interchange itself is at fault; of a rejected interchange, only the
@@ -339,6 +344,12 @@ export function contrlData(
     una: true,
     lineBreak: options.lineBreak ?? "\n",
   };
+}
+
+/** The code of a receiver's refusal of an interchange whose syntax is right, if it has one. */
+function refusedHere(options: ContrlOptions, summary: InterchangeSummary): string[] {
+  const code = options.rejected === true ? (options.refusedInterchange?.(summary) ?? null) : null;
+  return code === null ? [] : [code];
 }
 
 /** The CONTRL for an interchange as bytes, or null (see {@link contrlData}). */

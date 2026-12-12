@@ -26,6 +26,7 @@ import {
   type Flows,
   type InboundFlow,
   LocalTranslator,
+  MappingFailed,
   MESSAGES_QUEUE,
   MemoryArchive,
   MemoryFlows,
@@ -718,5 +719,77 @@ describe("the flow of a message, as the api stores it (#452)", () => {
       to: "failed",
       error: { code: "FLOW_NOT_CONFIGURED", message: "Mapping version 99 does not exist." },
     });
+  });
+});
+
+describe("an interchange received again (#556)", () => {
+  const PO = "examples/flows/orders-to-csv/fixtures/po-0100.edi";
+  const text = async () => new TextDecoder().decode(await read(PO));
+  const bytes = (value: string) => new TextEncoder().encode(value);
+  const states = (id: string) => store.transitions.get(id)?.map((t) => t.to);
+  const toErp = async () =>
+    (await deliveries()).filter((job) => job.payload["endpoint"] === "erp-orders");
+
+  it("is a duplicate of the first, in a file with other bytes, and is delivered once", async () => {
+    const original = await text();
+    const first = await receiveBytes(bytes(original));
+    // Exported again by the partner: same sender, recipient and reference, another time in UNB.
+    const second = await receiveBytes(bytes(original.replace("301015:0830", "301015:0835")));
+    await work(undefined, undefined, true);
+    expect(states(first)).toEqual(["parsed", "validated", "mapped"]);
+    expect(states(second)).toEqual(["duplicate"]);
+    expect(store.transitions.get(second)?.[0]?.duplicateOf).toBe(first);
+    expect((await toErp()).map((job) => job.messageId)).toEqual([first]);
+  });
+
+  it("is processed again when the first file failed: a corrected resend is not a duplicate", async () => {
+    const original = await text();
+    const wrong = await receiveBytes(bytes(original.replace("DTM+137:", "DTM+:")));
+    const corrected = await receiveBytes(bytes(original));
+    await work(undefined, undefined, true);
+    expect(states(wrong)?.at(-1)).toBe("failed");
+    expect(states(corrected)).toEqual(["parsed", "validated", "mapped"]);
+  });
+
+  it("keeps the claim of a file whose mapping fails: it is replayed, and a copy is a duplicate", async () => {
+    const original = await text();
+    const failing: Translator = {
+      runMapping: async () => {
+        throw new MappingFailed("FIELD_FAILED", "lines", "The expression failed.");
+      },
+    };
+    const first = await receiveBytes(bytes(original));
+    await work(failing, undefined, true);
+    expect(states(first)?.at(-1)).toBe("failed");
+    const copy = await receiveBytes(bytes(original.replace("301015:0830", "301015:0835")));
+    await work(undefined, undefined, true);
+    expect(states(copy)).toEqual(["duplicate"]);
+  });
+
+  it("fails a file that repeats one interchange among new ones, which claims none of them", async () => {
+    const original = await text();
+    const [una, ...rest] = original.split("\n");
+    const body = rest.join("\n");
+    const other = body.replaceAll("IC000101", "IC000102");
+    await receiveBytes(bytes(original));
+    const mixed = await receiveBytes(bytes(`${una}\n${body}${other}`));
+    await work(undefined, undefined, true);
+    expect(store.transitions.get(mixed)?.map((t) => [t.to, t.error?.code])).toEqual([
+      ["failed", "INTERCHANGE_RECEIVED_ALREADY"],
+    ]);
+    // The new interchange was not claimed: it comes again in a file of its own, and is processed.
+    const alone = await receiveBytes(bytes(`${una}\n${other}`));
+    await work(undefined, undefined, true);
+    expect(states(alone)).toEqual(["parsed", "validated", "mapped"]);
+  });
+
+  it("is processed for a replay, which is a message of its own with the same interchanges", async () => {
+    const first = await receive(PO);
+    await work(undefined, undefined, true);
+    const replay = await receive(PO);
+    const message = store.messages.get(replay);
+    store.messages.set(replay, { ...(message as NonNullable<typeof message>), replayOf: first });
+    await work(undefined, undefined, true);
+    expect(states(replay)).toEqual(["parsed", "validated", "mapped"]);
   });
 });
