@@ -171,7 +171,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the audit log on PostgreSQL", () => {
     await owner.query(
       `INSERT INTO api.audit_log (environment_id, actor_kind, actor, action, entity_type, entity_id, details)
         VALUES (NULL, 'service', 'worker', 'message.late-delivery', 'message', 'm1', '{}'),
-               (NULL, 'token', 'abc', 'message.replay', 'message', 'm2', '{"replayId": "r"}')`,
+        (NULL, 'token', 'abc', 'message.replay', 'message', 'm2', '{"replayId": "r"}')`,
     );
     expect((await log.list({ limit: 10 })).items.map((item) => item.action)).toEqual([
       "partner.create",
