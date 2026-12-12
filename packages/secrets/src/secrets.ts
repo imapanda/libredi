@@ -72,11 +72,10 @@ function keyEntry(entry: string, variable: string, what: string): [string, Buffe
   }
   const key = Buffer.from(encoded, "base64");
   // Only the canonical encoding, with or without its padding: no other text gives the same key.
+  // Standard base64 without padding is base64url with + and / for - and _.
   const canonical = key.toString("base64");
-  if (
-    key.length !== KEY_BYTES ||
-    (encoded !== canonical && encoded !== canonical.replace(/=+$/, ""))
-  ) {
+  const unpadded = key.toString("base64url").replaceAll("-", "+").replaceAll("_", "/");
+  if (key.length !== KEY_BYTES || (encoded !== canonical && encoded !== unpadded)) {
     throw new SecretError("BAD_KEYRING", `The ${what} sealing key ${id} is not 32 bytes in base64`);
   }
   if (key.every((byte) => byte === key[0])) {
