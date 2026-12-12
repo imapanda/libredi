@@ -814,13 +814,14 @@ describe("message detail", () => {
     ).toBeTruthy();
     await user.click(screen.getByRole("tab", { name: "File as received" }));
     const table = await screen.findByRole("table", { name: "File as received" });
-    // The UNB of this file lacks its mandatory elements: the error panel marks its row.
+    // The UNB of this file lacks its mandatory elements, and its interchange holds no message
+    // (at its UNZ): the error panel marks both rows.
     await screen.findByText(/^Errors: /);
     expect(
       within(table)
         .getAllByRole("row")
         .map((row) => row.textContent),
-    ).toEqual(["SegmentByteText", "1⚠Has a problem0UNB+UNOC:3+A+B'", "215UNZ+0+1'"]);
+    ).toEqual(["SegmentByteText", "1⚠Has a problem0UNB+UNOC:3+A+B'", "2⚠Has a problem15UNZ+0+1'"]);
 
     await user.click(screen.getByRole("link", { name: original }));
     expect(await screen.findByRole("heading", { name: "first.edi", level: 1 })).toBeTruthy();

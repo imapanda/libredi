@@ -436,6 +436,69 @@ describe("what the mutants showed", () => {
     expect(lines.at(-3)).toBe("UNT+3+1'");
   });
 
+  it("rejects an interchange whose file is not taken, naming only the messages at fault (#540)", () => {
+    const base = "UNB+UNOA:3+A:1+B:1+301015:0830+R1++++1'";
+    const order = (ref: string, dtm: string) =>
+      `UNH+${ref}+ORDERS:D:96A:UN'BGM+220+PO-${ref}+9'${dtm}NAD+BY+B1::9'NAD+SU+S1::9'` +
+      `LIN+1++111:EN'QTY+21:10:PCE'UNS+S'CNT+2:1'UNT+10+${ref}'`;
+    const good = order("1", "DTM+137:20301015:102'");
+    const bad = order("2", "DTM+:20301015:102'"); // no qualifier
+    const text = `${base}${good}${bad}UNZ+2+R1'`;
+    const registries = corpusRegistries.slice(0, 1);
+    const write = (rejected?: boolean) => {
+      const [one] = acknowledge(bytesOf(text), {
+        reference: "C1",
+        now: NOW,
+        validate: { registries },
+        ...(rejected === undefined ? {} : { rejected }),
+      }).interchanges;
+      return {
+        outcome: one?.outcome,
+        lines: textOf(one?.contrl ?? new Uint8Array())
+          .split("\n")
+          .filter((line) => /^U(CI|CM|CS|CD)/.test(line)),
+      };
+    };
+    // Message by message, as a receiver that takes each message on its own would answer.
+    expect(write()).toEqual({
+      outcome: "partially_rejected",
+      lines: [
+        "UCI+R1+A:1+B:1+7'",
+        "UCM+1+ORDERS:D:96A:UN+7'",
+        "UCM+2+ORDERS:D:96A:UN+4'",
+        expect.stringMatching(/^UCS\+3/),
+        expect.stringMatching(/^UCD\+13\+/),
+      ],
+    });
+    // The file is not taken: the interchange is rejected, the first message with it.
+    expect(write(true)).toEqual({
+      outcome: "rejected",
+      lines: [
+        "UCI+R1+A:1+B:1+4'",
+        "UCM+2+ORDERS:D:96A:UN+4'",
+        expect.stringMatching(/^UCS\+3/),
+        expect.stringMatching(/^UCD\+13\+/),
+      ],
+    });
+    // An interchange with nothing wrong, in a file not taken for another reason.
+    const [valid] = acknowledge(bytesOf(`${base}${good}UNZ+1+R1'`), {
+      reference: "C1",
+      now: NOW,
+      validate: { registries },
+      rejected: true,
+    }).interchanges;
+    const written = textOf(valid?.contrl ?? new Uint8Array());
+    expect(written).toContain("UCI+R1+A:1+B:1+4'");
+    expect(written).not.toContain("UCM");
+    // An interchange at fault itself keeps its own reason.
+    const [own] = acknowledge(bytesOf(`${base}${good}UNZ+2+R1'`), {
+      reference: "C1",
+      now: NOW,
+      rejected: true,
+    }).interchanges;
+    expect(textOf(own?.contrl ?? new Uint8Array())).toContain("UCI+R1+A:1+B:1+4+29+UNZ+2'");
+  });
+
   it("writes the sender and the recipient of the answer the other way round", () => {
     const base = "UNB+UNOA:3+A:1:X+B:2:Y+301015:0830+R1++++1'";
     const [answer] = acknowledge(
@@ -640,6 +703,8 @@ describe("what the review of the CONTRL found", () => {
       UNT_COUNT_MISMATCH: "29",
       UNE_COUNT_MISMATCH: "29",
       UNZ_COUNT_MISMATCH: "29",
+      EMPTY_INTERCHANGE: "32",
+      EMPTY_GROUP: "32",
       UNSUPPORTED_SYNTAX_VERSION: "2",
       UNSUPPORTED_CHARSET: "2",
       MISSING_MANDATORY_ELEMENT: "13",
