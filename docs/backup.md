@@ -21,15 +21,21 @@ backs up holds no secret that opens its backups. Only the holder of a private ke
 age runs from the PostgreSQL image of the stack (`infra/postgres`), in a container with no network:
 there is nothing to install, and the version is the one CI tests.
 
-Make a key pair once, **on another machine than the server** (your laptop, the backup host):
+Make a key pair once, **on another machine than the server** (your laptop, the backup host), with
+the published image of the version you run (`LIBREDI_VERSION` in the server's `.env`, here
+`1.0.0`). Nothing else is needed there: no checkout, no `.env`.
 
 ```bash
-docker compose build postgres
+image=ghcr.io/imapanda/libredi-postgres:1.0.0
+docker pull "$image"
 docker run --rm --network none --user "$(id -u):$(id -g)" --volume "$PWD:/keys" \
-  --entrypoint age-keygen libredi-postgres -o /keys/libredi-backup.key
+  --entrypoint age-keygen "$image" -o /keys/libredi-backup.key
 docker run --rm --network none --user "$(id -u):$(id -g)" --volume "$PWD:/keys:ro" \
-  --entrypoint age-keygen libredi-postgres -y /keys/libredi-backup.key >libredi-backup.pub
+  --entrypoint age-keygen "$image" -y /keys/libredi-backup.key >libredi-backup.pub
 ```
+
+From a checkout instead, build the image first and use its name:
+`docker build --tag libredi-postgres infra/postgres`, then `image=libredi-postgres`.
 
 - **`libredi-backup.pub`** (`age1...`) goes to the server, for example in
   `/etc/libredi/backup-recipients.txt`. Several lines are several keys, any of which opens the
