@@ -108,7 +108,22 @@ function processedView(processing: Processing | null): z.input<typeof MessagePro
 }
 
 /** The Content-Disposition of a download: the name in UTF-8, as RFC 6266 and 5987 have it. */
-const attachment = (name: string) => `attachment; filename*=UTF-8''${encodeURIComponent(name)}`;
+/**
+ * The Content-Disposition of a download (RFC 6266): always an attachment, never shown in the
+ * browser. The name in UTF-8 (RFC 8187, which leaves `'`, `(`, `)` and `*` to be encoded too),
+ * and a plain ASCII name before it for clients that do not read that form: the name of a partner's
+ * file is the partner's, so neither may carry a quote, a separator or a control character.
+ */
+export function attachment(name: string): string {
+  // Well formed (a lone surrogate cannot be encoded) and bounded, as a file name can be.
+  const whole = [...name.toWellFormed()].slice(0, 200).join("") || "file";
+  const encoded = encodeURIComponent(whole).replace(
+    /['()*]/g,
+    (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+  const plain = whole.replace(/[^\x20-\x7e]|["\\/;%]/g, "_");
+  return `attachment; filename="${plain}"; filename*=UTF-8''${encoded}`;
+}
 
 const IntakeQuery = z.strictObject({
   environment: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/),

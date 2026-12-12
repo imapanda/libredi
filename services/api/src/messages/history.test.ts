@@ -279,16 +279,16 @@ describe("a file of a message", () => {
     expect(edifact.headers["content-type"]).toBe("application/octet-stream");
     expect(edifact.headers["cache-control"]).toBe("private, no-store");
     expect(edifact.headers["content-disposition"]).toBe(
-      `attachment; filename*=UTF-8''${ORIGINAL}-1.edifact.json`,
+      `attachment; filename="${ORIGINAL}-1.edifact.json"; filename*=UTF-8''${ORIGINAL}-1.edifact.json`,
     );
     const document = await get(`/messages/${ORIGINAL}/files/${canonical.sha256}`);
     expect(document.headers["content-disposition"]).toBe(
-      `attachment; filename*=UTF-8''${ORIGINAL}-1.canonical.json`,
+      `attachment; filename="${ORIGINAL}-1.canonical.json"; filename*=UTF-8''${ORIGINAL}-1.canonical.json`,
     );
     const output = await get(`/messages/${ORIGINAL}/files/${csv.sha256}`);
     expect(output.body).toBe("number;PO-1\n");
     expect(output.headers["content-disposition"]).toBe(
-      `attachment; filename*=UTF-8''orders-${ORIGINAL}.csv`,
+      `attachment; filename="orders-${ORIGINAL}.csv"; filename*=UTF-8''orders-${ORIGINAL}.csv`,
     );
   });
 
