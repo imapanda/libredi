@@ -180,6 +180,7 @@ In review (open pull requests):
 | #381 | **Mapping workers as processes by default** in the translator, stopped after 30 s without work; a document that exhausts memory gets 422 `OUT_OF_MEMORY` and the service keeps answering |
 | #394, #342 | **ADR 13, OpenAS2 as the AS2 gateway**, measured: unsigned, wrongly signed and changed messages refused (`reject_unsigned_messages=true`, not upstream's default); OpenAS2 does not detect duplicates, so the intake's SHA-256 deduplication stays the guarantee; our own image without its embedded database; a separate container (GPL-3.0); supervision after a hard stop. The Go prototype becomes the AS2 test partner |
 | #343 | **Private ingestion** of a specification and samples by the local MCP server: text extracted on the machine, samples copied with their SHA-256 into a folder only the user can read |
+| #143 | **A partner's specification and samples on an instance**: sealed under the master keys and bound to their row, test environments only (the api's routes, and a trigger of the table behind them), read back only by the caller through the api or the MCP server, deleted for good on request or with their partner (which only the owner of the database can delete), audited without content. Their name, size and SHA-256 stay in clear: a dump tells whether a file of a known SHA-256 is kept, never its content |
 | #357, #336 | The connection test and the alert settings in the console, behind the api's roles and environments |
 
 ## Threats by service

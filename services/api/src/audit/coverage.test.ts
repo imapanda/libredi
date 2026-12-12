@@ -7,6 +7,7 @@ import { InMemoryTokenRepository } from "../auth/repository.ts";
 import { TokenService } from "../auth/service.ts";
 import { EndpointSecretService } from "../configuration/secrets.ts";
 import { ConfigurationService } from "../configuration/service.ts";
+import { SpecificationService } from "../specifications/service.ts";
 import { AUDIT_ACTIONS, MemoryAuditLog } from "./log.ts";
 
 /*
@@ -25,13 +26,13 @@ interface Operation {
 }
 
 const contract = openapi as unknown as {
-  paths: Record<string, Partial<Record<(typeof METHODS)[number], Operation>>>;
+  paths: Record<string, Partial<Record<(typeof METHODS)[number] | "get", Operation>>>;
 };
 
-/** What each operation declares it records, by operationId. */
+/** What each operation declares it records, by operationId: the writes, and the reads recorded. */
 const DECLARED = new Map<string, string | undefined>(
   Object.values(contract.paths).flatMap((item) =>
-    METHODS.flatMap((method) => {
+    [...METHODS, "get" as const].flatMap((method) => {
       const operation = item[method];
       return operation === undefined
         ? []
@@ -85,7 +86,8 @@ describe("the audit log covers every write (#149)", () => {
   });
 
   it("has no action that no operation records, but the MCP calls", () => {
-    const declared = new Set(WRITES.map(({ operation }) => operation["x-libredi-audit"]));
+    // A write, or a read that is recorded too (`specification.read`).
+    const declared = new Set(DECLARED.values());
     for (const action of AUDIT_ACTIONS) {
       if (action !== "mcp.call") expect(declared, action).toContain(action);
     }
@@ -107,12 +109,13 @@ describe("the audit log covers every write (#149)", () => {
       audit: log,
       configuration,
       endpointSecrets: new EndpointSecretService({ configuration, keyring }),
+      specifications: new SpecificationService({ configuration, keyring }),
     });
     const recorded = new Set<string>();
     /** Calls an operation, and checks that the log gained the one entry it declares. */
     const call = async (
       operationId: string,
-      method: "POST" | "PATCH" | "PUT" | "DELETE",
+      method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE",
       url: string,
       body?: object,
       headers: Record<string, string> = {},
@@ -189,6 +192,20 @@ describe("the audit log covers every write (#149)", () => {
       Buffer.from("UNA:+.? 'UNB+UNOC:3+A+B+261211:2300+1'"),
       { "content-type": "application/octet-stream" },
     );
+    const specification = await call(
+      "ingestSpecification",
+      "POST",
+      "/environments/test/specifications",
+      {
+        partnerId: partner.id,
+        name: "Retailer guide",
+        kind: "specification",
+        content: "Fictitious guide: ORDERS D.96A",
+      },
+    );
+    const kept = `/environments/test/specifications/${specification.id}`;
+    await call("getSpecification", "GET", kept);
+    await call("deleteSpecification", "DELETE", kept);
     await call("saveAlertSettings", "PUT", "/environments/test/alert-settings", {
       failed: true,
       stuckAfterMinutes: 60,
