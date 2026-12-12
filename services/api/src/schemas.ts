@@ -457,6 +457,29 @@ export const AlertSettingsUpdate = z.strictObject({
   channels: z.array(AlertChannelInput).max(10),
 });
 export const AlertTestResult = z.strictObject({ id: z.string(), channels: z.int().min(1) });
+export const AlertIncidentKind = z.enum(["failed", "stuck", "missing-acknowledgement"]);
+export const AlertAcknowledgement = z.strictObject({
+  at: DateTime,
+  tokenId: z.string(),
+  note: z.string().nullable(),
+});
+export const AlertIncident = z.strictObject({
+  incident: z.string().regex(/^[0-9a-f]{64}$/),
+  kind: AlertIncidentKind,
+  messageId: z.string(),
+  fileName: z.string().nullable(),
+  partner: z.string().nullable(),
+  state: z.string(),
+  since: DateTime,
+  error: z.strictObject({ code: z.string(), message: z.string() }).nullable(),
+  acknowledged: AlertAcknowledgement.nullable(),
+});
+export const AlertIncidentList = z.strictObject({
+  items: z.array(AlertIncident),
+  /** More incidents than listed: past `limit`, or past the messages one listing reads. */
+  truncated: z.boolean(),
+});
+export const AlertAcknowledge = z.strictObject({ note: z.string().max(500).optional() });
 const UsageCounters = {
   received: z.int().min(0),
   duplicates: z.int().min(0),
@@ -575,6 +598,7 @@ export const AuditAction = z.enum([
   "message.replay",
   "message.receive",
   "message.bulk-replay",
+  "alert.acknowledge",
 ]);
 export const AuditVia = z.enum(["api", "console", "mcp"]);
 export const AuditEntry = z.strictObject({
@@ -677,6 +701,11 @@ export const COMPONENTS = {
   AlertSettingsView,
   AlertSettingsUpdate,
   AlertTestResult,
+  AlertIncidentKind,
+  AlertAcknowledgement,
+  AlertIncident,
+  AlertIncidentList,
+  AlertAcknowledge,
   EndpointTestResult,
   EndpointTestStep,
   SampleToValidate,

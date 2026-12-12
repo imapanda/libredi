@@ -6,6 +6,7 @@ import { TokenService } from "./auth/service.ts";
 import {
   type ApiLimits,
   DEFAULT_LIMITS,
+  databaseConnectionsFromEnv,
   idleInTransactionTimeoutMs,
   LIMIT_VARIABLES,
   limitsFromEnv,
@@ -84,6 +85,18 @@ describe("limits from the environment", () => {
       );
     },
   );
+
+  it("sizes the pool of PostgreSQL connections from LIBREDI_API_DATABASE_CONNECTIONS (#557)", () => {
+    expect(databaseConnectionsFromEnv({})).toBe(10);
+    expect(databaseConnectionsFromEnv({ LIBREDI_API_DATABASE_CONNECTIONS: "" })).toBe(10);
+    expect(databaseConnectionsFromEnv({ LIBREDI_API_DATABASE_CONNECTIONS: "4" })).toBe(4);
+    expect(databaseConnectionsFromEnv({ LIBREDI_API_DATABASE_CONNECTIONS: "100" })).toBe(100);
+    for (const value of ["0", "101", "-1", "1.5", "ten", "010"]) {
+      expect(() => databaseConnectionsFromEnv({ LIBREDI_API_DATABASE_CONNECTIONS: value })).toThrow(
+        "LIBREDI_API_DATABASE_CONNECTIONS must be a whole number from 1 to 100",
+      );
+    }
+  });
 
   it("keeps a transaction open longer than the longest route, a promotion running its fixtures", () => {
     expect(idleInTransactionTimeoutMs(DEFAULT_LIMITS)).toBe(2 * SLOW_ROUTE_TIMEOUT_MS);

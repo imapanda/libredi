@@ -12,7 +12,7 @@ check and stops cleanly; with a database (below) it runs the pipeline of `src/pi
 | `LIBREDI_TRANSLATOR_URL` | none | The translator service (#254). Without it, mappings run in the worker's process (`LocalTranslator`), with a warning |
 | `LIBREDI_ARCHIVE_DIR` | `/var/lib/libredi/archive` | The archive folder shared with the api and the connectors (the layout of #229 and of the Go connectors) |
 | `LIBREDI_REGISTRIES_DIR` | none | The registries (JSON) of the EDIFACT directories the flows read and write |
-| `LIBREDI_WORKER_CONCURRENCY` | 4 | Jobs of the pipeline handled at the same time (ADR 12): as many consumers of `messages`, each with its own connection and heartbeat connection |
+| `LIBREDI_WORKER_CONCURRENCY` | 4 | Jobs of the pipeline handled at the same time (ADR 12): as many consumers of `messages`, each with its own connection. A replica holds this + 8 PostgreSQL connections ([operations](../../docs/operations.md#connections)) |
 | `LIBREDI_WORKER_BATCH` | 1 | Jobs each consumer reads at once; more than one leases jobs that wait behind the one in hand |
 | `LIBREDI_ALERTS_FILE` | `/etc/libredi/alerts/alerts.json` | Who is told of a failed, stuck or unacknowledged message, per environment ([`alerts.example.json`](alerts.example.json), [operations](../../docs/operations.md#alerts)). Without it nobody is, and the worker says so; a file it cannot use stops it at start |
 | `LIBREDI_RETENTION_FILE` | `/etc/libredi/retention/retention.json` | The [retention policy](../../contracts/retention/README.md) of each environment. Without it, Libredi's defaults (production: 6 years, 10 for invoices; test: 90 days); a file that is not a valid policy stops the worker at start |
@@ -22,8 +22,8 @@ check and stops cleanly; with a database (below) it runs the pipeline of `src/pi
 With a database, it consumes `messages` (the pipeline, with `LIBREDI_WORKER_CONCURRENCY`
 consumers), `worker_events` (results of deliveries, one consumer) and `worker_schedules` (the
 scheduled jobs: the alert sweep of each environment every minute, #420, and the retention sweep
-every hour, #456), each consumer on its own
-connection with a heartbeat connection for the leases, with the
+every hour, #456), each consumer on its own connection, the heartbeats of the leases and the
+scheduler on a shared pool of two (#557), with the
 stores of `packages/db` (#318), whose functions are all the worker may call. On SIGTERM each
 consumer finishes the job in hand and hands the others back; a consumer whose database goes away
 stops the process, to be restarted. The queues are created by the migration `0011_queues.sql`.
@@ -111,6 +111,7 @@ destination endpoint.
 | A replay runs the versions recorded on it when it was replayed (`replay_mapping_version_ids`), not those of the flow | An operator who replays with a fixed version gets that version |
 | Production runs promoted versions only: a flow whose chain holds a draft or a retired version fails its messages; a replay may run a retired version it was given | Only a promotion, after the fixtures pass, freezes versions for production; a version is retired, not deleted, to be replayed with |
 | A flow that cannot run fails the message with `FLOW_NOT_CONFIGURED` and the reason, from the step it was at | A configuration error is visible in the console, and fixed by a person; no dead letter |
+| A flow that lists expected parties for its environment checks the NAD segments of each message: `MISSING_PARTY` or `UNEXPECTED_PARTY`, inbound before mapping, outbound before the interchange takes a reference | A message to or from the wrong party stops, by position only, with an entry in the audit log (migration `0025`) ([contracts/flow](../../contracts/flow/README.md#the-expected-parties)) |
 | Flows are kept in memory, and forgotten when the configuration changes | A trigger notifies `libredi_configuration` on each change (migration `0020`); each worker listens on a connection of its own. A flow is read again once it is a minute old in any case: a notification lost while the listener reconnected, or data a restore loaded, take effect within a minute |
 
 **Behind a connection pooler in transaction mode** (PgBouncer with `pool_mode = transaction`, the

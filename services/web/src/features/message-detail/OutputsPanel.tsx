@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useState } from "react";
 import { saveBytes } from "../../download.ts";
 import { useI18n } from "../../i18n/i18n.tsx";
-import { decodeFile } from "../../segments.ts";
+import { decodeStart } from "../../segments.ts";
 import { useSession } from "../../session.tsx";
 import { FileProblem } from "./FileProblem.tsx";
 import { useDetailText } from "./messages.ts";
@@ -36,7 +36,7 @@ function FileRow({ messageId, file }: { messageId: string; file: OutputFile }) {
   const dates = new Intl.DateTimeFormat(language, { dateStyle: "medium", timeStyle: "medium" });
   const sizes = new Intl.NumberFormat(language, { style: "unit", unit: "byte" });
 
-  const text = content.data === undefined ? undefined : decodeFile(content.data);
+  const start = content.data === undefined ? undefined : decodeStart(content.data, MOST_TEXT);
   return (
     <>
       <tr>
@@ -73,10 +73,10 @@ function FileRow({ messageId, file }: { messageId: string; file: OutputFile }) {
             <FileProblem error={content.error} text={dt("detail.outputs.error")} />
           ) : (
             <>
-              {(text?.length ?? 0) > MOST_TEXT && (
+              {start?.truncated === true && (
                 <p className="hint">{dt("detail.text.truncated", { count: String(MOST_TEXT) })}</p>
               )}
-              <pre className="file-text">{text?.slice(0, MOST_TEXT)}</pre>
+              <pre className="file-text">{start?.text}</pre>
             </>
           )}
         </td>

@@ -10,7 +10,7 @@ from what you see. For the meaning of every validation code, see the
 
 | You see | Cause | Fix |
 | --- | --- | --- |
-| `ERR_PNPM_UNSUPPORTED_ENGINE` on `pnpm install` | Another major version of Node.js or pnpm than the pinned ones (`engine-strict`) | Install Node.js 26.13.1 and pnpm 12.15.0 ([development](development.md#prerequisites)) |
+| `ERR_PNPM_UNSUPPORTED_ENGINE` on `pnpm install` | Another major version of Node.js or pnpm than the pinned ones (`engine-strict`) | Install Node.js 26.14.0 and pnpm 12.15.0 ([development](development.md#prerequisites)) |
 | `sh: tsc: not found`, `vitest: not found` | The install stopped before the end | Fix the error of `pnpm install` and run it again |
 | A dependency newer than a week is not installed | `minimumReleaseAge`: pnpm ignores versions published less than 7 days ago | Wait, or pin the older version; this cooldown is a protection, not a fault |
 | `required variable LIBREDI_UID is missing a value` (or `LIBREDI_API_DB_PASSWORD`) when starting Compose | No `.env`, or missing required variables in it | `scripts/init-env.sh` |

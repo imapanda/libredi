@@ -39,7 +39,7 @@ The pilot ends when the [exit criteria](pilot-exit-criteria.md) hold.
 ## The machine
 
 A Linux machine (amd64 or arm64) with Docker Engine 28 or later, 2 vCPUs and 4 GiB of memory
-([requirements](install.md#requirements)), and, for the command line, Git, Node.js 26.13.1,
+([requirements](install.md#requirements)), and, for the command line, Git, Node.js 26.14.0,
 pnpm 12.15.0 ([command line](install.md#command-line)), `curl` and `jq`. The pilot lives in one
 folder, readable by you only:
 

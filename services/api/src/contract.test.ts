@@ -178,6 +178,19 @@ describe("the routes of the api service are the operations of the contract", () 
       }
     });
 
+    it("takes as a body only media types the api reads", () => {
+      // Each media type other than JSON needs a parser of its own on its route: the intake takes
+      // bytes (its scope reads any type), the mapping versions take YAML (configuration.test.ts).
+      const others: Record<string, readonly string[]> = {
+        "application/octet-stream": ["POST /messages"],
+        "application/yaml": ["POST /mappings/{id}/versions"],
+      };
+      for (const type of Object.keys(operation.requestBody?.content ?? {})) {
+        if (type === "application/json") continue;
+        expect(others[type] ?? [], `${name} takes ${type}`).toContain(name);
+      }
+    });
+
     it("validates the request body as the contract describes it", () => {
       const json = operation.requestBody?.content?.["application/json"];
       const declared = route().body;

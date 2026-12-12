@@ -98,11 +98,18 @@ func (c *Config) EgressPolicy() (egress.Policy, error) {
 }
 
 // SFTPGatewayConfig holds the HTTP basic credentials SFTPGo's upload action sends, and
-// the partner of each SFTPGo user.
+// for each SFTPGo user the api endpoint, the partner and the environment of its uploads.
 type SFTPGatewayConfig struct {
-	Username string            `json:"username"`
-	Password secret.Ref        `json:"password"`
-	Partners map[string]string `json:"partners,omitempty"` // SFTPGo user -> partner id
+	Username string     `json:"username"`
+	Password secret.Ref `json:"password"`
+	// Endpoints gives the api endpoint each SFTPGo user's uploads are recorded through (#546).
+	// The api takes the direction and the partner from that endpoint: one of a partner makes
+	// inbound files of that partner, one of the ERP (no partner) outbound files. So each
+	// partner, and the ERP, has an SFTPGo user of its own, and an endpoint of its own in the api,
+	// in each environment it uses. Once it names a user, the users it does not name are refused;
+	// without it, every user goes through `sftp-gateway`.
+	Endpoints map[string]string `json:"endpoints,omitempty"`
+	Partners  map[string]string `json:"partners,omitempty"` // SFTPGo user -> partner id
 	// Environments gives the environment of an SFTPGo user's uploads, test or production
 	// (#437); a user absent from it uploads to intake.environment.
 	Environments map[string]string `json:"environments,omitempty"`
@@ -110,12 +117,14 @@ type SFTPGatewayConfig struct {
 	Sweep *SweepConfig `json:"sweep,omitempty"`
 }
 
-// sweepUsers are the users whose in folder the sweeper looks at: those of the partners and
-// the others Sweep names, once each, sorted.
+// sweepUsers are the users whose in folder the sweeper looks at: those of the partners and of
+// the endpoints, and the others Sweep names, once each, sorted.
 func sweepUsers(g *SFTPGatewayConfig) []string {
-	users := make([]string, 0, len(g.Partners))
-	for user := range g.Partners {
-		users = append(users, user)
+	users := make([]string, 0, len(g.Partners)+len(g.Endpoints))
+	for _, m := range []map[string]string{g.Partners, g.Endpoints} {
+		for user := range m {
+			users = append(users, user)
+		}
 	}
 	if g.Sweep != nil {
 		users = append(users, g.Sweep.Users...)
@@ -344,6 +353,11 @@ func (c *Config) Validate() error {
 		for user, env := range g.Environments {
 			if !validEnvironment(env) {
 				errs = append(errs, fmt.Errorf("sftpGateway.environments: user %q: %q is not test or production", user, env))
+			}
+		}
+		for user, name := range g.Endpoints {
+			if user == "" || !endpointName.MatchString(name) {
+				errs = append(errs, fmt.Errorf("sftpGateway.endpoints: user %q: %q is not an endpoint name", user, name))
 			}
 		}
 	}

@@ -198,6 +198,20 @@ The worker runs the flows the api stores, in each environment, never files (#452
    ([worker](../services/worker/README.md#acknowledgements-contrl)). A file holds at most 10,000
    interchanges, groups and messages together
    ([`TOO_MANY_MESSAGES`](validation-errors.md#too_many_messages)).
+
+   A changed mapping needs no command line, nor Node.js: an administrator sends the mapping file
+   as it is, in YAML, as a new version, from any machine that reaches the api. The api checks it
+   as it checks the JSON of the command line (the mapping contract, then its expressions), and
+   answers with the version, a draft:
+
+   ```bash
+   curl -s -H "Authorization: Bearer $ADMIN_TOKEN" -H 'content-type: application/yaml' \
+     --data-binary @mappings/retailer-orders.mapping.yaml \
+     http://127.0.0.1:8080/api/mappings/<id>/versions      # the id: GET /api/mappings
+   ```
+
+   Then the flow runs it once its chain names it: `PATCH /api/environments/test/flows/<id>` with
+   its `mappings` (`[{"mappingId": "<id>", "version": <n>}]`).
 4. **Flows**, in the console: run test files through the flow. A test flow runs its current
    versions, drafts included; a new version runs from the next message, without a restart.
 5. **Promote**: *Review and promote* shows the differences with production, field by field, and
@@ -206,6 +220,16 @@ The worker runs the flows the api stores, in each environment, never files (#452
    Production runs promoted versions only: a message of a flow whose chain holds a draft or a
    retired version fails with `FLOW_NOT_CONFIGURED`. A flow that sends CONTRLs is promoted once
    production has an endpoint of the name it sends them to.
+
+**Optional: check the parties of a message against the flow's expected parties.** When a partner's
+messages must always name the same buyer, supplier or delivery party (NAD segments), list them in
+the flow file under `parties`, by environment, with their identifiers (their GLN) and import it
+again ([contracts/flow](../contracts/flow/README.md#the-expected-parties)). Each environment checks
+its own list, which the promotion carries to production: write production's list in test before
+you promote, or production checks nothing. A message that names no expected party, or another
+one, fails with `MISSING_PARTY` or `UNEXPECTED_PARTY` before it is mapped (outbound: before it
+leaves), with the message and the segment at fault, and an entry in the audit log. Fix the list,
+or ask the partner which party is right, then replay the message.
 
 ## 8. Compare with the provider during the pilot
 

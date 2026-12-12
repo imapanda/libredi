@@ -26,6 +26,7 @@
     "ajv-formats": "catalog:",
     "fastify": "catalog:",
     "pg": "catalog:",
+    "yaml": "catalog:",
     "zod": "catalog:"
   },
   "devDependencies": {

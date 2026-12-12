@@ -206,3 +206,63 @@ func TestAPIIntakeClassifiesAnswers(t *testing.T) {
 		}
 	}
 }
+
+// #546: each SFTPGo user's uploads are recorded through its own endpoint in the api, whose
+// partner and direction the api takes: two partners and the ERP, side by side. A user the
+// gateway maps to none is refused (422: its file stays, and the sweeper sets it aside); without
+// a map, every user goes through sftp-gateway, as before.
+func TestEachUserUploadsThroughItsOwnEndpoint(t *testing.T) {
+	store := &archive.Memory{}
+	fake := &fakeAPI{archive: store, byKey: map[string]string{}}
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+	hook := &Hook{Username: "sftpgo", Password: []byte("hook-secret"), Archive: store,
+		Intake: &APIIntake{Client: newIntakeClient(t, srv.URL, "test-token"),
+			Endpoints: map[string]string{"acme": "acme-sftp", "globex": "globex-sftp", "erp": "erp-sftp"}}}
+	want := map[string]string{"acme": "acme-sftp", "globex": "globex-sftp", "erp": "erp-sftp"}
+	for user := range want {
+		body, ct := form(t, user, "/in/"+user+".edi", "UNH+1+ORDERS'"+user)
+		if w := post(t, hook, "sftpgo", "hook-secret", body, ct); w.Code != http.StatusOK {
+			t.Fatalf("%s: status %d: %s", user, w.Code, w.Body)
+		}
+	}
+	var refused []string
+	hook.Refused = func(user string, err error) {
+		if errors.Is(err, ErrUnnamedUser) {
+			refused = append(refused, user)
+		}
+	}
+	body, ct := form(t, "forgotten", "/in/orders.csv", "H;PO-1")
+	if w := post(t, hook, "sftpgo", "hook-secret", body, ct); w.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("a user the map does not name: status %d, want 422", w.Code)
+	}
+	if len(refused) != 1 || refused[0] != "forgotten" {
+		t.Fatalf("refused %v; want the forgotten user reported", refused)
+	}
+	if len(fake.requests) != len(want) {
+		t.Fatalf("%d files recorded, want %d", len(fake.requests), len(want))
+	}
+	for _, r := range fake.requests {
+		user, _, _ := strings.Cut(*r.RemoteName, ":")
+		if r.EndpointId == nil || *r.EndpointId != want[user] {
+			t.Errorf("%s's upload went through %v, want %s", user, r.EndpointId, want[user])
+		}
+	}
+}
+
+// Without sftpGateway.endpoints, every user's uploads go through sftp-gateway, as before #546.
+func TestWithoutEndpointsEveryUserGoesThroughTheDefault(t *testing.T) {
+	store := &archive.Memory{}
+	fake := &fakeAPI{archive: store, byKey: map[string]string{}}
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+	hook := &Hook{Username: "sftpgo", Password: []byte("hook-secret"), Archive: store,
+		Intake: &APIIntake{Client: newIntakeClient(t, srv.URL, "test-token")}}
+	body, ct := form(t, "acme", "/in/orders.edi", "UNH+1+ORDERS'")
+	if w := post(t, hook, "sftpgo", "hook-secret", body, ct); w.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", w.Code, w.Body)
+	}
+	if len(fake.requests) != 1 || fake.requests[0].EndpointId == nil || *fake.requests[0].EndpointId != DefaultEndpoint {
+		t.Fatalf("recorded %+v; want through %s", fake.requests, DefaultEndpoint)
+	}
+}

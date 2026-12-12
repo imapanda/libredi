@@ -13,6 +13,7 @@ import {
   parseMapping,
   serializeMapping,
   validateMapping,
+  webAddress,
 } from "./document.ts";
 import { validatorSource } from "./generate-validator.ts";
 
@@ -203,5 +204,37 @@ describe("an output path", () => {
     ["", ""],
   ])("%j is given by the field %j", (path, field) => {
     expect(fieldOfOutputPath(path)).toBe(field);
+  });
+});
+
+describe("the link of a field's specification", () => {
+  it("is a web address or nothing: a mapping cannot make the console follow another kind", () => {
+    expect(webAddress("https://example.com/spec#ORDERS")).toBe("https://example.com/spec#ORDERS");
+    expect(webAddress("http://example.com/spec")).toBe("http://example.com/spec");
+    for (const unsafe of [
+      "javascript:alert(1)",
+      " JavaScript:alert(1)",
+      "data:text/html,<script>alert(1)</script>",
+      "vbscript:msgbox",
+      "file:///etc/passwd",
+      "/relative/spec",
+      "not a url",
+      "",
+    ]) {
+      expect(webAddress(unsafe), unsafe).toBeUndefined();
+    }
+    expect(webAddress(undefined)).toBeUndefined();
+  });
+
+  it("is left out of the rows of a field whose specification names another kind", () => {
+    const rows = fieldRows({
+      fields: {
+        gtin: {
+          expression: "gtin",
+          specRef: { source: "Guide", url: "javascript:alert(document.domain)" },
+        },
+      },
+    });
+    expect(rows[0]?.specRef).toEqual({ source: "Guide" });
   });
 });
