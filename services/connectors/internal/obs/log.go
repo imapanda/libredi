@@ -72,11 +72,17 @@ func ErrorDetails(err error) []any {
 	return []any{"errorName", errorName(err), "errorDetails", err.Error()}
 }
 
+// wrappers are the error types that only wrap another: the name is the one they wrap.
+var wrappers = map[string]bool{
+	"*fmt.wrapError": true, "*fmt.wrapErrors": true, "*errors.joinError": true,
+	"retry.permanent": true, "retry.laterError": true, "retry.unmarked": true,
+}
+
 func errorName(err error) string {
 	for {
 		t := reflect.TypeOf(err)
 		name := t.String()
-		if name != "*fmt.wrapError" && name != "*fmt.wrapErrors" && name != "*errors.joinError" {
+		if !wrappers[name] {
 			return strings.TrimPrefix(name, "*")
 		}
 		next := errors.Unwrap(err)
