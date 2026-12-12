@@ -478,11 +478,23 @@ describe("scripts/install.sh", () => {
     writeFileSync(join(dir, ".env"), "POSTGRES_PASSWORD=x\n");
     const upgrade = (check: string) =>
       install(
-        ["--source", source, "--images", "sha-2222222", "--dir", dir, "--upgrade", "--backup-plaintext"],
+        [
+          "--source",
+          source,
+          "--images",
+          "sha-2222222",
+          "--dir",
+          dir,
+          "--upgrade",
+          "--backup-plaintext",
+        ],
         { STUB_CHECK: check },
       );
     for (const [check, said] of [
-      ["1", "would refuse what is listed above: fix it while Libredi images:sha-1111111 (source) runs"],
+      [
+        "1",
+        "would refuse what is listed above: fix it while Libredi images:sha-1111111 (source) runs",
+      ],
       ["2", "cannot run the checks before an upgrade on the database"],
     ] as const) {
       const stopped = upgrade(check);
