@@ -65,7 +65,8 @@ value.
 
 On `main` since #396. The stack listens on `127.0.0.1` until you publish it, with the `tls`
 profile or a front of your own ([install](install.md#dns-and-https)). Before
-partners or the Internet reach it, check these, on the machine itself:
+partners or the Internet reach it, check these, on the machine itself; before real partner traffic,
+the whole [go-live checklist](go-live-checklist.md) (`scripts/check-go-live.sh`):
 
 ```bash
 scripts/check-proxy.sh       # the limits below, on the proxy image this checkout builds

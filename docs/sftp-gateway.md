@@ -208,8 +208,10 @@ API key of the user scope bound to no user:
 1. Create the key with an SFTPGo admin token: `POST /api/v2/apikeys` with
    `{"name": "libredi-sweep", "scope": 2}`. The answer is the only time SFTPGo shows the key:
    write it to `config/secrets/sftpgo-api-key`, mode 600.
-2. Give each user the sweeper looks at `"filters": {"allow_api_key_auth": true}`. Their names
-   must have no dot: the key acts as a user through `<key>.<user>`.
+2. Give each user the sweeper looks at `"filters": {"allow_api_key_auth": true}`, and `list`,
+   `download`, `rename` and `create_dirs` on `/in`, since the key acts as the user; and do not deny
+   it the login method `password` (deny `password-over-SSH`), which SFTPGo applies to API keys
+   too. Their names must have no dot: the key acts as a user through `<key>.<user>`.
 3. Add the sweep to the connectors' `sftpGateway`, then `docker compose restart connectors`:
 
    ```json
@@ -268,11 +270,17 @@ and SFTPGo's REST API, which Compose does not publish either (only port 2022 is)
 permissions, not `*`:
 
 ```json
-{ "/": ["list"], "/in": ["list", "upload", "overwrite", "create_dirs", "rename"],
+{ "/": ["list"], "/in": ["list", "upload", "overwrite", "create_dirs", "rename", "download"],
   "/out": ["list", "download"] }
 ```
 
-No `create_symlinks`, `chmod`, `chown`, `chtimes` or `delete` unless a partner needs it.
+`download` and `rename` in `/in` are for the [sweeper](#files-left-in-in), which acts as the user
+to read a file left there and move it. With `list` alone on `/`, the user cannot create `in/`
+(SFTPGo checks `create_dirs` on the parent): make it when you create the user,
+`docker compose exec sftp-gateway mkdir -p /srv/sftpgo/<user>/in`. No `create_symlinks`,
+`chmod`, `chown`, `chtimes` or `delete` unless a partner needs it. Keys only: deny
+`password-over-SSH` and `keyboard-interactive` (`filters.denied_login_methods`); denying
+`password` would also refuse the sweeper's API key.
 
 ## Not decided yet
 

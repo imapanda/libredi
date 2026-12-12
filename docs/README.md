@@ -27,6 +27,7 @@
 | [Release checklist](release-checklist.md) | What a maintainer checks before and after merging a release: CI, alerts, upgrade notes, fresh installs on amd64 and arm64 |
 | [Validation errors](validation-errors.md) | The error model of the EDIFACT validator: what an issue tells you, and the catalogue of codes with what each means and what to do |
 | [Operations](operations.md) | For the person who runs the pilot: daily checks, health and logs, alerts, queues and dead letters, failed messages, backups, upgrades, certificates, tokens, sealing keys, the daily comparison with the provider |
+| [Go-live checklist](go-live-checklist.md) | What must hold before real partner traffic reaches an installation, and `scripts/check-go-live.sh`, which checks most of it |
 | [Console](console.md) | The web console page by page: what each page is for, who sees it by role, and the usual actions |
 | [Troubleshooting](troubleshooting.md) | What to do when installing, checking a file, testing a mapping, the local MCP server or the Compose stack goes wrong, from what you see |
 | [Accessibility](accessibility.md) | What the automatic audit of the console checks on every change, and what a person checks before a release |

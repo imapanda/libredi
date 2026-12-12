@@ -80,11 +80,17 @@ What it does, in `~/libredi` unless `--dir` says otherwise:
 2. **Gets the files** of the release (`compose.yaml`, the Caddy files, the scripts) from GitHub.
 3. **Creates `.env`** with `scripts/init-env.sh`: random passwords for PostgreSQL, for the login
    role of each service and for the SFTP gateway, a secret shared by the api and the connectors,
-   a bootstrap admin token, and the user the services run as (yours). It also creates the
-   configuration folder `config/` and the archive `data/archive/`. **Nothing secret is printed**,
-   and `.env` is readable by you only.
-4. **Sets** the published images of the release (`COMPOSE_FILE=compose.yaml:compose.images.yaml`,
-   `LIBREDI_VERSION`), and what its options ask for: HTTPS for `--domain`, the address for Let's
+   a bootstrap admin token, the sealing key pair of the endpoints' stored secrets
+   (`LIBREDI_SEAL_PUBLIC_KEY` for the api, `LIBREDI_SEAL_PRIVATE_KEYS` for the connectors), and
+   the user the services run as (yours). It also creates the configuration folder `config/` and
+   the archive `data/archive/`. **Nothing secret is printed**, and `.env` is readable by you only.
+   **Keep a copy of the private keys apart from the machine and from its backups** (a password
+   manager): without them, the passwords and keys stored for the endpoints cannot be opened
+   ([sealing keys](operations.md#the-sealing-keys-of-the-secrets)).
+4. **Sets** the published images of the release
+   (`COMPOSE_FILE=compose.yaml:compose.images.yaml:compose.override.yaml`, or
+   `compose.yaml:compose.override.yaml` with `--build`; `LIBREDI_VERSION`), and what its options
+   ask for: HTTPS for `--domain`, the address for Let's
    Encrypt with `--email`, the SFTP gateway with `--sftp`, the port of the local proxy with `--port`.
 5. **Pulls** the images from `ghcr.io/imapanda` and **starts** the stack, waiting until every service
    is healthy; the one-shot `migrate` runs the database migrations first.
@@ -193,9 +199,10 @@ HTTPS, the host firewall does not filter it, and the gateway has no protection o
 password guessing here (partners log in with keys). Give partners the fingerprint of its host key,
 which they pin: `ssh-keyscan -p 2022 127.0.0.1 2>/dev/null | ssh-keygen -lf -` (your port).
 
-**2. Its administrator.** SFTPGo is configured through its REST API, which stays on the machine.
-Add a password to `.env`, and replace the `services: {}` of `compose.override.yaml` (the file of
-your changes, which upgrades keep) with the block below, then
+**2. Its administrator.** SFTPGo is configured through its REST API, which stays on the machine
+(here on its port `8090`: take another free one if `8090` is used, in the block below and in the
+`sftpgo=` lines that follow). Add a password to `.env`, and replace the `services: {}` of
+`compose.override.yaml` (the file of your changes, which upgrades keep) with the block below, then
 `docker compose up --detach --wait sftp-gateway`:
 
 ```bash
@@ -214,7 +221,10 @@ services:
 ```
 
 **3. The partner in Libredi**, with the endpoint `sftp-gateway` its files come through (the
-console's **Partners** and **Endpoints** pages do the same). The commands below need `jq`, and
+console's **Partners** and **Endpoints** pages do the same), and the identifier its interchanges
+give as sender (UNB): a file from any other sender is refused (`SENDER_NOT_PARTNER`). The steps
+below use the fictitious distributor of the reference flow `examples/flows/orders-to-csv`, whose
+order is sent by the GLN `9520000000011`; give your partner's own. The commands need `jq`, and
 send your token from a file, so that it is not on a command line:
 
 ```bash
@@ -222,22 +232,32 @@ api=http://127.0.0.1:8080/api
 (umask 077 && printf 'Authorization: Bearer %s\n' "$(cat first-admin-token)" >.auth)
 post() { curl -sf -H @.auth -H 'content-type: application/json' -d "$2" "$api/$1"; }
 partner=$(post environments/test/partners \
-  '{"name":"Sample Retail","identifiers":[{"scheme":"gln","qualifier":"14","value":"5412345000013"}]}' | jq -r .id)
+  '{"name":"Sample Retail","identifiers":[{"scheme":"gln","qualifier":"14","value":"9520000000011"}]}' | jq -r .id)
 post environments/test/endpoints \
   "{\"name\":\"sftp-gateway\",\"kind\":\"sftp-folder\",\"partnerId\":\"$partner\"}" | jq -r .id
 ```
 
 **4. The connectors.** They record each upload through the api, with a token of their own, and
-SFTPGo calls them with a password: both are files of `config/secrets/`. Then
-`config/connectors/connectors.json` says which partner each SFTPGo user is, and where the results
-go ([connectors](connectors.md)):
+SFTPGo calls them with a password. When a call fails (the api restarting, say), the file stays in
+the partner's `in/` folder: the connectors' **sweeper** sends it again, through SFTPGo's REST API
+with an API key ([files left in in](sftp-gateway.md#files-left-in-in)). All three are files of
+`config/secrets/`; the key comes from SFTPGo's administrator of step 2:
 
 ```bash
 umask 077
 post tokens '{"name":"connectors intake","role":"operator","environments":["test"],"expiresInDays":365}' |
   jq -r .secret >config/secrets/intake-token
 head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >config/secrets/sftpgo-hook-password
+sftpgo=http://127.0.0.1:8090/api/v2
+token=$(printf 'user = "admin:%s"\n' "$(sed -n 's/^SFTPGO_ADMIN_PASSWORD=//p' .env)" |
+  curl -sf -K - "$sftpgo/token" | jq -r .access_token)
+printf 'Authorization: Bearer %s\n' "$token" >.sftpgo-auth
+call() { curl -sf -H @.sftpgo-auth -H 'content-type: application/json' -d @- "$sftpgo/$1"; }
+echo '{"name":"libredi-sweep","scope":2}' | call apikeys | jq -r .key >config/secrets/sftpgo-api-key
 ```
+
+Then `config/connectors/connectors.json` says which partner each SFTPGo user is, and where the
+results go ([connectors](connectors.md)):
 
 The intake token expires in a year: note the date, and rotate it before
 ([operations](operations.md#api-tokens)). Production needs a token of its own, with
@@ -256,15 +276,21 @@ The intake token expires in a year: note the date, and rotate it before
   "sftpGateway": {
     "username": "sftpgo",
     "password": { "file": "/etc/libredi/secrets/sftpgo-hook-password" },
-    "partners": { "retail": "1" }
+    "partners": { "retail": "1" },
+    "sweep": {
+      "url": "http://sftp-gateway:8080",
+      "apiKey": { "file": "/etc/libredi/secrets/sftpgo-api-key" }
+    }
   },
   "endpoints": [{ "name": "erp-orders", "kind": "folder", "folder": { "dir": "/srv/erp/in" } }]
 }
 ```
 
 `partners` maps the SFTPGo user (`retail`) to the id of the partner: replace `1` with the id that
-step 3 printed (`echo $partner`). `erp-orders` is the ERP's folder: mount it for the connectors, so
-that `compose.override.yaml` reads, whole:
+step 3 printed (`echo $partner`). The sweeper looks at the `in/` folder of each of those users
+every 5 minutes, and sends again a file left there for 10 (`interval`, `after`); until step 5
+creates the user, the connectors log `scan failed` for `sftp-gateway`. `erp-orders` is
+the ERP's folder: mount it for the connectors, so that `compose.override.yaml` reads, whole:
 
 ```yaml
 services:
@@ -289,32 +315,41 @@ docker compose up --detach --wait connectors && docker compose logs --tail 20 co
 
 **5. The partner's account on the gateway**: its SFTPGo user with its public key, and, once, the
 rule that hands every file uploaded under `in/` to the connectors and then moves it to
-`in/.processed/` (`infra/sftpgo/upload-rule.json`):
+`in/.processed/` (`infra/sftpgo/upload-rule.json`). With the `call` of step 4 (its admin token
+lasts 20 minutes: run step 4's `token` and `printf` lines again if it has expired):
 
 ```bash
-sftpgo=http://127.0.0.1:8090/api/v2
-token=$(printf 'user = "admin:%s"\n' "$(sed -n 's/^SFTPGO_ADMIN_PASSWORD=//p' .env)" |
-  curl -sf -K - "$sftpgo/token" | jq -r .access_token)
-(umask 077 && printf 'Authorization: Bearer %s\n' "$token" >.sftpgo-auth)
-call() { curl -sf -H @.sftpgo-auth -H 'content-type: application/json' -d @- "$sftpgo/$1"; }
 jq -n --arg key "$(cat retail.pub)" '{username: "retail", status: 1, home_dir: "/srv/sftpgo/retail",
-  public_keys: [$key], permissions: {"/": ["list", "upload", "create_dirs"]}}' | call users
+  public_keys: [$key], max_sessions: 2,
+  permissions: {"/": ["list"], "/in": ["list", "upload", "overwrite", "create_dirs", "rename", "download"]},
+  filters: {denied_login_methods: ["password-over-SSH", "keyboard-interactive"], allow_api_key_auth: true}}' |
+  call users
+docker compose exec sftp-gateway mkdir -p /srv/sftpgo/retail/in    # its in/ folder, made for it
 jq -c --rawfile pw config/secrets/sftpgo-hook-password \
   '.event_actions[0].options.http_config.password.payload = $pw | .event_actions[]' \
   infra/sftpgo/upload-rule.json | while IFS= read -r action; do printf '%s' "$action" | call eventactions; done
 jq -c '.event_rules[0]' infra/sftpgo/upload-rule.json | call eventrules
 ```
 
-`retail.pub` is the partner's public SSH key, which it sends you. The partner logs in as `retail`
-with its key, creates `in/` once, and uploads into it; it may list and upload, nothing else. To
-limit it further, SFTPGo's user has `filters.allowed_ip` (the partner's addresses) and
-`max_sessions`.
+`retail.pub` is the partner's public SSH key, which it sends you (for this walk-through, make one:
+`ssh-keygen -t ed25519 -N '' -f retail`). The partner logs in as `retail` with its key only
+(`denied_login_methods`: `password-over-SSH`, not `password`, which SFTPGo applies to the
+sweeper's API key too), and uploads into `in/`, made for it above, with two sessions at once at
+most (`max_sessions`). It may do nothing outside `in/`, not even create a folder; inside, the
+sweeper acts as it (`allow_api_key_auth`), and reads (`download`) and moves (`rename`) a file
+left there. To limit it further, SFTPGo's user has `filters.allowed_ip` (the partner's
+addresses). Before real traffic, the [go-live checklist](go-live-checklist.md) checks every user:
+keys only, a session limit, and the sweeper's access.
 
 Then close the administrator's door until you need it again: `rm .sftpgo-auth`, remove the
 `sftp-gateway` part of `compose.override.yaml` and the line `SFTPGO_ADMIN_PASSWORD` of `.env` (keep
 the password in your password manager), both together, and
-`docker compose up --detach --wait sftp-gateway`. The admin stays in SFTPGo's database; to add a
-partner, put both back.
+`docker compose up --detach --wait sftp-gateway`. The admin stays in SFTPGo's database. **One
+partner per environment** goes through the gateway for now: every upload is recorded through the
+one endpoint `sftp-gateway`, which belongs to one partner, so a second partner's uploads would be
+refused and stay in its `in/` folder ([#546](https://github.com/imapanda/libredi/issues/546)).
+Other partners send through their own server (an `sftp` endpoint that Libredi polls), FTP or
+email ([connectors](connectors.md)).
 
 **6. The flow.** The worker runs the flows the api stores, in each environment. First the ERP's
 endpoint, where the worker delivers the results: the connectors' endpoint of the same name, here
@@ -333,30 +368,58 @@ delivers to ([partner onboarding](partner-onboarding.md), step 7):
 ```bash
 ssh -N -L 8080:127.0.0.1:8080 you@edi.example.org &     # the api, on the workstation
 LIBREDI_API_TOKEN="$(cat ~/libredi-admin-token)" pnpm --filter @libredi/cli libredi flow import \
-  "$PWD/retail-orders/flow.yaml" --api http://127.0.0.1:8080/api \
+  "$PWD/examples/flows/orders-to-csv/flow.yaml" --api http://127.0.0.1:8080/api \
   --partner 'Sample Retail' --source sftp-gateway --destination erp-orders
 ```
 
 `~/libredi-admin-token` is a copy of `first-admin-token`, readable by you only. A flow changed
 later is imported again: a new version of each changed mapping, which the worker runs from the
-next message, without a restart. Last, put the [registries](#the-edifact-registry) of your
-EDIFACT directories in `config/registries/`, and restart the worker, which reads them when it
-starts. The registries are built with the command line too (`libredi registry build --out
-<folder>`): copy the `.json` files it writes into `config/registries/`, then
-`docker compose restart worker`.
+next message, without a restart.
 
-**7. A test file.** The partner, or you with its private key (`retail` below), creates `in/` and
-uploads a file into it; the first connection asks to accept the host key, to compare with the
+Last, the **registries** of the UN/EDIFACT directories your partners use (D.96A, D.01B), without
+which the worker cannot read their files. On the machine, in the folder of the installation:
+
+```bash
+scripts/build-registries.sh            # or --offline <folder>, below
+docker compose restart worker          # it reads them when it starts
+```
+
+It runs `libredi registry build` in the Node.js image of the services, so the machine needs no
+Node.js: it gets the packages of the command line from the npm registry, downloads each
+directory from UN/ECE, checks it against its pinned checksum, and writes
+`config/registries/d96a.json` and `d01b.json` (about a minute the first time, the archives kept
+in `~/.cache/libredi/registry`):
+
+```text
+D96A: 125 messages written to /out/d96a.json (archive from offline)
+D01B: JUPREQ is left out: it uses UGH, UGT, which the directory does not define
+D01B: PAYDUC is left out: it uses UGH, UGT, which the directory does not define
+D01B: 192 messages written to /out/d01b.json (archive from offline)
+```
+
+UN/ECE refuses some data-centre addresses (HTTP 403). Then download `d96a.zip` and `d01b.zip` on
+another machine, from the addresses of the [registry generator](registry-generator.md#supported-directories)
+(or the Internet Archive's copies of them), into one folder of this machine, and give it:
+`scripts/build-registries.sh --offline ~/unece`. The checksums are checked either way, and the
+archives are never committed anywhere ([offline mode](registry-generator.md#offline-mode)).
+
+**7. A test file.** The partner, or you with its private key (`retail` below), uploads a file into
+`in/`, here the fictitious order of the reference flow, sent by the GLN of
+step 3; the first connection asks to accept the host key, to compare with the
 fingerprint of step 1. The file moves to `in/.processed/`, the console's **Messages** page shows
 its message, from `received` to `delivered`, and the ERP's file is in `data/erp/in/`:
 
 ```bash
-printf '%s\n' '-mkdir in' 'put po-0001.edi in/po-0001.edi' | sftp -b - -P 2022 -i retail retail@edi.example.org
+printf '%s\n' 'put examples/flows/orders-to-csv/fixtures/po-0100.edi in/po-0100.edi' |
+  sftp -b - -P 2022 -i retail retail@edi.example.org
 curl -sf -H @.auth "$api/messages?environment=test" | jq -r '.items[0].state'
 ```
 
 A message that stops at `failed` says why on its page; [troubleshooting](troubleshooting.md) and
-[operations](operations.md) say what to do. When the flow works in test, promote it
+[operations](operations.md) say what to do. Once the cause is fixed (the partner's identifier,
+say), **replay** the message from its page: uploading the same file again, under the same name,
+is taken as the same upload and gives no new message
+([#579](https://github.com/imapanda/libredi/issues/579)). When the flow works in test, promote it
 ([partner onboarding](partner-onboarding.md), step 7). Last, `rm .auth`: it holds your admin token.
 
 ## Email and webhooks
@@ -507,6 +570,14 @@ What runs, and how it is protected:
   service secret (`CONNECTORS_API_SECRET`), which each side checks (decided on 2026-12-04).
 - **PostgreSQL** keeps its data in the volume `libredi_postgres-data`, and every service logs in
   with a role of its own.
+
+**One installation per machine**, as it comes: `compose.yaml` names its Compose project
+`libredi`, so a second installation in another folder would take over the first one's containers
+and volumes. To run two (a test one beside production, say), give the second its own project
+name and ports in its `.env` before its first start: `COMPOSE_PROJECT_NAME=libredi-test`, and
+another `LIBREDI_PORT` (and `LIBREDI_SFTP_PORT` with `--sftp`; only one of them can answer on 80
+and 443 with `--domain`). The scripts run `docker compose` in their folder, so they follow its
+`.env`, `COMPOSE_PROJECT_NAME` included.
 
 To run it from a clone instead, for development: `scripts/init-env.sh`, then
 `docker compose up --build --wait` ([development](development.md)); or

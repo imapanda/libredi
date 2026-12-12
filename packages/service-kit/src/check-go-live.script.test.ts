@@ -1,0 +1,530 @@
+import { spawnSync } from "node:child_process";
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterAll, beforeEach, describe, expect, it } from "vitest";
+
+/*
+ * scripts/check-go-live.sh in a folder laid out as an installation, with stand-ins for docker,
+ * curl, getent and crontab, and for check-stack.sh: what it says, and its exit status, when all is
+ * ready and for each kind of problem. The stand-ins answer from STUB_* variables; the real stack
+ * is checked by hand (docs/go-live-checklist.md).
+ */
+
+const root = fileURLToPath(new URL("../../../", import.meta.url)).replace(/\/$/, "");
+const folder = mkdtempSync(join(tmpdir(), "libredi-check-go-live-"));
+afterAll(() => rmSync(folder, { recursive: true, force: true }));
+const bin = join(folder, "bin");
+mkdirSync(bin);
+const install = join(folder, "libredi");
+const backups = join(folder, "backups");
+const now = Math.floor(Date.now() / 1000);
+
+function stub(name: string, body: string) {
+  writeFileSync(join(bin, name), `#!/bin/sh\n${body}`);
+  chmodSync(join(bin, name), 0o755);
+}
+// psql answers rows separated by NUL (--record-separator-zero); each query, on standard input, is
+// told by a word it holds.
+stub(
+  "docker",
+  `rows() { printf '%s' "$1" | tr '\\n' '\\000'; }
+case "$*" in
+  "compose config --services") printf '%s\\n' $STUB_SERVICES ;;
+  "compose ps --format json") printf '%s\\n' "$STUB_PS_JSON" ;;
+  *pg_isready*) [ -z "\${STUB_DB_DOWN:-}" ] ;;
+  "compose port sftp-gateway 8080") [ -z "\${STUB_ADMIN_PORT:-}" ] || echo "$STUB_ADMIN_PORT" ;;
+  *"--dbname=sftpgo"*) cat >/dev/null; [ -z "\${STUB_SFTP_FAILS:-}" ] || exit 1; rows "\${STUB_SFTP_USERS:-}" ;;
+  *psql*)
+    query=$(cat)
+    case "$query" in
+      *"stand-in for senders.sql"*) rows "\${STUB_SENDERS:-}" ;;
+      *worker.alert_sends*) rows "\${STUB_ALERTS:-2|2030-10-14|0}" ;;
+      *api.flows*) rows "\${STUB_FLOWS:-3|3}" ;;
+      *api.tokens*) rows "\${STUB_TOKENS:-}" ;;
+      *) echo "unexpected query: $query" >&2; exit 9 ;;
+    esac ;;
+  *) echo "unexpected: docker $*" >&2; exit 9 ;;
+esac
+`,
+);
+stub(
+  "curl",
+  `headers=""; url=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dump-header) headers=$2; shift 2 ;;
+    --output | --max-time | --write-out | --noproxy) shift 2 ;;
+    -*) shift ;;
+    *) url=$1; shift ;;
+  esac
+done
+case "$url" in
+  https://*)
+    if [ -n "\${STUB_HTTPS_ERROR:-}" ]; then printf '%b\\n' "$STUB_HTTPS_ERROR" >&2; printf 000; exit 60; fi
+    printf 'HTTP/2 200\\r\\n%s\\r\\n' "\${STUB_HSTS-strict-transport-security: max-age=31536000}" >"$headers"
+    printf 200 ;;
+  http://*)
+    printf 'HTTP/1.1 %s\\r\\n%s\\r\\n' "\${STUB_HTTP_CODE:-308}" "\${STUB_LOCATION-location: https://edi.pilot.invalid/}" >"$headers"
+    printf '%s' "\${STUB_HTTP_CODE:-308}" ;;
+esac
+`,
+);
+stub("getent", `[ -z "\${STUB_NO_DNS:-}" ] && echo "203.0.113.10 $2"`);
+stub(
+  "crontab",
+  `printf '%s\\n' "\${STUB_CRONTAB-15 2 * * * cd /srv/libredi && scripts/backup.sh}"`,
+);
+
+const published = (service: string, url: string, port: number, target: number) =>
+  JSON.stringify({
+    Service: service,
+    Publishers: [{ URL: url, TargetPort: target, PublishedPort: port, Protocol: "tcp" }],
+  });
+const READY: Record<string, string> = {
+  STUB_SERVICES: "postgres migrate api worker connectors proxy-tls sftp-gateway",
+  STUB_PS_JSON: [
+    published("proxy", "127.0.0.1", 8080, 80),
+    published("proxy-tls", "0.0.0.0", 443, 443),
+    published("sftp-gateway", "0.0.0.0", 2022, 2022),
+    JSON.stringify({ Service: "api", Publishers: [] }),
+  ].join("\n"),
+  // user | password | keys | max_sessions | allowed addresses | the sweeper may act as it |
+  // password denied (the sweeper's key too) | what the sweeper lacks on /in
+  STUB_SFTP_USERS: "retail|0|1|2|1|1|0|\nwholesale|0|2|4|0|1|0|\n",
+};
+// An age private key of the right shape, made here so that no file of the repository holds one.
+const AGE_KEY = `AGE-SECRET-${"KEY-1"}${"Q".repeat(58)}`;
+
+/** The connectors of an installation ready to go live: production intake, the gateway swept. */
+const CONNECTORS = {
+  intake: { url: "http://api:8080", environment: "production" },
+  sftpGateway: {
+    partners: { retail: "7", wholesale: "8" },
+    sweep: {
+      url: "http://sftp-gateway:8080",
+      apiKey: { file: "/etc/libredi/secrets/sftpgo-api-key" },
+    },
+  },
+  endpoints: [],
+};
+
+/** A fresh installation folder, ready to go live, which a test then changes. */
+function layout() {
+  rmSync(install, { recursive: true, force: true });
+  rmSync(backups, { recursive: true, force: true });
+  for (const dir of [
+    "scripts/upgrade-checks",
+    "config/alerts",
+    "config/connectors",
+    "data/metrics",
+  ]) {
+    mkdirSync(join(install, dir), { recursive: true });
+  }
+  copyFileSync(join(root, "scripts/check-go-live.sh"), join(install, "scripts/check-go-live.sh"));
+  writeFileSync(
+    join(install, "scripts/upgrade-checks/senders.sql"),
+    "-- stand-in for senders.sql\n",
+  );
+  writeFileSync(
+    join(install, "scripts/check-stack.sh"),
+    `#!/bin/sh\necho "Services"\necho "  ok       api: 1 running, healthy"\n[ -z "\${STUB_STACK_TEST:-}" ] || { echo "  PROBLEM  test: 2 failed messages wait for a person"; [ -n "\${STUB_STACK_DOWN:-}" ] || { echo "1 problems need a person"; exit 1; }; }\n[ -z "\${STUB_STACK_DOWN:-}" ] || { echo "  PROBLEM  api: not started"; exit 1; }\n`,
+  );
+  chmodSync(join(install, "scripts/check-stack.sh"), 0o755);
+  writeFileSync(
+    join(install, ".env"),
+    "LIBREDI_DOMAIN=edi.pilot.invalid\nLIBREDI_SEAL_PUBLIC_KEY=cHVibGlj\nLIBREDI_SEAL_PRIVATE_KEYS=2030-10:c2VjcmV0LW9mLXRoZS10ZXN0\nLIBREDI_RETENTION_APPLY=off\n",
+  );
+  chmodSync(join(install, ".env"), 0o600);
+  writeFileSync(
+    join(install, ".libredi-install"),
+    "version=v1.0.0-rc.1\nfrom=release\nstate=complete\n",
+  );
+  writeFileSync(
+    join(install, "config/alerts/alerts.json"),
+    JSON.stringify({
+      environments: {
+        production: { channels: [{ type: "email", to: ["ops@pilot.invalid"], endpoint: "mail" }] },
+      },
+    }),
+  );
+  writeFileSync(join(install, "config/connectors/connectors.json"), JSON.stringify(CONNECTORS));
+  mkdirSync(join(install, "config/secrets"), { recursive: true });
+  writeFileSync(join(install, "config/secrets/sftpgo-api-key"), "key-of-the-test\n");
+  writeFileSync(
+    join(install, "data/metrics/libredi_backup_verify.prom"),
+    `libredi_backup_last_verified_timestamp_seconds ${now - 86400}\n`,
+  );
+  backup(
+    "libredi-2030-10-14",
+    "2030-10-14T02:15:00Z",
+    "encryption: age, to the public keys:\n  age1first\n  age1second",
+    true,
+  );
+}
+
+/** A backup of backup.sh: its backup.txt only. */
+function backup(name: string, created: string, encryption: string, signed: boolean) {
+  mkdirSync(join(backups, name), { recursive: true });
+  writeFileSync(
+    join(backups, name, "backup.txt"),
+    [
+      `created: ${created}`,
+      "database: 18",
+      encryption,
+      signed ? "signed by: SHA256:abc" : "signed by: nobody",
+      "",
+    ]
+      .filter((line) => line !== null)
+      .join("\n"),
+  );
+}
+
+function check(env: Record<string, string> = {}, args = ["--backups", backups]) {
+  const result = spawnSync("sh", [join(install, "scripts/check-go-live.sh"), ...args], {
+    encoding: "utf8",
+    env: { PATH: `${bin}:${process.env["PATH"] ?? ""}`, HOME: folder, ...READY, ...env },
+  });
+  return { status: result.status, out: result.stdout, err: result.stderr };
+}
+const lines = (out: string, kind: "PROBLEM" | "note") =>
+  out
+    .split("\n")
+    .filter((line) => line.startsWith(`  ${kind}`))
+    .map((line) => line.replace(/^ {2}(PROBLEM|note) +/, ""));
+const problems = (out: string) => lines(out, "PROBLEM");
+
+describe("scripts/check-go-live.sh", () => {
+  beforeEach(layout);
+
+  it("finds no problem on an installation ready to go live, and lists what to confirm by hand", () => {
+    const run = check();
+    expect(run.err).toBe("");
+    expect(problems(run.out)).toEqual([]);
+    expect(run.out).toContain("    ok       api: 1 running, healthy");
+    expect(run.out).toContain("ok       https://edi.pilot.invalid answers, with a certificate");
+    expect(run.out).toContain("ok       HSTS is sent");
+    expect(run.out).toContain("ok       http://edi.pilot.invalid is sent to HTTPS");
+    expect(run.out).toContain(
+      "ok       no service but HTTPS and the SFTP gateway is published on every address",
+    );
+    expect(run.out).toContain(
+      "ok       the sealing key pair of the endpoints' secrets is set in .env",
+    );
+    expect(run.out).toContain("ok       .env is readable by its owner only");
+    expect(run.out).toContain(
+      "ok       the newest backup, libredi-2030-10-14, is encrypted to 2 public keys and signed",
+    );
+    expect(run.out).toContain("ok       a backup was restored and checked within 8 days");
+    expect(run.out).toContain("ok       the alerts of production go to 1 channels");
+    expect(run.out).toContain("ok       2 alerts were delivered, the last on 2030-10-14");
+    expect(run.out).toContain("ok       every partner has its identifiers");
+    expect(run.out).toContain("ok       3 flows are enabled in production");
+    expect(run.out).toContain("ok       the connectors record what they take in production");
+    expect(run.out).toContain(
+      "ok       2 active users log in with keys only, each with a session limit",
+    );
+    expect(run.out).toContain("ok       installed with install.sh: v1.0.0-rc.1, complete");
+    expect(lines(run.out, "note")).toEqual([
+      "the SFTP gateway is published on port 2022 of every address: open it to the partners only",
+      "wholesale may connect from any address: its filters.allowed_ip, when the partner's are known",
+      "LIBREDI_RETENTION_APPLY=off in .env (docs/operations.md#what-is-kept-and-for-how-long)",
+    ]);
+    expect(run.out).toContain("To confirm by hand");
+    expect(run.out).toContain("[ ] a copy of LIBREDI_SEAL_PRIVATE_KEYS (.env), kept apart");
+    expect(run.out).toContain(
+      "ok       the sweeper sends again what a failed hook left in in/, for 2 users",
+    );
+    expect(run.out).toContain("[ ] one alert sent end to end and received, on each channel");
+    expect(run.out).toContain("[ ] something outside this machine tells you when it stops");
+    expect(run.out).toContain("[ ] an upgrade from the previous release tried on a copy");
+    expect(run.out).toMatch(
+      /OK: no problem found; confirm the items above by hand before real traffic\n$/,
+    );
+    expect(run.status).toBe(0);
+    // Never a secret.
+    expect(run.out).not.toContain("c2VjcmV0");
+  });
+
+  it("names what is wrong with the stack, the address and the keys, and exits 1", () => {
+    writeFileSync(join(install, ".env"), "LIBREDI_DOMAIN=edi.pilot.invalid\n");
+    chmodSync(join(install, ".env"), 0o644);
+    writeFileSync(join(install, "libredi-backup.key"), `# created: 2030-10-01\n${AGE_KEY}\n`);
+    writeFileSync(join(backups, "libredi.key"), `${AGE_KEY}\n`);
+    backup("libredi-2030-10-15", "2030-10-15T02:15:00Z", "encryption: none", false);
+    const run = check({
+      STUB_STACK_DOWN: "1",
+      STUB_HTTPS_ERROR: "curl: (60) SSL certificate problem:\\033[2J self-signed certificate",
+      STUB_HTTP_CODE: "200",
+      STUB_LOCATION: "",
+      STUB_PS_JSON: [
+        published("proxy-tls", "0.0.0.0", 443, 443),
+        published("api", "0.0.0.0", 8080, 8080),
+      ].join("\n"),
+    });
+    expect(problems(run.out)).toEqual([
+      "check-stack.sh found what needs a person (above)",
+      "https://edi.pilot.invalid/api/healthz: curl: (60) SSL certificate problem:[2J self-signed certificate",
+      "http://edi.pilot.invalid answers 200, not a redirect to HTTPS: port 80 open, for Let's Encrypt too",
+      "api is published on port 8080 of every address: Docker passes the host's firewall; bind it to 127.0.0.1 (docs/operations.md#before-exposing-the-stack)",
+      "no sealing key pair of the endpoints' secrets in .env: scripts/init-env.sh adds it (docs/operations.md#the-sealing-keys-of-the-secrets)",
+      ".env, which holds the passwords and the sealing keys, is readable by others (mode 644): chmod 600 .env",
+      `${backups}/libredi.key holds an age private key, which opens every backup: move it off this machine (docs/backup.md#the-keys)`,
+      `${install}/libredi-backup.key holds an age private key, which opens every backup: move it off this machine (docs/backup.md#the-keys)`,
+      "the newest backup, libredi-2030-10-15, is not encrypted to a public key: give backup.sh --recipients (docs/backup.md#the-keys)",
+    ]);
+    expect(run.out).toContain("    PROBLEM  api: not started");
+    expect(run.out).toMatch(/9 problems to fix before real traffic\n$/);
+    expect(run.status).toBe(1);
+    expect(run.out).not.toContain(AGE_KEY);
+    expect(run.out).not.toContain("\u001b");
+  });
+
+  it("says when the newest backup is not signed, has no encryption line, or is missing", () => {
+    backup(
+      "libredi-2030-10-15",
+      "2030-10-15T02:15:00Z",
+      "encryption: age, to the public keys:\n  age1only",
+      false,
+    );
+    let run = check({ STUB_HSTS: "x-content-type-options: nosniff" });
+    expect(problems(run.out)).toEqual([
+      "https://edi.pilot.invalid sends no HSTS (LIBREDI_HSTS_MAX_AGE, docs/operations.md#before-exposing-the-stack)",
+      "the newest backup, libredi-2030-10-15, is not signed: give backup.sh --sign-key (docs/backup.md#the-keys)",
+    ]);
+    expect(run.status).toBe(1);
+
+    backup("libredi-2030-10-16", "2030-10-16T02:15:00Z", "", true);
+    run = check();
+    expect(problems(run.out)).toEqual([
+      "the newest backup, libredi-2030-10-16, is not encrypted to a public key: give backup.sh --recipients (docs/backup.md#the-keys)",
+    ]);
+
+    rmSync(backups, { recursive: true });
+    mkdirSync(backups);
+    expect(problems(check().out)).toEqual([
+      "no backup in " + backups + " (docs/backup.md#back-up)",
+    ]);
+  });
+
+  it("asks to check a front of your own when .env names no domain, and says what is not scheduled", () => {
+    writeFileSync(
+      join(install, ".env"),
+      "LIBREDI_SEAL_PUBLIC_KEY=cHVi\nLIBREDI_SEAL_PRIVATE_KEYS=2030-10:a2V5\n",
+    );
+    rmSync(join(install, "data/metrics/libredi_backup_verify.prom"));
+    const run = check({ STUB_CRONTAB: "# nothing" }, []);
+    expect(problems(run.out)).toEqual([]);
+    expect(run.out).toContain("note     no LIBREDI_DOMAIN in .env");
+    expect(run.out).toContain("[ ] HTTPS of your own front");
+    expect(run.out).toContain("note     give --backups <folder> to check that the newest backup");
+    expect(run.out).toContain("note     no backup.sh in the crontab of");
+    expect(run.out).toContain(
+      "[ ] a backup of this machine restored as a check with scripts/verify-backup.sh",
+    );
+    expect(run.out).toContain("note     no retention setting in .env");
+    expect(run.status).toBe(0);
+  });
+
+  it("names what is wrong with the alerts, the partners, the flows, the intake and the tokens", () => {
+    writeFileSync(
+      join(install, "config/alerts/alerts.json"),
+      JSON.stringify({
+        environments: {
+          production: {
+            channels: [{ type: "email", to: ["edi-team@example.org"], endpoint: "m" }],
+          },
+        },
+      }),
+    );
+    writeFileSync(
+      join(install, "config/connectors/connectors.json"),
+      JSON.stringify({ ...CONNECTORS, intake: { environment: "test" } }),
+    );
+    const run = check({
+      STUB_ALERTS: "0||2",
+      STUB_SENDERS: [
+        "production|Sample\u001b[2J Retail|no identifiers|add the identifier its interchanges give as sender (UNB)",
+        "test|Sample Wholesale|no identifiers|add the identifier its interchanges give as sender (UNB)",
+        "",
+      ].join("\n"),
+      STUB_FLOWS: "0|1",
+      STUB_TOKENS: [
+        "soon|connectors intake|2030-10-30",
+        "first|first admin (install.sh)|2030-12-30",
+        "long|ops admin|never",
+        "",
+      ].join("\n"),
+    });
+    expect(problems(run.out)).toEqual([
+      "./config/alerts/alerts.json still sends to the example's addresses (example.org)",
+      "2 alerts of the last 7 days were not delivered: the endpoints of their channels (docs/operations.md#alerts)",
+      "production, Sample[2J Retail: no identifiers: add the identifier its interchanges give as sender (UNB)",
+      "no flow is enabled in production: import it into test, then promote it (docs/partner-onboarding.md)",
+      "the connectors record what they take in test, not production (intake.environment of ./config/connectors/connectors.json)",
+    ]);
+    expect(run.out).toContain("note     test, Sample Wholesale: no identifiers");
+    expect(run.out).toContain('note     the token "connectors intake" expires on 2030-10-30');
+    expect(run.out).toContain("note     the first admin token of install.sh is still active");
+    expect(run.out).toContain('note     the admin token "ops admin" lasts until never');
+    expect(run.out).toMatch(/5 problems to fix before real traffic\n$/);
+    expect(run.status).toBe(1);
+  });
+
+  it("says when the alert settings or the connectors' file are missing or not valid", () => {
+    rmSync(join(install, "config/alerts/alerts.json"));
+    expect(problems(check().out)).toEqual([
+      "no ./config/alerts/alerts.json: nobody is told of a failed message (docs/operations.md#alerts)",
+    ]);
+    writeFileSync(join(install, "config/alerts/alerts.json"), '{"environments":{"test":{}}}');
+    writeFileSync(join(install, "config/connectors/connectors.json"), "{ not json");
+    expect(problems(check().out)).toEqual([
+      "./config/alerts/alerts.json has no channel for production, or is not valid JSON (docs/operations.md#alerts)",
+      "./config/connectors/connectors.json is not valid JSON",
+    ]);
+  });
+
+  it("names the gateway's users that log in with a password or have no session limit", () => {
+    writeFileSync(
+      join(install, ".env"),
+      "LIBREDI_SEAL_PUBLIC_KEY=p\nLIBREDI_SEAL_PRIVATE_KEYS=a\nSFTPGO_ADMIN_PASSWORD=x\n",
+      {
+        mode: 0o600,
+      },
+    );
+    const run = check(
+      {
+        STUB_SFTP_USERS: "retail|0|1|2|1|1|0|\nwholesale|1|0|0|0|1|0|\nnobody|0|0|1|0|0|0|\n",
+        STUB_ADMIN_PORT: "0.0.0.0:8090",
+      },
+      [],
+    );
+    expect(problems(run.out)).toEqual([
+      "wholesale can log in with a password: keys only (docs/install.md#first-partner-over-sftp)",
+      "wholesale has no session limit: set its max_sessions (docs/install.md#first-partner-over-sftp)",
+      "the gateway's admin API is published on 0.0.0.0:8090: keep it on 127.0.0.1 (docs/install.md#first-partner-over-sftp)",
+    ]);
+    expect(run.out).toContain("note     nobody has no public key: it cannot log in");
+    expect(run.out).toContain("note     SFTPGO_ADMIN_PASSWORD is still in .env");
+    expect(run.out).toMatch(/3 problems to fix before real traffic\n$/);
+    expect(run.status).toBe(1);
+
+    expect(check({ STUB_SFTP_USERS: "" }).out).toContain(
+      "note     the gateway has no active user yet",
+    );
+    expect(problems(check({ STUB_SFTP_FAILS: "1" }).out)).toEqual([
+      "cannot read the gateway's users (database sftpgo)",
+    ]);
+  });
+
+  it("notes what the install left behind", () => {
+    for (const file of ["first-admin-token", ".auth"])
+      writeFileSync(join(install, file), "secret\n");
+    const run = check();
+    expect(run.out).toContain(
+      "note     first-admin-token still holds a token: once you have one of your own, revoke it",
+    );
+    expect(run.out).toContain("note     .auth still holds a token");
+    expect(run.out).not.toContain("secret\n");
+    expect(run.status).toBe(0);
+  });
+
+  it("leaves the database's checks to check-stack.sh when PostgreSQL does not answer", () => {
+    const run = check({ STUB_DB_DOWN: "1", STUB_STACK_DOWN: "1" });
+    expect(problems(run.out)).toEqual(["check-stack.sh found what needs a person (above)"]);
+    expect(run.out).toContain(
+      "note     PostgreSQL does not answer (section 1): the alerts sent are not checked",
+    );
+    expect(run.out).toContain(
+      "note     PostgreSQL does not answer (section 1): partners, flows and tokens",
+    );
+    expect(run.out).toContain(
+      "note     PostgreSQL does not answer (section 1): the gateway's users",
+    );
+    expect(run.status).toBe(1);
+  });
+
+  it("names what is wrong with the sweeper of the gateway", () => {
+    const { sweep: _, ...noSweep } = CONNECTORS.sftpGateway;
+    writeFileSync(
+      join(install, "config/connectors/connectors.json"),
+      JSON.stringify({ ...CONNECTORS, sftpGateway: noSweep }),
+    );
+    expect(problems(check().out)).toEqual([
+      "no sweeper (sftpGateway.sweep of ./config/connectors/connectors.json): a file whose hook call failed stays in in/ unseen (docs/sftp-gateway.md#files-left-in-in)",
+    ]);
+
+    writeFileSync(join(install, "config/connectors/connectors.json"), JSON.stringify(CONNECTORS));
+    rmSync(join(install, "config/secrets/sftpgo-api-key"));
+    const run = check({ STUB_SFTP_USERS: "retail|0|1|2|1|1|0|\nwholesale|0|1|2|1|0|0|\n" });
+    expect(problems(run.out)).toEqual([
+      "the sweeper's API key /etc/libredi/secrets/sftpgo-api-key is not in ./config/secrets: create it (docs/sftp-gateway.md#files-left-in-in)",
+      "wholesale does not let the sweeper act as it (filters.allow_api_key_auth): its files left in in/ are never sent again",
+    ]);
+    expect(run.out).toContain(
+      "ok       the sweeper sends again what a failed hook left in in/, for 1 users",
+    );
+
+    writeFileSync(join(install, "config/secrets/sftpgo-api-key"), "key-of-the-test\n");
+    const denied = check({
+      STUB_SFTP_USERS: "retail|0|1|2|1|1|1|\nwholesale|0|1|2|1|1|0|download,rename\n",
+    });
+    expect(problems(denied.out)).toEqual([
+      "retail denies the login method password, which SFTPGo applies to the sweeper's API key too: deny password-over-SSH instead (docs/sftp-gateway.md#files-left-in-in)",
+      "wholesale lacks download,rename on /in, which the sweeper needs to send a file left there again (docs/sftp-gateway.md#files-left-in-in)",
+    ]);
+
+    const gone = check({ STUB_SFTP_USERS: "retail|0|1|2|1|1|0|\n" });
+    expect(gone.out).toContain(
+      "note     the sweeper looks at wholesale, which is no active user of the gateway",
+    );
+  });
+
+  it("checks the sealing key pair of the secrets, and notes flow folders left in .env", () => {
+    writeFileSync(
+      join(install, ".env"),
+      "LIBREDI_SEAL_PUBLIC_KEY=pub\nLIBREDI_SEAL_PRIVATE_KEYS=2030-12:Zq7sealvalue\nLIBREDI_MASTER_KEYS=old\nLIBREDI_FLOW_FOLDERS=orders\n",
+    );
+    let run = check({}, []);
+    expect(problems(run.out)).toEqual([]);
+    expect(run.out).toContain(
+      "ok       the sealing key pair of the endpoints' secrets is set in .env",
+    );
+    expect(run.out).toContain("note     LIBREDI_MASTER_KEYS is still in .env");
+    expect(run.out).toContain("[ ] a copy of LIBREDI_SEAL_PRIVATE_KEYS (.env)");
+    expect(run.out).toContain(
+      "note     LIBREDI_FLOW_FOLDERS is in .env, and the worker no longer reads it",
+    );
+    expect(run.out).not.toContain("Zq7sealvalue");
+
+    writeFileSync(join(install, ".env"), "LIBREDI_SEAL_PUBLIC_KEY=pub\n");
+    run = check({}, []);
+    expect(problems(run.out)).toEqual([
+      "only half of the sealing key pair is in .env (LIBREDI_SEAL_PUBLIC_KEY and LIBREDI_SEAL_PRIVATE_KEYS): scripts/init-env.sh adds it (docs/operations.md#the-sealing-keys-of-the-secrets)",
+    ]);
+  });
+
+  it("takes the failed messages of test as notes, not as a go-live problem", () => {
+    const run = check({ STUB_STACK_TEST: "1" });
+    expect(problems(run.out)).toEqual([]);
+    expect(run.out).toContain("    note     test: 2 failed messages wait for a person");
+    expect(run.out).not.toContain("problems need a person");
+    expect(run.out).toContain("ok       check-stack.sh: nothing needs a person outside test");
+    expect(run.status).toBe(0);
+    const both = check({ STUB_STACK_TEST: "1", STUB_STACK_DOWN: "1" });
+    expect(problems(both.out)).toEqual(["check-stack.sh found what needs a person (above)"]);
+    expect(both.status).toBe(1);
+  });
+
+  it("checks no gateway when the stack has none, and stops on a wrong option", () => {
+    const run = check({ STUB_SERVICES: "postgres migrate api worker" });
+    expect(run.out).toContain("note     no SFTP gateway in this stack");
+    expect(run.status).toBe(0);
+
+    const wrong = check({}, ["--frobnicate"]);
+    expect(wrong.status).toBe(2);
+    expect(wrong.err).toContain("unknown argument --frobnicate");
+    expect(check({}, ["--backups", join(folder, "missing")]).status).toBe(2);
+  });
+});
