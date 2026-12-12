@@ -11,7 +11,7 @@ import type { LibrediApi } from "@libredi/api-client";
  */
 export const TOOL_OPERATIONS = {
   list_messages: ["listMessages"],
-  get_message: ["getMessage"],
+  get_message: ["getMessage", "getMessageHistory"],
   list_partners: ["listPartners"],
   list_flows: ["listFlows"],
   message_statistics: ["listMessages"],

@@ -118,7 +118,7 @@ calls an operation it does not declare.
 | Tool | API operations | Role | Environments of the token | Writes |
 | --- | --- | --- | --- | --- |
 | `list_messages` | `listMessages` | viewer | The one the call names | No |
-| `get_message` | `getMessage` | viewer | Those of the messages read | No |
+| `get_message` | `getMessage`, `getMessageHistory` | viewer | Those of the messages read | No |
 | `list_partners` | `listPartners` | viewer | The one the call names | No |
 | `list_flows` | `listFlows` | viewer | The one the call names | No |
 | `message_statistics` | `listMessages` | viewer | The one the call names | No |
