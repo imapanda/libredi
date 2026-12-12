@@ -100,53 +100,84 @@ describe("an inbound file of many messages", () => {
     ]);
   });
 
-  it("of 250,000 small orders (42 MB) fails within a heap of 128 MiB", async () => {
-    // In a process of its own whose heap is limited: a step that kept a record or a tree of
-    // every message would run out of memory and end it. The file itself is outside the heap.
+  /**
+   * The parse step on a file of `count` small orders, in a process of its own whose heap is
+   * limited to 128 MiB: a step that kept a record or a tree of every message would run out of
+   * memory and end it. The file itself is outside the heap.
+   */
+  async function inSmallHeap(count: number) {
     const script = `
-        import { corpusRegistries } from "@libredi/edifact/testing/corpus-registry";
-        import { createPipeline, MemoryArchive, MemoryFlows, MemoryMessageStore } from "./src/pipeline/index.ts";
-        const count = 250000;
-        const encoder = new TextEncoder();
-        const bytes = new Uint8Array(count * 200);
-        let at = encoder.encodeInto(${JSON.stringify(HEADER)}, bytes).written;
-        for (let n = 1; n <= count; n++) {
-          const text = ${JSON.stringify(order("#"))}.replaceAll("#", String(n));
-          at += encoder.encodeInto(text, bytes.subarray(at)).written;
-        }
-        at += encoder.encodeInto("UNZ+" + count + "+IC000112'", bytes.subarray(at)).written;
-        const archive = new MemoryArchive();
-        const store = new MemoryMessageStore();
-        store.identifiers.set("1", [{ qualifier: "14", value: "9520000000011" }]);
-        const fileSha256 = await archive.put(bytes.subarray(0, at));
-        store.add({ id: "m1", environment: "test", flowId: "f", state: "received", fileSha256, partner: "1" });
-        const flow = {
-          direction: "inbound", id: "f", registries: corpusRegistries, mappings: [], format: {},
-          message: { type: "ORDERS", version: "D", release: "01B", agency: "UN" },
-          outputName: "orders.csv", endpoint: "erp-orders", acknowledgements: { endpoint: "sftp" },
-        };
-        const handler = createPipeline({
-          store, archive, flows: new MemoryFlows([flow]), chainSteps: false,
-          translator: { runMapping: async () => { throw new Error("unused"); } },
-        });
-        const client = { query: async () => ({ rows: [{ id: "1" }], rowCount: 1 }) };
-        await handler(
-          { type: "message.parse", version: 1, messageId: "m1", environment: "test",
-            enqueuedAt: new Date().toISOString(), payload: { fileSha256 } },
-          client, { msgId: "1", attempt: 1, signal: new AbortController().signal },
-        );
-        console.log(JSON.stringify({
-          bytes: at,
-          transitions: store.transitions.get("m1").map((t) => [t.to, t.error?.code ?? null]),
-        }));
-      `;
-    const { stdout } = await promisify(execFile)(
-      process.execPath,
-      ["--max-old-space-size=128", "--input-type=module", "-e", script],
-      { cwd: new URL("../../", import.meta.url), maxBuffer: 1024 * 1024 },
-    );
-    const result = JSON.parse(stdout) as { bytes: number; transitions: unknown };
+      import { randomUUID } from "node:crypto";
+      import { corpusRegistries } from "@libredi/edifact/testing/corpus-registry";
+      import {
+        createPipeline, MemoryArchive, MemoryFlows, MemoryMessageStore, MemoryReferences,
+      } from "./src/pipeline/index.ts";
+      const count = ${count};
+      const encoder = new TextEncoder();
+      const bytes = new Uint8Array(count * 200);
+      let at = encoder.encodeInto(${JSON.stringify(HEADER)}, bytes).written;
+      for (let n = 1; n <= count; n++) {
+        const text = ${JSON.stringify(order("#"))}.replaceAll("#", String(n));
+        at += encoder.encodeInto(text, bytes.subarray(at)).written;
+      }
+      at += encoder.encodeInto("UNZ+" + count + "+IC000112'", bytes.subarray(at)).written;
+      const archive = new MemoryArchive();
+      const store = new MemoryMessageStore();
+      store.identifiers.set("1", [{ qualifier: "14", value: "9520000000011" }]);
+      const fileSha256 = await archive.put(bytes.subarray(0, at));
+      const id = randomUUID();
+      store.add({ id, environment: "test", flowId: "f", state: "received", fileSha256, partner: "1" });
+      const flow = {
+        direction: "inbound", id: "f", registries: corpusRegistries, mappings: [], format: {},
+        message: { type: "ORDERS", version: "D", release: "01B", agency: "UN" },
+        outputName: "orders.csv", endpoint: "erp-orders", acknowledgements: { endpoint: "sftp" },
+      };
+      const handler = createPipeline({
+        store, archive, flows: new MemoryFlows([flow]), chainSteps: false,
+        references: new MemoryReferences({ prefix: "CT", first: 1 }),
+        translator: { runMapping: async () => { throw new Error("unused"); } },
+      });
+      const client = { query: async () => ({ rows: [{ id: "1" }], rowCount: 1 }) };
+      await handler(
+        { type: "message.parse", version: 1, messageId: id, environment: "test",
+          enqueuedAt: new Date().toISOString(), payload: { fileSha256 } },
+        client, { msgId: "1", attempt: 1, signal: new AbortController().signal },
+      );
+      console.log(JSON.stringify({
+        bytes: at,
+        transitions: store.transitions.get(id).map((t) => [t.to, t.error?.code ?? null]),
+      }));
+    `;
+    try {
+      const { stdout } = await promisify(execFile)(
+        process.execPath,
+        ["--max-old-space-size=128", "--input-type=module", "-e", script],
+        {
+          cwd: new URL("../../", import.meta.url),
+          maxBuffer: 1024 * 1024,
+          timeout: 50_000,
+          killSignal: "SIGKILL",
+        },
+      );
+      return JSON.parse(stdout) as { bytes: number; transitions: unknown };
+    } catch (error) {
+      // Out of memory, or too slow: what the process said.
+      const { stderr } = error as { stderr?: string };
+      throw new Error(`the parse step failed in a heap of 128 MiB: ${stderr?.slice(-2000)}`);
+    }
+  }
+
+  it("of 250,000 small orders (42 MB) fails within a heap of 128 MiB", async () => {
+    const result = await inSmallHeap(250_000);
     expect(result.bytes).toBeGreaterThan(40_000_000);
     expect(result.transitions).toEqual([["failed", "TOO_MANY_MESSAGES"]]);
+  }, 60_000);
+
+  it("of exactly the most messages is processed within a heap of 128 MiB", async () => {
+    const result = await inSmallHeap(10_000);
+    expect(result.transitions).toEqual([
+      ["parsed", null],
+      ["validated", null],
+    ]);
   }, 60_000);
 });

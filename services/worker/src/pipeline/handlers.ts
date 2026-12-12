@@ -3,7 +3,6 @@ import {
   buildInterchange,
   correlate,
   DocumentError,
-  type Message,
   ParseError,
   parseMessages,
   readContrl,
@@ -206,7 +205,8 @@ function isContrl(bytes: Uint8Array): boolean {
   try {
     for (const message of parseMessages(bytes)) return message.unh.text(2, 1) === "CONTRL";
     return false;
-  } catch {
+  } catch (error) {
+    if (!cannotBeRead(error)) throw error;
     return false;
   }
 }
@@ -577,47 +577,42 @@ export function createPipeline(dependencies: PipelineDependencies) {
     const documents: string[] = [];
     const records: DocumentRecord[] = [];
     // Message by message, as the validation read it: the memory of one message at a time.
-    const units = parseMessages(bytes)[Symbol.iterator]();
-    for (;;) {
-      let read: IteratorResult<Message>;
-      try {
-        read = units.next();
-      } catch (error) {
-        // The validation read the file whole, so this is a limit of the reading, not of the file.
-        if (!cannotBeRead(error)) throw error;
-        await moved(client, message.id, "parsed", "failed", {
-          component,
-          error: {
-            code: error.code,
-            message: `The file cannot be read message by message: ${error.detail}`.slice(0, 2000),
-          },
+    try {
+      for (const unit of parseMessages(bytes)) {
+        const id = [1, 2, 3, 4].map((c) => unit.unh.text(2, c) ?? "");
+        const found = `${id[0]} ${id[1]}.${id[2]} (${id[3]})`;
+        if (found !== expected) {
+          await moved(client, message.id, "parsed", "failed", {
+            component,
+            error: {
+              code: "UNEXPECTED_MESSAGE",
+              message: `Message ${unit.unh.text(1) ?? "?"} is ${found}; the flow reads ${expected}.`,
+            },
+          });
+          return "failed";
+        }
+        const tree = json(readMessage(unit, [...flow.registries]));
+        const sha256 = await archive.put(tree);
+        documents.push(sha256);
+        records.push({
+          sha256,
+          size: tree.length,
+          ...(unit.unh.text(1) ? { reference: unit.unh.text(1) as string } : {}),
+          ...(id[0] ? { messageType: id[0] } : {}),
+          ...(id[1] && id[2] ? { messageVersion: `${id[1]}.${id[2]}` } : {}),
         });
-        return "failed";
       }
-      if (read.done === true) break;
-      const unit = read.value;
-      const id = [1, 2, 3, 4].map((c) => unit.unh.text(2, c) ?? "");
-      const found = `${id[0]} ${id[1]}.${id[2]} (${id[3]})`;
-      if (found !== expected) {
-        await moved(client, message.id, "parsed", "failed", {
-          component,
-          error: {
-            code: "UNEXPECTED_MESSAGE",
-            message: `Message ${unit.unh.text(1) ?? "?"} is ${found}; the flow reads ${expected}.`,
-          },
-        });
-        return "failed";
-      }
-      const tree = json(readMessage(unit, [...flow.registries]));
-      const sha256 = await archive.put(tree);
-      documents.push(sha256);
-      records.push({
-        sha256,
-        size: tree.length,
-        ...(unit.unh.text(1) ? { reference: unit.unh.text(1) as string } : {}),
-        ...(id[0] ? { messageType: id[0] } : {}),
-        ...(id[1] && id[2] ? { messageVersion: `${id[1]}.${id[2]}` } : {}),
+    } catch (error) {
+      // The validation read the file whole, so this is a limit of the reading, not of the file.
+      if (!cannotBeRead(error)) throw error;
+      await moved(client, message.id, "parsed", "failed", {
+        component,
+        error: {
+          code: error.code,
+          message: `The file cannot be read message by message: ${error.detail}`.slice(0, 2000),
+        },
       });
+      return "failed";
     }
     await store.setDocuments(client, message.id, "edifact", records);
     await moved(client, message.id, "parsed", "validated", { component });
