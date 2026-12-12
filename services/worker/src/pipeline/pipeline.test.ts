@@ -675,7 +675,11 @@ describe("the flow of a message, as the api stores it (#452)", () => {
     await work(translator, new MemoryFlows([flow]), true);
     expect(translator.ran).toEqual(["41"]);
     const mapped = store.transitions.get(id)?.find((t) => t.to === "mapped");
-    expect(mapped?.configuration).toEqual({ flowId: "orders-to-csv", mappingVersionIds: ["41"] });
+    expect(mapped?.configuration).toEqual({
+      flowId: "orders-to-csv",
+      mappingVersionIds: ["41"],
+      engine: MAPPING_ENGINE,
+    });
     expect(store.outputVersions.get(id)).toEqual(["41"]);
   });
 
@@ -704,6 +708,7 @@ describe("the flow of a message, as the api stores it (#452)", () => {
     expect(store.transitions.get(id)?.find((t) => t.to === "mapped")?.configuration).toEqual({
       flowId: "orders-to-csv",
       mappingVersionIds: ["42"],
+      engine: MAPPING_ENGINE,
     });
     expect(store.outputVersions.get(id)).toEqual(["42"]);
     expect(await deliveries()).toHaveLength(1);
