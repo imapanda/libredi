@@ -5,8 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"mime"
+	"net/http"
+	"time"
 
 	"github.com/imapanda/libredi/services/connectors/internal/intake"
+	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
 
 func mimeParams(contentType string) (string, map[string]string, error) {
@@ -41,8 +44,18 @@ func (a *APIIntake) Receive(ctx context.Context, u Upload) (string, error) {
 	}
 	id, err := a.Client.Record(ctx, file)
 	var refused *intake.StatusError
-	if errors.As(err, &refused) && refused.Permanent() {
+	switch {
+	case errors.As(err, &refused) && refused.StatusCode == http.StatusTooManyRequests:
+		// The partner's quota (#480): the hook answers 503, and the sweeper waits as told.
+		wait := refused.RetryAfter
+		if wait == 0 {
+			wait = time.Minute
+		}
+		return "", retry.After(err, wait)
+	case errors.As(err, &refused) && refused.Permanent():
 		return "", fmt.Errorf("%w: %w", ErrRejected, err)
+	case err != nil:
+		return "", retry.Later(err) // the intake unavailable: the hook answers 503, the sweeper stops
 	}
-	return id, err
+	return id, nil
 }
