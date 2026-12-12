@@ -537,4 +537,127 @@ describe.skipIf(TEST_DATABASE_URL === "")("the schema", () => {
       ),
     ).toBeNull();
   });
+
+  describe("the sealed secrets of the endpoints (#397)", () => {
+    // Shaped as a sealed value; the database checks the shape only, the services the sealing.
+    const sealed = (keyId: string, mark: string) =>
+      `lsec1.${keyId}.${mark.repeat(80)}.${mark.repeat(40)}`;
+    let endpoint: string;
+
+    beforeAll(async () => {
+      endpoint = String(
+        (
+          await client.query(
+            "INSERT INTO api.endpoints (environment_id, name, kind) VALUES ($1, 'sealed sftp', 'sftp-remote') RETURNING id",
+            [environment],
+          )
+        ).rows[0]?.id,
+      );
+    });
+
+    it("lets the api store a value and know it is set, never read it", async () => {
+      expect(
+        await as("libredi_api", "SELECT * FROM api.put_endpoint_secret($1, 'password', $2)", [
+          endpoint,
+          sealed("k1", "A"),
+        ]),
+      ).toBeNull();
+      expect(await as("libredi_api", "SELECT sealed FROM api.endpoint_secrets")).toBe("42501");
+      expect(
+        await as(
+          "libredi_api",
+          "INSERT INTO api.endpoint_secrets (endpoint_id, field, sealed) VALUES ($1, 'x', $2)",
+          [endpoint, sealed("k1", "A")],
+        ),
+      ).toBe("42501");
+      expect(await as("libredi_api", "UPDATE api.endpoint_secrets SET sealed = 'x'")).toBe("42501");
+      expect(
+        await as("libredi_api", "DELETE FROM api.endpoint_secrets WHERE field = 'password'"),
+      ).toBeNull();
+    });
+
+    it("refuses what is not a sealed value, or not a field", async () => {
+      const put = (field: string, value: string) =>
+        sqlState(() =>
+          client.query("SELECT * FROM api.put_endpoint_secret($1, $2, $3)", [
+            endpoint,
+            field,
+            value,
+          ]),
+        );
+      expect(await put("password", "a password in clear")).toBe("23514");
+      expect(await put("password", sealed("k1", "A").replace("lsec1", "lsec2"))).toBe("23514");
+      expect(await put("password", `lsec1.k1.${"A".repeat(79)}.${"B".repeat(40)}`)).toBe("23514");
+      expect(await put("Password", sealed("k1", "A"))).toBe("23514");
+      expect(await put("pass word", sealed("k1", "A"))).toBe("23514");
+    });
+
+    it("gives the connectors one value and the ones to rewrap, through their functions only", async () => {
+      await client.query("SELECT * FROM api.put_endpoint_secret($1, 'password', $2)", [
+        endpoint,
+        sealed("k1", "A"),
+      ]);
+      const before = (
+        await client.query("SELECT updated_at FROM api.endpoint_secrets WHERE endpoint_id = $1", [
+          endpoint,
+        ])
+      ).rows[0]?.updated_at;
+      expect(await as("libredi_connectors", "SELECT * FROM api.endpoint_secrets")).toBe("42501");
+      expect(
+        await as("libredi_worker", "SELECT connectors.endpoint_secret($1, 'password')", [endpoint]),
+      ).toBe("42501");
+      expect(
+        await as("libredi_api", "SELECT * FROM connectors.endpoint_secrets_to_rewrap('k2')"),
+      ).toBe("42501");
+
+      await client.query("BEGIN");
+      try {
+        await client.query("SET LOCAL ROLE libredi_connectors");
+        const one = await client.query(
+          "SELECT connectors.endpoint_secret($1, 'password') AS sealed",
+          [endpoint],
+        );
+        expect(one.rows[0]?.sealed).toBe(sealed("k1", "A"));
+        const none = await client.query(
+          "SELECT connectors.endpoint_secret($1, 'privateKey') AS sealed",
+          [endpoint],
+        );
+        expect(none.rows[0]?.sealed).toBeNull();
+        const old = await client.query("SELECT * FROM connectors.endpoint_secrets_to_rewrap('k2')");
+        expect(old.rows).toContainEqual({
+          endpoint_id: endpoint,
+          field: "password",
+          sealed: sealed("k1", "A"),
+        });
+        expect(
+          (await client.query("SELECT * FROM connectors.endpoint_secrets_to_rewrap('k1')")).rows,
+        ).toEqual([]);
+        // Compare and swap: a value changed meanwhile is kept.
+        const stale = await client.query(
+          "SELECT connectors.rewrap_endpoint_secret($1, 'password', $2, $3) AS done",
+          [endpoint, sealed("k1", "C"), sealed("k2", "B")],
+        );
+        expect(stale.rows[0]?.done).toBe(false);
+        const done = await client.query(
+          "SELECT connectors.rewrap_endpoint_secret($1, 'password', $2, $3) AS done",
+          [endpoint, sealed("k1", "A"), sealed("k2", "B")],
+        );
+        expect(done.rows[0]?.done).toBe(true);
+        expect(
+          (await client.query("SELECT * FROM connectors.endpoint_secrets_to_rewrap('k2')")).rows,
+        ).toEqual([]);
+      } finally {
+        await client.query("COMMIT");
+      }
+      const after = (
+        await client.query(
+          "SELECT key_id, updated_at FROM api.endpoint_secrets WHERE endpoint_id = $1",
+          [endpoint],
+        )
+      ).rows[0];
+      expect(after?.key_id).toBe("k2");
+      // A rewrap is not a change of the secret.
+      expect(after?.updated_at).toEqual(before);
+    });
+  });
 });

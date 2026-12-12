@@ -31,6 +31,9 @@ type Request struct {
 	Kind     string          `json:"kind"`
 	Settings json.RawMessage `json:"settings"`
 	Write    bool            `json:"write,omitempty"`
+	// EndpointID is the api's id of the endpoint tested, which the settings' stored secrets
+	// ({"stored": "<field>"}) belong to.
+	EndpointID string `json:"endpointId,omitempty"`
 }
 
 // Step is an EndpointTestStep of the contract.
@@ -89,6 +92,12 @@ type Tester struct {
 	// not configured yet. The service's own variables are always refused (forbiddenEnv).
 	AllowedEnvs        []string
 	AllowedEnvPrefixes []string
+	// Opener opens the stored secrets a request may use; nil refuses every request that has
+	// one. Endpoints maps the id of each endpoint of the connectors' configuration to its
+	// destination (DestinationsFrom): a stored secret is only used for a test of that
+	// destination.
+	Opener    Opener
+	Endpoints map[string]Destination
 }
 
 // run collects the steps of one test.
