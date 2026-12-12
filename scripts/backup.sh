@@ -56,8 +56,10 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+# Compose as the operator runs it, from the folder of the stack: .env gives it its files (the
+# published images of an installation, compose.override.yaml...) and its project.
 compose() {
-  docker compose --file "$repo/compose.yaml" "$@"
+  (cd "$repo" && docker compose "$@")
 }
 
 if [ -n "$plaintext" ]; then

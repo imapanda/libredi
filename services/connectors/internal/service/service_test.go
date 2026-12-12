@@ -236,8 +236,11 @@ func TestServiceReceivesAndDelivers(t *testing.T) {
 		t.Fatalf("drop folder: %q, %v", b, err)
 	}
 	hooksMu.Lock()
-	if len(hooks) != 1 || hooks[0] != "22222222-2222-4222-8222-222222222222" {
-		t.Fatalf("webhooks %v", hooks)
+	// The key of the delivery, not the message id (#424).
+	wantKey := deliveryKey(Delivery{MessageID: "22222222-2222-4222-8222-222222222222", Endpoint: "erp-hook",
+		FileName: "orders.edi", Ref: string(ref)})
+	if len(hooks) != 1 || hooks[0] != wantKey {
+		t.Fatalf("webhooks %v, want the key %s", hooks, wantKey)
 	}
 	hooksMu.Unlock()
 	dead := queue.Dead(DefaultQueue)
@@ -405,7 +408,7 @@ func TestSMTPEndpointSendsTheFileAsBodyOrAttachment(t *testing.T) {
 	d := Delivery{FileName: "[Libredi] Certificate expiring.txt", ContentType: "text/plain", Ref: string(alert), MessageID: "m1"}
 
 	m, err := s.mail(t.Context(), SMTPEndpoint{To: []string{"ops@libredi.test"}}, d)
-	if err != nil || len(m.Attachments) != 1 || m.Subject != d.FileName || m.MessageID != "m1@connectors.libredi" {
+	if err != nil || len(m.Attachments) != 1 || m.Subject != d.FileName || m.MessageID != deliveryKey(d)+"@connectors.libredi" {
 		t.Fatalf("attachment by default: %+v, %v", m, err)
 	}
 	inline := SMTPEndpoint{To: []string{"ops@libredi.test"}, Body: BodyInlineText}
@@ -480,7 +483,7 @@ func TestEndpointEnvsAreTheVariablesOfTheEndpoints(t *testing.T) {
 	}
 }
 
-const storedSFTP = `{"name":"acme","id":"12","kind":"sftp","push":{"dir":"/in"},
+const storedSFTP = `{"name":"acme","id":"12","kind":"sftp","environment":"test","push":{"dir":"/in"},
 	"sftp":{"host":"h.example","user":"u","password":{"stored":"password"},"hostKeyFingerprint":"SHA256:x"}}`
 
 func loadConfig(t *testing.T, body string) (*Config, error) {
@@ -585,9 +588,13 @@ func TestNewSecretStore(t *testing.T) {
 	stored, _ := loadConfig(t, `{"database":{"env":"DB"},"archiveDir":"/a","endpoints":[`+storedSFTP+`]}`)
 	plain, _ := loadConfig(t, `{"database":{"env":"DB"},"archiveDir":"/a","endpoints":[]}`)
 	noDB, _ := loadConfig(t, `{"archiveDir":"/a","endpoints":[]}`)
-	env := func(keys string) func(string) string {
+	env := func(keys string, public ...string) func(string) string {
 		return func(k string) string {
-			return map[string]string{"DB": "postgres://u@127.0.0.1:1/x", "LIBREDI_MASTER_KEYS": keys}[k]
+			values := map[string]string{"DB": "postgres://u@127.0.0.1:1/x", "LIBREDI_SEAL_PRIVATE_KEYS": keys}
+			if len(public) > 0 {
+				values["LIBREDI_SEAL_PUBLIC_KEY"] = public[0]
+			}
+			return values[k]
 		}
 	}
 	// No keyring, nothing stored: no store, and no error.
@@ -614,6 +621,20 @@ func TestNewSecretStore(t *testing.T) {
 		t.Fatalf("store: %v, %v", s, err)
 	}
 	closer()
+	// With the api's public key: it must be the current key's, checked at start-up.
+	ring, _ := secret.ParseKeyring(key)
+	if s, closer, err := NewSecretStore(t.Context(), stored, env(key, ring.PublicKey())); err != nil || s == nil {
+		t.Errorf("the matching public key: %v", err)
+	} else {
+		closer()
+	}
+	other := "k1:" + strings.Split(func() string {
+		r, _ := secret.ParseKeyring("k1:ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=")
+		return r.PublicKey()
+	}(), ":")[1]
+	if _, _, err := NewSecretStore(t.Context(), stored, env(key, other)); err == nil || !strings.Contains(err.Error(), "seal-public-key") {
+		t.Errorf("another public key: %v", err)
+	}
 }
 
 // The configuration of the E2E (e2e/connectors.json), with the sweeper of #421, is valid.
