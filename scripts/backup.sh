@@ -1,7 +1,7 @@
 #!/bin/sh
 # Backs up what Libredi keeps: the PostgreSQL database of the Compose stack, its roles, the state of
 # the SFTP gateway when the stack has one (its database and its host keys), the configuration folder
-# that the worker and the connectors run on (flows, endpoints, registries, alert settings) and, when
+# that the connectors and the worker run on (endpoints, registries, alert settings) and, when
 # given, the folder of a filesystem archive. Everything is encrypted with age
 # (https://age-encryption.org) to public keys: the machine that backs up cannot read its backups,
 # only the holder of a private key can. Writes a new folder; never overwrites one.
@@ -69,8 +69,10 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+# Compose as the operator runs it, from the folder of the stack: .env gives it its files (the
+# published images of an installation, compose.override.yaml...) and its project.
 compose() {
-  docker compose --file "$repo/compose.yaml" "$@"
+  (cd "$repo" && docker compose "$@")
 }
 
 if [ -n "$plaintext" ]; then
@@ -224,8 +226,9 @@ if [ -n "$archive" ]; then
   fi
 fi
 
-# The configuration folder, as files: the worker runs the flows of flows/, the connectors the
-# endpoints of connectors/ (the database does not have them). secrets/ and alertmanager/ hold
+# The configuration folder, as files: the connectors run the endpoints of connectors/, the worker
+# reads the registries of registries/ and the alert settings of alerts/ (the database does not have
+# them). secrets/ and alertmanager/ hold
 # passwords and keys: kept apart with .env unless --config-secrets. Every file must be readable, or
 # the backup stops: run it as LIBREDI_UID, who owns the folder, or as root.
 config_line="none"

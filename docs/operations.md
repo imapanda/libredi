@@ -38,7 +38,7 @@ One command, which changes nothing, for what needs a person now. For each part, 
 | Services | A service of the stack is not started, or a replica is not running and healthy; `migrate` did not exit 0 |
 | Database | PostgreSQL does not answer, or no migration was applied |
 | Queues | A job that can be taken has waited more than 10 minutes (one that waits for its retry does not count), or a dead letter waits |
-| Messages | A message is `failed`, or has been in a step for more than an hour, by environment |
+| Messages | A message is `failed` and was not replayed, or has been in a step for more than an hour, by environment |
 | Scheduler | A schedule of the worker (the alert sweeps) is 5 minutes late: no in-app alert goes out |
 | Alerts | With `compose.monitoring.yaml` (`docs/monitoring.md`): an alert of Prometheus fires (the watchdog apart) |
 | Backups | No backup in 26 hours, or no check of one in 8 days, from the figures that `backup.sh` and `verify-backup.sh` write with `--metrics` (`LIBREDI_METRICS_PATH`, `./data/metrics` by default), or the newest folder of `--backups` |
@@ -343,8 +343,9 @@ docker compose exec postgres psql -U libredi -d libredi -v ON_ERROR_STOP=1 -c "B
 
 What a delivery sent twice does depends on the endpoint:
 
-- **A webhook**: the message id is the idempotency key of the call, so an ERP that checks it
-  imports the file once.
+- **A webhook**: the call carries a key of the delivery as `Idempotency-Key` (the SHA-256 of the
+  message id, the endpoint, the file name and the file's SHA-256), so an ERP that checks it
+  imports the file once. Two files of one message have two keys.
 - **A drop folder or an SFTP server**: there is no key. The connector compares by SHA-256: a file
   already there with the same content counts as delivered, and a different file under the same
   name is refused (`CONFLICT`) rather than overwritten.
