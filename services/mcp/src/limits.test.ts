@@ -7,6 +7,7 @@ import {
   bound,
   clientAddress,
   createMcpHttpServer,
+  KNOWN_CHECKS_AT_ONCE,
   MAX_ENTRIES,
   REFUSALS_PER_MINUTE,
   REFUSED_TOKEN_MS,
@@ -326,6 +327,51 @@ describe("a client that leaves during its answer", () => {
       await new Promise((resolve) => setTimeout(resolve, 400));
       expect((await post(GOOD, "198.51.100.4")).status).toBe(200);
       expect((await fetch(`${base}/healthz`)).status).toBe(200);
+    } finally {
+      await close();
+    }
+  });
+});
+
+describe("tokens the server can tell apart before asking the api", () => {
+  it("refuses what has not the form of a token, without asking the api or counting it", async () => {
+    const api = fakeApi();
+    const { post, close } = await serve(api.fetch);
+    try {
+      for (let n = 0; n < 3 * REFUSALS_PER_MINUTE; n++) {
+        expect((await post(`not-a-token-${n}`, "203.0.113.7")).status).toBe(401);
+      }
+      expect(api.calls).toHaveLength(0);
+      // The address is not limited by them: an unknown, real token is still checked.
+      expect((await post(GOOD, "203.0.113.7")).status).toBe(200);
+    } finally {
+      await close();
+    }
+  });
+
+  it("bounds the checks of a known token at once too: it may have been revoked since", async () => {
+    let revoked = false;
+    const api = fakeApi((token) =>
+      token === GOOD && revoked
+        ? Response.json(
+            { type: "about:blank", title: "Unauthorized", status: 401 },
+            { status: 401 },
+          )
+        : undefined,
+    );
+    const slow = (async (input: string | URL | Request, init?: RequestInit) => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      return api.fetch(input, init);
+    }) as typeof globalThis.fetch;
+    const { post, close } = await serve(slow);
+    try {
+      expect((await post(GOOD, "203.0.113.7")).status).toBe(200);
+      revoked = true;
+      const burst = await Promise.all(
+        Array.from({ length: KNOWN_CHECKS_AT_ONCE + 20 }, () => post(GOOD, "203.0.113.7")),
+      );
+      expect(api.calls.length).toBeLessThanOrEqual(KNOWN_CHECKS_AT_ONCE + 1);
+      expect(burst.filter((answer) => answer.status === 429)).toHaveLength(20);
     } finally {
       await close();
     }

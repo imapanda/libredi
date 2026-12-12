@@ -136,7 +136,11 @@ export const REFUSED_TOKEN_MS = 30_000;
  * the refused tokens of others behind it (one office, one NAT). The api still checks it on every
  * call, so a token revoked meanwhile gets nothing from it.
  */
-export const VALID_TOKEN_MS = 10 * 60_000;
+export const VALID_TOKEN_MS = 60 * 60_000;
+/** Checks of known tokens of one address waiting for the api at once. */
+export const KNOWN_CHECKS_AT_ONCE = 100;
+/** What an API token looks like (services/api/src/auth/tokens.ts): anything else is none. */
+const TOKEN_FORM = /^libredi_[0-9a-f]{16}_[A-Za-z0-9_-]{43}$/;
 export const REFUSALS_PER_MINUTE = 20;
 const MINUTE_MS = 60_000;
 /**
@@ -161,6 +165,8 @@ class Refusals {
   readonly #addresses = new Map<string, { count: number; since: number }>();
   /** Checks of tokens not known to be valid, waiting for the api, per address. */
   readonly #pending = new Map<string, number>();
+  /** Checks of known tokens, waiting for the api, per address. */
+  readonly #pendingKnown = new Map<string, number>();
   /** Tokens the api accepted lately, until when they are known: they pass a limited address. */
   readonly #valid = new Map<string, number>();
 
@@ -188,21 +194,28 @@ class Refusals {
    * false, and nothing is started. So no more than REFUSALS_PER_MINUTE unknown tokens of an address
    * reach the api in a minute, however many are sent at once. Each started check is ended by `end`.
    */
-  begin(address: string, now: number): boolean {
+  begin(address: string, now: number, known: boolean): boolean {
     const key = addressKey(address);
-    const pending = this.#pending.get(key) ?? 0;
-    const seen = this.#addresses.get(key);
-    const refused = seen !== undefined && now - seen.since < MINUTE_MS ? seen.count : 0;
-    if (refused + pending >= REFUSALS_PER_MINUTE) return false;
-    this.#pending.set(key, pending + 1);
+    const table = known ? this.#pendingKnown : this.#pending;
+    const pending = table.get(key) ?? 0;
+    if (known) {
+      // A known token may be revoked since: its checks are bounded too, more loosely.
+      if (pending >= KNOWN_CHECKS_AT_ONCE) return false;
+    } else {
+      const seen = this.#addresses.get(key);
+      const refused = seen !== undefined && now - seen.since < MINUTE_MS ? seen.count : 0;
+      if (refused + pending >= REFUSALS_PER_MINUTE) return false;
+    }
+    table.set(key, pending + 1);
     return true;
   }
 
-  end(address: string): void {
+  end(address: string, known: boolean): void {
     const key = addressKey(address);
-    const pending = (this.#pending.get(key) ?? 1) - 1;
-    if (pending <= 0) this.#pending.delete(key);
-    else this.#pending.set(key, pending);
+    const table = known ? this.#pendingKnown : this.#pending;
+    const pending = (table.get(key) ?? 1) - 1;
+    if (pending <= 0) table.delete(key);
+    else table.set(key, pending);
   }
 
   /** Whether the api refused this token a moment ago. */
@@ -327,8 +340,12 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
     // Neither the report nor the answer may fail in turn: the server goes on whoever embeds it.
     try {
       // A client that left before its answer ended is no failure of the server.
+      const code = (error as { code?: unknown; name?: unknown }).code;
       const left =
-        response.destroyed && (error as { code?: unknown }).code === "ERR_STREAM_PREMATURE_CLOSE";
+        response.destroyed &&
+        (code === "ERR_STREAM_PREMATURE_CLOSE" ||
+          code === "ABORT_ERR" ||
+          (error as { name?: unknown }).name === "AbortError");
       if (!left) options.onError?.(error);
     } catch {
       // A log that cannot be written loses this line only.
@@ -428,6 +445,11 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
         problem(429, "Too Many Requests", `${why} Retry in ${seconds} seconds.`),
         { "content-type": "application/problem+json", "retry-after": String(seconds) },
       );
+    // Not even the form of a token: refused here, neither asked to the api nor counted.
+    if (!TOKEN_FORM.test(token)) {
+      unauthorized();
+      return;
+    }
     // A token the api accepted lately passes, whatever others sent from the same address.
     const known = refusals.known(token, now());
     const wait = known ? 0 : refusals.wait(address, now());
@@ -442,10 +464,13 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
     }
     // Checks of unknown tokens from one address wait for the api a few at a time: a burst sent at
     // once cannot all pass before the first refusal is counted.
-    if (!known && !refusals.begin(address, now())) {
+    if (!refusals.begin(address, now(), known)) {
       limited(1, "Too many tokens from this address are being checked.");
       return;
     }
+    // A client that leaves stops the work done for it: the check of its token first.
+    const left = new AbortController();
+    response.once("close", () => left.abort());
     // The answer's Retry-After, when the api limits this client: passed on with the 429.
     const seen: { retryAfter: string | null } = { retryAfter: null };
     try {
@@ -453,7 +478,7 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
         baseUrl: options.apiUrl,
         token,
         fetch: async (input, init) => {
-          const answer = await fromClient(address)(input, init);
+          const answer = await fromClient(address)(input, { ...init, signal: left.signal });
           seen.retryAfter = answer.headers.get("retry-after");
           return answer;
         },
@@ -484,7 +509,7 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
       }
       return;
     } finally {
-      if (!known) refusals.end(address);
+      refusals.end(address, known);
     }
 
     const body = request.method === "POST" ? await readBody(request) : undefined;
@@ -499,9 +524,7 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
       if (typeof value === "string") headers.set(name, value);
       else if (Array.isArray(value)) headers.set(name, value.join(", "));
     }
-    // A client that leaves stops the work done for it, and the relay of its answer.
-    const left = new AbortController();
-    response.once("close", () => left.abort());
+    // ... and then the tools, and the relay of its answer.
     const answer = await handler.fetch(
       new Request(`http://mcp${request.url ?? "/"}`, {
         method: request.method ?? "GET",

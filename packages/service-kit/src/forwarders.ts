@@ -19,6 +19,9 @@ export const FORWARDERS_VARIABLE = "LIBREDI_TRUSTED_FORWARDERS";
 /** How often the names are resolved again: a container that restarts has a new address. */
 export const FORWARDERS_REFRESH_MS = 15_000;
 
+/** How long an address a name gave is still believed once the name no longer gives it. */
+export const FORWARDERS_GRACE_MS = 60_000;
+
 const plain = (address: string) => address.replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/, "");
 
 /** The private networks and this host: who forwards when the variable is not set. */
@@ -56,6 +59,7 @@ export function trustedForwarders(
   options: {
     readonly lookup?: (name: string) => Promise<readonly string[]>;
     readonly refreshMs?: number;
+    readonly now?: () => number;
   } = {},
 ): Forwarders {
   const entries = (value ?? "")
@@ -85,17 +89,33 @@ export function trustedForwarders(
     options.lookup ??
     (async (name: string) =>
       (await dnsLookup(name, { all: true })).map((found) => plain(found.address)));
-  let resolved = new Set<string>();
+  const now = options.now ?? Date.now;
+  // Each address a name gave, and until when it is believed: a lookup that fails (a resolver that
+  // hiccups) keeps the last ones for FORWARDERS_GRACE_MS, rather than counting every client as the
+  // proxy's address meanwhile.
+  const resolved = new Map<string, number>();
+  let refreshing = false;
+  let lastRefresh = Number.NEGATIVE_INFINITY;
   const refresh = async () => {
-    const next = new Set<string>();
-    for (const name of names) {
-      try {
-        for (const address of await lookup(name)) next.add(plain(address));
-      } catch {
-        // Not there now (a profile that is off, a container that restarts): trusted when it is.
+    if (refreshing) return;
+    refreshing = true;
+    lastRefresh = now();
+    try {
+      for (const name of names) {
+        try {
+          for (const address of await lookup(name)) {
+            resolved.set(plain(address), now() + (options.refreshMs ?? FORWARDERS_REFRESH_MS) * 2);
+          }
+        } catch {
+          // Not there now (a profile that is off, a container that restarts): trusted when it is.
+        }
       }
+      for (const [address, until] of resolved) {
+        if (until + FORWARDERS_GRACE_MS <= now()) resolved.delete(address);
+      }
+    } finally {
+      refreshing = false;
     }
-    resolved = next;
   };
   let timer: NodeJS.Timeout | undefined;
   if (names.length > 0) {
@@ -103,10 +123,17 @@ export function trustedForwarders(
     timer = setInterval(() => void refresh(), options.refreshMs ?? FORWARDERS_REFRESH_MS);
     timer.unref();
   }
+  const ranges = privateRanges();
   return {
     trusts: (address) => {
       const peer = plain(address);
-      return resolved.has(peer) || contains(fixed, peer);
+      if (resolved.has(peer) || contains(fixed, peer)) return true;
+      // A private peer not believed may be a forwarder that just started or restarted: the names
+      // are resolved again at once, at most once a second, for its next request.
+      if (names.length > 0 && contains(ranges, peer) && now() - lastRefresh >= 1_000) {
+        void refresh();
+      }
+      return false;
     },
     close: () => clearInterval(timer),
   };
