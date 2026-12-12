@@ -182,6 +182,26 @@ export const ISSUE_CATALOGUE = {
     hint: "Every UNB is closed by UNZ, every UNG by UNE and every UNH by UNT. Add the missing segment, or check that the file was not cut off.",
     example: { expected: "UNT" },
   },
+  EMPTY_INTERCHANGE: {
+    layer: "envelope",
+    severity: "error",
+    title: "An interchange holds no message",
+    meaning:
+      "An interchange holds no message and no group between its UNB and UNZ: what ISO 9735 calls a lower level that is empty. The position is its UNZ.",
+    message: "The interchange holds no message and no group.",
+    hint: "Send an interchange only with the messages it carries; a test of the link is sent with a message too.",
+    example: {},
+  },
+  EMPTY_GROUP: {
+    layer: "envelope",
+    severity: "error",
+    title: "A group holds no message",
+    meaning:
+      "A group holds no message between its UNG and UNE: what ISO 9735 calls a lower level that is empty. The position is its UNE.",
+    message: "The group holds no message.",
+    hint: "Send a group only with the messages it carries, or leave the group out.",
+    example: {},
+  },
   UNEXPECTED_SEGMENT: {
     layer: "envelope",
     severity: "error",

@@ -57,6 +57,9 @@ export const CONTRL_ERROR_CODES: Readonly<Partial<Record<IssueCode, string>>> = 
   UNT_COUNT_MISMATCH: "29",
   UNE_COUNT_MISMATCH: "29",
   UNZ_COUNT_MISMATCH: "29",
+  // Lower level empty: an interchange or a group without messages (ISO 9735, 0085).
+  EMPTY_INTERCHANGE: "32",
+  EMPTY_GROUP: "32",
   UNSUPPORTED_SYNTAX_VERSION: "2",
   UNSUPPORTED_CHARSET: "2",
   MISSING_MANDATORY_ELEMENT: "13",
@@ -103,6 +106,12 @@ export interface ContrlOptions {
    * messages. Default false.
    */
   readonly rejected?: boolean;
+  /**
+   * With `rejected`: the syntax error code (0085) of a message that the receiver refuses though
+   * its syntax is right, such as 17 (no agreement) for a message of a type it does not take. That
+   * message gets a UCM of its own with the code; null for one it does not refuse.
+   */
+  readonly refusedMessage?: (message: MessageSummary) => string | null;
 }
 
 /** How the interchange was received: accepted whole, in part, or rejected. */
@@ -205,12 +214,25 @@ function codeOf(note: ErrorNote): string {
   return CONTRL_ERROR_CODES[note.code] ?? DEFAULT_CONTRL_ERROR_CODE;
 }
 
-/** The UCM of a message, and the UCS and UCD after it when the error is in its body. */
-function messageSegments(summary: MessageSummary, echo: (value: string) => string): SegmentData[] {
+/**
+ * The UCM of a message, and the UCS and UCD after it when the error is in its body. `refused`: the
+ * code of a receiver's refusal of a message whose syntax is right.
+ */
+function messageSegments(
+  summary: MessageSummary,
+  echo: (value: string) => string,
+  refused: string | null = null,
+): SegmentData[] {
   const head: ElementData[] = [echo(summary.reference), summary.identifier.slice(0, 4).map(echo)];
   const bad = summary.errorCount > 0 ? summary.firstError : null;
   if (bad === null) {
-    return [{ tag: "UCM", elements: [...head, ACTION.accepted] }];
+    return [
+      {
+        tag: "UCM",
+        elements:
+          refused === null ? [...head, ACTION.accepted] : [...head, ACTION.rejected, refused],
+      },
+    ];
   }
   const inBody = bad.tag !== null && !SERVICE_TAGS.has(bad.tag);
   if (!inBody) {
@@ -303,12 +325,14 @@ export function contrlData(
   };
   // Each message, unless the interchange itself is at fault; of a rejected interchange, only the
   // messages at fault, which say why.
+  const refusal = (m: MessageSummary) =>
+    options.rejected === true ? (options.refusedMessage?.(m) ?? null) : null;
   const messages =
     summary.errorCount > 0
       ? []
       : summary.messages
-          .filter((m) => outcome !== "rejected" || m.errorCount > 0)
-          .flatMap((m) => messageSegments(m, echo));
+          .filter((m) => outcome !== "rejected" || m.errorCount > 0 || refusal(m) !== null)
+          .flatMap((m) => messageSegments(m, echo, refusal(m)));
   const body: SegmentData[] = [
     {
       tag: "UNH",

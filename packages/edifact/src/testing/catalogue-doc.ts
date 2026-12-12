@@ -127,15 +127,16 @@ before anything else.
 
 **The file holds more messages than the worker processes in one file.** Severity: error.
 
-The worker processes at most 10,000 messages in a file: each is a document that the jobs of the
-file map, render and record within their time limit. It counts the messages of a file one at a
-time, as it reads them, and refuses one with more before it checks or summarises them; the senders
-of its interchanges are still checked first (\`SENDER_NOT_PARTNER\`). It sends no acknowledgement
-(CONTRL) for the file. The size of a file of fewer messages does not matter, up to what the intake
-takes.
+The worker processes at most 10,000 interchanges, groups and messages together in a file: each
+message is a document that the jobs of the file map, render and record within their time limit,
+and each interchange gets its own acknowledgement. It counts them one at a time, as it reads them,
+and refuses a file with more before it checks or summarises it; the senders of its interchanges
+are still checked first (\`SENDER_NOT_PARTNER\`). It sends no acknowledgement (CONTRL) for the
+file. The size of a file of fewer does not matter, up to what the intake takes.
 
-Message: The file holds more than 10000 messages, the most the worker processes in one file: it
-is not processed, and gets no acknowledgement. Ask the partner to send them in several files.
+Message: The file holds more than 10000 interchanges, groups and messages together, the most the
+worker processes in one file: it is not processed, and gets no acknowledgement. Ask the partner to
+send them in several files.
 
 What to do: Ask the partner to send its messages in several files, then tell the partner that this
 one was not processed.

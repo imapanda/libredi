@@ -174,6 +174,29 @@ Message: The UNT segment is missing.
 What to do: Every UNB is closed by UNZ, every UNG by UNE and every UNH by UNT. Add the missing
 segment, or check that the file was not cut off.
 
+#### `EMPTY_INTERCHANGE`
+
+**An interchange holds no message.** Severity: error.
+
+An interchange holds no message and no group between its UNB and UNZ: what ISO 9735 calls a lower
+level that is empty. The position is its UNZ.
+
+Message: The interchange holds no message and no group.
+
+What to do: Send an interchange only with the messages it carries; a test of the link is sent with
+a message too.
+
+#### `EMPTY_GROUP`
+
+**A group holds no message.** Severity: error.
+
+A group holds no message between its UNG and UNE: what ISO 9735 calls a lower level that is empty.
+The position is its UNE.
+
+Message: The group holds no message.
+
+What to do: Send a group only with the messages it carries, or leave the group out.
+
 #### `UNEXPECTED_SEGMENT`
 
 **A segment is where no segment can be.** Severity: error.
@@ -462,15 +485,16 @@ before anything else.
 
 **The file holds more messages than the worker processes in one file.** Severity: error.
 
-The worker processes at most 10,000 messages in a file: each is a document that the jobs of the
-file map, render and record within their time limit. It counts the messages of a file one at a
-time, as it reads them, and refuses one with more before it checks or summarises them; the senders
-of its interchanges are still checked first (`SENDER_NOT_PARTNER`). It sends no acknowledgement
-(CONTRL) for the file. The size of a file of fewer messages does not matter, up to what the intake
-takes.
+The worker processes at most 10,000 interchanges, groups and messages together in a file: each
+message is a document that the jobs of the file map, render and record within their time limit,
+and each interchange gets its own acknowledgement. It counts them one at a time, as it reads them,
+and refuses a file with more before it checks or summarises it; the senders of its interchanges
+are still checked first (`SENDER_NOT_PARTNER`). It sends no acknowledgement (CONTRL) for the
+file. The size of a file of fewer does not matter, up to what the intake takes.
 
-Message: The file holds more than 10000 messages, the most the worker processes in one file: it
-is not processed, and gets no acknowledgement. Ask the partner to send them in several files.
+Message: The file holds more than 10000 interchanges, groups and messages together, the most the
+worker processes in one file: it is not processed, and gets no acknowledgement. Ask the partner to
+send them in several files.
 
 What to do: Ask the partner to send its messages in several files, then tell the partner that this
 one was not processed.

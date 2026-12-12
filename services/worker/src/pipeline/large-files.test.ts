@@ -24,6 +24,8 @@ const order = (n: number | string) =>
   `UNH+${n}+ORDERS:D:01B:UN'BGM+220+PO-${n}+9'DTM+137:20301015:102'` +
   `NAD+BY+9520000000011::9'NAD+SU+9520000000035::9'LIN+1++9520000010010:EN'` +
   `QTY+21:10:PCE'UNS+S'CNT+2:1'UNT+10+${n}'`;
+/** An interchange without a message, `#` for its reference. */
+const EMPTY = "UNB+UNOA:3+9520000000011:14+9520000000035:14+301015:0830+R#++++1'UNZ+0+R#'";
 const interchange = (count: number) =>
   new TextEncoder().encode(
     `${HEADER}${Array.from({ length: count }, (_x, i) => order(i + 1)).join("")}UNZ+${count}+IC000112'`,
@@ -86,12 +88,13 @@ async function parse(bytes: Uint8Array, sender = "9520000000011") {
 }
 
 describe("an inbound file of many messages", () => {
-  it("is processed up to the most messages of a file, and fails past it, read no further", async () => {
-    expect(await parse(interchange(3))).toEqual([
+  it("is processed up to the most parts of a file, and fails past it, read no further", async () => {
+    // Its interchange and its messages count together: 1 and 2 are 3, the most here.
+    expect(await parse(interchange(2))).toEqual([
       ["parsed", null],
       ["validated", null],
     ]);
-    expect(await parse(interchange(4))).toEqual([["failed", "TOO_MANY_MESSAGES"]]);
+    expect(await parse(interchange(3))).toEqual([["failed", "TOO_MANY_MESSAGES"]]);
   });
 
   it("is refused for its sender first, when it is not the partner's", async () => {
@@ -105,7 +108,7 @@ describe("an inbound file of many messages", () => {
    * limited to 128 MiB: a step that kept a record or a tree of every message would run out of
    * memory and end it. The file itself is outside the heap.
    */
-  async function inSmallHeap(count: number) {
+  async function inSmallHeap(count: number, empty = false) {
     const script = `
       import { randomUUID } from "node:crypto";
       import { corpusRegistries } from "@libredi/edifact/testing/corpus-registry";
@@ -115,12 +118,22 @@ describe("an inbound file of many messages", () => {
       const count = ${count};
       const encoder = new TextEncoder();
       const bytes = new Uint8Array(count * 200);
-      let at = encoder.encodeInto(${JSON.stringify(HEADER)}, bytes).written;
-      for (let n = 1; n <= count; n++) {
-        const text = ${JSON.stringify(order("#"))}.replaceAll("#", String(n));
-        at += encoder.encodeInto(text, bytes.subarray(at)).written;
+      let at = 0;
+      if (${empty}) {
+        // As many interchanges, each without a message.
+        at += encoder.encodeInto("UNA:+.? '", bytes).written;
+        for (let n = 1; n <= count; n++) {
+          const text = ${JSON.stringify(EMPTY)}.replaceAll("#", String(n));
+          at += encoder.encodeInto(text, bytes.subarray(at)).written;
+        }
+      } else {
+        at += encoder.encodeInto(${JSON.stringify(HEADER)}, bytes).written;
+        for (let n = 1; n <= count; n++) {
+          const text = ${JSON.stringify(order("#"))}.replaceAll("#", String(n));
+          at += encoder.encodeInto(text, bytes.subarray(at)).written;
+        }
+        at += encoder.encodeInto("UNZ+" + count + "+IC000112'", bytes.subarray(at)).written;
       }
-      at += encoder.encodeInto("UNZ+" + count + "+IC000112'", bytes.subarray(at)).written;
       const archive = new MemoryArchive();
       const store = new MemoryMessageStore();
       store.identifiers.set("1", [{ qualifier: "14", value: "9520000000011" }]);
@@ -173,8 +186,15 @@ describe("an inbound file of many messages", () => {
     expect(result.transitions).toEqual([["failed", "TOO_MANY_MESSAGES"]]);
   }, 60_000);
 
-  it("of exactly the most messages is processed within a heap of 128 MiB", async () => {
-    const result = await inSmallHeap(10_000);
+  it("of 600,000 interchanges without a message (45 MB) fails within a heap of 128 MiB", async () => {
+    const result = await inSmallHeap(600_000, true);
+    expect(result.bytes).toBeGreaterThan(40_000_000);
+    expect(result.transitions).toEqual([["failed", "TOO_MANY_MESSAGES"]]);
+  }, 60_000);
+
+  it("of exactly the most parts is processed within a heap of 128 MiB", async () => {
+    // Its interchange and 9,999 orders: 10,000.
+    const result = await inSmallHeap(9_999);
     expect(result.transitions).toEqual([
       ["parsed", null],
       ["validated", null],
