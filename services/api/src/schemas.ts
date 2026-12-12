@@ -35,9 +35,20 @@ export const ApiToken = z.strictObject({
   createdAt: DateTime,
   expiresAt: DateTime.nullable(),
   revokedAt: DateTime.nullable(),
+  retiresAt: DateTime.nullable(),
 });
 
 export const ApiTokenList = z.strictObject({ items: z.array(ApiToken) });
+
+export const TokenRotation = z.strictObject({
+  graceHours: z.int().min(0).max(168).optional(),
+  expiresInDays: z.int().min(1).max(3650).optional(),
+});
+export const RotatedApiToken = z.strictObject({
+  token: ApiToken,
+  secret: z.string(),
+  retiring: ApiToken,
+});
 
 export const NewApiToken = z.strictObject({
   name: z.string().min(1).max(100),
@@ -121,6 +132,13 @@ const MessageError = z.strictObject({
   issueCount: z.int().min(0).nullable(),
 });
 
+export const MappingVersionRef = z.strictObject({
+  versionId: z.string(),
+  mappingId: z.string(),
+  name: z.string(),
+  version: z.int().min(1),
+});
+
 export const MessageTransition = z.strictObject({
   from: MessageState,
   to: MessageState,
@@ -128,7 +146,14 @@ export const MessageTransition = z.strictObject({
   component: z.string(),
   flowId: z.string().nullable(),
   mappingVersions: z.array(z.string()),
+  mappings: z.array(MappingVersionRef),
   error: z.strictObject({ code: z.string(), message: z.string() }).nullable(),
+});
+
+export const MessageProcessing = z.strictObject({
+  flow: z.strictObject({ id: z.string(), name: z.string().nullable() }).nullable(),
+  mappings: z.array(MappingVersionRef),
+  at: DateTime,
 });
 
 const ArchivedObject = z.strictObject({ sha256: Sha256, size: z.int().min(0) });
@@ -152,6 +177,7 @@ export const MessageOutputFile = z.strictObject({
 export const MessageOutput = z.strictObject({
   version: z.int().min(1),
   createdAt: DateTime,
+  mappings: z.array(MappingVersionRef),
   files: z.array(MessageOutputFile),
 });
 
@@ -168,6 +194,8 @@ export const MessageHistory = z.strictObject({
   documents: z.array(MessageDocument),
   outputs: z.array(MessageOutput),
   replays: z.array(MessageReplayLink),
+  processedWith: MessageProcessing.nullable(),
+  replayedWith: z.array(MappingVersionRef).nullable(),
 });
 
 const EnvironmentKey = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/);
@@ -241,6 +269,22 @@ export const EndpointUpdate = z.strictObject({
   name: Name.optional(),
   settings: JsonObject.optional(),
   enabled: z.boolean().optional(),
+});
+export const EndpointSecret = z.strictObject({
+  field: z.string(),
+  keyId: z.string(),
+  updatedAt: DateTime,
+});
+export const EndpointSecretList = list(EndpointSecret);
+export const NewEndpointSecret = z.strictObject({
+  value: z
+    .string()
+    .min(1)
+    .max(16_384)
+    // What is sealed is the UTF-8 bytes, and what is stored is bounded.
+    .refine((value) => Buffer.byteLength(value, "utf8") <= 16_384, {
+      message: "The secret is longer than 16384 bytes in UTF-8.",
+    }),
 });
 
 export const Mapping = z.strictObject({
@@ -466,11 +510,14 @@ export const MappingRunResult = z.strictObject({
 export const AuditAction = z.enum([
   "token.create",
   "token.revoke",
+  "token.rotate",
   "partner.create",
   "partner.update",
   "endpoint.create",
   "endpoint.update",
   "endpoint.test",
+  "endpoint-secret.set",
+  "endpoint-secret.delete",
   "mapping.create",
   "mapping.run",
   "mapping-version.create",
@@ -482,6 +529,7 @@ export const AuditAction = z.enum([
   "sample.validate",
   "mcp.call",
   "message.replay",
+  "message.receive",
 ]);
 export const AuditVia = z.enum(["api", "console", "mcp"]);
 export const AuditEntry = z.strictObject({
@@ -533,6 +581,8 @@ export const COMPONENTS = {
   ApiTokenList,
   NewApiToken,
   CreatedApiToken,
+  TokenRotation,
+  RotatedApiToken,
   Message,
   MessageList,
   MessageErrorIssue,
@@ -555,6 +605,9 @@ export const COMPONENTS = {
   EndpointList,
   NewEndpoint,
   EndpointUpdate,
+  EndpointSecret,
+  EndpointSecretList,
+  NewEndpointSecret,
   Mapping,
   MappingList,
   NewMapping,

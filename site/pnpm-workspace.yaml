@@ -2,6 +2,11 @@
 # installing the code (in every CI job) does not install Astro. Same supply-chain rules as the root.
 packages: []
 
+# Security fix through a transitive dependency (Dependabot alert), until the packages that pull
+# css-what in move to the fixed version themselves.
+overrides:
+  css-what: 8.1.0
+
 minimumReleaseAge: 10080
 engineStrict: true
 savePrefix: ""

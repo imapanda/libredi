@@ -3,13 +3,17 @@ import {
   buildInterchange,
   correlate,
   DocumentError,
+  type InterchangeSummary,
   type Message,
+  ParseError,
   parseInterchanges,
+  parseMessages,
   readContrl,
   readMessage,
   type SentInterchange,
   SerializeError,
   serializeData,
+  TokenizeError,
   type ValidationIssue,
   validate,
 } from "@libredi/edifact";
@@ -31,12 +35,14 @@ import {
   type Archive,
   type DocumentRecord,
   type Flow,
+  FlowNotConfigured,
   type Flows,
   type InboundFlow,
   MappingFailed,
   type MessageStore,
   type OutboundFlow,
   type OutputFile,
+  type PartnerIdentifier,
   type References,
   type StoredMessage,
   type Translator,
@@ -95,6 +101,20 @@ export interface PipelineDependencies {
   readonly chainSteps?: boolean;
 }
 
+/** The id of a row of api.mapping_versions. */
+const VERSION_ID = /^[1-9][0-9]{0,18}$/;
+
+/**
+ * The mapping versions of a flow as a message's history records them: the ids of
+ * api.mapping_versions, or `name@version` for a flow that is not stored (the tests' flows).
+ */
+const versionsOf = (flow: Flow): string[] =>
+  flow.mappings.map((m) => m.versionId ?? `${m.name}@${m.version}`);
+
+/** The versions the map step gave the render job: those that made the output. */
+const mappedWith = (job: Job): readonly string[] | undefined =>
+  job.payload["mappingVersionIds"] as string[] | undefined;
+
 /** A date and time as the envelope settings take it: `2030-10-16T09:00`, in UTC. */
 const preparedAt = (date: Date) => date.toISOString().slice(0, 16);
 
@@ -115,6 +135,31 @@ function messagesOf(bytes: Uint8Array): Message[] {
     ),
   );
 }
+
+/**
+ * The senders (UNB, identification and qualifier) of the CONTRL messages of a file, read as
+ * readContrl reads them: a damaged file does not throw, and gives the senders read before the
+ * damage. A CONTRL outside any interchange has an empty sender.
+ */
+function contrlSenders(bytes: Uint8Array): PartnerIdentifier[] {
+  const senders: PartnerIdentifier[] = [];
+  try {
+    for (const message of parseMessages(bytes)) {
+      if (message.unh.text(2, 1) !== "CONTRL") continue;
+      const unb = message.interchange.unb;
+      senders.push({ value: unb?.text(2, 1) ?? "", qualifier: unb?.text(2, 2) ?? "" });
+    }
+  } catch (error) {
+    if (!(error instanceof TokenizeError || error instanceof ParseError)) throw error;
+  }
+  return senders;
+}
+
+/** A sender as the console shows it: `value:qualifier`, or `(missing)`. */
+const senderText = (sender: PartnerIdentifier): string =>
+  sender.value === ""
+    ? "(missing)"
+    : `${sender.value}${sender.qualifier === "" ? "" : `:${sender.qualifier}`}`;
 
 /** Whether a file holds CONTRL messages: its first message is one. A file that cannot be read is not. */
 function isContrl(bytes: Uint8Array): boolean {
@@ -207,16 +252,44 @@ export function createPipeline(dependencies: PipelineDependencies) {
     await sendJob(client, pipelineJobs, MESSAGES_QUEUE, job);
   };
 
-  async function load(
-    client: SqlClient,
-    job: Job,
-  ): Promise<{ message: StoredMessage; flow: Flow }> {
+  async function messageOf(client: SqlClient, job: Job): Promise<StoredMessage> {
     const message = await store.get(client, messageIdOf(job));
     if (message === undefined) throw new PermanentError(`message ${job.messageId} is not known`);
-    const flow = await flows.get(message.flowId);
-    if (flow === undefined)
-      throw new PermanentError(`flow ${message.flowId} of message ${message.id} is not known`);
-    return { message, flow };
+    return message;
+  }
+
+  /**
+   * The flow of a message as it is stored now, with a replay's mapping versions (#452). A flow
+   * that is missing or cannot run fails the message, from the state the step found it in, with
+   * `FLOW_NOT_CONFIGURED` and the reason: a person fixes the flow and replays the message.
+   * Undefined then; any other error (the database) is thrown, and the job retried.
+   */
+  async function flowOf(client: SqlClient, message: StoredMessage): Promise<Flow | undefined> {
+    let reason: string;
+    try {
+      const flow =
+        message.flowId === ""
+          ? undefined
+          : await flows.get(message.flowId, {
+              client,
+              ...(message.mappingVersionIds === undefined
+                ? {}
+                : { mappingVersionIds: message.mappingVersionIds }),
+            });
+      if (flow !== undefined) return flow;
+      reason =
+        message.flowId === ""
+          ? "The message has no flow: no flow of its partner handles it."
+          : `Flow ${message.flowId} does not exist.`;
+    } catch (error) {
+      if (!(error instanceof FlowNotConfigured)) throw error;
+      reason = error.message;
+    }
+    await moved(client, message.id, message.state, "failed", {
+      component,
+      error: { code: "FLOW_NOT_CONFIGURED", message: reason.slice(0, 2000) },
+    });
+    return undefined;
   }
 
   /** Moves a message and fails the job if another attempt moved it first. */
@@ -286,17 +359,53 @@ export function createPipeline(dependencies: PipelineDependencies) {
   }
 
   async function parse(job: Job, client: SqlClient): Promise<void> {
-    const { message, flow } = await load(client, job);
+    const message = await messageOf(client, job);
     if (message.state !== "received") return; // done already
     const bytes = await archive.get(message.fileSha256);
     // A CONTRL from the partner arrives like any file of its endpoint: the intake cannot tell it
-    // apart, the worker can, from UNH. An ERP file is never one.
+    // apart, the worker can, from UNH. An ERP file is never one. It needs no flow.
     if (isContrl(bytes)) return receiveContrl(job, client);
+    const flow = await flowOf(client, message);
+    if (flow === undefined) return;
     if (flow.direction === "outbound") return parseErpFile(job, client, message, flow);
-    await checkEdifact(job, client, message, flow, bytes);
+    // A file whose interchanges are not from the partner of its endpoint gets no CONTRL: the
+    // acknowledgement would answer for a sender the file did not come from.
+    if ((await checkEdifact(job, client, message, flow, bytes)) === "refused") return;
     // Whatever the check found, the partner gets the CONTRL its interchange asks for, in the same
     // transaction: it exists if and only if the step committed.
     await answer(job, client, message, flow, bytes);
+  }
+
+  /**
+   * Why the interchanges of an inbound file are not the partner's: an interchange comes from the
+   * partner of the endpoint it came through, so its sender (UNB, identification and qualifier)
+   * must be one of that partner's identifiers in the environment. Null when they all are. The
+   * reason quotes no value of the file (ADR 14): the operator has the file and the partner.
+   */
+  async function notFromPartner(
+    client: SqlClient,
+    message: StoredMessage,
+    interchanges: readonly InterchangeSummary[],
+  ): Promise<string | null> {
+    if (message.partner === undefined) {
+      return "The file came from no partner, so the sender of its interchanges cannot be checked: it is not processed.";
+    }
+    const identifiers = await store.partnerIdentifiers(client, message.partner);
+    if (identifiers.length === 0) {
+      return "The partner the file came from has no identifiers, so the sender of its interchanges cannot be checked: it is not processed. Add to the partner the identifier its interchanges give as sender (UNB).";
+    }
+    for (const interchange of interchanges) {
+      const [id, qualifier = ""] = interchange.sender ?? [];
+      const known = identifiers.some(
+        (identifier) =>
+          identifier.value === id &&
+          (identifier.qualifier === "" || identifier.qualifier === qualifier),
+      );
+      if (!known) {
+        return `The sender of interchange ${interchange.index + 1} of the file (UNB) is not one of the identifiers of the partner it came from: the file is not processed, and gets no acknowledgement.`;
+      }
+    }
+    return null;
   }
 
   /**
@@ -350,8 +459,24 @@ export function createPipeline(dependencies: PipelineDependencies) {
     message: StoredMessage,
     flow: InboundFlow,
     bytes: Uint8Array,
-  ) {
-    const report = validate(bytes, { registries: [...flow.registries] });
+  ): Promise<"refused" | "checked"> {
+    // The summary of each interchange gives its sender (UNB).
+    const report = validate(bytes, { registries: [...flow.registries], summary: true });
+    // Before anything else reads the file, even a file that cannot be read whole: that it comes
+    // from the partner of its endpoint. Every interchange whose UNB names a sender is checked, so
+    // that a damaged file from another sender gets no acknowledgement either.
+    const refusal = await notFromPartner(
+      client,
+      message,
+      report.interchanges.filter((interchange) => interchange.sender !== null),
+    );
+    if (refusal !== null) {
+      await moved(client, message.id, "received", "failed", {
+        component,
+        error: { code: "SENDER_NOT_PARTNER", message: refusal },
+      });
+      return "refused";
+    }
     const errors = report.issues.filter((issue) => issue.severity === "error");
     const unreadable = errors.filter(
       (issue) => issue.layer === "tokenizer" || issue.layer === "envelope",
@@ -361,7 +486,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
         component,
         error: validationError(unreadable, unreadable.length),
       });
-      return;
+      return "checked";
     }
     await moved(client, message.id, "received", "parsed", { component });
     if (!report.valid) {
@@ -369,7 +494,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
         component,
         error: validationError(errors, report.errorCount),
       });
-      return;
+      return "checked";
     }
     const expected = `${flow.message.type} ${flow.message.version}.${flow.message.release} (${flow.message.agency})`;
     const documents: string[] = [];
@@ -385,7 +510,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
             message: `Message ${unit.unh.text(1) ?? "?"} is ${found}; the flow reads ${expected}.`,
           },
         });
-        return;
+        return "checked";
       }
       const tree = json(readMessage(unit, [...flow.registries]));
       const sha256 = await archive.put(tree);
@@ -401,11 +526,14 @@ export function createPipeline(dependencies: PipelineDependencies) {
     await store.setDocuments(client, message.id, "edifact", records);
     await moved(client, message.id, "parsed", "validated", { component });
     await next(client, job, "message.map", { documents });
+    return "checked";
   }
 
   async function map(job: Job, client: SqlClient): Promise<void> {
-    const { message, flow } = await load(client, job);
+    const message = await messageOf(client, job);
     if (message.state !== "validated") return;
+    const flow = await flowOf(client, message);
+    if (flow === undefined) return;
     const outputs: string[] = [];
     for (const document of job.payload["documents"] as string[]) {
       let current = document;
@@ -441,14 +569,17 @@ export function createPipeline(dependencies: PipelineDependencies) {
       flow.direction === "inbound" ? "canonical" : "edifact",
       records,
     );
+    // The versions that mapped it, as the history and the output record them: ids of
+    // api.mapping_versions for a stored flow.
+    const versions = versionsOf(flow);
     await moved(client, message.id, "validated", "mapped", {
       component,
-      configuration: {
-        flowId: flow.id,
-        mappingVersionIds: flow.mappings.map((m) => `${m.name}@${m.version}`),
-      },
+      configuration: { flowId: flow.id, mappingVersionIds: versions },
     });
-    await next(client, job, "message.render", { outputs });
+    await next(client, job, "message.render", {
+      outputs,
+      ...(versions.every((id) => VERSION_ID.test(id)) ? { mappingVersionIds: versions } : {}),
+    });
   }
 
   /** Sends one archived file to the endpoint of a flow, by the connectors. */
@@ -541,7 +672,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
       sha256: await archive.put(bytes),
       size: bytes.length,
     };
-    if (!(await store.setOutputs(client, message.id, [output]))) return;
+    if (!(await store.setOutputs(client, message.id, [output], mappedWith(job)))) return;
     // What the partner's CONTRL will name: the reference, the parties and the messages.
     await store.setSent(client, message.id, {
       reference,
@@ -559,8 +690,10 @@ export function createPipeline(dependencies: PipelineDependencies) {
   }
 
   async function render(job: Job, client: SqlClient): Promise<void> {
-    const { message, flow } = await load(client, job);
+    const message = await messageOf(client, job);
     if (message.state !== "mapped" || message.outputs !== undefined) return;
+    const flow = await flowOf(client, message);
+    if (flow === undefined) return;
     if (flow.direction === "outbound") return build(job, client, message, flow);
     const documents = (await Promise.all(
       (job.payload["outputs"] as string[]).map((sha) => parsed(archive, sha)),
@@ -592,13 +725,13 @@ export function createPipeline(dependencies: PipelineDependencies) {
         sha256: await archive.put(file.bytes),
         size: file.bytes.length,
       });
-    if (!(await store.setOutputs(client, message.id, outputs))) return;
+    if (!(await store.setOutputs(client, message.id, outputs, mappedWith(job)))) return;
     for (const output of outputs) await deliver(client, job, flow.endpoint, output);
   }
 
   /**
-   * A CONTRL from a partner: matched with the interchanges sent and delivered in its environment
-   * (by reference and parties). An accepted one moves its message to `acknowledged`; a rejected
+   * A CONTRL from a partner: matched with the interchanges sent and delivered to that partner
+   * (by reference and parties), once its sender is known to be one of the partner's identifiers. An accepted one moves its message to `acknowledged`; a rejected
    * one, wholly or in part, to `failed` with the partner's reasons in plain words; one that only
    * says it was received changes nothing. The CONTRL itself is `acknowledged` once read, or
    * `failed` when it names nothing that was sent.
@@ -608,7 +741,8 @@ export function createPipeline(dependencies: PipelineDependencies) {
     if (contrlMessage === undefined)
       throw new PermanentError(`message ${job.messageId} is not known`);
     if (contrlMessage.state !== "received") return;
-    const reading = readContrl(await archive.get(contrlMessage.fileSha256));
+    const bytes = await archive.get(contrlMessage.fileSha256);
+    const reading = readContrl(bytes);
     if (reading.acknowledgements.length === 0) {
       await moved(client, contrlMessage.id, "received", "failed", {
         component,
@@ -620,7 +754,53 @@ export function createPipeline(dependencies: PipelineDependencies) {
       return;
     }
     await moved(client, contrlMessage.id, "received", "parsed", { component });
-    const awaiting = await store.awaitingAcknowledgement(client, contrlMessage.environment);
+    // A CONTRL answers for its own partner: the partner of the message, as the intake gave it
+    // (that of the endpoint it came through), whose identifier its sender (UNB) must be. It is
+    // matched only with the interchanges sent to that partner.
+    const partner = contrlMessage.partner;
+    if (partner === undefined) {
+      await moved(client, contrlMessage.id, "parsed", "failed", {
+        component,
+        error: {
+          code: "CONTRL_NO_PARTNER",
+          message:
+            "The CONTRL has no partner (it came through an endpoint of no partner): a CONTRL is matched only with the interchanges sent to its own partner.",
+        },
+      });
+      return;
+    }
+    const identifiers = await store.partnerIdentifiers(client, partner);
+    const senders = contrlSenders(bytes);
+    const strangers = senders.filter(
+      (sender) =>
+        !identifiers.some(
+          (known) =>
+            known.value === sender.value &&
+            (known.qualifier === "" || known.qualifier === sender.qualifier),
+        ),
+    );
+    if (senders.length === 0 || strangers.length > 0) {
+      const named = [...new Set(strangers.map(senderText))].join(", ") || "(missing)";
+      await moved(client, contrlMessage.id, "parsed", "failed", {
+        component,
+        error: {
+          code: "CONTRL_SENDER_NOT_PARTNER",
+          message:
+            `The sender of the CONTRL (UNB ${named}) is not an identifier of its partner: if it is the partner's, add it to the partner's identifiers, then replay the CONTRL.`.slice(
+              0,
+              2000,
+            ),
+        },
+      });
+      return;
+    }
+    // Only the interchanges the CONTRL names (#426): the cost does not grow with the history.
+    const awaiting = await store.sentTo(
+      client,
+      contrlMessage.environment,
+      partner,
+      reading.acknowledgements.map((acknowledgement) => acknowledgement.reference),
+    );
     const bySent = new Map(awaiting.map((message) => [message.sent as SentInterchange, message]));
     const { correlations } = correlate(reading.acknowledgements, [...bySent.keys()]);
     const problems: string[] = [];
@@ -695,6 +875,8 @@ export type AlertResult = (
   deliveryId: string,
   outcome: "delivered" | "failed",
   error: { code: string; message: string } | undefined,
+  /** The connection of the job's transaction, to record it. */
+  client: SqlClient,
 ) => Promise<void> | void;
 
 export function createEventHandler(
@@ -714,7 +896,7 @@ export function createEventHandler(
         outcome: "delivered" | "failed";
         error?: { code: string; message: string };
       };
-      await dependencies.alertResult?.(messageId, result.outcome, result.error);
+      await dependencies.alertResult?.(messageId, result.outcome, result.error, client);
       return;
     }
     const message = await store.get(client, messageId);

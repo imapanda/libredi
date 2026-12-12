@@ -75,7 +75,9 @@ components:
   schemas:
     SecretRef:
       type: object
-      description: Where the connectors find a secret, in their own environment.
+      description: >-
+        Where the connectors find a secret: in their own environment (`env`), in a file (`file`)
+        or among the sealed secrets of the endpoint (`stored`). Exactly one.
       additionalProperties: false
       properties:
         env:
@@ -86,6 +88,14 @@ components:
         file:
           type: string
           description: A file the connectors service can read, such as a mounted Docker secret.
+        stored:
+          type: string
+          pattern: '^[a-z][a-zA-Z0-9-]{0,31}$'
+          description: >-
+            The field of this endpoint's sealed secret, stored by the api in the database (#397),
+            such as `password` or `privateKey`. The connectors open it with the request's
+            `endpointId`, and only send it to the destination their own configuration gives that
+            endpoint (same kind, host and port); any other request is refused with 400.
     EndpointTest:
       type: object
       additionalProperties: false
@@ -106,6 +116,13 @@ components:
             `mailbox` takes `host`, `port`, `user`, `password` (SecretRef), `tls` (`implicit`,
             `starttls` or `none`), `caFile`, `mailbox`.
           type: object
+        endpointId:
+          type: string
+          pattern: '^[1-9][0-9]{0,18}$'
+          description: >-
+            The api's id of the endpoint tested. Needed when the settings hold a `stored` secret:
+            the connectors open the secret sealed for that endpoint, if their configuration has an
+            endpoint with this `id` and the request's destination is that endpoint's.
         write:
           description: >-
             Also check the right to write, by creating a temporary file (named `.libredi-test-*`) in

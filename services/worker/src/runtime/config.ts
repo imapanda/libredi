@@ -9,10 +9,12 @@ export interface WorkerConfig {
   readonly translatorUrl: string | undefined;
   /** The archive folder shared with the api and the connectors. */
   readonly archiveDir: string;
-  /** The flows: one folder each, with its flow.yaml (examples/flows). */
-  readonly flowsDir: string;
-  /** Database flow ids to folders of flowsDir: `1=orders-to-csv,2=csv-to-desadv`. */
-  readonly flowFolders: ReadonlyMap<string, string>;
+  /**
+   * Variables of earlier versions that are set and no longer read, for a warning at start: the
+   * flows were files (LIBREDI_FLOWS_DIR, LIBREDI_FLOW_FOLDERS) until the worker ran those the api
+   * stores (#452).
+   */
+  readonly ignored: readonly string[];
   /** Registries of the EDIFACT directories (JSON files of contracts/registry). */
   readonly registriesDir: string | undefined;
   /** Jobs of a queue each consumer reads at once. */
@@ -27,26 +29,21 @@ export interface WorkerConfig {
    * polling as the fallback; off: polling only.
    */
   readonly notify: boolean;
+  /**
+   * The alert settings of each environment (#420): a JSON file of the configuration folder. Without
+   * it, nobody is told of a failed, stuck or unacknowledged message, and the worker says so.
+   */
+  readonly alertsFile: string;
+  /** How often each replica looks for due schedules (worker.schedules), in seconds. */
+  readonly schedulerSeconds: number;
 }
 
 export class ConfigError extends Error {
   override readonly name = "ConfigError";
 }
 
-function folders(value: string | undefined): Map<string, string> {
-  const map = new Map<string, string>();
-  for (const pair of (value ?? "")
-    .split(",")
-    .map((p) => p.trim())
-    .filter(Boolean)) {
-    const [id, folder] = pair.split("=", 2).map((p) => p.trim());
-    if (!id || !folder || !/^[a-z0-9][a-z0-9._-]*$/.test(folder)) {
-      throw new ConfigError(`LIBREDI_FLOW_FOLDERS: "${pair}" is not id=folder`);
-    }
-    map.set(id, folder);
-  }
-  return map;
-}
+/** Variables the worker read before it ran the flows the api stores (#452). */
+const NO_LONGER_READ = ["LIBREDI_FLOWS_DIR", "LIBREDI_FLOW_FOLDERS"] as const;
 
 export function readConfig(env: Readonly<Record<string, string | undefined>>): WorkerConfig {
   const url = (name: string) => {
@@ -72,15 +69,20 @@ export function readConfig(env: Readonly<Record<string, string | undefined>>): W
     throw new ConfigError("LIBREDI_WORKER_NOTIFY is on or off");
   }
   const notify = notifySetting === "on";
+  const schedulerSeconds = Number(env["LIBREDI_WORKER_SCHEDULER_SECONDS"] ?? "30");
+  if (!Number.isInteger(schedulerSeconds) || schedulerSeconds < 1 || schedulerSeconds > 3600) {
+    throw new ConfigError("LIBREDI_WORKER_SCHEDULER_SECONDS is a whole number from 1 to 3600");
+  }
   return {
     databaseUrl: url("LIBREDI_DATABASE_URL"),
     translatorUrl: url("LIBREDI_TRANSLATOR_URL"),
     archiveDir: env["LIBREDI_ARCHIVE_DIR"] || "/var/lib/libredi/archive",
-    flowsDir: env["LIBREDI_FLOWS_DIR"] || "/etc/libredi/flows",
-    flowFolders: folders(env["LIBREDI_FLOW_FOLDERS"]),
+    ignored: NO_LONGER_READ.filter((name) => (env[name] ?? "").trim() !== ""),
     registriesDir: env["LIBREDI_REGISTRIES_DIR"] || undefined,
     batch,
     concurrency,
     notify,
+    alertsFile: env["LIBREDI_ALERTS_FILE"] || "/etc/libredi/alerts/alerts.json",
+    schedulerSeconds,
   };
 }

@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -30,6 +31,8 @@ import (
 	"github.com/imapanda/libredi/services/connectors/internal/obs"
 	"github.com/imapanda/libredi/services/connectors/internal/remote"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
+	"github.com/imapanda/libredi/services/connectors/internal/sealedstore"
+	"github.com/imapanda/libredi/services/connectors/internal/secret"
 	"github.com/imapanda/libredi/services/connectors/internal/sftpgateway"
 	"github.com/imapanda/libredi/services/connectors/internal/webhook"
 )
@@ -72,6 +75,66 @@ type Delivery struct {
 type Options struct {
 	Queue   jobs.Queue    // instead of pgmq on Config.Database
 	Metrics *obs.Registry // where to count jobs, files and queues; nil counts nothing
+	// Secrets opens the endpoints' stored secrets ({"stored": "<field>"}); see
+	// NewSecretStore. Needed when an endpoint has one.
+	Secrets SecretOpener
+}
+
+// SecretOpener opens the secret stored in a field of an endpoint (sealedstore.Store).
+type SecretOpener interface {
+	Open(ctx context.Context, endpointID, field string) ([]byte, error)
+}
+
+// NewSecretStore builds the store of the endpoints' sealed secrets: the database of the
+// configuration and the keyring of LIBREDI_MASTER_KEYS. It returns nil, with no error, when
+// the configuration has no database or no stored secret and the keyring is not set; a keyring
+// that is set but bad is an error, and so is a stored secret without a keyring. The close
+// function releases the connections.
+func NewSecretStore(ctx context.Context, cfg *Config, getenv func(string) string) (*sealedstore.Store, func(), error) {
+	needed := cfg.HasStoredSecrets()
+	value := getenv("LIBREDI_MASTER_KEYS")
+	if cfg.Database.IsZero() || (!needed && strings.TrimSpace(value) == "") {
+		return nil, func() {}, nil
+	}
+	ring, err := secret.ParseKeyring(value)
+	if err != nil {
+		return nil, nil, err
+	}
+	dsn, err := cfg.Database.Resolve(getenv)
+	if err != nil {
+		return nil, nil, err
+	}
+	pool, err := pgxpool.New(ctx, string(dsn))
+	if err != nil {
+		return nil, nil, fmt.Errorf("database: %w", err)
+	}
+	return &sealedstore.Store{DB: pool, Keyring: ring}, pool.Close, nil
+}
+
+// openStored opens the stored secrets of e, in place. A failure names the endpoint, the field
+// and the code, never a value.
+func openStored(ctx context.Context, e *Endpoint, opener SecretOpener) error {
+	fields := secret.StoredFields(e)
+	if len(fields) == 0 {
+		return nil
+	}
+	if opener == nil {
+		return errors.New("stored secrets need a database and LIBREDI_MASTER_KEYS")
+	}
+	var errs []error
+	opened := map[string][]byte{}
+	for _, field := range fields {
+		value, err := opener.Open(ctx, e.ID, field)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("stored secret %q (%s): %w", field, secret.CodeOf(err), err))
+			continue
+		}
+		opened[field] = value
+	}
+	if err := errors.Join(errs...); err != nil {
+		return err
+	}
+	return secret.OpenStored(e, func(field string) ([]byte, error) { return opened[field], nil })
 }
 
 type serviceMetrics struct {
@@ -167,6 +230,10 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 
 	var errs []error
 	for _, e := range cfg.Endpoints {
+		if err := openStored(ctx, &e, opt.Secrets); err != nil {
+			errs = append(errs, fmt.Errorf("endpoint %q: %w", e.Name, err))
+			continue
+		}
 		if err := s.addEndpoint(e, getenv, in, leaser, owner); err != nil {
 			errs = append(errs, fmt.Errorf("endpoint %q: %w", e.Name, err))
 		}
@@ -336,7 +403,7 @@ func (s *Service) addEndpoint(e Endpoint, getenv func(string) string, in *intake
 			if contentType == "" {
 				contentType = "application/octet-stream"
 			}
-			_, err = snd.Send(ctx, d.MessageID, contentType, body)
+			_, err = snd.Send(ctx, deliveryKey(d), contentType, body)
 			return err
 		}
 	}
@@ -377,7 +444,7 @@ func (s *Service) read(ctx context.Context, ref string) ([]byte, error) {
 // the body of the mail (an alert, whose text the worker archived under the subject's
 // name); a file that is not text is refused, without a retry.
 func (s *Service) mail(ctx context.Context, e SMTPEndpoint, d Delivery) (email.Mail, error) {
-	m := email.Mail{To: e.To, Subject: e.Subject, MessageID: d.MessageID + "@connectors.libredi"}
+	m := email.Mail{To: e.To, Subject: e.Subject, MessageID: deliveryKey(d) + "@connectors.libredi"}
 	if e.Body != BodyInlineText {
 		if m.Subject == "" {
 			m.Subject = d.FileName
@@ -403,8 +470,23 @@ func (s *Service) mail(ctx context.Context, e SMTPEndpoint, d Delivery) (email.M
 	return m, err
 }
 
-// writeFolder writes into an ERP drop folder. A retry that finds the same bytes already
-// there (in the folder or already moved to its done folder) counts as delivered.
+// deliveryKey names one delivery: the same on every retry of it, and another for each file
+// a message delivers, to each endpoint (#424: a message can deliver a header file and a
+// lines file to one ERP). It is the Idempotency-Key of a webhook and the left part of a
+// mail's Message-ID, so a receiver that drops a call it already had drops only a retry.
+// Each field is prefixed with its length: no field can run into the next.
+func deliveryKey(d Delivery) string {
+	h := sha256.New()
+	for _, field := range []string{d.MessageID, d.Endpoint, d.FileName, d.Ref} {
+		_, _ = fmt.Fprintf(h, "%d:%s;", len(field), field)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// writeFolder writes into an ERP drop folder. A retry that finds the same bytes in the
+// folder counts as delivered, once the marker that announces them is there too in the
+// marker mode (#425: the first try may have stopped between the file and its marker). Only
+// the folder is looked at: a file the ERP has already taken away is written again.
 func (s *Service) writeFolder(ctx context.Context, folder dropfolder.Config, d Delivery) error {
 	body, err := s.read(ctx, d.Ref)
 	if err != nil {
@@ -416,17 +498,33 @@ func (s *Service) writeFolder(ctx context.Context, folder dropfolder.Config, d D
 	}
 	existing, readErr := os.ReadFile(filepath.Join(folder.Dir, d.FileName))
 	if sum := sha256.Sum256(existing); readErr == nil && hex.EncodeToString(sum[:]) == d.Ref {
-		return nil
+		return dropfolder.WriteMarker(ctx, folder, d.FileName)
 	}
 	return retry.Permanent(err) // another file under that name: a person must look
 }
 
-// decode reads a transport.deliver job: its envelope, with the generated checks, and its
-// payload.
+// decode reads a transport.deliver job: it checks the whole job against the schemas of
+// contracts/jobs first (#401), then reads its envelope, with the generated checks, and its
+// payload. A job that breaks the schemas is never acted on, and its error says where and why
+// without quoting the job; what could be read of it is still returned, for its result.
 func decode(message []byte) (genjobs.JobEnvelope, Delivery, error) {
+	invalid := deliverSchemas.Check(message)
 	var env genjobs.JobEnvelope
 	if err := json.Unmarshal(message, &env); err != nil {
+		if invalid != nil {
+			return env, Delivery{}, fmt.Errorf("%w: %w", errInvalidJob, invalid)
+		}
 		return env, Delivery{}, fmt.Errorf("%w: envelope: %w", errInvalidJob, err)
+	}
+	if invalid != nil {
+		// Only a delivery job's payload names a file: a job of another type or version gets no
+		// result, as before #401, whatever its payload holds.
+		var d Delivery
+		if env.Type == DeliverJobType && env.Version == DeliverJobVersion {
+			raw, _ := json.Marshal(env.Payload)
+			_ = json.Unmarshal(raw, &d)
+		}
+		return env, d, fmt.Errorf("%w: %w", errInvalidJob, invalid)
 	}
 	if env.Type != DeliverJobType || env.Version != DeliverJobVersion {
 		return env, Delivery{}, fmt.Errorf("%w: %s v%d", errInvalidJob, env.Type, env.Version)
@@ -483,7 +581,8 @@ func (s *Service) Run(ctx context.Context, grace time.Duration) {
 	<-ctx.Done()
 	if s.consumer != nil {
 		report := s.consumer.Stop(grace)
-		s.log.Info("jobs stopped", "finished", report.Finished, "released", report.Released)
+		s.log.Info("jobs stopped", "finished", report.Finished, "released", report.Released,
+			"completing", report.Completing)
 	}
 	wg.Wait()
 	s.Close()
