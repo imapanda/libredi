@@ -344,8 +344,9 @@ docker compose exec postgres psql -U libredi -d libredi -v ON_ERROR_STOP=1 -c "B
 
 What a delivery sent twice does depends on the endpoint:
 
-- **A webhook**: the message id is the idempotency key of the call, so an ERP that checks it
-  imports the file once.
+- **A webhook**: the call carries a key of the delivery as `Idempotency-Key` (the SHA-256 of the
+  message id, the endpoint, the file name and the file's SHA-256), so an ERP that checks it
+  imports the file once. Two files of one message have two keys.
 - **A drop folder or an SFTP server**: there is no key. The connector compares by SHA-256: a file
   already there with the same content counts as delivered, and a different file under the same
   name is refused (`CONFLICT`) rather than overwritten.
