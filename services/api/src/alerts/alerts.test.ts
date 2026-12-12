@@ -123,19 +123,22 @@ describe("alert settings", () => {
     expect(put.statusCode).toBe(403);
     const test = await call("POST", "/environments/test/alert-settings/test", undefined, viewer);
     expect(test.statusCode).toBe(403);
-    expect(outbox.sent).toEqual([]);
+    expect(outbox.requested).toEqual([]);
   });
 
-  it("send a test alert to every channel, or 409 without one", async () => {
+  it("ask a test alert for the saved channels, which the worker sends, or 409 without one", async () => {
     const { call, outbox } = await setup();
     const none = await call("POST", "/environments/production/alert-settings/test");
     expect(none.statusCode).toBe(409);
+    await call("PUT", "/environments/production/alert-settings", { ...settings, channels: [] });
+    const noChannel = await call("POST", "/environments/production/alert-settings/test");
+    expect(noChannel.statusCode).toBe(409);
     await call("PUT", "/environments/production/alert-settings", settings);
     const sent = await call("POST", "/environments/production/alert-settings/test");
     expect(sent.statusCode).toBe(202);
-    expect(sent.json()).toEqual({ id: expect.stringMatching(/^test-/), channels: 2 });
-    expect(outbox.sent.map((alert) => alert.channel.type)).toEqual(["email", "webhook"]);
-    expect(new Set(outbox.sent.map((alert) => alert.id)).size).toBe(1);
+    // The event id its receivers see, as an incident's.
+    expect(sent.json()).toEqual({ id: expect.stringMatching(/^[0-9a-f]{64}$/), channels: 2 });
+    expect(outbox.requested).toEqual([{ id: sent.json().id, environment: "production" }]);
   });
 
   it("refuse an environment the token does not have, known or not (#274: fail closed)", async () => {

@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { type AlertSettings, type Channel, checkSettings, type Environment } from "@libredi/alerts";
 
 /** Settings the alerts package refuses, with every problem, in plain language (HTTP 400). */
@@ -34,27 +34,25 @@ export interface SavedAlertSettings {
 /** checkSettings asks a webhook for a secret; the endpoint of the connectors holds it. */
 const SIGNED_BY_THE_ENDPOINT = "x".repeat(32);
 
-/** A test alert, as it leaves for one channel. */
+/** A test alert asked for an environment: `id` is the event id its receivers see (64 hex). */
 export interface TestAlert {
   readonly id: string;
   readonly environment: Environment;
-  readonly consoleUrl: string;
-  readonly channel: Channel;
 }
 
 /**
- * How alerts leave the api: as jobs of the connectors, the only service that reaches the Internet
- * (ADR 10), which sign the webhooks and speak SMTP. In memory until that queue is wired; the test
- * alerts are then kept here.
+ * Where a test alert is asked: api.alert_tests (migration 0030), which the next sweep of the
+ * environment takes, once, to send it to each channel through the connectors, the only service
+ * that reaches the Internet (ADR 10), like any alert. In memory for the tests.
  */
 export interface AlertOutbox {
-  send(alert: TestAlert): Promise<void>;
+  request(alert: TestAlert): Promise<void>;
 }
 
 export class MemoryAlertOutbox implements AlertOutbox {
-  readonly sent: TestAlert[] = [];
-  async send(alert: TestAlert): Promise<void> {
-    this.sent.push(alert);
+  readonly requested: TestAlert[] = [];
+  async request(alert: TestAlert): Promise<void> {
+    this.requested.push(alert);
   }
 }
 
@@ -142,15 +140,21 @@ export class AlertSettingsService {
   }
 
   /** Hands a test alert to the outbox for every channel of the saved settings. */
+  /**
+   * Asks for a test alert to every channel of the settings saved through the api: the next sweep
+   * of the environment sends it, within a minute. Without saved settings with a channel, 409:
+   * the api cannot tell the channels of the worker's file.
+   */
   async sendTest(environment: Environment): Promise<{ id: string; channels: number }> {
-    const settings = await this.get(environment);
-    if (settings.channels.length === 0) {
-      throw new NoAlertChannel("There is no channel to send a test alert to: add one first.");
+    const saved = await this.#repository.get(environment);
+    const channels = saved?.settings.channels.length ?? 0;
+    if (channels === 0) {
+      throw new NoAlertChannel(
+        "There is no saved channel to send a test alert to: save settings with a channel first.",
+      );
     }
-    const id = `test-${randomUUID()}`;
-    for (const channel of settings.channels) {
-      await this.#outbox.send({ id, environment, consoleUrl: settings.consoleUrl, channel });
-    }
-    return { id, channels: settings.channels.length };
+    const id = randomBytes(32).toString("hex");
+    await this.#outbox.request({ id, environment });
+    return { id, channels };
   }
 }

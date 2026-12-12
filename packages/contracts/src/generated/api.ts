@@ -1346,11 +1346,11 @@ export interface AlertSettingsUpdate {
 }
 export interface AlertTestResult {
   /**
-   * Identifier of the test alert, as the receivers see it.
+   * Identifier of the test alert, as the receivers see it (Libredi-Event-Id, the event's id).
    */
   id: string;
   /**
-   * How many channels it was handed over for.
+   * How many saved channels it goes to.
    */
   channels: number;
 }

@@ -403,7 +403,10 @@ export const AlertSettingsUpdate = z.strictObject({
   consoleUrl: z.string().max(2000),
   channels: z.array(AlertChannelInput).max(10),
 });
-export const AlertTestResult = z.strictObject({ id: z.string(), channels: z.int().min(1) });
+export const AlertTestResult = z.strictObject({
+  id: z.string().regex(/^[0-9a-f]{64}$/),
+  channels: z.int().min(1),
+});
 export const AlertIncidentKind = z.enum(["failed", "stuck", "missing-acknowledgement"]);
 export const AlertAcknowledgement = z.strictObject({
   at: DateTime,

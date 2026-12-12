@@ -34,3 +34,35 @@ AS $$
 $$;
 REVOKE ALL ON FUNCTION api.worker_alert_settings(text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION api.worker_alert_settings(text) TO libredi_worker;
+
+-- The test alerts an administrator asks for (`POST .../alert-settings/test`): the api records the
+-- request, and the next sweep of its environment takes it, once, and sends a test alert to each
+-- channel of the environment's settings, through the connectors like any alert. `id` is the event
+-- id the receivers see (64 hex). The api inserts and reads them; the worker takes them only
+-- through api.worker_take_alert_tests.
+CREATE TABLE api.alert_tests (
+  id text PRIMARY KEY CHECK (id ~ '^[0-9a-f]{64}$'),
+  environment_id smallint NOT NULL REFERENCES api.environments,
+  requested_at timestamptz NOT NULL DEFAULT now(),
+  -- When a sweep took it to send it; NULL while it waits.
+  taken_at timestamptz
+);
+CREATE INDEX alert_tests_waiting ON api.alert_tests (environment_id) WHERE taken_at IS NULL;
+
+GRANT SELECT, INSERT ON api.alert_tests TO libredi_api;
+
+-- The test alerts of an environment that wait, marked taken in the caller's transaction: a sweep
+-- that rolls back leaves them for the next one, and two sweeps never take the same.
+CREATE FUNCTION api.worker_take_alert_tests(p_environment text)
+RETURNS TABLE (id text, requested_at timestamptz)
+LANGUAGE sql VOLATILE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+  UPDATE api.alert_tests t SET taken_at = now()
+  FROM api.environments e
+  WHERE e.id = t.environment_id AND e.key = p_environment AND t.taken_at IS NULL
+  RETURNING t.id, t.requested_at
+$$;
+REVOKE ALL ON FUNCTION api.worker_take_alert_tests(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION api.worker_take_alert_tests(text) TO libredi_worker;

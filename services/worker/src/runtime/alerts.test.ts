@@ -381,8 +381,62 @@ describe.skipIf(TEST_DATABASE_URL === "")("the alert sweep on PostgreSQL", () =>
     }
   });
 
+  it("sends a test alert asked through the api to each channel, once (#548)", async () => {
+    await clear();
+    const id = "7e".repeat(32);
+    await owner.query("INSERT INTO api.alert_tests (id, environment_id) VALUES ($1, $2)", [
+      id,
+      environment,
+    ]);
+    const now = new Date(Date.now() + 6 * 3_600_000);
+    await sweep(now);
+    const channels = settings.get("production")?.channels ?? [];
+    const tests = (await deliveries()).filter((job) =>
+      channels.some((channel) => job.messageId === alertDeliveryId(id, channel)),
+    );
+    // Through the connectors like any alert: one job per channel, to its endpoint.
+    expect(tests.map((job) => job.payload["endpoint"]).sort()).toEqual([
+      "alerts-hook",
+      "alerts-mail",
+    ]);
+    const email = tests.find((job) => job.payload["endpoint"] === "alerts-mail");
+    const text = new TextDecoder().decode(
+      await archive.get(email?.payload["archiveSha256"] as string),
+    );
+    expect(text).toMatch(/Production: a test alert\./);
+    expect(text).toMatch(/Nothing needs a person/);
+    const hook = tests.find((job) => job.payload["endpoint"] === "alerts-hook");
+    const event = JSON.parse(
+      new TextDecoder().decode(await archive.get(hook?.payload["archiveSha256"] as string)),
+    );
+    expect(event).toMatchObject({
+      type: "libredi.alert",
+      id,
+      kind: "test",
+      environment: "production",
+    });
+    expect(logs).toContainEqual(
+      expect.objectContaining({ msg: "test alert sent", alertId: id, channels: 2 }),
+    );
+    // Taken once: the next sweep sends it no more.
+    expect(
+      (await owner.query("SELECT taken_at FROM api.alert_tests WHERE id = $1", [id])).rows[0]
+        .taken_at,
+    ).not.toBeNull();
+    await clear();
+    await sweep(new Date(now.getTime() + 60_000));
+    expect(
+      (await deliveries()).filter((job) =>
+        channels.some((channel) => job.messageId === alertDeliveryId(id, channel)),
+      ),
+    ).toEqual([]);
+  });
+
   it("lets the worker read the saved settings only through api.worker_alert_settings", async () => {
     await expect(worker.query("SELECT settings FROM api.alert_settings")).rejects.toMatchObject({
+      code: "42501",
+    });
+    await expect(worker.query("SELECT id FROM api.alert_tests")).rejects.toMatchObject({
       code: "42501",
     });
     const { rows } = await worker.query("SELECT api.worker_alert_settings('production') AS s");

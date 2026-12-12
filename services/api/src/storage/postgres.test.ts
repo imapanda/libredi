@@ -20,6 +20,7 @@ import { uuidv7 } from "../messages/uuid.ts";
 import {
   PgAcknowledgementStore,
   PgAlertMessageSource,
+  PgAlertOutbox,
   PgAlertSettingsRepository,
 } from "./alerts.ts";
 import { EnvironmentMissing } from "./configuration.ts";
@@ -531,7 +532,10 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
     });
 
     it("keeps the alert settings of each environment, which the worker reads (#548)", async () => {
-      const settings = new AlertSettingsService(new PgAlertSettingsRepository(api));
+      const settings = new AlertSettingsService(
+        new PgAlertSettingsRepository(api),
+        new PgAlertOutbox(api),
+      );
       expect(await settings.view("test")).toEqual({
         settings: expect.objectContaining({ environment: "test", channels: [] }),
         savedAt: null,
@@ -584,6 +588,15 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
         await expect(reader.query("SELECT 1 FROM api.alert_settings")).rejects.toThrow(
           /permission denied/,
         );
+
+        // A test alert is a request the worker's next sweep takes, once.
+        const asked = await settings.sendTest("test");
+        expect(asked).toEqual({ id: expect.stringMatching(/^[0-9a-f]{64}$/), channels: 2 });
+        const taken = await reader.query("SELECT id FROM api.worker_take_alert_tests('test')");
+        expect(taken.rows).toEqual([{ id: asked.id }]);
+        expect(
+          (await reader.query("SELECT id FROM api.worker_take_alert_tests('test')")).rows,
+        ).toEqual([]);
       } finally {
         await reader.end();
       }

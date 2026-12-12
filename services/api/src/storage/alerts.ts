@@ -8,7 +8,12 @@ import type {
   AlertMessageSource,
 } from "../alerts/incidents.ts";
 import { MAX_CANDIDATES } from "../alerts/incidents.ts";
-import type { AlertSettingsRepository, SavedAlertSettings } from "../alerts/service.ts";
+import type {
+  AlertOutbox,
+  AlertSettingsRepository,
+  SavedAlertSettings,
+  TestAlert,
+} from "../alerts/service.ts";
 
 /*
  * What the console's list of alerts reads and writes on PostgreSQL, as libredi_api: the messages
@@ -188,6 +193,23 @@ export class PgAlertSettingsRepository implements AlertSettingsRepository {
     const row = rows[0];
     if (row === undefined) throw new Error(`no environment ${environment}`);
     return row.saved_at;
+  }
+}
+
+/** The test alerts asked, in api.alert_tests (migration 0030), which the worker's sweeps take. */
+export class PgAlertOutbox implements AlertOutbox {
+  readonly #pool: pg.Pool;
+
+  constructor(pool: pg.Pool) {
+    this.#pool = pool;
+  }
+
+  async request(alert: TestAlert): Promise<void> {
+    await this.#pool.query(
+      `INSERT INTO api.alert_tests (id, environment_id)
+          SELECT $1, id FROM api.environments WHERE key = $2`,
+      [alert.id, alert.environment],
+    );
   }
 }
 

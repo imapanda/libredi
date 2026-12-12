@@ -2076,7 +2076,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "alerts"
         ],
         "summary": "Send a test alert",
-        "description": "Records a test alert for every channel of the saved settings. Without a channel, 409.\n\n**Nothing is sent** (#548): the api keeps test alerts in memory and hands nothing to the\nconnectors. The alerts the worker sends from its file are checked in its logs and in\n`worker.alert_sends` (docs/operations.md, Alerts).\n",
+        "description": "Asks for a test alert to every channel of the settings saved through the api (#548). It is\nrecorded (`api.alert_tests`), and **the next sweep of the environment sends it**, within a\nminute, through the connectors like any alert: an email through an `smtp` endpoint, a\nsigned webhook through a `webhook` endpoint, of kind `test`\n(contracts/alerts/alert-event.schema.json). The worker logs `test alert sent`; a delivery\nthat fails is in the connectors' logs. Without saved settings with a channel, 409: the api\ncannot tell the channels of the worker's file.\n",
         "x-libredi-role": "admin",
         "x-libredi-audit": "alert-settings.test",
         "parameters": [
@@ -4751,12 +4751,13 @@ export const openapi: { readonly [key: string]: unknown } = {
         "properties": {
           "id": {
             "type": "string",
-            "description": "Identifier of the test alert, as the receivers see it."
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "Identifier of the test alert, as the receivers see it (Libredi-Event-Id, the event's id)."
           },
           "channels": {
             "type": "integer",
             "minimum": 1,
-            "description": "How many channels it was handed over for."
+            "description": "How many saved channels it goes to."
           }
         }
       },

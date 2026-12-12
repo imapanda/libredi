@@ -2,10 +2,13 @@ export { alertEmail, type EmailMessage, type MailTransport } from "./email.ts";
 export {
   type AlertEvent,
   alertEvent,
+  alertsLink,
   type EndpointAlertEvent,
   endpointLink,
   type MessageAlertEvent,
   messageLink,
+  type TestAlertEvent,
+  testAlertEvent,
 } from "./event.ts";
 export {
   type EndpointIncident,

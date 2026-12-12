@@ -103,7 +103,10 @@ export function registerAlertRoutes(
     { config: { access: "admin" }, schema: { params: Params, response: { 202: AlertTestResult } } },
     async (request, reply) => {
       const sent = await alerts.sendTest(request.params.environment);
-      request.log.info({ alertId: sent.id, channels: sent.channels }, "test alert handed over");
+      request.log.info(
+        { alertId: sent.id, channels: sent.channels },
+        "test alert asked: the next sweep sends it",
+      );
       await audit(log, request, {
         action: "alert-settings.test",
         environment: request.params.environment,

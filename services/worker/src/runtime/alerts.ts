@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import {
   type AlertSettings,
   type AlertStore,
+  alertEmail,
   type Channel,
   channelKey,
   checkSettings,
@@ -10,7 +11,9 @@ import {
   type Incident,
   type MessageSnapshot,
   type MessageState,
+  type Senders,
   sendAlerts,
+  testAlertEvent,
 } from "@libredi/alerts";
 import type { Job, SqlClient } from "@libredi/queue";
 import { alertDeliveryIdOfKey, alertSenders } from "../pipeline/alerts.ts";
@@ -351,6 +354,8 @@ export function createAlertSweep(options: AlertSweepOptions) {
     );
     if (lock[0]?.locked !== true) return;
     const now = options.now?.() ?? new Date();
+    const senders = alertSenders({ client, archive: options.archive, environment, now: () => now });
+    await sendTestAlerts(client, settings, senders, options.log);
     const found = findIncidents(await alertMessages(client, settings, now), settings, now);
     const keys = (incident: Incident) =>
       settings.channels.map((channel) => `${incident.id}:${channelKey(channel)}`);
@@ -362,7 +367,7 @@ export function createAlertSweep(options: AlertSweepOptions) {
     const pending = found.filter((incident) => keys(incident).some((key) => !sent.has(key)));
     const report = await sendAlerts(pending.slice(0, SWEEP_INCIDENTS), settings, {
       store: new PgAlertStore(client),
-      senders: alertSenders({ client, archive: options.archive, environment, now: () => now }),
+      senders,
       now,
     });
     if (report.sent > 0 || report.failed.length > 0) {
@@ -382,6 +387,37 @@ export function createAlertSweep(options: AlertSweepOptions) {
 }
 
 /**
+ * The test alerts asked for the environment (api.alert_tests, migration 0030), taken in the
+ * sweep's transaction and sent to each channel like any alert: an email or a webhook event of kind
+ * `test`, through the connectors. A sweep that rolls back leaves them for the next one.
+ */
+async function sendTestAlerts(
+  client: SqlClient,
+  settings: AlertSettings,
+  senders: Senders,
+  log: Log,
+): Promise<void> {
+  const { rows } = await client.query<{ id: string; requested_at: Date }>(
+    "SELECT id, requested_at FROM api.worker_take_alert_tests($1)",
+    [settings.environment],
+  );
+  for (const test of rows) {
+    const event = testAlertEvent({ id: test.id, requestedAt: test.requested_at }, settings);
+    for (const channel of settings.channels) {
+      if (channel.type === "email") await senders.mail.send(alertEmail(event, channel.to), channel);
+      else await senders.webhook(channel, event);
+    }
+    log({
+      level: "info",
+      msg: "test alert sent",
+      environment: settings.environment,
+      alertId: test.id,
+      channels: settings.channels.length,
+    });
+  }
+}
+
+/**
  * What the connectors say of the delivery of an alert: a failure makes it `failed`, and the next
  * sweep that still finds its incident sends it again, after the retry delay.
  */
@@ -396,6 +432,16 @@ export function alertResult(log: Log): AlertResult {
       "UPDATE worker.alert_sends SET status = 'failed', at = now(), reason = $2 WHERE delivery_id = $1 AND status = 'sent' RETURNING attempts",
       [deliveryId, reason.slice(0, 2000)],
     );
+    if (rows.length === 0) {
+      // A test alert (#548), which is not sent again, or an alert the sweeps no longer track.
+      log({
+        level: "warn",
+        msg: "an alert was not delivered (a test alert is not sent again): check the endpoint of its channel",
+        deliveryId,
+        error,
+      });
+      return;
+    }
     const attempts = rows[0]?.attempts ?? 0;
     log(
       attempts >= ALERT_ATTEMPTS
