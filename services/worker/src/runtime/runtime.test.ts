@@ -232,12 +232,12 @@ describe.skipIf(TEST_DATABASE_URL === "")("the worker on PostgreSQL", () => {
   });
 
   it("holds the connections it says, a shared pool for its heartbeats and scheduler (#557)", async () => {
-    // Defaults: 4 consumers of the pipeline, the events and the schedules, a pool of 2, and the
-    // three LISTEN connections: 11, against 16 with a heartbeat connection per consumer.
-    expect(connectionsOf({ concurrency: 4, notify: true })).toBe(11);
-    expect(connectionsOf({ concurrency: 4, notify: false })).toBe(9);
+    // Defaults: 4 consumers of the pipeline, the events, the schedules and the retention, a pool
+    // of 2, and the three LISTEN connections: 12, against 18 with a heartbeat connection each.
+    expect(connectionsOf({ concurrency: 4, notify: true })).toBe(12);
+    expect(connectionsOf({ concurrency: 4, notify: false })).toBe(10);
     expect(logs).toContainEqual(
-      expect.objectContaining({ level: "info", msg: "PostgreSQL connections", replica: 11 }),
+      expect.objectContaining({ level: "info", msg: "PostgreSQL connections", replica: 12 }),
     );
     const held = async () =>
       Number(
@@ -248,9 +248,9 @@ describe.skipIf(TEST_DATABASE_URL === "")("the worker on PostgreSQL", () => {
         ).rows[0]?.held,
       );
     // Each consumer, listener and the scheduler connect at start: wait until they all have.
-    for (let i = 0; i < 50 && (await held()) < 9; i++) await new Promise((r) => setTimeout(r, 100));
-    expect(await held()).toBeGreaterThanOrEqual(9);
-    expect(await held()).toBeLessThanOrEqual(11);
+    for (let i = 0; i < 50 && (await held()) < 10; i++) await new Promise((r) => setTimeout(r, 100));
+    expect(await held()).toBeGreaterThanOrEqual(10);
+    expect(await held()).toBeLessThanOrEqual(12);
   });
 
   it("takes an ORDERS from its intake to delivered, through the flow the api stores", async () => {

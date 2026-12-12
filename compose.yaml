@@ -5,7 +5,7 @@
 #   docker compose up --scale worker=5 --wait add replicas, for example 5 workers
 #
 # Each replica holds PostgreSQL connections, all from LIBREDI_POSTGRES_MAX_CONNECTIONS (200): a
-# worker 11 with the defaults, the api 10 (docs/operations.md#connections).
+# worker 12 with the defaults, the api 10 (docs/operations.md#connections).
 #
 # No service publishes a port: they are reached through the proxy, so any number of
 # replicas can run. Only the proxy listens on the host, on 127.0.0.1.
@@ -184,6 +184,9 @@ services:
       # The registries of the EDIFACT directories, from the configuration folder. The flows are
       # those the api stores, read from the database (#452).
       LIBREDI_REGISTRIES_DIR: /etc/libredi/registries
+      # on: remove every hour what is past its retention (docs/operations.md, "Retention"); off,
+      # the default: only report it.
+      LIBREDI_RETENTION_APPLY: ${LIBREDI_RETENTION_APPLY:-off}
     volumes:
       - *archive
       - type: bind
@@ -196,6 +199,14 @@ services:
       - type: bind
         source: ${LIBREDI_CONFIG_PATH:-./config}/alerts
         target: /etc/libredi/alerts
+        read_only: true
+        bind:
+          create_host_path: false
+      # retention.json: how long each environment keeps what (contracts/retention); without it,
+      # Libredi's defaults.
+      - type: bind
+        source: ${LIBREDI_CONFIG_PATH:-./config}/retention
+        target: /etc/libredi/retention
         read_only: true
         bind:
           create_host_path: false
