@@ -10,10 +10,10 @@ from what you see. For the meaning of every validation code, see the
 
 | You see | Cause | Fix |
 | --- | --- | --- |
-| `ERR_PNPM_UNSUPPORTED_ENGINE` on `pnpm install` | Another major version of Node.js or pnpm than the pinned ones (`engine-strict`) | Install Node.js 26.12.1 and pnpm 12.15.0 ([development](development.md#prerequisites)) |
+| `ERR_PNPM_UNSUPPORTED_ENGINE` on `pnpm install` | Another major version of Node.js or pnpm than the pinned ones (`engine-strict`) | Install Node.js 26.13.1 and pnpm 12.15.0 ([development](development.md#prerequisites)) |
 | `sh: tsc: not found`, `vitest: not found` | The install stopped before the end | Fix the error of `pnpm install` and run it again |
 | A dependency newer than a week is not installed | `minimumReleaseAge`: pnpm ignores versions published less than 7 days ago | Wait, or pin the older version; this cooldown is a protection, not a fault |
-| `POSTGRES_PASSWORD` is required, when starting Compose | No `.env`, or no password in it | `scripts/init-env.sh` |
+| `required variable LIBREDI_UID is missing a value` (or `LIBREDI_API_DB_PASSWORD`) when starting Compose | No `.env`, or missing required variables in it | `scripts/init-env.sh` |
 | `install: cannot talk to Docker` | Docker is not running, or your user may not use it | `sudo systemctl start docker`; `sudo usermod -aG docker $USER`, then log in again |
 | `install: Docker Compose 2.x is too old` | The Compose of your distribution's packages | Install Docker Engine and its Compose plugin from Docker's own repository |
 | `install: ... exists and is not a Libredi installation` | `--dir` names a folder that holds something else | Choose another `--dir` |
@@ -80,7 +80,7 @@ not parse or calls an unavailable function; 4: anything else.
 | A service stays `unhealthy` | It cannot reach PostgreSQL, or failed to start | `docker compose logs <service>`: each service logs JSON lines with the reason |
 | A promoted flow, or a new mapping version, takes up to a minute to run | The worker does not hear the database's notifications: `LIBREDI_DATABASE_URL` goes through a pooler in transaction mode, which drops `LISTEN` | Point the worker at PostgreSQL or a pooler in session mode ([worker](../services/worker/README.md#the-flows-it-runs)); until then a change runs within a minute |
 | A message fails with `FLOW_NOT_CONFIGURED` | Its flow cannot run as stored: the message says why (no ERP format or destination endpoint, a draft or retired version in production, a disabled flow) | Fix the flow in test (`libredi flow import`), promote it, then replay the message ([operations](operations.md#a-failed-message-and-replay)) |
-| The database password was lost | `.env` was deleted after the first start | The data volume keeps the old password: restore `.env` from a backup, or start again with `docker compose down --volumes` (which deletes the data) |
+| The database password was lost | `.env` was deleted after the first start | The data volume keeps the old password: restore `.env` from the copy kept apart (backups do not include `.env`), or start again with `docker compose down --volumes` (which deletes the data) |
 
 ## Still stuck
 
