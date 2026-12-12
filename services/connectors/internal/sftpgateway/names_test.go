@@ -1,0 +1,96 @@
+package sftpgateway
+
+import (
+	"context"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/imapanda/libredi/services/connectors/internal/archive"
+)
+
+func TestRecordable(t *testing.T) {
+	cases := map[string]bool{
+		"/in/orders.edi":            true,
+		"/in/ORDERS_20261211.EDI":   true,
+		"/in/despatch.csv":          true,
+		"/in/no-extension":          true,
+		"/in/report.partial.edi":    true, // "part" inside the name is not its end
+		"/in/orders.tmp":            false,
+		"/in/orders.edi.TMP":        false,
+		"/in/orders.edi.filepart":   false, // WinSCP
+		"/in/orders.edi.part":       false,
+		"/in/.orders.edi":           false, // hidden: rsync, SFTPGo's own atomic uploads
+		"/in/.processed/1-a.edi":    false, // the rule's own folder
+		"/in/sub/orders.edi":        false,
+		"/orders.edi":               false, // renamed out of in/, to the home folder
+		"/out/orders.edi":           false,
+		"/in/../orders.edi":         false,
+		"/in//orders.edi":           true, // the same file as /in/orders.edi
+		"/in":                       false,
+		"/in/orders.edi.tmp/x":      false,
+		"/in/archive.tar.partition": true,
+	}
+	for p, want := range cases {
+		if got := Recordable(p); got != want {
+			t.Errorf("Recordable(%q) = %v, want %v", p, got, want)
+		}
+	}
+}
+
+// A client that uploads "orders.tmp" and renames it to "orders.edi":
+// the upload's hook call is refused (422), so the rule does not move the file away from under
+// the client's rename, nothing is archived and nothing recorded; the rename's call, with the
+// new name, is recorded.
+func TestHookLeavesATemporaryNameForTheClientToRename(t *testing.T) {
+	var received []Upload
+	store := &archive.Memory{}
+	hook := &Hook{Username: "sftpgo", Password: []byte("hook-secret"), Archive: store,
+		Intake: intakeFunc(func(_ context.Context, u Upload) (string, error) {
+			received = append(received, u)
+			return "m-1", nil
+		})}
+	for _, p := range []string{"/in/orders.tmp", "/in/orders.edi.filepart", "/in/.orders.edi", "/in/.processed/1-orders.edi", "/orders.edi"} {
+		b, ct := form(t, "retail", p, "UNB+UNOA:3+RETAIL'")
+		if w := post(t, hook, "sftpgo", "hook-secret", b, ct); w.Code != http.StatusUnprocessableEntity {
+			t.Errorf("%s: status %d, want 422", p, w.Code)
+		}
+	}
+	if len(received) != 0 || store.Len() != 0 {
+		t.Fatalf("the intake got %d files and the archive %d, want none", len(received), store.Len())
+	}
+	b, ct := form(t, "retail", "/in/orders.edi", "UNB+UNOA:3+RETAIL'")
+	if w := post(t, hook, "sftpgo", "hook-secret", b, ct); w.Code != http.StatusOK {
+		t.Fatalf("renamed file: status %d, want 200", w.Code)
+	}
+	if len(received) != 1 || received[0].Path != "/in/orders.edi" {
+		t.Fatalf("the intake got %+v, want /in/orders.edi once", received)
+	}
+}
+
+// The sweeper leaves a client's temporary names: the client renames the file once complete,
+// and an upload it gave up on under such a name is not a whole file.
+func TestSweepLeavesTemporaryNames(t *testing.T) {
+	fake, in, s, _ := sweepSetup(t)
+	old := now.Add(-time.Hour)
+	fake.files["retail"]["/in/po-0102.edi.filepart"] = fakeFile{body: "UNB+UNOA:3+PART", modified: old}
+	fake.files["retail"]["/in/po-0103.tmp"] = fakeFile{body: "UNB+UNOA:3+TMP", modified: old}
+	if _, err := s.Sweep(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range in.received {
+		if Temporary(u.FileName) {
+			t.Errorf("the sweeper sent %s", u.FileName)
+		}
+	}
+	left := fake.in("retail", "/in")
+	for _, name := range []string{"po-0102.edi.filepart", "po-0103.tmp"} {
+		found := false
+		for _, l := range left {
+			found = found || l == name
+		}
+		if !found {
+			t.Errorf("%s was moved out of /in: %v", name, left)
+		}
+	}
+}

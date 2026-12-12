@@ -126,8 +126,9 @@ func (s *Sweeper) sweepUser(ctx context.Context, user string, report *SweepRepor
 		return nil // the intake asked to wait: nothing is downloaded again before
 	}
 	// The files to send again: hidden files are SFTPGo's own (.processed, uploads in progress)
-	// and the sweeper's. Those that failed least go first, so that files failing sweep after
-	// sweep do not take the MaxFiles places of the others.
+	// and the sweeper's, and a client's temporary name is a file it has not renamed yet, still
+	// incomplete (Temporary). Those that failed least go first, so that files failing sweep
+	// after sweep do not take the MaxFiles places of the others.
 	type file struct {
 		Entry
 		id string
@@ -136,7 +137,7 @@ func (s *Sweeper) sweepUser(ctx context.Context, user string, report *SweepRepor
 	var files []file
 	failures := map[string]tries{} // the files of this listing that failed: the others are forgotten
 	for _, e := range entries {
-		if !e.Regular() || strings.HasPrefix(e.Name, ".") || CheckName(e.Name) != nil ||
+		if !e.Regular() || Temporary(e.Name) || CheckName(e.Name) != nil ||
 			now().Sub(e.LastModified) < after {
 			continue
 		}

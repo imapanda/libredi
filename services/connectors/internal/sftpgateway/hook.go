@@ -1,8 +1,9 @@
 // Package sftpgateway turns the files partners upload to the SFTP gateway (SFTPGo) into
 // Libredi messages.
 //
-// SFTPGo runs an event rule on every upload into an "in" folder: an HTTP action posts the
-// file, as multipart form data, to Hook. Hook checks the caller, writes the file to the
+// SFTPGo runs an event rule on every upload into an "in" folder, and another on every file
+// renamed into it (a client that uploads under a temporary name, then renames): an HTTP
+// action posts the file, as multipart form data, to Hook. Hook checks the caller, writes the file to the
 // shared archive, and hands its reference to an Intake (the api's intake by reference,
 // POST /messages/archived) with an idempotency key derived from the user, the path and
 // the content. It answers 2xx only once the intake
@@ -80,13 +81,14 @@ type Hook struct {
 // Form fields the SFTPGo action sends (infra/sftpgo/upload-rule.json).
 const (
 	FieldUser = "user" // {{.Name}}
-	FieldPath = "path" // {{.VirtualPath}}
+	FieldPath = "path" // {{.VirtualPath}}, or {{.VirtualTargetPath}} for a rename
 	FieldFile = "file" // the file itself
 )
 
 // ServeHTTP answers 200 with {"messageId": ...} once the intake recorded the file; 401
 // for bad credentials, 400 for a malformed request, 413 for a file over MaxSize, 422 when
-// the intake rejects the upload, and 503 when it fails (SFTPGo keeps the file).
+// the file is not Recordable (a temporary name, or not directly in the in folder) or the
+// intake rejects the upload, and 503 when it fails (SFTPGo keeps the file).
 func (h *Hook) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
@@ -187,8 +189,16 @@ func (h *Hook) readUpload(ctx context.Context, body io.Reader, contentType strin
 		case FieldFile:
 			// One file, after the user and the path, as SFTPGo sends them: nothing is archived
 			// for a request that is refused anyway.
-			if gotFile || u.User == "" || u.Path == "" {
+			if gotFile || u.User == "" || !strings.HasPrefix(u.Path, "/") ||
+				strings.ContainsAny(u.User+u.Path, "\x00\r\n") {
 				return Upload{}, http.StatusBadRequest
+			}
+			// A client's temporary name, or a file renamed out of the in folder, is not a file
+			// to record, and is not archived. Any answer but 2xx stops the rule before it moves
+			// the file, so a client that uploads "orders.tmp" can rename it to "orders.edi",
+			// which the rename rule then posts.
+			if !Recordable(u.Path) {
+				return Upload{}, http.StatusUnprocessableEntity
 			}
 			ref, size, err := h.Archive.Put(ctx, archive.AtMost(part, limit))
 			switch {

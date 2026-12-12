@@ -165,13 +165,15 @@ PUBLIC_KEY=$(cat "$work/partner.key.pub") node -e "
 " | sftpgo_post users
 HOOK_PASSWORD="$E2E_HOOK_PASSWORD" node -e "
   const rule = JSON.parse(require('node:fs').readFileSync('infra/sftpgo/upload-rule.json', 'utf8'));
-  rule.event_actions[0].options.http_config.password.payload = process.env.HOOK_PASSWORD;
-  for (const action of rule.event_actions) console.log(JSON.stringify(action));
+  for (const action of rule.event_actions) {
+    if (action.type === 1) action.options.http_config.password.payload = process.env.HOOK_PASSWORD;
+    console.log(JSON.stringify(action));
+  }
 " | while IFS= read -r action; do printf '%s' "$action" | sftpgo_post eventactions; done
 node -e "
   const rule = JSON.parse(require('node:fs').readFileSync('infra/sftpgo/upload-rule.json', 'utf8'));
-  console.log(JSON.stringify(rule.event_rules[0]));
-" | sftpgo_post eventrules
+  for (const r of rule.event_rules) console.log(JSON.stringify(r));
+" | while IFS= read -r r; do printf '%s' "$r" | sftpgo_post eventrules; done
 export E2E_SFTPGO_API_KEY
 E2E_SFTPGO_API_KEY=$(curl --silent --show-error --fail --header "Authorization: Bearer $token" \
   --header 'Content-Type: application/json' --data '{"name": "libredi-sweep", "scope": 2}' \
@@ -300,6 +302,27 @@ recorded=$(query "SELECT count(*) FROM api.messages m JOIN api.endpoints e ON e.
 compose logs --no-color connectors | grep -q 'an upload was left in the in folder' ||
   { echo "The connectors did not report the upload left in in/" >&2; exit 1; }
 echo "OK: #421, an upload whose hook call failed is recorded by the sweeper, moved to in/.processed, and reported."
+
+echo
+echo "The partner's client uploads under a temporary name, then renames the file once complete..."
+sed -e "s/IC000101/IC000102/g" -e "s/PO-0100/PO-0102/" examples/flows/orders-to-csv/fixtures/po-0100.edi \
+  >"$work/po-0102.edi"
+printf '%s\n' "put $work/po-0102.edi in/po-0102.edi.filepart" | partner_sftp
+sleep 2
+printf '%s\n' 'ls -1 in' | partner_sftp | grep -q 'po-0102\.edi\.filepart$' ||
+  { echo "The file under its temporary name was taken from under the client" >&2; exit 1; }
+printf '%s\n' 'rename in/po-0102.edi.filepart in/po-0102.edi' | partner_sftp
+tries=0
+until printf '%s\n' 'ls -1 in/.processed' | partner_sftp | grep -q -- '-po-0102\.edi$'; do
+  tries=$((tries + 1))
+  [ "$tries" -lt 90 ] || { echo "The renamed file was not recorded and moved to in/.processed" >&2; exit 1; }
+  sleep 1
+done
+recorded=$(query "SELECT count(*) FROM api.messages m JOIN api.endpoints e ON e.id = m.endpoint_id WHERE e.name = 'sftp-gateway'")
+[ "$recorded" = 3 ] || { echo "Expected 3 messages through sftp-gateway, got $recorded" >&2; exit 1; }
+[ "$(query "SELECT count(*) FROM api.messages WHERE file_name LIKE '%filepart%'")" = 0 ] ||
+  { echo "A message was recorded for the temporary name" >&2; exit 1; }
+echo "OK: a file uploaded under a temporary name is recorded once, under the name the client renames it to."
 
 if [ "${E2E_MEASURE:-}" != "" ]; then
   echo
