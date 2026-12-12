@@ -95,8 +95,8 @@ that `roles.sql` then holds the password verifiers of the login roles in the cle
   harmless (objects are never changed or reused). An object needed by the database is never
   missing, as long as files are archived before their records are written, as the
   [architecture](architecture.md#reliability-model) requires.
-- **`.env`** holds the database password and the master keys of the secrets. It is not in the
-  backup: keep a copy of it apart, as safely as the private key. So are, by default, **`secrets/`
+- **`.env`** holds the database password and the private sealing keys of the secrets. It is not
+  in the backup: keep a copy of it apart, as safely as the private key. So are, by default, **`secrets/`
   and `alertmanager/` of the configuration folder**: the passwords and private keys that the
   endpoints name by file, and those of Alertmanager's receivers. Keep them with `.env`, or add
   `--config-secrets` to put them in the encrypted backup (never in a `--plaintext` one), if the

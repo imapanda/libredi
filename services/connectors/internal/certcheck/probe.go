@@ -33,11 +33,13 @@ const (
 
 // Target is one endpoint to check.
 type Target struct {
-	Endpoint   string // name of the endpoint in the configuration
-	Protocol   string
-	Addr       string         // host:port
-	ServerName string         // for TLS; the host of Addr when empty
-	RootCAs    *x509.CertPool // nil means the system roots
+	Endpoint string // name of the endpoint in the configuration
+	// Environment is the endpoint's, which its alerts name; the Checker's when empty.
+	Environment string
+	Protocol    string
+	Addr        string         // host:port
+	ServerName  string         // for TLS; the host of Addr when empty
+	RootCAs     *x509.CertPool // nil means the system roots
 	// For ProtoSSH: the pinned key, as SFTPConfig has it.
 	HostKeyFingerprint string
 	KnownHostsFile     string
