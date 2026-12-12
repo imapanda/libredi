@@ -87,7 +87,18 @@ Four tabs follow; the arrow keys, Home and End move between them.
   delivered; *Show* displays a file as text, *Download* saves it.
 
 The api gives what the page shows: `GET /messages/{id}/history` and, for one document or output
-file of the message, `GET /messages/{id}/files/{sha256}`.
+file of the message, `GET /messages/{id}/files/{sha256}`. The history names what processed the
+message (#452):
+
+| Field | What it holds |
+| --- | --- |
+| `processedWith` | The flow (`id`, `name`) and the mapping versions of the last move to `mapped`, and when; null until the message is mapped |
+| `transitions[].mappings` | The versions each move ran with |
+| `outputs[].mappings` | The versions that made each output |
+| `replayedWith` | A replay: the versions it was given when it was replayed, which it runs instead of its flow's; null for a message that is not a replay |
+
+Each version is `{ versionId, mappingId, name, version }`: the version `version` of the mapping
+`mappingId`, named `name`, which `GET /mappings/{mappingId}/versions/{version}` reads.
 
 ## Partners
 
@@ -101,7 +112,12 @@ partner in test and production is two partners with the same name. A partner rea
 with the promotion of its first flow, which copies it there with its identifiers.
 
 - *New partner*: a name, then *Add an identifier* for each one. A GLN has 13 digits, a SIRET 14:
-  the form says so before saving.
+  the form says so before saving. Give every identifier the partner sends under, with its
+  qualifier: an inbound file is processed only when the sender of its interchanges (UNB) is one of
+  them, and is refused otherwise
+  ([`SENDER_NOT_PARTNER`](validation-errors.md#sender_not_partner)). Two partners of an
+  environment cannot have identifiers one sender could carry: the same value with the same
+  qualifier, or with no qualifier on either side, whatever the scheme.
 - *Change*, on a row, to rename a partner, change its identifiers, or make it inactive.
 - How to bring a new partner in, step by step: [partner onboarding](partner-onboarding.md).
 
@@ -197,11 +213,23 @@ overdue, certificates about to expire (#329).
 
 ## Audit log
 
-In review (#344, #345). Administrators see who did what and when: tokens created and revoked,
+Administrators see who did what and when (#344, #345): tokens created and revoked,
 partners, endpoints, mappings and flows changed, promotions (refused ones too), alert settings,
 and every call of an AI assistant through the remote MCP server. Filter by action, environment,
 token or channel (console, API, MCP); refused actions are marked. Nothing secret is kept: no
-password, no setting value, no file content.
+password, no setting value, no file content. The log is in the database (`api.audit_log`, #468):
+it survives restarts and upgrades, every replica of the api writes to the same one, and the api
+can only add to it. An administrator sees the entries of its environments, those of the tokens
+it can list, and those of no environment (mappings); an MCP read by id, which names no
+environment, only if it has every environment. What the database would refuse in an entry (a NUL
+in an argument, details over 16 KB) is replaced, never the entry itself.
+
+**Every write of the api is in it**, or says in the contract why it is not (`x-libredi-audit`):
+every file received is an entry (`message.receive`: who sent it, its hash and size, never its
+content), kept apart from the changes so that a flood of files never pushes one out; a promotion
+check changes nothing.
+`services/api/src/audit/coverage.test.ts` fails on a write that declares neither, and shows each
+action recorded. An admin sees the entries of its environments.
 
 ## About and licences
 
