@@ -83,7 +83,7 @@ describe("the sealed secrets of an endpoint", () => {
     const confirm = vi.spyOn(globalThis, "confirm").mockReturnValue(false);
     await user.click(within(panel).getByRole("button", { name: "Remove the secret “password”" }));
     expect(confirm).toHaveBeenCalledWith(
-      "Remove the secret “password” of “retailer sftp” (Test)? It cannot be recovered, and the settings of this endpoint name it: the connectors will not start at their next restart until it is stored again or the setting changes.",
+      "Remove the secret “password” of “retailer sftp” (Test)? It cannot be recovered, and the settings saved here name it: the connectors will not start at their next restart until it is stored again or the setting changes.",
     );
     expect(api.calls.some((call) => call.startsWith("DELETE"))).toBe(false);
     expect(within(panel).getByRole("rowheader", { name: "password" })).toBeTruthy();
@@ -106,6 +106,22 @@ describe("the sealed secrets of an endpoint", () => {
     expect(within(panel).queryByRole("button", { name: /Remove/ })).toBeNull();
     expect(within(panel).queryByRole("button", { name: "Seal and save" })).toBeNull();
     expect(await accessibilityViolations()).toEqual([]);
+  });
+
+  it("asks before removing a secret the saved settings do not name, and says to check (#584)", async () => {
+    const { api, token } = setup("admin");
+    api.config.secrets.set("test/1", [
+      { field: "apiKey", keyId: "test-1", updatedAt: "2026-11-02T09:30:00.000Z" },
+    ]);
+    const { user, panel } = await openPanel(token);
+    const confirm = vi.spyOn(globalThis, "confirm").mockReturnValue(false);
+    await user.click(
+      await within(panel).findByRole("button", { name: "Remove the secret “apiKey”" }),
+    );
+    expect(confirm).toHaveBeenCalledWith(
+      "Remove the secret “apiKey” of “retailer sftp” (Test)? It cannot be recovered: its value would have to be asked again. The settings saved in the console do not name it; check the connectors' configuration before removing it.",
+    );
+    expect(api.calls.some((call) => call.startsWith("DELETE"))).toBe(false);
   });
 
   it("says why when the api has no master keys, and keeps no value", async () => {

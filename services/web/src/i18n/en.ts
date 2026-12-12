@@ -414,9 +414,9 @@ export const en = {
   "endpointSecrets.remove": "Remove",
   "endpointSecrets.removeLabel": "Remove the secret “{field}”",
   "endpointSecrets.removeConfirm":
-    "Remove the secret “{field}” of “{name}” ({environment})? It cannot be recovered: its value would have to be asked again. No setting of this endpoint names it.",
+    "Remove the secret “{field}” of “{name}” ({environment})? It cannot be recovered: its value would have to be asked again. The settings saved in the console do not name it; check the connectors' configuration before removing it.",
   "endpointSecrets.removeConfirmNamed":
-    "Remove the secret “{field}” of “{name}” ({environment})? It cannot be recovered, and the settings of this endpoint name it: the connectors will not start at their next restart until it is stored again or the setting changes.",
+    "Remove the secret “{field}” of “{name}” ({environment})? It cannot be recovered, and the settings saved here name it: the connectors will not start at their next restart until it is stored again or the setting changes.",
   "endpointSecrets.removed": "The secret “{field}” was removed.",
   "endpointSecrets.removeError": "The secret could not be removed.",
   "endpointSecrets.close": "Close",

@@ -561,6 +561,8 @@ describe("configuration screens", () => {
     expect(screen.queryByLabelText("Name")).toBeNull();
     await user.click(screen.getByRole("button", { name: "New endpoint" }));
     expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe("");
+    // No partner of test is carried over: the form starts on the ERP.
+    expect((screen.getByLabelText("Partner") as HTMLSelectElement).value).toBe("");
     expect(api.calls.filter((call) => call.startsWith("POST"))).toEqual([]);
   });
 
