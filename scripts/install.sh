@@ -259,6 +259,11 @@ elif [ -e "$dir" ] && [ -n "$(ls -A "$dir" 2>/dev/null)" ]; then
   token_done=kept
   echo "    $dir holds the .env and configuration of an earlier installation: installing with them"
 fi
+# The kept settings of a lost machine: only PostgreSQL starts, for the restore, until restore.sh
+# says it is done (state=complete). Anything that takes files would take partners' files into a
+# database that the restore then replaces.
+recovery=""
+if [ "$token_done" = kept ] && [ "$installed_state" != complete ]; then recovery=1; fi
 [ -n "$installed" ] || [ -z "$upgrade" ] || fail "--upgrade needs an installation in $dir"
 
 # Records what is installed, and how far the installation went: a run that fails after the files
@@ -431,7 +436,18 @@ compose() {
     (cd "$dir" && docker compose "$@")
   fi
 }
-if [ -n "$build" ]; then
+if [ -n "$recovery" ]; then
+  step "Preparing the restore: PostgreSQL only, nothing that takes files"
+  if [ -n "$build" ]; then
+    compose build --quiet || fail "the images did not build: the output above says why"
+  else
+    compose pull --quiet || fail "cannot pull the images of $version from $registry"
+  fi
+  compose up --detach --wait --wait-timeout 600 postgres ||
+    fail "PostgreSQL did not start: 'docker compose logs postgres', in $dir, says why"
+  # The other containers created, not started: the restore needs their volumes (the SFTP gateway's).
+  compose create || fail "cannot create the containers: 'docker compose config', in $dir, says why"
+elif [ -n "$build" ]; then
   step "Building the images and starting the stack (the first build takes several minutes)"
   compose up --build --detach --wait --wait-timeout 900 ||
     fail "the stack did not start: 'docker compose logs', in $dir, says why"
@@ -447,6 +463,18 @@ fi
 listen=$(env_get LIBREDI_PORT)
 listen=${listen:-${port:-8080}}
 base="http://127.0.0.1:$listen"
+if [ -n "$recovery" ]; then
+  if [ -z "$dry" ]; then write_marker awaiting-restore; fi
+  cat <<EOF
+
+Libredi ${version:-from $source_dir} is installed in $dir with the kept .env and configuration,
+and waits for the restore: PostgreSQL runs, nothing else. Next (docs/disaster-recovery.md):
+  - restore the backup with scripts/restore.sh, from $dir, with --advance-numbering;
+  - then start the stack: docker compose up --wait, and point the DNS here last.
+EOF
+  [ -z "$dry" ] || echo "Dry run: nothing was changed."
+  exit 0
+fi
 if [ -z "$dry" ]; then
   curl --fail --silent --show-error --max-time 10 "$base/api/healthz" >/dev/null ||
     fail "the stack started but the api does not answer on $base/api/healthz"

@@ -280,9 +280,30 @@ describe("scripts/install.sh", () => {
     expect(result.status).toBe(0);
     expect(result.out).toContain("the .env and configuration of an earlier installation");
     expect(result.out).toContain("keeps .env and adds the settings it lacks");
-    // Its tokens come back with its backup: a new one would vanish with the restore.
-    expect(result.out).toContain("skipped: the .env is an earlier installation's");
+    // Only PostgreSQL starts, for the restore: nothing takes partners' files into a database the
+    // restore replaces. Its tokens come back with its backup: no new one.
+    expect(result.out).toContain("docker compose up --detach --wait --wait-timeout 600 postgres");
+    expect(result.out).toContain("docker compose create");
+    expect(result.out).not.toMatch(/docker compose up --detach --wait --wait-timeout 600$/m);
+    expect(result.out).toContain("waits for the restore");
     expect(result.out).not.toContain("would create an admin token");
+
+    // Until restore.sh marks it done, a run again prepares the restore again, and starts nothing.
+    writeFileSync(
+      join(kept, ".libredi-install"),
+      "version=v1.0.0\nfrom=release\nstate=awaiting-restore\ntoken=kept\n",
+    );
+    expect(install(["--dir", kept, "--version", "v1.0.0", "--dry-run"]).out).toContain(
+      "waits for the restore",
+    );
+    // Once restored, the installation is like any other: its tokens are those of the backup.
+    writeFileSync(
+      join(kept, ".libredi-install"),
+      "version=v1.0.0\nfrom=release\nstate=complete\ntoken=kept\n",
+    );
+    const restored = install(["--dir", kept, "--version", "v1.0.0", "--dry-run"]);
+    expect(restored.out).not.toContain("waits for the restore");
+    expect(restored.out).toContain("skipped: the .env is an earlier installation's");
 
     const mixed = join(folder, "kept-and-more");
     mkdirSync(mixed);

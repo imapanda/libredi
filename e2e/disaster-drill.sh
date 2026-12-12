@@ -5,14 +5,18 @@
 #   e2e/disaster-drill.sh [--messages <n>]
 #
 # The two machines are two folders of this one, each installed by scripts/install.sh from this
-# checkout (its images built here; a new machine pulls those of its release). The old one gets <n>
-# fictitious messages (20,000 by default), each with its file in the archive and two transitions,
-# then the backup of every night, encrypted and signed with keys of the run. What the operator keeps
-# off the machine is copied aside: the backup, .env, the configuration folder and the admin token.
-# Then the old installation is destroyed, volumes and folder. The new one is installed by
-# install.sh into a folder of only the kept .env and configuration, the backup restored, and the
-# result checked: the database row for row, the archive byte for byte, the SFTP gateway's host key,
-# the admin token of before. The time of each step is printed at the end.
+# checkout (its images built here; a new machine pulls those of its release). The old one gets a
+# flow (a partner's folder polled by the connectors, orders-to-csv, an ERP folder: two folders of
+# the run, as the partner's and the ERP's servers), an order through it, a counter of interchange
+# references, an endpoint whose password the api stores sealed, and <n> fictitious messages (20,000 by default), each with its file in the archive and
+# two transitions; then the backup of every night, encrypted and signed with keys of the run. What
+# the operator keeps off the machine is copied aside: the backup, .env, the configuration folder,
+# compose.override.yaml and the admin token. Then the old installation is destroyed, volumes and
+# folder. The new one is installed by install.sh into a folder of only the kept files, which starts
+# PostgreSQL only; the backup is restored with --advance-numbering, then the stack starts. Checked:
+# the database row for row, the archive byte for byte, the SFTP gateway's host key, the admin token
+# of before, the counter moved past what may have been sent, a new order from the partner's folder
+# to the ERP's, and the connectors running, which they do only once they opened the sealed secret. The time of each step is printed at the end.
 #
 # Needs Docker Compose, Node, curl, ssh-keygen and ssh-keyscan; run it under the lock of heavy jobs
 # if other stacks share the machine. DRILL_KEEP=1 keeps the new installation and the run's folder.
@@ -36,7 +40,9 @@ work=$(mktemp -d)
 old="$work/old-machine/libredi-drill-$$"
 new="$work/new-machine/libredi-drill-$$"
 kept="$work/kept"
-mkdir -p "$(dirname "$old")" "$(dirname "$new")" "$kept/keys"
+mkdir -p "$(dirname "$old")" "$(dirname "$new")" "$kept/keys" "$work/partner/out" "$work/erp/in"
+# Past what the backup's counters say, after the restore: a margin for what was sent since.
+advance=100
 
 free_port() {
   node -e 'const s = require("node:net").createServer().listen(0, "127.0.0.1", () => { console.log(s.address().port); s.close(); });'
@@ -53,7 +59,7 @@ in_dir() {
 }
 query() {
   in_dir "$1" docker compose exec -T postgres psql --username=libredi --dbname=libredi \
-    --tuples-only --no-align --set ON_ERROR_STOP=1 --command "$2"
+    --quiet --tuples-only --no-align --set ON_ERROR_STOP=1 --command "$2"
 }
 cleanup() {
   status=$?
@@ -103,6 +109,95 @@ start=$(now)
 sh scripts/install.sh --source "$repo" --build --dir "$old" --port "$http_port" --sftp >"$work/install-old.log" 2>&1 ||
   { tail -n 30 "$work/install-old.log" >&2; exit 1; }
 took "install the old machine" "$start"
+
+# A flow, as an operator sets one up: the partner's orders, dropped in its folder, become CSV in the
+# ERP's folder. Its partner, endpoint, flow and counter of interchange references in the database;
+# the connectors' endpoints, the flow and the registries in the configuration folder; the two
+# folders and the connectors' intake token in compose.override.yaml, which the operator keeps.
+flow=$(query "$old" "WITH p AS (INSERT INTO api.partners (environment_id, name) SELECT id, 'Drill Retail' FROM api.environments WHERE key = 'test' RETURNING id, environment_id),
+  e AS (INSERT INTO api.endpoints (environment_id, partner_id, name, kind) SELECT environment_id, id, 'partner-drop', 'local-folder' FROM p RETURNING id, environment_id, partner_id),
+  f AS (INSERT INTO api.flows (environment_id, partner_id, name, direction, message_type, message_version, source_endpoint_id) SELECT environment_id, partner_id, 'Drill orders to the ERP', 'inbound', 'ORDERS', 'D.96A', id FROM e RETURNING id, environment_id, partner_id),
+  c AS (INSERT INTO api.reference_counters (environment_id, partner_id, kind, next_value, prefix, width) SELECT environment_id, partner_id, 'interchange', 901, 'IC', 6 FROM f RETURNING partner_id)
+  SELECT f.id || ' ' || f.partner_id FROM f")
+flow_id=${flow%% *}
+partner_id=${flow##* }
+# An endpoint whose password is stored sealed by the api, with the master keys of .env: the
+# connectors open it at start-up, and do not start when they cannot. It is never dialled.
+sealed_id=$(query "$old" "INSERT INTO api.endpoints (environment_id, partner_id, name, kind) SELECT environment_id, id, 'drill-sftp', 'sftp-remote' FROM api.partners WHERE id = $partner_id RETURNING id")
+(umask 077 && printf 'Authorization: Bearer %s\n' "$(cat "$old/first-admin-token")" >"$work/authorization")
+status=$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 10 \
+  --header @"$work/authorization" --header 'Content-Type: application/json' --request PUT \
+  --data '{"value":"a fictitious password"}' \
+  "http://127.0.0.1:$http_port/api/environments/test/endpoints/$sealed_id/secrets/password")
+[ "$status" = 200 ] || { echo "The api did not store the sealed secret ($status)" >&2; exit 1; }
+cat >"$old/config/connectors/connectors.json" <<EOF
+{
+  "database": { "env": "LIBREDI_DATABASE_URL" },
+  "archiveDir": "/var/lib/libredi/archive",
+  "intake": {
+    "url": "http://api:8080",
+    "token": { "env": "LIBREDI_CONNECTORS_API_TOKEN" },
+    "environment": "test"
+  },
+  "deliver": { "queue": "connectors_deliver", "concurrency": 2 },
+  "endpoints": [
+    {
+      "name": "partner-drop",
+      "kind": "folder",
+      "partner": "$partner_id",
+      "folder": { "dir": "/srv/partner/out", "pattern": "*.edi" },
+      "poll": { "interval": "2s" }
+    },
+    { "name": "erp-orders", "kind": "folder", "folder": { "dir": "/srv/erp/in" } },
+    {
+      "id": "$sealed_id",
+      "name": "drill-sftp",
+      "kind": "sftp",
+      "sftp": {
+        "host": "sftp.partner.example",
+        "user": "libredi",
+        "password": { "stored": "password" },
+        "hostKeyFingerprint": "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU"
+      },
+      "push": { "dir": "/in" }
+    }
+  ]
+}
+EOF
+cp -R examples/flows/orders-to-csv "$old/config/flows/orders-to-csv"
+printf 'endpoint: erp-orders\n' >"$old/config/flows/orders-to-csv/deliver.yaml"
+node --input-type=module -e "
+  import { writeFileSync } from 'node:fs';
+  import { corpusRegistries } from '$repo/packages/edifact/src/testing/corpus-registry.ts';
+  corpusRegistries.forEach((registry, i) => writeFileSync('$old/config/registries/' + i + '.json', JSON.stringify(registry)));
+"
+cat >"$old/compose.override.yaml" <<EOF
+services:
+  connectors:
+    environment:
+      LIBREDI_CONNECTORS_API_TOKEN: \${LIBREDI_DRILL_TOKEN:?}
+    volumes:
+      - $work/partner:/srv/partner
+      - $work/erp:/srv/erp
+EOF
+printf 'LIBREDI_FLOW_FOLDERS=%s=orders-to-csv\nLIBREDI_DRILL_TOKEN=%s\n' "$flow_id" \
+  "$(cat "$old/first-admin-token")" >>"$old/.env"
+in_dir "$old" docker compose up --detach --wait >/dev/null 2>&1 ||
+  { in_dir "$old" docker compose ps >&2; exit 1; }
+
+# An order from the partner's folder to the ERP's: what a machine is for.
+order() {
+  sed -e "s/IC000101/IC000$1/g" -e "s/PO-0100/PO-0$1/" examples/flows/orders-to-csv/fixtures/po-0100.edi \
+    >"$work/partner/out/po-0$1.edi"
+  tries=0
+  until [ "$(find "$work/erp/in" -name '*.csv' | wc -l | tr -d ' ')" -ge "$2" ]; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 120 ] || { echo "The order $1 did not reach the ERP's folder" >&2; exit 1; }
+    sleep 1
+  done
+}
+order 101 1
+echo "An order went from the partner's folder to the ERP's."
 
 echo "Giving it $messages fictitious messages, their files and transitions..."
 start=$(now)
@@ -182,8 +277,9 @@ cat "$work/backup.log"
 # Kept off the machine, apart from the backup (docs/disaster-recovery.md).
 cp "$old/.env" "$kept/env"
 cp -R "$old/config" "$kept/config"
+cp "$old/compose.override.yaml" "$kept/compose.override.yaml"
 cp "$old/first-admin-token" "$kept/first-admin-token"
-echo "Kept off the machine: the backup ($(du -sh "$kept/backup" | cut -f1)), .env, config/, the admin token."
+echo "Kept off the machine: the backup ($(du -sh "$kept/backup" | cut -f1)), .env, config/, compose.override.yaml, the admin token."
 
 # --- The loss -----------------------------------------------------------------------------------------
 in_dir "$old" docker compose down --volumes --remove-orphans --rmi local >/dev/null 2>&1
@@ -197,17 +293,21 @@ recovery=$(now)
 mkdir -p "$new"
 cp "$kept/env" "$new/.env"
 cp -R "$kept/config" "$new/config"
+cp "$kept/compose.override.yaml" "$new/compose.override.yaml"
 start=$(now)
 sh scripts/install.sh --source "$repo" --build --dir "$new" --port "$http_port" --sftp >"$work/install-new.log" 2>&1 ||
   { tail -n 30 "$work/install-new.log" >&2; exit 1; }
 took "install the new machine" "$start"
-grep -q "skipped: the .env is an earlier installation's" "$work/install-new.log" ||
-  { echo "install.sh did not take the kept .env as an earlier installation's" >&2; exit 1; }
+grep -q "waits for the restore" "$work/install-new.log" ||
+  { echo "install.sh did not take the kept files as an earlier installation's" >&2; exit 1; }
+running=$(in_dir "$new" docker compose ps --status running --services | sort | tr '\n' ' ')
+[ "$running" = "postgres " ] ||
+  { echo "Before the restore, only PostgreSQL may run, not: $running" >&2; exit 1; }
 
 start=$(now)
-in_dir "$new" docker compose stop api worker connectors sftp-gateway >/dev/null 2>&1
 in_dir "$new" sh scripts/restore.sh "$kept/backup" --signer "$kept/keys/sign.pub" \
-  --identity "$kept/keys/identity.txt" --archive ./data/archive --yes >"$work/restore.log" 2>&1 ||
+  --identity "$kept/keys/identity.txt" --archive ./data/archive --advance-numbering "$advance" \
+  --yes >"$work/restore.log" 2>&1 ||
   { cat "$work/restore.log" >&2; exit 1; }
 took "restore the backup" "$start"
 cat "$work/restore.log"
@@ -238,6 +338,17 @@ if [ "$status" != 200 ] || ! grep -q '"state":"validated"' "$work/messages.json"
   exit 1
 fi
 echo "The admin token of before opens the api, and lists the messages of before."
+grep -q '^state=complete$' "$new/.libredi-install" ||
+  { echo "restore.sh did not mark the installation restored" >&2; exit 1; }
+next=$(query "$new" "SELECT next_value FROM api.reference_counters WHERE partner_id = $partner_id AND kind = 'interchange'")
+[ "$next" = $((901 + advance)) ] ||
+  { echo "The counter of interchange references is at $next, not $((901 + advance))" >&2; exit 1; }
+echo "The counter of interchange references moved $advance past the backup's: the next is IC00$next."
+order 199 2
+echo "A new order went from the partner's folder to the ERP's, on the new machine."
+in_dir "$new" docker compose ps --status running --services | grep -qx connectors ||
+  { echo "The connectors do not run: they could not open the sealed secret" >&2; exit 1; }
+echo "The connectors opened the endpoint's sealed secret with the master keys of the kept .env."
 
 echo
 echo "OK: disaster drill, $messages messages. Times, in seconds:"

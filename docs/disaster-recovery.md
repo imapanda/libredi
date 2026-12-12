@@ -15,9 +15,9 @@ as the backups, since they hold passwords and keys.
 
 | What | Why it is needed | When to copy it |
 | --- | --- | --- |
-| The backup of the night ([backup](backup.md)), several generations | The database, the archive, the SFTP gateway's database, host keys and folders | Every night, off the machine |
+| The backup of the night ([backup](backup.md)), several generations | The database, the archive, the SFTP gateway's database, host keys and folders, and the configuration folder but its `secrets/` | Every night, off the machine |
 | `.env` | The passwords, the connectors' service secret, and the master keys of the endpoints' secrets (`LIBREDI_MASTER_KEYS`): without them, the secrets stored sealed cannot be opened, and every endpoint with one must be given it again | After every change: install, upgrade, a new master key |
-| `config/` | The connectors' endpoints and the files of their secrets, the flows, the registries, the alert settings and the retention policy | After every change |
+| `config/secrets/` | The files of the secrets that the endpoints name, which the backup leaves out | After every change |
 | `compose.override.yaml`, `tls-extra.caddy` | The changes of this installation, if you made some | After every change |
 | The age private key of the backups | It opens them; it is never on the server | Kept where it is, with a second copy |
 | The public key of the backups' signing key (`backup-signing.key.pub`) | It proves where a backup comes from | Once |
@@ -34,7 +34,8 @@ crontab line itself, `%` must be written `\%`):
 
 ```bash
 cd ~/libredi && umask 077 && settings=/backups/settings-$(date +%F).tar.age
-tar -czf - .env config | docker run --rm -i --network none \
+tar -czf - .env config/secrets $(ls compose.override.yaml tls-extra.caddy 2>/dev/null) |
+  docker run --rm -i --network none \
   --volume /etc/libredi/backup-recipients.txt:/recipients.txt:ro --entrypoint age \
   "$(docker compose config --images postgres)" -R /recipients.txt >"$settings"
 ssh-keygen -Y sign -f /etc/libredi/backup-signing.key -n libredi-settings "$settings"
@@ -42,48 +43,63 @@ ssh-keygen -Y sign -f /etc/libredi/backup-signing.key -n libredi-settings "$sett
 
 ## On the new machine
 
-The same steps as the [installation](install.md), with the kept settings and a restore in the
-middle. Docker Engine 28 or later, as for any installation.
+The same steps as the [installation](install.md), with the kept settings, and a restore before
+anything starts that takes files or sends them. Docker Engine 28 or later, as for any
+installation. Point the DNS at the new machine last: until then, partners keep sending to the old
+address, and nothing reaches a database that is not restored yet.
 
 1. **Bring** the latest backup and the signing public key to the machine. The age private key
    goes there for the time of the restore only, in memory (`/dev/shm`), never on its disk.
-2. **Put the settings** in an empty folder, before anything else. Check their signature and
-   decrypt them where the private key is, and send them over SSH, readable by you only:
+2. **Put the settings** in an empty folder, before anything else. Check their signature where the
+   private key is; only if it holds, decrypt them and send them over SSH, readable by you only:
 
    ```bash
    echo "libredi-backup namespaces=\"libredi-settings\" $(cut -d' ' -f1,2 backup-signing.key.pub)" >allowed_signers
    ssh-keygen -Y verify -f allowed_signers -I libredi-backup -n libredi-settings \
-     -s settings-2030-10-15.tar.age.sig <settings-2030-10-15.tar.age
-   age -d -i ~/libredi-backup.key settings-2030-10-15.tar.age |
+     -s settings-2030-10-15.tar.age.sig <settings-2030-10-15.tar.age &&
+     age -d -i ~/libredi-backup.key settings-2030-10-15.tar.age |
      ssh new-machine 'umask 077 && mkdir -p ~/libredi && tar -xzf - --no-same-owner -C ~/libredi'
    ```
 
 3. **Install the version of the backup**, with the same options as the first time. `install.sh`
    recognises a folder of only `.env`, `config/` and the files of the installation's own changes:
-   it keeps them, and does not create an admin token, since the tokens come back with the backup.
+   it keeps them, creates no admin token (the tokens come back with the backup), and starts
+   **PostgreSQL only**. The other services are created, not started: nothing polls a partner or
+   sends a file before the restore. A run again does the same until the restore is done.
 
    ```bash
    sh install.sh --version v1.0.0 --dir ~/libredi --sftp --domain edi.example.org --email ops@example.org
    ```
 
-4. **Restore**, the services that take files stopped:
+4. **Restore**, with the numbering moved past what may have been sent since the backup.
+   `--advance-numbering <n>` adds `n` to every counter of references, of interchanges (UNB 0020)
+   and of messages (UNH 0062), in the restore, before any service numbers again. Take `n` above
+   what any partner was sent since the backup (a day of interchanges to your busiest partner, and
+   a margin); a counter that would go past its width refuses to number, which shows rather than
+   repeats. The configuration folder comes back from the backup, but its `secrets/`, kept apart.
 
    ```bash
    cd ~/libredi
-   docker compose stop api worker connectors sftp-gateway
    scripts/restore.sh /backups/libredi-2030-10-15 --signer ~/backup-signing.key.pub \
-     --identity /dev/shm/libredi-backup.key --archive ./data/archive --yes
+     --identity /dev/shm/libredi-backup.key --archive ./data/archive --advance-numbering 1000 --yes
    rm /dev/shm/libredi-backup.key
-   docker compose up --wait
    ```
 
-5. **Check**: `docker compose ps`; the messages of the day before in the console, with an admin
-   token of before; the SFTP gateway's host key, which partners compare with the one they know
-   (`ssh-keyscan -p 2022 edi.example.org`).
-6. **Before the partners and the ERP send again**, set the numbering past what was sent after the
-   backup ([below](#what-is-lost)).
-7. **Point the DNS** at the new machine. With `--domain`, Caddy gets a certificate once the name
-   resolves to it. Tell the partners who allow your address only.
+5. **Review the numbering before starting.** A partner whose counter did not exist at the backup
+   starts again at 1: if interchanges were sent to it since, give it a counter now. Where a
+   partner or the ERP tells you the last reference it received, set its counter past it:
+
+   ```bash
+   docker compose exec postgres psql -U libredi -d libredi -c "SELECT c.environment_id, c.partner_id, p.name, c.kind, c.prefix, c.width, c.next_value FROM api.reference_counters c JOIN api.partners p ON p.id = c.partner_id ORDER BY 1, 2, 4;"
+   docker compose exec postgres psql -U libredi -d libredi -c "UPDATE api.reference_counters SET next_value = 1915 WHERE environment_id = 2 AND partner_id = 1 AND kind = 'interchange';"
+   ```
+
+6. **Start**, then check: `docker compose up --wait`, `docker compose ps`; the messages of the day
+   before in the console, with an admin token of before; the SFTP gateway's host key, which
+   partners compare with the one they know (`ssh-keyscan -p 2022 localhost`). The jobs of the
+   backup run at once, numbered past the margin.
+7. **Point the DNS** at the new machine, last. With `--domain`, Caddy gets a certificate once the
+   name resolves to it. Tell the partners who allow your address only.
 8. **Afterwards**: make a new signing key, since the old one was on the lost machine, and replace
    the old public key wherever backups are checked; take a backup at once; put the cron lines
    back. The bootstrap admin token of `.env` stays revoked: the backup recorded it so.
@@ -106,15 +122,10 @@ Everything that happened after the last backup that reached another machine:
   in the queues: the worker and the connectors carry on, so the ERP or a partner may receive a
   file a second time. A webhook carries the same idempotency key; a folder or an SFTP server
   takes the same content as delivered already, and refuses another under the same name.
-- **The numbering.** The interchange counters come back as they were at the backup: an
-  interchange sent after it would get its number again, and the partner would take it for a
-  duplicate. Before anything is sent, ask each partner, or read in the ERP or the partner's
-  acknowledgements, the last control reference it received, and move the counter past it:
-
-  ```bash
-  docker compose exec postgres psql -U libredi -d libredi -c "SELECT c.environment_id, c.partner_id, p.name, c.kind, c.prefix, c.next_value FROM api.reference_counters c JOIN api.partners p ON p.id = c.partner_id ORDER BY 1, 2;"
-  docker compose exec postgres psql -U libredi -d libredi -c "UPDATE api.reference_counters SET next_value = 915 WHERE environment_id = 2 AND partner_id = 1 AND kind = 'interchange';"
-  ```
+- **Nothing of the numbering**, if the restore advanced it ([step 4](#on-the-new-machine)): the
+  counters come back as they were at the backup, and a reference sent after it would be used
+  again, which a partner takes for a duplicate. Advanced, some references are never used, which
+  EDIFACT allows.
 
 - The logs of the containers, and the history of the metrics unless Prometheus ran elsewhere.
 
@@ -131,15 +142,20 @@ flock /home/ubuntu/.cache/libredi/heavy.lock e2e/disaster-drill.sh --messages 20
 ```
 
 1. `install.sh` installs the old machine from the checkout, with the SFTP gateway.
-2. It is given fictitious messages (20,000 by default), each with its file in the archive and two
+2. It is given a flow, as an operator sets one up: a partner's folder that the connectors poll,
+   the flow orders-to-csv, an ERP's folder (two folders of the run, as the partner's and the ERP's
+   servers), and a counter of interchange references at `IC000901`. An order goes through it.
+3. It is given fictitious messages (20,000 by default), each with its file in the archive and two
    transitions, then backed up as every night, encrypted and signed with keys of the run. The
-   backup, `.env`, `config/` and the admin token are copied aside.
-3. The old machine is destroyed: its volumes, its images and its folder.
-4. `install.sh` installs the new machine into a folder of only the kept `.env` and `config/`, and
-   `restore.sh` restores the backup.
-5. The database must be the same row for row (messages, transitions, audit log, archive objects,
-   tokens, migrations), the archive byte for byte, the SFTP gateway's host key the same, and the
-   admin token of before must open the API.
+   backup, `.env`, `config/`, `compose.override.yaml` and the admin token are copied aside.
+4. The old machine is destroyed: its volumes, its images and its folder.
+5. `install.sh` installs the new machine into a folder of only the kept files, and only
+   PostgreSQL may run then; `restore.sh` restores the backup with `--advance-numbering 100`, and
+   the stack starts.
+6. The database must be the same row for row (messages, transitions, audit log, archive objects,
+   tokens, migrations), the archive byte for byte, the SFTP gateway's host key the same, the admin
+   token of before must open the API, the counter must be at `IC001001`, and a new order must go
+   from the partner's folder to the ERP's.
 
 `DRILL_KEEP=1` keeps the new installation to look at. Run it on a real second machine from time to
 time too, with your own backups: it is the only proof that the steps above work for you.

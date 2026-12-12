@@ -4,7 +4,7 @@
 # a filesystem archive. The databases and the host keys are REPLACED by those of the backup.
 #
 #   scripts/restore.sh <backup folder> (--signer <file> | --unsigned) [--identity <file>]
-#                      [--archive <archive folder>] --yes
+#                      [--archive <archive folder>] [--advance-numbering <n>] --yes
 #
 # --signer    the SSH public key of the machine that made the backup (backup.sh --sign-key), default
 #             $LIBREDI_BACKUP_SIGNER: a backup it did not sign is refused. A restore runs the SQL of
@@ -12,6 +12,9 @@
 #             about who wrote a file.
 # --unsigned  restore a backup without checking where it comes from (an old or unsigned backup).
 # --identity  the age private key of an encrypted backup; default $LIBREDI_BACKUP_IDENTITY.
+# --advance-numbering  moves every counter of interchange and message references (UNB 0020, UNH
+#             0062) <n> past where the backup left it, before any service numbers again: what was
+#             sent to partners after the backup is never numbered twice (docs/disaster-recovery.md).
 #
 # Everything is checked, decrypted and unpacked before anything changes. The stack must be running
 # (docker compose up); stop the services that write first (api, worker, connectors, sftp-gateway).
@@ -25,9 +28,10 @@ identity="${LIBREDI_BACKUP_IDENTITY:-}"
 signer="${LIBREDI_BACKUP_SIGNER:-}"
 unsigned=""
 yes=""
+advance=""
 
 usage() {
-  echo "Usage: scripts/restore.sh <backup folder> (--signer <file> | --unsigned) [--identity <file>] [--archive <archive folder>] --yes" >&2
+  echo "Usage: scripts/restore.sh <backup folder> (--signer <file> | --unsigned) [--identity <file>] [--archive <archive folder>] [--advance-numbering <n>] --yes" >&2
   exit 2
 }
 fail() {
@@ -38,6 +42,7 @@ fail() {
 while [ $# -gt 0 ]; do
   case "$1" in
     --archive) [ $# -ge 2 ] || usage; archive=$2; shift 2 ;;
+    --advance-numbering) [ $# -ge 2 ] || usage; advance=$2; shift 2 ;;
     --identity) [ $# -ge 2 ] || usage; identity=$2; shift 2 ;;
     --signer) [ $# -ge 2 ] || usage; signer=$2; shift 2 ;;
     --unsigned) unsigned=1; shift ;;
@@ -48,6 +53,10 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ -n "$backup" ] || usage
+case "$advance" in
+  "") ;;
+  *[!0-9]* | 0*) fail "--advance-numbering takes a whole number above 0" ;;
+esac
 [ -n "$signer" ] || [ -n "$unsigned" ] ||
   fail "give the public key of the server that signed the backup (--signer), or --unsigned to restore it without checking where it comes from"
 
@@ -222,6 +231,13 @@ open_file database.dump | compose exec -T postgres pg_restore --username=libredi
   --clean --if-exists --single-transaction --exit-on-error ||
   echo "pg_restore" >>"$work/failed"
 check_failed "the data is as it was before (roles that were missing were created)"
+# The numbering, past what may have been sent after the backup, before any service numbers again.
+if [ -n "$advance" ]; then
+  compose exec -T postgres psql --username=libredi --dbname=libredi --quiet --set ON_ERROR_STOP=1 \
+    --command="UPDATE api.reference_counters SET next_value = next_value + $advance, updated_at = now()" \
+    >/dev/null || echo "advancing the numbering" >>"$work/failed"
+  check_failed "the database is restored, its numbering is not advanced: advance it before starting the services (docs/disaster-recovery.md)"
+fi
 
 # 5. The SFTP gateway: its database, created when missing (its role comes from roles.sql), then
 # restored like the other; its host keys replace those of the volume, with their owner.
@@ -291,4 +307,10 @@ if [ -n "$archive" ]; then
   check_failed "the database is restored, the archive is not complete: fix the cause and run again"
 fi
 
-echo "Restored the database$([ -n "$sftpgo" ] && echo ", the SFTP gateway's $sftpgo,") and $restored archive objects from $backup"
+# An installation that install.sh made from the kept settings of a lost machine waited for this
+# restore, with PostgreSQL only: it may start now (docs/disaster-recovery.md).
+if [ -f "$repo/.libredi-install" ] && grep -q '^state=awaiting-restore$' "$repo/.libredi-install"; then
+  sed 's/^state=awaiting-restore$/state=complete/' "$repo/.libredi-install" >"$work/marker" &&
+    cat "$work/marker" >"$repo/.libredi-install"
+fi
+echo "Restored the database$([ -n "$sftpgo" ] && echo ", the SFTP gateway's $sftpgo,") and $restored archive objects from $backup$([ -n "$advance" ] && echo ", every counter of references advanced by $advance")"
