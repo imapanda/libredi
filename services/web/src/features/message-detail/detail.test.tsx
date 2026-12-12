@@ -291,6 +291,62 @@ describe("the detail page of a message", () => {
     expect(await audit()).toEqual([]);
   });
 
+  it("names the flow and the mapping versions that processed it, and those of a replay", async () => {
+    const api = fakeApi();
+    const original = api.addMessage({ fileName: "orders.edi", state: "delivered" }, VALID);
+    const id = api.addMessage(
+      { fileName: "orders.edi", state: "delivered", replayOf: original },
+      VALID,
+    );
+    const ref = { versionId: "41", mappingId: "7", name: "orders in", version: 3 };
+    const output = api.addFile("number\nPO1\n");
+    api.histories.set(id, {
+      processedWith: {
+        flow: { id: "5", name: "Orders from the retailer" },
+        mappings: [ref],
+        at: "2030-10-15T08:00:02.000Z",
+      },
+      replayedWith: [ref],
+      transitions: [
+        {
+          from: "validated",
+          to: "mapped",
+          at: "2030-10-15T08:00:02.000Z",
+          component: "worker",
+          flowId: "5",
+          mappingVersions: ["41"],
+          mappings: [ref],
+          error: null,
+        },
+      ],
+      outputs: [
+        {
+          version: 1,
+          createdAt: "2030-10-15T08:00:03.000Z",
+          mappings: [ref],
+          files: [{ fileName: "orders.csv", ...output, deliveredAt: null }],
+        },
+      ],
+    });
+    const history = createMemoryHistory({ initialEntries: [`/messages/${id}`] });
+    render(<App baseUrl="/api" fetch={api.fetch} history={history} language="en" />);
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("API token"), api.add("reader", "viewer"));
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+    const processed = await screen.findByText("Processed with");
+    expect(processed.nextElementSibling?.textContent).toBe(
+      "the flow “Orders from the retailer”, mapping versions orders in v3",
+    );
+    expect(screen.getByText("Replayed with").nextElementSibling?.textContent).toBe("orders in v3");
+    // Each move names the versions it ran with, by name rather than by id.
+    expect(screen.getByText("Mapping versions: orders in v3.")).toBeTruthy();
+    await user.click(screen.getByRole("tab", { name: "Outputs" }));
+    expect(
+      screen.getByRole("table", { name: /^Output 1/ }).querySelector("caption")?.textContent,
+    ).toContain("(mapping versions: orders in v3)");
+    expect(await audit()).toEqual([]);
+  });
+
   it("waits for the worker on a message it has not processed", async () => {
     const api = fakeApi();
     const id = api.addMessage({ fileName: "new.edi" }, VALID);

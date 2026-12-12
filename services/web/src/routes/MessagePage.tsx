@@ -13,6 +13,7 @@ import { OutputsPanel } from "../features/message-detail/OutputsPanel.tsx";
 import { panelIdOf, Tabs } from "../features/message-detail/Tabs.tsx";
 import { TimelinePanel } from "../features/message-detail/TimelinePanel.tsx";
 import { workerCheck } from "../features/message-detail/timeline.ts";
+import { versionLabels } from "../features/message-detail/versions.ts";
 import { useI18n } from "../i18n/i18n.tsx";
 import { PageHeading } from "../PageHeading.tsx";
 import { ProblemMessage } from "../ProblemMessage.tsx";
@@ -158,6 +159,8 @@ function MessageDetail({ id }: { id: string }) {
   if (message.isError) return <ProblemMessage error={message.error} message="message.error" />;
   const m = message.data;
   const replays = history.data?.replays ?? [];
+  const processed = history.data?.processedWith;
+  const replayedWith = history.data?.replayedWith;
 
   const raw = (
     <>
@@ -243,6 +246,39 @@ function MessageDetail({ id }: { id: string }) {
         <dd>{m.partnerId ?? t("messages.noPartner")}</dd>
         <dt>{t("messages.column.state")}</dt>
         <dd>{t(`state.${m.state}`)}</dd>
+        {processed != null && (
+          <>
+            <dt>{dt("detail.processedWith")}</dt>
+            <dd>
+              {[
+                ...(processed.flow === null
+                  ? []
+                  : [
+                      processed.flow.name === null
+                        ? dt("detail.processed.flowId", { id: processed.flow.id })
+                        : dt("detail.processed.flow", { name: processed.flow.name }),
+                    ]),
+                ...(processed.mappings.length === 0
+                  ? []
+                  : [
+                      dt("detail.processed.versions", {
+                        versions: versionLabels(processed.mappings).join(", "),
+                      }),
+                    ]),
+              ].join(", ")}
+            </dd>
+          </>
+        )}
+        {replayedWith != null && (
+          <>
+            <dt>{dt("detail.replayedWith")}</dt>
+            <dd>
+              {replayedWith.length === 0
+                ? dt("detail.replayedWith.none")
+                : versionLabels(replayedWith).join(", ")}
+            </dd>
+          </>
+        )}
         {m.duplicateOf !== null && (
           <>
             <dt>{t("message.duplicateOf")}</dt>

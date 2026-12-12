@@ -14,6 +14,12 @@ export const detailFr: DetailMessages = {
   "detail.failure.stopped":
     "Le worker a abandonné ce message après ses nouvelles tentatives : un service dont il a besoin, ou le disque, était sans doute indisponible. Une fois la cause corrigée, rejouez-le avec les versions de son flux : il repart de son fichier, comme un nouveau message.",
   "detail.replays": "Rejoué comme",
+  "detail.processedWith": "Traité avec",
+  "detail.processed.flow": "le flux « {name} »",
+  "detail.processed.flowId": "le flux {id}",
+  "detail.processed.versions": "les versions de mapping {versions}",
+  "detail.replayedWith": "Rejoué avec",
+  "detail.replayedWith.none": "versions non enregistrées",
   "detail.event.received": "Reçu.",
   "detail.event.duplicate": "Enregistré comme doublon : non traité.",
   "detail.event.from": "depuis {state}",
@@ -46,6 +52,7 @@ export const detailFr: DetailMessages = {
   "detail.outputs.none":
     "Pas encore de sortie : les fichiers apparaissent une fois les mappings exécutés.",
   "detail.outputs.heading": "Sortie {version}, écrite le {date}",
+  "detail.outputs.versions": "(versions de mapping : {versions})",
   "detail.outputs.file": "Fichier",
   "detail.outputs.size": "Taille",
   "detail.outputs.delivered": "Livré",

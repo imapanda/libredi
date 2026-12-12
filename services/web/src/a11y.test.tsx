@@ -173,6 +173,7 @@ describe.each(Object.keys(LANGUAGES) as Language[])("accessibility, %s", (langua
           component: "worker",
           flowId: "7",
           mappingVersions: ["orders-in@2"],
+          mappings: [],
           error: null,
         },
       ],
@@ -190,6 +191,7 @@ describe.each(Object.keys(LANGUAGES) as Language[])("accessibility, %s", (langua
         {
           version: 1,
           createdAt: "2030-10-15T08:00:03.000Z",
+          mappings: [],
           files: [{ fileName: "orders-1.csv", ...output, deliveredAt: "2030-10-15T08:00:04.000Z" }],
         },
       ],
