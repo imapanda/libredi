@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -61,8 +62,11 @@ type Service struct {
 	metrics  *serviceMetrics
 	hook     http.Handler // SFTPGo's upload action, when configured
 	// serves are the environments of the destinations here: a job of another environment is
-	// left to the deployment that serves it (#437).
-	serves map[string]bool
+	// left to the deployment that serves it (#437), for foreignWait at most, coming back after
+	// foreignDelay to twice that.
+	serves       map[string]bool
+	foreignWait  time.Duration
+	foreignDelay time.Duration
 }
 
 // sender sends one archived file to one destination.
@@ -84,6 +88,9 @@ type Options struct {
 	// Secrets opens the endpoints' stored secrets ({"stored": "<field>"}); see
 	// NewSecretStore. Needed when an endpoint has one.
 	Secrets SecretOpener
+	// ForeignDelay is the least a job of an environment served by another deployment waits
+	// before it is claimed again; jobs.DefaultBusyDelay when zero.
+	ForeignDelay time.Duration
 }
 
 // SecretOpener opens the secret stored in a field of an endpoint (sealedstore.Store).
@@ -301,6 +308,8 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 			}
 		}
 		s.queue = queue
+		s.foreignWait = cmp.Or(time.Duration(cfg.Deliver.ForeignWait), DefaultForeignWait)
+		s.foreignDelay = cmp.Or(opt.ForeignDelay, jobs.DefaultBusyDelay)
 		c, err := jobs.NewConsumer(jobs.Options{Queue: queue, Queues: []string{s.queueNm},
 			Handler: s.handle, Concurrency: cfg.Deliver.Concurrency, Logger: log, Result: s.result, Metrics: opt.Metrics})
 		if err != nil {
@@ -572,12 +581,14 @@ func (s *Service) handle(ctx context.Context, job jobs.ClaimedJob, _ jobs.JobCon
 	}
 	// Only an endpoint of the job's environment: a test message never reaches production's.
 	send, ok := s.senders[senderKey(string(env.Environment), d.Endpoint)]
-	if !ok && !s.serves[string(env.Environment)] && (job.EnqueuedAt.IsZero() || time.Since(job.EnqueuedAt) < MaxForeignWait) {
+	if !ok && !s.serves[string(env.Environment)] && s.foreignDelay > 0 &&
+		!job.EnqueuedAt.IsZero() && time.Since(job.EnqueuedAt) < s.foreignWait {
 		// No destination of that environment here: the job is for another deployment, which
 		// serves it (one per environment, sharing the queue). Given back, its attempt not
-		// counted; it fails here only once no deployment took it for MaxForeignWait.
+		// counted; it fails here once no deployment took it for foreignWait, or at once when the
+		// queue gives no time of sending.
 		return retry.After(fmt.Errorf("%w: no destination of %s here", jobs.ErrBusy, env.Environment),
-			foreignDelay+rand.N(foreignDelay))
+			s.foreignDelay+rand.N(s.foreignDelay))
 	}
 	if !ok {
 		for _, other := range []string{"test", "production"} {
@@ -594,9 +605,6 @@ func (s *Service) handle(ctx context.Context, job jobs.ClaimedJob, _ jobs.JobCon
 	obs.Logger(ctx, s.log).Info("delivered", "endpoint", d.Endpoint, "deliveryId", job.ID, "attempt", job.Attempt)
 	return nil
 }
-
-// foreignDelay is the least a job of an environment served by another deployment waits.
-var foreignDelay = jobs.DefaultBusyDelay
 
 // Run starts the pollers and the job consumer and blocks until ctx is done. Then it
 // stops taking jobs, gives the running ones up to grace to finish, gives the others back,

@@ -158,13 +158,15 @@ the connectors keep them apart (#437):
 
 One connectors deployment (with as many replicas as needed) may serve every environment of a
 database, or one deployment per environment may share it, for instance production on a machine
-of its own. They share the `connectors_deliver` queue: a deployment that has no destination of a
-job's environment gives the job back, its attempt not counted (`deferred` in
-`libredi_jobs_total`), and the deployment that serves that environment takes it. A job that no
-deployment takes for 30 minutes fails where it is, as above (`WRONG_ENVIRONMENT`, or
-`UNKNOWN_ENDPOINT`). Two deployments serving the same environment with different endpoints would
-still fail each other's jobs. The log line `connectors running` names the environments a
-deployment serves. Names are unique within an environment.
+of its own. They share the `connectors_deliver` queue: a deployment that has no destination (an
+endpoint it delivers to) of a job's environment gives the job back, its attempt not counted
+(`deferred` in `libredi_jobs_total`), and the deployment that serves that environment takes it.
+A job that no deployment takes for `deliver.foreignWait` (30 minutes by default) fails where it
+is, as above (`WRONG_ENVIRONMENT`, or `UNKNOWN_ENDPOINT`): set it longer than the other deployment
+may be stopped, or replay the messages it failed. A given-back job comes back every 5 to 10
+seconds and takes a worker for a moment each time. Two deployments serving the same environment
+with different endpoints would still fail each other's jobs. The log line `connectors running`
+names the environments a deployment serves. Names are unique within an environment.
 
 ```json
 "endpoints": [

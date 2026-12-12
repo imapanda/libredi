@@ -215,8 +215,6 @@ func TestReceivedFilesAreRecordedInTheEnvironmentOfTheirEndpoint(t *testing.T) {
 // delivered by the deployment that serves it. A job of an environment a deployment serves, for
 // an endpoint it does not know, still fails at once.
 func TestTwoDeploymentsOnePerEnvironmentShareTheQueue(t *testing.T) {
-	foreignDelay = 5 * time.Millisecond
-	t.Cleanup(func() { foreignDelay = jobs.DefaultBusyDelay })
 	root := t.TempDir()
 	testDir, prodDir := filepath.Join(root, "test"), filepath.Join(root, "prod")
 	for _, d := range []string{testDir, prodDir} {
@@ -236,7 +234,7 @@ func TestTwoDeploymentsOnePerEnvironmentShareTheQueue(t *testing.T) {
 			t.Fatal(err)
 		}
 		svc, err := New(t.Context(), cfg, func(string) string { return "tok" }, slog.New(slog.NewTextHandler(io.Discard, nil)),
-			Options{Queue: queue})
+			Options{Queue: queue, ForeignDelay: 5 * time.Millisecond})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -281,19 +279,24 @@ func TestTwoDeploymentsOnePerEnvironmentShareTheQueue(t *testing.T) {
 	}
 }
 
-// A job of an environment no deployment took for MaxForeignWait fails where it is, as before.
+// A job of an environment no deployment took for foreignWait fails where it is, as before, and
+// at once when the queue gives no time of sending.
 func TestAJobNoDeploymentTakesFailsInTheEnd(t *testing.T) {
-	s := &Service{serves: map[string]bool{"production": true}, senders: map[string]sender{
-		senderKey("production", "erp-orders"): func(context.Context, Delivery) error { return nil },
-	}}
+	s := &Service{serves: map[string]bool{"production": true}, foreignWait: DefaultForeignWait,
+		foreignDelay: time.Millisecond, senders: map[string]sender{
+			senderKey("production", "erp-orders"): func(context.Context, Delivery) error { return nil },
+		}}
 	job := jobs.ClaimedJob{Message: envelopeIn(t, "test", "44444444-4444-4444-8444-444444444444",
 		map[string]any{"endpoint": "erp-orders", "fileName": "orders.edi", "archiveSha256": strings.Repeat("a", 64)})}
 	job.EnqueuedAt = time.Now()
 	if err := s.handle(t.Context(), job, jobs.JobContext{}); !errors.Is(err, jobs.ErrBusy) {
 		t.Fatalf("a fresh job of another environment: %v; want it given back", err)
 	}
-	job.EnqueuedAt = time.Now().Add(-MaxForeignWait - time.Minute)
-	if err := s.handle(t.Context(), job, jobs.JobContext{}); !errors.Is(err, errWrongEnvironment) || !retry.IsPermanent(err) {
-		t.Fatalf("a job no deployment took: %v; want WRONG_ENVIRONMENT", err)
+	for name, at := range map[string]time.Time{"a job no deployment took": time.Now().Add(-DefaultForeignWait - time.Minute),
+		"a job without a time of sending": {}} {
+		job.EnqueuedAt = at
+		if err := s.handle(t.Context(), job, jobs.JobContext{}); !errors.Is(err, errWrongEnvironment) || !retry.IsPermanent(err) {
+			t.Fatalf("%s: %v; want WRONG_ENVIRONMENT", name, err)
+		}
 	}
 }
