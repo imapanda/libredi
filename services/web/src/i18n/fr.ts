@@ -426,6 +426,10 @@ export const fr: Messages = {
   "endpointSecrets.saveError": "Le secret n’a pas pu être enregistré.",
   "endpointSecrets.remove": "Retirer",
   "endpointSecrets.removeLabel": "Retirer le secret «\u00A0{field}\u00A0»",
+  "endpointSecrets.removeConfirm":
+    "Supprimer le secret «\u00A0{field}\u00A0» de «\u00A0{name}\u00A0» ({environment})\u00A0? Il ne pourra pas être récupéré\u00A0: sa valeur devrait être redemandée. Aucun paramètre de ce point d’échange ne le nomme.",
+  "endpointSecrets.removeConfirmNamed":
+    "Supprimer le secret «\u00A0{field}\u00A0» de «\u00A0{name}\u00A0» ({environment})\u00A0? Il ne pourra pas être récupéré, et les paramètres de ce point d’échange le nomment\u00A0: les connecteurs ne démarreront pas à leur prochain redémarrage tant qu’il ne sera pas enregistré à nouveau ou que le paramètre ne changera pas.",
   "endpointSecrets.removed": "Le secret «\u00A0{field}\u00A0» a été retiré.",
   "endpointSecrets.removeError": "Le secret n’a pas pu être retiré.",
   "endpointSecrets.close": "Fermer",
