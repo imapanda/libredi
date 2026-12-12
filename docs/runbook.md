@@ -106,7 +106,8 @@ needs someone now, even at night; `warning` the same day.
 
 ### LibrediMessageFiguresStale
 
-- **Means**: the api has not counted the messages for 10 minutes: the three alerts above are blind.
+- **Means**: the api has not counted the messages for 15 minutes (10 without a count, then 5 more
+  before it fires): the three alerts above are blind.
 - **Confirm**: `docker compose logs --since 15m api | grep 'cannot count the messages'`.
 - **Do**: PostgreSQL down or slow (the count reads `api.messages`), or no replica of the api with
   `METRICS_PORT`.
@@ -116,8 +117,9 @@ needs someone now, even at night; `warning` the same day.
 
 ### LibrediAlertSweepStopped
 
-- **Means**: the worker has not swept an environment for 10 minutes: no in-app alert of a failed,
-  stuck or unacknowledged message goes out. The alerts of Prometheus still do.
+- **Means**: the worker has not swept an environment for 20 minutes (10 without a sweep, then 10
+  more before it fires): no in-app alert of a failed, stuck or unacknowledged message goes out.
+  The alerts of Prometheus still do.
 - **Confirm**: `docker compose logs --since 15m worker | grep -E 'schedules|alerts'`;
   `scripts/check-stack.sh` (section Scheduler).
 - **Do**: no worker runs ([LibrediServiceDown](#librediservicedown)), or the queue
@@ -199,7 +201,8 @@ needs someone now, even at night; `warning` the same day.
   relay or the webhook.
 - **Do**: fix the receivers of `config/alertmanager/alertmanager.yml` (address left at
   `example.com`, relay, password file, URL), then `docker compose restart alertmanager`; test
-  with `amtool alert add` ([monitoring](monitoring.md#testing-the-receivers)).
+  with `docker compose exec alertmanager amtool alert add ...`
+  ([monitoring](monitoring.md#testing-the-receivers)).
 - **Resolved when**: no send fails for 10 minutes.
 
 ### LibrediHostMetricsDown
@@ -270,7 +273,7 @@ needs someone now, even at night; `warning` the same day.
 
 ### LibrediBackupNotVerified
 
-- **Means**: no backup has been restored and checked for more than a week.
+- **Means**: no backup has been restored and checked for more than 8 days.
 - **Do**: `scripts/verify-backup.sh` on the latest backup, where the private key is
   ([verify](backup.md#verify)).
 - **Resolved when**: a check succeeds with `--metrics`.
