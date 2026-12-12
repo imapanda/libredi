@@ -169,6 +169,24 @@ The hook may take up to 75 seconds to read the upload and answer, more than the 
 SFTPGo waits: a slow api makes SFTPGo count a failure, and the sweeper finds the file, rather
 than the connectors losing an answer SFTPGo was still waiting for.
 
+### Temporary names and renames
+
+Many clients upload under a temporary name and rename the file once it is complete: WinSCP
+writes `orders.edi.filepart`, others `.part`, `.tmp`, or a hidden name. The hook records only a
+file directly in `in/` whose name is not temporary (`Recordable` in `sftpgateway/names.go`:
+neither a leading `.` nor `.tmp`, `.part` or `.filepart` at the end, in any case). For the
+others it answers 422, so the rule stops before it moves the file, and the client's rename
+finds it where it left it.
+
+The second rule, `libredi-rename-to-intake`, fires on a `rename` and posts the file under its new
+name (`{{.VirtualTargetPath}}`), then moves it to `in/.processed/` as the upload rule does.
+SFTPGo matches a rename on its source, and its patterns cannot leave names out (a pattern with
+`inverse_match` widens the rule rather than narrowing it), so the rule takes every rename whose
+source is in `in/` or in the home folder, and the hook leaves out what is not a file of `in/`. The
+moves of the rules themselves fire no event. The partner's user needs the `rename_files`
+permission ([install](install.md)). The sweeper leaves temporary names too: a client that gave
+up before its rename did not send a whole file.
+
 ### Files left in in
 
 SFTPGo calls the hook once per upload. When the call fails (the api or the connectors

@@ -113,8 +113,9 @@ func (s *Sweeper) sweepUser(ctx context.Context, user string, report *SweepRepor
 	var errs []error
 	handled := 0
 	for _, e := range entries {
-		// Hidden files are SFTPGo's own (.processed, uploads in progress) and the sweeper's.
-		if !e.Regular() || strings.HasPrefix(e.Name, ".") || CheckName(e.Name) != nil ||
+		// Hidden files are SFTPGo's own (.processed, uploads in progress) and the sweeper's; a
+		// client's temporary name is a file it has not renamed yet, still incomplete.
+		if !e.Regular() || Temporary(e.Name) || CheckName(e.Name) != nil ||
 			now().Sub(e.LastModified) < after {
 			continue
 		}
