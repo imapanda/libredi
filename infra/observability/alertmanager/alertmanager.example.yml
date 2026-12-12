@@ -1,0 +1,57 @@
+# Where the alerts of Prometheus go (docs/monitoring.md). scripts/init-env.sh copies this file to
+# ${LIBREDI_CONFIG_PATH}/alertmanager/alertmanager.yml: edit that copy, then
+# `docker compose restart alertmanager`. The secrets are files of the same folder, readable by
+# LIBREDI_UID only (chmod 600), named by the *_file settings below: never in this file.
+#
+# Until you edit it, alerts go to the addresses of example.com and fail; the logs of alertmanager
+# say so. `docker compose exec alertmanager amtool check-config /etc/alertmanager/alertmanager.yml`
+# checks your copy.
+global:
+  # Your mail relay: the one of the smtp endpoint of connectors.json, which sends the in-app alerts,
+  # is a good choice, so that both kinds reach you the same way.
+  smtp_smarthost: smtp.example.com:587
+  smtp_from: "Libredi <libredi-alerts@example.com>"
+  smtp_auth_username: libredi-alerts@example.com
+  # The password, alone in a file of this folder. Remove the two auth lines if the relay needs none.
+  smtp_auth_password_file: /etc/alertmanager/smtp-password
+  smtp_require_tls: true
+
+route:
+  receiver: operator
+  # One notification per alert and what it is about, not one per replica.
+  group_by: [alertname, environment, service, queue, volume]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  routes:
+    # The dead man's switch: LibrediWatchdog always fires while Prometheus and Alertmanager work, and
+    # goes every minute to the heartbeat receiver. A service outside this machine that expects it
+    # tells you when it stops: the machine, Docker, Prometheus or Alertmanager is down.
+    - matchers: [alertname="LibrediWatchdog"]
+      receiver: heartbeat
+      group_by: [alertname]
+      group_wait: 0s
+      group_interval: 1m
+      repeat_interval: 1m
+
+receivers:
+  - name: operator
+    email_configs:
+      - to: ops@example.com
+        send_resolved: true
+    # And/or a webhook (a chat, an incident tool): its URL in a file of this folder.
+    # webhook_configs:
+    #   - url_file: /etc/alertmanager/webhook-url
+    #     send_resolved: true
+
+  # Empty, the heartbeat goes nowhere and nothing watches the machine from outside: set it.
+  - name: heartbeat
+    # webhook_configs:
+    #   - url_file: /etc/alertmanager/heartbeat-url
+    #     send_resolved: false
+
+inhibit_rules:
+  # A service that answers no more explains the other alerts about it.
+  - source_matchers: [alertname="LibrediServiceDown"]
+    target_matchers: [severity="warning"]
+    equal: [service]

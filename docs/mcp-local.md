@@ -108,8 +108,8 @@ Windows, write the paths with `\\` or `/`.
 
 ## Drafting a mapping from a specification
 
-Started with `--drafts <folder>`, the server has five more tools to go from a partner's
-specification to a draft mapping with its fixtures (#143, #144, #145):
+Started with `--drafts <folder>`, the server has six more tools to go from a partner's
+specification to a draft mapping with its fixtures, and the flow around it (#143, #144, #145):
 
 | Tool | Does |
 | --- | --- |
@@ -118,6 +118,7 @@ specification to a draft mapping with its fixtures (#143, #144, #145):
 | `read_specification` | Reads the specification as text, page by page (pages are cut at form feeds, as `ingest_specification` and `pdftotext -layout guide.pdf guide.txt` write them; a PDF is refused with that advice), between the markers of untrusted content |
 | `draft_mapping` | Saves the mapping the assistant wrote, with its fixtures, as `<drafts>/<name>/mapping.yaml`, and a `REVIEW.md` for the person who checks it |
 | `run_draft_fixtures` | Runs the fixtures of a draft, says which pass and which fail and how, and records it in its `REVIEW.md` |
+| `draft_flow` | Saves `<drafts>/<name>/flow.yaml` around the draft mapping, with a copy of the ERP format named (one in use, in a folder of the server). It checks the flow as `libredi convert` does, converts the samples given through it (the ERP files in `converted/`, only their count reported), and adds a Flow section to `REVIEW.md`. Then a person imports it into test with [`libredi flow import`](../packages/cli/README.md#libredi-flow-import) |
 
 ```sh
 libredi-mcp --drafts ~/libredi-drafts ~/partner-guides

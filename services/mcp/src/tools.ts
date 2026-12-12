@@ -138,13 +138,42 @@ export function createReadTools(
     {
       title: "Read a message",
       description:
-        "Gives what the API records of one message: environment, direction, partner, endpoint, file name, size, SHA-256, state, the original it duplicates, reception time. Failed messages say so in their state; the plain-language errors of the worker are not served by the API yet.",
+        "Gives what the API records of one message: environment, direction, partner, endpoint, file name, size, SHA-256, state, the original it duplicates or replays, reception time; why it failed (`error`: code, plain-language message, how many problems); `processedWith`, the flow and the mapping versions (id, mapping, name, number) that mapped it, null until it is mapped; for a replay, `replayedWith`, the versions it was given; and the messages that replay it.",
       inputSchema: z.object({ id: z.string().min(1).max(64).describe("The message id (a UUID).") }),
       annotations: { readOnlyHint: true },
     },
-    guarded("get_message")(async (input, api) =>
-      result(untrusted(json(await api.getMessage({ params: { id: input.id } })))),
-    ),
+    guarded("get_message")(async (input, api) => {
+      const params = { params: { id: input.id } };
+      const message = await api.getMessage(params);
+      // What happened to it, when the history can be read: the message is given either way.
+      const history = await api.getMessageHistory(params).then(
+        (found) => found,
+        () => undefined,
+      );
+      if (history === undefined) {
+        return result(untrusted(json({ ...message, history: "not available now" })));
+      }
+      // The error without its issues, which quote positions of the file: the console shows them.
+      const error =
+        history.error === null
+          ? null
+          : {
+              code: history.error.code,
+              message: history.error.message,
+              issueCount: history.error.issueCount,
+            };
+      return result(
+        untrusted(
+          json({
+            ...message,
+            error,
+            processedWith: history.processedWith,
+            replayedWith: history.replayedWith,
+            replays: history.replays,
+          }),
+        ),
+      );
+    }),
   );
 
   server.registerTool(
@@ -332,7 +361,21 @@ export function createReadTools(
     },
     guarded("run_mapping")(async (input, api) => {
       if (input.dry_run) {
-        // Read only: the environment and the version that would run, nothing is run.
+        // Read only: what the real call checks (the role and the environments of the token, #530),
+        // the environment and the version that would run; nothing is run.
+        const token = await api.getCurrentToken();
+        if (token.role === "viewer") {
+          return result(
+            "Dry run, nothing was run. run_mapping would be refused: the API token of this connection is a viewer, and running a mapping needs an operator.",
+            true,
+          );
+        }
+        if (!token.environments.includes(input.environment as "test" | "production")) {
+          return result(
+            `Dry run, nothing was run. run_mapping would be refused: the API token of this connection does not act on ${input.environment}.`,
+            true,
+          );
+        }
         const environments = await api.listEnvironments();
         const target = environments.items.find((e) => e.key === input.environment);
         if (target === undefined || target.isProduction) {

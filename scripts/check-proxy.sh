@@ -101,17 +101,21 @@ curl --silent --dump-header "$work/web" --output /dev/null --max-time 5 "$base/"
 [ "$(header "$work/web" Content-Security-Policy)" = "default-src 'self'" ] ||
   fail "the proxy replaced the console's own Content-Security-Policy"
 
-# Bodies: the api's limit (lowered to 1 KiB here), the MCP server's 1 MiB, the console's 64 KiB.
+# Bodies: the api's limit (lowered to 1 KiB here), the MCP server's 1.5 MiB (the base64 of a sample
+# of 1 MiB passes), the console's 64 KiB.
 head -c 2048 /dev/zero >"$work/2k"
 head -c 512 /dev/zero >"$work/512"
-head -c 1100000 /dev/zero >"$work/1m"
+head -c 1400000 /dev/zero >"$work/1m"
+head -c 1600000 /dev/zero >"$work/1600k"
 head -c 70000 /dev/zero >"$work/70k"
 [ "$(status --data-binary "@$work/512" "$base/api/messages")" = 200 ] ||
   fail "a body under the limit of the api was refused"
 [ "$(status --data-binary "@$work/2k" "$base/api/messages")" = 413 ] ||
   fail "a body over the limit of the api was not refused with 413"
-[ "$(status --data-binary "@$work/1m" "$base/mcp/")" = 413 ] ||
-  fail "a body over 1 MiB reached the MCP server"
+[ "$(status --data-binary "@$work/1m" "$base/mcp/")" != 413 ] ||
+  fail "the base64 of a sample of 1 MiB did not reach the MCP server"
+[ "$(status --data-binary "@$work/1600k" "$base/mcp/")" = 413 ] ||
+  fail "a body over 1.5 MiB reached the MCP server"
 [ "$(status --data-binary "@$work/70k" "$base/")" = 413 ] ||
   fail "a body over 64 KiB reached the console"
 curl --silent --dump-header "$work/413" --output "$work/413.json" --max-time 5 \

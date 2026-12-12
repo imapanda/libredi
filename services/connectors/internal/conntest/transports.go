@@ -19,6 +19,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/imapanda/libredi/services/connectors/internal/certcheck"
+	"github.com/imapanda/libredi/services/connectors/internal/config"
 	"github.com/imapanda/libredi/services/connectors/internal/egress"
 	"github.com/imapanda/libredi/services/connectors/internal/email"
 	"github.com/imapanda/libredi/services/connectors/internal/remote"
@@ -81,7 +82,7 @@ func (t *Tester) sftp(r *run, req Request) error {
 	if ok, err := t.openStored(r, req, &s, sftpDestination(s.SFTPConfig)); err != nil || !ok {
 		return err
 	}
-	checked, err := t.sftpConfig(s.SFTPConfig)
+	checked, err := t.sftpConfig(s.SFTPConfig, req.EndpointID)
 	if err != nil {
 		return err
 	}
@@ -195,12 +196,12 @@ func (t *Tester) ftp(r *run, req Request) error {
 	if ok, err := t.openStored(r, req, &s, ftpDestination(s.FTPConfig)); err != nil || !ok {
 		return err
 	}
-	cfg, err := t.ftpConfig(s.FTPConfig)
+	cfg, err := t.ftpConfig(s.FTPConfig, req.EndpointID)
 	if err != nil {
 		return err
 	}
 	if d, ok := r.ctx.Deadline(); ok {
-		cfg.Timeout = time.Until(d)
+		cfg.Timeout = config.Duration(time.Until(d))
 	}
 	dial, err := cfg.Dialer(t.Getenv)
 	if err != nil {
@@ -319,7 +320,7 @@ func (t *Tester) mailbox(r *run, req Request) error {
 	if ok, err := t.openStored(r, req, &s, imapDestination(s.Server)); err != nil || !ok {
 		return err
 	}
-	ref, err := t.allowRef(s.Password)
+	ref, err := t.allowRef(s.Password, req.EndpointID, imapDestination(s.Server))
 	if err != nil {
 		return err
 	}

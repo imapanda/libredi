@@ -120,7 +120,7 @@ async function setup() {
   const app = buildApp({ tokens, intake });
   const get = (url: string, token = viewer) =>
     app.inject({ method: "GET", url, headers: { authorization: `Bearer ${token}` } });
-  return { app, get, both, tree, canonical, csv, stranger };
+  return { app, get, both, tree, canonical, csv, stranger, messages };
 }
 
 describe("the history of a message", () => {
@@ -155,6 +155,7 @@ describe("the history of a message", () => {
           component: "worker",
           flowId: "7",
           mappingVersions: [],
+          mappings: [],
           error: null,
         },
         {
@@ -164,6 +165,7 @@ describe("the history of a message", () => {
           component: "worker",
           flowId: "7",
           mappingVersions: ["orders-in@2"],
+          mappings: [],
           error: { code: "MISSING_SEGMENT", message: "Segment BGM is missing (and 1 more)" },
         },
       ],
@@ -182,6 +184,7 @@ describe("the history of a message", () => {
         {
           version: 1,
           createdAt: "2030-10-15T08:00:03.000Z",
+          mappings: [],
           files: [
             {
               fileName: `orders-${ORIGINAL}.csv`,
@@ -193,7 +196,43 @@ describe("the history of a message", () => {
         },
       ],
       replays: [{ id: REPLAY, state: "delivered", receivedAt: "2030-10-15T09:00:00.000Z" }],
+      // Never mapped, and not a replay.
+      processedWith: null,
+      replayedWith: null,
     });
+  });
+
+  it("names the flow and the mapping versions that mapped a message, and those a replay was given (#452)", async () => {
+    const { get, messages } = await setup();
+    const v3 = { versionId: "57", mappingId: "12", name: "orders-in", version: 3 };
+    messages.recordHistory(REPLAY, {
+      transitions: [
+        {
+          from: "validated",
+          to: "mapped",
+          at: new Date("2030-10-15T09:00:02Z"),
+          component: "worker",
+          flowId: "7",
+          flowName: "Distributor orders",
+          mappingVersions: ["57"],
+          mappings: [v3],
+          error: null,
+        },
+      ],
+      outputs: [
+        { version: 1, createdAt: new Date("2030-10-15T09:00:03Z"), mappings: [v3], files: [] },
+      ],
+      replayedWith: [v3],
+    });
+    const history = (await get(`/messages/${REPLAY}/history`)).json();
+    expect(history.processedWith).toEqual({
+      flow: { id: "7", name: "Distributor orders" },
+      mappings: [v3],
+      at: "2030-10-15T09:00:02.000Z",
+    });
+    expect(history.transitions[0].mappings).toEqual([v3]);
+    expect(history.outputs[0].mappings).toEqual([v3]);
+    expect(history.replayedWith).toEqual([v3]);
   });
 
   it("is empty for a message the worker has not touched yet", async () => {
@@ -207,6 +246,8 @@ describe("the history of a message", () => {
       documents: [],
       outputs: [],
       replays: [],
+      processedWith: null,
+      replayedWith: [],
     });
   });
 
