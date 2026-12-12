@@ -335,6 +335,8 @@ describe("the first-run guide", () => {
     await screen.findByText("The API is ready.");
     expect(screen.queryByRole("heading", { level: 2, name: "Get started" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Show the getting-started guide" })).toBeNull();
-    expect(api.calls.some((call) => call.includes("/partners"))).toBe(false);
+    // The dashboard's counts read the partners for everyone (#120): the guide's own requests are
+    // those of the endpoints and the flows.
+    expect(api.calls.some((call) => /\/(endpoints|flows)\b/.test(call))).toBe(false);
   });
 });

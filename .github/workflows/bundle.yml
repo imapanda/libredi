@@ -1,0 +1,76 @@
+# Builds the files of a release that scripts/install.sh downloads, and signs them, before the release
+# is published: releases are immutable once published, so their files are attached when the release
+# is created (`gh release create ... <files>`, docs/release-checklist.md).
+#
+# Run by hand on main (Actions, Bundle, Run workflow, with the version), at the commit the release
+# will be tagged on. It writes, as the artifact `bundle-<version>`:
+#
+#   libredi-<version>.tar.gz    the files of the repository at this commit (git archive)
+#   install.sh                  scripts/install.sh at this commit
+#   SHA256SUMS                  the SHA-256 of both
+#   SHA256SUMS.sigstore.json    the signature of SHA256SUMS: cosign, keyless, by this workflow
+#
+# and a signed provenance attestation of the archive and of install.sh on GitHub. install.sh checks
+# the archive against SHA256SUMS, and SHA256SUMS against its signature when cosign is installed.
+# Nothing is published here. See docs/ci-cd.md, "The files of a release".
+name: Bundle
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "The version the release will have: vX.Y.Z or vX.Y.Z-<pre-release>"
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  bundle:
+    name: Bundle (${{ inputs.version }})
+    # The signature names the workflow and the branch: main only, so that install.sh can pin it.
+    if: github.ref == 'refs/heads/main' && github.repository == 'imapanda/libredi'
+    # The environment gates the signing: with required reviewers in its settings, a maintainer
+    # approves each run before the job gets the OIDC token that signs.
+    environment: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write # the OIDC token that Sigstore certifies, for cosign and the attestation
+      attestations: write # the attestation is stored on GitHub
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the archive, install.sh and their checksums
+        id: files
+        run: .github/scripts/bundle.sh "$VERSION" "$RUNNER_TEMP/bundle"
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Sign the checksums (keyless)
+        working-directory: ${{ runner.temp }}/bundle
+        run: cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
+      - name: Check the signature as install.sh does
+        working-directory: ${{ runner.temp }}/bundle
+        run: |
+          cosign verify-blob --bundle SHA256SUMS.sigstore.json \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            --certificate-identity "https://github.com/imapanda/libredi/.github/workflows/bundle.yml@refs/heads/main" \
+            --certificate-github-workflow-repository imapanda/libredi \
+            --certificate-github-workflow-trigger workflow_dispatch \
+            SHA256SUMS
+          sha256sum --check --strict SHA256SUMS
+      - name: Attest the provenance of the archive and of install.sh
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            ${{ runner.temp }}/bundle/libredi-*.tar.gz
+            ${{ runner.temp }}/bundle/install.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bundle-${{ steps.files.outputs.version }}
+          path: ${{ runner.temp }}/bundle/
+          if-no-files-found: error
+          retention-days: 30
