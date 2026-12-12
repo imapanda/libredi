@@ -1,7 +1,7 @@
 #!/bin/sh
 # Before an upgrade: lists what the version you upgrade to would refuse in the data of the one
 # that runs. Run it with the stack of the current version running and the code of the new version
-# checked out (docs/upgrades.md, "Running an upgrade"). Each file of scripts/upgrade-checks/ is a
+# checked out (docs/upgrades.md, "Running an upgrade"); install.sh --upgrade runs it for you. Each file of scripts/upgrade-checks/ is a
 # query that reads only; a row it returns is something to fix before starting the new version.
 #
 #   scripts/check-upgrade.sh
@@ -11,9 +11,12 @@
 set -eu
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
+# The folder of the running stack: this one, or the installation that install.sh --upgrade checks
+# with the checks of the version it is about to install (LIBREDI_STACK_DIR).
+stack=${LIBREDI_STACK_DIR:-$repo}
 
 compose() {
-  docker compose --file "$repo/compose.yaml" "$@"
+  (cd "$stack" && docker compose "$@")
 }
 
 compose exec -T postgres pg_isready --username=libredi --dbname=libredi >/dev/null 2>&1 || {

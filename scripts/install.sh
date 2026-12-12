@@ -267,19 +267,13 @@ trap 'rm -rf "$work"' EXIT
 trap 'exit 130' INT TERM HUP
 chmod 700 "$work"
 
-# Copies the files of a release or of a checkout into --dir. What the installation keeps (.env, the
-# configuration and the data, the admin token) is not in either, so it is never overwritten.
-install_files() {
+# The files of the version to install, fetched and checked but not yet in --dir: a checkout as it
+# is, or a release unpacked into $work/bundle. Sets $new, their folder; once only.
+new=""
+fetch_files() {
+  [ -z "$new" ] || return 0
   if [ -n "$source_dir" ]; then
-    run mkdir -p "$dir"
-    if [ -n "$dry" ]; then
-      echo "    would copy the files of $source_dir into $dir"
-    else
-      tar -C "$source_dir" --exclude=.git --exclude=node_modules --exclude=.env --exclude=./data \
-        --exclude=./config --exclude=./backups --exclude=./.claude --exclude=first-admin-token \
-        --exclude=./compose.override.yaml --exclude=./tls-extra.caddy \
-        -cf - . | tar -C "$dir" -xf -
-    fi
+    new=$source_dir
     return
   fi
   # The files of the release, made and signed by .github/workflows/bundle.yml (docs/ci-cd.md).
@@ -318,12 +312,45 @@ install_files() {
   tar -xzf "$work/$archive" -C "$work/bundle" --strip-components=1
   [ -f "$work/bundle/compose.yaml" ] && [ -f "$work/bundle/compose.images.yaml" ] ||
     fail "$version has no compose.images.yaml: this script installs releases from v1.0.0-rc.1 on"
-  mkdir -p "$dir"
-  cp -R "$work/bundle/." "$dir/"
+  new=$work/bundle
+}
+
+# Copies the files of the version into --dir. What the installation keeps (.env, the configuration
+# and the data, the admin token) is not in them, so it is never overwritten.
+install_files() {
+  fetch_files
+  run mkdir -p "$dir"
+  if [ -n "$dry" ]; then
+    echo "    would copy the files of the $origin into $dir"
+  elif [ -n "$source_dir" ]; then
+    tar -C "$source_dir" --exclude=.git --exclude=node_modules --exclude=.env --exclude=./data \
+      --exclude=./config --exclude=./backups --exclude=./.claude --exclude=first-admin-token \
+      --exclude=./compose.override.yaml --exclude=./tls-extra.caddy \
+      -cf - . | tar -C "$dir" -xf -
+  else
+    cp -R "$new/." "$dir/"
+  fi
 }
 
 if [ -n "$installed" ] && [ -z "$same" ]; then
-  # --upgrade: the backup comes first, with the scripts of the version that made the data.
+  # --upgrade: first what the new version would refuse in the data of the running one, with the
+  # checks of the new version (docs/upgrades.md); nothing changes until they pass.
+  step "Checking the data of Libredi $installed against the $origin"
+  fetch_files
+  if [ -n "$dry" ]; then
+    echo "    would run the checks before an upgrade of the $origin (scripts/check-upgrade.sh) on the running stack"
+  elif [ -f "$new/scripts/check-upgrade.sh" ]; then
+    checked=0
+    LIBREDI_STACK_DIR="$dir" sh "$new/scripts/check-upgrade.sh" || checked=$?
+    case "$checked" in
+      0) ;;
+      1) fail "the $origin would refuse what is listed above: fix it, then run this command again (nothing was changed; docs/upgrades.md, \"Checks before an upgrade\")" ;;
+      *) fail "cannot run the checks before an upgrade on the database: is the stack running (docker compose ps)? Nothing was changed" ;;
+    esac
+  else
+    echo "    the $origin has no checks before an upgrade"
+  fi
+  # Then the backup, with the scripts of the version that made the data.
   step "Backing up Libredi $installed before replacing it with the $origin"
   archive_path=$(sed -n 's/^LIBREDI_ARCHIVE_PATH=//p' "$dir/.env" 2>/dev/null | tail -n 1)
   if [ -n "$backup_recipients" ]; then

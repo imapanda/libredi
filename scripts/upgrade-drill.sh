@@ -179,8 +179,10 @@ echo "Upgrading to $(git rev-parse --short HEAD)..."
 random() { head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
 export E2E_DIR="$oldwork" COMPOSE_PROFILES=sftp LIBREDI_UID LIBREDI_GID \
   LIBREDI_ARCHIVE_PATH="$oldwork/archive" LIBREDI_CONFIG_PATH="$oldwork/config" \
-  LIBREDI_FLOW_FOLDERS="1=orders-to-csv,2=csv-to-desadv" \
+  LIBREDI_FLOW_FOLDERS="1=orders-to-csv,2=csv-to-desadv" E2E_API_PORT \
   LIBREDI_API_DB_PASSWORD LIBREDI_WORKER_DB_PASSWORD LIBREDI_CONNECTORS_DB_PASSWORD
+# The api of this version, published for the run: the flows are imported through it (below).
+E2E_API_PORT=$(node -e 'const s = require("node:net").createServer().listen(0, "127.0.0.1", () => { console.log(s.address().port); s.close(); });')
 LIBREDI_UID=$(id -u)
 LIBREDI_GID=$(id -g)
 LIBREDI_API_DB_PASSWORD=$(random)
@@ -199,6 +201,23 @@ node --input-type=module -e "
   corpusRegistries.forEach((registry, i) => writeFileSync('$config/registries/' + i + '.json', JSON.stringify(registry)));
 "
 chmod -R a+rwX "$config"
+# The checks of this version on the data of the old one, with the old stack running
+# (docs/upgrades.md, "A git checkout", 2): what they list is fixed as an operator would, here the
+# partner's GLN, which the sender check of this version needs, and they must then pass.
+checked=0
+COMPOSE_PROJECT_NAME="$project" sh scripts/check-upgrade.sh >"$old/checks.log" 2>&1 || checked=$?
+if [ "$checked" = 1 ]; then
+  echo "The checks before the upgrade listed:"
+  sed 's/^/  /' "$old/checks.log"
+  query "INSERT INTO api.partner_identifiers (environment_id, partner_id, scheme, qualifier, value)
+    SELECT environment_id, id, 'gln', '14', '9520000000011' FROM api.partners WHERE id = 1
+    ON CONFLICT DO NOTHING" >/dev/null
+  checked=0
+  COMPOSE_PROJECT_NAME="$project" sh scripts/check-upgrade.sh >"$old/checks.log" 2>&1 || checked=$?
+fi
+[ "$checked" = 0 ] ||
+  { cat "$old/checks.log" >&2; echo "The checks before the upgrade did not pass" >&2; exit 1; }
+echo "The checks before the upgrade pass."
 compose build --quiet postgres migrate api worker translator connectors
 mkdir -p "$old/keys"
 postgres_image=$(compose config --images postgres)
@@ -231,6 +250,21 @@ diff "$old/before" "$old/after" >&2 ||
   { echo "Data of before changed in the upgrade (above: < before, > after)" >&2; exit 1; }
 echo "Data of before, unchanged:"
 sed 's/^/  /' "$old/after"
+# The flow folders of the old version, imported through the api as docs/upgrades.md says ("Flows
+# from files to the database"), with the endpoints the flows deliver to, before the worker starts.
+query "INSERT INTO api.endpoints (environment_id, partner_id, name, kind)
+  SELECT 1, NULL, 'erp-orders', 'local-folder' WHERE NOT EXISTS (SELECT 1 FROM api.endpoints WHERE name = 'erp-orders')
+  UNION ALL SELECT 1, 1, 'partner-in', 'local-folder' WHERE NOT EXISTS (SELECT 1 FROM api.endpoints WHERE name = 'partner-in')" >/dev/null
+libredi() { LIBREDI_API_TOKEN="$LIBREDI_ADMIN_TOKEN" node packages/cli/src/main.ts "$@"; }
+if ! { libredi flow import examples/flows/orders-to-csv/flow.yaml --api "http://127.0.0.1:$E2E_API_PORT" \
+  --partner 'Sample Retail' --source sftp-gateway --destination erp-orders &&
+  libredi flow import examples/flows/csv-to-desadv/flow.yaml --api "http://127.0.0.1:$E2E_API_PORT" \
+    --partner 'Sample Retail' --source erp-despatch --destination partner-in; } >"$old/flows.log" 2>&1; then
+  cat "$old/flows.log" >&2
+  echo "The flows of before could not be imported" >&2
+  exit 1
+fi
+echo "The flow folders of before are imported through the api."
 compose up --detach --wait worker >"$old/up.log" 2>&1 || { cat "$old/up.log" >&2; exit 1; }
 as_root sh -c 'cd /w/archive && find objects -type f | sort | xargs sha256sum' >"$old/files-after"
 missing=$(comm -23 "$old/files-before" "$old/files-after")
