@@ -21,11 +21,11 @@ only, `{"stored": "password"}` ([stored secrets](#stored-secrets)).
 | `replicaId` | Name of this replica in leases; the host name when absent, which is right in almost every deployment. Each replica needs its own: a value copied to every replica would let two of them hold the same lease and take the same file |
 | `database` | PostgreSQL with pgmq: leases shared by the replicas, and the `transport.deliver` queue. Without it, leases hold in one process only: run a single replica |
 | `archiveDir` | The shared archive volume, with the layout of `@libredi/archive` |
-| `intake` | `url`, `token` (an operator API token) and `environment` of the api, whose `POST /messages/archived` records received files. Required when an endpoint polls |
+| `intake` | `url`, `token` (an operator API token, for every environment the endpoints serve) and `environment` of the api, whose `POST /messages/archived` records received files; `environment` is also the one of the endpoints that name none ([environments](#environments)). Required when an endpoint polls |
 | `certificateCheck` | `interval` (12 h by default) or `off`, and the `environment` (`test` or `production`) and `consoleUrl` every alert names: the checks of certificates and host keys, below |
-| `sftpGateway` | The hook SFTPGo's upload action calls, served at `/hooks/sftpgo/upload`: `username` and `password` (a secret reference) of the action's HTTP basic credentials, and `partners`, the partner id of each SFTPGo user; `sweep`, the sweeper that sends again the files a failed hook call left in `/in` ([files left in in](sftp-gateway.md#files-left-in-in)). Needs `intake` ([SFTP gateway](sftp-gateway.md)) |
+| `sftpGateway` | The hook SFTPGo's upload action calls, served at `/hooks/sftpgo/upload`: `username` and `password` (a secret reference) of the action's HTTP basic credentials, and `partners`, the partner id of each SFTPGo user; `environments`, the environment of each SFTPGo user's uploads (`intake.environment` for the others); `sweep`, the sweeper that sends again the files a failed hook call left in `/in` ([files left in in](sftp-gateway.md#files-left-in-in)). Needs `intake` ([SFTP gateway](sftp-gateway.md)) |
 | `deliver` | Takes `transport.deliver` jobs from `queue` (`connectors_deliver` by default) with `concurrency` workers. Needs `database`. The queues (`connectors_deliver`, its `_dlq`, and `worker_events` for the results) are created by the database migrations; the service checks they exist at start-up and stops with their names if not |
-| `connectionTest` | `allowedDirs`: the folders the connection test may read files from (secrets, CA bundles, known hosts) and test as drop folders, `/run/secrets` only when absent; `allowedEnvPrefixes`: prefixes of the environment variables it may read besides those the endpoints use ([testing an endpoint](#testing-an-endpoint)) |
+| `connectionTest` | `allowedDirs`: the folders the connection test may read files from (secrets, CA bundles, known hosts) and test as drop folders, `/run/secrets` only when absent; `allowedEnvPrefixes`: prefixes of the environment variables no endpoint uses that it may read, for endpoints not configured yet. The variables and files an endpoint uses are read only for a test of that endpoint, by its `id`, at its own destination ([testing an endpoint](#testing-an-endpoint)) |
 | `egress` | `allow`: the internal destinations endpoints may reach, as CIDRs, addresses or host names ([outbound destinations](#outbound-destinations)) |
 | `endpoints` | The endpoints, below |
 
@@ -70,14 +70,15 @@ its secret in a folder of its own, mount it, and list that folder in `allowedDir
 
 ## Endpoints
 
-Each endpoint has a `name` (the one jobs use), a `kind`, the section of that kind, and
-optionally a `partner` id passed to the intake, and its `id` in the api (the number the
-console shows; digits, no leading zero), which an endpoint with a stored secret needs.
+Each endpoint has a `name` (the one jobs use), a `kind`, the section of that kind, an
+`environment` (`test` or `production`; `intake.environment` when absent), optionally a
+`partner` id passed to the intake, and its `id` in the api (the number the console shows;
+digits, no leading zero), which an endpoint with a stored secret needs.
 
 | Kind | Brings files in with `poll` | Sends files out |
 | --- | --- | --- |
-| `sftp`, `ftp` | `poll`: `interval`, `dir`, `pattern`, `moveTo` | with `push`: `dir` |
-| `folder` | `poll`: `interval` (the folder's own `pattern`, pickup mode, done and error folders) | when it has no `poll` |
+| `sftp`, `ftp` | `poll`: `interval`, `dir`, `pattern`, `moveTo`, `quarantineDir`, `maxFailures` | with `push`: `dir` |
+| `folder` | `poll`: `interval`, `maxFailures` (the folder's own `pattern`, pickup mode, done and error folders) | when it has no `poll` |
 | `imap` | `poll`: `interval` (allowed senders, mailboxes) | no |
 | `smtp` | no | to `to`, with `subject`, as an attachment or as the body (`body`, below) |
 | `webhook` | no (inbound webhooks go through the api) | signed POST |
@@ -85,11 +86,33 @@ console shows; digits, no leading zero), which an endpoint with a stored secret 
 Durations are strings such as `"30s"` or `"2m"`, the `timeout` of a transport section too (an
 integer is still read as nanoseconds, as earlier versions wrote it).
 
+An endpoint that polls takes no file over its `maxFileBytes` (50 MiB by default, the default of
+the api's intake). A larger file is left at its source, never downloaded, and reported once at
+the `error` level and in `libredi_connector_files_too_large_total`, until it changes. Whatever
+the limit, a download is stored only at the size the server listed: a server that sends more
+is cut there, and the file is reported once until it changes; a download that ends short is
+tried again at the next poll. Neither leaves anything in the archive. The archive itself takes
+no file over the largest `maxFileBytes` of the configuration.
+
+A mailbox reads a message at most `maxMessageSize` bytes, whatever size the server gives:
+a message over it is reported once and goes to the error mailbox. The connectors close the
+connection rather than read the rest, and move the message through a new one, in the same
+poll (at most 8 such cuts a poll). A message within the limit is held while it is read, and
+an attachment over the endpoint's `maxFileBytes` sends the message to the error mailbox,
+reported once.
+
+Deliveries stream the archived file too: to a drop folder, and to a webhook, which reads it
+once to sign it and once more to send it. `deliver.concurrency` is at most 16. A delivery to a
+drop folder that finds a file under its name compares the sizes, then the SHA-256: the same
+file counts as delivered; another one, or something that is not a regular file, fails for a
+person to look at.
+
 ## Stored secrets
 
 An admin can enter an endpoint's password, private key or webhook secret in the console: the
-api seals it and keeps it in the database (`api.endpoint_secrets`), and the connectors are
-the only service that opens it ([format](../contracts/secrets/README.md)). In the
+api seals it to the public sealing key and keeps it in the database (`api.endpoint_secrets`),
+and the connectors, which alone hold the private keys, are the only service that can open it
+([format](../contracts/secrets/README.md)). In the
 configuration, the endpoint names it with `{"stored": "<field>"}` where it would put `env` or
 `file`, and gives its `id`:
 
@@ -99,19 +122,25 @@ configuration, the endpoint names it with `{"stored": "<field>"}` where it would
   "name": "acme-sftp",
   "kind": "sftp",
   "sftp": { "host": "sftp.acme.example", "user": "libredi", "password": { "stored": "password" },
-            "hostKeyFingerprint": "SHA256:..." },
+            "hostKeyFingerprint": "SHA256:... (ED25519)" },
   "push": { "dir": "/in" }
 }
 ```
 
 - The field (`password`, `privateKey`, `secret`) is the one the console stored, and the
-  secret is the one sealed for this endpoint id: a value copied to another endpoint does not open.
+  secret is the one sealed for this endpoint id in its environment: a value copied to another
+  endpoint, field or environment does not open. The endpoint of the api behind the `id` must
+  serve the environment of the endpoint that names it (#578): a test endpoint copied from a
+  production one, `id` included, stops the start-up, naming the endpoint, the id and both
+  environments (`OTHER_ENVIRONMENT`), rather than send production's credential to the test host.
   Any stored field of the endpoint may fill any of its secret settings: what binds a secret is
   its endpoint, and so its destination.
 - Only endpoints may have one. `database`, `intake.token` and `sftpGateway.password` stay `env` or
   `file`: they are what opens the stored ones. The configuration also needs `database`, and
-  the service `LIBREDI_MASTER_KEYS` (`id:base64key` pairs, the first one current), the same
-  value as the api.
+  the service `LIBREDI_SEAL_PRIVATE_KEYS` (`id:base64key` pairs of X25519 private keys, the first
+  one current), whose current public key the api has in `LIBREDI_SEAL_PUBLIC_KEY`
+  (`connectors seal-public-key` prints that line). Given that variable too, the service stops at
+  start-up when it is not the public key of its current private key.
 - The secrets are read once, at start-up, like the others: a missing keyring, a field never
   stored, a value that does not open (`UNKNOWN_KEY`, `TAMPERED`, `MALFORMED`) stops the
   start-up with exit code 2, naming the endpoint, the field and the code, never the value.
@@ -119,19 +148,120 @@ configuration, the endpoint names it with `{"stored": "<field>"}` where it would
 - The connectors' database role reads one value at a time, through functions of its own
   (migration `endpoint_secrets`), and cannot read the table.
 
-**Rotating the master keys**: put the new key first in `LIBREDI_MASTER_KEYS`, keep the old
-ones after it, restart the api and the connectors, then run
+**Rotating the sealing keys**: put a new private key first in `LIBREDI_SEAL_PRIVATE_KEYS`,
+keep the old ones after it, set the api's `LIBREDI_SEAL_PUBLIC_KEY` to what
+`connectors seal-public-key` prints, restart the api and the connectors, then run
 
 ```sh
 docker compose run --rm connectors rewrap-secrets
 ```
 
-It needs the same `CONNECTORS_CONFIG` (for its `database`) and `LIBREDI_MASTER_KEYS` as
-the service, listens on no port, and seals again every value under an old key, with a new data
-key. A value an admin sets at the same moment is left alone (counted as `changedMeanwhile`).
+It needs the same `CONNECTORS_CONFIG` (for its `database`) and `LIBREDI_SEAL_PRIVATE_KEYS` as
+the service, listens on no port, and seals again every value sealed to an old key, with a new
+ephemeral key. A value an admin sets at the same moment is left alone (counted as
+`changedMeanwhile`).
 It logs one line with the counts and, for a value that does not open, its endpoint id, field and
 code; the exit code is 0 when nothing failed, 1 when a value or the database failed, 2 for a bad
 configuration. Remove an old key once a run reports nothing left.
+
+### Environments
+
+Partners, endpoints, flows and messages belong to an environment, `test` or `production`, and
+the connectors keep them apart (#437):
+
+- A `transport.deliver` job goes only through an endpoint of its envelope's `environment`
+  with the name it gives. Two endpoints may share a name in two environments: a test flow
+  and its production copy share their folder, hence their `deliver.yaml`, and each reaches
+  its own endpoint. A job that names an endpoint of the other environment only is sent
+  nowhere: it fails at once with the code `WRONG_ENVIRONMENT`.
+- A file received at an endpoint is recorded in the endpoint's environment, and an upload to
+  the SFTP gateway in its user's (`sftpGateway.environments`). The intake token must be
+  allowed both environments when the endpoints serve both.
+- Certificate and host key alerts name the endpoint's environment, and so does the gauge of
+  the days left; each poller holds the lease of its endpoint in its environment. The other
+  metrics and the logs name an endpoint by its name only: two endpoints sharing a name share
+  their series. One folder cannot be polled by two endpoints.
+- Without `intake`, every endpoint must name its `environment`: a configuration of
+  destinations only that names none no longer loads.
+
+One connectors deployment (with as many replicas as needed) serves every environment of a
+database: two deployments with different endpoints would take each other's jobs from the
+shared `connectors_deliver` queue, and fail them. Names are unique within an environment.
+
+```json
+"endpoints": [
+  { "name": "erp-orders", "environment": "test", "kind": "folder", "folder": { "dir": "/srv/erp-test/in" } },
+  { "name": "erp-orders", "environment": "production", "kind": "folder", "folder": { "dir": "/srv/erp/in" } }
+]
+```
+
+### Files that keep failing
+
+A file a source endpoint cannot take is offered again at the next poll. So that a file that
+fails every time is not downloaded, archived and offered for ever (#275), the connectors count
+its failures in a row, for every replica and across restarts (the table
+`connectors.file_failures`), and set it aside:
+
+- at once when the intake refuses it for good (a 4xx that retrying cannot change, such as 413,
+  over what its partner may send), code `REFUSED`, or when a drop folder's file is over the
+  archive's limit, code `TOO_LARGE`;
+- after `poll.maxFailures` failures in a row (5 by default), code `FAILED`.
+
+A file set aside moves to `poll.quarantineDir` on an SFTP or FTP server (left in place when
+there is none, or when the move fails), to the `error` folder of a drop folder, and a mail to
+the error mailbox. It is logged once at the `error` level and counted in
+`libredi_connector_files_quarantined_total`, and it is never taken again until a person
+releases it or it changes: a file is known by its name, size and modification time. A file
+taken forgets its failures. Before, a file refused for good stopped the polling of its whole
+endpoint.
+
+- **Only the file's own failures count:** a file the server cannot read while it answers for
+  the others, a download that ends short, a file that changes while it is read.
+- **Not counted, and the poll stops at the file:**
+  - the intake unavailable (5xx, 408, a timeout: after its `Retry-After` when it gives one, at
+    the next poll otherwise);
+  - the archive unable to store (a disk full);
+  - a server that no longer answers.
+
+  An outage of any length sets no file aside, and the files are taken once it is over.
+- **Not counted either:**
+  - a file gone between the listing and its download;
+  - a file delivered but not removed or moved after (the intake knows it: taken again, it gives
+    the same message);
+  - a poll cut short, a lease lost;
+  - a download longer than the size listed (most likely still being written: reported once,
+    until it changes).
+- **A mail:** the whole message goes to the error mailbox, with the attachments of it already
+  delivered before the one refused: they stay delivered.
+- **Releasing a file left in place:** a person sets `released_at`; the file is taken at the next
+  poll and, failing again, counted from scratch:
+
+  ```sql
+  UPDATE connectors.file_failures SET released_at = now()
+  WHERE endpoint = '<endpoint>' AND name = '<file name>' AND quarantined_at IS NOT NULL;
+  ```
+
+  `endpoint` is the environment and the name of an SFTP, FTP or IMAP endpoint
+  (`production/acme-sftp`), the name of a drop folder's endpoint, or the folder of a drop folder
+  without a name. A file moved aside is released by moving it back. A name PostgreSQL cannot hold
+  (not UTF-8, or over 1,024 characters) is kept as `/sha256:<hex>` of the name: no file name holds a
+  `/`.
+- **Retention:** the failures of a file not set aside go after 30 days without a new one, and a
+  file set aside is forgotten after 90 days: still at its source then, it is tried again. An
+  endpoint keeps 10,000 rows at most, the oldest go first. A poll reads the files set aside
+  once, whatever the number of files it lists.
+- **When the table cannot be read or written** (the database is down), the sources go on: a
+  file is taken as if it had no failures, and a warning is logged.
+
+### When the intake asks to wait
+
+When the api's intake answers 429 (a partner's quota, per minute or per day), a source stops its
+poll at that file and polls again only after the `Retry-After` the api gave (a minute when it
+gave none, a day at most): no file is downloaded again meanwhile. The SFTP gateway's uploads are
+answered 503 and sent again by the sweeper.
+
+The wait is kept by the replica that got the answer, not shared: another replica that takes the
+endpoint's lease meanwhile polls it once, gets the same answer, and waits too.
 
 ## Files in
 
@@ -156,8 +286,18 @@ does a mail that does not parse, with a part in a transfer encoding that cannot 
 with more than 100 files; such a mail delivers none of its files. A file the intake refuses for
 good (over what its partner may send, an object of another size) sends its mail to
 `errorMailbox` too, after the other files of the mail, and the poller goes on with the next
-mails; a refusal of the endpoint itself (a token the api refuses) stops the poller, and leaves
-the mail unseen until the configuration is fixed.
+mails; a refusal of the endpoint itself (a token the api refuses) leaves the mail unseen, and
+each poll reports it, until the configuration is fixed.
+
+A login the server refuses for its credentials stops the mailbox's poller until the service
+restarts, so that a wrong password is not tried again and again until the account is locked: a
+`NO` without a code, or with `AUTHENTICATIONFAILED`, `AUTHORIZATIONFAILED`, `EXPIRED` or another
+code that does not say it is temporary. So does a certificate that fails verification. A
+connection cut during the login, a `BAD` or `BYE` answer, and a refusal the server says is
+temporary ([RFC 5530](https://www.rfc-editor.org/rfc/rfc5530): `UNAVAILABLE`, `LIMIT`, `INUSE`,
+`SERVERBUG`) are tried again, as SFTP and FTP do. Since some servers answer a wrong password by
+cutting the connection, each login failure in a row doubles the wait before the next poll, up to
+an hour; a poll that does not fail at the login goes back to the interval.
 
 The pollers and the SFTP gateway hook record files through one client
 (`services/connectors/internal/intake`), built on the Go client generated from
@@ -238,8 +378,9 @@ To reach an ERP or a partner over a private network, list it under `egress.allow
 ```
 
 A CIDR or an address opens that network whatever name leads to it; a host name is trusted
-whatever it resolves to, so name only hosts whose DNS you control. An invalid entry stops
-the start-up like any other configuration error.
+whatever it resolves to, so name only hosts whose DNS you control. An address is checked
+without its IPv6 zone (`fe80::1%eth0` is `fe80::1`), so an entry cannot have one. An invalid
+entry stops the start-up like any other configuration error.
 
 ## Results
 
@@ -250,9 +391,10 @@ worker's `worker_events` queue, **in the same transaction** as the end of the de
 that lost the job's lease sends none. The envelope names the message; the payload carries
 the `deliveryId` (the id of the `transport.deliver` job in its queue), the file delivered
 (`archiveSha256`), the outcome (`delivered` or `failed`), the time and the attempt. A
-failure has a code (`UNKNOWN_ENDPOINT`, `INVALID_JOB`, `FILE_UNAVAILABLE`, `CONFLICT`,
-`DESTINATION_FORBIDDEN`, `NOT_TEXT`, `REJECTED`, `UNREACHABLE`, `WORKER_STOPPED`) and a
-generic text: no data from the file or the partner's answer, which stays in the debug logs.
+failure has a code (`UNKNOWN_ENDPOINT`, `WRONG_ENVIRONMENT`, `INVALID_JOB`,
+`FILE_UNAVAILABLE`, `CONFLICT`, `DESTINATION_FORBIDDEN`, `NOT_TEXT`, `REJECTED`, `UNREACHABLE`,
+`WORKER_STOPPED`) and a generic text: no data from the file or the partner's answer, which
+stays in the debug logs.
 A job given back for a retry has no result yet.
 
 ## Certificates and host keys
@@ -277,7 +419,27 @@ endpoint in the console) and the kinds
 `certificate-expiring`, `certificate-expired`, `certificate-untrusted` and
 `host-key-changed`; they are written as error log lines until
 the alerts of the platform take endpoint incidents. `libredi_connector_certificate_days_left`
-gives the days left per endpoint.
+gives the days left per endpoint and environment.
+
+**Pinning an SFTP host key.** An SSH server has host keys of several types (a stock OpenSSH
+server has Ed25519, ECDSA and RSA ones) and presents the one of the first type the client asks
+for. The transfers and this check ask for the pinned key's type, so they see the key you pinned:
+
+- with `hostKeyFingerprint`, write the key's type after the fingerprint, as `ssh-keygen -l`
+  prints it: `"SHA256:... (ED25519)"` (`ED25519`, `ECDSA` or `RSA`; the whole line,
+  `256 SHA256:... comment (ED25519)`, is read too). Get the fingerprint from the partner, or
+  read it with `ssh-keyscan -t ed25519 <host> | ssh-keygen -lf -` and confirm it with them;
+- with `knownHostsFile`, the types of the file's lines for the host and port are asked for;
+- `hostKeyAlgorithms` (for example `["ssh-ed25519"]`), when set, is asked for instead. An RSA
+  key is asked for signed with SHA-2 (`rsa-sha2-512`, `rsa-sha2-256`): a server that only signs
+  with SHA-1 needs `"hostKeyAlgorithms": ["ssh-rsa"]`.
+
+A fingerprint without its type gets Go's order, ECDSA first: an Ed25519 fingerprint then refuses
+a server that also has an ECDSA key (`host key mismatch for ...: got SHA256:... (ECDSA)`). Add
+the type and restart. A key the pin refuses, by fingerprint or by `knownHostsFile` (a host the
+file does not have included), and a server that no longer has a key of the pinned type, stop the
+endpoint's poller and fail its deliveries for good, until the configuration is fixed and the
+service restarted; this check then reads the key the server presents and alerts it.
 
 ## Observability
 
@@ -304,6 +466,8 @@ The connectors follow the conventions of the TypeScript services (`docs/observab
 | `libredi_connector_files_received_total` | counter | `endpoint` |
 | `libredi_connector_files_delivered_total` | counter | `endpoint` |
 | `libredi_connector_poll_errors_total` | counter | `endpoint` |
+| `libredi_connector_files_too_large_total` | counter | `endpoint` |
+| `libredi_connector_files_quarantined_total` | counter | `endpoint`, `code` (`FAILED`, `REFUSED`, `TOO_LARGE`) |
 | `libredi_sftp_gateway_swept_total` | counter | `outcome` (`recorded`, `rejected`, `failed`) |
 | `process_uptime_seconds`, `process_resident_memory_bytes`, `go_goroutines`, `go_heap_inuse_bytes` | gauge | |
 
@@ -338,15 +502,28 @@ with a 400 that is the same whether the path exists or not, so that a request ca
 read a file elsewhere on the host nor learn that it exists. A link inside an allowed
 folder that points outside is refused too, and so is a path with ".." anywhere in it.
 
-A secret by environment variable (`{"env": "NAME"}`) is read only if an endpoint of the
-loaded configuration already uses that variable, so that testing an existing endpoint
-needs no setting, or if it starts with one of `connectionTest.allowedEnvPrefixes` (none by
-default), to test an endpoint before it is configured, for example `["LIBREDI_ENDPOINT_"]`.
-The variables of the service itself are always refused, whatever the lists say:
-`LIBREDI_DATABASE_URL`, `DATABASE_URL`, `PG*` and `CONNECTORS_API_SECRET*`. Without this, a
-request could send the database URL or the service secret, as a password, to a server it
-names. A refused variable is never read; the 400 is the same whether it is set or not, and
-no value is ever logged.
+A secret by environment variable (`{"env": "NAME"}`) or by file (`{"file": "/run/secrets/x"}`)
+that an endpoint of the loaded configuration uses is read only for a test of that endpoint: the
+request names the endpoint's `id` (the api always does) and connects where, and as, it does,
+with the same kind, host, port and user, the same TLS mode and CA file, and for SFTP the same
+host key settings. Testing an existing endpoint needs no setting, and a test cannot send its
+secret anywhere else. The configuration holds the endpoints of every environment, and an id
+belongs to one: a test uses the secrets of its own endpoint, never those of another endpoint
+that connects to the same place, in its environment or another. An endpoint without an `id`
+cannot be tested with its secrets. A file is the same under any of its names, compared when
+the test runs: another spelling, a link, a hard link or another mount of it. The drop folder of
+a `folder` endpoint is listed, and written to, only by a test of that endpoint. A variable no
+endpoint uses is read if it starts with one of `connectionTest.allowedEnvPrefixes` (none by
+default), to test an endpoint before it is configured, for example `["LIBREDI_ENDPOINT_"]`:
+give the prefixes to such variables only.
+
+The secrets of the service itself are always refused, whatever the lists say: the variables
+`LIBREDI_DATABASE_URL`, `DATABASE_URL`, `PG*`, `CONNECTORS_API_SECRET*`, `LIBREDI_MASTER_KEYS*` and
+`LIBREDI_SEAL*` (the sealing keys), the file of `CONNECTORS_API_SECRET_FILE`, and every variable or
+file the configuration names outside its endpoints (the intake token, the SFTP gateway's credentials
+and its sweeper's API key, the database). Without this, a request could send the database URL or the
+service secret, as a password, to a server it names. A refused variable is never read; the 400 is
+the same whether it is set or not, and no value is ever logged.
 
 A stored secret (`{"stored": "password"}`) lets the console test an endpoint without ever
 seeing its password, but a request must not be able to send it elsewhere. It is opened only if
@@ -357,7 +534,7 @@ and for SFTP the same pinned host key settings (for a webhook, the same scheme t
 request cannot turn TLS off or pin another key. Anything else is a 400 with the same generic
 text, so a caller cannot send a stored password to a server of its choice, nor learn which
 endpoints and fields exist. A secret that is not stored for that field, or does not open, is the
-step `authentication` failing with `SECRET_UNAVAILABLE`. Without `LIBREDI_MASTER_KEYS` and
+step `authentication` failing with `SECRET_UNAVAILABLE`. Without `LIBREDI_SEAL_PRIVATE_KEYS` and
 `database`, every request with a stored secret is refused.
 
 ## Stopping

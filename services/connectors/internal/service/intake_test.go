@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/generated/api"
@@ -38,12 +39,16 @@ func TestReceiveRecordsTheFileAndClassifiesTheAnswer(t *testing.T) {
 			t.Fatal(err)
 		}
 		trace := obs.NewTrace()
-		err = receive(obs.WithTrace(t.Context(), trace), in, "sftp-acme", "p-1", "orders.edi", ref, 12)
+		err = receive(obs.WithTrace(t.Context(), trace), in, "", "sftp-acme", "p-1", "orders.edi", ref, 12)
 		srv.Close()
 
 		if status >= 400 {
 			if err == nil || retry.IsPermanent(err) != permanent {
 				t.Errorf("status %d: got %v, permanent should be %v", status, err, permanent)
+			}
+			// Unavailable or asking to wait: not the file's failure, the poll stops at it.
+			if _, stops := retry.AfterOf(err); stops == permanent {
+				t.Errorf("status %d: got %v, stopping the poll should be %v", status, err, !permanent)
 			}
 		} else if err != nil {
 			t.Errorf("status %d: %v", status, err)
@@ -77,10 +82,48 @@ func TestReceiveWithoutPartnerSendsNone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := receive(t.Context(), in, "erp-out", "", "a.csv", archive.Ref(strings.Repeat("ef", 32)), 1); err != nil {
+	if err := receive(t.Context(), in, "", "erp-out", "", "a.csv", archive.Ref(strings.Repeat("ef", 32)), 1); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(body, "partnerId") {
 		t.Errorf("partnerId sent: %s", body)
+	}
+}
+
+// #480's quotas: a 429 is a wait the source honours (its Retry-After, a minute without one), a
+// 413 a refusal for good, which sets the file aside (#275). The intake unavailable stops the poll
+// too, without counting against the file.
+func TestReceiveHonoursRetryAfterAndRefusesFor413(t *testing.T) {
+	ref := archive.Ref(strings.Repeat("cd", 32))
+	for _, c := range []struct {
+		status     int
+		header     string
+		wait       time.Duration
+		later, end bool
+	}{
+		{http.StatusTooManyRequests, "120", 2 * time.Minute, true, false},
+		{http.StatusTooManyRequests, "", time.Minute, true, false},
+		{http.StatusTooManyRequests, "999999999", 24 * time.Hour, true, false},
+		{http.StatusRequestEntityTooLarge, "", 0, false, true},
+		{http.StatusServiceUnavailable, "30", 30 * time.Second, true, false}, // unavailable: the poll stops
+		{http.StatusInternalServerError, "", 0, true, false},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if c.header != "" {
+				w.Header().Set("Retry-After", c.header)
+			}
+			w.WriteHeader(c.status)
+		}))
+		in, err := newIntake(&IntakeConfig{URL: srv.URL, Token: secret.Ref{Env: "T"}, Environment: "test"},
+			func(string) string { return "tok" })
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = receive(t.Context(), in, "test", "erp-out", "", "a.csv", ref, 1)
+		srv.Close()
+		wait, later := retry.AfterOf(err)
+		if later != c.later || wait != c.wait || retry.IsPermanent(err) != c.end {
+			t.Errorf("status %d, Retry-After %q: wait %v (%v), permanent %v", c.status, c.header, wait, later, retry.IsPermanent(err))
+		}
 	}
 }
