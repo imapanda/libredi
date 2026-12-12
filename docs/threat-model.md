@@ -77,7 +77,8 @@ flowchart LR
 
 Trust boundaries: the Internet and the edge; the edge and the internal networks; each service and
 the database (one role and one schema per service); the `translator` and the mappings it runs;
-tenants; the repository and what it pulls in.
+tenants; the repository and what it pulls in. Who holds each key, how to change it and what to do
+when one leaks: [security operations](security-operations.md).
 
 ## Controls in place today
 
