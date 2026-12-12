@@ -112,16 +112,15 @@ sh scripts/install.sh --source "$repo" --build --dir "$old" --port "$http_port" 
 took "install the old machine" "$start"
 
 # A flow, as an operator sets one up: the partner's orders, dropped in its folder, become CSV in the
-# ERP's folder. Its partner, endpoint, flow and counter of interchange references in the database;
-# the connectors' endpoints, the flow and the registries in the configuration folder; the two
-# folders and the connectors' intake token in compose.override.yaml, which the operator keeps.
-flow=$(query "$old" "WITH p AS (INSERT INTO api.partners (environment_id, name) SELECT id, 'Drill Retail' FROM api.environments WHERE key = 'test' RETURNING id, environment_id),
-  e AS (INSERT INTO api.endpoints (environment_id, partner_id, name, kind) SELECT environment_id, id, 'partner-drop', 'local-folder' FROM p RETURNING id, environment_id, partner_id),
-  f AS (INSERT INTO api.flows (environment_id, partner_id, name, direction, message_type, message_version, source_endpoint_id) SELECT environment_id, partner_id, 'Drill orders to the ERP', 'inbound', 'ORDERS', 'D.96A', id FROM e RETURNING id, environment_id, partner_id),
-  c AS (INSERT INTO api.reference_counters (environment_id, partner_id, kind, next_value, prefix, width) SELECT environment_id, partner_id, 'interchange', 901, 'IC', 6 FROM f RETURNING partner_id)
-  SELECT f.id || ' ' || f.partner_id FROM f")
-flow_id=${flow%% *}
-partner_id=${flow##* }
+# ERP's folder. Its partner with its GLN (the sender of its orders), endpoints and counter of
+# interchange references in the database; the connectors' endpoints and the registries in the
+# configuration folder; the flow through the api (libredi flow import); the two folders and the
+# connectors' intake token in compose.override.yaml, which the operator keeps.
+partner_id=$(query "$old" "WITH p AS (INSERT INTO api.partners (environment_id, name) SELECT id, 'Drill Retail' FROM api.environments WHERE key = 'test' RETURNING id, environment_id),
+  i AS (INSERT INTO api.partner_identifiers (environment_id, partner_id, scheme, qualifier, value) SELECT environment_id, id, 'gln', '14', '9520000000011' FROM p RETURNING partner_id),
+  e AS (INSERT INTO api.endpoints (environment_id, partner_id, name, kind) SELECT environment_id, id, 'partner-drop', 'local-folder' FROM p UNION ALL SELECT environment_id, NULL, 'erp-orders', 'local-folder' FROM p RETURNING id),
+  c AS (INSERT INTO api.reference_counters (environment_id, partner_id, kind, next_value, prefix, width) SELECT environment_id, id, 'interchange', 901, 'IC', 6 FROM p RETURNING partner_id)
+  SELECT id FROM p")
 # An endpoint whose password is stored sealed by the api, with the master keys of .env: the
 # connectors open it at start-up, and do not start when they cannot. It is never dialled.
 sealed_id=$(query "$old" "INSERT INTO api.endpoints (environment_id, partner_id, name, kind) SELECT environment_id, id, 'drill-sftp', 'sftp-remote' FROM api.partners WHERE id = $partner_id RETURNING id")
@@ -165,8 +164,6 @@ cat >"$old/config/connectors/connectors.json" <<EOF
   ]
 }
 EOF
-cp -R examples/flows/orders-to-csv "$old/config/flows/orders-to-csv"
-printf 'endpoint: erp-orders\n' >"$old/config/flows/orders-to-csv/deliver.yaml"
 node --input-type=module -e "
   import { writeFileSync } from 'node:fs';
   import { corpusRegistries } from '$repo/packages/edifact/src/testing/corpus-registry.ts';
@@ -181,10 +178,17 @@ services:
       - $work/partner:/srv/partner
       - $work/erp:/srv/erp
 EOF
-printf 'LIBREDI_FLOW_FOLDERS=%s=orders-to-csv\nLIBREDI_DRILL_TOKEN=%s\n' "$flow_id" \
-  "$(cat "$old/first-admin-token")" >>"$old/.env"
+printf 'LIBREDI_DRILL_TOKEN=%s\n' "$(cat "$old/first-admin-token")" >>"$old/.env"
 in_dir "$old" docker compose up --detach --wait >/dev/null 2>&1 ||
   { in_dir "$old" docker compose ps >&2; exit 1; }
+# The worker reads the registries at start: install.sh started it before they were written.
+in_dir "$old" docker compose restart worker >/dev/null 2>&1 ||
+  { in_dir "$old" docker compose ps >&2; exit 1; }
+# The flow, through the api, as an operator creates one: its mapping version and its settings.
+LIBREDI_API_TOKEN="$(cat "$old/first-admin-token")" node packages/cli/src/main.ts flow import \
+  examples/flows/orders-to-csv/flow.yaml --api "http://127.0.0.1:$http_port/api" \
+  --partner 'Drill Retail' --source partner-drop --destination erp-orders >"$work/flow.log" 2>&1 ||
+  { cat "$work/flow.log" >&2; exit 1; }
 
 # An order from the partner's folder to the ERP's: what a machine is for.
 order() {
@@ -194,11 +198,16 @@ order() {
   # The CSV of this order: its own number is in it.
   until grep -qs "PO-0$1" "$work"/erp/in/*.csv; do
     tries=$((tries + 1))
-    [ "$tries" -lt 120 ] || { echo "The order $1 did not reach the ERP's folder" >&2; exit 1; }
+    if [ "$tries" -ge 120 ]; then
+      echo "The order $1 did not reach the ERP's folder. The last messages and logs of $2:" >&2
+      query "$2" "SELECT state || ' ' || coalesce(error::text, '-') FROM api.messages ORDER BY received_at DESC LIMIT 3" >&2 || true
+      in_dir "$2" docker compose logs --no-color --tail 20 connectors worker >&2 || true
+      exit 1
+    fi
     sleep 1
   done
 }
-order 101
+order 101 "$old"
 echo "An order went from the partner's folder to the ERP's."
 
 echo "Giving it $messages fictitious messages, their files and transitions..."
@@ -348,7 +357,7 @@ next=$(query "$new" "SELECT next_value FROM api.reference_counters WHERE partner
 [ "$next" = $((901 + advance)) ] ||
   { echo "The counter of interchange references is at $next, not $((901 + advance))" >&2; exit 1; }
 echo "The counter of interchange references moved $advance past the backup's: the next is IC00$next."
-order 199
+order 199 "$new"
 echo "A new order went from the partner's folder to the ERP's, on the new machine."
 in_dir "$new" docker compose ps --status running --services | grep -qx connectors ||
   { echo "The connectors do not run: they could not open the sealed secret" >&2; exit 1; }
