@@ -173,6 +173,17 @@ describe("the pipeline of the worker", () => {
     });
   });
 
+  it("delivers an interchange followed by padding up to the end of the file (#544)", async () => {
+    const file = await read("examples/flows/orders-to-csv/fixtures/po-0100.edi");
+    // Spaces, NUL bytes and the end of file of DOS tools, as a mainframe or a VAN may add.
+    const padded = Buffer.concat([file, Buffer.from("   \0\0\x1a", "latin1")]);
+    const id = await receiveBytes(new Uint8Array(padded));
+    const outcomes = await work();
+    expect(outcomes.map((outcome) => outcome.result)).toEqual(["done", "done", "done"]);
+    expect(store.messages.get(id)?.state).toBe("mapped");
+    expect(await deliveries()).toHaveLength(1);
+  });
+
   it("records the EDIFACT tree of each document at validated and its canonical document at mapped", async () => {
     const id = await receive("examples/flows/orders-to-csv/fixtures/po-0100.edi");
     await work();
@@ -381,6 +392,28 @@ describe("the pipeline of the worker", () => {
     expect(`${last?.from}>${last?.to}`).toBe("validated>failed");
     expect(last?.error?.message).toContain('The mapping "refuses everything" failed');
     expect(await deliveries()).toEqual([]);
+  });
+
+  it("fails a message whose ERP file cannot be written, and dead-letters nothing", async () => {
+    // An order whose date the mapping does not find (here, a qualifier that is not in the file): the
+    // CSV format requires ORDER_DATE, and sending the job again would fail the same way.
+    const base = (await ordersFlow()).mappings[0] as unknown as {
+      fields: Record<string, { expression: string }>;
+    };
+    const mapping = structuredClone(base);
+    mapping.fields["issueDate"] = { expression: '(DTM[e1.c1 = "999"].e1.c2)' };
+    flow = await ordersFlow([mapping as unknown as InboundFlow["mappings"][number]]);
+    const id = await receive("examples/flows/orders-to-csv/fixtures/po-0100.edi");
+    const outcomes = await work();
+    expect(outcomes.map((outcome) => outcome.result)).toEqual(["done", "done", "done"]);
+    const last = store.transitions.get(id)?.at(-1);
+    expect(`${last?.from}>${last?.to}`).toBe("mapped>failed");
+    expect(last?.error?.code).toBe("ERP_FILE_NOT_WRITTEN");
+    expect(last?.error?.message).toContain("The ERP file cannot be written:");
+    expect(last?.error?.message).toContain("ORDER_DATE");
+    expect(await deliveries()).toEqual([]);
+    const letters = await db.query(`SELECT 1 FROM pgmq.q_${MESSAGES_QUEUE}_dlq`);
+    expect(letters.rows).toEqual([]);
   });
 
   it("retries when the translator does not answer, and goes on once it does", async () => {

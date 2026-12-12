@@ -2,7 +2,7 @@
   "sample": "contrl-s3-unoa-partially-rejected.edi",
   "kind": "valid",
   "description": "Syntax 3 CONTRL acknowledging the interchange, accepting the first message and rejecting the second one because of its UNT count.",
-  "notes": "Answers invalid/unt-count-mismatch.edi. 29 stands for a control count that does not match; the code is written from memory of ISO 9735 and is unverified. Whether an interchange-level 7 may sit above a rejected message (UCM 4) is also unconfirmed.",
+  "notes": "Answers invalid/unt-count-mismatch.edi. 29 stands for a control count that does not match; the code is written from memory of ISO 9735 and is unverified. Whether an interchange-level 7 may sit above a rejected message (UCM 4) is also unconfirmed. The position 2 is the segment count of UNT: the data element position of the acknowledgement counts the segment tag as 1.",
   "interchange": {
     "syntaxIdentifier": "UNOA",
     "syntaxVersion": 3,
@@ -32,7 +32,7 @@
     { "tag": "UCM", "elements": [["1"], ["ORDERS", "D", "96A", "UN"], ["7"]] },
     {
       "tag": "UCM",
-      "elements": [["2"], ["ORDERS", "D", "96A", "UN"], ["4"], ["29"], ["UNT"], ["1"]]
+      "elements": [["2"], ["ORDERS", "D", "96A", "UN"], ["4"], ["29"], ["UNT"], ["2"]]
     },
     { "tag": "UNT", "elements": [["5"], ["1"]] },
     { "tag": "UNZ", "elements": [["1"], ["IC000122"]] }

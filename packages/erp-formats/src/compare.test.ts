@@ -91,8 +91,40 @@ describe("normalizeValue", () => {
     [" 7 ", "7"],
     ["abc", "abc"],
     ["", ""],
+    // The other mark is read as a decimal mark only where it cannot be a thousands separator.
+    ["1.5", "1.5"],
+    ["0.500", "0.5"],
+    [".500", "0.5"],
+    ["1234.567", "1234.567"],
+    ["1.5000", "1.5"],
+    ["1,500", "1.5"],
+    // Kept as written, behind a NUL that no number read starts with.
+    ["1.500", "\u00001.500"],
+    ["-12.000", "\u0000-12.000"],
+    [" 999.000 ", "\u0000999.000"],
   ])("reads the number %j as %j", (text, normalized) => {
     expect(normalizeValue(decimal, text)).toBe(normalized);
+  });
+
+  it("reads 1,500 as 1500 or 1.5 by the decimal mark of the column, never both", () => {
+    const point: Column = { ...decimal, decimalMark: "." };
+    expect(normalizeValue(point, "1.500")).toBe("1.5");
+    expect(normalizeValue(point, "1,500")).toBe("\u00001,500");
+    expect(normalizeValue(point, "1,5")).toBe("1.5");
+    expect(normalizeValue(decimal, "1,500")).not.toBe(normalizeValue(decimal, "1.500"));
+    expect(normalizeValue(point, "1,500")).not.toBe(normalizeValue(point, "1.500"));
+    // A kept value never equals a number read, whatever its last digits (#536).
+    for (const [kept, read] of [
+      ["1.123", "1,123"],
+      ["1.123", "1,1230"],
+      ["-1.123", "-1,123"],
+      ["12.345", "12,345"],
+    ] as const) {
+      expect(normalizeValue(decimal, kept)).not.toBe(normalizeValue(decimal, read));
+      expect(normalizeValue(point, kept.replace(".", ","))).not.toBe(
+        normalizeValue(point, read.replace(",", ".")),
+      );
+    }
   });
 
   it("leaves a string and a record code as written", () => {
@@ -110,9 +142,15 @@ describe("normalizeValue", () => {
         (cents, leading, trailing, mark) => {
           const negative = cents < 0n;
           const abs = negative ? -cents : cents;
-          const plain = `${negative ? "-" : ""}${abs / 100n}.${String(abs % 100n).padStart(2, "0")}`;
-          const written = `${negative ? "-" : ""}${"0".repeat(leading)}${abs / 100n}${mark}${String(abs % 100n).padStart(2, "0")}${"0".repeat(trailing)}`;
-          expect(normalizeValue(decimal, written)).toBe(normalizeValue(decimal, plain));
+          const whole = `${"0".repeat(leading)}${abs / 100n}`;
+          const after = `${String(abs % 100n).padStart(2, "0")}${"0".repeat(trailing)}`;
+          const plain = `${negative ? "-" : ""}${abs / 100n},${String(abs % 100n).padStart(2, "0")}`;
+          const written = `${negative ? "-" : ""}${whole}${mark}${after}`;
+          // The column's mark is ","; "." is read as one unless it may group thousands (1.500).
+          const grouped = mark === "." && after.length === 3 && /^[1-9][0-9]{0,2}$/.test(whole);
+          expect(normalizeValue(decimal, written)).toBe(
+            grouped ? `\u0000${written}` : normalizeValue(decimal, plain),
+          );
         },
       ),
     );
@@ -122,7 +160,7 @@ describe("normalizeValue", () => {
 describe("compareFiles", () => {
   it("finds two files identical when they differ only by BOM, line endings, decimal mark and zeros", () => {
     const result = compare([
-      "H;INV-1;2030-10-25T10:00;162.360",
+      "H;INV-1;2030-10-25T10:00;162.3600",
       "L;01;SUP-001;12,0",
       "L;2;SUP-002;24",
       "L;3;SUP-003;6.00",
@@ -153,6 +191,33 @@ describe("compareFiles", () => {
         },
       ],
     });
+  });
+
+  it("finds 1.500 and 1,500 different in a format with a decimal comma, and says why", () => {
+    const theirs = [...ours];
+    theirs[3] = "L;3;SUP-003;6.000";
+    expect(compare(theirs)).toMatchObject({
+      result: "different",
+      differences: [
+        {
+          kind: "field",
+          column: "QUANTITY",
+          ours: { value: "6" },
+          theirs: { value: "6.000" },
+          reason: expect.stringContaining("may also be a thousands separator"),
+        },
+      ],
+    });
+    const same = [...ours];
+    same[3] = "L;3;SUP-003;6,000";
+    expect(compare(same).result).toBe("identical");
+    const close = [...ours];
+    close[3] = "L;3;SUP-003;1.123";
+    const ourClose = [...ours];
+    ourClose[3] = "L;3;SUP-003;1,123";
+    expect(compareFiles(csv, "invoices.csv", ourFile(ourClose), theirFile(close)).result).toBe(
+      "different",
+    );
   });
 
   it("aligns the records so that a missing line does not shift every line after it", () => {
