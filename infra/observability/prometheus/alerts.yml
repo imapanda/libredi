@@ -117,6 +117,18 @@ groups:
   # Alertmanager sends it every minute to a heartbeat URL outside the machine, never to a person.
   - name: libredi-watchdog
     rules:
+      # A receiver that cannot send: an address left at example.com, a wrong relay or password, a
+      # webhook that refuses. Sent through the other receivers, if any works; scripts/check-stack.sh
+      # shows it too.
+      - alert: LibrediAlertmanagerNotifyFailing
+        expr: sum by (integration) (rate(alertmanager_notifications_failed_total{job="alertmanager"}[10m])) > 0
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Alertmanager cannot send alerts by {{ $labels.integration }}"
+          description: "Fix the receivers of config/alertmanager/alertmanager.yml (address, relay, password file, URL), then docker compose restart alertmanager; docker compose logs alertmanager says why. Until then, no alert reaches you that way."
+
       - alert: LibrediWatchdog
         expr: vector(1)
         labels:

@@ -57,7 +57,14 @@ connectors: the api then counts the messages every minute for its gauges
 ## Receivers
 
 `config/alertmanager/alertmanager.yml` is yours: an upgrade never replaces it. The `operator`
-receiver gets every alert of the rules; the `heartbeat` receiver gets the watchdog only.
+receiver gets every alert of the rules; the `heartbeat` receiver gets the watchdog only
+(`scripts/check-observability.sh` tests those routes on the example with `amtool`).
+
+As shipped, the copy fails open: it sends to `example.com` and its heartbeat goes nowhere.
+`scripts/init-env.sh` says so at each run while `COMPOSE_FILE` names `compose.monitoring.yaml`, and
+`LibrediAlertmanagerNotifyFailing` fires when a receiver cannot send (a wrong address, relay,
+password or URL). Prometheus scrapes Alertmanager for that; the alert goes out through the other
+receivers if one works, and `docker compose logs alertmanager` says why.
 
 - **Email**: the relay, the sender and the login in `global`, the password in the file
   `smtp_auth_password_file` names, the address in `to`. Use the relay of the `smtp` endpoint of
@@ -94,6 +101,7 @@ that sees a proxy or an api down even when Alertmanager is fine.
 | PostgreSQL down, a queue not drained, dead letters | `LibrediPostgresDown`, `LibrediQueueStuck`, `LibrediDeadLetters` (with `check-postgres.sh`) |
 | Messages failed, stuck in a step, or not acknowledged | `LibrediMessagesFailed`, `LibrediMessagesStuck`, `LibrediAcknowledgementsOverdue`, and the in-app alerts per message |
 | The in-app alerts silent: the sweep stopped, or their mails and webhooks refused | `LibrediAlertSweepStopped`, `LibrediAlertsNotDelivered` |
+| A receiver of Alertmanager that cannot send | `LibrediAlertmanagerNotifyFailing`, through the other receivers |
 | Storage filling, backups missing or not verified | The storage and backup alerts (with the cron jobs of [backup](backup.md#alerts)) |
 
 The in-app alerts of `config/alerts/alerts.json` are sent by the worker through the connectors: they

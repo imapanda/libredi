@@ -129,6 +129,21 @@ if [ ! -e "$config/alertmanager/alertmanager.yml" ]; then
 fi
 # Its secrets, beside it, stay the user's: the folder is closed to the others.
 chmod 700 "$config/alertmanager"
+# With compose.monitoring.yaml, a copy still as shipped sends to nobody: say so at each run.
+case ":$(setting COMPOSE_FILE):" in
+  *:compose.monitoring.yaml:*)
+    if grep -q 'example\.com' "$config/alertmanager/alertmanager.yml"; then
+      echo "Warning: $config/alertmanager/alertmanager.yml still sends to example.com: no alert reaches you until you set its receivers (docs/monitoring.md#receivers)." >&2
+    fi
+    # The heartbeat receiver with no *_configs of its own: the dead man's switch watches nothing.
+    if ! awk '/^[[:space:]]*- name:[[:space:]]*heartbeat[[:space:]]*$/ { in_heartbeat = 1; next }
+        in_heartbeat && (/^[[:space:]]*- name:/ || /^[a-z]/) { in_heartbeat = 0 }
+        in_heartbeat && /^[[:space:]]*[a-z_]+_configs:/ { found = 1 }
+        END { exit !found }' "$config/alertmanager/alertmanager.yml"; then
+      echo "Warning: the heartbeat receiver of $config/alertmanager/alertmanager.yml is empty: nothing outside this machine notices when it stops (docs/monitoring.md#the-dead-mans-switch)." >&2
+    fi
+    ;;
+esac
 if [ "$(id -u)" = 0 ]; then
   chown -R "$owner" "$alertmanager_data" "$config/alertmanager" "$metrics"
 fi

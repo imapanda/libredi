@@ -1,8 +1,8 @@
 #!/bin/sh
 # Checks the Prometheus files of infra/observability with promtool: the alert rules (syntax, PromQL,
 # templates of the annotations), their unit tests (alerts.test.yml), and the scrape configuration,
-# with the rule files it loads; and the example configuration of Alertmanager with amtool. Nothing is
-# started and nothing is reached: the DNS names of the scrape configuration are not resolved.
+# with the rule files it loads; and the example configuration of Alertmanager and its routes with
+# amtool. Nothing is started and nothing is reached: the DNS names of the scrape configuration are not resolved.
 # Used by CI when infra/observability changes (.github/workflows/ci.yml), and by developers:
 #
 #   scripts/check-observability.sh
@@ -102,3 +102,14 @@ fi
 # Also loads and checks the rule files that the configuration names.
 "$promtool" check config "$config"
 "$amtool" check-config "$alertmanager"
+# Its routes: the watchdog goes to the heartbeat only, and every other alert of alerts.yml to the
+# operator. A route that sends an alert nowhere, or the watchdog to a person, fails here.
+"$amtool" config routes test --config.file="$alertmanager" --verify.receivers=heartbeat \
+  alertname=LibrediWatchdog severity=none >/dev/null
+sed -n 's/^[[:space:]]*- alert:[[:space:]]*\([A-Za-z]*\).*/\1/p' "$rules" | grep -v '^LibrediWatchdog$' |
+  while read -r alert; do
+    "$amtool" config routes test --config.file="$alertmanager" --verify.receivers=operator \
+      alertname="$alert" severity=warning service=api >/dev/null ||
+      { echo "check-observability: $alert does not go to the operator" >&2; exit 1; }
+  done
+echo "Routes of $alertmanager: the watchdog to the heartbeat, every other alert to the operator"

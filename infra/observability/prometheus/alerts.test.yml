@@ -39,6 +39,25 @@ tests:
               summary: "Prometheus and Alertmanager of Libredi work"
               description: "This alert always fires. When its heartbeat stops, the machine, Docker, Prometheus or Alertmanager is down (docs/monitoring.md)."
 
+  - name: Alertmanager says when it cannot send
+    interval: 1m
+    input_series:
+      - series: 'alertmanager_notifications_failed_total{job="alertmanager",instance="alertmanager:9093",integration="email",reason="other"}'
+        values: '0x5 0+1x30'
+      - series: 'alertmanager_notifications_failed_total{job="alertmanager",instance="alertmanager:9093",integration="webhook",reason="other"}'
+        values: '0x35'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: LibrediAlertmanagerNotifyFailing
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: LibrediAlertmanagerNotifyFailing
+        exp_alerts:
+          - exp_labels: { severity: critical, integration: email }
+            exp_annotations:
+              summary: "Alertmanager cannot send alerts by email"
+              description: "Fix the receivers of config/alertmanager/alertmanager.yml (address, relay, password file, URL), then docker compose restart alertmanager; docker compose logs alertmanager says why. Until then, no alert reaches you that way."
+
   - name: the in-app alerts say when their sweep stops or they cannot be delivered
     interval: 1m
     input_series:
