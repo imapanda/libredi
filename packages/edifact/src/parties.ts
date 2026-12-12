@@ -1,4 +1,4 @@
-import type { Message } from "./tree.ts";
+import type { Message, Segment } from "./tree.ts";
 
 /** A problem of a party, by position in the file: the shape of the issues of a failed message. */
 export interface PartyIssue {
@@ -74,10 +74,13 @@ export function checkParties(
   const problems: PartyProblem[] = [];
   for (const [i, message] of messages.entries()) {
     const which = `Message ${i + 1} of ${file}`;
-    // The NAD segments of the message, read once, with their place in it.
-    const nads = message.segments.flatMap((segment, index) =>
-      segment.tag === "NAD" ? [{ segment, index, function: segment.text(1) }] : [],
-    );
+    // The NAD segments of the message, read once, with their place in it: segment by segment,
+    // without the list of every segment being built.
+    const nads: { segment: Segment; index: number; function: string | undefined }[] = [];
+    for (let index = 0; index < message.segmentCount; index++) {
+      const segment = message.segment(index);
+      if (segment?.tag === "NAD") nads.push({ segment, index, function: segment.text(1) });
+    }
     for (const party of expected) {
       const name = nameOf(party.function);
       const named = nads.filter((nad) => nad.function === party.function);
@@ -197,6 +200,13 @@ export function partiesProblem(value: unknown, where: string): string | undefine
     }
     if (required !== undefined && typeof required !== "boolean") {
       return `${at}.required is true or false`;
+    }
+    // Every NAD of a function must name one of its identifiers: two entries of one function would
+    // each refuse the other's identifiers.
+    if (
+      value.slice(0, i).some((earlier) => (earlier as { function?: unknown }).function === code)
+    ) {
+      return `${at}.function ${code} is listed twice: give its identifiers in one entry`;
     }
   }
   return undefined;

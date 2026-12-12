@@ -526,6 +526,8 @@ export function createPipeline(dependencies: PipelineDependencies) {
         ...(id[1] && id[2] ? { messageVersion: `${id[1]}.${id[2]}` } : {}),
       });
     }
+    // The trees of the messages, which the console shows, a refused message's too.
+    await store.setDocuments(client, message.id, "edifact", records);
     // The flow's expected parties, when it lists some for its environment: a message that names
     // another party, or not the one expected, is refused before it is mapped.
     if (flow.parties !== undefined) {
@@ -535,10 +537,10 @@ export function createPipeline(dependencies: PipelineDependencies) {
           component,
           error: partyError(problems),
         });
-        return;
+        // From the partner, and valid: its CONTRL answers it all the same.
+        return "checked";
       }
     }
-    await store.setDocuments(client, message.id, "edifact", records);
     await moved(client, message.id, "parsed", "validated", { component });
     await next(client, job, "message.map", { documents });
     return "checked";

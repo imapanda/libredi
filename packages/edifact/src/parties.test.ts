@@ -21,8 +21,15 @@ const order = async (edit: (text: string) => string = (text) => text): Promise<M
   const text = edit(
     await readFile(new URL("examples/flows/orders-to-csv/fixtures/po-0100.edi", repo), "utf8"),
   );
+  // The messages of the file, those in groups included.
   return parseInterchanges(new TextEncoder().encode(text)).interchanges.flatMap((interchange) =>
-    interchange.items.filter((item): item is Message => item.kind === "message"),
+    interchange.items.flatMap((item) =>
+      item.kind === "message"
+        ? [item]
+        : item.kind === "group"
+          ? item.items.filter((inner): inner is Message => inner.kind === "message")
+          : [],
+    ),
   );
 };
 
@@ -87,6 +94,37 @@ describe("the parties of a message", () => {
     expect(checkParties(await order(), [{ ...invoicee, required: false }])).toEqual([]);
   });
 
+  it("checks every NAD of a party function, and only those", async () => {
+    // A second buyer after the expected one: that one alone is refused.
+    const twice = await order((text) =>
+      text.replace("NAD+SU+", "NAD+BY+9520000000097::9'\nNAD+SU+"),
+    );
+    expect(checkParties(twice, [buyer, supplier]).map((p) => p.message)).toEqual([
+      "Message 1 of the file names a buyer (NAD with party function BY, segment 7 of the message) that is not one of the flow's expected parties.",
+    ]);
+    // A buyer without an identifier, or without the agency the flow names, is not the one expected.
+    const unnamed = await order((text) => text.replace("NAD+BY+9520000000011::9", "NAD+BY+"));
+    expect(checkParties(unnamed, [buyer]).map((p) => p.code)).toEqual(["UNEXPECTED_PARTY"]);
+    const noAgency = await order((text) =>
+      text.replace("NAD+BY+9520000000011::9", "NAD+BY+9520000000011"),
+    );
+    expect(checkParties(noAgency, [buyer]).map((p) => p.code)).toEqual(["UNEXPECTED_PARTY"]);
+  });
+
+  it("checks the messages of a group as the others", async () => {
+    const grouped = await order((text) =>
+      text
+        .replace(
+          "UNH+",
+          "UNG+ORDERS+9520000000011:14+9520000000035:14+301015:0830+1+UN+D:96A'\nUNH+",
+        )
+        .replace("UNZ+", "UNE+1+1'\nUNZ+")
+        .replace("NAD+BY+9520000000011", "NAD+BY+9520000000097"),
+    );
+    expect(grouped).toHaveLength(1);
+    expect(checkParties(grouped, [buyer]).map((p) => p.code)).toEqual(["UNEXPECTED_PARTY"]);
+  });
+
   it("sums the problems of a message up as the error of a failed message", async () => {
     const messages = await order((text) =>
       text.replace("NAD+BY+9520000000011", "NAD+BY+1").replace("NAD+SU+9520000000035", "NAD+SU+2"),
@@ -126,5 +164,8 @@ describe("the expected parties of a flow's settings", () => {
       expect(partiesProblem(value, "settings.parties.test")).toContain(problem);
     }
     expect(partiesProblem([buyer, supplier], "settings.parties.test")).toBeUndefined();
+    expect(partiesProblem([buyer, { ...buyer, identifiers: ["1"] }], "settings.parties.test")).toBe(
+      "settings.parties.test[1].function BY is listed twice: give its identifiers in one entry",
+    );
   });
 });

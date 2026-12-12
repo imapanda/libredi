@@ -168,11 +168,11 @@ The worker runs the flows the api stores, in each environment, never files (#452
 messages must always name the same buyer, supplier or delivery party (NAD segments), list them in
 the flow file under `parties`, by environment, with their identifiers (their GLN) and import it
 again ([contracts/flow](../contracts/flow/README.md#the-expected-parties)). Each environment checks
-its own list, which the promotion carries to production; an environment without one checks
-nothing. A message that names no expected party, or another one, fails with `MISSING_PARTY` or
-`UNEXPECTED_PARTY` before it is mapped (outbound: before it leaves), with the message and the
-segment at fault, and an entry in the audit log. Fix the list, or ask the partner which party is
-right, then replay the message.
+its own list, which the promotion carries to production: write production's list in test before
+you promote, or production checks nothing. A message that names no expected party, or another
+one, fails with `MISSING_PARTY` or `UNEXPECTED_PARTY` before it is mapped (outbound: before it
+leaves), with the message and the segment at fault, and an entry in the audit log. Fix the list,
+or ask the partner which party is right, then replay the message.
 
 ## 8. Compare with the provider during the pilot
 

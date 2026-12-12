@@ -104,6 +104,11 @@ parties:
 | `agency` | The code list agency of the identifier (C082 3055), such as `9` for GS1; any when absent |
 | `required` | `true` by default: a message that names no such party is refused; `false` checks only a party a message names |
 
+Every NAD of a listed function must name one of its identifiers: a DESADV with two delivery
+parties lists both under one `DP`, and a function is listed once. Each environment reads its own
+list, and the promotion carries every list: write production's in test before promoting, or
+production checks nothing.
+
 The worker checks each message of an inbound file once it is valid, before mapping it, and each
 message of an outbound interchange once it is built, before it takes a reference. A message that
 names no required party fails with `MISSING_PARTY`; one that names a party by an identifier the

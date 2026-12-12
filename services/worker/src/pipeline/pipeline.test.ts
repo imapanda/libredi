@@ -634,7 +634,7 @@ describe("the flow of a message, as the api stores it (#452)", () => {
 });
 
 describe("the flow's expected parties, inbound", () => {
-  it("is off unless the flow lists parties: the order of the reference flow goes through", async () => {
+  it("passes the order of the reference flow, which names the buyer the flow expects", async () => {
     flow = {
       ...(await ordersFlow()),
       parties: [{ function: "BY", identifiers: ["9520000000011"] }],
@@ -666,6 +666,8 @@ describe("the flow's expected parties, inbound", () => {
     });
     // Neither the buyer of the file nor the one expected is quoted.
     expect(JSON.stringify(error)).not.toMatch(/952000000/);
+    // The trees of its messages are kept, for the console to show the NAD at fault.
+    expect(store.documents.get(id)?.[0]?.edifact).toBeDefined();
     expect(await deliveries()).toEqual([]);
   });
 });
