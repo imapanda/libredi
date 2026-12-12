@@ -19,7 +19,7 @@ from what you see. For the meaning of every validation code, see the
 | `install: ... exists and is not a Libredi installation` | `--dir` names a folder that holds something else | Choose another `--dir` |
 | `install: Libredi vX (release) is installed in ...` | Another version is installed there | `--upgrade`, with `--backup-recipients` ([install](install.md#upgrades)) |
 | `install: --upgrade backs up first, encrypted` | No key to encrypt the backup to | `--backup-recipients <file>` ([backup](backup.md)), or `--backup-plaintext` |
-| `install: cannot pull the images of vX` | No outbound HTTPS to `ghcr.io`, or no such release | Check the network and the [releases](https://github.com/imapanda/libredi/releases) |
+| `install: cannot pull the images X.Y.Z` | No outbound HTTPS to `ghcr.io`, or no such release | Check the network and the [releases](https://github.com/imapanda/libredi/releases) |
 | `install: the stack did not start` | A service is not healthy | `docker compose ps`, then `docker compose logs <service>`; `migrate` first |
 | `skipped: the bootstrap token is used up or expired` | It was used, or is older than 24 hours | `scripts/new-admin-token.sh`, `docker compose up --detach api`, run `install.sh` again |
 | No certificate: `docker compose logs proxy-tls` shows a failed challenge | The DNS record does not point to the machine, or port 80 is closed | Fix the record or the firewall ([install](install.md#dns-and-https)); Let's Encrypt limits retries |
@@ -78,6 +78,8 @@ not parse or calls an unavailable function; 4: anything else.
 | `curl: (7) Failed to connect to 127.0.0.1 port 8080` | The stack is not up, or `LIBREDI_PORT` is another port | `docker compose ps`; check `.env` |
 | `port is already allocated` | Another program uses `LIBREDI_PORT` | Choose another port in `.env` |
 | A service stays `unhealthy` | It cannot reach PostgreSQL, or failed to start | `docker compose logs <service>`: each service logs JSON lines with the reason |
+| A promoted flow, or a new mapping version, takes up to a minute to run | The worker does not hear the database's notifications: `LIBREDI_DATABASE_URL` goes through a pooler in transaction mode, which drops `LISTEN` | Point the worker at PostgreSQL or a pooler in session mode ([worker](../services/worker/README.md#the-flows-it-runs)); until then a change runs within a minute |
+| A message fails with `FLOW_NOT_CONFIGURED` | Its flow cannot run as stored: the message says why (no ERP format or destination endpoint, a draft or retired version in production, a disabled flow) | Fix the flow in test (`libredi flow import`), promote it, then replay the message ([operations](operations.md#a-failed-message-and-replay)) |
 | The database password was lost | `.env` was deleted after the first start | The data volume keeps the old password: restore `.env` from a backup, or start again with `docker compose down --volumes` (which deletes the data) |
 
 ## Still stuck
