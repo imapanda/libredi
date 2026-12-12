@@ -2,7 +2,7 @@ import type { Components } from "@libredi/contracts/api";
 import { useQuery } from "@tanstack/react-query";
 import { useId, useMemo, useState } from "react";
 import { saveBytes } from "../../download.ts";
-import { decodeFile } from "../../segments.ts";
+import { decodeFile, decodeStart } from "../../segments.ts";
 import { useSession } from "../../session.tsx";
 import { FileProblem } from "./FileProblem.tsx";
 import { JsonTree } from "./JsonTree.tsx";
@@ -16,16 +16,21 @@ type Form = "edifact" | "canonical";
 /** Characters of a document that is not JSON shown at most. */
 const MOST_TEXT = 100_000;
 
-/** The JSON of a document, or its text when it is not JSON. */
+/** Bytes of a document read as JSON at most; a larger one shows the beginning of its text. */
+const MOST_JSON_BYTES = 5 * 1024 * 1024;
+
+/** The JSON of a document, or the beginning of its text when it is not JSON or too large. */
 function readDocument(
   bytes: Uint8Array,
-): { json: true; value: unknown } | { json: false; text: string } {
-  const text = decodeFile(bytes);
-  try {
-    return { json: true, value: JSON.parse(text) };
-  } catch {
-    return { json: false, text };
+): { json: true; value: unknown } | { json: false; text: string; truncated: boolean } {
+  if (bytes.byteLength <= MOST_JSON_BYTES) {
+    try {
+      return { json: true, value: JSON.parse(decodeFile(bytes)) };
+    } catch {
+      // Not JSON: its text, below.
+    }
   }
+  return { json: false, ...decodeStart(bytes, MOST_TEXT) };
 }
 
 function DocumentForm({
@@ -76,7 +81,10 @@ function DocumentForm({
           ) : (
             <>
               <p className="hint">{dt("detail.documents.notJson")}</p>
-              <pre className="file-text">{read?.text.slice(0, MOST_TEXT)}</pre>
+              {read?.truncated === true && (
+                <p className="hint">{dt("detail.text.truncated", { count: String(MOST_TEXT) })}</p>
+              )}
+              <pre className="file-text">{read?.text}</pre>
             </>
           )}
         </>

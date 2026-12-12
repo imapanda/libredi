@@ -286,3 +286,44 @@ describe("the outbound pipeline of the worker", () => {
     expect((await deliveries()).map((job) => job.payload["fileName"])).toEqual(["IC000001.edi"]);
   });
 });
+
+describe("the flow's expected parties, outbound", () => {
+  it("writes nothing to a party the flow does not expect, and spends no reference", async () => {
+    const flow = await referenceFlow("csv-to-desadv", "DESADV");
+    const input = new Uint8Array(await read("examples/flows/csv-to-desadv/fixtures/des-0001.csv"));
+    const references = new MemoryReferences({ prefix: "IC", width: 6, first: 901 });
+    const expecting = (identifier: string): OutboundFlow => ({
+      ...flow,
+      parties: [{ function: "BY", identifiers: [identifier], agency: "9" }],
+    });
+    const refused = await run(
+      expecting("9520000000097"),
+      references,
+      new Date("2030-10-20T08:30:00Z"),
+      input,
+      "despatch.csv",
+    );
+    expect(store.messages.get(refused.id)?.state).toBe("failed");
+    expect(store.transitions.get(refused.id)?.at(-1)).toMatchObject({
+      from: "mapped",
+      to: "failed",
+      error: {
+        code: "UNEXPECTED_PARTY",
+        message:
+          "Message 1 of the file built names a buyer (NAD with party function BY, segment 8 of the message) that is not one of the flow's expected parties.",
+        issueCount: 1,
+      },
+    });
+    expect(await deliveries()).toEqual([]);
+    // The buyer the flow expects: the interchange leaves with the first reference.
+    const sent = await run(
+      expecting("9520000000011"),
+      references,
+      new Date("2030-10-20T08:30:00Z"),
+      new Uint8Array(await read("examples/flows/csv-to-desadv/fixtures/des-0001.csv")),
+      "despatch-2.csv",
+    );
+    expect(store.messages.get(sent.id)?.state).toBe("mapped");
+    expect((await deliveries())[0]?.payload).toMatchObject({ fileName: "IC000901.edi" });
+  });
+});

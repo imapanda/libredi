@@ -18,6 +18,7 @@ import {
   type MessageRepository,
   type StoredMessage,
 } from "./repository.ts";
+import { attachment } from "./routes.ts";
 import { uuidv7 } from "./uuid.ts";
 
 const FILE = new TextEncoder().encode(
@@ -300,10 +301,51 @@ describe("POST /messages and GET /messages/{id}", () => {
     expect(response.statusCode).toBe(200);
     expect(response.headers["content-type"]).toBe("application/octet-stream");
     expect(response.headers["content-disposition"]).toBe(
-      "attachment; filename*=UTF-8''Orders%20%C3%A9t%C3%A9.edi",
+      "attachment; filename=\"Orders _t_.edi\"; filename*=UTF-8''Orders%20%C3%A9t%C3%A9.edi",
     );
+    // Data, whatever the proxy: never run, sniffed, framed or read by another site.
+    expect(response.headers["x-content-type-options"]).toBe("nosniff");
+    expect(response.headers["content-security-policy"]).toBe(
+      "default-src 'none'; frame-ancestors 'none'; sandbox",
+    );
+    expect(response.headers["cross-origin-resource-policy"]).toBe("same-origin");
+    expect(response.headers["cache-control"]).toBe("private, no-store");
     expect(new Uint8Array(response.rawPayload)).toEqual(FILE);
+    // A list of messages, and a refusal, are kept by no cache either.
+    const list = await app.inject({
+      url: "/messages?environment=test",
+      headers: { authorization: `Bearer ${viewer}` },
+    });
+    expect(list.headers["cache-control"]).toBe("no-store");
+    expect(list.headers["content-security-policy"]).toMatch(/default-src 'none'/);
+    const refused = await app.inject({ url: "/messages?environment=test" });
+    expect(refused.statusCode).toBe(401);
+    expect(refused.headers["x-content-type-options"]).toBe("nosniff");
+    expect(refused.headers["cache-control"]).toBe("no-store");
   });
+
+  it.each([
+    ['report".html', `attachment; filename="report_.html"; filename*=UTF-8''report%22.html`],
+    [
+      "../../evil;x=1",
+      `attachment; filename=".._.._evil_x=1"; filename*=UTF-8''..%2F..%2Fevil%3Bx%3D1`,
+    ],
+    [
+      "o'brien (1)*.edi",
+      `attachment; filename="o'brien (1)*.edi"; filename*=UTF-8''o%27brien%20%281%29%2A.edi`,
+    ],
+    [
+      "line\r\nX-Evil: 1",
+      `attachment; filename="line__X-Evil: 1"; filename*=UTF-8''line%0D%0AX-Evil%3A%201`,
+    ],
+    ["", `attachment; filename="file"; filename*=UTF-8''file`],
+    ["a\uD800b.edi", `attachment; filename="a_b.edi"; filename*=UTF-8''a%EF%BF%BDb.edi`],
+  ])(
+    "names a download %j as an attachment, in a header nothing can break out of",
+    (name, header) => {
+      expect(attachment(name)).toBe(header);
+    },
+  );
 
   it("refuses to serve bytes that no longer match their SHA-256", async () => {
     const archive = new MemoryIntakeArchive();
@@ -420,14 +462,17 @@ describe("POST /messages/archived", () => {
     ).secret;
     const testOnly = (await tokens.create({ name: "test connectors", role: "operator" })).secret;
     const archive = new MemoryIntakeArchive();
-    // Endpoint 7 ("retailer sftp") is a partner's (p1), endpoint 8 ("erp out") the ERP's.
+    // Endpoint 7 ("retailer sftp") is a partner's (p1), endpoint 8 ("erp out") the ERP's, and
+    // endpoint 9 ("erp-sftp") the ERP's on the SFTP gateway.
     const endpoints = {
       endpoint: async (_environment: string, idOrName: string) =>
         idOrName === "7" || idOrName === "retailer sftp"
           ? { id: "7", partnerId: "p1" }
           : idOrName === "8" || idOrName === "erp out"
             ? { id: "8", partnerId: null }
-            : undefined,
+            : idOrName === "9" || idOrName === "erp-sftp"
+              ? { id: "9", partnerId: null, kind: "sftp-folder" }
+              : undefined,
     };
     const intake = new IntakeService({ archive, endpoints });
     const app = buildApp({ tokens, intake });
@@ -545,6 +590,22 @@ describe("POST /messages/archived", () => {
       reference({ idempotencyKey: "e", endpointId: "8", partnerId: "p2" }),
     );
     expect(forPartner.json()).toMatchObject({ direction: "outbound", partnerId: "p2" });
+  });
+
+  it("refuses a partner on the ERP's endpoint of the SFTP gateway, and takes the ERP's own files (#546)", async () => {
+    const { archive, record } = await setup();
+    await archive.put(FILE);
+    // A partner's SFTPGo user mapped to the ERP's endpoint by mistake: refused for good, so the
+    // gateway sets the file aside rather than send it on to partners as the ERP's.
+    const mapped = await record(
+      reference({ idempotencyKey: "m", endpointId: "erp-sftp", partnerId: "p2" }),
+    );
+    expect(mapped.statusCode).toBe(422);
+    expect(mapped.json().detail).toBe(
+      "Endpoint erp-sftp is the ERP's on the SFTP gateway: a file of partner p2 does not come through it.",
+    );
+    const own = await record(reference({ idempotencyKey: "o", endpointId: "erp-sftp" }));
+    expect(own.json()).toMatchObject({ direction: "outbound", partnerId: null, endpointId: "9" });
   });
 
   it("refuses an endpoint the environment does not have, with 422", async () => {

@@ -27,6 +27,11 @@
       "complexity": {
         "useLiteralKeys": "off"
       },
+      "security": {
+        "noDangerouslySetInnerHtml": "error",
+        "noDangerouslySetInnerHtmlWithChildren": "error",
+        "noGlobalEval": "error"
+      },
       "style": {
         "useImportType": "error",
         "noNonNullAssertion": "error"

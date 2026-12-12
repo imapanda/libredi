@@ -18,6 +18,26 @@ export function decodeFile(bytes: Uint8Array): string {
 }
 
 /**
+ * The first `characters` characters of a file, decoding at most the bytes they can take (four
+ * each in UTF-8): a large file is not decoded whole to show its beginning. A character the cut
+ * splits is left out, not shown as a wrong one.
+ */
+export function decodeStart(
+  bytes: Uint8Array,
+  characters: number,
+): { text: string; truncated: boolean } {
+  const cut = bytes.subarray(0, characters * 4);
+  const more = cut.byteLength < bytes.byteLength;
+  let text: string;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(cut, { stream: more });
+  } catch {
+    text = new TextDecoder("latin1").decode(cut);
+  }
+  return { text: text.slice(0, characters), truncated: more || text.length > characters };
+}
+
+/**
  * Splits an EDIFACT file after each segment terminator, as the UNA service string advice says
  * (default `'`, release character `?`), keeping the bytes exactly: this is a view, not a
  * parse. Line breaks between segments are dropped. Offsets count bytes in UTF-8.

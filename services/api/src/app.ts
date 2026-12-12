@@ -159,6 +159,17 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
   app.setSerializerCompiler(serializerCompiler);
   registerTracing(app);
   registerProblemHandlers(app);
+  // Every answer of the api is data, a partner's file included: nothing in it may run, be read
+  // as another type, be framed or be read by another site, whatever proxy is in front.
+  app.addHook("onSend", async (_request, reply, payload) => {
+    reply.header("x-content-type-options", "nosniff");
+    reply.header("content-security-policy", "default-src 'none'; frame-ancestors 'none'; sandbox");
+    reply.header("cross-origin-resource-policy", "same-origin");
+    // Partner data and configuration: kept by no cache, the browser's included, unless a route
+    // says otherwise.
+    if (!reply.hasHeader("cache-control")) reply.header("cache-control", "no-store");
+    return payload;
+  });
 
   const shutdown = options.shutdown ?? new ShutdownSignal();
   // Loaded first, without a global hook: the v1 plugin places it before the token check.

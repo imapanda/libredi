@@ -73,6 +73,16 @@ export {
   parseInterchanges,
   parseMessages,
 } from "./parser.ts";
+export {
+  checkParties,
+  type PartyCode,
+  type PartyExpectation,
+  type PartyIssue,
+  type PartyProblem,
+  partiesOf,
+  partiesProblem,
+  partyError,
+} from "./parties.ts";
 export type {
   CodeListView,
   DataElementView,
