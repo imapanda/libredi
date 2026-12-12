@@ -46,7 +46,7 @@ export const VALIDATION_GUIDE_FR: Record<IssueCode, Guide> = {
   },
   EMPTY_INTERCHANGE: {
     title: "Un échange ne contient aucun message",
-    hint: "N’envoyer un échange qu’avec les messages qu’il transporte ; un test de la liaison s’envoie avec un message lui aussi.",
+    hint: "N’envoyer un échange qu’avec les messages qu’il transporte.",
   },
   EMPTY_GROUP: {
     title: "Un groupe ne contient aucun message",

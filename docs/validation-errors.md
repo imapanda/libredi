@@ -183,8 +183,7 @@ level that is empty. The position is its UNZ.
 
 Message: The interchange holds no message and no group.
 
-What to do: Send an interchange only with the messages it carries; a test of the link is sent with
-a message too.
+What to do: Send an interchange only with the messages it carries.
 
 #### `EMPTY_GROUP`
 
