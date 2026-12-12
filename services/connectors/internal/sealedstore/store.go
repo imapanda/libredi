@@ -104,8 +104,8 @@ func (s *Store) Open(ctx context.Context, endpointID, field string) ([]byte, err
 	}
 	if want, known := s.Environments[endpointID]; s.Environments != nil && (!known || want != environment) {
 		configured := want
-		if !known {
-			configured = "none"
+		if !known || want == "" {
+			configured = "no environment"
 		}
 		return nil, &Error{CodeOtherEnvironment, fmt.Sprintf(
 			"endpoint %s of the api serves %s, and the configuration names it for %s: its stored secret is not opened",

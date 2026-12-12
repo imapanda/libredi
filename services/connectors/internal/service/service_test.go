@@ -622,8 +622,8 @@ func TestNewSecretStore(t *testing.T) {
 	}
 	closer()
 	// The environment of each endpoint id, as the configuration gives it (#578).
-	if len(s.Environments) == 0 {
-		t.Errorf("no environments: %v", s.Environments)
+	if s.Environments["12"] != "test" {
+		t.Errorf("environments: %v", s.Environments)
 	}
 	// With the api's public key: it must be the current key's, checked at start-up.
 	ring, _ := secret.ParseKeyring(key)

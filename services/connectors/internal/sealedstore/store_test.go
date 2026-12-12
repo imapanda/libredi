@@ -418,8 +418,15 @@ func TestAnEndpointOpensOnlyTheSecretOfAnEndpointOfItsEnvironment(t *testing.T) 
 	if strings.Contains(err.Error(), "s3cr3t") {
 		t.Errorf("the refusal shows the secret: %v", err)
 	}
-	// An id the configuration does not give is refused too.
-	if _, err := store.Open(t.Context(), "13", "password"); secret.CodeOf(err) != CodeNotStored && secret.CodeOf(err) != CodeOtherEnvironment {
+	// An id the configuration does not give is refused too, even with a secret stored for it.
+	sealed, _ := ring.Seal(Context("test", "13", "password"), []byte("s3cr3t-13"))
+	put(13, "password", sealed)
+	if _, err := store.Open(t.Context(), "13", "password"); secret.CodeOf(err) != CodeOtherEnvironment {
 		t.Errorf("an id not configured: %v", err)
+	}
+	// Without environments (the store alone), nothing is checked.
+	unchecked := &Store{DB: store.DB, Keyring: ring}
+	if got, err := unchecked.Open(t.Context(), "14", "password"); err != nil || string(got) != "s3cr3t-production" {
+		t.Errorf("without environments: %q, %v", got, err)
 	}
 }
