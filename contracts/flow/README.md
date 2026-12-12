@@ -62,3 +62,19 @@ references a database has instead of paths:
 
 The interchange reference and the time of preparation are given at each conversion in a file; in
 the database they come from the numbering of the partner (`api.allocate_reference`).
+
+The worker runs the flows of the database, never files (#452): `libredi flow import` writes a flow
+file there, through the api. What it needs that a column does not say is in `settings`:
+
+| Key | Content |
+| --- | --- |
+| `format` | The ERP format, as a document (the content of the format file, not its path) |
+| `envelope` | Outbound: the envelope, as in the flow file (`lineBreak` is `lf` or `crlf`) |
+| `message` | `{ "agency": "UN" }`: UNH 0051, `UN` when absent |
+| `outputName` | The file name of a JSON or XML format, which names none; `output.json` or `output.xml` when absent |
+| `fileNames` | `per-message` (the default: the message id before the extension) or `as-configured` |
+| `acknowledgements` | `{ "endpoint": "<name>" }`: where the CONTRLs of an inbound flow with `acknowledgement` `contrl` go |
+
+The worker delivers to the flow's destination endpoint, by its name, which must be one of the
+connectors' (lowercase letters, digits, `.`, `_`, `-`). A message whose flow lacks what it needs
+fails with `FLOW_NOT_CONFIGURED` and the reason.

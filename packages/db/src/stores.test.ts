@@ -205,6 +205,67 @@ describe.skipIf(TEST_DATABASE_URL === "")("the stores of the services", () => {
       });
     });
 
+    it("audits a file refused for its sender, and a CONTRL too, and no other failure", async () => {
+      const id = await message();
+      const contrl = await message();
+      const audited = async (message: string) =>
+        (
+          await pool.query(
+            "SELECT actor_kind, actor, action, entity_type, details FROM api.audit_log WHERE entity_id = $1",
+            [message],
+          )
+        ).rows;
+      await as("libredi_worker", (client) =>
+        store.record(
+          client,
+          id,
+          move("received", "failed", {
+            error: { code: "SENDER_NOT_PARTNER", message: "The sender is not the partner's." },
+          }),
+        ),
+      );
+      expect(await audited(id)).toEqual([
+        {
+          actor_kind: "service",
+          actor: "worker",
+          action: "message.sender-refused",
+          entity_type: "message",
+          details: {
+            transitionId: expect.any(Number),
+            code: "SENDER_NOT_PARTNER",
+            partnerId: partner,
+            endpointId: null,
+          },
+        },
+      ]);
+      await as("libredi_worker", async (client) => {
+        await store.record(client, contrl, move("received", "parsed"));
+        await store.record(
+          client,
+          contrl,
+          move("parsed", "failed", {
+            error: {
+              code: "CONTRL_SENDER_NOT_PARTNER",
+              message: "The sender is not the partner's.",
+            },
+          }),
+        );
+      });
+      expect((await audited(contrl))[0]?.details).toMatchObject({
+        code: "CONTRL_SENDER_NOT_PARTNER",
+      });
+      // Any other failure is in the message's history only.
+      const failed = await message();
+      await as("libredi_worker", (client) =>
+        store.record(
+          client,
+          failed,
+          move("received", "failed", { error: { code: "UNT_COUNT_MISMATCH", message: "x" } }),
+        ),
+      );
+      expect(await audited(failed)).toEqual([]);
+    });
+
     it("records the documents of a message form by form, at their positions, and replaces a form recorded again", async () => {
       const id = await message();
       const doc = (text: string, extra = {}) => ({
