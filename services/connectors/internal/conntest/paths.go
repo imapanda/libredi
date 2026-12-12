@@ -31,12 +31,16 @@ func (t *Tester) allowedDirs() []string {
 // same whether the variable is set or not, and never shows a value.
 var errEnv = fmt.Errorf("%w: a secret of the test names an environment variable that connection tests may not read", ErrBadRequest)
 
-// envAllowed reports whether a test may read the environment variable: one the loaded
-// configuration already uses for an endpoint, or one with an allowed prefix; never the
-// variables of the service itself (its database, its service secret).
-func (t *Tester) envAllowed(name string) bool {
+// envAllowed reports whether a test that connects to dest may read the environment
+// variable: one an endpoint of the configuration names, only for that endpoint's own
+// destination; one no endpoint names, if allowed by name or prefix; never the variables of
+// the service itself (its database, its service secret).
+func (t *Tester) envAllowed(name, endpointID string, dest Destination) bool {
 	if forbiddenEnv(name) {
 		return false
+	}
+	if pins, named := t.Pins.Envs[name]; named {
+		return allows(pins, endpointID, dest)
 	}
 	for _, n := range t.AllowedEnvs {
 		if n == name {
@@ -54,7 +58,8 @@ func (t *Tester) envAllowed(name string) bool {
 // forbiddenEnv names the variables no connection test may read, whatever the lists say.
 func forbiddenEnv(name string) bool {
 	return name == "LIBREDI_DATABASE_URL" || name == "DATABASE_URL" ||
-		strings.HasPrefix(name, "CONNECTORS_API_SECRET") || strings.HasPrefix(name, "PG")
+		strings.HasPrefix(name, "CONNECTORS_API_SECRET") || strings.HasPrefix(name, "PG") ||
+		strings.HasPrefix(name, "LIBREDI_MASTER_KEYS") || strings.HasPrefix(name, "LIBREDI_SEAL")
 }
 
 // allowedPath returns p with its symbolic links resolved when the result lies in one of
@@ -135,28 +140,38 @@ func (t *Tester) optionalPath(p string) (string, error) {
 	return t.allowedPath(p)
 }
 
-// allowRef returns a copy of r whose file, if any, is allowed and resolved. The copy is
-// what the test reads: never the reference as the request gave it.
-func (t *Tester) allowRef(r secret.Ref) (secret.Ref, error) {
-	if r.Env != "" && !t.envAllowed(r.Env) {
+// allowRef returns a copy of r whose file, if any, is allowed and resolved, for a test that
+// connects to dest. The copy is what the test reads: never the reference as the request gave
+// it.
+func (t *Tester) allowRef(r secret.Ref, endpointID string, dest Destination) (secret.Ref, error) {
+	if r.Env != "" && !t.envAllowed(r.Env, endpointID, dest) {
 		return secret.Ref{}, errEnv
 	}
 	file, err := t.optionalPath(r.File)
 	if err != nil {
 		return secret.Ref{}, err
 	}
+	// A file an endpoint names is its secret: for a test of that endpoint only, under any of
+	// its names.
+	if file != "" {
+		if pins, named := pinsOf(t.Pins.Files, file); named && !allows(pins, endpointID, dest) {
+			return secret.Ref{}, errPath
+		}
+	}
 	// A copy of the reference with its file replaced: a stored secret keeps what was opened.
 	r.File = file
 	return r, nil
 }
 
-// sftpConfig rebuilds c with its files allowed and resolved.
-func (t *Tester) sftpConfig(c remote.SFTPConfig) (remote.SFTPConfig, error) {
-	password, err := t.allowRef(c.Password)
+// sftpConfig rebuilds c with its files allowed and resolved, for a test of the endpoint
+// endpointID.
+func (t *Tester) sftpConfig(c remote.SFTPConfig, endpointID string) (remote.SFTPConfig, error) {
+	dest := sftpDestination(c)
+	password, err := t.allowRef(c.Password, endpointID, dest)
 	if err != nil {
 		return remote.SFTPConfig{}, err
 	}
-	key, err := t.allowRef(c.PrivateKey)
+	key, err := t.allowRef(c.PrivateKey, endpointID, dest)
 	if err != nil {
 		return remote.SFTPConfig{}, err
 	}
@@ -169,9 +184,10 @@ func (t *Tester) sftpConfig(c remote.SFTPConfig) (remote.SFTPConfig, error) {
 		HostKeyAlgorithms: c.HostKeyAlgorithms, Timeout: c.Timeout}, nil
 }
 
-// ftpConfig rebuilds c with its files allowed and resolved.
-func (t *Tester) ftpConfig(c remote.FTPConfig) (remote.FTPConfig, error) {
-	password, err := t.allowRef(c.Password)
+// ftpConfig rebuilds c with its files allowed and resolved, for a test of the endpoint
+// endpointID.
+func (t *Tester) ftpConfig(c remote.FTPConfig, endpointID string) (remote.FTPConfig, error) {
+	password, err := t.allowRef(c.Password, endpointID, ftpDestination(c))
 	if err != nil {
 		return remote.FTPConfig{}, err
 	}

@@ -32,10 +32,6 @@ updates:
       # The types follow the Node.js major pinned in .nvmrc, not the latest one.
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
-      # jsonata is the language of every mapping: 2.3 changes how $sort, dates, numbers and
-      # predicates evaluate, so it is evaluated on its own (#409) before it is taken.
-      - dependency-name: jsonata
-        versions: [">=2.3.0"]
     commit-message:
       prefix: build
       include: scope
