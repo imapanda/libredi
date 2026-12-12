@@ -16,6 +16,7 @@ import (
 	"github.com/pkg/sftp"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
+	"github.com/imapanda/libredi/services/connectors/internal/config"
 	"github.com/imapanda/libredi/services/connectors/internal/lease"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 	"github.com/imapanda/libredi/services/connectors/internal/secret"
@@ -306,7 +307,7 @@ func TestSFTPHandshakeIsBounded(t *testing.T) {
 		}
 	}()
 	cfg := SFTPConfig{Host: "127.0.0.1", Port: ln.Addr().(*net.TCPAddr).Port, User: "u", Password: secret.Ref{Env: "TEST_PASSWORD"},
-		HostKeyFingerprint: "SHA256:x", Timeout: 200 * time.Millisecond}
+		HostKeyFingerprint: "SHA256:x", Timeout: config.Duration(200 * time.Millisecond)}
 	d := dialer(t, cfg)
 	start := time.Now()
 	if _, err := d(t.Context()); err == nil {

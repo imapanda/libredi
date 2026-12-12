@@ -112,6 +112,17 @@ else
   fail "$backup is not a backup of scripts/backup.sh"
 fi
 (cd "$backup" && sha256sum --check --quiet SHA256SUMS) || fail "the backup is damaged"
+# Only the files the checksums list belong to the backup: the signature covers that list, not the
+# folder. A file added beside them, such as a dump of the SFTP gateway in a backup that has none
+# (encrypted to the public keys backup.txt names), would otherwise be restored as the superuser
+# with nothing to show where it comes from.
+unlisted=$(cd "$backup" && sed -E 's/^[0-9a-f]{64} [ *]//' SHA256SUMS >"$work/listed" &&
+  find . -mindepth 1 -maxdepth 1 ! -name SHA256SUMS ! -name SHA256SUMS.sig \
+    ! \( -name archive-objects -type d \) | sed 's|^\./||' | while IFS= read -r name; do
+    grep -qxF -e "$name" "$work/listed" || echo "$name"
+  done) || fail "cannot list the files of $backup"
+[ -z "$unlisted" ] ||
+  fail "the backup holds files its checksums do not list, so nothing shows where they come from: $(echo "$unlisted" | head -n 5 | tr '\n' ' ')"
 if [ -n "$archive" ]; then
   [ -f "$backup/archive.tar.age" ] || [ -d "$backup/archive-objects" ] ||
     fail "$backup holds no archive objects"
