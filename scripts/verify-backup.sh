@@ -212,7 +212,7 @@ if has archive.tar || [ -d "$backup/archive-objects" ]; then
     set -eu
     cd /tmp/verify
     find objects -type f -exec sha256sum {} + >sums
-    awk "{ n = split(\$2, part, \"/\"); if (\$1 != part[n]) print \"damaged \" part[n] }" sums
+    awk "{ n = split(\$2, part, \"/\"); if ((\$1 \"\") != (part[n] \"\")) print \"damaged \" part[n] }" sums
     find objects -type f >files
     sed "s|.*/||" files | sort >have
     : >need.raw

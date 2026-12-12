@@ -5,22 +5,68 @@ something goes wrong, with the exact commands. Every section says what works on 
 what is in review, with its pull request. Commands run from the folder of the Compose stack (the
 clone, or the folder of `scripts/install.sh`).
 
-> **Where the stack stands on `main` (4 December 2026).** Files are received, archived and recorded
-> as messages (SFTP gateway, mailboxes, remote servers, `POST /messages`), and the console and the
-> command line work. **Processing is in review**: the worker's pipeline (#316, #319), the queues
-> and the database schema it runs on (#318, #237). Until they are merged, a message stays
-> `received`, and the sections on queues, dead letters and replay describe what comes with them.
+> **Where the stack stands on `main` (12 December 2026).** Files are received, archived, processed
+> by the worker and delivered by the connectors, with their CONTRL; the console, the API, the MCP
+> server and the command line work. The worker tells people of a failed, stuck or unacknowledged
+> message by email or webhook ([alerts](#alerts)). Backups are encrypted, signed and checked, and a
+> restore drill runs every night in CI ([backups](#backups-and-restore)); `check-storage.sh` and
+> `check-postgres.sh` watch the disk, PostgreSQL and the queues. In review: retention on a schedule
+> (#496), the upgrade drill (#449), Alertmanager with a dead man's switch (#498).
 
 ## Every day
 
-1. **The services are up**: `docker compose ps` shows every service `healthy` (below).
-2. **No message waits for a person**: in the console, *Messages*, filter on the state `failed`.
-3. **No alert is open**: the emails and webhooks of the worker ([below](#alerts)), and the
-   dashboards if you run Prometheus.
-4. **During the pilot, the comparison of the day** is clean ([below](#comparing-with-the-provider-during-the-pilot)).
-5. **The backup of the night** is there, and the one of the week was checked by
-   `verify-backup.sh` ([below](#backups-and-restore)); no volume is filling up
-   ([storage](#storage)).
+Five minutes, in this order. Each step links to what to do when it is not clean.
+
+1. **No alert is open.** The emails and webhooks of the worker: failed, stuck, unacknowledged
+   messages ([alerts](#alerts)). With Prometheus, its alerts too: services, queues, dead letters,
+   storage, backups, PostgreSQL ([dashboards and alerts](#dashboards-and-alerts)). No alert at all
+   for days is suspicious too: check that the worker says `alert settings loaded` at start.
+2. **The services are up**: `docker compose ps`, every service `healthy`
+   ([health](#health-of-the-services-and-their-logs)).
+3. **No message waits for a person**: in the console, *Messages*, the state `failed`
+   ([a failed message](#a-failed-message-and-replay)).
+4. **Nothing is stuck in the queues**, dead letters included:
+
+   ```bash
+   scripts/check-postgres.sh --verbose
+   ```
+
+   It says, and exits 1, when a queue does not drain or a dead-letter queue is not empty
+   ([a queue that does not drain](#a-queue-that-does-not-drain),
+   [the dead-letter queue](#the-dead-letter-queue)).
+5. **The backup of the night is there**, and copied off the machine with the kept settings; no
+   disk is filling up (`scripts/check-storage.sh --verbose`; [backups](#backups-and-restore),
+   [storage](#storage)).
+6. **During the pilot, the comparison of the day** is clean
+   ([comparing](#comparing-with-the-provider-during-the-pilot)).
+
+**Every week**: check the latest backup with `verify-backup.sh`, where the private key is
+(`LibrediBackupNotVerified` reminds you after 8 days); read what retention reports
+(`docker compose logs worker | grep retention`, once #496 is merged); look at the audit log of the
+week in the console for changes nobody announced.
+
+**Every quarter**, or before the pilot moves to production: restore the latest backup on another
+machine, as in a disaster ([disaster recovery](disaster-recovery.md#the-drill)), and time it; check
+the expiry of the certificates ([a certificate](#a-certificate-or-a-host-key)) and of the API
+tokens ([tokens](#api-tokens)); read the release notes, and [upgrade](#upgrades).
+
+## When something goes wrong
+
+| What you see | First command | Where |
+| --- | --- | --- |
+| An alert email or webhook: a message failed | The console, the message's problem panel | [A failed message](#a-failed-message-and-replay) |
+| An alert: a message is stuck | `scripts/check-postgres.sh --verbose`, then `docker compose ps worker` | [A queue that does not drain](#a-queue-that-does-not-drain) |
+| An alert: no acknowledgement from a partner | The message in the console: what was sent, and when | [Alerts](#alerts): ask the partner whether it received the file |
+| A service is not `healthy` | `docker compose logs --tail 50 <service>` | [Health](#health-of-the-services-and-their-logs), [troubleshooting](troubleshooting.md#the-compose-stack) |
+| Jobs in a dead-letter queue | `scripts/check-postgres.sh --verbose` | [The dead-letter queue](#the-dead-letter-queue) |
+| A partner says it receives nothing, or the ERP does | `docker compose logs connectors \| grep '"level":"error"'` | [The dead-letter queue](#the-dead-letter-queue), [connectors](connectors.md) |
+| A partner refuses the SFTP host key, or a certificate | `ssh-keyscan -p 2022 <host>` | [A certificate or a host key](#a-certificate-or-a-host-key) |
+| PostgreSQL does not answer | `docker compose ps postgres`, `docker compose logs --tail 50 postgres` | [PostgreSQL](#postgresql), [storage](#storage) |
+| A disk is filling up | `scripts/check-storage.sh --verbose`, `docker system df` | [Storage](#storage) |
+| No backup last night | The cron mail, `ls /backups` | [Backups](backup.md#schedule) |
+| The database or the archive is lost or damaged | Stop the services that take files | [Backups and restore](#backups-and-restore) |
+| The machine is lost | Get a new one | [Disaster recovery](disaster-recovery.md) |
+| A secret, a token or a key leaked | Rotate it at once | [API tokens](#api-tokens), [the master key](#the-master-key-of-the-secrets), [backup keys](backup.md#the-keys) |
 
 ## Before exposing the stack
 
@@ -223,10 +269,13 @@ emails yet.
 
 ## A queue that does not drain
 
-In review with the pipeline (#319 creates the queues `messages`, `connectors_deliver` and
-`worker_events`; the [architecture](architecture.md) says who reads each).
+On `main`: the queues `messages`, `worker_events` and `worker_schedules` of the worker, and
+`connectors_deliver` of the connectors ([architecture](architecture.md) says who reads each).
+`scripts/check-postgres.sh` says when the oldest job of one has waited more than 10 minutes, and
+`LibrediQueueStuck` alerts on it ([PostgreSQL](#postgresql)).
 
 ```bash
+scripts/check-postgres.sh --verbose
 docker compose exec postgres psql -U libredi -d libredi -c "SELECT queue_name, queue_length, oldest_msg_age_sec FROM pgmq.metrics_all();"
 ```
 
@@ -235,11 +284,12 @@ docker compose exec postgres psql -U libredi -d libredi -c "SELECT queue_name, q
 | `messages` grows | No worker runs, or the workers cannot keep up | `docker compose ps worker`; add replicas: `docker compose up --detach --scale worker=4` |
 | `connectors_deliver` grows | No connector runs, or a destination does not answer (retries) | `docker compose logs connectors`: an endpoint that refuses or times out |
 | `worker_events` grows | The worker does not read results | As for `messages` |
+| `worker_schedules` grows | The worker's sweeps (alerts, retention) fail or no worker runs | `docker compose logs worker \| grep -E 'sweep\|retention'`; one job a minute per environment is normal while it waits |
 | One job is read again and again | A job that outlasts its lease, or a poison job | It reaches the dead-letter queue after its last attempt, and a poison job at once (#312, in `@libredi/queue`) |
 
 The same query lists the dead-letter queues (`messages_dlq`, `worker_events_dlq`,
-`connectors_deliver_dlq`): **a `_dlq` whose `queue_length` is not 0 is the one to look at**
-([below](#the-dead-letter-queue)).
+`worker_schedules_dlq`, `connectors_deliver_dlq`): **a `_dlq` whose `queue_length` is not 0 is
+the one to look at** ([below](#the-dead-letter-queue)).
 
 A replica can be killed at any time: an abandoned job comes back once its lease expires, and its
 step is idempotent.
@@ -319,8 +369,9 @@ segment and what to do (#335); the codes and what to do are in
 
 ## Backups and restore
 
-On `main` (#270, encrypted and checked since #402). Full reference, with the cron lines:
-[backup and restore](backup.md).
+On `main` (#270, encrypted and checked since #402, the SFTP gateway since #436). Full reference,
+with the cron lines: [backup and restore](backup.md). A machine lost: [disaster
+recovery](disaster-recovery.md), which also says what to keep apart from the backups.
 
 ```bash
 scripts/backup.sh --recipients /etc/libredi/backup-recipients.txt \
@@ -333,8 +384,9 @@ scripts/verify-backup.sh /backups/libredi-2030-10-15 --signer ~/backup-signing.k
 - Every night, from cron, with the stack running. The backup is encrypted with age to the public
   keys of the recipients file (**the private key is not on the server**), and signed with the
   server's SSH key, which a restore checks. Copy the folder off the
-  machine and keep several generations. `.env` is not in it: keep a copy apart (it holds the
-  database password and the master keys of the secrets).
+  machine and keep several generations. `.env` and `config/` are not in it: keep a copy apart,
+  encrypted to the same keys (they hold the passwords and the master keys of the secrets;
+  [what to keep](disaster-recovery.md#what-to-keep-off-the-machine)).
 - **Every week, check the latest backup** with `verify-backup.sh`, where the private key is: it
   restores the backup into a throwaway database and checks every archive object against it.
   `LibrediBackupNotVerified` reminds you after 8 days.
@@ -530,4 +582,6 @@ echo $?   # 0 identical, 1 differences, 2 to 4: the comparison itself did not ru
 
 ## Not covered yet
 
-Several machines, replication of PostgreSQL, and the hosted offer.
+Several machines, replication of PostgreSQL, point-in-time recovery, and the hosted offer. A
+machine lost is recovered on another one from the backups
+([disaster recovery](disaster-recovery.md)).

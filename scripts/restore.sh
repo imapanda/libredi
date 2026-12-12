@@ -152,22 +152,33 @@ if [ -n "$archive" ]; then
     check_failed "nothing was changed"
     objects="$staging/objects"
   else
-    objects=$(cd "$backup/archive-objects" && pwd)
+    # Copied first into a staging folder of its own, beside the archive, links as links: what is
+    # checked below is then what is written, whatever happens to the backup's folder meanwhile.
+    staging=$(mktemp -d "$archive/.restore.XXXXXX")
+    cp -R -P "$backup/archive-objects" "$staging/objects" || echo "copying the archive" >>"$work/failed"
+    check_failed "nothing was changed"
+    objects="$staging/objects"
   fi
   [ -d "$objects" ] || fail "the backup holds no objects/ folder"
   # Only folders and objects at their place: <2 hex>/<2 hex>/<64 hex>, named by their SHA-256.
   odd=$(find "$objects" ! -type f ! -type d | head -n 5)
   [ -z "$odd" ] || fail "the backup's archive holds links or special files: $odd"
-  bad=$(cd "$objects" && find . -type f | while read -r file; do
-    name=$(basename "$file")
-    case "$file" in
-      ./[0-9a-f][0-9a-f]/[0-9a-f][0-9a-f]/*) ;;
-      *) echo "$file"; continue ;;
-    esac
-    prefix=$(echo "$name" | cut -c1-2)/$(echo "$name" | cut -c3-4)
-    [ "$file" = "./$prefix/$name" ] && [ "$(sha256sum <"$file" | cut -d' ' -f1)" = "$name" ] ||
-      echo "$file"
-  done)
+  # One sha256sum for them all: a few processes per object took minutes for 20,000 objects
+  # (e2e/disaster-drill.sh), and would take hours for the archive of a year. A name that
+  # sha256sum has to escape (a backslash, a line break) starts its line with a backslash; an
+  # object it cannot read fails the check. Compared as strings: awk compares two strings that
+  # look like numbers as numbers, and a hash of digits only would then equal another name.
+  bad=$(cd "$objects" && { find . -type f -exec sha256sum -- {} + || echo "unreadable"; } | awk '
+    $0 == "unreadable" { print "(an object that cannot be read)"; next }
+    {
+      hash = $1 ""
+      file = substr($0, 67)
+      n = split(file, part, "/")
+      name = part[n] ""
+      if (substr($0, 1, 1) == "\\" || n != 4 || length(name) != 64 || name !~ /^[0-9a-f]+$/ ||
+        (part[2] "") != substr(name, 1, 2) || (part[3] "") != substr(name, 3, 2) || hash != name)
+        print file
+    }') || fail "cannot check the objects of the backup"
   [ -z "$bad" ] || fail "damaged or misplaced objects in the backup: $(echo "$bad" | head -n 5 | tr '\n' ' ')"
 fi
 

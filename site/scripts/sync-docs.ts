@@ -55,6 +55,7 @@ const GUIDE_ORDER = [
   "observability",
   "health-dashboards",
   "backup",
+  "disaster-recovery",
   "upgrades",
   "release-checklist",
   "pilot-exit-criteria",
