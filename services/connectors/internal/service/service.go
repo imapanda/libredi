@@ -164,6 +164,7 @@ func openStored(ctx context.Context, e *Endpoint, opener SecretOpener) error {
 
 type serviceMetrics struct {
 	received, delivered, pollErrors, depth, oldest, certDays, swept, tooLarge, quarantined *obs.Metric
+	disabled                                                                               *obs.Metric
 }
 
 func newServiceMetrics(r *obs.Registry) *serviceMetrics {
@@ -181,6 +182,7 @@ func newServiceMetrics(r *obs.Registry) *serviceMetrics {
 		swept:       r.Counter("libredi_sftp_gateway_swept_total", "Files a failed hook call left in an in folder of the SFTP gateway, by what the sweeper did", "outcome"),
 		tooLarge:    r.Counter("libredi_connector_files_too_large_total", "Files over the maxFileBytes of their endpoint, left at their source", "endpoint"),
 		quarantined: r.Counter("libredi_connector_files_quarantined_total", "Files of a source endpoint set aside: refused for good, or failed too many polls in a row", "endpoint", "code"),
+		disabled:    r.Gauge("libredi_connector_endpoint_disabled", "1 for an endpoint left off because its configuration cannot be used", "endpoint", "environment"),
 	}
 }
 
@@ -432,16 +434,34 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 			s.senders[senderKey(env, e.Name)] = func(ctx context.Context, d Delivery) error { return s.writeFolder(ctx, folder, d) }
 		}
 	case KindIMAP:
+		if e.IMAP.SenderCheck() != nil {
+			// A mailbox configured before its senders were checked by default: it stays off, said
+			// in the log and in a gauge an alert watches, and the other endpoints run.
+			s.log.Error("endpoint disabled: its senders cannot be checked; set authServId, the authserv-id of "+
+				"the receiving mail server, or requireAuthentication: none, then restart",
+				"endpoint", e.Name, "environment", env, "errorCode", "SENDER_CHECK_NOT_CONFIGURED")
+			if s.metrics != nil {
+				s.metrics.disabled.Set(1, e.Name, env)
+			}
+			return nil
+		}
 		p, err := email.NewPoller(senderKey(env, e.Name), *e.IMAP, getenv)
 		if err != nil {
 			return err
 		}
 		p.Archive, p.Leases, p.Owner = archive.Limit(s.archive, e.MaxFile()), leaser, owner
-		p.Deliver = func(ctx context.Context, r email.Received) error { return received(ctx, r.Filename, r.Ref, r.Size) }
+		p.Deliver = func(ctx context.Context, r email.Received) error {
+			return markRefusedFile(received(ctx, r.Filename, r.Ref, r.Size))
+		}
 		p.TooLarge = tooLarge
-		p.Rejected = func(from, id string) {
-			s.log.Warn("mail refused: sender not allowed", "endpoint", e.Name)
-			s.log.Debug("mail refused: sender not allowed", "endpoint", e.Name, "from", from, "mailMessageId", id)
+		// The reason is a code; who sent the mail and its id only go to the debug log.
+		p.Rejected = func(reason, from, id string) {
+			s.log.Warn("mail refused", "endpoint", e.Name, "errorCode", reason)
+			s.log.Debug("mail refused", "endpoint", e.Name, "errorCode", reason, "from", from, "mailMessageId", id)
+		}
+		if e.IMAP.Authentication() == email.AuthNone {
+			s.log.Warn("the senders of this mailbox are not checked (requireAuthentication: none): "+
+				"its From headers are taken as written", "endpoint", e.Name)
 		}
 		interval := time.Duration(e.Poll.Interval)
 		s.pollers = append(s.pollers, func(ctx context.Context) {

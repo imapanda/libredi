@@ -274,6 +274,28 @@ checks that the archive holds the object with that size. The idempotency key is
 removing it) gives one message. Only then is the remote file removed or moved, the
 drop-folder file moved to `done/`, or the mail flagged.
 
+An `imap` endpoint takes mail only from its `allowedSenders`, and by default only with the DMARC
+pass of the receiving mail server for the From domain: `requireAuthentication` is `dmarc` when
+empty, or `dkim` for a DKIM pass aligned with that domain. The verdict is read in the topmost
+`Authentication-Results` header that carries `authServId`, the authserv-id of the receiving
+server, which is therefore required; for DKIM only the signing domain (`header.d`) counts, and a
+mail must have a single From header, the address the allow-list checks.
+`"requireAuthentication": "none"` turns the check off and takes the From header as written, for a
+mailbox that only a trusted relay writes to; the service warns about it when it starts. A mailbox
+without `authServId` while the check is on, as a configuration written before it was the default,
+is left off with the error `SENDER_CHECK_NOT_CONFIGURED` in the log and
+`libredi_connector_endpoint_disabled` at 1; the other endpoints run.
+
+The check relies on the receiving mail server, which must do two things (RFC 8601, section 5):
+add its `Authentication-Results` header, with its authserv-id, at the top of every mail it takes
+in, and remove the ones that arrive from outside with that id. If it does not add one, the
+topmost header can be one the sender wrote. Libredi reads only the topmost header, and refuses a
+mail that has a second one with the same id below, which a server that removes them never lets
+through. A mail
+from a sender not allowed is marked as done, one whose sender is not authenticated goes to
+`errorMailbox`; both are logged as warnings with the code `SENDER_NOT_ALLOWED` or
+`SENDER_NOT_AUTHENTICATED`, and the address and the Message-ID only at the debug level.
+
 From a mail of an allowed sender, an `imap` endpoint takes the attachments, the parts that have
 a file name (inline, or `text/plain; name="orders.edi"`, as EDI translators often send them) and
 the parts of an EDI type (`application/edifact`, `application/edi-x12`,
@@ -283,7 +305,11 @@ of an HTML body (inline, with a `Content-ID`) are not files. A mail without any 
 consumed silently: it goes to `errorMailbox`, or is marked as seen when there is none, and is
 reported as a failed poll (`poll failed` in the logs, `libredi_connector_poll_errors_total`). So
 does a mail that does not parse, with a part in a transfer encoding that cannot be decoded, or
-with more than 100 files; such a mail delivers none of its files.
+with more than 100 files; such a mail delivers none of its files. A file the intake refuses for
+good (over what its partner may send, an object of another size) sends its mail to
+`errorMailbox` too, after the other files of the mail, and the poller goes on with the next
+mails; a refusal of the endpoint itself (a token the api refuses) leaves the mail unseen, and
+each poll reports it, until the configuration is fixed.
 
 A login the server refuses for its credentials stops the mailbox's poller until the service
 restarts, so that a wrong password is not tried again and again until the account is locked: a
@@ -464,6 +490,7 @@ The connectors follow the conventions of the TypeScript services (`docs/observab
 | `libredi_connector_poll_errors_total` | counter | `endpoint` |
 | `libredi_connector_files_too_large_total` | counter | `endpoint` |
 | `libredi_connector_files_quarantined_total` | counter | `endpoint`, `code` (`FAILED`, `REFUSED`, `TOO_LARGE`) |
+| `libredi_connector_endpoint_disabled` | gauge | `endpoint`, `environment`: 1 for an endpoint left off at start (alert `LibrediEndpointDisabled`) |
 | `libredi_sftp_gateway_swept_total` | counter | `outcome` (`recorded`, `rejected`, `failed`) |
 | `process_uptime_seconds`, `process_resident_memory_bytes`, `go_goroutines`, `go_heap_inuse_bytes` | gauge | |
 

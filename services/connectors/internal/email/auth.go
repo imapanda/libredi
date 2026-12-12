@@ -1,17 +1,16 @@
 package email
 
 import (
-	"regexp"
 	"strings"
+	"unicode"
 )
 
 // Sender authentication modes for IMAPConfig.RequireAuthentication.
 const (
 	AuthDKIM  = "dkim"  // a dkim=pass whose signing domain (header.d) aligns with the From domain
-	AuthDMARC = "dmarc" // a dmarc=pass for the From domain (header.from)
+	AuthDMARC = "dmarc" // a dmarc=pass for the From domain (header.from); the default
+	AuthNone  = "none"  // no check: the From header is taken as the sender wrote it
 )
-
-var comments = regexp.MustCompile(`\([^()]*\)`)
 
 // Authenticated reports whether the receiving server authServID vouches for fromDomain
 // with the given method, in its Authentication-Results header (RFC 8601).
@@ -21,50 +20,106 @@ var comments = regexp.MustCompile(`\([^()]*\)`)
 // server's own verdict. A sender can write Authentication-Results headers too, even with
 // the right authserv-id, and they sit below; and a header of another server above the
 // receiving server's is suspect. headers must be in the order of the message, top first.
-// The receiving server should also remove the Authentication-Results headers that come
-// from outside with its authserv-id (RFC 8601, section 5).
+// The receiving server must add its verdict to every mail, and remove the
+// Authentication-Results headers that come from outside with its authserv-id (RFC 8601,
+// section 5). A mail with another header of that id below the first is refused: the server
+// does not remove them, and nothing tells which one it wrote.
 //
-// DKIM alignment is relaxed, as in DMARC: header.d may be the From domain or a parent of
-// it ("partner.example" vouches for "mail.partner.example").
+// For DKIM, only the signing domain (header.d) counts, never header.i, which the signer
+// chooses. Alignment is relaxed, as in DMARC: header.d may be the From domain or a parent of
+// it ("partner.example" vouches for "mail.partner.example"), but not a top-level domain.
 func Authenticated(headers []string, fromDomain, authServID, method string) bool {
 	fromDomain = strings.ToLower(strings.TrimSuffix(fromDomain, "."))
-	if fromDomain == "" || authServID == "" {
+	if fromDomain == "" || authServID == "" || len(headers) == 0 {
 		return false
 	}
-	for _, h := range headers[:min(1, len(headers))] {
-		parts := strings.Split(comments.ReplaceAllString(h, " "), ";")
-		id := strings.Fields(parts[0])
-		if len(id) == 0 || !strings.EqualFold(id[0], authServID) {
+	parts := resinfos(headers[0])
+	if len(parts[0]) == 0 || !strings.EqualFold(parts[0][0], authServID) {
+		return false
+	}
+	for _, h := range headers[1:] {
+		if below := resinfos(h); len(below[0]) > 0 && strings.EqualFold(below[0][0], authServID) {
 			return false
 		}
-		for _, res := range parts[1:] {
-			fields := strings.Fields(strings.ToLower(res))
-			if len(fields) == 0 {
-				continue
-			}
-			name, result, ok := strings.Cut(fields[0], "=")
-			name, _, _ = strings.Cut(name, "/") // method version, if any
-			if !ok || result != "pass" || name != method {
-				continue
-			}
-			for _, prop := range fields[1:] {
-				key, value, _ := strings.Cut(prop, "=")
-				value = strings.Trim(strings.TrimPrefix(value, "@"), `"`)
-				switch {
-				case method == AuthDKIM && (key == "header.d" || key == "header.i"):
-					if i := strings.LastIndexByte(value, '@'); i >= 0 {
-						value = value[i+1:]
-					}
-					if value == fromDomain || strings.HasSuffix(fromDomain, "."+value) {
-						return true
-					}
-				case method == AuthDMARC && key == "header.from" && value == fromDomain:
+	}
+	for _, words := range parts[1:] {
+		if len(words) == 0 {
+			continue
+		}
+		name, result, ok := strings.Cut(words[0], "=")
+		name, _, _ = strings.Cut(name, "/") // method version, if any
+		if !ok || result != "pass" || name != method {
+			continue
+		}
+		for _, prop := range words[1:] {
+			key, value, _ := strings.Cut(prop, "=")
+			value = strings.Trim(value, `"`)
+			switch {
+			case method == AuthDKIM && key == "header.d" && strings.Contains(value, "."):
+				if value == fromDomain || strings.HasSuffix(fromDomain, "."+value) {
 					return true
 				}
+			case method == AuthDMARC && key == "header.from" && value == fromDomain:
+				return true
 			}
 		}
 	}
 	return false
+}
+
+// resinfos splits an Authentication-Results value into its parts, separated by ";", and each
+// part into its words, in lower case. A quoted string stays inside one word, and comments,
+// nested or not, are dropped (RFC 8601, RFC 5322): text that a sender chose, such as the
+// quoted local part of its address that a server copies into smtp.mailfrom, never becomes a
+// part or a word of its own. There is always at least one part.
+func resinfos(v string) [][]string {
+	var parts [][]string
+	var words []string
+	var word strings.Builder
+	depth, quoted, escaped := 0, false, false
+	endWord := func() {
+		if word.Len() > 0 {
+			words = append(words, strings.ToLower(word.String()))
+			word.Reset()
+		}
+	}
+	for _, r := range v {
+		switch {
+		case escaped: // the character after a backslash, as it is
+			escaped = false
+			if depth == 0 {
+				word.WriteRune(r)
+			}
+		case r == '\\' && (quoted || depth > 0):
+			escaped = true
+		case quoted:
+			word.WriteRune(r)
+			quoted = r != '"'
+		case depth > 0:
+			switch r {
+			case '(':
+				depth++
+			case ')':
+				depth--
+			}
+		case r == '"':
+			quoted = true
+			word.WriteRune(r)
+		case r == '(':
+			endWord()
+			depth++
+		case r == ';':
+			endWord()
+			parts = append(parts, words)
+			words = nil
+		case unicode.IsSpace(r):
+			endWord()
+		default:
+			word.WriteRune(r)
+		}
+	}
+	endWord()
+	return append(parts, words)
 }
 
 func domainOf(address string) string {

@@ -84,7 +84,9 @@
         "password": {
           "env": "LIBREDI_ACME_IMAP_PASSWORD"
         },
-        "allowedSenders": ["@acme.example"]
+        "allowedSenders": ["@acme.example"],
+        "requireAuthentication": "dmarc",
+        "authServId": "mx.mail.example"
       },
       "poll": {
         "interval": "2m"

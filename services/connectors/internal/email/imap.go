@@ -34,15 +34,18 @@ type IMAPConfig struct {
 	// open to the world.
 	//
 	// The From header is written by the sender and can be forged: the allow-list alone
-	// only stops mistakes, not an attacker. Set RequireAuthentication so that the
-	// receiving server's own DKIM or DMARC verdict must vouch for the From domain.
+	// only stops mistakes, not an attacker. RequireAuthentication makes the receiving
+	// server's own DKIM or DMARC verdict vouch for the From domain.
 	AllowedSenders []string `json:"allowedSenders"`
-	// RequireAuthentication is "dkim" or "dmarc": a message is accepted only with an
-	// Authentication-Results header from AuthServID that has dkim=pass aligned with the
-	// From domain, or dmarc=pass for it. Empty accepts the From header as it is.
+	// RequireAuthentication is "dmarc" (the default, when empty) or "dkim": a message is
+	// accepted only with an Authentication-Results header from AuthServID that has
+	// dmarc=pass for the From domain, or dkim=pass aligned with it. "none" turns the check
+	// off and takes the From header as it is, for a mailbox that only a trusted relay
+	// writes to; the service warns about it when it starts.
 	RequireAuthentication string `json:"requireAuthentication,omitempty"`
 	// AuthServID is the authserv-id the receiving mail server writes at the start of its
-	// Authentication-Results headers (often its host name). Only the topmost
+	// Authentication-Results headers (often its host name); required unless
+	// RequireAuthentication is "none". Only the topmost
 	// Authentication-Results header counts, and only with this id: a sender can add its
 	// own, even with this id, below it. The receiving server must also remove the
 	// Authentication-Results headers that arrive from outside with its id (RFC 8601,
@@ -59,23 +62,46 @@ type IMAPConfig struct {
 	MaxMessageSize int64 `json:"maxMessageSize,omitempty"`
 }
 
-// Validate checks the configuration without reading the password.
+// Validate checks the configuration without reading the password. A missing AuthServID is not
+// one of its errors but SenderCheck's: a configuration written before senders were checked by
+// default still loads, and only that mailbox stays off (NewPoller refuses it).
 func (c IMAPConfig) Validate() error {
 	err := c.validate("imap", true)
 	if len(c.AllowedSenders) == 0 {
 		err = errors.Join(err, fmt.Errorf("imap %s: allowedSenders is required", c.Host))
 	}
-	switch c.RequireAuthentication {
-	case "":
-	case AuthDKIM, AuthDMARC:
-		if c.AuthServID == "" {
-			err = errors.Join(err, fmt.Errorf("imap %s: requireAuthentication needs authServId", c.Host))
-		}
+	switch c.Authentication() {
+	case AuthNone, AuthDKIM, AuthDMARC:
 	default:
-		err = errors.Join(err, fmt.Errorf("imap %s: requireAuthentication must be dkim or dmarc, got %q", c.Host, c.RequireAuthentication))
+		err = errors.Join(err, fmt.Errorf("imap %s: requireAuthentication must be dmarc, dkim or none, got %q", c.Host, c.RequireAuthentication))
 	}
 	return err
 }
+
+// SenderCheck says why the senders of this mailbox cannot be checked: no AuthServID while the
+// check is on. A poller is never made without it.
+func (c IMAPConfig) SenderCheck() error {
+	if c.Authentication() != AuthNone && c.AuthServID == "" {
+		return fmt.Errorf("imap %s: authServId is required to check senders: the authserv-id that "+
+			"the receiving mail server writes in its Authentication-Results headers (or requireAuthentication: none, "+
+			"which takes the From header as the sender wrote it)", c.Host)
+	}
+	return nil
+}
+
+// Authentication is the sender check in force: RequireAuthentication, or dmarc when empty.
+func (c IMAPConfig) Authentication() string {
+	if c.RequireAuthentication == "" {
+		return AuthDMARC
+	}
+	return c.RequireAuthentication
+}
+
+// Why a mail is refused, as Poller.Rejected is told: codes for the logs, never the mail itself.
+const (
+	RefusedSender         = "SENDER_NOT_ALLOWED"       // From is not in allowedSenders
+	RefusedAuthentication = "SENDER_NOT_AUTHENTICATED" // no DMARC or DKIM pass of the receiving server
+)
 
 // Received is one attachment stored in the archive.
 type Received struct {
@@ -88,16 +114,26 @@ type Received struct {
 	Size      int64
 }
 
+// ErrRefused marks, in the error Deliver returns, a refusal of the file itself (over what its
+// partner may send, an object of another size) rather than of the endpoint: the mail goes to the
+// error mailbox and the poller goes on.
+var ErrRefused = errors.New("the file is refused")
+
 // Poller polls one mailbox.
 type Poller struct {
 	Endpoint string
 	Config   IMAPConfig
 	Archive  archive.Archive
 	// Deliver hands an attachment over. It must be idempotent on MessageID and Ref: a crash
-	// before the message is flagged delivers it again.
+	// before the message is flagged delivers it again. An error that wraps ErrRefused refuses
+	// that file only, and its mail goes to the error mailbox; any other error leaves the mail
+	// for a later poll.
 	Deliver func(ctx context.Context, r Received) error
-	// Rejected, when set, is told about messages from senders not allowed.
-	Rejected func(from, messageID string)
+	// Rejected, when set, is told about the mails refused, with the reason (RefusedSender or
+	// RefusedAuthentication). A mail from a sender not allowed is marked as done; one whose
+	// sender is not authenticated goes to the error mailbox, where a person can tell a partner
+	// whose signatures broke from someone else.
+	Rejected func(reason, from, messageID string)
 	// TooLarge, when set, is told of a message or an attachment over its limit: the message
 	// goes to the error mailbox, where a person sees it, instead of being tried again.
 	TooLarge func(what string, size int64)
@@ -114,7 +150,7 @@ type Poller struct {
 
 // NewPoller validates the configuration and reads the password once.
 func NewPoller(endpoint string, c IMAPConfig, getenv func(string) string) (*Poller, error) {
-	if err := c.Validate(); err != nil {
+	if err := errors.Join(c.Validate(), c.SenderCheck()); err != nil {
 		return nil, err
 	}
 	pw, err := c.Password.Resolve(getenv)
@@ -299,7 +335,7 @@ func (p *Poller) process(ctx context.Context, client *imapclient.Client, conn ne
 	switch {
 	case from == "" || !Allowed(from, p.Config.AllowedSenders):
 		if p.Rejected != nil {
-			p.Rejected(from, env.MessageID)
+			p.Rejected(RefusedSender, from, env.MessageID)
 		}
 		return nil, p.done(client, uids)
 	case head[0].RFC822Size > limit:
@@ -334,12 +370,12 @@ func (p *Poller) process(ctx context.Context, client *imapclient.Client, conn ne
 	if err != nil && !gomessage.IsUnknownCharset(err) {
 		return nil, errors.Join(fmt.Errorf("parse: %w", err), p.failed(client, uids))
 	}
-	if mode := p.Config.RequireAuthentication; mode != "" &&
-		!Authenticated(reader.Header.Values("Authentication-Results"), domainOf(from), p.Config.AuthServID, mode) {
+	if mode := p.Config.Authentication(); mode != AuthNone && (!singleFrom(reader.Header, from) ||
+		!Authenticated(reader.Header.Values("Authentication-Results"), domainOf(from), p.Config.AuthServID, mode)) {
 		if p.Rejected != nil {
-			p.Rejected(from, env.MessageID)
+			p.Rejected(RefusedAuthentication, from, env.MessageID)
 		}
-		return nil, p.done(client, uids)
+		return nil, p.failed(client, uids)
 	}
 	messageID := env.MessageID
 	if id, err := reader.Header.MessageID(); err == nil && id != "" {
@@ -363,6 +399,7 @@ func (p *Poller) process(ctx context.Context, client *imapclient.Client, conn ne
 			p.failed(client, uids))
 	}
 	var got []Received
+	var refused []error
 	for i := 0; ; i++ {
 		part, err := nextPart(reader)
 		if err != nil {
@@ -387,20 +424,34 @@ func (p *Poller) process(ctx context.Context, client *imapclient.Client, conn ne
 		r := Received{Endpoint: p.Endpoint, MessageID: messageID, From: from, Subject: env.Subject,
 			Filename: safeName(name), Ref: ref, Size: size}
 		if err := p.Deliver(ctx, r); err != nil {
-			if retry.IsPermanent(err) {
-				// Refused for good (the intake's 413): to the error mailbox, not tried again. The
-				// files of the mail delivered before it stay delivered.
-				return got, errors.Join(fmt.Errorf("deliver %q: refused: %w; %s", name, err, where), p.failed(client, uids))
+			if errors.Is(err, ErrRefused) {
+				// The other files of the mail go on; the mail goes to the error mailbox.
+				refused = append(refused, refusedFile{fmt.Errorf("deliver %q: %w", name, err)})
+				continue
 			}
 			return got, fmt.Errorf("deliver %q: %w", name, err)
 		}
 		got = append(got, r)
 	}
 	if err := h.Confirm(ctx); err != nil {
-		return got, err
+		return got, errors.Join(append(refused, err)...)
+	}
+	if len(refused) > 0 {
+		return got, errors.Join(append(refused, fmt.Errorf("%d of the files refused for good; %s", len(refused), where),
+			p.failed(client, uids))...)
 	}
 	return got, p.done(client, uids)
 }
+
+// refusedFile is a file Deliver refused for good. It does not unwrap, so that its permanence
+// stays the file's: only a permanent error of the source itself (a refused login) stops the
+// poller. Its code reaches the logs instead.
+type refusedFile struct{ err error }
+
+func (r refusedFile) Error() string { return r.err.Error() }
+
+// Code is the errorCode of the logs (obs.Coder).
+func (r refusedFile) Code() string { return "FILE_REFUSED" }
 
 // readBody reads the body section of msg, at most limit bytes of it: a larger one fails with
 // archive.ErrTooLarge, read no further than the limit.
@@ -484,6 +535,17 @@ func headerOf(part *mail.Part) (gomessage.Header, bool) {
 		return h.Header, true
 	}
 	return gomessage.Header{}, false
+}
+
+// singleFrom reports whether a mail has one From header, of one address, the one the IMAP
+// server read: the receiving server's verdict is about that header and the allow-list about
+// that address, so they must be the same.
+func singleFrom(h mail.Header, from string) bool {
+	if len(h.Values("From")) != 1 {
+		return false
+	}
+	list, err := h.AddressList("From")
+	return err == nil && len(list) == 1 && strings.EqualFold(list[0].Address, from)
 }
 
 // ediTypes are the media types of EDI interchanges (RFC 1767).
