@@ -63,7 +63,8 @@ by environment, never their `sum`.
 
 | Metric | Labels | Panels |
 | --- | --- | --- |
-| `libredi_messages_in_state` | `environment`, `state` | Failed, in progress; alert on failed messages |
+| `libredi_messages_in_state` | `environment`, `state` | In progress, and every state |
+| `libredi_messages_failed_unhandled` | `environment` | Failed and not replayed: waiting for a person; alert on them |
 | `libredi_message_oldest_in_progress_seconds` | `environment` | Alert when a message stays in a step (received to mapped) for an hour |
 | `libredi_acknowledgements_awaited` | `environment` | Delivered outbound messages that wait for a CONTRL |
 | `libredi_acknowledgement_oldest_wait_seconds` | `environment` | Oldest acknowledgement awaited; alert past a day |

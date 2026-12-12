@@ -161,7 +161,7 @@
     {
       "type": "stat",
       "title": "Failed, waiting for a person",
-      "description": "Messages in the failed state now.",
+      "description": "Failed messages that wait for a person now: those that were replayed are not counted.",
       "id": 4,
       "datasource": {
         "type": "prometheus",
@@ -200,7 +200,7 @@
       },
       "targets": [
         {
-          "expr": "sum(max by (environment) (libredi_messages_in_state{state=\"failed\", environment=~\"$environment\"}))",
+          "expr": "sum(max by (environment) (libredi_messages_failed_unhandled{environment=~\"$environment\"}))",
           "legendFormat": "failed",
           "datasource": {
             "type": "prometheus",

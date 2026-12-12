@@ -79,7 +79,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("PgMessageFigures", () => {
     expect(empty.inProgress.every((figure) => figure.oldestSeconds === 0)).toBe(true);
 
     await message("inbound", []);
-    await message("inbound", ["parsed", "failed"]);
+    const replayed = await message("inbound", ["parsed", "failed"]);
     await message("inbound", ["parsed", "validated", "mapped", "failed"]);
     // Delivered to the ERP: no CONTRL is awaited for a message without an interchange.
     await message("inbound", ["parsed", "validated", "mapped", "delivered"]);
@@ -103,6 +103,16 @@ describe.skipIf(TEST_DATABASE_URL === "")("PgMessageFigures", () => {
     expect(count("test", "delivered")).toBe(2);
     expect(count("test", "acknowledged")).toBe(1);
     expect(count("production", "failed")).toBe(0);
+    // Two failed, neither replayed: both wait for a person.
+    expect(figures.failedUnhandled.find((f) => f.environment === "test")?.count).toBe(2);
+    // One replayed: its replay carries it on, it no longer waits.
+    await owner.query(
+      `INSERT INTO api.messages (id, environment_id, direction, file_sha256, state, replay_of)
+        SELECT $1, environment_id, direction, file_sha256, 'received', id FROM api.messages WHERE id = $2`,
+      [uuidv7(Date.now()), replayed],
+    );
+    const after = await new PgMessageFigures(api).read();
+    expect(after.failedUnhandled.find((f) => f.environment === "test")?.count).toBe(1);
 
     // The message still `received`, a moment ago.
     const stuck = figures.inProgress.find((f) => f.environment === "test");

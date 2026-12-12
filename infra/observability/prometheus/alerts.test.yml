@@ -171,11 +171,11 @@ tests:
   - name: failed messages and late acknowledgements alert once, whatever the number of api replicas
     interval: 1m
     input_series:
-      - series: 'libredi_messages_in_state{environment="production",state="failed",instance="api-1"}'
+      - series: 'libredi_messages_failed_unhandled{environment="production",instance="api-1"}'
         values: '0x5 2x30'
-      - series: 'libredi_messages_in_state{environment="production",state="failed",instance="api-2"}'
+      - series: 'libredi_messages_failed_unhandled{environment="production",instance="api-2"}'
         values: '0x5 2x30'
-      - series: 'libredi_messages_in_state{environment="test",state="failed",instance="api-1"}'
+      - series: 'libredi_messages_failed_unhandled{environment="test",instance="api-1"}'
         values: '0x35'
       - series: 'libredi_acknowledgement_oldest_wait_seconds{environment="production",instance="api-1"}'
         values: '86000+60x40'

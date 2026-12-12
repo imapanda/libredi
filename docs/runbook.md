@@ -78,7 +78,8 @@ needs someone now, even at night; `warning` the same day.
 
 ### LibrediMessagesFailed
 
-- **Means**: messages are `failed` and wait for a person (counted by the api every minute).
+- **Means**: messages are `failed`, were not replayed, and wait for a person (counted by the api
+  every minute).
 - **Confirm**: the console, *Messages*, state `failed`: each with its error in plain language.
 - **Do**: [a failed message, and replay](operations.md#a-failed-message-and-replay): fix the cause
   (the partner's file, a mapping, an endpoint), then replay; or close it with the partner.

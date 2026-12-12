@@ -27,7 +27,7 @@ groups:
       # The api counts the messages in the database every minute (services/api/src/metrics.ts);
       # each of its replicas tells the same figures: their max, never their sum.
       - alert: LibrediMessagesFailed
-        expr: max by (environment) (libredi_messages_in_state{state="failed"}) > 0
+        expr: max by (environment) (libredi_messages_failed_unhandled) > 0
         for: 5m
         labels:
           severity: warning

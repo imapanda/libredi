@@ -609,6 +609,14 @@ export class PgMessageFigures implements MessageFiguresSource {
         LEFT JOIN api.messages m ON m.environment_id = e.id AND m.state = s.state
         GROUP BY e.key, s.state`,
     );
+    // A failed message that was replayed waits for nobody: its replay carries it on.
+    const failedUnhandled = await this.#pool.query<{ environment: string; count: string }>(
+      `SELECT e.key AS environment, count(m.id) AS count
+        FROM api.environments e
+        LEFT JOIN api.messages m ON m.environment_id = e.id AND m.state = 'failed'
+          AND NOT EXISTS (SELECT FROM api.messages r WHERE r.replay_of = m.id)
+        GROUP BY e.key`,
+    );
     // `since`: when the message entered its state, its last transition or its receipt.
     const inProgress = await this.#pool.query<{ environment: string; oldest_seconds: number }>(
       `SELECT e.key AS environment,
@@ -644,6 +652,10 @@ export class PgMessageFigures implements MessageFiguresSource {
       states: states.rows.map((row) => ({
         environment: row.environment,
         state: row.state,
+        count: Number(row.count),
+      })),
+      failedUnhandled: failedUnhandled.rows.map((row) => ({
+        environment: row.environment,
         count: Number(row.count),
       })),
       inProgress: inProgress.rows.map((row) => ({
