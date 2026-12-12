@@ -22,7 +22,10 @@ simple one, one with many lines, and the unusual cases the guide mentions.
 - **Take them in privately**, in review (#343): with `--drafts`, the local MCP server's
   `ingest_specification` turns a PDF into text page by page on your machine (nothing is sent
   anywhere, pages without text are named so that nobody guesses them), and `ingest_samples` copies
-  the samples, each with its SHA-256, into a folder only you can read.
+  the samples, each with its SHA-256, into a folder only you can read. On a running instance, the
+  remote MCP server's `ingest_specification` keeps the text and the samples sealed in a test
+  environment instead, for your assistant alone, until you delete them
+  ([remote MCP](mcp-remote.md#a-partners-specification-and-samples)).
 
 ## 2. Check the samples
 

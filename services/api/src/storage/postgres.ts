@@ -29,8 +29,10 @@ import {
   type StoredMessage,
   type StoredOutput,
 } from "../messages/repository.ts";
+import type { SpecificationRepository } from "../specifications/service.ts";
 import { PgConfigurationRepository, wroteRow } from "./configuration.ts";
 import { PgEndpointSecretRepository } from "./endpoint-secrets.ts";
+import { PgSpecificationRepository } from "./specifications.ts";
 
 /*
  * The api's ports on PostgreSQL (the schema of packages/db) and on the shared archive folder,
@@ -730,6 +732,7 @@ export interface PostgresStorage {
   readonly unitOfWork: IntakeUnitOfWork;
   readonly configuration: ConfigurationRepository;
   readonly endpointSecrets: EndpointSecretRepository;
+  readonly specifications: SpecificationRepository;
   close(): Promise<void>;
 }
 
@@ -779,6 +782,7 @@ export async function postgresStorage(
     unitOfWork: new PgIntakeUnitOfWork(pool),
     configuration: new PgConfigurationRepository(pool),
     endpointSecrets: new PgEndpointSecretRepository(pool),
+    specifications: new PgSpecificationRepository(pool),
     archive: await FilesystemArchive.open(archiveDir),
     close: () => pool.end(),
   };

@@ -37,6 +37,8 @@ import { EMPTY_LIBRARY } from "./samples/library.ts";
 import { registerSampleRoutes } from "./samples/routes.ts";
 import { SampleValidator } from "./samples/validator.ts";
 import { Health, Readiness } from "./schemas.ts";
+import { registerSpecificationRoutes } from "./specifications/routes.ts";
+import { SpecificationService } from "./specifications/service.ts";
 import { registerTracing, requestIdOf } from "./tracing.ts";
 import { MemoryUsageMeter, type UsageMeter } from "./usage/meter.ts";
 import { registerUsageRoutes } from "./usage/routes.ts";
@@ -94,6 +96,11 @@ export interface AppOptions {
    * that storing one answers 503.
    */
   readonly endpointSecrets?: EndpointSecretService;
+  /**
+   * A partner's specifications and samples, sealed (#143); in memory and without a master key by
+   * default, so that keeping one answers 503.
+   */
+  readonly specifications?: SpecificationService;
   /** More routes for the v1Routes plugin (tests use it for routes of their own). */
   readonly v1Routes?: RouteRegistration;
   /** Size, rate and time limits; DEFAULT_LIMITS for those not given (#396). */
@@ -161,6 +168,7 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
   const tokens = options.tokens ?? new TokenService(new InMemoryTokenRepository());
   const configuration = options.configuration ?? new ConfigurationService();
   const endpointSecrets = options.endpointSecrets ?? new EndpointSecretService({ configuration });
+  const specifications = options.specifications ?? new SpecificationService({ configuration });
   const alerts = options.alerts ?? new AlertSettingsService();
   const audit = options.audit ?? new MemoryAuditLog();
   // The direction of a file comes from the endpoint it came through, in the configuration.
@@ -178,6 +186,7 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
       registerAlertRoutes(scope, alerts, audit);
       registerAuditRoutes(scope, audit);
       registerSampleRoutes(scope, configuration, samples, audit);
+      registerSpecificationRoutes(scope, specifications, audit);
       registerEndpointTestRoutes(
         scope,
         configuration,

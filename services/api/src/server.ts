@@ -15,6 +15,7 @@ import { IntakeService } from "./messages/intake.ts";
 import { databaseCheck } from "./readiness.ts";
 import { loadSampleLibrary } from "./samples/library.ts";
 import { SampleValidator } from "./samples/validator.ts";
+import { SpecificationService } from "./specifications/service.ts";
 import { type PostgresStorage, postgresStorage } from "./storage/postgres.ts";
 
 export { SERVICE } from "./app.ts";
@@ -99,10 +100,17 @@ export async function createApiServer(
     ...(storage === undefined ? {} : { repository: storage.configuration }),
   });
   // The master keys of the secrets of the endpoints (#397): without them, storing one answers 503.
+  const keyring = keyringFromEnv(env);
   const endpointSecrets = new EndpointSecretService({
     configuration,
     repository: storage?.endpointSecrets,
-    keyring: keyringFromEnv(env),
+    keyring,
+  });
+  // A partner's specifications and samples (#143), sealed under the same master keys.
+  const specifications = new SpecificationService({
+    configuration,
+    repository: storage?.specifications,
+    keyring,
   });
   const tokens = new TokenService(storage?.tokens ?? new InMemoryTokenRepository());
   const intake =
@@ -141,6 +149,7 @@ export async function createApiServer(
     ...(intake === undefined ? {} : { intake }),
     configuration,
     endpointSecrets,
+    specifications,
   });
   await app.ready();
   if (!(await tokens.hasActiveAdmin())) {

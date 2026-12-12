@@ -62,6 +62,14 @@ export interface LibrediApi {
   getSampleLibrary(input: { params: { environment: string } }, options?: CallOptions): Promise<Schemas["SampleLibraryView"]>;
   /** Validate a sample file in test. */
   validateSample(input: { params: { environment: string }; headers?: { "Idempotency-Key"?: string }; body: Schemas["SampleToValidate"] }, options?: CallOptions): Promise<Schemas["SampleValidationResult"]>;
+  /** The specifications and samples kept in test. */
+  listSpecifications(input: { params: { environment: string }; query?: { partnerId?: string } }, options?: CallOptions): Promise<Schemas["SpecificationList"]>;
+  /** Keep a partner's specification or sample privately, in test. */
+  ingestSpecification(input: { params: { environment: string }; body: Schemas["SpecificationToIngest"] }, options?: CallOptions): Promise<Schemas["Specification"]>;
+  /** Read a kept specification or sample. */
+  getSpecification(input: { params: { environment: string; id: string } }, options?: CallOptions): Promise<Schemas["SpecificationContent"]>;
+  /** Delete a kept specification or sample for good. */
+  deleteSpecification(input: { params: { environment: string; id: string } }, options?: CallOptions): Promise<void>;
   /** Liveness of the process. */
   getHealth(options?: CallOptions): Promise<Schemas["Health"]>;
   /** List the mappings. */
@@ -129,6 +137,10 @@ export function bindOperations(transport: Transport): LibrediApi {
     updatePartner: (input, options) => transport.call({ method: "PATCH", path: "/environments/{environment}/partners/{id}", statuses: [200] }, input, options),
     getSampleLibrary: (input, options) => transport.call({ method: "GET", path: "/environments/{environment}/samples/library", statuses: [200] }, input, options),
     validateSample: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/samples/validate", statuses: [200] }, input, options),
+    listSpecifications: (input, options) => transport.call({ method: "GET", path: "/environments/{environment}/specifications", statuses: [200] }, input, options),
+    ingestSpecification: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/specifications", statuses: [200, 201] }, input, options),
+    getSpecification: (input, options) => transport.call({ method: "GET", path: "/environments/{environment}/specifications/{id}", statuses: [200] }, input, options),
+    deleteSpecification: (input, options) => transport.call({ method: "DELETE", path: "/environments/{environment}/specifications/{id}", statuses: [204] }, input, options),
     getHealth: (options) => transport.call({ method: "GET", path: "/healthz", statuses: [200] }, undefined, options),
     listMappings: (options) => transport.call({ method: "GET", path: "/mappings", statuses: [200] }, undefined, options),
     createMapping: (input, options) => transport.call({ method: "POST", path: "/mappings", statuses: [201] }, input, options),
