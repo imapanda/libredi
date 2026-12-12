@@ -5,7 +5,10 @@ description: >-
   Reads one invoice or credit note of the ERP's customer invoice file (its H row, its L rows and
   its T rows) and builds the canonical invoice. Amounts and VAT are copied as the ERP computed
   them: nothing is computed here, the validator of the canonical document checks that they add
-  up. The mirror of invoic-to-csv/invoice-to-erp.mapping.yaml, for the supplier's side.
+  up. VAT rates are read by their value: 20, 20,0 and 20,00 are the same rate. Not mapped, because
+  this ERP does not export them: the names and addresses of the parties, a delivery date per line
+  and the payment terms. The mirror of invoic-to-csv/invoice-to-erp.mapping.yaml, for the
+  supplier's side.
 version: 1
 flow:
   direction: inbound
@@ -84,16 +87,16 @@ fields:
       tax:
         fields:
           category:
-            expression: '$lookup($lookups.categories, vatRate) ?? $error("no VAT category for the rate " & vatRate)'
+            expression: '$lookup($lookups.categories, $string($number(vatRate))) ?? $error("no VAT category for the rate " & vatRate)'
             confidence: medium
             note: A rate above zero is the standard category in France; other rates are refused.
-          rate: { expression: vatRate }
+          rate: { expression: $string($number(vatRate)) }
   taxSubtotals:
     forEach: taxes
     fields:
       category:
-        expression: '$lookup($lookups.categories, vatRate) ?? $error("no VAT category for the rate " & vatRate)'
-      rate: { expression: vatRate }
+        expression: '$lookup($lookups.categories, $string($number(vatRate))) ?? $error("no VAT category for the rate " & vatRate)'
+      rate: { expression: $string($number(vatRate)) }
       taxableAmount: { expression: taxableAmount }
       taxAmount: { expression: taxAmount }
   totals:
@@ -143,3 +146,40 @@ fixtures:
       taxSubtotals:
         - { category: standard, rate: "20", taxableAmount: "24.00", taxAmount: "4.80" }
       totals: { netTotal: "24.00", taxTotal: "4.80", grossTotal: "28.80", payableAmount: "28.80" }
+  - name: a rate written with decimals is the same rate
+    input:
+      header:
+        kind: INV
+        invoiceNumber: INV-2030-0102
+        invoiceDate: "2030-10-31"
+        supplierGln: "9520000000035"
+        buyerGln: "9520000000011"
+        currency: EUR
+        netTotal: "10.00"
+        taxTotal: "2.00"
+        grossTotal: "12.00"
+      lines:
+        - { line: 1, gtin: "9520000010010", quantity: "10", unit: PCE, unitPrice: "1.00", lineAmount: "10.00", vatRate: "20.00" }
+      taxes:
+        - { vatRate: "20.00", taxableAmount: "10.00", taxAmount: "2.00" }
+    expected:
+      documentType: invoice
+      schemaVersion: 1
+      invoiceKind: invoice
+      documentNumber: INV-2030-0102
+      issueDate: "2030-10-31"
+      currency: EUR
+      parties:
+        supplier: { gln: "9520000000035" }
+        buyer: { gln: "9520000000011" }
+      references: []
+      lines:
+        - lineNumber: 1
+          product: { gtin: "9520000010010" }
+          quantity: { value: "10", unit: PCE }
+          unitPrice: { amount: "1.00" }
+          lineAmount: "10.00"
+          tax: { category: standard, rate: "20" }
+      taxSubtotals:
+        - { category: standard, rate: "20", taxableAmount: "10.00", taxAmount: "2.00" }
+      totals: { netTotal: "10.00", taxTotal: "2.00", grossTotal: "12.00", payableAmount: "12.00" }

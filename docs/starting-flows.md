@@ -33,7 +33,8 @@ supplier's ERP file does not carry.
 ## CONTRL, both ways
 
 No mapping is needed: the worker writes and reads CONTRL itself, from the validation it already
-does.
+does. It needs the registry of the message's directory, as for any validation: a message it has no
+registry for is acknowledged as rejected.
 
 - **Out, for the interchanges a partner sends you**: give the inbound flow an acknowledgement
   endpoint in its `deliver.yaml` (`acknowledgements: { endpoint: <the partner's endpoint> }`).

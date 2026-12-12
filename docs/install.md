@@ -301,9 +301,9 @@ partner, put both back.
 **6. The flow**: the mapping and the flow in the api ([partner onboarding](partner-onboarding.md),
 step 7), and their files on the machine, which the worker reads. Copy the folder of the flow (its
 `flow.yaml`, mappings and ERP format: `examples/flows` has seven to start from, listed in
-[starting flows](starting-flows.md)) to
-`config/flows/<folder>`, and add a `deliver.yaml` that names the connectors endpoint of the
-results. Then map the id the api gave the flow to its folder in `.env`, put the
+[starting flows](starting-flows.md)) to `config/flows/<folder>`, and add a `deliver.yaml` that
+names the connectors endpoint of the results. Then map the id the api gave the flow to its
+folder in `.env`, put the
 [registries](#the-edifact-registry) of your EDIFACT directories in `config/registries/`, and
 restart the worker (it reads them when it starts). The registries are built with the command line,
 on a workstation with Node.js (`libredi registry build --out <folder>`): copy the `.json` files it
