@@ -172,6 +172,20 @@ describe("a stored flow", () => {
     ).toBe("Flow 7: settings.envelope.lineBreak is lf, crlf or none.");
   });
 
+  it("checks the parties its settings list for its own environment, and refuses a list it cannot use", async () => {
+    const buyer = { function: "BY", identifiers: ["9520000000011"] };
+    const record = await example("orders-to-csv");
+    const withParties = (parties: unknown) => ({
+      ...record,
+      settings: { ...record.settings, parties },
+    });
+    expect(flowOfRecord(withParties({ test: [buyer] }), []).parties).toEqual([buyer]);
+    expect(flowOfRecord(withParties({ production: [buyer] }), []).parties).toBeUndefined();
+    expect(refusal(withParties({ test: [{ function: "BY" }] }))).toBe(
+      "Flow 7: its expected parties are not valid: settings.parties.test[0].identifiers is a list of 1 to 100 identifiers of 1 to 35 characters.",
+    );
+  });
+
   it("runs no draft in production: the promotion froze its versions", async () => {
     const record = await example("orders-to-csv", {
       environment: "production",

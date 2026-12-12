@@ -222,6 +222,27 @@ export function describeConfigurationService(
       expect(await service.listFlows("production")).toEqual([]);
     });
 
+    it("keeps the expected parties of a flow by environment, and refuses a list the worker cannot check", async () => {
+      const service = await makeService();
+      const { flow } = await testFlow(service);
+      const buyer = { function: "BY", identifiers: ["9520000000011"], agency: "9" };
+      const parties = { test: [buyer], production: [{ ...buyer, required: false }] };
+      const updated = await service.updateFlow("test", flow.id, { settings: { parties } });
+      expect(updated.settings).toEqual({ parties });
+      for (const [value, problem] of [
+        [[buyer], "settings.parties is an object, by environment."],
+        [{ staging: [buyer] }, 'settings.parties names "staging", which is not an environment'],
+        [{ test: [{ function: "BY", identifiers: [] }] }, "settings.parties.test[0].identifiers"],
+      ] as const) {
+        await expect(
+          service.updateFlow("test", flow.id, { settings: { parties: value } }),
+        ).rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining(problem) });
+      }
+      // Promotion carries them: production reads its own list.
+      const { flow: promoted } = await service.promoteFlow("test", flow.id);
+      expect(promoted.settings).toEqual({ parties });
+    });
+
     it("refuses the promotion when production lacks an endpoint of the flow", async () => {
       const service = await makeService();
       const { flow, productionEndpoint } = await testFlow(service);
