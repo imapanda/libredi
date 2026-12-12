@@ -253,11 +253,31 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
       );
       expect(audit.rows).toEqual([{ action: "message.replay", entity_id: original.id }]);
       // Two requests with the same key at once (#583): one replay, which the other gives back, so
-      // one job and one audit entry, never two.
-      const together = await Promise.all([
-        messages.replay(record({ idempotencyKey: "replay-together" })),
-        messages.replay(record({ idempotencyKey: "replay-together" })),
-      ]);
+      // one job and one audit entry, never two. The key's lock is held meanwhile, so that both are
+      // past their first lookup, and in their transactions, before either goes on.
+      const holder = await owner.connect();
+      let pending: Promise<{ message: StoredMessage; replayed: boolean }[]>;
+      try {
+        await holder.query("BEGIN");
+        await holder.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
+          "libredi.replay.test.replay-together",
+        ]);
+        pending = Promise.all([
+          messages.replay(record({ idempotencyKey: "replay-together" })),
+          messages.replay(record({ idempotencyKey: "replay-together" })),
+        ]);
+        for (let tries = 0; tries < 250; tries++) {
+          const waiting = await owner.query(
+            "SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted",
+          );
+          if (waiting.rows[0].n === 2) break;
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+        await holder.query("COMMIT");
+      } finally {
+        holder.release();
+      }
+      const together = await pending;
       expect(together.map((result) => result.replayed).sort()).toEqual([false, true]);
       expect(together[0]?.message.id).toBe(together[1]?.message.id);
       expect(

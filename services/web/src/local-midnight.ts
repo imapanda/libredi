@@ -6,5 +6,9 @@
  */
 export function localMidnight(day: string): string {
   const [year, month, date] = day.split("-").map(Number);
-  return new Date(year ?? 0, (month ?? 1) - 1, date ?? 1).toISOString();
+  // setFullYear, not the constructor, which reads a year below 100 as 19xx.
+  const midnight = new Date(0);
+  midnight.setFullYear(year ?? 0, (month ?? 1) - 1, date ?? 1);
+  midnight.setHours(0, 0, 0, 0);
+  return midnight.toISOString();
 }
