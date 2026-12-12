@@ -222,8 +222,17 @@ export class IntakeService {
         `There is no endpoint ${request.endpointId} in ${request.environment}: its direction is unknown.`,
       );
     }
-    // The ERP's endpoint: outbound, for the partner the caller names, if any.
-    if (endpoint.partnerId === null) return { direction: "outbound", endpointId: endpoint.id };
+    // The ERP's endpoint: outbound, for the partner the caller names, if any. Not on the SFTP
+    // gateway (sftp-folder): there a partner names the SFTPGo user of that partner, mapped to the
+    // ERP's endpoint by mistake, whose files would be sent on to partners as the ERP's (#546).
+    if (endpoint.partnerId === null) {
+      if (request.partnerId !== undefined && endpoint.kind === "sftp-folder") {
+        throw new ArchiveMismatch(
+          `Endpoint ${request.endpointId} is the ERP's on the SFTP gateway: a file of partner ${request.partnerId} does not come through it.`,
+        );
+      }
+      return { direction: "outbound", endpointId: endpoint.id };
+    }
     // A partner's endpoint: the file is that partner's, whatever the caller says.
     if (request.partnerId !== undefined && request.partnerId !== endpoint.partnerId) {
       throw new ArchiveMismatch(

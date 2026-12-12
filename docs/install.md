@@ -346,9 +346,16 @@ its endpoint, so two partners cannot share one, and the ERP's must have no partn
 
    Replace `2` with `echo $second_partner`, then `docker compose restart connectors`. For a user
    in production, create the same partner and endpoints in the production environment, and add
-   `"environments": { "globex": "production" }`. An endpoint name the api does not know, or a
-   partner other than its endpoint's, is a refusal for good: the file goes to the user's
+   `"environments": { "globex": "production" }`. Every user of the gateway must then be in
+   `endpoints`: a user it does not name is refused, its files left in its `in/` with an error
+   line naming it, until it is named. An endpoint name the api does not know, a
+   partner other than its endpoint's, or a partner on the ERP's endpoint (a partner's user mapped
+   to `erp-sftp` by mistake) is a refusal for good too: the file goes to the user's
    `in/.rejected/`, logged at the `error` level.
+
+   The ERP's user can make Libredi send EDI to partners: give it a key and no password, and
+   SFTPGo's `filters.allowed_ip` with the ERP's addresses, or keep the ERP on a folder endpoint
+   of the connectors (`erp-orders` above), off the gateway partners reach.
 
 **6. The flow.** The worker runs the flows the api stores, in each environment. First the ERP's
 endpoint, where the worker delivers the results: the connectors' endpoint of the same name, here

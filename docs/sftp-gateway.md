@@ -91,11 +91,23 @@ handshake on 127.0.0.1 and its tables in the `sftpgo` database.
   Libredi) and an `out/` folder (files from Libredi). Partners log in with a public key, or a
   password when they cannot; passwords and keys never live in the repository.
 - **One api endpoint per SFTPGo user** (#546): the connectors' `sftpGateway.endpoints` maps
-  each user to the endpoint its uploads are recorded through (`sftp-gateway` for a user it does
-  not name). The api takes the direction and the partner of a file from its endpoint: a
-  partner's endpoint makes inbound files of that partner, the ERP's (no partner) outbound files.
-  So two partners never share an endpoint, and the ERP's uploads are never taken for a
-  partner's. Each environment has its endpoints: `sftpGateway.environments` says a user's.
+  each user to the endpoint its uploads are recorded through. The api takes the direction and
+  the partner of a file from its endpoint: a partner's endpoint makes inbound files of that
+  partner, the ERP's (no partner) outbound files. So two partners never share an endpoint, and
+  the ERP's uploads are never taken for a partner's. Each environment has its endpoints:
+  `sftpGateway.environments` says a user's.
+  - **A user `endpoints` does not name is refused**, once it names any: each upload is logged at
+    the `error` level with the user, and the file stays in the user's `in/`. Once the user is
+    named (and the connectors restarted), the sweeper records what it left there. A forgotten
+    user's files are never recorded through another's endpoint. Without `endpoints`, every user
+    goes through `sftp-gateway`.
+  - **A user of a partner mapped to the ERP's endpoint by mistake is refused** too: the api
+    takes no partner on the ERP's endpoint of the gateway (kind `sftp-folder`), so name the
+    partner of each partner's user in `partners`.
+- **The ERP's user can make Libredi send EDI to partners**: whatever it uploads is converted
+  and sent on as the ERP's own. On a gateway that partners reach from the Internet, restrict it
+  (SFTPGo's `filters.allowed_ip` set to the ERP's addresses, a key and no password,
+  `max_sessions`), or keep the ERP on a folder endpoint of the connectors, off the gateway.
 - **Storage shared by every replica**: SFTPGo's S3 backend (the same bucket family as the
   archive, under its own prefix) or a shared volume. A replica keeps nothing on its local
   disk.

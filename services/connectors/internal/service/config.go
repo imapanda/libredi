@@ -102,11 +102,12 @@ func (c *Config) EgressPolicy() (egress.Policy, error) {
 type SFTPGatewayConfig struct {
 	Username string     `json:"username"`
 	Password secret.Ref `json:"password"`
-	// Endpoints gives the api endpoint each SFTPGo user's uploads are recorded through (#546),
-	// `sftp-gateway` for a user absent from it. The api takes the direction and the partner
-	// from that endpoint: one of a partner makes inbound files of that partner, one of the ERP
-	// (no partner) outbound files. So each partner, and the ERP, has an SFTPGo user of its own,
-	// and an endpoint of its own in the api, in each environment it uses.
+	// Endpoints gives the api endpoint each SFTPGo user's uploads are recorded through (#546).
+	// The api takes the direction and the partner from that endpoint: one of a partner makes
+	// inbound files of that partner, one of the ERP (no partner) outbound files. So each
+	// partner, and the ERP, has an SFTPGo user of its own, and an endpoint of its own in the api,
+	// in each environment it uses. Once it names a user, the users it does not name are refused;
+	// without it, every user goes through `sftp-gateway`.
 	Endpoints map[string]string `json:"endpoints,omitempty"`
 	Partners  map[string]string `json:"partners,omitempty"` // SFTPGo user -> partner id
 	// Environments gives the environment of an SFTPGo user's uploads, test or production

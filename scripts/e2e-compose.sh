@@ -167,7 +167,7 @@ sftpgo_post() {
     --header 'Content-Type: application/json' --data-binary @- "$sftpgo/$1" >/dev/null
 }
 # The second partner's and the ERP's users (#546), with the same key of this run.
-for sftp_user in retail globex erp; do
+for sftp_user in retail globex erp forgotten; do
   SFTP_USER=$sftp_user PUBLIC_KEY=$(cat "$work/partner.key.pub") node -e "
     console.log(JSON.stringify({ username: process.env.SFTP_USER, status: 1,
       home_dir: '/srv/sftpgo/' + process.env.SFTP_USER, public_keys: [process.env.PUBLIC_KEY],
@@ -335,6 +335,12 @@ done
 [ "$(recorded despatch-0546.csv)" = "erp-sftp - outbound" ] || { echo "the ERP's upload: $(recorded despatch-0546.csv)" >&2; exit 1; }
 [ "$(recorded po-0100.edi)" = "sftp-gateway 1 inbound" ] || { echo "retail's upload: $(recorded po-0100.edi)" >&2; exit 1; }
 echo "Recorded: retail's through sftp-gateway (partner 1), globex's through globex-sftp (partner 2), the ERP's through erp-sftp, outbound."
+# A user sftpGateway.endpoints does not name is refused: nothing recorded, its file left in in/.
+printf '%s\n' '-mkdir in' "put $work/po-0546.edi in/forgotten-0546.edi" | user_sftp forgotten
+sleep 5
+[ -z "$(recorded forgotten-0546.edi)" ] || { echo "a user without an endpoint was recorded: $(recorded forgotten-0546.edi)" >&2; exit 1; }
+printf '%s\n' 'ls in' | user_sftp forgotten | grep -q 'forgotten-0546.edi' || { echo "the refused file is not left in in/" >&2; exit 1; }
+echo "Refused: the upload of a user sftpGateway.endpoints does not name, left in its in/."
 echo "OK: #546, two partners and the ERP upload over SFTP, each through its own endpoint, with its own partner and direction."
 
 if [ "${E2E_MEASURE:-}" != "" ]; then

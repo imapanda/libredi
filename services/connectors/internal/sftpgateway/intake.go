@@ -23,8 +23,10 @@ const DefaultEndpoint = "sftp-gateway"
 type APIIntake struct {
 	Client *intake.Client
 	// Endpoints maps an SFTPGo user name to the api endpoint its uploads are recorded through
-	// (#546); a user absent from it goes through DefaultEndpoint. The api takes the direction
-	// and the partner of a file from its endpoint.
+	// (#546). The api takes the direction and the partner of a file from its endpoint. Once it
+	// names a user, a user it does not name is refused (its files set aside): taken through
+	// DefaultEndpoint, a forgotten ERP user's file would be a partner's. Without it, every user
+	// goes through DefaultEndpoint, as before.
 	Endpoints map[string]string
 	// Partners maps an SFTPGo user name to a partner id. A user absent from the map is sent
 	// without partnerId; the api decides what an unknown partner means, and refuses a partner
@@ -38,7 +40,11 @@ type APIIntake struct {
 // Receive implements Intake.
 func (a *APIIntake) Receive(ctx context.Context, u Upload) (string, error) {
 	endpoint := DefaultEndpoint
-	if name := a.Endpoints[u.User]; name != "" {
+	if len(a.Endpoints) > 0 {
+		name := a.Endpoints[u.User]
+		if name == "" {
+			return "", fmt.Errorf("%w: %q", ErrUnnamedUser, u.User)
+		}
 		endpoint = name
 	}
 	file := intake.File{
