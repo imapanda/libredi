@@ -4,7 +4,8 @@
 # - .env, from .env.example, with random passwords for PostgreSQL and for the login roles of the
 #   api, the worker and the connectors, a first admin API token (libredi_<16 hex>_<43 base64url>, the
 #   format services/api/src/auth/tokens.ts reads), a random secret shared by the api and the
-#   connectors, and the user and group the services run as;
+#   connectors, a first master key of the endpoints' secrets, and the user and group the services
+#   run as;
 # - in a .env made by an earlier version, the required settings it lacks, generated the same way
 #   (a setting it has is left as it is);
 # - the archive folder and the configuration folder, with a configuration of the connectors that
@@ -28,6 +29,9 @@ fi
 
 umask 077
 trap 'rm -f .env.new' EXIT
+# A master key of the endpoints' secrets: 32 random bytes in standard base64, named after the month
+# (docs/operations.md, the master key of the secrets).
+master_key() { printf '%s:%s' "$(date +%Y-%m)" "$(head -c 32 /dev/urandom | base64 | tr -d '\n')"; }
 
 if [ ! -e .env ]; then
   token_id=$(hex 8)
@@ -41,8 +45,9 @@ if [ ! -e .env ]; then
     -e "s/^LIBREDI_GID=.*/LIBREDI_GID=$gid/" \
     -e "s/^LIBREDI_ADMIN_TOKEN=.*/LIBREDI_ADMIN_TOKEN=libredi_${token_id}_${token_secret}/" \
     -e "s/^CONNECTORS_API_SECRET=.*/CONNECTORS_API_SECRET=$(hex 32)/" \
+    -e "s|^LIBREDI_MASTER_KEYS=.*|LIBREDI_MASTER_KEYS=$(master_key)|" \
     .env.example >.env
-  echo "Created .env with random passwords (PostgreSQL and the services' login roles), a first admin API token (LIBREDI_ADMIN_TOKEN), the connectors' service secret (CONNECTORS_API_SECRET), and LIBREDI_UID=$uid, LIBREDI_GID=$gid."
+  echo "Created .env with random passwords (PostgreSQL and the services' login roles), a first admin API token (LIBREDI_ADMIN_TOKEN), the connectors' service secret (CONNECTORS_API_SECRET), a master key of the endpoints' secrets (LIBREDI_MASTER_KEYS: keep a copy apart from the backups), and LIBREDI_UID=$uid, LIBREDI_GID=$gid."
 else
   # A .env of an earlier version: give the required settings it lacks a value, as a new one would
   # have. A setting with a value is never changed; one present but empty is filled in place.
@@ -51,7 +56,8 @@ else
       return 0
     fi
     if grep -q "^$1=\$" .env; then
-      sed "s/^$1=\$/$1=$2/" .env >.env.new
+      # | as the delimiter: a value may hold a / (a master key is base64).
+      sed "s|^$1=\$|$1=$2|" .env >.env.new
       cat .env.new >.env
       rm -f .env.new
     else
@@ -66,6 +72,7 @@ else
   add LIBREDI_CONNECTORS_DB_PASSWORD "$(hex 24)"
   add LIBREDI_UID "$uid"
   add LIBREDI_GID "$gid"
+  add LIBREDI_MASTER_KEYS "$(master_key)"
   echo ".env already exists: kept, with the settings it had."
 fi
 # It holds the passwords: only its owner reads it, whatever an earlier version or a copy left.
@@ -95,7 +102,7 @@ config=$(setting LIBREDI_CONFIG_PATH)
 config=${config:-./config}
 owner="$(setting LIBREDI_UID):$(setting LIBREDI_GID)"
 
-mkdir -p "$archive" "$config/connectors" "$config/secrets" "$config/flows" "$config/registries" \
+mkdir -p "$archive" "$config/connectors" "$config/secrets" "$config/registries" \
   "$config/alerts"
 if [ ! -e "$config/connectors/connectors.json" ]; then
   cp services/connectors/connectors.compose.json "$config/connectors/connectors.json"

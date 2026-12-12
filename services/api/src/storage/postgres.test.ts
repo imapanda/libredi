@@ -4,6 +4,9 @@ import { freshDatabase, TEST_DATABASE_URL, type TestDatabase } from "@libredi/db
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { describeTokenRepository } from "../auth/repository.test.ts";
+import type { TokenRepository } from "../auth/repository.ts";
+import { TokenNotRotatable, TokenService } from "../auth/service.ts";
+import { generateToken } from "../auth/tokens.ts";
 import {
   ContentTaken,
   IdempotencyKeyTaken,
@@ -382,6 +385,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
         {
           version: 1,
           createdAt: expect.any(Date),
+          mappings: [],
           files: [{ fileName: "orders.csv", sha256: hex("csv"), size: 5, deliveredAt: at(4) }],
         },
       ]);
@@ -389,6 +393,112 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
         { id: replay, state: "received", receivedAt: new Date("2026-11-30T11:00:00Z") },
       ]);
       expect(await messages.history(uuidv7(Date.now()))).toBeUndefined();
+    });
+
+    it("names the flow and the mapping versions that mapped a message, made its output, and a replay was given (#452)", async () => {
+      const messages = new PgMessageRepository(api);
+      const value = message({ endpointId: await endpointId("partner-drop") });
+      await messages.insert(value);
+      const { flow_id: flow, name: flowName } = (
+        await owner.query(
+          "SELECT f.id::text AS flow_id, f.name FROM api.messages m JOIN api.flows f ON f.id = m.flow_id WHERE m.id = $1",
+          [value.id],
+        )
+      ).rows[0];
+      const mapping = String(
+        (
+          await owner.query(
+            "INSERT INTO api.mappings (name) VALUES ('orders-in, named') RETURNING id",
+          )
+        ).rows[0].id,
+      );
+      const version = async (number: number) =>
+        String(
+          (
+            await owner.query(
+              `INSERT INTO api.mapping_versions (mapping_id, version, document, sha256)
+                VALUES ($1, $2, '{}', sha256(convert_to($3, 'UTF8'))) RETURNING id`,
+              [mapping, number, `version ${number}`],
+            )
+          ).rows[0].id,
+        );
+      const [v1, v2] = [await version(1), await version(2)];
+      const worker = new pg.Pool({
+        connectionString: database.url,
+        max: 1,
+        options: "-c role=libredi_worker",
+      });
+      try {
+        const store = new PgMessageStore();
+        for (const [from, to] of [
+          ["received", "parsed"],
+          ["parsed", "validated"],
+        ] as const) {
+          await store.record(worker, value.id, { from, to, at: new Date(), component: "worker" });
+        }
+        await store.record(worker, value.id, {
+          from: "validated",
+          to: "mapped",
+          at: new Date("2026-11-30T10:00:03.000Z"),
+          component: "worker",
+          configuration: { flowId: flow, mappingVersionIds: [v2] },
+        });
+        // The output, with the versions that made it, as the worker records it.
+        await worker.query("SELECT api.worker_record_output($1, $2::bigint[], $3::jsonb)", [
+          value.id,
+          [v2],
+          JSON.stringify([{ sha256: hex("named csv"), size: 5, fileName: "orders.csv" }]),
+        ]);
+      } finally {
+        await worker.end();
+      }
+      const replay = uuidv7(Date.now());
+      await owner.query(
+        `INSERT INTO api.messages (id, environment_id, direction, partner_id, flow_id, file_sha256, state, replay_of, replay_mapping_version_ids)
+          SELECT $1, environment_id, direction, partner_id, flow_id, file_sha256, 'received', id, $3::bigint[]
+          FROM api.messages WHERE id = $2`,
+        [replay, value.id, [v1]],
+      );
+
+      const named = (id: string, number: number) => ({
+        versionId: id,
+        mappingId: mapping,
+        name: "orders-in, named",
+        version: number,
+      });
+      const history = await messages.history(value.id);
+      expect(history?.transitions.find((t) => t.to === "mapped")).toMatchObject({
+        flowId: flow,
+        flowName,
+        mappingVersions: [v2],
+        mappings: [named(v2, 2)],
+      });
+      expect(history?.transitions[0]?.mappings).toEqual([]);
+      expect(history?.outputs[0]?.mappings).toEqual([named(v2, 2)]);
+      expect(history?.replayedWith).toBeNull();
+      const replayed = await messages.history(replay);
+      expect(replayed?.replayedWith).toEqual([named(v1, 1)]);
+      expect(replayed?.transitions).toEqual([]);
+
+      // A history cut at its first 500 moves still names what mapped the message last.
+      await owner.query(
+        `INSERT INTO api.transitions (message_id, from_state, to_state, component, flow_id)
+          SELECT $1, 'received', 'parsed', 'worker', $2::bigint FROM generate_series(1, 500)`,
+        [replay, flow],
+      );
+      await owner.query(
+        `INSERT INTO api.transitions (message_id, from_state, to_state, component, flow_id, mapping_version_ids, at)
+          VALUES ($1, 'validated', 'mapped', 'worker', $2::bigint, $3::bigint[], '2026-11-30T12:00:00Z')`,
+        [replay, flow, [v1]],
+      );
+      const long = await messages.history(replay);
+      expect(long?.transitionsTruncated).toBe(true);
+      expect(long?.transitions.some((t) => t.to === "mapped")).toBe(false);
+      expect(long?.processedWith).toEqual({
+        flow: { id: flow, name: flowName },
+        mappings: [named(v1, 1)],
+        at: new Date("2026-11-30T12:00:00Z"),
+      });
     });
 
     it("lists newest first, filtered by state, partner, dates and text, a page at a time", async () => {
@@ -636,6 +746,85 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
         "SELECT message FROM pgmq.read('messages', 30, 10)",
       );
       expect(rows.map((row) => row.message)).toContainEqual(job);
+    });
+  });
+
+  describe("the token service on PostgreSQL: revocations dated back, never before a creation", () => {
+    it("lets the bootstrap token of an installation create the first admin, then revokes it", async () => {
+      await owner.query("DELETE FROM api.tokens");
+      const service = new TokenService(new PgTokens(api));
+      const bootstrapValue = generateToken().value;
+      expect(await service.registerBootstrap(bootstrapValue)).toBe("registered");
+      const bootstrap = await service.verify(bootstrapValue);
+      if (!bootstrap.ok) throw new Error(bootstrap.reason);
+      // Seconds after the start, as scripts/install.sh does: the bootstrap is under 5 minutes old.
+      const admin = await service.create(
+        { name: "first admin", role: "admin", environments: ["test", "production"] },
+        bootstrap.token,
+      );
+      expect(await service.verify(admin.secret)).toMatchObject({ ok: true });
+      expect(await service.verify(bootstrapValue)).toMatchObject({ ok: false, reason: "revoked" });
+      const stored = (await service.list()).find((token) => token.bootstrap);
+      expect(stored?.revokedAt).toEqual(stored?.createdAt);
+    });
+
+    it("revokes a token at once, however young", async () => {
+      await owner.query("DELETE FROM api.tokens");
+      const service = new TokenService(new PgTokens(api));
+      const admin = await service.create({ name: "admin", role: "admin" });
+      const young = await service.create({ name: "erp", role: "operator" }, admin.token);
+      const revoked = await service.revoke(young.token.id, admin.token);
+      expect(revoked?.revokedAt).toEqual(young.token.createdAt);
+      expect(await service.verify(young.secret)).toMatchObject({ ok: false, reason: "revoked" });
+    });
+
+    it("rotates a young token, and of two rotations at once revokes the loser's new token", async () => {
+      await owner.query("DELETE FROM api.tokens");
+      const tokens = new PgTokens(api);
+      const admin = await new TokenService(tokens).create({ name: "admin", role: "admin" });
+      const old = await new TokenService(tokens).create({ name: "erp", role: "operator" });
+      // Both rotations read the old token before either retires it: each creates a token, one
+      // only retires the old one, and the other's new token, seconds old, is revoked dated 5
+      // minutes back. No error of the database.
+      let arrived = 0;
+      let release: () => void = () => {};
+      const bothRead = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const racing: TokenRepository = {
+        insert: (token) => tokens.insert(token),
+        list: () => tokens.list(),
+        revoke: (id, at, check) => tokens.revoke(id, at, check),
+        findById: async (id) => {
+          const found = await tokens.findById(id);
+          if (id === old.token.id) {
+            arrived += 1;
+            if (arrived === 2) release();
+            await bothRead;
+          }
+          return found;
+        },
+      };
+      const service = new TokenService(racing);
+      const results = await Promise.allSettled([
+        service.rotate(old.token.id, admin.token, { graceHours: 0 }),
+        service.rotate(old.token.id, admin.token, { graceHours: 0 }),
+      ]);
+      const won = results.filter((result) => result.status === "fulfilled");
+      const lost = results.filter((result) => result.status === "rejected");
+      expect(won).toHaveLength(1);
+      expect(lost.map((result) => (result as PromiseRejectedResult).reason)).toEqual([
+        expect.any(TokenNotRotatable),
+      ]);
+      const winner = (won[0] as PromiseFulfilledResult<{ token: { id: string } }>).value;
+      expect(await service.verify(old.secret)).toMatchObject({ ok: false, reason: "revoked" });
+      const all = await tokens.list();
+      // Four tokens: the admin, the old one, the winner's and the loser's, which is revoked.
+      expect(all).toHaveLength(4);
+      const valid = all.filter((token) => token.revokedAt === null);
+      expect(valid.map((token) => token.id).sort()).toEqual(
+        [admin.token.id, winner.token.id].sort(),
+      );
     });
   });
 

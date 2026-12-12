@@ -73,6 +73,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("migrate, on PostgreSQL", () => {
       "audit_log",
       "deliveries",
       "documents",
+      "endpoint_secrets",
       "endpoints",
       "enqueuing_moves",
       "environments",
