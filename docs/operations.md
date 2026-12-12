@@ -485,21 +485,34 @@ the gauge `libredi_connector_certificate_days_left{endpoint}` shows the days lef
 
 ## API tokens
 
-Roles: viewer, operator, admin. A token expires after 90 days unless asked otherwise (up to
-3,650), and acts on `test` only unless it is given `production` too. Tokens are kept in PostgreSQL,
-so a restart keeps them.
+Roles: viewer, operator, admin (#264). A token expires after 90 days unless asked otherwise (up
+to 3,650), and acts on `test` only unless it is given `production` too (#274); the console's *API
+tokens* page says when it expires. Tokens are kept in PostgreSQL: a restart keeps them, and every
+api replica serves them.
 
-**Rotate a token**: create the new one, give it to its user or program, then revoke the old one.
+**Rotate a token** before it expires, or when its secret may have leaked, with one call (#149):
+a new token with the same name, role and environments, whose secret is in this answer only, and
+the old one keeps working for `graceHours` (24 by default, 0 to 168, 0 to cut it at once), so that
+its program takes the new secret without a gap. Then the old one answers 401; the console shows it
+*replaced* until then, and it can still be revoked sooner. **A secret that may have leaked** is
+cut at once: `"graceHours":0`, or revoke it. A revocation takes effect at once on every replica
+(it is dated five minutes back); a grace period counts on the clocks of the servers, kept in time.
 
 ```bash
 curl -s -H "Authorization: Bearer $ADMIN_TOKEN" -H 'content-type: application/json' \
-  -d '{"name":"erp import 2030-12","role":"operator","expiresInDays":90}' \
-  http://127.0.0.1:8080/api/tokens        # the secret is in this answer only
-curl -s -H "Authorization: Bearer $ADMIN_TOKEN" http://127.0.0.1:8080/api/tokens
+  -d '{"graceHours":24}' http://127.0.0.1:8080/api/tokens/<id>/rotation   # the new secret
+# The tokens that expire within 30 days:
+curl -s -H "Authorization: Bearer $ADMIN_TOKEN" http://127.0.0.1:8080/api/tokens |
+  jq -r --arg until "$(date -u -d '+30 days' +%FT%TZ)" \
+    --arg now "$(date -u +%FT%TZ)" '.items[] | select(.revokedAt == null and .retiresAt == null
+      and .expiresAt != null and .expiresAt > $now and .expiresAt < $until)
+      | "\(.expiresAt) \(.name) \(.id)"'
 curl -s -X DELETE -H "Authorization: Bearer $ADMIN_TOKEN" http://127.0.0.1:8080/api/tokens/<id>
 ```
 
-The console does the same on its *API tokens* page. The last active admin token cannot be revoked.
+A token is created with `POST /api/tokens` (`{"name":…,"role":…,"environments":[…],
+"expiresInDays":…}`), or on the console's *API tokens* page. The last active admin token cannot be
+revoked, and the bootstrap token of `.env` is not rotated: create a named admin token instead.
 
 **Every admin token is lost, or expired**: write a new bootstrap token and restart the api, then
 create your own admin token with it at once (the bootstrap token stops working when you do).
