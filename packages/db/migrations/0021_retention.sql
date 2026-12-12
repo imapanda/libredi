@@ -3,7 +3,8 @@
 -- on legal hold, goes with what hangs on it (its transitions, interchanges, documents and outputs);
 -- an archived file goes once no message refers to it any more, from the database at once and from
 -- the archive at least an hour later. The audit log stays, and says what each run removed. Until
--- LIBREDI_RETENTION_APPLY=on, the worker only reports what is past its retention (a dry run).
+-- LIBREDI_RETENTION_APPLY=on, the worker only reports what is past its retention (a dry run). It
+-- also gives the alerts back the direction they lost in 0016 (#499), at the end.
 --
 --   worker_retention   worker → worker   the retention sweeps, and their follow-ups
 
@@ -360,3 +361,39 @@ SELECT 'retention-' || environment, 'worker_retention',
   jsonb_build_object('type', 'retention.sweep', 'version', 1, 'environment', environment),
   interval '1 hour', now()
 FROM unnest(ARRAY['test', 'production']) AS environment;
+
+-- The alerts of #420 waited for an acknowledgement of every delivered message (#499): an inbound
+-- one never gets one, since its file goes to the ERP, and alerted every day. Only an outbound
+-- message waits for its partner's CONTRL, as before 0016. The same function otherwise.
+CREATE OR REPLACE FUNCTION api.worker_alert_messages(
+  p_environment text, p_received_after timestamptz, p_failed boolean,
+  p_stuck_since timestamptz, p_unacknowledged_since timestamptz
+)
+RETURNS TABLE (
+  id uuid, state text, since timestamptz, partner text, reference text, error jsonb
+)
+LANGUAGE sql STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+  SELECT m.id, m.state, entered.since, p.name,
+    (SELECT i.control_reference FROM api.interchanges i WHERE i.message_id = m.id
+      ORDER BY i.position LIMIT 1),
+    m.error
+  FROM api.messages m
+  JOIN api.environments e ON e.id = m.environment_id
+  CROSS JOIN LATERAL (
+    SELECT coalesce((SELECT max(t.at) FROM api.transitions t WHERE t.message_id = m.id),
+      m.received_at) AS since
+  ) entered
+  LEFT JOIN api.partners p ON p.id = m.partner_id
+  WHERE e.key = p_environment
+    AND m.received_at >= p_received_after
+    AND m.state IN ('received', 'parsed', 'validated', 'mapped', 'delivered', 'failed')
+    AND ((m.state = 'failed' AND p_failed)
+      OR (m.state IN ('received', 'parsed', 'validated', 'mapped')
+        AND entered.since <= p_stuck_since)
+      OR (m.state = 'delivered' AND m.direction = 'outbound'
+        AND entered.since <= p_unacknowledged_since))
+  ORDER BY m.id
+$$;

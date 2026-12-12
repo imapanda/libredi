@@ -185,9 +185,10 @@ will be answered take a number), archived as `<reference>.contrl.edi`, and sent 
 `transport.deliver` to the flow's `acknowledgements.endpoint`, in the transaction of the step. A
 flow without that endpoint sends none.
 
-A CONTRL that does not come: `acknowledgementSnapshots` gives the delivered messages as
-[`@libredi/alerts`](../../packages/alerts/README.md) reads them, and its rule
-`missing-acknowledgement` alerts once the delay of the environment has passed.
+A CONTRL that does not come: the alert sweep (`api.worker_alert_messages`) gives the delivered
+outbound messages as [`@libredi/alerts`](../../packages/alerts/README.md) reads them, and its rule
+`missing-acknowledgement` alerts once the delay of the environment has passed. An inbound message
+stays `delivered` once its file is written for the ERP: it waits for no acknowledgement (#499).
 
 ## Tests
 

@@ -1,6 +1,7 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { AlertSettings } from "@libredi/alerts";
 import { migrate } from "@libredi/db";
 import { freshDatabase, TEST_DATABASE_URL, type TestDatabase } from "@libredi/db/testing";
 import type { Job } from "@libredi/queue";
@@ -11,6 +12,7 @@ import { MemoryArchive } from "../pipeline/memory.ts";
 import {
   ALERT_ATTEMPTS,
   AlertSettingsError,
+  alertMessages,
   alertResult,
   createAlertSweep,
   loadAlertSettings,
@@ -239,6 +241,45 @@ describe.skipIf(TEST_DATABASE_URL === "")("the alert sweep on PostgreSQL", () =>
     // The next minutes find the same incidents: nothing more.
     await sweep(new Date(T0.getTime() + 60_000));
     expect(await deliveries()).toHaveLength(4);
+  });
+
+  it("waits for an acknowledgement of an outbound message only: an inbound one stays delivered (#499)", async () => {
+    // Both delivered a day and a half ago: the delay of production is a day.
+    const delivered = async (direction: "inbound" | "outbound"): Promise<string> => {
+      const id = (
+        await owner.query(
+          "INSERT INTO api.messages (environment_id, direction, partner_id, received_at) VALUES ($1, $2, $3, $4) RETURNING id",
+          [environment, direction, partner, new Date(T0.getTime() - 40 * 3_600_000)],
+        )
+      ).rows[0].id as string;
+      let from = "received";
+      for (const to of ["parsed", "validated", "mapped", "delivered"]) {
+        await owner.query(
+          "SELECT api.try_transition($1, $2, $3, 'worker', NULL, NULL, NULL, NULL)",
+          [id, from, to],
+        );
+        from = to;
+      }
+      await owner.query("UPDATE api.transitions SET at = $2 WHERE message_id = $1", [
+        id,
+        new Date(T0.getTime() - 36 * 3_600_000),
+      ]);
+      return id;
+    };
+    const inbound = await delivered("inbound");
+    const outbound = await delivered("outbound");
+    const client = await worker.connect();
+    try {
+      const found = new Map(
+        (await alertMessages(client, settings.get("production") as AlertSettings, T0)).map(
+          (snapshot) => [snapshot.id, snapshot.state],
+        ),
+      );
+      expect(found.get(outbound)).toBe("delivered");
+      expect(found.has(inbound)).toBe(false);
+    } finally {
+      client.release();
+    }
   });
 
   it("sends again an alert the connectors could not deliver, after the retry delay", async () => {

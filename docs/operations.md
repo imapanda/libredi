@@ -168,7 +168,7 @@ tells no one, and says so at start (`no alert settings` in `docker compose logs 
 | --- | --- |
 | `failed` | A message is `failed` |
 | `stuck` | A message has stayed in `received`, `parsed`, `validated` or `mapped` for `stuckAfterMinutes` |
-| `missing-acknowledgement` | A message has been `delivered` for `acknowledgementWithinMinutes` and no CONTRL or MDN acknowledged it |
+| `missing-acknowledgement` | An outbound message has been `delivered` to its partner for `acknowledgementWithinMinutes` and no CONTRL or MDN acknowledged it (an inbound message, delivered to the ERP, waits for none) |
 
 **Set them up** in `alerts/alerts.json` of the configuration folder (`./config` by default), from
 [`alerts.example.json`](../services/worker/alerts.example.json), then restart the worker
