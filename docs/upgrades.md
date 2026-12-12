@@ -31,6 +31,19 @@ supported, how to run one, and the rules a change must follow to keep them safe.
 A release can end a supported path only in a major version (or a minor one before 1.0), and its
 notes say which version to upgrade through first.
 
+**Migration 0022** (the endpoints' secrets sealed to a public key) is not expand-then-contract:
+it recreates `connectors.endpoint_secret` with another shape and stores only values of the new
+format (`lsec2`). An api or connectors image from before it fails on stored secrets once it has
+run. So:
+
+- **Upgrading across it** is not rolling: stop the api and the connectors, run the upgrade, and
+  start both together with the new version.
+- **Going back** to a version before it restores the database from the backup taken before the
+  upgrade (the row above); running the earlier images on the upgraded database does not work.
+- **Its check of the stored values is `NOT VALID`**: values of the former format (`lsec1`) stay
+  until they are stored again ([operations](operations.md#the-sealing-keys-of-the-secrets)).
+  Never `VALIDATE` that constraint while any is left: it would fail.
+
 ## Running an upgrade
 
 1. **Read the release notes** of every version between yours and the new one.
@@ -111,6 +124,24 @@ by the version before and after it ([contracts](../contracts/README.md)):
 - A new environment variable has a safe default, or the service refuses to start and says which
   variable is missing; it is added to `.env.example`.
 - A removed or renamed setting is still read, with a warning, for one minor version.
+
+### Flows from files to the database (#452)
+
+Until v1.0.0-rc.1, the worker read flow folders (`LIBREDI_FLOWS_DIR`, `config/flows`, with
+`LIBREDI_FLOW_FOLDERS` naming each flow's folder). It now runs the flows the api stores, and
+ignores those variables with a warning at start. Before upgrading, import each folder into its
+test environment, with its endpoints, then promote it, as [partner onboarding](partner-onboarding.md)
+says:
+
+```bash
+LIBREDI_API_TOKEN=$ADMIN_TOKEN pnpm --filter @libredi/cli libredi flow import \
+  "$PWD/config/flows/orders-to-csv/flow.yaml" --api http://127.0.0.1:8080/api \
+  --partner 'Sample Retail' --destination erp-orders
+```
+
+The `endpoint` of a folder's `deliver.yaml` is `--destination`, and its
+`acknowledgements.endpoint` is `--acknowledgements`. Then remove the two variables from `.env` and
+the `flows` folder of the configuration.
 
 ### PostgreSQL itself
 

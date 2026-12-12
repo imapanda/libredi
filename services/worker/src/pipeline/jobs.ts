@@ -57,7 +57,16 @@ export const pipelineJobs = new JobTypes([
     payloadSchema: {
       type: "object",
       required: ["outputs"],
-      properties: { outputs: { type: "array", minItems: 1, items: sha256 } },
+      properties: {
+        outputs: { type: "array", minItems: 1, items: sha256 },
+        // The mapping versions that made the outputs (ids of api.mapping_versions), recorded with
+        // them (#452). A job sent before they were given has none.
+        mappingVersionIds: {
+          type: "array",
+          maxItems: 16,
+          items: { type: "string", pattern: "^[1-9][0-9]{0,18}$" },
+        },
+      },
       additionalProperties: false,
     },
   },
@@ -110,6 +119,33 @@ export const scheduleJobs = new JobTypes([
     payloadSchema: {
       type: "object",
       properties: { scheduledFor: { type: "string", format: "date-time" } },
+      additionalProperties: false,
+    },
+  },
+]);
+
+/**
+ * The queue of retention (#456, packages/db 0021): its sweeps wait behind no alert, and no alert
+ * behind them.
+ */
+export const RETENTION_QUEUE = "worker_retention";
+
+/**
+ * `retention.sweep` applies the retention policy to its environment, a bounded part each job:
+ * from worker.schedules every hour (`scheduledFor`), then as follow-ups while more is due
+ * (`continuation`, their number).
+ */
+export const retentionJobs = new JobTypes([
+  {
+    type: "retention.sweep",
+    version: 1,
+    messageId: "none",
+    payloadSchema: {
+      type: "object",
+      properties: {
+        scheduledFor: { type: "string", format: "date-time" },
+        continuation: { type: "integer", minimum: 1 },
+      },
       additionalProperties: false,
     },
   },

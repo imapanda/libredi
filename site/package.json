@@ -15,8 +15,8 @@
   },
   "dependencies": {
     "@astrojs/starlight": "0.43.2",
-    "astro": "7.4.13",
-    "mermaid": "12.4.0"
+    "astro": "7.4.14",
+    "mermaid": "12.4.1"
   },
   "engines": {
     "node": ">=26.13.1 <27"

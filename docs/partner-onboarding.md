@@ -83,6 +83,7 @@ server started with `--drafts <folder>` (#314) also lets it draft the mapping it
 | `read_specification` | Reads the specification as text, page by page, marked as untrusted data |
 | `draft_mapping` | Saves the draft with its fixtures as `<drafts>/<name>/mapping.yaml`, and a `REVIEW.md`. It refuses a draft where a field that reads the input has no `confidence`, or a `specRef` that does not cite a page of the specification |
 | `run_draft_fixtures` | Runs the draft's fixtures and records the results in `REVIEW.md` |
+| `draft_flow` | Saves the flow around the draft: `flow.yaml`, chaining the draft mapping to the ERP format you name, with a copy of that format. It checks the flow as `libredi convert` does and converts the samples through it, keeping the ERP files they give in `converted/` |
 
 No tool promotes or publishes: `REVIEW.md` lists the fields of low confidence first, each with the
 page it cites, then the fixtures, for the person who reviews it (next step). A way to work:
@@ -100,6 +101,43 @@ page it cites, then the fixtures, for the person who reviews it (next step). A w
 The assistant reads only what the server's folders hold, and everything taken from a file reaches
 it marked as data, not instructions. What it reads still goes to its model provider: read the
 [privacy notes](mcp-local.md#privacy-and-partner-data) before giving it real files.
+
+### From a specification to a flow in test: a walkthrough
+
+[`examples/onboarding/fictitious-grocer`](../examples/onboarding/fictitious-grocer) has an invented
+partner: a three-page guide for its ORDERS (`specification.txt`) and two sample orders. One has a
+requested delivery date; the other has none, and a line sold by weight. `draft/mapping.yaml` is
+what an assistant drafts from them. `services/api/src/onboarding.test.ts` runs the whole way in CI,
+through the tools of the local MCP server and a running api, and checks that the flow ends ready
+for a person to promote.
+
+1. **Take the guide and the samples in**, privately: `ingest_specification` (path, and the name
+   `fictitious-grocer`) and `ingest_samples` (both samples, the same name). The guide is now
+   `<drafts>/sources/fictitious-grocer/fictitious-grocer.txt`: cite it as `fictitious-grocer.txt`.
+2. **Read and check**: `read_specification` page by page, and `validate_edifact` on each sample
+   taken in, with the registry of D.96A: both are valid.
+3. **Draft the mapping**: `draft_mapping` with the name `fictitious-grocer`, the guide, and the YAML
+   the assistant wrote. Every field that reads the input has a confidence and the page it comes
+   from (`page 2, section 3, DTM qualifier 2`), and a fixture follows each sample.
+   `run_draft_fixtures` says `2 fixtures pass`.
+4. **Draft the flow**: `draft_flow` with the title, the ERP format already in use
+   (`examples/flows/orders-to-csv/orders.csv.yaml` here), the samples and the registry. It writes
+   `flow.yaml` and converts both samples: the CSV of each is in `converted/`, to compare with what
+   the ERP expects.
+5. **Review**: a person reads `REVIEW.md`. It lists each field with its confidence and page, the
+   flow and its converted samples, and the fixtures.
+6. **Import it into test**, with the partner and its endpoints created there first (step 7):
+
+   ```bash
+   LIBREDI_API_TOKEN=$ADMIN_TOKEN pnpm --filter @libredi/cli libredi flow import \
+     ~/libredi-drafts/fictitious-grocer/flow.yaml --api http://127.0.0.1:8080/api \
+     --partner 'Fictitious Grocer' --source grocer-sftp --destination erp-orders
+   ```
+
+7. **Check, then promote**: *Review and promote* in the console (or
+   `POST /environments/test/flows/{id}/promotion/check`) shows that the fixtures pass, no field has
+   low confidence and production has the endpoints. The promotion itself is a person's decision,
+   step 7 below; no tool takes it.
 
 ## 5. Review the mapping in the console
 
@@ -131,33 +169,43 @@ the validator on the EDIFACT side. The reference flows of `examples/flows` show 
 
 ## 7. Put it in test, and promote it
 
-An administrator adds the mapping to the api, as a new mapping or a new version of one. The api
-takes the document as JSON, checks it against the mapping contract and compiles its expressions:
+The worker runs the flows the api stores, in each environment, never files (#452). In test:
 
-```bash
-curl -s -H "Authorization: Bearer $ADMIN_TOKEN" -H 'content-type: application/json' \
-  -d '{"name":"retailer orders"}' http://127.0.0.1:8080/api/mappings          # once: its id
-pnpm --silent --filter @libredi/cli exec node --input-type=module -e "import {readFileSync} from 'node:fs'; import {parse} from 'yaml'; process.stdout.write(JSON.stringify({document: parse(readFileSync(process.argv[1], 'utf8'))}))" "$PWD/mappings/retailer-orders.mapping.yaml" > version.json
-curl -s -H "Authorization: Bearer $ADMIN_TOKEN" -H 'content-type: application/json' \
-  -d @version.json http://127.0.0.1:8080/api/mappings/<id>/versions         # a draft version
-```
+1. **Partners**, in the console: the partner and its identifiers, among them the one its
+   interchanges and its CONTRL give as sender (UNB), with its qualifier: without it, every inbound
+   file of the partner is refused ([`SENDER_NOT_PARTNER`](validation-errors.md#sender_not_partner)),
+   and its CONTRL too.
+2. **Endpoints**, in the console: how its files come and go, secrets by name only, and the endpoint
+   the worker delivers to (the ERP's folder for an inbound flow, the partner's for an outbound one).
+   Their names are those of the connectors' endpoints.
+3. **Import the flow**: an administrator imports the flow file, its mappings and its ERP format
+   through the api. Each mapping becomes a new version, unless one has the same document; the flow
+   of the same partner and message is updated, or created. `--acknowledgements <endpoint>` sends
+   the CONTRLs the partner asks for to that endpoint:
 
-Then, in the console:
+   ```bash
+   LIBREDI_API_TOKEN=$ADMIN_TOKEN pnpm --filter @libredi/cli libredi flow import \
+     "$PWD/flows/retailer-orders/flow.yaml" --api http://127.0.0.1:8080/api \
+     --partner 'Sample Retail' --source retailer-sftp --destination erp-orders
+   ```
 
-1. **Partners**: the partner and its identifiers, among them the one its interchanges and its CONTRL
-   give as sender (UNB), with its qualifier: without it, every inbound file of the partner is
-   refused ([`SENDER_NOT_PARTNER`](validation-errors.md#sender_not_partner)), and its CONTRL too.
-2. **Endpoints**, in test: how its files come and go, secrets by name only.
-3. **Flows**, in test: *New flow*, with the partner, the message, the endpoints and the mapping at
-   its new version. Run test files through it.
-4. **Promote**: *Review and promote* shows the differences with production, field by field, and
+   The ERP format and the envelope go into the flow's settings
+   ([contracts/flow](../contracts/flow/README.md#in-the-database)). The console does not edit them
+   yet: a flow made with *New flow* alone fails its messages with `FLOW_NOT_CONFIGURED` until the
+   file is imported. Tell the partner that a file is taken whole or not at all: when one message of
+   an interchange is wrong, the CONTRL rejects the whole interchange (`UCI` action 4) and names the
+   message at fault, and the partner sends the interchange again, corrected
+   ([worker](../services/worker/README.md#acknowledgements-contrl)). A file holds at most 10,000
+   interchanges, groups and messages together
+   ([`TOO_MANY_MESSAGES`](validation-errors.md#too_many_messages)).
+4. **Flows**, in the console: run test files through the flow. A test flow runs its current
+   versions, drafts included; a new version runs from the next message, without a restart.
+5. **Promote**: *Review and promote* shows the differences with production, field by field, and
    runs the checks. The promotion is refused, and nothing changes, while a fixture fails or a field
-   has low confidence; once it passes, production uses the flow and its mapping versions are
-   frozen.
-
-On a Compose installation, the worker also reads the files of the flow from `config/flows`, with
-the id of the flow mapped to its folder in `.env` ([install](install.md#first-partner-over-sftp),
-step 6).
+   has low confidence; once it passes, its mapping versions are frozen and production runs them.
+   Production runs promoted versions only: a message of a flow whose chain holds a draft or a
+   retired version fails with `FLOW_NOT_CONFIGURED`. A flow that sends CONTRLs is promoted once
+   production has an endpoint of the name it sends them to.
 
 ## 8. Compare with the provider during the pilot
 

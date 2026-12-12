@@ -11,17 +11,18 @@ check and stops cleanly; with a database (below) it runs the pipeline of `src/pi
 | `LIBREDI_DATABASE_URL` | none | PostgreSQL with the schema of [`packages/db`](../../packages/db/README.md), as a login role member of `libredi_worker`. Without it the worker takes no job (its queues are in PostgreSQL) and says so; it only answers its health check |
 | `LIBREDI_TRANSLATOR_URL` | none | The translator service (#254). Without it, mappings run in the worker's process (`LocalTranslator`), with a warning |
 | `LIBREDI_ARCHIVE_DIR` | `/var/lib/libredi/archive` | The archive folder shared with the api and the connectors (the layout of #229 and of the Go connectors) |
-| `LIBREDI_FLOWS_DIR` | `/etc/libredi/flows` | One folder per flow, as `libredi convert` reads it (`flow.yaml`, its mappings and format), with a `deliver.yaml`: `endpoint` (the connectors' outbound endpoint) and, inbound, `acknowledgements.endpoint` |
-| `LIBREDI_FLOW_FOLDERS` | none | Database flow ids to flow folders: `1=orders-to-csv,2=csv-to-desadv`, until the api serves flows (#82) |
 | `LIBREDI_REGISTRIES_DIR` | none | The registries (JSON) of the EDIFACT directories the flows read and write |
 | `LIBREDI_WORKER_CONCURRENCY` | 4 | Jobs of the pipeline handled at the same time (ADR 12): as many consumers of `messages`, each with its own connection and heartbeat connection |
 | `LIBREDI_WORKER_BATCH` | 1 | Jobs each consumer reads at once; more than one leases jobs that wait behind the one in hand |
 | `LIBREDI_ALERTS_FILE` | `/etc/libredi/alerts/alerts.json` | Who is told of a failed, stuck or unacknowledged message, per environment ([`alerts.example.json`](alerts.example.json), [operations](../../docs/operations.md#alerts)). Without it nobody is, and the worker says so; a file it cannot use stops it at start |
+| `LIBREDI_RETENTION_FILE` | `/etc/libredi/retention/retention.json` | The [retention policy](../../contracts/retention/README.md) of each environment. Without it, Libredi's defaults (production: 6 years, 10 for invoices; test: 90 days); a file that is not a valid policy stops the worker at start |
+| `LIBREDI_RETENTION_APPLY` | `off` | `on`: remove every hour what is past its retention; `off`: only report it ([operations](../../docs/operations.md#retention)) |
 | `LIBREDI_WORKER_SCHEDULER_SECONDS` | 30 | How often each replica looks for the due jobs of `worker.schedules` |
 
 With a database, it consumes `messages` (the pipeline, with `LIBREDI_WORKER_CONCURRENCY`
 consumers), `worker_events` (results of deliveries, one consumer) and `worker_schedules` (the
-scheduled jobs: the alert sweep of each environment, every minute, #420), each consumer on its own
+scheduled jobs: the alert sweep of each environment every minute, #420, and the retention sweep
+every hour, #456), each consumer on its own
 connection with a heartbeat connection for the leases, with the
 stores of `packages/db` (#318), whose functions are all the worker may call. On SIGTERM each
 consumer finishes the job in hand and hands the others back; a consumer whose database goes away
@@ -32,7 +33,8 @@ of `libredi_worker`: an ORDERS recorded as the api's intake records it goes to `
 `transport.deliver` whose archived CSV is the reference flow's, then to `delivered` on the
 connectors' `transport.result`, every transition recorded under the worker's login role; a message
 left `received` for two hours is alerted through the scheduler, the sweep and a `transport.deliver`
-to the alert's endpoint; and the worker stops cleanly. `src/runtime/alerts.test.ts` checks the
+to the alert's endpoint; a new mapping version runs at the next message without a restart;
+production refuses a draft; and the worker stops cleanly. `src/runtime/alerts.test.ts` checks the
 settings file, and the sweep on PostgreSQL: each alert once per channel with three replicas sweeping
 at once, sent again 5 minutes after the connectors could not deliver it, and given up after its
 sixth attempt.
@@ -51,6 +53,76 @@ says an alert failed marks it `failed`; the next sweep sends it again after 5 mi
 incident lasts, up to 6 attempts. Each replica also removes, every hour, the temporary files that
 interrupted writes left in the archive's `tmp/`.
 
+## Retention (#456)
+
+`retention.sweep`, one per environment every hour on its own queue `worker_retention` (migration
+`0021`), applies the policy of `LIBREDI_RETENTION_FILE` (`src/runtime/retention.ts`), one sweep at
+a time per environment (an advisory lock), each job one short transaction:
+
+- **Dry run** (`LIBREDI_RETENTION_APPLY=off`, the default): `api.worker_retention_report` counts
+  the messages past their retention and the oldest; the sweep logs them, and removes nothing.
+- **Applied**: first, up to 1,000 files that left the database at least an hour ago go from the
+  archive with `applyRetention` of [`@libredi/archive`](../../packages/archive/README.md), by
+  batches of 100 that `api.worker_archive_removals_due` locks and checks first (a file that
+  something refers to again stays). Then `api.worker_retention_apply` removes up to 1,000 messages
+  past their retention and done with (none in progress; a failed or delivered one 30 days later),
+  oldest first, with what hangs on them, keeps an original while a duplicate of it stays, removes
+  the rows of `api.archive_objects` that nothing refers to any more and plans their files in
+  `worker.archive_removals`, and writes one entry in the audit log. While more is due, the job
+  sends a follow-up (up to 100 an hour). The database counts on its own clock and refuses a
+  retention under a day, under a year in production, whatever the worker passes.
+
+A row of `api.archive_objects` recorded again cancels the removal of its file, and is refused
+while the worker removes it, so the writer's retry stores the bytes again. Each job of the
+pipeline also stores again, before it commits, the files it stored or read if they are no longer
+there (`src/pipeline/archive-guard.ts`), as the api's intake does in its transaction. A file the
+worker cannot remove is put off an hour.
+
+A policy is written by document type (`invoice`); the database knows message types (`INVOIC`):
+`MESSAGE_TYPES` maps one to the other, for EDIFACT and X12. A message's retention counts from when
+it was received, the longest of its types (its flow's and its documents'), the default otherwise;
+a message on legal hold (`api.messages.legal_hold`) stays.
+
+`src/runtime/retention.test.ts` checks the policy file and what it gives the database, then a sweep
+on PostgreSQL as the worker's login role: the dry run reports and removes nothing; applied, an
+order past 90 days goes with its transitions and its rendered CSV, while its recent replay (and the
+file they share), a recent order, an invoice and an order holding an invoice (a year), a message on
+legal hold, the file a recent message shares, and two originals with a recent duplicate (of the
+message, of its interchange) stay; the files leave the archive an hour later, not before, except
+one stored again meanwhile; the originals go with their duplicates; a retention under a day is
+refused, and the worker cannot plan a file itself. Then: messages in progress stay, a failed or
+delivered one goes 30 days after its retention; a file another environment's message refers to
+stays; bytes recorded again cancel their removal, and are refused while it runs; a legal hold set
+and lifted gives two audit entries; a full job sends a follow-up; production refuses less than a
+year. `src/pipeline/archive-guard.test.ts` checks the guard of a job's files.
+
+## The flows it runs
+
+The worker runs the flows the api stores (#452), never files: the flow of each message in its
+environment, read through `api.worker_flow` (migration `0020`) on the connection of the job, with
+its mapping versions in order and the names of its endpoints. What the columns of a flow do not
+say is in its `settings` ([contracts/flow](../../contracts/flow/README.md#in-the-database)): the
+ERP format, the envelope of an outbound flow, the endpoint of the CONTRLs. The ERP files go to its
+destination endpoint.
+
+| Rule | Why |
+| --- | --- |
+| A message runs the flow's mapping versions as they are when each step runs; the move to `mapped` and the output record their ids | The history says which versions produced the output |
+| A replay runs the versions recorded on it when it was replayed (`replay_mapping_version_ids`), not those of the flow | An operator who replays with a fixed version gets that version |
+| Production runs promoted versions only: a flow whose chain holds a draft or a retired version fails its messages; a replay may run a retired version it was given | Only a promotion, after the fixtures pass, freezes versions for production; a version is retired, not deleted, to be replayed with |
+| A flow that cannot run fails the message with `FLOW_NOT_CONFIGURED` and the reason, from the step it was at | A configuration error is visible in the console, and fixed by a person; no dead letter |
+| Flows are kept in memory, and forgotten when the configuration changes | A trigger notifies `libredi_configuration` on each change (migration `0020`); each worker listens on a connection of its own. A flow is read again once it is a minute old in any case: a notification lost while the listener reconnected, or data a restore loaded, take effect within a minute |
+
+**Behind a connection pooler in transaction mode** (PgBouncer with `pool_mode = transaction`, the
+poolers of some managed databases), `LISTEN` gets nothing: the session that listens is not kept.
+The worker then hears of no change, and runs a changed flow once what it keeps of it is a minute
+old. Point `LIBREDI_DATABASE_URL` at PostgreSQL itself, or at a pooler in session mode, for a
+promotion to take effect at once; the pgmq wake-ups of the queues need it too.
+
+`LIBREDI_FLOWS_DIR` and `LIBREDI_FLOW_FOLDERS`, which earlier versions read, are ignored, with a
+warning at start: import those folders with `libredi flow import`
+([upgrades](../../docs/upgrades.md)).
+
 ## The pipeline of an inbound message
 
 One job per step, on the `messages` queue of [`@libredi/queue`](../../packages/queue/README.md), as
@@ -58,7 +130,7 @@ One job per step, on the `messages` queue of [`@libredi/queue`](../../packages/q
 
 | Job | From → to | Does |
 | --- | --- | --- |
-| `message.parse` | `received` → `parsed` → `validated` | Validates the file with the registries of its flow. An error of syntax or envelope fails it at `received`, an error of structure or data at `parsed`, a message of another type than the flow reads too. Each message of the file is read as a document ([`readMessage`](../../packages/edifact/README.md)) and archived |
+| `message.parse` | `received` → `parsed` → `validated` | Validates the file with the registries of its flow. An error of syntax or envelope fails it at `received`, an error of structure or data at `parsed`, a message of another type than the flow reads too. Each message of the file is read as a document ([`readMessage`](../../packages/edifact/README.md)) and archived, one message at a time. A file of more than 10,000 messages (`MOST_MESSAGES_PER_FILE`) fails at `received` with `TOO_MANY_MESSAGES` before it is validated, without a CONTRL; its interchanges and groups count too |
 | `message.map` | `validated` → `mapped` | Runs the mappings of the flow on each document through the translator, by archive reference. The transition records the flow and the mapping versions. A mapping that fails on the document fails the message; a translator that does not answer is retried |
 | `message.render` | `mapped` | Writes the ERP files with [`@libredi/erp-formats`](../../packages/erp-formats/README.md), archives them, records them on the message, and sends one `transport.deliver` job per file to the connectors (`connectors_deliver` queue, #311) |
 
@@ -139,9 +211,51 @@ will be answered take a number), archived as `<reference>.contrl.edi`, and sent 
 `transport.deliver` to the flow's `acknowledgements.endpoint`, in the transaction of the step. A
 flow without that endpoint sends none.
 
-A CONTRL that does not come: `acknowledgementSnapshots` gives the delivered messages as
-[`@libredi/alerts`](../../packages/alerts/README.md) reads them, and its rule
-`missing-acknowledgement` alerts once the delay of the environment has passed.
+A file is processed whole or not at all: one message of the lifecycle for the file, mapped,
+delivered and replayed whole. So the CONTRL says the same (#540): when the file fails at
+`message.parse` (a message with a syntax error, a message the flow does not read), every
+interchange of it is rejected, `UCI` action 4, and the `UCM`s name the messages at fault only. A
+message without fault is not accepted, since it will not reach the ERP: the partner sends the
+interchange again, corrected. Accepting the good messages of a file would need a message of the
+lifecycle per EDIFACT message. A message of another type than the flow reads gets its own `UCM`,
+rejected with 17 (no agreement); an interchange without a message is rejected with 32 (lower level
+empty, `EMPTY_INTERCHANGE`, #573).
+
+An accepting CONTRL means that the interchange passed the checks of `message.parse`: its syntax and
+structure against the flow's registries, and the type of its messages. What comes after (the
+mapping, the ERP format, the delivery) is not in it: a failure there is the operator's to fix and
+replay, and the partner is not told again.
+
+A CONTRL that does not come: the alert sweep (`api.worker_alert_messages`) gives the delivered
+outbound messages as [`@libredi/alerts`](../../packages/alerts/README.md) reads them, and its rule
+`missing-acknowledgement` alerts once the delay of the environment has passed. An inbound message
+stays `delivered` once its file is written for the ERP: it waits for no acknowledgement (#499).
+
+## When a job is given up
+
+A job of the `messages` queue that the queue gives up (a `PermanentError`, the last attempt, a
+poison job, a job that is not valid) fails its message. In the transaction that sends the letter to
+`messages_dlq` and removes the job, the message moves to `failed` with the code
+`PROCESSING_STOPPED` and a sentence: `Processing stopped while running the mappings after 16
+attempt(s): TypeError: fetch failed. Once the cause is fixed, replay the message.` The letter keeps
+the full error. An error-level log line, `message processing stopped`, names the message, the job
+type, the attempts and the kind of the error (never its text, ADR 14). Jobs of `worker_events`
+(transport results) are not concerned. A message is failed only from the states its job's step
+starts from (`message.parse`: received or parsed; `message.map`: validated; `message.render`:
+mapped; `contrl.receive`: received): a stray or duplicate job of a message already further on
+leaves it as it is, with a `warn` line. A job that names no message gets an `error` line. Outcomes
+are logged by level: a dead letter at `error`, a retry or a lost lease at `warn`.
+
+The jobs of that queue are tried 16 times, 5 s apart and doubling up to 300 s: about 50 minutes,
+so that an outage of the translator, of the archive's disk or of the database needs no person.
+A mapping the ERP format cannot write (a value it requires is missing from the partner's document)
+fails the message at once with `ERP_FILE_NOT_WRITTEN`: sending it again would fail the same way.
+Also given up at once: a request the translator refuses (a 4xx but 408 and 429), and a step that
+finds its message moved on by another attempt.
+
+To send such a message again, replay it: from the console, or with
+`POST /environments/{environment}/messages/{id}/replay`, which runs with the versions of the
+message's flow.
 
 ## Tests
 
@@ -185,5 +299,7 @@ on changes nothing; a result off contract or for an unknown message is dead-lett
 
 `src/pipeline/contrl-out.test.ts`: an interchange that asks gets an accepting CONTRL numbered
 `CT000001` for its reference, to the flow's endpoint; one with a wrong UNT count fails at
-`received` and gets a CONTRL that rejects it with code 29; an interchange that does not ask, or a
-flow without an acknowledgement endpoint, gets none.
+`received` and gets a CONTRL that rejects it with code 29; an interchange of two orders, one with
+a syntax error, fails and gets a CONTRL that rejects the interchange and names the order at fault
+only; a valid interchange of a message the flow does not read fails and is rejected too; an
+interchange that does not ask, or a flow without an acknowledgement endpoint, gets none.
