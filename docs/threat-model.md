@@ -93,9 +93,13 @@ On `main`:
   `127.0.0.1`; `postgres`, `worker` and `translator` have no Internet access; the `translator`
   cannot reach the database; only `connectors` reach partners. `scripts/smoke-compose.sh` checks
   it in CI.
-- **Hardened containers**: read-only file systems, no capabilities, `no-new-privileges`, non-root
-  users, images pinned by tag and digest, and limits on memory, CPU and processes for every
-  container (#306).
+- **Hardened containers**: every container, PostgreSQL and the proxy included, runs on a read-only
+  file system, with no capability, `no-new-privileges`, Docker's default seccomp profile, a
+  non-root user, a health check and limits on memory, CPU and processes; images are pinned by tag
+  and digest (#306). `packages/contracts/src/compose.test.ts` fails in CI for a service without
+  them. Two exceptions: the `tls` proxy still runs as root (without any capability), because its
+  certificates were written by root by the releases before; the one-shot `migrate` has no health
+  check.
 - **Images scanned** for vulnerabilities in CI (#245), the services, PostgreSQL and the proxy, which
   is now built from Caddy's sources (#346, closing #340).
 - **The proxy answers only the host names in `LIBREDI_HOSTS`** (HTTP 421 otherwise), against DNS

@@ -41,7 +41,9 @@ cleanup() {
     docker compose ps --all >&2 || true
     docker compose logs --no-color --tail 40 >&2 || true
   fi
-  docker compose down --volumes --remove-orphans >/dev/null 2>&1 || true
+  # Every profile: the volumes of the services it ran under a profile (the tls proxy's
+  # certificates) go too.
+  docker compose --profile tls --profile sftp down --volumes --remove-orphans >/dev/null 2>&1 || true
   rm -rf "$run"
   exit "$status"
 }
