@@ -116,11 +116,11 @@ type SFTPGatewayConfig struct {
 	Sweep *SweepConfig `json:"sweep,omitempty"`
 }
 
-// sweepUsers are the users whose in folder the sweeper looks at: those the gateway's maps
-// name and the others Sweep names, once each, sorted.
+// sweepUsers are the users whose in folder the sweeper looks at: those of the partners and of
+// the endpoints, and the others Sweep names, once each, sorted.
 func sweepUsers(g *SFTPGatewayConfig) []string {
 	users := make([]string, 0, len(g.Partners)+len(g.Endpoints))
-	for _, m := range []map[string]string{g.Partners, g.Endpoints, g.Environments} {
+	for _, m := range []map[string]string{g.Partners, g.Endpoints} {
 		for user := range m {
 			users = append(users, user)
 		}

@@ -148,7 +148,8 @@ INSERT INTO api.endpoints (environment_id, partner_id, name, kind) VALUES
   (1, 2, 'globex-sftp', 'sftp-folder'),
   (1, NULL, 'erp-sftp', 'sftp-folder');
 -- The api names the partners, endpoints, mappings and flows it creates from one sequence, set
--- past the ids of the time of the migration (0014): past these rows too.
+-- past the ids of the time of the migration (0014): past these rows too (no mapping or flow is
+-- inserted here).
 SELECT setval('api.configuration_ids', greatest(
   (SELECT max(id) FROM api.partners), (SELECT max(id) FROM api.endpoints), 1)) \gset
 SQL
@@ -322,7 +323,7 @@ printf '%s\n' '-mkdir in' "put $work/po-0546.edi in/po-0546.edi" | user_sftp glo
 printf '%s\n' '-mkdir in' 'put examples/flows/csv-to-desadv/fixtures/des-0001.csv in/despatch-0546.csv' | user_sftp erp
 recorded() {
   query "SELECT e.name || ' ' || coalesce(m.partner_id::text, '-') || ' ' || m.direction FROM api.messages m
-    JOIN api.endpoints e ON e.id = m.endpoint_id WHERE m.file_name LIKE '%$1'"
+    JOIN api.endpoints e ON e.id = m.endpoint_id WHERE m.file_name LIKE '%$1' ORDER BY m.id LIMIT 1"
 }
 tries=0
 until [ -n "$(recorded po-0546.edi)" ] && [ -n "$(recorded despatch-0546.csv)" ]; do

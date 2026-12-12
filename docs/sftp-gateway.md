@@ -214,7 +214,7 @@ API key of the user scope bound to no user:
    }
    ```
 
-The users are those of `endpoints`, `partners` and `environments`, plus `users`. The key can act
+The users are those of `endpoints` and `partners`, plus `users`. The key can act
 as any user that allows it:
 keep it with the connectors' secrets, and give the option only to the users of the gateway.
 

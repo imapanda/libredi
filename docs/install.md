@@ -323,10 +323,12 @@ partner, put both back.
 that its uploads are recorded through: the api takes the direction and the partner of a file from
 its endpoint, so two partners cannot share one, and the ERP's must have no partner (#546).
 
-1. In the api: the partner (as in step 3), and an endpoint of its own, with its `partnerId`; for
-   the ERP, an endpoint without one:
+1. In the api, with `post` of step 3: the partner, and an endpoint of its own with its
+   `partnerId`; for the ERP, an endpoint without one:
 
    ```bash
+   second_partner=$(post environments/test/partners \
+     '{"name":"Globex","identifiers":[{"scheme":"gln","qualifier":"14","value":"5412345000020"}]}' | jq -r .id)
    post environments/test/endpoints \
      "{\"name\":\"globex-sftp\",\"kind\":\"sftp-folder\",\"partnerId\":\"$second_partner\"}" | jq -r .id
    post environments/test/endpoints '{"name":"erp-sftp","kind":"sftp-folder"}' | jq -r .id
@@ -342,8 +344,11 @@ its endpoint, so two partners cannot share one, and the ERP's must have no partn
    "partners": { "retail": "1", "globex": "2" }
    ```
 
-   Then `docker compose restart connectors`. A user in production gets its endpoints there, and
-   `"environments": { "globex": "production" }`.
+   Replace `2` with `echo $second_partner`, then `docker compose restart connectors`. For a user
+   in production, create the same partner and endpoints in the production environment, and add
+   `"environments": { "globex": "production" }`. An endpoint name the api does not know, or a
+   partner other than its endpoint's, is a refusal for good: the file goes to the user's
+   `in/.rejected/`, logged at the `error` level.
 
 **6. The flow.** The worker runs the flows the api stores, in each environment. First the ERP's
 endpoint, where the worker delivers the results: the connectors' endpoint of the same name, here
