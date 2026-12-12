@@ -27,6 +27,19 @@ if (process.argv[2] === "hold") {
         response.end("ok");
       }),
   });
+} else if (process.argv[2] === "reject" || process.argv[2] === "reject-exit") {
+  // A request to /reject leaves a failed promise that nothing waits for.
+  await runService({
+    service: "fixture",
+    onUnhandledRejection: process.argv[2] === "reject-exit" ? "exit" : "log",
+    createServer: () =>
+      createServer((request, response) => {
+        if (request.url === "/reject") {
+          void Promise.reject(new TypeError("lost"));
+        }
+        response.end("ok");
+      }),
+  });
 } else {
   await runService({ service: "fixture" });
 }
