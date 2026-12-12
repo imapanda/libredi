@@ -33,3 +33,33 @@ services:
       SFTPGO_DEFAULT_ADMIN_PASSWORD: ${E2E_PASSWORD:?}
     ports:
       - "127.0.0.1:${E2E_SFTPGO_API_PORT:?}:8080"
+
+  # A test mail server for the mail endpoints (e2e/mail.sh): GreenMail, with the mailboxes of the
+  # run (edi for Libredi, retail for the partner), IMAPS with the run's certificate for the
+  # connectors, and SMTP and IMAP published on 127.0.0.1 for the script. Fictitious data only.
+  mail:
+    image: greenmail/standalone:2.1.16@sha256:6922187fce3d4947e558f13e19f0902344506361f45aa765f952d42c0b508a3a
+    profiles: [mail]
+    networks: [egress]
+    environment:
+      GREENMAIL_OPTS: >-
+        -Dgreenmail.setup.test.all -Dgreenmail.hostname=0.0.0.0
+        -Dgreenmail.tls.keystore.file=/certs/mail.p12
+        -Dgreenmail.tls.keystore.password=${E2E_MAIL_PASSWORD:?}
+        -Dgreenmail.users=edi:${E2E_MAIL_PASSWORD:?}@libredi.test,retail:${E2E_MAIL_PASSWORD:?}@retail.test
+    volumes:
+      - ${E2E_DIR:?}/mail/mail.p12:/certs/mail.p12:ro
+    ports:
+      - "127.0.0.1:${E2E_SMTP_PORT:?}:3025"
+      - "127.0.0.1:${E2E_IMAP_PORT:?}:3143"
+
+  # The ERP's webhook receiver (e2e/webhook-sink.mjs): writes each request to the run's folder.
+  webhook-sink:
+    image: node:26.13.1-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5
+    profiles: [mail]
+    networks: [egress]
+    user: ${LIBREDI_UID:?}:${LIBREDI_GID:?}
+    command: [node, /e2e/webhook-sink.mjs, /out]
+    volumes:
+      - ./e2e/webhook-sink.mjs:/e2e/webhook-sink.mjs:ro
+      - ${E2E_DIR:?}/webhook:/out

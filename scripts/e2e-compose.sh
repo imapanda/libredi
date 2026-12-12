@@ -48,7 +48,7 @@ cleanup() {
   status=$?
   if [ "$status" -ne 0 ]; then
     echo "--- logs (the run failed)" >&2
-    compose logs --no-color --tail 40 migrate api worker translator connectors sftp-gateway >&2 || true
+    compose logs --no-color --tail 40 migrate api worker translator connectors sftp-gateway mail webhook-sink >&2 || true
   fi
   if [ "${E2E_KEEP:-}" = "" ]; then
     # The images built for this run go too (they are named after the project): only the pulled
@@ -111,6 +111,9 @@ node --input-type=module -e "
   import { corpusRegistries } from '$repo/packages/edifact/src/testing/corpus-registry.ts';
   corpusRegistries.forEach((registry, i) => writeFileSync('$config/registries/' + i + '.json', JSON.stringify(registry)));
 "
+# Mail in, a webhook and mail out (e2e/mail.sh): its certificate, secrets and flow.
+. ./e2e/mail.sh
+mail_prepare
 chmod -R a+rwX "$work"
 
 # What a run killed before its cleanup left under this name (the compose file needs the variables
@@ -144,6 +147,19 @@ INSERT INTO api.endpoints (environment_id, partner_id, name, kind) VALUES
 -- The interchanges of the partner are numbered IC000901, IC000902...: the reference flow's.
 INSERT INTO api.reference_counters (environment_id, partner_id, kind, next_value, prefix, width)
   VALUES (1, 1, 'interchange', 901, 'IC', 6);
+SQL
+mail_database
+# The rows above have the ids of their identity columns; the api names the partners, endpoints,
+# mappings and flows it creates from api.configuration_ids (migration 0014), which must start past
+# them, as the migration makes it do for the rows that existed before it.
+compose exec -T postgres psql --quiet --output=/dev/null --username=libredi --dbname=libredi \
+  --set ON_ERROR_STOP=1 <<SQL
+SELECT setval('api.configuration_ids', greatest(
+  (SELECT last_value FROM api.configuration_ids),
+  (SELECT coalesce(max(id), 0) FROM api.partners),
+  (SELECT coalesce(max(id), 0) FROM api.endpoints),
+  (SELECT coalesce(max(id), 0) FROM api.mappings),
+  (SELECT coalesce(max(id), 0) FROM api.flows)));
 SQL
 
 compose up --detach --wait sftp-gateway
@@ -300,6 +316,8 @@ recorded=$(query "SELECT count(*) FROM api.messages m JOIN api.endpoints e ON e.
 compose logs --no-color connectors | grep -q 'an upload was left in the in folder' ||
   { echo "The connectors did not report the upload left in in/" >&2; exit 1; }
 echo "OK: #421, an upload whose hook call failed is recorded by the sweeper, moved to in/.processed, and reported."
+
+mail_check
 
 if [ "${E2E_MEASURE:-}" != "" ]; then
   echo
