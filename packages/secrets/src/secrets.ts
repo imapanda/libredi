@@ -195,6 +195,12 @@ interface Parsed {
 function parse(sealed: string): Parsed {
   const parts = sealed.split(".");
   const [prefix, keyId, ephemeral, data] = parts;
+  if (prefix === "lsec1") {
+    throw new SecretError(
+      "MALFORMED",
+      "This value was sealed in the former format (lsec1), which no longer opens: store it again",
+    );
+  }
   if (parts.length !== 4 || prefix !== PREFIX || keyId === undefined || !KEY_ID.test(keyId)) {
     throw new SecretError(
       "MALFORMED",

@@ -132,6 +132,22 @@ func (k *Keyring) PublicKey() string {
 	return k.current + ":" + base64.StdEncoding.EncodeToString(k.keys[k.current].PublicKey().Bytes())
 }
 
+// MatchesPublicKey reports whether line, as the api's LIBREDI_SEAL_PUBLIC_KEY holds it
+// (id:base64key), is the public key of the current private key: the api seals to it, so a
+// mismatch would only show when a value does not open.
+func (k *Keyring) MatchesPublicKey(line string) bool {
+	id, encoded, ok := strings.Cut(strings.TrimSpace(line), ":")
+	if !ok || strings.TrimSpace(id) != k.current {
+		return false
+	}
+	encoded = strings.TrimSpace(encoded)
+	raw, err := base64.StdEncoding.Strict().DecodeString(encoded)
+	if err != nil {
+		raw, err = base64.RawStdEncoding.Strict().DecodeString(encoded)
+	}
+	return err == nil && bytes.Equal(raw, k.keys[k.current].PublicKey().Bytes())
+}
+
 // aead is AES-256-GCM under key.
 func aead(key []byte) (cipher.AEAD, error) {
 	block, err := aes.NewCipher(key)
@@ -180,6 +196,9 @@ func canonicalDecode(part string) ([]byte, bool) {
 
 func parse(sealed string) (parsed, error) {
 	parts := strings.Split(sealed, ".")
+	if parts[0] == "lsec1" {
+		return parsed{}, sealErr(CodeMalformed, "This value was sealed in the former format (lsec1), which no longer opens: store it again")
+	}
 	if len(parts) != 4 || parts[0] != prefix || !keyID.MatchString(parts[1]) {
 		return parsed{}, sealErr(CodeMalformed, "This is not a sealed secret of Libredi (lsec2.<key>.<ephemeral key>.<data>)")
 	}

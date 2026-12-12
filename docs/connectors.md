@@ -113,7 +113,8 @@ configuration, the endpoint names it with `{"stored": "<field>"}` where it would
   `file`: they are what opens the stored ones. The configuration also needs `database`, and
   the service `LIBREDI_SEAL_PRIVATE_KEYS` (`id:base64key` pairs of X25519 private keys, the first
   one current), whose current public key the api has in `LIBREDI_SEAL_PUBLIC_KEY`
-  (`connectors seal-public-key` prints that line).
+  (`connectors seal-public-key` prints that line). Given that variable too, the service stops at
+  start-up when it is not the public key of its current private key.
 - The secrets are read once, at start-up, like the others: a missing keyring, a field never
   stored, a value that does not open (`UNKNOWN_KEY`, `TAMPERED`, `MALFORMED`) stops the
   start-up with exit code 2, naming the endpoint, the field and the code, never the value.

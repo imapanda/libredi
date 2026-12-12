@@ -148,6 +148,12 @@ describe("sealing secrets to a public key", () => {
     }
   });
 
+  it("says to store again a value of the former format", () => {
+    expect(() => open(ring, CONTEXT, `lsec1.k1.${"A".repeat(80)}.${"A".repeat(40)}`)).toThrow(
+      /former format \(lsec1\), which no longer opens: store it again/,
+    );
+  });
+
   it("refuses a low-order ephemeral key, whose shared secret is all zeros", () => {
     const sealed = seal(to, CONTEXT, "s3cr3t").split(".");
     // The point of order one (u = 0) and a point of order eight.

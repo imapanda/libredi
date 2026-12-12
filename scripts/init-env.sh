@@ -29,6 +29,7 @@ fi
 
 umask 077
 trap 'rm -f .env.new' EXIT
+trap 'rm -f .env.new; exit 130' INT TERM
 # A private sealing key of the endpoints' secrets, for the connectors: an X25519 private key, 32
 # random bytes in standard base64, named after the month (docs/operations.md, the sealing keys).
 seal_private_key() { printf '%s:%s' "$(date +%Y-%m)" "$(head -c 32 /dev/urandom | base64 | tr -d '\n')"; }
@@ -45,23 +46,42 @@ seal_public_key() {
   [ -z "$public" ] || printf '%s:%s' "${first%%:*}" "$public"
 }
 
+# Sets the line NAME= of .env to a value, or adds it: `put NAME VALUE`. The value reaches awk
+# through its environment (ENVIRON), never on a command line, which ps shows to every user;
+# printf is a builtin of the shell.
+put() {
+  if grep -q "^$1=" .env; then
+    NAME=$1 VALUE=$2 awk 'index($0, ENVIRON["NAME"] "=") == 1 {
+      print ENVIRON["NAME"] "=" ENVIRON["VALUE"]
+      next
+    }
+    { print }' .env >.env.new
+    # Renamed, never copied over: a full disk or a stop halfway leaves .env whole.
+    mv .env.new .env
+  else
+    # A .env edited by hand may not end with a new line: the setting must not join the last one.
+    [ -z "$(tail -c 1 .env)" ] || echo >>.env
+    printf '%s=%s\n' "$1" "$2" >>.env
+  fi
+}
+
 if [ ! -e .env ]; then
   seal_private=$(seal_private_key)
   seal_public=$(seal_public_key "$seal_private")
   token_id=$(hex 8)
   # 33 random bytes give 44 base64 characters without padding; the token keeps 43 (256 bits).
   token_secret=$(head -c 33 /dev/urandom | base64 | tr -d '\n' | tr '+/' '-_' | cut -c 1-43)
-  sed -e "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$(hex 24)/" \
-    -e "s/^LIBREDI_API_DB_PASSWORD=.*/LIBREDI_API_DB_PASSWORD=$(hex 24)/" \
-    -e "s/^LIBREDI_WORKER_DB_PASSWORD=.*/LIBREDI_WORKER_DB_PASSWORD=$(hex 24)/" \
-    -e "s/^LIBREDI_CONNECTORS_DB_PASSWORD=.*/LIBREDI_CONNECTORS_DB_PASSWORD=$(hex 24)/" \
-    -e "s/^LIBREDI_UID=.*/LIBREDI_UID=$uid/" \
-    -e "s/^LIBREDI_GID=.*/LIBREDI_GID=$gid/" \
-    -e "s/^LIBREDI_ADMIN_TOKEN=.*/LIBREDI_ADMIN_TOKEN=libredi_${token_id}_${token_secret}/" \
-    -e "s/^CONNECTORS_API_SECRET=.*/CONNECTORS_API_SECRET=$(hex 32)/" \
-    -e "s|^LIBREDI_SEAL_PRIVATE_KEYS=.*|LIBREDI_SEAL_PRIVATE_KEYS=$seal_private|" \
-    -e "s|^LIBREDI_SEAL_PUBLIC_KEY=.*|LIBREDI_SEAL_PUBLIC_KEY=$seal_public|" \
-    .env.example >.env
+  cp .env.example .env
+  put POSTGRES_PASSWORD "$(hex 24)"
+  put LIBREDI_API_DB_PASSWORD "$(hex 24)"
+  put LIBREDI_WORKER_DB_PASSWORD "$(hex 24)"
+  put LIBREDI_CONNECTORS_DB_PASSWORD "$(hex 24)"
+  put LIBREDI_UID "$uid"
+  put LIBREDI_GID "$gid"
+  put LIBREDI_ADMIN_TOKEN "libredi_${token_id}_${token_secret}"
+  put CONNECTORS_API_SECRET "$(hex 32)"
+  put LIBREDI_SEAL_PRIVATE_KEYS "$seal_private"
+  put LIBREDI_SEAL_PUBLIC_KEY "$seal_public"
   echo "Created .env with random passwords (PostgreSQL and the services' login roles), a first admin API token (LIBREDI_ADMIN_TOKEN), the connectors' service secret (CONNECTORS_API_SECRET), a sealing key pair of the endpoints' secrets (LIBREDI_SEAL_PRIVATE_KEYS: keep a copy apart from the backups; LIBREDI_SEAL_PUBLIC_KEY), and LIBREDI_UID=$uid, LIBREDI_GID=$gid."
   [ -n "$seal_public" ] || echo "Without openssl, LIBREDI_SEAL_PUBLIC_KEY is empty: set it to what 'docker compose run --rm --no-deps connectors seal-public-key' prints."
 else
@@ -71,16 +91,7 @@ else
     if grep -q "^$1=..*" .env; then
       return 0
     fi
-    if grep -q "^$1=\$" .env; then
-      # | as the delimiter: a value may hold a / (a sealing key is base64).
-      sed "s|^$1=\$|$1=$2|" .env >.env.new
-      cat .env.new >.env
-      rm -f .env.new
-    else
-      # A .env edited by hand may not end with a new line: the setting must not join the last one.
-      [ -z "$(tail -c 1 .env)" ] || echo >>.env
-      printf '%s=%s\n' "$1" "$2" >>.env
-    fi
+    put "$1" "$2"
     echo "Added $1 to .env."
   }
   add LIBREDI_API_DB_PASSWORD "$(hex 24)"
@@ -91,6 +102,11 @@ else
   add LIBREDI_SEAL_PRIVATE_KEYS "$(seal_private_key)"
   seal_public=$(seal_public_key "$(sed -n 's/^LIBREDI_SEAL_PRIVATE_KEYS=//p' .env)")
   [ -z "$seal_public" ] || add LIBREDI_SEAL_PUBLIC_KEY "$seal_public"
+  # The master keys of an earlier version: nothing reads them, but with a dump they still open
+  # the secrets sealed with them.
+  if grep -q '^LIBREDI_MASTER_KEYS=..*' .env; then
+    echo "Warning: LIBREDI_MASTER_KEYS in .env is no longer read: the secrets of the endpoints are sealed to LIBREDI_SEAL_PUBLIC_KEY now. Store again each secret stored before, then remove that line and destroy every copy of the old key (docs/operations.md, the sealing keys)." >&2
+  fi
   echo ".env already exists: kept, with the settings it had."
 fi
 # It holds the passwords: only its owner reads it, whatever an earlier version or a copy left.

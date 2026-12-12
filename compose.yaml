@@ -267,6 +267,8 @@ services:
       # The private keys that open the stored secrets of the endpoints, and rewrap them after a
       # rotation: only the connectors have them.
       LIBREDI_SEAL_PRIVATE_KEYS: ${LIBREDI_SEAL_PRIVATE_KEYS:-}
+      # The api's public key, checked at start-up against the current private key.
+      LIBREDI_SEAL_PUBLIC_KEY: ${LIBREDI_SEAL_PUBLIC_KEY:-}
     volumes:
       - *archive
       - type: bind

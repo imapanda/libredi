@@ -101,6 +101,11 @@ func NewSecretStore(ctx context.Context, cfg *Config, getenv func(string) string
 	if err != nil {
 		return nil, nil, err
 	}
+	// The api's public key, when the connectors have it too: a pair that does not match would
+	// only show when a value stored since does not open.
+	if public := getenv("LIBREDI_SEAL_PUBLIC_KEY"); strings.TrimSpace(public) != "" && !ring.MatchesPublicKey(public) {
+		return nil, nil, fmt.Errorf("LIBREDI_SEAL_PUBLIC_KEY is not the public key of the current key of %s: set it, for the api and the connectors, to what 'connectors seal-public-key' prints", secret.KeysVariable)
+	}
 	dsn, err := cfg.Database.Resolve(getenv)
 	if err != nil {
 		return nil, nil, err

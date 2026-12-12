@@ -159,7 +159,10 @@ On `main`:
   refuse one; the MCP server has no tool for them. Only the connectors hold the private keys, and
   send a stored secret only where their own configuration sends that endpoint, the connection
   test included. The private keys are in the connectors' environment, never in the database or
-  its backups.
+  its backups. Sealing keeps a stored secret from being read, not from being replaced: the api,
+  which has the public key, can still store a value of its choice for any endpoint. Code running
+  in the api can replace a credential, and see those entered while it runs, but cannot open those
+  already stored.
 - **Backups** of the database and the archive, with a restore that is tested (#270).
 - **Logs, traces and metrics** follow a message across services; logs keep the name, code and
   position of an error, its text only at debug level (#277).

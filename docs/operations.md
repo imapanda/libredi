@@ -514,7 +514,21 @@ the command below prints it).
   its secrets. Keep them apart from the backups, as safely. A lost key means storing every secret
   again. The public key is not a secret.
 - **Values sealed before** the public sealing keys (`lsec1.`, under the former
-  `LIBREDI_MASTER_KEYS`, which nothing reads any more) no longer open: store them again.
+  `LIBREDI_MASTER_KEYS`, which nothing reads any more) no longer open: the connectors stop at
+  start-up on one an endpoint names, saying to store it again. With the old master key and a
+  dump, though, they still open: after an upgrade from a version that had them,
+  1. list them, with the environment, id and name of each endpoint:
+     `docker compose exec postgres psql -U libredi -d libredi -c "SELECT v.key, e.id, e.name,
+     s.field FROM api.endpoint_secrets s JOIN api.endpoints e ON e.id = s.endpoint_id JOIN
+     api.environments v ON v.id = e.environment_id WHERE s.sealed LIKE 'lsec1.%';"`;
+  2. store each again (a value stored replaces the old one), or remove it
+     (`DELETE /api/environments/<key>/endpoints/<id>/secrets/<field>`) if no endpoint needs it
+     any more, until the list is empty;
+  3. remove `LIBREDI_MASTER_KEYS` from `.env` (`scripts/init-env.sh` warns while it is there) and
+     destroy every copy of the old key, those kept apart from the backups included.
+- **The pair is checked**: the connectors get `LIBREDI_SEAL_PUBLIC_KEY` too, and stop at start-up
+  when it is not the public key of the first of their private keys, rather than leave the api
+  sealing values they cannot open.
 - **Without keys** the api answers 503 to storing a secret, and the connectors stop at start-up
   if an endpoint names a stored secret. So do they when an endpoint of their configuration names a
   secret that was never stored or was removed: store it before naming it, and remove a secret

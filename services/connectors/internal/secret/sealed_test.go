@@ -95,6 +95,33 @@ func TestThePublicKeyIsWhatTheApiSealsTo(t *testing.T) {
 	}
 }
 
+func TestTheCurrentKeyKnowsItsPublicKey(t *testing.T) {
+	k := testKeyring(t)
+	line := k.PublicKey()
+	id, encoded, _ := strings.Cut(line, ":")
+	for _, same := range []string{line, " " + line + " ", id + ":" + strings.TrimRight(encoded, "=")} {
+		if !k.MatchesPublicKey(same) {
+			t.Errorf("%q does not match", same)
+		}
+	}
+	other, err := ParseKeyring("x1:" + base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7, 8}, 16)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, wrong := range []string{"", id, "other:" + encoded, id + ":" + strings.Split(other.PublicKey(), ":")[1], id + ":@@@"} {
+		if k.MatchesPublicKey(wrong) {
+			t.Errorf("%q matches", wrong)
+		}
+	}
+}
+
+func TestAValueOfTheFormerFormatSaysToStoreItAgain(t *testing.T) {
+	_, err := testKeyring(t).Open("endpoint:test:12:password", "lsec1.k1."+strings.Repeat("A", 80)+"."+strings.Repeat("A", 40))
+	if CodeOf(err) != CodeMalformed || !strings.Contains(err.Error(), "store it again") {
+		t.Errorf("%v", err)
+	}
+}
+
 func TestALowOrderEphemeralKeyIsRefused(t *testing.T) {
 	k := testKeyring(t)
 	_, vs := vectors(t)
