@@ -35,6 +35,37 @@ first one is the bootstrap token in the `.env` file of the installation
 Who you are signed in as (the name and role of the token), and whether the API is ready: when it
 is not, the dashboard says which check fails (the database, for example). Everyone sees it.
 
+### The getting-started guide
+
+An administrator whose token has the test environment sees a guide above the service status, until
+it is hidden. Five steps take an empty installation to production, one at a time: the next one is
+marked as the current step, and the later ones say they come after the previous step.
+
+1. **A partner**: a name and one identifier in test; with a token that has production, *Also create
+   the partner in production* adds its own identifier there, because partners are per environment.
+2. **An endpoint**: a partner's account on the SFTP gateway, or a partner's remote server that the
+   connectors poll. It needs settings and secrets, so the step links to the Endpoints page.
+3. **A flow from an example**: choose a bundled example (orders to CSV, inbound; CSV to DESADV,
+   outbound), the partner and its endpoint. The guide adds the mappings, or reuses the ones of the
+   same name and their latest version when the document is the same, then creates the flow in
+   test. The ERP file format is not part of what the api takes when a flow is created: finish
+   the flow on the Flows page.
+4. **A test message**: *Send the example file* posts the first file of the example to the intake
+   of test for the partner, with an idempotency key made at each click, then links to the message,
+   whose page says what happened to it or why it failed.
+5. **Promotion to production**: *Review and promote* opens the promotion page of the flow. A token
+   without production sees that production is for an administrator of production.
+
+A step is done when the data of the test environment says so, not because a flag was set, so the
+guide is right after a reload and when a step was done from another page: a partner exists, an
+endpoint of a partner exists, a flow exists, a message exists, and (with production) production
+has a flow. A done step says *Done* and links to the thing. After an action, the focus moves to the
+heading of the next step.
+
+*Hide this guide* (also offered once every step is done) is remembered by this browser only; the
+dashboard then shows *Show the getting-started guide*, which brings it back. Operators and
+read-only users do not see the guide.
+
 ## Messages
 
 Every file Libredi received, newest first: when, the file, the partner, the state and the size.
