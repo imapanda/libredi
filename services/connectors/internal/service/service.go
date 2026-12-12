@@ -9,12 +9,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -410,15 +412,13 @@ func (s *Service) addEndpoint(e Endpoint, getenv func(string) string, in *intake
 			return err
 		}
 		s.senders[e.Name] = func(ctx context.Context, d Delivery) error {
-			body, err := s.read(ctx, d.Ref)
-			if err != nil {
-				return err
-			}
 			contentType := d.ContentType
 			if contentType == "" {
 				contentType = "application/octet-stream"
 			}
-			_, err = snd.Send(ctx, d.MessageID, contentType, body)
+			// Streamed from the archive, signed then sent: never held whole. A file the archive
+			// does not have fails at once (s.open's error is permanent).
+			_, err := snd.SendFrom(ctx, d.MessageID, contentType, func() (io.ReadCloser, error) { return s.open(ctx, d.Ref) })
 			return err
 		}
 	}
@@ -442,16 +442,29 @@ func (s *Service) every(ctx context.Context, interval time.Duration, name string
 	}
 }
 
-func (s *Service) read(ctx context.Context, ref string) ([]byte, error) {
+// open reads an archived file as it comes: a delivery never holds it whole. A file the archive
+// does not have will not come: its error is permanent.
+func (s *Service) open(ctx context.Context, ref string) (io.ReadCloser, error) {
 	r, err := s.archive.Get(ctx, archive.Ref(ref))
+	if errors.Is(err, archive.ErrNotFound) {
+		return nil, retry.Permanent(err)
+	}
 	if err != nil {
-		if errors.Is(err, archive.ErrNotFound) {
-			return nil, retry.Permanent(err)
-		}
 		return nil, err
 	}
-	defer func() { _ = r.Close() }()
-	return io.ReadAll(r)
+	return corruptedIsPermanent{r}, nil
+}
+
+// corruptedIsPermanent marks the error of an archived file that no longer hashes to its
+// reference as permanent: reading it again would not change it.
+type corruptedIsPermanent struct{ io.ReadCloser }
+
+func (c corruptedIsPermanent) Read(p []byte) (int, error) {
+	n, err := c.ReadCloser.Read(p)
+	if errors.Is(err, archive.ErrCorrupted) {
+		err = retry.Permanent(err)
+	}
+	return n, err
 }
 
 // mail is the mail that delivers d through an smtp endpoint. The subject is the
@@ -488,19 +501,59 @@ func (s *Service) mail(ctx context.Context, e SMTPEndpoint, d Delivery) (email.M
 // writeFolder writes into an ERP drop folder. A retry that finds the same bytes already
 // there (in the folder or already moved to its done folder) counts as delivered.
 func (s *Service) writeFolder(ctx context.Context, folder dropfolder.Config, d Delivery) error {
-	body, err := s.read(ctx, d.Ref)
+	body, err := s.open(ctx, d.Ref)
 	if err != nil {
 		return err
 	}
-	err = dropfolder.Write(ctx, folder, d.FileName, bytes.NewReader(body))
+	err = dropfolder.Write(ctx, folder, d.FileName, body) // streamed from the archive
+	_ = body.Close()
 	if !errors.Is(err, dropfolder.ErrExists) {
 		return err
 	}
-	existing, readErr := os.ReadFile(filepath.Join(folder.Dir, d.FileName))
-	if sum := sha256.Sum256(existing); readErr == nil && hex.EncodeToString(sum[:]) == d.Ref {
+	same, checkErr := s.sameFile(ctx, folder.Dir, d.FileName, d.Ref)
+	switch {
+	case checkErr != nil:
+		return errors.Join(err, checkErr) // tried again: the file could not be read
+	case same:
 		return nil
 	}
 	return retry.Permanent(err) // another file under that name: a person must look
+}
+
+// sameFile reports whether the file name of a folder holds the archived file ref: the sizes
+// first, then the SHA-256, read as it comes. The file is opened inside the folder, never through
+// a link that leads out of it, and without waiting: a FIFO under the name is not the file. A
+// file that went, or that is not a regular file, is not the same; an error reading it is
+// returned, to try again.
+func (s *Service) sameFile(ctx context.Context, dir, name, ref string) (bool, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = root.Close() }()
+	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return false, err
+	}
+	if !info.Mode().IsRegular() {
+		return false, nil
+	}
+	if size, ok := archive.SizeOf(ctx, s.archive, archive.Ref(ref)); ok && size != info.Size() {
+		return false, nil
+	}
+	h := sha256.New()
+	if _, err := io.Copy(h, dropfolder.ContextReader(ctx, f)); err != nil {
+		return false, err
+	}
+	return hex.EncodeToString(h.Sum(nil)) == ref, nil
 }
 
 // decode reads a transport.deliver job: its envelope, with the generated checks, and its

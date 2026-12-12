@@ -67,6 +67,7 @@ type Poller struct {
 	mu       sync.Mutex
 	seen     map[string]Entry // previous listing, for the stability check
 	tooLarge map[string]Entry // files over MaxSize already reported
+	longer   map[string]Entry // files the server sent more of than it listed, already reported
 }
 
 // PollOnce takes the endpoint's lease, then downloads, delivers and removes (or moves)
@@ -114,9 +115,10 @@ func (p *Poller) poll(ctx context.Context, h *lease.Held) ([]Received, error) {
 	}
 	slices.SortFunc(entries, func(a, b Entry) int { return strings.Compare(a.Name, b.Name) })
 
-	previous, reported := p.seen, p.tooLarge
+	previous, reported, longer := p.seen, p.tooLarge, p.longer
 	p.seen = make(map[string]Entry, len(entries))
 	p.tooLarge = make(map[string]Entry)
+	p.longer = make(map[string]Entry)
 	var received []Received
 	var errs []error
 	for _, e := range entries {
@@ -145,7 +147,14 @@ func (p *Poller) poll(ctx context.Context, h *lease.Held) ([]Received, error) {
 			errs = append(errs, fmt.Errorf("%s: %d bytes, over the %d limit: left in place", path.Join(p.Dir, e.Name), e.Size, p.MaxSize))
 			continue
 		}
+		if before, ok := longer[e.Name]; ok && sameFile(before, e) {
+			p.longer[e.Name] = e // the server sends more than it lists: reported once, until it changes
+			continue
+		}
 		r, err := p.fetch(ctx, s, h, e)
+		if errors.Is(err, errLonger) {
+			p.longer[e.Name] = e
+		}
 		if r.Ref != "" {
 			received = append(received, r)
 			delete(p.seen, e.Name)
@@ -159,16 +168,24 @@ func (p *Poller) poll(ctx context.Context, h *lease.Held) ([]Received, error) {
 
 func sameFile(a, b Entry) bool { return a.Size == b.Size && a.ModTime.Equal(b.ModTime) }
 
+// errLonger is a download the server sent more of than it listed: reported once, then left
+// until the file changes.
+var errLonger = errors.New("the server sent more than the size it listed")
+
 func (p *Poller) fetch(ctx context.Context, s Session, h *lease.Held, e Entry) (Received, error) {
 	remotePath := path.Join(p.Dir, e.Name)
 	r, err := s.Open(remotePath)
 	if err != nil {
 		return Received{}, fmt.Errorf("open %s: %w", remotePath, err)
 	}
-	ref, size, err := p.Archive.Put(ctx, archive.AtMost(r, e.Size))
+	// The size listed, or nothing stored: a cut transfer and a longer one leave no object.
+	ref, size, err := p.Archive.Put(ctx, archive.Exactly(r, e.Size))
 	// Only Close tells a complete transfer from a cut one (FTP 226 against 426).
 	if closeErr := r.Close(); err == nil && closeErr != nil {
 		err = fmt.Errorf("transfer not confirmed: %w", closeErr)
+	}
+	if errors.Is(err, archive.ErrTooLarge) {
+		return Received{}, fmt.Errorf("download %s: %w: %w", remotePath, errLonger, err)
 	}
 	if err != nil {
 		return Received{}, fmt.Errorf("download %s: %w", remotePath, err)

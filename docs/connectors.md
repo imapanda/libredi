@@ -87,9 +87,20 @@ Durations are strings such as `"30s"` or `"2m"`.
 An endpoint that polls takes no file over its `maxFileBytes` (50 MiB by default, the default of
 the api's intake). A larger file is left at its source, never downloaded, and reported once at
 the `error` level and in `libredi_connector_files_too_large_total`, until it changes. Whatever
-the limit, a download stops at the size the server listed: a server that sends more is cut
-there, and the archive keeps nothing of it. The archive itself takes no file over the largest
-`maxFileBytes` of the configuration.
+the limit, a download is stored only at the size the server listed: a server that sends more
+is cut there, and the file is reported once until it changes; a download that ends short is
+tried again at the next poll. Neither leaves anything in the archive. The archive itself takes
+no file over the largest `maxFileBytes` of the configuration.
+
+A mailbox reads a message as it comes. A message or an attachment over its limit goes to the
+error mailbox, reported once: the connectors close the connection rather than read the rest,
+and move the message through a new one, in the same poll (at most 8 such cuts a poll).
+
+Deliveries stream the archived file too: to a drop folder, and to a webhook, which reads it
+once to sign it and once more to send it. `deliver.concurrency` is at most 16. A delivery to a
+drop folder that finds a file under its name compares the sizes, then the SHA-256: the same
+file counts as delivered; another one, or something that is not a regular file, fails for a
+person to look at.
 
 ## Stored secrets
 
