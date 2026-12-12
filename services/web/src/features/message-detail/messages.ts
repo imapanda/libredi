@@ -18,6 +18,8 @@ export const detailEn = {
   "detail.failure.title": "Why it failed",
   "detail.failure.code": "Code",
   "detail.failure.where": "See where in the file",
+  "detail.failure.stopped":
+    "The worker gave up on this message after its retries: a service it needs, or the disk, was most likely unavailable. Once the cause is fixed, replay it with the versions of its flow: it runs again from its file, as a new message.",
   "detail.replays": "Replayed as",
   "detail.event.received": "Received.",
   "detail.event.duplicate": "Recorded as a duplicate: not processed.",

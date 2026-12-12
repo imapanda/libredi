@@ -1,0 +1,47 @@
+#!/bin/sh
+# Before an upgrade: lists what the version you upgrade to would refuse in the data of the one
+# that runs. Run it with the stack of the current version running and the code of the new version
+# checked out (docs/upgrades.md, "Running an upgrade"). Each file of scripts/upgrade-checks/ is a
+# query that reads only; a row it returns is something to fix before starting the new version.
+#
+#   scripts/check-upgrade.sh
+#
+# Exit status: 0 when no check found anything, 1 when one did, 2 when the database could not be
+# read. COMPOSE_PROJECT_NAME selects another stack, as for scripts/backup.sh.
+set -eu
+
+repo=$(cd "$(dirname "$0")/.." && pwd)
+
+compose() {
+  docker compose --file "$repo/compose.yaml" "$@"
+}
+
+compose exec -T postgres pg_isready --username=libredi --dbname=libredi >/dev/null 2>&1 || {
+  echo "check-upgrade: the database does not answer: is the stack running?" >&2
+  exit 2
+}
+
+found=0
+for check in "$repo"/scripts/upgrade-checks/*.sql; do
+  name=$(basename "$check" .sql)
+  # Read only, whatever the file says: a check never changes the database.
+  rows=$(compose exec -T -e PGOPTIONS="-c default_transaction_read_only=on" postgres \
+    psql --username=libredi --dbname=libredi --set=ON_ERROR_STOP=1 --quiet --tuples-only \
+    --no-align --field-separator=" | " <"$check") || {
+    echo "check-upgrade: the check $name failed" >&2
+    exit 2
+  }
+  if [ -n "$rows" ]; then
+    found=1
+    echo "$name: $(sed -n 's/^-- Title: //p' "$check")"
+    sed -n 's/^-- Columns: \(.*\)\.$/  \1/p' "$check"
+    # Values come from files (a sender of an interchange): no control character reaches the
+    # terminal.
+    printf '%s\n' "$rows" | tr -d '\000-\010\013-\037\177' | sed 's/^/  /'
+  fi
+done
+
+if [ "$found" -eq 0 ]; then
+  echo "check-upgrade: nothing to fix before the upgrade"
+fi
+exit "$found"

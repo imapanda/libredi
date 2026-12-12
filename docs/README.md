@@ -18,13 +18,14 @@
 | [Research: GitHub](research/github-setup.md) | GitHub features used by the project |
 | [Install](install.md) | Production on one Linux machine: requirements, the install script, DNS and HTTPS, a first partner, backups, upgrades, troubleshooting |
 | [Health dashboards](health-dashboards.md) | The Grafana dashboards, Prometheus alerts and scrape configuration of the repository, and the metrics they read |
+| [Monitoring and alerts](monitoring.md) | Prometheus, Alertmanager and node_exporter on the machine (`compose.monitoring.yaml`): the receivers, the dead man's switch, what tells you what |
 | [Upgrades and migrations](upgrades.md) | Policy: versions, supported upgrade paths, how to run an upgrade, and the rules changes follow (database migrations, contracts, configuration) |
 | [Backup and restore](backup.md) | Back up and restore the database of the stack and the archive, with the checks the scripts make |
 | [Development](development.md) | Build, test and run the repository: tooling, monorepo layout, images, Compose |
 | [Onboarding a partner](partner-onboarding.md) | From a partner's specification to a mapping that passes its tests, by hand or with an AI assistant, with the tools of today |
 | [Release checklist](release-checklist.md) | What a maintainer checks before and after merging a release: CI, alerts, upgrade notes, fresh installs on amd64 and arm64 |
 | [Validation errors](validation-errors.md) | The error model of the EDIFACT validator: what an issue tells you, and the catalogue of codes with what each means and what to do |
-| [Operations](operations.md) | For the person who runs the pilot: daily checks, health and logs, alerts, queues and dead letters, failed messages, backups, upgrades, certificates, tokens, master keys, the daily comparison with the provider |
+| [Operations](operations.md) | For the person who runs the pilot: daily checks, health and logs, alerts, queues and dead letters, failed messages, backups, upgrades, certificates, tokens, sealing keys, the daily comparison with the provider |
 | [Console](console.md) | The web console page by page: what each page is for, who sees it by role, and the usual actions |
 | [Troubleshooting](troubleshooting.md) | What to do when installing, checking a file, testing a mapping, the local MCP server or the Compose stack goes wrong, from what you see |
 | [Accessibility](accessibility.md) | What the automatic audit of the console checks on every change, and what a person checks before a release |

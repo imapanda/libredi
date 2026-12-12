@@ -36,6 +36,7 @@ flowchart LR
 | [`image-scan.yml`](../.github/workflows/image-scan.yml)       | weekly                         | Vulnerabilities in the published images       |
 | [`images.yml`](../.github/workflows/images.yml)               | images PRs, `main`, `v*` tags  | Images on amd64 and arm64, published to GHCR  |
 | [`install.yml`](../.github/workflows/install.yml)             | install PRs, weekly, on demand | `scripts/install.sh` on a fresh machine       |
+| [`bundle.yml`](../.github/workflows/bundle.yml)               | on demand, before a release    | The signed files of a release                 |
 | [`staedi-oracle.yml`](../.github/workflows/staedi-oracle.yml) | nightly, on demand             | The EDIFACT engine against StAEDI             |
 
 `ci.yml` runs these jobs in parallel:
@@ -109,6 +110,9 @@ the whole chain with fictitious data, about twelve minutes, too long for each pu
   folder, and its message is `delivered`.
 - **#115**: a despatch CSV from the ERP becomes a DESADV in the partner's folder, and the partner's
   CONTRL moves it to `acknowledged`.
+- **#452**: the two flows are created through the api; the flow of orders is promoted to
+  production, which runs its promoted mapping version only while test runs a new draft, and the
+  new version once it is promoted too (`e2e/promotion.sh`).
 - **The restore drill** (`E2E_DRILL`, on unless unticked by hand): an encrypted, signed backup,
   every volume destroyed, a restore, the same data row for row and the same archive byte for byte,
   then a new order and despatch through the restored stack ([backup](backup.md#the-restore-drill)).
@@ -174,6 +178,13 @@ version, and a tag whose commit is not on `main`, before anything is built.
    attestation**, and the image of each architecture a signed **SBOM attestation**, stored on GitHub
    and pushed to the registry. Only then do the tags that move (`edge`; `X.Y`, `X`, `latest`) point
    to the index, so they never name an image that is not signed and attested.
+
+GitHub Container Registry does not always serve a manifest right after it was pushed
+([#463](https://github.com/imapanda/libredi/issues/463)), so `publish-image.sh` tries every call to
+the registry again, six times over 45 seconds (each call at most 2 minutes), before the job fails,
+and waits for a tag it moved to point to the new index. Before it is signed, the index read back
+must hold, for each architecture, the very image that the build job pushed. `test-publish-image.sh`
+checks all of it with a stand-in for `docker`.
 
 The tags come from [`image-tags.sh`](../.github/scripts/image-tags.sh), tested by
 `test-image-tags.sh` in the same workflow:
@@ -243,10 +254,52 @@ token are readable by their owner only, and that no password or token of `.env` 
   images are built in the machine (about fifteen minutes). Not part of `CI result`.
 - **By hand with a version** (`vX.Y.Z`): that release, downloaded and run from its published
   images, as a user installs it; a step of the [release checklist](release-checklist.md).
+- **By hand with images** (`edge`, `sha-<commit>`): this commit's files with the published images
+  of that tag, to try the images of `main` on a fresh machine before a release.
+- **By hand with `upgrade_from`** (a tag of images): an upgrade test instead. It installs those
+  images, adds a partner, then runs `install.sh --upgrade` to the images of `images` (or to this
+  commit, built), and checks that the partner is still there, that a backup was taken, and that
+  the upgrade completed. The upgrade drill of [upgrades](upgrades.md) covers more data.
 
 The unit test of the script (`packages/service-kit/src/install.script.test.ts`, with stand-ins for
 `docker` and `curl`) runs in **Workspace** on every pull request: options, prerequisites, dry run,
 and the folders it refuses.
+
+### The files of a release
+
+A release carries the files that [`scripts/install.sh`](../scripts/install.sh) downloads, made
+and signed by [`bundle.yml`](../.github/workflows/bundle.yml) with
+[`bundle.sh`](../.github/scripts/bundle.sh):
+
+| File | What it is |
+| --- | --- |
+| `libredi-X.Y.Z.tar.gz` | The repository at the commit of the release (`git archive`): Compose files, Caddy files, scripts, examples, documentation |
+| `install.sh` | `scripts/install.sh` at that commit |
+| `SHA256SUMS` | The SHA-256 of both |
+| `SHA256SUMS.sigstore.json` | The signature of `SHA256SUMS`: cosign, keyless, by `bundle.yml` on `main` |
+
+Releases are **immutable once published**: no file can be added to one afterwards. So the files
+are made first, by hand (**Actions**, **Bundle**, *Run workflow* on `main`, with the version), at
+the commit the release will be tagged on, and attached when the release is created: `gh release
+create` uploads them to a draft and publishes it only then ([release checklist](release-checklist.md)).
+The run also signs a provenance attestation of the archive and of `install.sh`, and checks the
+signature and the checksums as `install.sh` does. Nothing is published by the workflow. Its job
+runs in the environment `release`: with required reviewers set there, a maintainer approves each
+run before it may sign, so that a write token alone cannot have a version signed.
+
+`install.sh` checks the archive against `SHA256SUMS` before it uses a file of it, and, when cosign
+is installed, `SHA256SUMS` against its signature, pinned to the identity of `bundle.yml` on `main`.
+To check them by hand:
+
+```sh
+cosign verify-blob --bundle SHA256SUMS.sigstore.json SHA256SUMS \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity https://github.com/imapanda/libredi/.github/workflows/bundle.yml@refs/heads/main \
+  --certificate-github-workflow-repository imapanda/libredi \
+  --certificate-github-workflow-trigger workflow_dispatch
+sha256sum --check SHA256SUMS
+gh attestation verify libredi-1.0.0.tar.gz --repo imapanda/libredi
+```
 
 ### DCO sign-off
 
