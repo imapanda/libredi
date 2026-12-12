@@ -16,6 +16,7 @@ import (
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/generated/api"
 	"github.com/imapanda/libredi/services/connectors/internal/intake"
+	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
 
 // form builds the multipart body SFTPGo's HTTP action sends.
@@ -198,6 +199,10 @@ func TestAPIIntakeClassifiesAnswers(t *testing.T) {
 		srv.Close()
 		if err == nil || errors.Is(err, ErrRejected) != rejected {
 			t.Errorf("status %d: got %v, rejected should be %v", status, err, rejected)
+		}
+		// Unavailable or asking to wait: the sweeper stops at it, without counting the file.
+		if _, stops := retry.AfterOf(err); stops == rejected {
+			t.Errorf("status %d: got %v, stopping the sweep should be %v", status, err, !rejected)
 		}
 	}
 }

@@ -6,35 +6,40 @@ that uses it ([#147](https://github.com/imapanda/libredi/issues/147)). The forma
 language, is [`contracts/secrets`](../../contracts/secrets/README.md).
 
 ```ts
-import { keyringFrom, open, seal } from "@libredi/secrets";
+import { keyringFrom, open, seal, sealKeyFrom } from "@libredi/secrets";
 
-const keyring = keyringFrom(process.env.LIBREDI_MASTER_KEYS); // "2026-12:<base64>,2026-06:<base64>"
-const context = `endpoint:${endpoint.id}:password`;
-const sealed = seal(keyring, context, password); // "lsec1.2026-12.…": this goes in the column
-const secret = open(keyring, context, sealed); // a Secret
+// The api: the public key only, "2026-12:<base64>". It seals and cannot open.
+const sealKey = sealKeyFrom(process.env.LIBREDI_SEAL_PUBLIC_KEY);
+const context = `endpoint:${environment}:${endpoint.id}:password`;
+const sealed = seal(sealKey, context, password); // "lsec2.2026-12.…": this goes in the column
+
+// Whoever holds the private keys (the Go connectors; here, tests) opens it.
+const secret = open(keyringFrom(privateKeys), context, sealed); // a Secret
 client.login(user, secret.reveal()); // String(secret), JSON and logs show "[secret]"
 ```
 
 | Function | Does |
 | --- | --- |
-| `keyringFrom(value)` | Reads `LIBREDI_MASTER_KEYS`; refuses malformed lists, keys that are not 32 bytes or not random, ids given twice, the same key under two ids |
-| `seal(keyring, context, secret)` | A new data key encrypts the secret, the current master key encrypts the data key; both bound to the context and the key id |
-| `open` / `openBytes` | The secret, as a `Secret` or as bytes |
-| `needsRewrap`, `rewrap` | Rotation: whether a value is under an old master key, and the value sealed again under the current one |
+| `sealKeyFrom(value)` | Reads `LIBREDI_SEAL_PUBLIC_KEY`, one `id:base64key`; refuses a key that is not 32 bytes or is all one byte |
+| `seal(sealKey, context, secret)` | A new ephemeral X25519 key, a key derived from the shared secret (HKDF-SHA256), AES-256-GCM bound to the context and the key id |
+| `keyringFrom(value)` | Reads private keys as `LIBREDI_SEAL_PRIVATE_KEYS` holds them: for tests and the vectors, never in the api |
+| `open` / `openBytes` | The secret, as a `Secret` or as bytes, with the private keys |
+| `sealKeyOf(keyring)`, `keyIdOf(sealed)` | The public key of the current private key; the key a value is sealed to |
 
-Every failure is a `SecretError`: `MALFORMED` (not a sealed value), `UNKNOWN_KEY` (sealed under a
-master key that is not in the keyring, named), `TAMPERED` (changed, or sealed for another
-context), `BAD_KEYRING`. No message contains a secret or a key.
+Every failure is a `SecretError`: `MALFORMED` (not a sealed value), `UNKNOWN_KEY` (sealed to a
+key that is not in the keyring, named), `TAMPERED` (changed, or sealed for another context),
+`BAD_KEYRING`. No message contains a secret or a key.
 
 ## Why this way
 
-- **Envelope encryption**: the master keys stay in the environment (or a secret manager that
-  fills it), never in the database or a backup of it. A database dump alone opens nothing.
-- **Bound to its place**: the context (table, row, field) is authenticated, so someone who can
-  write to the database cannot move a sealed password from one endpoint to another to have it sent
-  to a server they control.
-- **AES-256-GCM from `node:crypto`** (OpenSSL): no dependency, and the same primitive is in Go's
-  standard library for the connectors.
+- **Sealed to a public key**: the api, which receives the secrets, holds only the public key. A
+  flaw of the api, a dump or a backup does not open a stored value; only the connectors, which
+  connect with them, hold the private keys, in their environment.
+- **Bound to its place**: the context (environment, endpoint, field) is authenticated, so someone
+  who can write to the database cannot move a sealed password from one endpoint, field or
+  environment to another to have it sent to a server they control.
+- **X25519, HKDF-SHA256 and AES-256-GCM from `node:crypto`** (OpenSSL): no dependency, and the
+  same primitives are in Go's standard library for the connectors.
 - **`Secret`** hides itself from `console.log`, `JSON.stringify` and template strings; the value
   comes out only through `reveal()`, where it is used.
 
@@ -47,7 +52,8 @@ values, and rewrap them after a rotation (`connectors rewrap-secrets`), with the
 
 ## Tests
 
-Properties: any secret and context come back; the sealed value never contains the secret, and the
-same secret seals differently each time; any changed character is refused; another context is
-refused; rotation; the keyring's refusals; `Secret` in strings, JSON and `inspect`; and the test
-vectors of the contract, which the Go connectors will check too.
+Properties: any secret and context come back with the private key, never with the public one;
+the sealed value never contains the secret, and the same secret seals differently each time; any
+changed character is refused; another endpoint, field or environment is refused; low-order keys;
+the keys' refusals; `Secret` in strings, JSON and `inspect`; and the test vectors of the contract,
+sealed by this package and by the Go connectors, which check them too.

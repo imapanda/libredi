@@ -266,6 +266,31 @@ describe("the detail page of a message", () => {
     expect(await audit()).toEqual([]);
   });
 
+  it("explains a message whose processing stopped, and how to send it back", async () => {
+    const api = fakeApi();
+    const id = api.addMessage({ fileName: "stopped.edi", state: "failed" }, VALID);
+    api.histories.set(id, {
+      error: {
+        code: "PROCESSING_STOPPED",
+        message:
+          "Processing stopped while running the mappings after 16 attempt(s): TypeError: fetch failed. Once the cause is fixed, replay the message.",
+        issues: [],
+        issueCount: null,
+      },
+    });
+    const history = createMemoryHistory({ initialEntries: [`/messages/${id}`] });
+    render(<App baseUrl="/api" fetch={api.fetch} history={history} language="en" />);
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("API token"), api.add("ops", "operator"));
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+    const failure = await screen.findByRole("region", { name: "Why it failed" });
+    expect(within(failure).getByText(/^The worker gave up on this message/)).toBeTruthy();
+    // No position to show: nothing to see in the file.
+    expect(within(failure).queryByRole("button", { name: "See where in the file" })).toBeNull();
+    expect(screen.getByRole("region", { name: "Replay" })).toBeTruthy();
+    expect(await audit()).toEqual([]);
+  });
+
   it("waits for the worker on a message it has not processed", async () => {
     const api = fakeApi();
     const id = api.addMessage({ fileName: "new.edi" }, VALID);
