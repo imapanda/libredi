@@ -304,6 +304,11 @@ services:
       SFTPGO_DATA_PROVIDER__SSLMODE: "0" # internal network only
       SFTPGO_DATA_PROVIDER__CREATE_DEFAULT_ADMIN: "false"
       SFTPGO_HTTPD__BINDINGS__0__ENABLE_WEB_CLIENT: "false"
+      # Atomic uploads: a file is written under a hidden temporary name and renamed into the
+      # partner's folder once complete, and removed if the upload fails. SFTPGo's default (0) writes
+      # in place, so the sweeper of the connectors (#421) could take a stalled or broken upload
+      # for a whole file and record it cut short.
+      SFTPGO_COMMON__UPLOAD_MODE: "1"
     volumes:
       # Host keys, generated on first start: partners pin them, so they must survive restarts.
       - sftpgo-keys:/var/lib/sftpgo
