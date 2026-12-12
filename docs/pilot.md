@@ -199,8 +199,8 @@ Every day, two copies come to the pilot machine, by whatever the provider and th
 export, a copy of their archive folders, `rsync` over SSH from a machine that receives them):
 
 - **What the partners sent the provider**, each file as received, into `inbound/<partner>/`.
-  Libredi takes them up within two minutes (a file is taken once its size holds between two
-  scans) and processes them as it would in production. Copy each file once: a file Libredi
+  Libredi takes them up in about two minutes (a file is taken once its size holds between two
+  scans, one a minute) and processes them as it would in production. Copy each file once: a file Libredi
   already has is recognized by its content and gives no second message.
 - **What the provider delivered to the ERP**, into `theirs/<flow>/<date>/`, one folder per day
   (`2030-10-15`). The files that Libredi delivers go into `ours/<flow>/` by themselves.
@@ -333,8 +333,8 @@ In `/srv/pilot`, after [The machine](#the-machine) (with the folders `inbound/re
    cp cli/examples/flows/orders-to-csv/fixtures/po-0100.orders.csv theirs/orders/$day/
    ```
 
-   Within two minutes the order moves to `inbound/retail/done/`, its message is `delivered` in
-   the console, and Libredi's CSV is in `ours/orders/`.
+   In about two minutes the order moves to `inbound/retail/done/`, its message is `delivered`
+   in the console, and Libredi's CSV is in `ours/orders/`.
 5. **The comparison**, with this `pilot.yaml`; Libredi's file is dated yesterday, as if it had
    come then:
 
