@@ -3572,7 +3572,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           },
           "mappingVersions": {
             "type": "array",
-            "description": "The mapping versions the move ran with.",
+            "description": "The mapping versions the move ran with, `name vN` in the order they ran.",
             "items": {
               "type": "string"
             }
@@ -3718,6 +3718,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "required": [
           "version",
           "createdAt",
+          "mappingVersions",
           "files"
         ],
         "additionalProperties": false,
@@ -3729,6 +3730,13 @@ export const openapi: { readonly [key: string]: unknown } = {
           "createdAt": {
             "type": "string",
             "format": "date-time"
+          },
+          "mappingVersions": {
+            "type": "array",
+            "description": "The mapping versions that gave it, `name vN`, in the order they ran.",
+            "items": {
+              "type": "string"
+            }
           },
           "files": {
             "type": "array",
@@ -3774,6 +3782,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "type": "object",
         "description": "What happened to a message since it was received.",
         "required": [
+          "flow",
           "error",
           "transitions",
           "transitionsTruncated",
@@ -3783,6 +3792,26 @@ export const openapi: { readonly [key: string]: unknown } = {
         ],
         "additionalProperties": false,
         "properties": {
+          "flow": {
+            "description": "The flow the message belongs to, by its name, when it has one.",
+            "type": [
+              "object",
+              "null"
+            ],
+            "required": [
+              "id",
+              "name"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            }
+          },
           "error": {
             "description": "Why the message failed, in plain language, while it is failed.",
             "type": [

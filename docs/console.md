@@ -79,9 +79,9 @@ Everyone sees it.
 
 Everyone sees it; a token sees only the messages of its environments (#122).
 
-- **The facts**: its id, environment, direction, partner, state, size and SHA-256. A duplicate
-  links to its original, a replay to the message it repeats, and a replayed message to each of
-  its replays, with their state.
+- **The facts**: its id, environment, direction, partner, the flow that processed it (by name),
+  state, size and SHA-256. A duplicate links to its original, a replay to the message it repeats,
+  and a replayed message to each of its replays, with their state.
 - **Why it failed**: the error the worker recorded, in plain language, with its code. When the
   file failed validation, *See where in the file* opens the file at its problems.
 - **Replay** (#370): a failed, delivered or acknowledged message is replayed as a new message
@@ -114,8 +114,8 @@ Four tabs follow; the arrow keys, Home and End move between them.
   document the mappings gave; outbound, the canonical document read from the ERP file and the
   EDIFACT message the mappings wrote. A form a step did not make says so. A document is loaded
   when opened.
-- **Outputs**: each run of the mappings, with its files, their size and when each was
-  delivered; *Show* displays a file as text, *Download* saves it.
+- **Outputs**: each run of the mappings, with the mapping versions that gave it (`name vN`), its
+  files, their size and when each was delivered; *Show* displays a file as text, *Download* saves it.
 
 The api gives what the page shows: `GET /messages/{id}/history` and, for one document or output
 file of the message, `GET /messages/{id}/files/{sha256}`.

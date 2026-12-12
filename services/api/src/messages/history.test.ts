@@ -101,10 +101,12 @@ async function setup() {
         canonical: { sha256: canonical.sha256, size: canonical.size },
       },
     ],
+    flow: { id: "7", name: "Orders from the retailer" },
     outputs: [
       {
         version: 1,
         createdAt: new Date("2030-10-15T08:00:03Z"),
+        mappingVersions: ["orders in v2"],
         files: [
           {
             fileName: `orders-${ORIGINAL}.csv`,
@@ -129,6 +131,7 @@ describe("the history of a message", () => {
     const response = await get(`/messages/${ORIGINAL}/history`);
     expect(response.statusCode).toBe(200);
     expect(response.json()).toEqual({
+      flow: { id: "7", name: "Orders from the retailer" },
       error: {
         code: "MISSING_SEGMENT",
         message: "Segment BGM is missing (and 1 more)",
@@ -182,6 +185,7 @@ describe("the history of a message", () => {
         {
           version: 1,
           createdAt: "2030-10-15T08:00:03.000Z",
+          mappingVersions: ["orders in v2"],
           files: [
             {
               fileName: `orders-${ORIGINAL}.csv`,
@@ -201,6 +205,7 @@ describe("the history of a message", () => {
     const response = await get(`/messages/${REPLAY}/history`);
     expect(response.statusCode).toBe(200);
     expect(response.json()).toEqual({
+      flow: null,
       error: null,
       transitions: [],
       transitionsTruncated: false,
