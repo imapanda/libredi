@@ -99,16 +99,6 @@ const toMessage = (row: MessageRow): StoredMessage => ({
     : { error: { code: row.error_code, message: row.error_message } }),
 });
 
-/**
- * The mapping versions of an array of ids of api.mapping_versions, as `name vN` in the order of
- * the array; an id the configuration no longer has keeps its number. NULL for a NULL array.
- */
-const VERSION_LABELS = (ids: string) => `(
-  SELECT array_agg(coalesce(mp.name || ' v' || v.version, u.id::text) ORDER BY u.ord)
-  FROM unnest(${ids}) WITH ORDINALITY AS u(id, ord)
-  LEFT JOIN api.mapping_versions v ON v.id = u.id
-  LEFT JOIN api.mappings mp ON mp.id = v.mapping_id)`;
-
 /** A LIKE pattern that matches `text` literally, anywhere. */
 const containing = (text: string) =>
   `%${text.replaceAll("\\", "\\\\").replaceAll("%", "\\%").replaceAll("_", "\\_")}%`;
@@ -410,11 +400,9 @@ export class PgMessageRepository implements MessageRepository {
    */
   async history(id: string): Promise<MessageHistory | undefined> {
     const [message] = (
-      await this.#pool.query<{ error: unknown; flow_id: string | null; flow_name: string | null }>(
-        `SELECT m.error, f.id::text AS flow_id, f.name AS flow_name
-          FROM api.messages m LEFT JOIN api.flows f ON f.id = m.flow_id WHERE m.id = $1`,
-        [id],
-      )
+      await this.#pool.query<{ error: unknown }>("SELECT error FROM api.messages WHERE id = $1", [
+        id,
+      ])
     ).rows;
     if (message === undefined) return undefined;
     const transitions = (
@@ -427,9 +415,9 @@ export class PgMessageRepository implements MessageRepository {
         mapping_version_ids: string[] | null;
         detail: unknown;
       }>(
-        `SELECT t.from_state, t.to_state, t.at, t.component, t.flow_id::text AS flow_id,
-            ${VERSION_LABELS("t.mapping_version_ids")} AS mapping_version_ids, t.detail
-          FROM api.transitions t WHERE t.message_id = $1 ORDER BY t.id LIMIT $2`,
+        `SELECT from_state, to_state, at, component, flow_id::text AS flow_id,
+            mapping_version_ids::text[] AS mapping_version_ids, detail
+          FROM api.transitions WHERE message_id = $1 ORDER BY id LIMIT $2`,
         [id, HISTORY_LIMITS.transitions + 1],
       )
     ).rows;
@@ -458,14 +446,12 @@ export class PgMessageRepository implements MessageRepository {
       await this.#pool.query<{
         version: number;
         created_at: Date;
-        mapping_versions: string[] | null;
         file_name: string;
         sha256: string;
         size: string;
         delivered_at: Date | null;
       }>(
-        `SELECT o.version, o.created_at, ${VERSION_LABELS("o.mapping_version_ids")} AS mapping_versions,
-            f.file_name, encode(f.sha256, 'hex') AS sha256,
+        `SELECT o.version, o.created_at, f.file_name, encode(f.sha256, 'hex') AS sha256,
             a.size::text AS size, f.delivered_at
           FROM api.outputs o
           JOIN api.output_files f ON f.output_id = o.id
@@ -485,12 +471,7 @@ export class PgMessageRepository implements MessageRepository {
     for (const file of files) {
       let output = outputs.at(-1);
       if (output?.version !== file.version) {
-        output = {
-          version: file.version,
-          createdAt: new Date(file.created_at),
-          mappingVersions: file.mapping_versions ?? [],
-          files: [],
-        };
+        output = { version: file.version, createdAt: new Date(file.created_at), files: [] };
         outputs.push(output);
       }
       (output.files as StoredOutput["files"][number][]).push({
@@ -503,10 +484,6 @@ export class PgMessageRepository implements MessageRepository {
     const archived = (sha256: string | null, size: string | null) =>
       sha256 === null ? null : { sha256, size: Number(size ?? 0) };
     return {
-      flow:
-        message.flow_id === null || message.flow_name === null
-          ? null
-          : { id: message.flow_id, name: message.flow_name },
       error: storedError(message.error),
       transitions: transitions.slice(0, HISTORY_LIMITS.transitions).map((row) => {
         const detail = jsonObject(row.detail);

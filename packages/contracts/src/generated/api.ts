@@ -856,7 +856,7 @@ export interface MessageTransition {
   component: string;
   flowId: string | null;
   /**
-   * The mapping versions the move ran with, `name vN` in the order they ran.
+   * The mapping versions the move ran with.
    */
   mappingVersions: string[];
   /**
@@ -911,10 +911,6 @@ export interface MessageOutputFile {
 export interface MessageOutput {
   version: number;
   createdAt: string;
-  /**
-   * The mapping versions that gave it, `name vN`, in the order they ran.
-   */
-  mappingVersions: string[];
   files: MessageOutputFile[];
 }
 /**
@@ -937,13 +933,6 @@ export interface MessageReplayLink {
  * What happened to a message since it was received.
  */
 export interface MessageHistory {
-  /**
-   * The flow the message belongs to, by its name, when it has one.
-   */
-  flow: {
-    id: string;
-    name: string;
-  } | null;
   /**
    * Why the message failed, in plain language, while it is failed.
    */

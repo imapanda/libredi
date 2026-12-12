@@ -33,7 +33,6 @@ async function open(direction: "inbound" | "outbound" = "inbound") {
     receivedAt: "2030-10-16T09:00:00.000Z",
   });
   api.histories.set(id, {
-    flow: { id: "7", name: "Orders from the retailer" },
     error: {
       code: "UNKNOWN_CODE",
       message: "Code 999 is not in the code list of element 1001 (and 1 more)",
@@ -86,7 +85,6 @@ async function open(direction: "inbound" | "outbound" = "inbound") {
       {
         version: 1,
         createdAt: "2030-10-15T08:00:03.000Z",
-        mappingVersions: ["orders in v2"],
         files: [
           {
             fileName: "orders-1.csv",
@@ -128,10 +126,6 @@ describe("the detail page of a message", () => {
       `Replayed as a new message: ${replay} (Delivered)`,
     ]);
     expect(within(panel).getByText("Mapping versions: orders-in@2.")).toBeTruthy();
-    // The flow that processed it, by its name.
-    const flow = screen.getByText("Flow");
-    expect(flow.tagName).toBe("DT");
-    expect(flow.nextElementSibling?.textContent).toBe("Orders from the retailer");
     expect(
       within(panel).getByText("Code 999 is not in the code list (and 1 more)", { exact: false }),
     ).toBeTruthy();
@@ -247,10 +241,6 @@ describe("the detail page of a message", () => {
     URL.revokeObjectURL = vi.fn();
     await user.click(screen.getByRole("tab", { name: "Outputs" }));
     const table = screen.getByRole("table", { name: /^Output 1, written on/ });
-    // The versions of the mappings that gave it (#478 records them).
-    expect(table.querySelector("caption")?.textContent).toContain(
-      "(mapping versions: orders in v2)",
-    );
     const rows = within(table).getAllByRole("row");
     expect(rows[1]?.textContent).toContain("orders-1.csv");
     expect(within(rows[1] as HTMLElement).getByText(/2030/)).toBeTruthy();

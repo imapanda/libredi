@@ -108,12 +108,6 @@ export function OutputsPanel({ messageId, history }: { messageId: string; histor
               version: String(output.version),
               date: dates.format(new Date(output.createdAt)),
             })}
-            {output.mappingVersions.length > 0 && (
-              <span className="hint">
-                {" "}
-                {dt("detail.outputs.versions", { versions: output.mappingVersions.join(", ") })}
-              </span>
-            )}
           </caption>
           <thead>
             <tr>

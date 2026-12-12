@@ -21,7 +21,6 @@ export const detailEn = {
   "detail.failure.stopped":
     "The worker gave up on this message after its retries: a service it needs, or the disk, was most likely unavailable. Once the cause is fixed, replay it with the versions of its flow: it runs again from its file, as a new message.",
   "detail.replays": "Replayed as",
-  "detail.flow": "Flow",
   "detail.event.received": "Received.",
   "detail.event.duplicate": "Recorded as a duplicate: not processed.",
   "detail.event.from": "from {state}",
@@ -53,7 +52,6 @@ export const detailEn = {
   "detail.download": "Download {name}",
   "detail.outputs.none": "No output yet: files appear once the mappings have run.",
   "detail.outputs.heading": "Output {version}, written on {date}",
-  "detail.outputs.versions": "(mapping versions: {versions})",
   "detail.outputs.file": "File",
   "detail.outputs.size": "Size",
   "detail.outputs.delivered": "Delivered",

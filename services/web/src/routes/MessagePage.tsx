@@ -241,12 +241,6 @@ function MessageDetail({ id }: { id: string }) {
         <dd>{t(`flows.direction.${m.direction}`)}</dd>
         <dt>{t("messages.column.partner")}</dt>
         <dd>{m.partnerId ?? t("messages.noPartner")}</dd>
-        {history.data?.flow != null && (
-          <>
-            <dt>{dt("detail.flow")}</dt>
-            <dd>{history.data.flow.name}</dd>
-          </>
-        )}
         <dt>{t("messages.column.state")}</dt>
         <dd>{t(`state.${m.state}`)}</dd>
         {m.duplicateOf !== null && (

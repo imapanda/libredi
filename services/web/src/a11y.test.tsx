@@ -190,7 +190,6 @@ describe.each(Object.keys(LANGUAGES) as Language[])("accessibility, %s", (langua
         {
           version: 1,
           createdAt: "2030-10-15T08:00:03.000Z",
-          mappingVersions: ["orders in v2"],
           files: [{ fileName: "orders-1.csv", ...output, deliveredAt: "2030-10-15T08:00:04.000Z" }],
         },
       ],

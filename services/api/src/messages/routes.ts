@@ -61,11 +61,9 @@ export function historyView(history: History): z.input<typeof MessageHistory> {
     })),
     transitionsTruncated: history.transitionsTruncated,
     documents: history.documents.map((document) => ({ ...document })),
-    flow: history.flow === null ? null : { ...history.flow },
     outputs: history.outputs.map((output) => ({
       version: output.version,
       createdAt: output.createdAt.toISOString(),
-      mappingVersions: [...output.mappingVersions],
       files: output.files.map((file) => ({
         ...file,
         deliveredAt: file.deliveredAt?.toISOString() ?? null,

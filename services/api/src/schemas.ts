@@ -196,8 +196,6 @@ export const MessageOutputFile = z.strictObject({
 export const MessageOutput = z.strictObject({
   version: z.int().min(1),
   createdAt: DateTime,
-  /** The mapping versions that gave it, `name vN`, in the order they ran. */
-  mappingVersions: z.array(z.string()),
   files: z.array(MessageOutputFile),
 });
 
@@ -208,8 +206,6 @@ export const MessageReplayLink = z.strictObject({
 });
 
 export const MessageHistory = z.strictObject({
-  /** The flow the message belongs to, by its name, when it has one. */
-  flow: z.strictObject({ id: z.string(), name: z.string() }).nullable(),
   error: MessageError.nullable(),
   transitions: z.array(MessageTransition),
   transitionsTruncated: z.boolean(),

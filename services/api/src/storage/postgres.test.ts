@@ -288,41 +288,6 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
       });
     });
 
-    it("names the mapping versions a move and an output ran with, from their ids (#478)", async () => {
-      const messages = new PgMessageRepository(api);
-      const value = message({ endpointId: await endpointId("partner-drop") });
-      await messages.insert(value);
-      const mapping = String(
-        (await owner.query("INSERT INTO api.mappings (name) VALUES ('orders labels') RETURNING id"))
-          .rows[0].id,
-      );
-      const version = String(
-        (
-          await owner.query(
-            "INSERT INTO api.mapping_versions (mapping_id, version, document, sha256) VALUES ($1, 3, '{}', $2) RETURNING id",
-            [mapping, Buffer.alloc(32, 1)],
-          )
-        ).rows[0].id,
-      );
-      // As #478's worker records them: ids of api.mapping_versions, one of them unknown.
-      await owner.query(
-        "SELECT api.record_transition($1, 'received', 'parsed', 'worker', NULL, NULL, $2::bigint[])",
-        [value.id, [version, "999999"]],
-      );
-      await owner.query(
-        "INSERT INTO api.archive_objects (sha256, size) VALUES (decode($1, 'hex'), 5) ON CONFLICT DO NOTHING",
-        [hex("labels")],
-      );
-      await owner.query("SELECT * FROM api.record_output($1, $2::bigint[], $3::jsonb)", [
-        value.id,
-        [version],
-        JSON.stringify([{ sha256: hex("labels"), fileName: "orders.csv" }]),
-      ]);
-      const history = await messages.history(value.id);
-      expect(history?.transitions[0]?.mappingVersions).toEqual(["orders labels v3", "999999"]);
-      expect(history?.outputs[0]?.mappingVersions).toEqual(["orders labels v3"]);
-    });
-
     it("names the flow of a message, for a replay with its versions (#439)", async () => {
       const messages = new PgMessageRepository(api);
       const withFlow = message({ endpointId: await endpointId("partner-drop") });
@@ -452,13 +417,10 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
           canonical: { sha256: hex("canonical"), size: 20 },
         },
       ]);
-      expect(history?.flow).toEqual({ id: flow, name: "orders" });
       expect(history?.outputs).toEqual([
         {
           version: 1,
           createdAt: expect.any(Date),
-          // The worker of this test records no version ids with the output (#478 does).
-          mappingVersions: [],
           files: [{ fileName: "orders.csv", sha256: hex("csv"), size: 5, deliveredAt: at(4) }],
         },
       ]);

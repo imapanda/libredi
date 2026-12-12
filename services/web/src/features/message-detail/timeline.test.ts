@@ -23,7 +23,6 @@ const message: Message = {
 };
 
 const empty: History = {
-  flow: null,
   error: null,
   transitions: [],
   transitionsTruncated: false,
@@ -57,7 +56,6 @@ describe("the timeline of a message", () => {
         {
           version: 1,
           createdAt: "2030-10-15T08:00:02.000Z",
-          mappingVersions: ["orders in v2"],
           files: [
             {
               fileName: "orders.csv",

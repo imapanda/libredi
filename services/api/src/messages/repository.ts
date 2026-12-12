@@ -194,8 +194,6 @@ export interface StoredDocument {
 export interface StoredOutput {
   readonly version: number;
   readonly createdAt: Date;
-  /** The mapping versions that gave it, `name vN`, in the order they ran. */
-  readonly mappingVersions: readonly string[];
   readonly files: readonly {
     readonly fileName: string;
     readonly sha256: string;
@@ -205,8 +203,6 @@ export interface StoredOutput {
 }
 
 export interface MessageHistory {
-  /** The flow the message belongs to, when it has one. */
-  readonly flow: { readonly id: string; readonly name: string } | null;
   readonly error: {
     readonly code: string;
     readonly message: string;
@@ -372,7 +368,6 @@ export class MemoryMessageRepository implements MessageRepository {
     const recorded = this.#histories.get(id) ?? {};
     const transitions = recorded.transitions ?? [];
     return {
-      flow: recorded.flow ?? null,
       error: recorded.error ?? null,
       transitions: transitions.slice(0, HISTORY_LIMITS.transitions),
       transitionsTruncated: transitions.length > HISTORY_LIMITS.transitions,

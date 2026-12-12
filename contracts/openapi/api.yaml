@@ -2262,7 +2262,7 @@ components:
           type: [string, "null"]
         mappingVersions:
           type: array
-          description: The mapping versions the move ran with, `name vN` in the order they ran.
+          description: The mapping versions the move ran with.
           items:
             type: string
         error:
@@ -2338,7 +2338,7 @@ components:
     MessageOutput:
       type: object
       description: The files a run of the mappings of a message gave.
-      required: [version, createdAt, mappingVersions, files]
+      required: [version, createdAt, files]
       additionalProperties: false
       properties:
         version:
@@ -2347,11 +2347,6 @@ components:
         createdAt:
           type: string
           format: date-time
-        mappingVersions:
-          type: array
-          description: The mapping versions that gave it, `name vN`, in the order they ran.
-          items:
-            type: string
         files:
           type: array
           items:
@@ -2373,19 +2368,9 @@ components:
     MessageHistory:
       type: object
       description: What happened to a message since it was received.
-      required: [flow, error, transitions, transitionsTruncated, documents, outputs, replays]
+      required: [error, transitions, transitionsTruncated, documents, outputs, replays]
       additionalProperties: false
       properties:
-        flow:
-          description: The flow the message belongs to, by its name, when it has one.
-          type: [object, "null"]
-          required: [id, name]
-          additionalProperties: false
-          properties:
-            id:
-              type: string
-            name:
-              type: string
         error:
           description: Why the message failed, in plain language, while it is failed.
           type: [object, "null"]

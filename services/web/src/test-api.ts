@@ -249,7 +249,6 @@ export function fakeApi() {
       const recorded = histories.get(found.id) ?? {};
       if (messageRoute[2] === "/history") {
         return json(200, {
-          flow: null,
           error: null,
           transitions: [],
           transitionsTruncated: false,
