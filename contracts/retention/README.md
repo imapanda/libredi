@@ -45,4 +45,7 @@ counted on the calendar in UTC from the moment the file was archived.
   `orderResponse`, `DESADV` and `856` `despatchAdvice`, `INVOIC` and `810` `invoice`), the longest
   when it has several. A message past its retention goes from the database with its history, and
   its files go when no other message refers to them. A message on legal hold
-  (`api.messages.legal_hold`) stays. The audit log stays.
+  (`api.messages.legal_hold`) stays, and so does one still in progress; a failed or delivered one
+  goes 30 days after its retention. The audit log stays.
+- **A floor in the database**: a retention under a day is refused, and under a year in a
+  production environment, whatever the policy says.

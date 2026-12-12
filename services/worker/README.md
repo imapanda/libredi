@@ -56,20 +56,28 @@ interrupted writes left in the archive's `tmp/`.
 
 ## Retention (#456)
 
-`retention.sweep`, one per environment every hour (migration `0021`), applies the policy of
-`LIBREDI_RETENTION_FILE` (`src/runtime/retention.ts`), one sweep at a time per environment (an
-advisory lock):
+`retention.sweep`, one per environment every hour on its own queue `worker_retention` (migration
+`0021`), applies the policy of `LIBREDI_RETENTION_FILE` (`src/runtime/retention.ts`), one sweep at
+a time per environment (an advisory lock), each job one short transaction:
 
 - **Dry run** (`LIBREDI_RETENTION_APPLY=off`, the default): `api.worker_retention_report` counts
   the messages past their retention and the oldest; the sweep logs them, and removes nothing.
-- **Applied**: first, the files that left the database at least an hour ago go from the archive
-  with `applyRetention` of [`@libredi/archive`](../../packages/archive/README.md), by batches of
-  100 that `api.worker_archive_removals_due` checks just before (a file that something refers to
-  again stays). Then `api.worker_retention_apply` removes up to 10,000 messages past their
-  retention, oldest first, with what hangs on them, keeps an original while a duplicate of it
-  stays, removes the rows of `api.archive_objects` that nothing refers to any more and plans their
-  files in `worker.archive_removals`, and writes one entry in the audit log. The database counts on
-  its own clock and refuses a retention under a day, whatever the worker passes.
+- **Applied**: first, up to 1,000 files that left the database at least an hour ago go from the
+  archive with `applyRetention` of [`@libredi/archive`](../../packages/archive/README.md), by
+  batches of 100 that `api.worker_archive_removals_due` locks and checks first (a file that
+  something refers to again stays). Then `api.worker_retention_apply` removes up to 1,000 messages
+  past their retention and done with (none in progress; a failed or delivered one 30 days later),
+  oldest first, with what hangs on them, keeps an original while a duplicate of it stays, removes
+  the rows of `api.archive_objects` that nothing refers to any more and plans their files in
+  `worker.archive_removals`, and writes one entry in the audit log. While more is due, the job
+  sends a follow-up (up to 100 an hour). The database counts on its own clock and refuses a
+  retention under a day, under a year in production, whatever the worker passes.
+
+A row of `api.archive_objects` recorded again cancels the removal of its file, and is refused
+while the worker removes it, so the writer's retry stores the bytes again. Each job of the
+pipeline also stores again, before it commits, the files it stored or read if they are no longer
+there (`src/pipeline/archive-guard.ts`), as the api's intake does in its transaction. A file the
+worker cannot remove is put off an hour.
 
 A policy is written by document type (`invoice`); the database knows message types (`INVOIC`):
 `MESSAGE_TYPES` maps one to the other, for EDIFACT and X12. A message's retention counts from when
@@ -83,7 +91,11 @@ file they share), a recent order, an invoice and an order holding an invoice (a 
 legal hold, the file a recent message shares, and two originals with a recent duplicate (of the
 message, of its interchange) stay; the files leave the archive an hour later, not before, except
 one stored again meanwhile; the originals go with their duplicates; a retention under a day is
-refused, and the worker cannot plan a file itself.
+refused, and the worker cannot plan a file itself. Then: messages in progress stay, a failed or
+delivered one goes 30 days after its retention; a file another environment's message refers to
+stays; bytes recorded again cancel their removal, and are refused while it runs; a legal hold set
+and lifted gives two audit entries; a full job sends a follow-up; production refuses less than a
+year. `src/pipeline/archive-guard.test.ts` checks the guard of a job's files.
 
 ## The pipeline of an inbound message
 

@@ -8,14 +8,15 @@ import {
   type RetentionPolicy,
   type RetentionResult,
 } from "@libredi/archive";
-import type { Job, SqlClient } from "@libredi/queue";
+import { type Job, type SqlClient, sendJob } from "@libredi/queue";
+import { RETENTION_QUEUE, retentionJobs } from "../pipeline/jobs.ts";
 
 /*
  * Retention (#456): the policy of contracts/retention, applied by the worker to each environment
- * every hour (`retention.sweep`, a job of worker.schedules, migration 0021). A message past its
- * retention goes from the database with what hangs on it, and its files go from the archive once
- * no message refers to them. It is a dry run until LIBREDI_RETENTION_APPLY=on: the sweep then
- * only reports what is past its retention.
+ * every hour (`retention.sweep`, a job of worker.schedules on the queue worker_retention,
+ * migration 0021). A message past its retention and done with goes from the database with what
+ * hangs on it, and its files go from the archive once no message refers to them. It is a dry run
+ * until LIBREDI_RETENTION_APPLY=on: the sweep then only reports what is past its retention.
  */
 
 export type Log = (entry: Record<string, unknown>) => void;
@@ -31,10 +32,13 @@ export const MESSAGE_TYPES: Readonly<Record<string, readonly string[]>> = {
   invoice: ["INVOIC", "810"],
 };
 
-/** Messages a sweep removes at most; the others wait for the next hour. */
-export const SWEEP_MESSAGES = 10_000;
-/** Files a sweep removes from the archive at most. */
-export const SWEEP_FILES = 10_000;
+/**
+ * Messages a job removes at most, and files: a job is one transaction, kept short. While more is
+ * due, the job sends a follow-up, up to FOLLOW_UPS an hour per environment.
+ */
+export const SWEEP_MESSAGES = 1_000;
+export const SWEEP_FILES = 1_000;
+export const FOLLOW_UPS = 100;
 /** A dry run counts the messages past their retention up to this. */
 export const REPORT_CAP = 100_000;
 /**
@@ -119,6 +123,8 @@ export interface RetentionSweepOptions {
   /** The archive the files go from. */
   readonly archive: RemovableArchive;
   readonly log: Log;
+  /** Messages and files a job removes at most (SWEEP_MESSAGES, SWEEP_FILES). */
+  readonly perJob?: number;
 }
 
 /** The files of one batch: checked by the database, then removed at once. */
@@ -127,7 +133,8 @@ const FILES_PER_BATCH = 100;
 /**
  * The handler of `retention.sweep` for the job's environment, in the job's transaction. One sweep
  * per environment at a time (an advisory lock of the transaction): a sweep that finds another still
- * running leaves it the work. The clock is the database's.
+ * running leaves it the work. The clock is the database's. While more is due than a job removes,
+ * it sends a follow-up in its transaction, up to FOLLOW_UPS after the scheduled one.
  *
  * - Dry run: logs how many messages are past their retention, and the oldest; removes nothing.
  * - Applied: first removes from the archive the files that left the database at least an hour
@@ -187,11 +194,13 @@ export function createRetentionSweep(options: RetentionSweepOptions) {
     }
 
     const files: RetentionResult = { dryRun: false, removed: 0, missing: 0, failed: [] };
+    const perJob = options.perJob ?? SWEEP_MESSAGES;
     let after = "";
-    for (let read = 0; read < SWEEP_FILES; ) {
+    let read = 0;
+    while (read < Math.min(perJob, SWEEP_FILES)) {
       const { rows: batch } = await client.query<{ file: string; keep: boolean }>(
         "SELECT file, keep FROM api.worker_archive_removals_due($1, $2, $3)",
-        [environment, after, FILES_PER_BATCH],
+        [environment, after, Math.min(FILES_PER_BATCH, perJob - read)],
       );
       if (batch.length === 0) break;
       read += batch.length;
@@ -216,13 +225,36 @@ export function createRetentionSweep(options: RetentionSweepOptions) {
       if (done.length > 0) {
         await client.query("DELETE FROM worker.archive_removals WHERE sha256 = ANY($1)", [done]);
       }
+      // A file that could not go is tried again an hour later, behind the others.
+      if (failed.size > 0) {
+        await client.query(
+          "UPDATE worker.archive_removals SET planned_at = now() WHERE sha256 = ANY($1)",
+          [[...failed]],
+        );
+      }
     }
 
     const { rows } = await client.query<{ messages: number; files: number; kept: number }>(
       "SELECT * FROM api.worker_retention_apply($1, $2, $3, $4, $5)",
-      [...policyArguments, SWEEP_MESSAGES],
+      [...policyArguments, Math.min(perJob, SWEEP_MESSAGES)],
     );
     const applied = rows[0] ?? { messages: 0, files: 0, kept: 0 };
+    // More is due when a part was full of what could go: the next job takes it, in a transaction
+    // of its own. Messages that stayed (for a duplicate, or moved meanwhile) start no follow-up.
+    const continuation = Number(job.payload["continuation"] ?? 0);
+    const more =
+      (applied.messages > 0 &&
+        applied.messages + applied.kept >= Math.min(perJob, SWEEP_MESSAGES)) ||
+      read >= Math.min(perJob, SWEEP_FILES);
+    if (more && continuation < FOLLOW_UPS) {
+      await sendJob(client, retentionJobs, RETENTION_QUEUE, {
+        type: "retention.sweep",
+        version: 1,
+        environment,
+        enqueuedAt: new Date().toISOString(),
+        payload: { continuation: continuation + 1 },
+      });
+    }
     if (applied.messages > 0 || files.removed > 0 || files.missing > 0 || files.failed.length > 0) {
       options.log({
         level: files.failed.length > 0 ? "warn" : "info",
@@ -238,7 +270,7 @@ export function createRetentionSweep(options: RetentionSweepOptions) {
           sha256: failure.sha256,
           error: failure.error.slice(0, 200),
         })),
-        ...(applied.messages + applied.kept >= SWEEP_MESSAGES ? { more: true } : {}),
+        ...(more ? { more: true, continuation } : {}),
       });
     }
   };

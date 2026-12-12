@@ -5,6 +5,7 @@ import {
   DEFAULT_RETENTION,
   loadRetentionPolicy,
   MemoryArchive,
+  type RemovableArchive,
   RetentionPolicyError,
 } from "@libredi/archive";
 import { migrate } from "@libredi/db";
@@ -124,7 +125,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the retention sweep on PostgreSQL", (
     [orders, invoices] = (
       await owner.query(
         `INSERT INTO api.flows (environment_id, partner_id, name, direction, message_type, message_version)
-         VALUES ($1, $2, 'Orders', 'inbound', 'ORDERS', 'D.96A'),
+          VALUES ($1, $2, 'Orders', 'inbound', 'ORDERS', 'D.96A'),
                 ($1, $2, 'Invoices', 'outbound', 'INVOIC', 'D.96A') RETURNING id`,
         [environment, partner],
       )
@@ -145,28 +146,38 @@ describe.skipIf(TEST_DATABASE_URL === "")("the retention sweep on PostgreSQL", (
     );
     return sha256;
   };
-  /** A message received `days` days ago. */
+  /** The moves from `received` to a state, as the services make them. */
+  const PATHS: Record<string, string[]> = {
+    received: [],
+    mapped: ["parsed", "validated", "mapped"],
+    delivered: ["parsed", "validated", "mapped", "delivered"],
+    acknowledged: ["parsed", "validated", "mapped", "delivered", "acknowledged"],
+    failed: ["failed"],
+  };
+  /** A message received `days` days ago, done with (acknowledged) unless a state is given. */
   const message = async (
     days: number,
     options: {
       flow?: number;
       sha256?: string;
       partner?: number;
+      environmentId?: number;
       duplicateOf?: string;
       replayOf?: string;
       held?: boolean;
+      state?: keyof typeof PATHS;
     } = {},
-  ): Promise<string> =>
-    (
+  ): Promise<string> => {
+    const id = (
       await owner.query(
         `INSERT INTO api.messages (environment_id, direction, partner_id, flow_id, file_sha256,
-           received_at, duplicate_of, replay_of, state, legal_hold)
-         VALUES ($1, $2, $3, $4, decode($5, 'hex'), $6, $7, $8, $9, $10) RETURNING id`,
+            received_at, duplicate_of, replay_of, state, legal_hold)
+          VALUES ($1, $2, $3, $4, decode($5, 'hex'), $6, $7, $8, $9, $10) RETURNING id`,
         [
-          environment,
+          options.environmentId ?? environment,
           options.flow === invoices ? "outbound" : "inbound",
           options.partner ?? partner,
-          options.flow ?? orders,
+          options.environmentId === undefined ? (options.flow ?? orders) : null,
           options.sha256 ?? null,
           daysAgo(days),
           options.duplicateOf ?? null,
@@ -176,13 +187,25 @@ describe.skipIf(TEST_DATABASE_URL === "")("the retention sweep on PostgreSQL", (
         ],
       )
     ).rows[0].id as string;
+    if (options.duplicateOf !== undefined) return id;
+    let from = "received";
+    for (const to of PATHS[options.state ?? "acknowledged"] ?? []) {
+      await owner.query("SELECT api.try_transition($1, $2, $3, 'worker', NULL, NULL, NULL, NULL)", [
+        id,
+        from,
+        to,
+      ]);
+      from = to;
+    }
+    return id;
+  };
   /** An interchange of a message, a resend of `duplicateOf` when given. */
   const interchange = async (messageId: string, duplicateOf?: string): Promise<string> =>
     (
       await owner.query(
         `INSERT INTO api.interchanges (message_id, position, environment_id, direction, sender_id,
-           recipient_id, control_reference, duplicate_of)
-         VALUES ($1, 1, $2, 'inbound', '9520000000011', '9520000000035', 'IC000501', $3) RETURNING id`,
+            recipient_id, control_reference, duplicate_of)
+          VALUES ($1, 1, $2, 'inbound', '9520000000011', '9520000000035', 'IC000501', $3) RETURNING id`,
         [messageId, environment, duplicateOf ?? null],
       )
     ).rows[0].id as string;
@@ -241,10 +264,6 @@ describe.skipIf(TEST_DATABASE_URL === "")("the retention sweep on PostgreSQL", (
     // Past 90 days: an order, with a transition and the CSV rendered for it.
     const oldOrderFile = await file("UNB+UNOA:3+9520000000011:14+9520000000035:14+301015:0830+1'");
     const oldOrder = await message(100, { sha256: oldOrderFile });
-    await owner.query(
-      "SELECT api.try_transition($1, 'received', 'parsed', 'worker', NULL, NULL, NULL, NULL)",
-      [oldOrder],
-    );
     const rendered = await file("order;line;quantity\n1000;1;12\n");
     await owner.query(
       "INSERT INTO api.message_files (message_id, role, sha256) VALUES ($1, 'rendered', decode($2, 'hex'))",
@@ -269,7 +288,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the retention sweep on PostgreSQL", (
     const oldShared = await message(200, { sha256: shared });
     const recentShared = await message(5, { sha256: shared, partner: otherPartner });
     // An original past its retention with a recent duplicate, and one whose interchange a recent
-    // resend repeats: both stay as long as their duplicates.
+    // resend repeats: both stay as long as their duplicates, and are not even counted.
     const original = await message(150, { sha256: await file("an original") });
     const duplicate = await message(3, { duplicateOf: original });
     const resent = await message(150, { sha256: await file("an interchange resent") });
@@ -284,7 +303,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the retention sweep on PostgreSQL", (
     expect(logs).toContainEqual(
       expect.objectContaining({
         msg: expect.stringContaining("dry run"),
-        pastRetention: 4,
+        pastRetention: 2,
         onLegalHold: 1,
         oldest: daysAgo(200).toISOString(),
       }),
@@ -328,7 +347,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the retention sweep on PostgreSQL", (
         msg: "retention applied",
         messagesRemoved: 2,
         filesPlanned: 1,
-        keptForDuplicates: 2,
+        keptForDuplicates: 0,
       }),
     );
     const { rows: audit } = await owner.query(
@@ -409,6 +428,246 @@ describe.skipIf(TEST_DATABASE_URL === "")("the retention sweep on PostgreSQL", (
     expect(logs).toEqual([]);
     expect((await owner.query("SELECT count(*)::int AS n FROM api.audit_log")).rows[0].n).toBe(
       audit[0].n,
+    );
+  });
+  it("removes a message only once done with: in progress never, failed or delivered 30 days later", async () => {
+    const at = async (days: number, state: keyof typeof PATHS) =>
+      message(days, { state, sha256: await file(`a message ${state} ${days} days ago`) });
+    const kept = [
+      await at(100, "received"),
+      await at(300, "mapped"),
+      await at(100, "failed"),
+      await at(110, "delivered"),
+    ];
+    const gone = [
+      await at(130, "failed"),
+      await at(130, "delivered"),
+      await at(95, "acknowledged"),
+    ];
+    await sweep(true);
+    const left = await messages();
+    for (const id of kept) expect(left.has(id)).toBe(true);
+    for (const id of gone) expect(left.has(id)).toBe(false);
+  });
+
+  it("keeps a file that a message of another environment still refers to", async () => {
+    const other = (
+      await owner.query(
+        "INSERT INTO api.environments (key, name) VALUES ('staging', 'Staging') RETURNING id",
+      )
+    ).rows[0].id as number;
+    const otherPartner = (
+      await owner.query(
+        "INSERT INTO api.partners (environment_id, name) VALUES ($1, 'Sample Retail') RETURNING id",
+        [other],
+      )
+    ).rows[0].id as number;
+    const shared = await file("the same bytes in two environments");
+    const old = await message(200, { sha256: shared });
+    const elsewhere = await message(200, {
+      sha256: shared,
+      environmentId: other,
+      partner: otherPartner,
+    });
+    await sweep(true);
+    const left = await messages();
+    expect(left.has(old)).toBe(false);
+    expect(left.has(elsewhere)).toBe(true);
+    expect((await objects()).has(shared)).toBe(true);
+    const { rows } = await owner.query("SELECT 1 FROM worker.archive_removals WHERE sha256 = $1", [
+      shared,
+    ]);
+    expect(rows).toEqual([]);
+  });
+
+  it("cancels a removal when the same bytes are recorded again, and refuses them while it runs", async () => {
+    const again = await file("bytes that come back");
+    const racing = await file("bytes that come back while they go");
+    await message(200, { sha256: again });
+    await message(200, { sha256: racing });
+    await sweep(true);
+    const planned = async (sha256: string) =>
+      (await owner.query("SELECT 1 FROM worker.archive_removals WHERE sha256 = $1", [sha256]))
+        .rowCount;
+    expect(await planned(again)).toBe(1);
+    expect(await planned(racing)).toBe(1);
+    const record = (sha256: string) =>
+      owner.query("INSERT INTO api.archive_objects (sha256, size) VALUES (decode($1, 'hex'), 1)", [
+        sha256,
+      ]);
+    // A service records the bytes again: its row cancels the removal, in its transaction.
+    await record(again);
+    expect(await planned(again)).toBe(0);
+    // While the worker holds a removal (it is removing the file), the row is refused at once, and
+    // the service's retry stores the bytes again; once the removal is over, the row goes in.
+    await later(2);
+    const removing = await worker.connect();
+    try {
+      await removing.query("BEGIN");
+      const { rows } = await removing.query(
+        "SELECT file FROM api.worker_archive_removals_due('test', '', 100)",
+      );
+      expect(rows.map((row) => row.file)).toContain(racing);
+      await expect(record(racing)).rejects.toThrow(/could not obtain lock/);
+      await removing.query("DELETE FROM worker.archive_removals WHERE sha256 = $1", [racing]);
+      await removing.query("COMMIT");
+    } finally {
+      removing.release();
+    }
+    await record(racing);
+    expect((await objects()).has(racing)).toBe(true);
+  });
+
+  it("leaves to a service the removal it is cancelling, and puts off a file it cannot remove", async () => {
+    const cancelling = await file("bytes a service records while the worker looks");
+    const stuck = await file("bytes the archive will not let go");
+    await message(200, { sha256: cancelling });
+    await message(200, { sha256: stuck });
+    await sweep(true);
+    await later(2);
+    // A service records the same bytes: its uncommitted row holds the removal, which the worker
+    // skips rather than waits for.
+    const service = await owner.connect();
+    try {
+      await service.query("BEGIN");
+      await service.query(
+        "INSERT INTO api.archive_objects (sha256, size) VALUES (decode($1, 'hex'), 1)",
+        [cancelling],
+      );
+      const { rows } = await worker.query(
+        "SELECT file FROM api.worker_archive_removals_due('test', '', 1000)",
+      );
+      expect(rows.map((row) => row.file)).not.toContain(cancelling);
+      await service.query("COMMIT");
+    } finally {
+      service.release();
+    }
+    // A file that cannot be removed is tried again an hour later, behind the others.
+    const refusing: RemovableArchive = {
+      put: (content, options) => archive.put(content, options),
+      get: (sha256) => archive.get(sha256),
+      read: (sha256) => archive.read(sha256),
+      stat: (sha256) => archive.stat(sha256),
+      has: (sha256) => archive.has(sha256),
+      remove: async (sha256) => {
+        if (sha256 === stuck) throw new Error("EACCES: permission denied");
+        return archive.remove(sha256);
+      },
+    };
+    logs.length = 0;
+    const handler = createRetentionSweep({
+      policy,
+      apply: true,
+      archive: refusing,
+      log: (e) => logs.push(e),
+    });
+    const client = await worker.connect();
+    try {
+      await client.query("BEGIN");
+      await handler(
+        {
+          type: "retention.sweep",
+          version: 1,
+          environment: "test",
+          enqueuedAt: new Date().toISOString(),
+          payload: {},
+        },
+        client,
+      );
+      await client.query("COMMIT");
+    } finally {
+      client.release();
+    }
+    expect(await inArchive(stuck)).toBe(true);
+    expect(logs).toContainEqual(
+      expect.objectContaining({
+        level: "warn",
+        filesFailed: [expect.objectContaining({ sha256: stuck })],
+      }),
+    );
+    const { rows: due } = await worker.query(
+      "SELECT file FROM api.worker_archive_removals_due('test', '', 1000)",
+    );
+    expect(due.map((row) => row.file)).not.toContain(stuck);
+  });
+
+  it("writes every legal hold, set or lifted, in the audit log", async () => {
+    const held = await message(10);
+    await owner.query("UPDATE api.messages SET legal_hold = true WHERE id = $1", [held]);
+    await owner.query("UPDATE api.messages SET legal_hold = false WHERE id = $1", [held]);
+    const { rows } = await owner.query(
+      "SELECT action, actor_kind FROM api.audit_log WHERE entity_type = 'message' AND entity_id = $1 ORDER BY id",
+      [held],
+    );
+    expect(rows).toEqual([
+      { action: "message.legal-hold", actor_kind: "user" },
+      { action: "message.legal-hold-lifted", actor_kind: "user" },
+    ]);
+  });
+
+  it("sends a follow-up while more is due than a job removes, in a transaction of its own", async () => {
+    await owner.query("DELETE FROM pgmq.q_worker_retention");
+    for (let n = 0; n < 3; n++) await message(150, { sha256: await file(`follow-up ${n}`) });
+    const before = (await messages()).size;
+    const handler = createRetentionSweep({
+      policy,
+      apply: true,
+      archive,
+      log: () => undefined,
+      perJob: 2,
+    });
+    const client = await worker.connect();
+    try {
+      await client.query("BEGIN");
+      await handler(
+        {
+          type: "retention.sweep",
+          version: 1,
+          environment: "test",
+          enqueuedAt: new Date().toISOString(),
+          payload: {},
+        },
+        client,
+      );
+      await client.query("COMMIT");
+    } finally {
+      client.release();
+    }
+    expect((await messages()).size).toBe(before - 2);
+    const { rows } = await owner.query<{ message: Job }>(
+      "SELECT message FROM pgmq.q_worker_retention",
+    );
+    expect(rows.map((row) => row.message)).toEqual([
+      expect.objectContaining({
+        type: "retention.sweep",
+        environment: "test",
+        payload: { continuation: 1 },
+      }),
+    ]);
+    // Once nothing more is due, no follow-up.
+    await owner.query("DELETE FROM pgmq.q_worker_retention");
+    await sweep(true);
+    await sweep(true);
+    expect((await owner.query("SELECT 1 FROM pgmq.q_worker_retention")).rowCount).toBe(0);
+  });
+
+  it("refuses a retention under a year in a production environment", async () => {
+    await owner.query(
+      "INSERT INTO api.environments (key, name, is_production) VALUES ('production', 'Production', true)",
+    );
+    await expect(
+      worker.query(
+        "SELECT * FROM api.worker_retention_apply('production', 'P90D', '{}', '{}', 10)",
+      ),
+    ).rejects.toThrow(/a year in production/);
+    // 360 days are less than a year on the calendar, whatever an interval comparison says.
+    await expect(
+      worker.query(
+        "SELECT * FROM api.worker_retention_apply('production', 'P360D', '{}', '{}', 10)",
+      ),
+    ).rejects.toThrow(/a year in production/);
+    await worker.query(
+      "SELECT * FROM api.worker_retention_apply('production', 'P1Y', '{}', '{}', 10)",
     );
   });
 });

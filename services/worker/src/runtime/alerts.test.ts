@@ -348,7 +348,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the alert sweep on PostgreSQL", () =>
       expect(await deliveries()).toHaveLength(0);
 
       // The migrations put one alert sweep and one retention sweep (0021) per environment in
-      // worker.schedules, due at once.
+      // worker.schedules, due at once, each sent to its own queue.
       const { rows } = await client.query<{ schedule: string }>(
         "SELECT schedule FROM worker.run_due_schedules() ORDER BY schedule",
       );
@@ -366,6 +366,14 @@ describe.skipIf(TEST_DATABASE_URL === "")("the alert sweep on PostgreSQL", () =>
       expect(jobs.map((job) => `${job.type} ${job.environment}`).sort()).toEqual([
         "alerts.sweep production",
         "alerts.sweep test",
+      ]);
+      // Retention has a queue of its own: no alert sweep waits behind it.
+      const retention = (
+        await owner.query<{ message: Job }>(
+          "SELECT message FROM pgmq.q_worker_retention ORDER BY msg_id",
+        )
+      ).rows.map((row) => row.message);
+      expect(retention.map((job) => `${job.type} ${job.environment}`).sort()).toEqual([
         "retention.sweep production",
         "retention.sweep test",
       ]);

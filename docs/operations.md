@@ -404,7 +404,8 @@ production. At 100,000 orders a day, the database grows by a few GiB a month
 ## Retention
 
 Every hour, the worker sweeps each environment (`retention-test` and `retention-production` in
-`worker.schedules`) with the [retention policy](../contracts/retention/README.md) of
+`worker.schedules`, on a queue of their own, `worker_retention`, so that no alert waits behind
+them) with the [retention policy](../contracts/retention/README.md) of
 `config/retention/retention.json`, or Libredi's defaults without that file. It is a **dry run** by
 default: it only logs what is past its retention.
 
@@ -428,23 +429,33 @@ the defaults.
 
 What a sweep that applies does:
 
-- It removes the messages past their retention, whatever their state, up to 10,000 an hour per
-  environment, oldest first, with their transitions, interchanges, documents and outputs. A
-  message's retention counts from when it was received, on the database's clock, by the type of its
-  messages (its flow's and its documents'), and the longest when it has several. The database
-  refuses a retention under a day. `retention applied` in the log says how many went, and `more: true`
-  when some wait for the next hour.
+- It removes the messages past their retention, oldest first, with their transitions,
+  interchanges, documents and outputs: 1,000 a job, each job its own transaction, and a follow-up
+  job right after while more is due (up to 100 an hour per environment). A message's retention
+  counts from when it was received, on the database's clock, by the type of its messages (its
+  flow's and its documents'), and the longest when it has several. `retention applied` in the log
+  says how many went, and `more: true` when a follow-up takes the rest.
+- **Only what is done with goes.** A message still in progress (`received`, `parsed`,
+  `validated`, `mapped`) never goes: it needs a person or the worker, and the alerts say so. A
+  `failed` message that nobody handled, or a `delivered` one whose acknowledgement may still come,
+  goes 30 days after its retention; an `acknowledged` one or a `duplicate` at its retention.
+- **The database refuses** a retention under a day, and under a year in an environment marked as
+  production (`is_production`), whatever the policy file says.
 - It writes one entry in the audit log (`retention.apply`, by the `worker`): how many messages
   and files, received from when to when, and the policy.
 - An archived file goes once no message refers to it: from the database at once, from the archive
-  at the first sweep an hour later, unless something refers to it again by then. The database
-  checks each batch of 100 files just before the worker removes them. A service that stored the
-  same bytes in that moment, or kept them more than an hour before recording them, would refer to a
-  file that is gone: rare enough for a pilot, and the reason the delay exists.
+  at the first sweep an hour later, unless something refers to it again by then. When a service
+  records the same bytes again, its row cancels the removal; while the worker is removing that
+  file, the row is refused at once, and the intake answers 503 with `Retry-After`, so that the
+  service's retry stores the bytes again. Each record also checks, in its transaction, that its
+  file is there: the worker and the api store again the bytes they hold, and a file of the
+  connectors that went makes the intake answer 503, for the connectors to write it again. A file
+  that cannot be removed (a permission, a disk error) is tried again an hour later.
 - An original that a partner sent again stays as long as the duplicate that refers to it, and goes
   with it (`keptForDuplicates`).
-- A message on **legal hold** stays, with its files, whatever its age. Hold one, or every message
-  of a partner, until the hold is lifted:
+- A message on **legal hold** stays, with its files, whatever its age. Setting or lifting a hold
+  writes an entry in the audit log (`message.legal-hold`, `message.legal-hold-lifted`), with the
+  database role that did it. Hold one, or every message of a partner, until the hold is lifted:
 
   ```bash
   docker compose exec postgres psql -U libredi -d libredi -c "UPDATE api.messages SET legal_hold = true WHERE partner_id = (SELECT id FROM api.partners WHERE name = 'Sample Retail');"

@@ -99,19 +99,45 @@ export const eventJobs = new JobTypes([
 export const SCHEDULES_QUEUE = "worker_schedules";
 
 /**
- * The jobs of worker.schedules (packages/db, 0007, 0016 and 0021). `alerts.sweep` finds the
- * messages of its environment that alert and sends their alerts; `retention.sweep` applies the
- * retention policy to its environment (#456); `scheduledFor` is the moment of its period.
+ * The jobs of worker.schedules (packages/db, 0007 and 0016). `alerts.sweep` finds the messages of
+ * its environment that alert and sends their alerts; `scheduledFor` is the moment of its period.
  */
-export const scheduleJobs = new JobTypes(
-  ["alerts.sweep", "retention.sweep"].map((type) => ({
-    type,
+export const scheduleJobs = new JobTypes([
+  {
+    type: "alerts.sweep",
     version: 1,
-    messageId: "none" as const,
+    messageId: "none",
     payloadSchema: {
       type: "object",
       properties: { scheduledFor: { type: "string", format: "date-time" } },
       additionalProperties: false,
     },
-  })),
-);
+  },
+]);
+
+/**
+ * The queue of retention (#456, packages/db 0021): its sweeps wait behind no alert, and no alert
+ * behind them.
+ */
+export const RETENTION_QUEUE = "worker_retention";
+
+/**
+ * `retention.sweep` applies the retention policy to its environment, a bounded part each job:
+ * from worker.schedules every hour (`scheduledFor`), then as follow-ups while more is due
+ * (`continuation`, their number).
+ */
+export const retentionJobs = new JobTypes([
+  {
+    type: "retention.sweep",
+    version: 1,
+    messageId: "none",
+    payloadSchema: {
+      type: "object",
+      properties: {
+        scheduledFor: { type: "string", format: "date-time" },
+        continuation: { type: "integer", minimum: 1 },
+      },
+      additionalProperties: false,
+    },
+  },
+]);

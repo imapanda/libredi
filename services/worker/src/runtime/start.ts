@@ -1,6 +1,6 @@
 import { FilesystemArchive } from "@libredi/archive";
 import { PgMessageStore, PgReferences } from "@libredi/db";
-import { consume, type Job, type Outcome, PermanentError, type SqlClient } from "@libredi/queue";
+import { consume, type Outcome, type SqlClient } from "@libredi/queue";
 import { errorDetails, errorFields } from "@libredi/service-kit";
 import pg from "pg";
 import { createEventHandler, createPipeline } from "../pipeline/handlers.ts";
@@ -9,6 +9,8 @@ import {
   eventJobs,
   MESSAGES_QUEUE,
   pipelineJobs,
+  RETENTION_QUEUE,
+  retentionJobs,
   SCHEDULES_QUEUE,
   scheduleJobs,
 } from "../pipeline/jobs.ts";
@@ -34,8 +36,8 @@ export interface RunningWorker {
 }
 
 /**
- * Starts the pipeline: the consumers of the `messages`, `worker_events` and `worker_schedules`
- * queues, each on its own connection (and a heartbeat connection for the leases), with the
+ * Starts the pipeline: the consumers of the `messages`, `worker_events`, `worker_schedules` and
+ * `worker_retention` queues, each on its own connection (and a heartbeat connection for the leases), with the
  * PostgreSQL stores of packages/db; the scheduler, which sends the jobs of worker.schedules (the
  * alert and retention sweeps); and, every hour, the clean-up of what interrupted writes left in the
  * archive.
@@ -142,20 +144,13 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
     return wakeup === undefined ? {} : { wait: wakeup.wait };
   };
   const events = createEventHandler({ store, alertResult: alertResult(log) });
-  const sweeps: Record<string, (job: Job, client: SqlClient) => Promise<void>> = {
-    "alerts.sweep": createAlertSweep({ settings: alertSettings ?? new Map(), archive, log }),
-    "retention.sweep": createRetentionSweep({
-      ...(retentionPolicy === undefined ? {} : { policy: retentionPolicy }),
-      apply: config.retentionApply,
-      archive: files,
-      log,
-    }),
-  };
-  const scheduled = async (job: Job, client: SqlClient): Promise<void> => {
-    const sweep = Object.hasOwn(sweeps, job.type) ? sweeps[job.type] : undefined;
-    if (sweep === undefined) throw new PermanentError(`the worker has no sweep for ${job.type}`);
-    await sweep(job, client);
-  };
+  const sweep = createAlertSweep({ settings: alertSettings ?? new Map(), archive, log });
+  const retention = createRetentionSweep({
+    ...(retentionPolicy === undefined ? {} : { policy: retentionPolicy }),
+    apply: config.retentionApply,
+    archive: files,
+    log,
+  });
   const running = Promise.all([
     // `concurrency` jobs of the pipeline at a time, one per consumer and connection (ADR 12).
     ...Array.from({ length: config.concurrency }, () =>
@@ -179,14 +174,25 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
         onOutcome: onOutcome(EVENTS_QUEUE),
       }),
     ),
-    // One job a minute (alerts) and an hour (retention) per environment: polling is enough.
+    // One job every minute per environment: polling is enough.
     run(SCHEDULES_QUEUE, (client, heartbeat) =>
-      consume(client, scheduleJobs, SCHEDULES_QUEUE, scheduled, {
+      consume(client, scheduleJobs, SCHEDULES_QUEUE, sweep, {
         signal: stop.signal,
         batch: 1,
         heartbeat,
         idleMs: 2000,
         onOutcome: onOutcome(SCHEDULES_QUEUE),
+      }),
+    ),
+    // Retention on a queue of its own (#456), so that the alert sweeps never wait behind it: a job
+    // an hour per environment, and its follow-ups.
+    run(RETENTION_QUEUE, (client, heartbeat) =>
+      consume(client, retentionJobs, RETENTION_QUEUE, retention, {
+        signal: stop.signal,
+        batch: 1,
+        heartbeat,
+        idleMs: 5000,
+        onOutcome: onOutcome(RETENTION_QUEUE),
       }),
     ),
   ]);

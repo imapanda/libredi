@@ -1,14 +1,38 @@
 -- Retention (#456): the policy of contracts/retention, run by the worker for each environment every
--- hour (`retention.sweep`). A message past its retention, and not on legal hold, goes with what
--- hangs on it (its transitions, interchanges, documents and outputs); an archived file goes once no
--- message refers to it any more, from the database at once and from the archive at least an hour
--- later. The audit log stays, and says what each run removed. Until LIBREDI_RETENTION_APPLY=on, the
--- worker only reports what is past its retention (a dry run).
+-- hour (`retention.sweep`, on a queue of its own). A message past its retention, done with and not
+-- on legal hold, goes with what hangs on it (its transitions, interchanges, documents and outputs);
+-- an archived file goes once no message refers to it any more, from the database at once and from
+-- the archive at least an hour later. The audit log stays, and says what each run removed. Until
+-- LIBREDI_RETENTION_APPLY=on, the worker only reports what is past its retention (a dry run).
+--
+--   worker_retention   worker → worker   the retention sweeps, and their follow-ups
 
 SET LOCAL ROLE libredi_owner;
 
--- A message on legal hold keeps itself and its files, whatever the policy says.
+SELECT pgmq.create(queue) FROM unnest(ARRAY['worker_retention', 'worker_retention_dlq']) AS queue;
+SELECT api.grant_queue('worker_retention', 'libredi_worker');
+
+-- A message on legal hold keeps itself and its files, whatever the policy says. Setting or lifting
+-- a hold is written in the audit log, by whoever does it.
 ALTER TABLE api.messages ADD COLUMN legal_hold boolean NOT NULL DEFAULT false;
+CREATE FUNCTION api.audit_legal_hold() RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  INSERT INTO api.audit_log (environment_id, actor_kind, actor, action, entity_type, entity_id)
+  VALUES (NEW.environment_id, 'user', left(session_user::text, 200),
+    CASE WHEN NEW.legal_hold THEN 'message.legal-hold' ELSE 'message.legal-hold-lifted' END,
+    'message', NEW.id::text);
+  RETURN NULL;
+END
+$$;
+REVOKE ALL ON FUNCTION api.audit_legal_hold() FROM PUBLIC;
+-- Only an UPDATE that names legal_hold fires it: the moves of a message do not.
+CREATE TRIGGER audit_legal_hold AFTER UPDATE OF legal_hold ON api.messages
+  FOR EACH ROW WHEN (OLD.legal_hold IS DISTINCT FROM NEW.legal_hold)
+  EXECUTE FUNCTION api.audit_legal_hold();
 
 -- What refers to an archived file, by its SHA-256. Without these, removing a row of
 -- api.archive_objects reads each of these tables whole to check that nothing refers to it. Built in
@@ -22,25 +46,66 @@ CREATE INDEX documents_canonical ON api.documents (canonical_sha256)
 CREATE INDEX documents_edifact ON api.documents (edifact_sha256) WHERE edifact_sha256 IS NOT NULL;
 
 -- The files that retention took out of api.archive_objects, still in the archive. The worker
--- removes them once `planned_at` is an hour old, and only if nothing refers to them again: a
--- service that stored the same bytes meanwhile wrote its row within that hour.
+-- removes them once `planned_at` is an hour old, holding their rows while it does.
 CREATE TABLE worker.archive_removals (
   sha256 text PRIMARY KEY CHECK (sha256 ~ '^[0-9a-f]{64}$'),
   environment text NOT NULL CHECK (length(environment) BETWEEN 1 AND 64),
   planned_at timestamptz NOT NULL
 );
 CREATE INDEX archive_removals_due ON worker.archive_removals (environment, sha256);
--- The worker only removes rows: they are written by api.worker_retention_apply. (The default
--- privileges of the schema, 0001, would let it write them too.)
+-- The worker only removes rows, or puts one off: they are written by api.worker_retention_apply.
+-- (The default privileges of the schema, 0001, would let it write them too.)
 REVOKE ALL ON worker.archive_removals FROM libredi_worker;
 GRANT SELECT, DELETE ON worker.archive_removals TO libredi_worker;
+-- A file it could not remove, it tries again an hour later.
+GRANT UPDATE (planned_at) ON worker.archive_removals TO libredi_worker;
+
+-- A service that stores bytes the archive has (it skips the write) and records them while their
+-- removal is planned must not end with a row and no file. Its row cancels the removal, in its own
+-- transaction; and while the worker holds the removal (it is removing the file now), the row is
+-- refused at once rather than waited for: the service's retry, a job or a call of the intake,
+-- stores the bytes again. The services that hold the bytes also store them again after recording
+-- them (the worker's jobs, the intake), for a removal that ended between their write and their row.
+CREATE FUNCTION api.cancel_archive_removal() RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  PERFORM 1 FROM worker.archive_removals r WHERE r.sha256 = encode(NEW.sha256, 'hex')
+    FOR UPDATE NOWAIT;
+  DELETE FROM worker.archive_removals r WHERE r.sha256 = encode(NEW.sha256, 'hex');
+  RETURN NULL;
+END
+$$;
+REVOKE ALL ON FUNCTION api.cancel_archive_removal() FROM PUBLIC;
+CREATE TRIGGER cancel_archive_removal AFTER INSERT ON api.archive_objects
+  FOR EACH ROW EXECUTE FUNCTION api.cancel_archive_removal();
+
+-- What retention may remove, by state, and how much longer than the retention it waits: a message
+-- still in progress (received, parsed, validated, mapped) never goes, since it needs a person or
+-- the worker; a failed one that nobody handled, or a delivered one whose acknowledgement may still
+-- come, waits 30 days more; an acknowledged one or a duplicate goes at its retention.
+CREATE FUNCTION api.retention_grace(p_state text) RETURNS interval
+LANGUAGE sql IMMUTABLE
+SET search_path = pg_catalog, pg_temp
+AS $$
+  SELECT CASE p_state
+    WHEN 'acknowledged' THEN interval '0'
+    WHEN 'duplicate' THEN interval '0'
+    WHEN 'failed' THEN interval '30 days'
+    WHEN 'delivered' THEN interval '30 days'
+  END
+$$;
+REVOKE ALL ON FUNCTION api.retention_grace(text) FROM PUBLIC;
 
 -- The messages of an environment past their retention at `p_now`, oldest first, at most `p_limit`;
 -- with `p_held`, those on legal hold instead (which stay). The retention of a message is that of
 -- its message types, from its flow and from the documents it holds (`p_types`, with `p_retentions`
 -- as ISO 8601 durations), the longest when it has several. A type the policy does not name takes
 -- `p_default`, and so does a message of no type; with no default, such a message is kept. Counted
--- on the calendar in UTC from when the message was received, as @libredi/archive counts.
+-- on the calendar in UTC from when the message was received, as @libredi/archive counts, plus the
+-- grace of its state (api.retention_grace).
 CREATE FUNCTION api.retention_expired(
   p_environment text, p_default text, p_types text[], p_retentions text[], p_now timestamptz,
   p_held boolean, p_limit integer
@@ -81,7 +146,25 @@ AS $$
     AND m.received_at
       <= ((p_now AT TIME ZONE 'UTC') - shortest.retention + interval '4 days') AT TIME ZONE 'UTC'
     AND m.legal_hold = p_held
-    AND (m.received_at AT TIME ZONE 'UTC') + kept.retention <= (p_now AT TIME ZONE 'UTC')
+    AND api.retention_grace(m.state) IS NOT NULL
+    AND (m.received_at AT TIME ZONE 'UTC') + kept.retention + api.retention_grace(m.state)
+      <= (p_now AT TIME ZONE 'UTC')
+    -- An original that a resend repeats waits for it while the resend stays (on hold, in progress,
+    -- or within the same retention), and must not fill every batch meanwhile.
+    AND NOT EXISTS (
+      SELECT 1 FROM api.messages d
+      WHERE d.duplicate_of = m.id
+        AND (d.legal_hold OR api.retention_grace(d.state) IS NULL
+          OR (d.received_at AT TIME ZONE 'UTC') + kept.retention + api.retention_grace(d.state)
+            > (p_now AT TIME ZONE 'UTC')))
+    AND NOT EXISTS (
+      SELECT 1 FROM api.interchanges o
+      JOIN api.interchanges d ON d.duplicate_of = o.id
+      JOIN api.messages dm ON dm.id = d.message_id
+      WHERE o.message_id = m.id AND dm.id <> m.id
+        AND (dm.legal_hold OR api.retention_grace(dm.state) IS NULL
+          OR (dm.received_at AT TIME ZONE 'UTC') + kept.retention + api.retention_grace(dm.state)
+            > (p_now AT TIME ZONE 'UTC')))
   ORDER BY m.received_at, m.id
   LIMIT p_limit
 $$;
@@ -111,14 +194,14 @@ REVOKE ALL ON FUNCTION api.worker_retention_report(text, text, text[], text[], i
 GRANT EXECUTE ON FUNCTION api.worker_retention_report(text, text, text[], text[], integer)
   TO libredi_worker;
 
--- Removes at most `p_limit` (up to 10,000) messages of an environment past their retention now,
+-- Removes at most `p_limit` (up to 1,000) messages of an environment past their retention now,
 -- oldest first, with what hangs on them, and the rows of api.archive_objects that nothing refers
 -- to any more, whose files go to worker.archive_removals. One entry in the audit log says what
 -- went. An original stays while a duplicate of it stays (the message, or one of its interchanges,
 -- that a resend recorded): it goes with the last of them. Returns what was removed, and how many
--- of the messages past their retention stayed for a duplicate. The clock is the database's, and a
--- retention is a day at least (the shortest of contracts/retention): what the caller passes
--- cannot reach a message younger than that.
+-- of the messages past their retention stayed. The clock is the database's, and a retention is a
+-- day at least, a year in a production environment: what the caller passes cannot reach a
+-- younger message.
 CREATE FUNCTION api.worker_retention_apply(
   p_environment text, p_default text, p_types text[], p_retentions text[], p_limit integer
 )
@@ -129,6 +212,8 @@ SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
   environment_id smallint;
+  production boolean;
+  shortest_allowed interval;
   ids uuid[];
   waiting uuid[];
   expired_count integer;
@@ -138,23 +223,29 @@ DECLARE
   received_from timestamptz;
   received_to timestamptz;
 BEGIN
-  IF p_default::interval < interval '1 day'
+  SELECT e.id, e.is_production INTO environment_id, production
+  FROM api.environments e WHERE e.key = p_environment;
+  -- Compared on the calendar, from now: an interval of 360 days equals a year for <, not here.
+  shortest_allowed := CASE WHEN production THEN interval '1 year' ELSE interval '1 day' END;
+  IF now() + p_default::interval < now() + shortest_allowed
     OR cardinality(p_types) IS DISTINCT FROM cardinality(p_retentions)
     OR EXISTS (
       SELECT 1 FROM unnest(p_retentions) AS r(retention)
-      WHERE r.retention IS NULL OR r.retention::interval < interval '1 day')
+      WHERE r.retention IS NULL OR now() + r.retention::interval < now() + shortest_allowed)
   THEN
-    RAISE EXCEPTION 'a retention is a day at least (P1D), and each message type has one'
+    RAISE EXCEPTION
+      'a retention is a day at least (P1D), a year in production (P1Y), and each message type has one'
       USING ERRCODE = 'invalid_parameter_value';
   END IF;
-  SELECT e.id INTO environment_id FROM api.environments e WHERE e.key = p_environment;
   ids := ARRAY(
     SELECT x.id FROM api.retention_expired(p_environment, p_default, p_types, p_retentions, now(),
-      false, least(greatest(p_limit, 0), 10000)) AS x
+      false, least(greatest(p_limit, 0), 1000)) AS x
   );
-  -- Locked, and their hold read again: a hold set since the read above keeps its message.
+  -- Locked, and read again under the lock: a hold set, or a move to a state that stays, since the
+  -- read above keeps its message (its reception and so its retention do not change).
   ids := ARRAY(
-    SELECT m.id FROM api.messages m WHERE m.id = ANY (ids) AND NOT m.legal_hold
+    SELECT m.id FROM api.messages m
+    WHERE m.id = ANY (ids) AND NOT m.legal_hold AND api.retention_grace(m.state) IS NOT NULL
     ORDER BY m.id FOR UPDATE
   );
   expired_count := cardinality(ids);
@@ -226,10 +317,11 @@ GRANT EXECUTE ON FUNCTION api.worker_retention_apply(text, text, text[], text[],
   TO libredi_worker;
 
 -- The files of an environment whose removal from the archive is due (planned more than an hour
--- ago), at most `p_limit` (up to 1,000) after `p_after`, by address. `keep` says that something
--- refers to a file again (the same bytes stored meanwhile): it is no longer to remove, it leaves
--- the list, and the archive keeps it. The worker asks in small batches and removes each batch at
--- once, so that the check stays a moment away from the removal.
+-- ago), at most `p_limit` (up to 1,000) after `p_after`, by address, their rows locked until the
+-- worker's transaction ends: it removes the files, then the rows, and commits. A row that a
+-- service holds (its new row of the same bytes is cancelling the removal) is skipped. `keep` says
+-- that something refers to a file again: it is no longer to remove, it leaves the list, and the
+-- archive keeps it.
 CREATE FUNCTION api.worker_archive_removals_due(
   p_environment text, p_after text, p_limit integer
 )
@@ -249,6 +341,7 @@ BEGIN
         AND r.sha256 > coalesce(p_after, '')
       ORDER BY r.sha256
       LIMIT least(greatest(p_limit, 0), 1000)
+      FOR UPDATE SKIP LOCKED
     ),
     referenced AS (
       DELETE FROM worker.archive_removals r USING batch b
@@ -260,10 +353,10 @@ $$;
 REVOKE ALL ON FUNCTION api.worker_archive_removals_due(text, text, integer) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION api.worker_archive_removals_due(text, text, integer) TO libredi_worker;
 
--- One sweep per environment every hour, the first as soon as a worker runs: test and production
--- never share a job.
+-- One sweep per environment every hour, the first as soon as a worker runs, on the queue of
+-- retention: the alert sweeps never wait behind it. Test and production never share a job.
 INSERT INTO worker.schedules (name, queue, job, every, next_run_at)
-SELECT 'retention-' || environment, 'worker_schedules',
+SELECT 'retention-' || environment, 'worker_retention',
   jsonb_build_object('type', 'retention.sweep', 'version', 1, 'environment', environment),
   interval '1 hour', now()
 FROM unnest(ARRAY['test', 'production']) AS environment;

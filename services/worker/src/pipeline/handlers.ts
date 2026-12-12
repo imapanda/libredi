@@ -29,6 +29,7 @@ import { type ErrorIssue, move, type State } from "@libredi/lifecycle";
 import { type Delivery, type Job, PermanentError, type SqlClient, sendJob } from "@libredi/queue";
 import { refusal } from "./acknowledgements.ts";
 import { isAlertDelivery } from "./alerts.ts";
+import { guardArchive } from "./archive-guard.ts";
 import { DELIVER_QUEUE, deliverJobs, MESSAGES_QUEUE, pipelineJobs } from "./jobs.ts";
 import {
   type Archive,
@@ -193,7 +194,10 @@ export function validationError(issues: readonly ValidationIssue[], count: numbe
 }
 
 export function createPipeline(dependencies: PipelineDependencies) {
-  const { store, archive, translator, flows } = dependencies;
+  const { store, translator, flows } = dependencies;
+  // Each job's files are stored again before it commits if retention removed them meanwhile.
+  const guard = guardArchive(dependencies.archive);
+  const archive = guard.archive;
   const component = dependencies.component ?? "worker";
 
   const chainSteps = dependencies.chainSteps ?? true;
@@ -751,7 +755,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
   return async (job: Job, client: SqlClient, _delivery: Delivery): Promise<void> => {
     const step = steps[job.type];
     if (step === undefined) throw new PermanentError(`the worker has no step for ${job.type}`);
-    await step(job, client);
+    await guard.run(() => step(job, client));
   };
 }
 

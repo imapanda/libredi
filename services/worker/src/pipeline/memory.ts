@@ -32,6 +32,10 @@ export class MemoryArchive implements Archive {
     if (bytes === undefined) throw new Error(`the archive has no object ${sha256}`);
     return bytes;
   }
+
+  async has(sha256: string): Promise<boolean> {
+    return this.objects.has(sha256);
+  }
 }
 
 export class MemoryMessageStore implements MessageStore {
