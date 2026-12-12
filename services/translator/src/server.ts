@@ -2,7 +2,7 @@ import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { type Archive, ArchiveError } from "@libredi/archive";
 import { MappingError } from "@libredi/mapping";
 import { createMappingPool, type MappingPool } from "@libredi/mapping/pool";
-import { createHealthServer } from "@libredi/service-kit";
+import { createHealthServer, errorDetails, errorFields, readLogLevel } from "@libredi/service-kit";
 import {
   ArchiveUnavailableError,
   directoryArchive,
@@ -65,9 +65,21 @@ function logFailure(problem: Problem, request: IncomingMessage, error?: unknown)
       status: problem.status,
       problem: problem.type,
       ...(typeof traceparent === "string" && TRACEPARENT.test(traceparent) ? { traceparent } : {}),
-      ...(error === undefined ? {} : { error: String(error) }),
+      // The kind of error only: its text can quote the document it failed on (#400, ADR 14).
+      ...(error === undefined ? {} : errorFields(error)),
     }),
   );
+  if (error !== undefined && readLogLevel() === "debug") {
+    console.error(
+      JSON.stringify({
+        time: new Date().toISOString(),
+        level: "debug",
+        service: SERVICE,
+        msg: "request failed",
+        ...errorDetails(error),
+      }),
+    );
+  }
 }
 
 /** What went wrong in a call, as the problem to answer with. */

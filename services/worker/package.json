@@ -12,6 +12,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@libredi/alerts": "workspace:*",
     "@libredi/archive": "workspace:*",
     "@libredi/db": "workspace:*",
     "@libredi/edifact": "workspace:*",
@@ -25,7 +26,6 @@
   },
   "devDependencies": {
     "@electric-sql/pglite": "catalog:",
-    "@libredi/alerts": "workspace:*",
     "@types/node": "catalog:",
     "@types/pg": "catalog:",
     "esbuild": "catalog:",

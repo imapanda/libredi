@@ -15,7 +15,8 @@ import { type RunningWorker, startWorker } from "./start.ts";
  * libredi_worker only, its queues and stores are those of packages/db, its archive a folder, its
  * flows the reference flow orders-to-csv. A message recorded as the api's intake does, and its
  * first job, end as a transport.deliver job for the connectors with the CSV the flow expects; the
- * connectors' result then moves it to delivered.
+ * connectors' result then moves it to delivered. A message left received for two hours is
+ * alerted: the scheduler sends the sweep of its environment, which sends the alert (#420).
  */
 
 const repo = new URL("../../../../", import.meta.url);
@@ -45,6 +46,19 @@ describe.skipIf(TEST_DATABASE_URL === "")("the worker on PostgreSQL", () => {
       join(scratch, "flows", "orders-to-csv", "deliver.yaml"),
       "endpoint: erp-orders\n",
     );
+    await mkdir(join(scratch, "alerts"));
+    await writeFile(
+      join(scratch, "alerts", "alerts.json"),
+      JSON.stringify({
+        consoleUrl: "https://edi.example.org",
+        environments: {
+          test: {
+            stuckAfterMinutes: 60,
+            channels: [{ type: "email", to: ["edi-team@example.org"], endpoint: "alerts-mail" }],
+          },
+        },
+      }),
+    );
     await mkdir(join(scratch, "registries"));
     for (const [i, registry] of corpusRegistries.entries()) {
       await writeFile(join(scratch, "registries", `${i}.json`), JSON.stringify(registry));
@@ -70,6 +84,11 @@ describe.skipIf(TEST_DATABASE_URL === "")("the worker on PostgreSQL", () => {
         [environment],
       )
     ).rows[0].id;
+    // The sender the fixture's interchange names: the partner's GLN.
+    await owner.query(
+      "INSERT INTO api.partner_identifiers (environment_id, partner_id, scheme, qualifier, value) VALUES ($1, $2, 'gln', '14', '9520000000011')",
+      [environment, partner],
+    );
     const flow = (
       await owner.query(
         "INSERT INTO api.flows (environment_id, partner_id, name, direction, message_type, message_version) VALUES ($1, $2, 'orders', 'inbound', 'ORDERS', 'D.96A') RETURNING id",
@@ -113,6 +132,8 @@ describe.skipIf(TEST_DATABASE_URL === "")("the worker on PostgreSQL", () => {
         LIBREDI_FLOWS_DIR: join(scratch, "flows"),
         LIBREDI_FLOW_FOLDERS: `${flow}=orders-to-csv`,
         LIBREDI_REGISTRIES_DIR: join(scratch, "registries"),
+        LIBREDI_ALERTS_FILE: join(scratch, "alerts", "alerts.json"),
+        LIBREDI_WORKER_SCHEDULER_SECONDS: "1",
       }),
       (entry) => logs.push(entry),
     );
@@ -173,6 +194,29 @@ describe.skipIf(TEST_DATABASE_URL === "")("the worker on PostgreSQL", () => {
       "mapped>delivered",
     ]);
     expect(new Set(history.map((row) => row.login_role))).toEqual(new Set(["libredi_test_worker"]));
+
+    // A message received two hours ago and still there: the sweep of `test` alerts it, once.
+    const stuck = (
+      await owner.query(
+        "INSERT INTO api.messages (environment_id, direction, partner_id, received_at) VALUES ($1, 'inbound', $2, now() - interval '2 hours') RETURNING id",
+        [environment, partner],
+      )
+    ).rows[0].id as string;
+    // The sweep of `test` ran when the worker started; this is the next minute.
+    await owner.query("UPDATE worker.schedules SET next_run_at = now() WHERE name = 'alerts-test'");
+    const alerts = async () =>
+      (await deliveries()).filter((job) => job.message.payload["endpoint"] === "alerts-mail");
+    for (let i = 0; i < 100 && (await alerts()).length === 0; i++)
+      await new Promise((r) => setTimeout(r, 100));
+    const [alert] = await alerts();
+    expect(alert?.message.payload["fileName"]).toMatch(
+      /^\[Libredi\] Test: message .* received since/,
+    );
+    const text = new TextDecoder().decode(
+      await archive.get(alert?.message.payload["archiveSha256"] as string),
+    );
+    expect(text).toContain(stuck);
+    expect(logs).toContainEqual(expect.objectContaining({ msg: "alert settings loaded" }));
 
     // A clean stop: the consumers finish and close their connections.
     worker.stop();
