@@ -305,7 +305,8 @@ export function fakeApi() {
       const matching = newest
         .slice(start)
         .filter((e) => !query.has("action") || e.action === query.get("action"))
-        .filter((e) => !query.has("environment") || e.environment === query.get("environment"));
+        .filter((e) => !query.has("environment") || e.environment === query.get("environment"))
+        .filter((e) => !query.has("tokenId") || e.tokenId === query.get("tokenId"));
       const page = matching.slice(0, limit);
       const next = matching.length > limit ? (page.at(-1)?.id ?? null) : null;
       return json(200, { items: page, nextCursor: next });

@@ -347,7 +347,9 @@ export const en = {
   "audit.hint":
     "Who changed what, and when: from the console, the API or the MCP server. Secrets and file contents are never kept here.",
   "audit.any": "Any",
-  "audit.tokenId": "Token id",
+  "audit.actor": "Who",
+  "audit.actorName": "{name} ({role})",
+  "audit.actorRevoked": "{name} ({role}, revoked)",
   "audit.loading": "Loading the audit log…",
   "audit.error": "The audit log could not be loaded.",
   "audit.empty": "No entry matches these filters.",

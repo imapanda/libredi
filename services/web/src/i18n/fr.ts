@@ -360,7 +360,9 @@ export const fr: Messages = {
   "audit.hint":
     "Qui a changé quoi, et quand\u00A0: depuis la console, l’API ou le serveur MCP. Ni secret ni contenu de fichier n’y est conservé.",
   "audit.any": "Tous",
-  "audit.tokenId": "Identifiant du jeton",
+  "audit.actor": "Qui",
+  "audit.actorName": "{name} ({role})",
+  "audit.actorRevoked": "{name} ({role}, révoqué)",
   "audit.loading": "Chargement du journal d’audit…",
   "audit.error": "Le journal d’audit n’a pas pu être chargé.",
   "audit.empty": "Aucune entrée ne correspond à ces filtres.",

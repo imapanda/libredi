@@ -1,5 +1,6 @@
 import type { Components } from "@libredi/contracts/api";
-import { useInfiniteQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { type FormEvent, useId, useState } from "react";
 import { ENVIRONMENTS } from "../EnvironmentSelect.tsx";
 import { useI18n } from "../i18n/i18n.tsx";
@@ -79,6 +80,8 @@ export function AuditPage() {
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (page) => page.nextCursor ?? undefined,
   });
+  // Who acted, by name: tokens are revoked, never deleted, so every entry's token is there.
+  const tokens = useQuery({ queryKey: ["tokens"], queryFn: () => api.listTokens() });
   const dates = new Intl.DateTimeFormat(language, { dateStyle: "medium", timeStyle: "medium" });
   const items = entries.data?.pages.flatMap((page) => page.items) ?? [];
 
@@ -126,8 +129,17 @@ export function AuditPage() {
             </option>
           ))}
         </select>
-        <label htmlFor={`${id}-tokenId`}>{t("audit.tokenId")}</label>
-        <input {...field("tokenId")} maxLength={64} />
+        <label htmlFor={`${id}-tokenId`}>{t("audit.actor")}</label>
+        <select {...field("tokenId")}>
+          <option value="">{t("audit.any")}</option>
+          {tokens.data?.items.map((token) => (
+            <option key={token.id} value={token.id}>
+              {token.revokedAt === null
+                ? t("audit.actorName", { name: token.name, role: t(`role.${token.role}`) })
+                : t("audit.actorRevoked", { name: token.name, role: t(`role.${token.role}`) })}
+            </option>
+          ))}
+        </select>
         <button type="submit">{t("messages.apply")}</button>
       </form>
 
@@ -171,7 +183,15 @@ export function AuditPage() {
                         : entry.environment}
                   </td>
                   <td>
-                    {entry.targetType} <code>{entry.targetId}</code>
+                    {entry.targetType}{" "}
+                    {entry.targetType === "message" ? (
+                      // The message the entry is about, one click away.
+                      <Link to="/messages/$id" params={{ id: entry.targetId }}>
+                        <code>{entry.targetId}</code>
+                      </Link>
+                    ) : (
+                      <code>{entry.targetId}</code>
+                    )}
                   </td>
                   <td>{t(`audit.outcome.${entry.outcome}`)}</td>
                   <td>
