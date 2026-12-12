@@ -10,7 +10,8 @@
 # #421: an upload whose hook call fails (the connectors stopped) is found in in/ by the connectors'
 # sweeper once they start again, recorded, and moved to in/.processed.
 # The two flows are created through the api (`libredi flow import`), as an operator does: the
-# worker runs the flows the api stores (#452).
+# worker runs the flows the api stores (#452). The flow of orders is then promoted to production,
+# which runs its promoted versions only (e2e/promotion.sh).
 #
 #   scripts/e2e-compose.sh            # runs, checks, and removes the stack, its volumes and its images
 #   E2E_KEEP=1 scripts/e2e-compose.sh # leaves the stack running to look at it
@@ -270,6 +271,9 @@ done
 echo "Messages:"
 query "SELECT direction || '  ' || state || coalesce('  ' || (error ->> 'code'), '') FROM api.messages ORDER BY received_at"
 echo "OK: #115, a despatch CSV from the ERP is a DESADV in the partner's folder, and the partner's CONTRL acknowledged it."
+
+# #452: the flow of orders promoted to production, which runs its promoted versions only.
+. ./e2e/promotion.sh
 
 echo
 echo "#421: the partner uploads while the connectors are stopped, so SFTPGo's hook call fails..."
