@@ -482,7 +482,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
           since: mine[0]?.since as Date,
         }),
       );
-      expect(await incidents.list("production", 500)).toEqual([]);
+      expect((await incidents.list("production", 500)).items).toEqual([]);
 
       const first = await incidents.acknowledge("test", mine[0]?.incident as string, {
         tokenId: "token-1",

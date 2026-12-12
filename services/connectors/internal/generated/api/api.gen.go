@@ -892,6 +892,10 @@ type AlertIncidentKind string
 // AlertIncidentList defines model for AlertIncidentList.
 type AlertIncidentList struct {
 	Items []AlertIncident `json:"items"`
+
+	// Truncated More incidents than listed: past `limit`, or past the 5,000 messages one listing reads
+	// (the newest are then not listed, and cannot be acknowledged until older ones end).
+	Truncated bool `json:"truncated"`
 }
 
 // ApiToken defines model for ApiToken.
