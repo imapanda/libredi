@@ -1,3 +1,5 @@
+import type { PartnerUsage } from "./partner-limits.ts";
+
 export type MessageState =
   | "received"
   | "duplicate"
@@ -141,6 +143,24 @@ export interface MessageRepository {
    * error, its documents, its outputs and its replays. Undefined when there is no such message.
    */
   history(id: string): Promise<MessageHistory | undefined>;
+  /**
+   * What a partner sent in an environment (#398): its inbound messages received since `day`,
+   * duplicates included, the bytes of the originals among them, and its messages since `recent`.
+   * Replays are a person's doing, not the partner's, and are left out.
+   */
+  partnerUsage(
+    environment: string,
+    partnerId: string,
+    day: Date,
+    recent: Date,
+  ): Promise<PartnerUsage>;
+  /**
+   * In a unit of work: waits until no other unit holds the partner, and holds it until this one
+   * ends, so that reading its usage and recording a file are one step (#480). On PostgreSQL, an
+   * advisory lock of the transaction. The repository in memory, for one process and the tests,
+   * takes none.
+   */
+  lockPartner?(environment: string, partnerId: string): Promise<void>;
   /**
    * The flow a message belongs to: the one intake or the worker gave it, null when it has none,
    * undefined when there is no such message. A replay "with its flow's versions" reads it.
@@ -407,6 +427,32 @@ export class MemoryMessageRepository implements MessageRepository {
       )
       .sort((a, b) => (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
       .slice(0, filter.limit);
+  }
+
+  async partnerUsage(
+    environment: string,
+    partnerId: string,
+    day: Date,
+    recent: Date,
+  ): Promise<PartnerUsage> {
+    let files = 0;
+    let bytes = 0;
+    let recentFiles = 0;
+    for (const message of this.#messages.values()) {
+      if (
+        message.environment !== environment ||
+        message.partnerId !== partnerId ||
+        message.direction !== "inbound" ||
+        message.replayOf !== null
+      ) {
+        continue;
+      }
+      if (message.receivedAt >= recent) recentFiles++;
+      if (message.receivedAt < day) continue;
+      files++;
+      if (message.duplicateOf === null) bytes += message.size;
+    }
+    return { files, bytes, recentFiles };
   }
 
   async history(id: string): Promise<MessageHistory | undefined> {

@@ -3,10 +3,12 @@ import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
 import { describe, expect, it } from "vitest";
 import { buildApp } from "../app.ts";
+import { MemoryAuditLog } from "../audit/log.ts";
 import { InMemoryTokenRepository } from "../auth/repository.ts";
 import { TokenService } from "../auth/service.ts";
 import { ArchiveObjectGone, IdempotencyConflict, IntakeService } from "./intake.ts";
 import {
+  type EndpointDirectory,
   type IntakeArchive,
   MemoryIntakeArchive,
   MemoryProcessingQueue,
@@ -18,6 +20,7 @@ import {
   type MessageRepository,
   type StoredMessage,
 } from "./repository.ts";
+import { CONCURRENT_UPLOADS, UPLOADS_PER_MINUTE } from "./routes.ts";
 import { uuidv7 } from "./uuid.ts";
 
 const FILE = new TextEncoder().encode(
@@ -27,6 +30,12 @@ const OTHER = new TextEncoder().encode(
   "UNB+UNOC:3+SENDER:14+RECEIVER:14+261201:0101+IC0002'UNZ+0+IC0002'",
 );
 const UUID7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+/** A directory of the partners p1 and p2, in every environment, and of no endpoint. */
+const PARTNERS: EndpointDirectory = {
+  endpoint: async () => undefined,
+  partner: async (_environment, id) => id === "p1" || id === "p2",
+};
 
 function service() {
   const archive = new MemoryIntakeArchive();
@@ -48,6 +57,7 @@ describe("IntakeService", () => {
     const { intake, archive } = service();
     const { message, replayed } = await intake.receive({
       environment: "test",
+      partnerId: "p1",
       bytes: FILE,
       fileName: "orders.edi",
     });
@@ -55,7 +65,7 @@ describe("IntakeService", () => {
     expect(message).toMatchObject({
       environment: "test",
       direction: "inbound",
-      partnerId: null,
+      partnerId: "p1",
       fileSha256: sha256Of(FILE),
       fileName: "orders.edi",
       size: FILE.byteLength,
@@ -69,24 +79,45 @@ describe("IntakeService", () => {
 
   it("returns the same message for a retry with the same idempotency key, and records nothing", async () => {
     const { intake } = service();
-    const first = await intake.receive({ environment: "test", bytes: FILE, idempotencyKey: "k1" });
-    const retry = await intake.receive({ environment: "test", bytes: FILE, idempotencyKey: "k1" });
+    const first = await intake.receive({
+      environment: "test",
+      partnerId: "p1",
+      bytes: FILE,
+      idempotencyKey: "k1",
+    });
+    const retry = await intake.receive({
+      environment: "test",
+      partnerId: "p1",
+      bytes: FILE,
+      idempotencyKey: "k1",
+    });
     expect(retry).toEqual({ message: first.message, replayed: true });
   });
 
   it("refuses the same idempotency key with other bytes", async () => {
     const { intake } = service();
-    await intake.receive({ environment: "test", bytes: FILE, idempotencyKey: "k1" });
+    await intake.receive({
+      environment: "test",
+      partnerId: "p1",
+      bytes: FILE,
+      idempotencyKey: "k1",
+    });
     await expect(
-      intake.receive({ environment: "test", bytes: OTHER, idempotencyKey: "k1" }),
+      intake.receive({ environment: "test", partnerId: "p1", bytes: OTHER, idempotencyKey: "k1" }),
     ).rejects.toBeInstanceOf(IdempotencyConflict);
   });
 
   it("keeps idempotency keys apart per environment", async () => {
     const { intake } = service();
-    const test = await intake.receive({ environment: "test", bytes: FILE, idempotencyKey: "k1" });
+    const test = await intake.receive({
+      environment: "test",
+      partnerId: "p1",
+      bytes: FILE,
+      idempotencyKey: "k1",
+    });
     const production = await intake.receive({
       environment: "production",
+      partnerId: "p1",
       bytes: OTHER,
       idempotencyKey: "k1",
     });
@@ -115,7 +146,12 @@ describe("IntakeService", () => {
     const { intake } = service();
     const results = await Promise.all(
       Array.from({ length: 5 }, () =>
-        intake.receive({ environment: "test", bytes: FILE, idempotencyKey: "same" }),
+        intake.receive({
+          environment: "test",
+          partnerId: "p1",
+          bytes: FILE,
+          idempotencyKey: "same",
+        }),
       ),
     );
     expect(new Set(results.map((result) => result.message.id)).size).toBe(1);
@@ -134,7 +170,7 @@ describe("IntakeService", () => {
       }
     }
     const intake = new IntakeService({ archive, messages: new RemovedMeanwhile() });
-    const result = await intake.receive({ environment: "test", bytes: FILE });
+    const result = await intake.receive({ environment: "test", partnerId: "p1", bytes: FILE });
     expect(await archive.stat(result.message.fileSha256)).toEqual({ size: FILE.length });
   });
 
@@ -151,6 +187,7 @@ describe("IntakeService", () => {
     const intake = new IntakeService({ archive, messages });
     const request = {
       environment: "test",
+      partnerId: "p1",
       sha256,
       size,
       receivedAt: new Date(),
@@ -171,7 +208,7 @@ describe("IntakeService", () => {
     };
     const intake = new IntakeService({ archive: failing, messages });
     await expect(
-      intake.receive({ environment: "test", bytes: FILE, idempotencyKey: "k" }),
+      intake.receive({ environment: "test", partnerId: "p1", bytes: FILE, idempotencyKey: "k" }),
     ).rejects.toThrow("disk full");
     expect(await messages.findByIdempotencyKey("test", "k")).toBeUndefined();
   });
@@ -186,11 +223,12 @@ describe("POST /messages and GET /messages/{id}", () => {
     const viewer = (
       await tokens.create({ name: "reader", role: "viewer", environments: ["test", "production"] })
     ).secret;
-    const app = buildApp({ tokens });
+    // The partners of the environments, p1 and p2: a file sent to the api names one (#480).
+    const app = buildApp({ tokens, intake: new IntakeService({ endpoints: PARTNERS }) });
     const post = (
       bytes: Uint8Array | string,
       headers: Record<string, string> = {},
-      query = "environment=test",
+      query = "environment=test&partnerId=p1",
     ) =>
       app.inject({
         method: "POST",
@@ -291,7 +329,7 @@ describe("POST /messages and GET /messages/{id}", () => {
   it("serves the bytes of a message as they were received", async () => {
     const { app, post, viewer } = await setup();
     const message = (
-      await post(FILE, {}, "environment=test&fileName=Orders%20%C3%A9t%C3%A9.edi")
+      await post(FILE, {}, "environment=test&partnerId=p1&fileName=Orders%20%C3%A9t%C3%A9.edi")
     ).json();
     const response = await app.inject({
       url: `/messages/${message.id}/content`,
@@ -308,7 +346,7 @@ describe("POST /messages and GET /messages/{id}", () => {
   it("refuses to serve bytes that no longer match their SHA-256", async () => {
     const archive = new MemoryIntakeArchive();
     const intake = new IntakeService({ archive });
-    const { message } = await intake.receive({ environment: "test", bytes: FILE });
+    const { message } = await intake.receive({ environment: "test", partnerId: "p1", bytes: FILE });
     archive.objects.set(message.fileSha256, OTHER);
     await expect(intake.content(message.id)).rejects.toThrow(/damaged/);
   });
@@ -347,9 +385,14 @@ describe("GET /messages", () => {
   it("lists the messages of an environment, newest first, a page at a time", async () => {
     const { intake, list } = await setup();
     for (let n = 1; n <= 5; n++) {
-      await intake.receive({ environment: "test", bytes: bytes(n), fileName: `orders-${n}.edi` });
+      await intake.receive({
+        environment: "test",
+        partnerId: "p1",
+        bytes: bytes(n),
+        fileName: `orders-${n}.edi`,
+      });
     }
-    await intake.receive({ environment: "production", bytes: bytes(9) });
+    await intake.receive({ environment: "production", partnerId: "p1", bytes: bytes(9) });
 
     const first = (await list("environment=test&limit=2")).json();
     expect(first.items.map((m: { fileName: string }) => m.fileName)).toEqual([
@@ -527,10 +570,14 @@ describe("POST /messages/archived", () => {
     expect(fromErp).toMatchObject({ direction: "outbound", partnerId: null, endpointId: "8" });
     // The same bytes in the other direction are not a duplicate: directions are kept apart.
     expect(fromErp.state).toBe("received");
+    // Without an endpoint, the caller names the partner the file comes from (#480).
     const noEndpoint = (
-      await record(reference({ idempotencyKey: "c", endpointId: undefined }))
+      await record(reference({ idempotencyKey: "c", endpointId: undefined, partnerId: "p2" }))
     ).json();
-    expect(noEndpoint).toMatchObject({ direction: "inbound", endpointId: null });
+    expect(noEndpoint).toMatchObject({ direction: "inbound", partnerId: "p2", endpointId: null });
+    const neither = await record(reference({ idempotencyKey: "d", endpointId: undefined }));
+    expect(neither.statusCode).toBe(422);
+    expect(neither.json().detail).toMatch(/endpointId.*partnerId/);
   });
 
   it("refuses a partner other than the one of the endpoint, and keeps the one named for the ERP", async () => {
@@ -578,7 +625,12 @@ describe("the processing job", () => {
     const queue = new MemoryProcessingQueue();
     const intake = new IntakeService({ queue });
     const traceparent = "00-12345678901234567890123456789012-1234567890123456-01";
-    const { message } = await intake.receive({ environment: "test", bytes: FILE, traceparent });
+    const { message } = await intake.receive({
+      environment: "test",
+      partnerId: "p1",
+      bytes: FILE,
+      traceparent,
+    });
     expect(queue.sent).toHaveLength(1);
     const [{ queue: name, job } = { queue: "", job: undefined }] = queue.sent;
     expect(name).toBe("messages");
@@ -596,10 +648,20 @@ describe("the processing job", () => {
   it("sends nothing for a duplicate, a retry, or an environment that jobs do not know", async () => {
     const queue = new MemoryProcessingQueue();
     const intake = new IntakeService({ queue });
-    await intake.receive({ environment: "test", bytes: FILE, idempotencyKey: "k" });
-    await intake.receive({ environment: "test", bytes: FILE, idempotencyKey: "k" });
-    await intake.receive({ environment: "test", bytes: FILE });
-    await intake.receive({ environment: "staging", bytes: OTHER });
+    await intake.receive({
+      environment: "test",
+      partnerId: "p1",
+      bytes: FILE,
+      idempotencyKey: "k",
+    });
+    await intake.receive({
+      environment: "test",
+      partnerId: "p1",
+      bytes: FILE,
+      idempotencyKey: "k",
+    });
+    await intake.receive({ environment: "test", partnerId: "p1", bytes: FILE });
+    await intake.receive({ environment: "staging", partnerId: "p1", bytes: OTHER });
     expect(queue.sent).toHaveLength(1);
   });
 
@@ -612,7 +674,7 @@ describe("the processing job", () => {
     const app = buildApp({ tokens, intake: new IntakeService({ queue }) });
     await app.inject({
       method: "POST",
-      url: "/messages?environment=production",
+      url: "/messages?environment=test&partnerId=p1",
       headers: {
         authorization: `Bearer ${operator}`,
         "content-type": "application/octet-stream",
@@ -623,7 +685,7 @@ describe("the processing job", () => {
     expect(queue.sent[0]?.job.traceparent).toMatch(
       /^00-12345678901234567890123456789012-[0-9a-f]{16}-01$/,
     );
-    expect(queue.sent[0]?.job.environment).toBe("production");
+    expect(queue.sent[0]?.job.environment).toBe("test");
   });
 
   it("gives back the duplicate keys of a message that could not be recorded", async () => {
@@ -637,14 +699,15 @@ describe("the processing job", () => {
       }
       return messages.insert(message, key);
     };
+    flaky.partnerUsage = (...args) => messages.partnerUsage(...args);
     const intake = new IntakeService({ messages: flaky });
-    await expect(intake.receive({ environment: "test", bytes: FILE })).rejects.toThrow(
-      "unavailable",
-    );
+    await expect(
+      intake.receive({ environment: "test", partnerId: "p1", bytes: FILE }),
+    ).rejects.toThrow("unavailable");
     // The resend is the original, not the duplicate of a message that was never recorded.
-    expect((await intake.receive({ environment: "test", bytes: FILE })).message.state).toBe(
-      "received",
-    );
+    expect(
+      (await intake.receive({ environment: "test", partnerId: "p1", bytes: FILE })).message.state,
+    ).toBe("received");
   });
 });
 
@@ -661,13 +724,15 @@ describe("one unit of work per intake (claim, record, job)", () => {
       },
     };
     const intake = new IntakeService({ messages, queue: flaky });
-    await expect(intake.receive({ environment: "test", bytes: FILE })).rejects.toThrow(/down/);
+    await expect(
+      intake.receive({ environment: "test", partnerId: "p1", bytes: FILE }),
+    ).rejects.toThrow(/down/);
     expect(await messages.list({ environment: "test", limit: 10 })).toEqual([]);
     expect(queue.sent).toEqual([]);
 
     // The claim went back with the rest: the same file is an original, not a duplicate of nothing.
     down = false;
-    const { message } = await intake.receive({ environment: "test", bytes: FILE });
+    const { message } = await intake.receive({ environment: "test", partnerId: "p1", bytes: FILE });
     expect(message.state).toBe("received");
     expect(queue.sent).toHaveLength(1);
   });
@@ -677,6 +742,7 @@ describe("one unit of work per intake (claim, record, job)", () => {
     const queue = new MemoryProcessingQueue();
     const original = await new IntakeService({ messages, queue }).receive({
       environment: "test",
+      partnerId: "p1",
       bytes: FILE,
     });
     // A store whose check missed the original (it was not committed yet) and whose insert then
@@ -694,13 +760,232 @@ describe("one unit of work per intake (claim, record, job)", () => {
       findByIdempotencyKey: (environment: string, key: string) =>
         messages.findByIdempotencyKey(environment, key),
       list: (filter: Parameters<typeof messages.list>[0]) => messages.list(filter),
+      partnerUsage: (...args: Parameters<typeof messages.partnerUsage>) =>
+        messages.partnerUsage(...args),
     }) as MessageRepository;
     const blind = { check: async () => ({ duplicate: false as const }), release: async () => {} };
     const intake = new IntakeService({ messages: racing, queue, duplicates: blind });
-    const { message } = await intake.receive({ environment: "test", bytes: FILE });
+    const { message } = await intake.receive({ environment: "test", partnerId: "p1", bytes: FILE });
     expect(message).toMatchObject({ state: "duplicate", duplicateOf: original.message.id });
     expect(await messages.findById(message.id)).toMatchObject({ state: "duplicate" });
     // Only the original was sent to the worker.
     expect(queue.sent).toHaveLength(1);
+  });
+});
+
+describe("who may send a file as a partner (#480)", () => {
+  async function setup() {
+    const tokens = new TokenService(new InMemoryTokenRepository());
+    const both: ("test" | "production")[] = ["test", "production"];
+    const operator = (await tokens.create({ name: "erp", role: "operator", environments: both }))
+      .secret;
+    const admin = (await tokens.create({ name: "root", role: "admin", environments: both })).secret;
+    const archive = new MemoryIntakeArchive();
+    const audit = new MemoryAuditLog();
+    const intake = new IntakeService({ archive, endpoints: PARTNERS });
+    const app = buildApp({ tokens, intake, audit });
+    const post = (query: string, token = operator) =>
+      app.inject({
+        method: "POST",
+        url: `/messages?${query}`,
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/octet-stream" },
+        payload: Buffer.from(FILE),
+      });
+    let keys = 0;
+    const record = (payload: object, token = operator) =>
+      app.inject({
+        method: "POST",
+        url: "/messages/archived",
+        headers: { authorization: `Bearer ${token}` },
+        payload: {
+          archiveSha256: sha256Of(FILE),
+          size: FILE.byteLength,
+          receivedAt: "2026-12-01T01:00:00.000Z",
+          idempotencyKey: `archived-${keys++}`,
+          ...payload,
+        },
+      });
+    // Who sent each file, and for which partner: the entries message.receive (#460).
+    const posted = async () =>
+      (await audit.list({ action: "message.receive", limit: 50 })).items.map((entry) => ({
+        environment: entry.environment,
+        tokenName: entry.tokenName,
+        details: { partnerId: entry.details["partnerId"], via: entry.details["via"] },
+      }));
+    return { app, archive, post, record, posted, admin };
+  }
+
+  it("needs a partner of the environment", async () => {
+    const { post } = await setup();
+    expect((await post("environment=test")).statusCode).toBe(400);
+    const unknown = await post("environment=test&partnerId=p9");
+    expect(unknown.statusCode).toBe(422);
+    expect(unknown.json().detail).toMatch(/no partner p9 in test/);
+  });
+
+  it("lets an operator send as a partner in test, and only an administrator in production", async () => {
+    const { archive, post, posted, admin } = await setup();
+    expect((await post("environment=test&partnerId=p1")).statusCode).toBe(201);
+    const refused = await post("environment=production&partnerId=p1");
+    expect(refused.statusCode).toBe(403);
+    expect(refused.json().detail).toMatch(/only an administrator/);
+    expect((await post("environment=production&partnerId=p1", admin)).statusCode).toBe(201);
+    // Each file sent so is in the audit log, with who sent it and as which partner.
+    expect(await posted()).toEqual([
+      {
+        environment: "production",
+        tokenName: "root",
+        details: { partnerId: "p1", via: "upload" },
+      },
+      {
+        environment: "test",
+        tokenName: "erp",
+        details: { partnerId: "p1", via: "upload" },
+      },
+    ]);
+    expect(archive.objects.size).toBe(1);
+  });
+
+  it("applies the same rules to a file already archived that names its partner, not its endpoint", async () => {
+    const { archive, record, posted, admin } = await setup();
+    await archive.put(FILE);
+    expect((await record({ environment: "test" })).statusCode).toBe(422);
+    expect((await record({ environment: "test", partnerId: "p9" })).statusCode).toBe(422);
+    expect((await record({ environment: "production", partnerId: "p1" })).statusCode).toBe(403);
+    const sent = await record({ environment: "production", partnerId: "p2" }, admin);
+    expect(sent.statusCode).toBe(201);
+    expect(sent.json()).toMatchObject({ direction: "inbound", partnerId: "p2", endpointId: null });
+    expect((await posted()).map((entry) => entry.details["partnerId"])).toEqual(["p2"]);
+  });
+
+  it("takes a file already archived only from the services of the deployment, not through the proxy", async () => {
+    const { app, archive, admin } = await setup();
+    await archive.put(FILE);
+    const payload = {
+      environment: "test",
+      partnerId: "p1",
+      archiveSha256: sha256Of(FILE),
+      size: FILE.byteLength,
+      receivedAt: "2026-12-01T01:00:00.000Z",
+      idempotencyKey: "outside",
+    };
+    const proxied = await app.inject({
+      method: "POST",
+      url: "/messages/archived",
+      headers: { authorization: `Bearer ${admin}`, "x-forwarded-for": "198.51.100.7" },
+      payload,
+    });
+    expect(proxied.statusCode).toBe(403);
+    expect(proxied.json().detail).toMatch(/services of the deployment/);
+    const outside = await app.inject({
+      method: "POST",
+      url: "/messages/archived",
+      remoteAddress: "203.0.113.9",
+      headers: { authorization: `Bearer ${admin}` },
+      payload,
+    });
+    expect(outside.statusCode).toBe(403);
+  });
+
+  it("records a time to come as the api's own: a file counts from when it is recorded", async () => {
+    const { archive, record } = await setup();
+    await archive.put(FILE);
+    const before = Date.now();
+    const sent = await record({
+      environment: "test",
+      partnerId: "p1",
+      receivedAt: "2099-01-01T00:00:00.000Z",
+    });
+    expect(sent.statusCode).toBe(201);
+    const receivedAt = Date.parse(sent.json().receivedAt);
+    expect(receivedAt).toBeGreaterThanOrEqual(before);
+    expect(receivedAt).toBeLessThanOrEqual(Date.now());
+  });
+});
+
+describe("ids, cursors and uploads (#469)", () => {
+  async function setup(archive: IntakeArchive = new MemoryIntakeArchive()) {
+    const tokens = new TokenService(new InMemoryTokenRepository());
+    const operator = (
+      await tokens.create({ name: "erp", role: "operator", environments: ["test", "production"] })
+    ).secret;
+    const app = buildApp({ tokens, intake: new IntakeService({ archive, endpoints: PARTNERS }) });
+    const call = (method: "GET" | "POST", url: string, payload?: unknown) =>
+      app.inject({
+        method,
+        url,
+        headers: {
+          authorization: `Bearer ${operator}`,
+          // A replay needs its key (#439); a file sent does not.
+          ...(url.endsWith("/replay") ? { "idempotency-key": "replay-1" } : {}),
+          ...(payload instanceof Uint8Array ? { "content-type": "application/octet-stream" } : {}),
+        },
+        ...(payload === undefined
+          ? {}
+          : {
+              payload: payload instanceof Uint8Array ? Buffer.from(payload) : (payload as object),
+            }),
+      });
+    return { call };
+  }
+
+  it("answers an id that is no message's with 404, and a cursor that is none with 400", async () => {
+    const { call } = await setup();
+    expect((await call("GET", "/messages/x/content")).statusCode).toBe(404);
+    const replay = await call("POST", "/environments/test/messages/x/replay", {
+      mappings: [{ mappingId: "1", version: 1 }],
+    });
+    expect(replay.statusCode).toBe(404);
+    expect((await call("GET", "/messages?environment=test&cursor=x")).statusCode).toBe(400);
+    expect((await call("GET", `/messages?environment=test&cursor=${uuidv7()}`)).statusCode).toBe(
+      200,
+    );
+  });
+
+  it("lets a token send so many files a minute", async () => {
+    const { call } = await setup();
+    const body = (n: number) => new TextEncoder().encode(`UNB+${n}'`);
+    for (let n = 0; n < UPLOADS_PER_MINUTE; n++) {
+      const sent = await call("POST", "/messages?environment=test&partnerId=p1", body(n));
+      expect(sent.statusCode, `file ${n + 1}`).toBe(201);
+    }
+    const limited = await call("POST", "/messages?environment=test&partnerId=p1", body(-1));
+    expect(limited.statusCode).toBe(429);
+    expect(limited.headers["retry-after"]).toBeDefined();
+  });
+
+  it("receives a few files at once on a replica, and asks the others to come back", async () => {
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const inner = new MemoryIntakeArchive();
+    let waiting = 0;
+    const slow: IntakeArchive = {
+      put: async (bytes, options) => {
+        waiting += 1;
+        await gate;
+        return inner.put(bytes, options);
+      },
+      get: (sha256) => inner.get(sha256),
+      stat: (sha256) => inner.stat(sha256),
+    };
+    const { call } = await setup(slow);
+    const body = (n: number) => new TextEncoder().encode(`UNB+${n}'`);
+    const first = Array.from({ length: CONCURRENT_UPLOADS }, (_, n) =>
+      call("POST", "/messages?environment=test&partnerId=p1", body(n)),
+    );
+    while (waiting < CONCURRENT_UPLOADS) await new Promise((resolve) => setTimeout(resolve, 5));
+    const busy = await call("POST", "/messages?environment=test&partnerId=p1", body(99));
+    expect(busy.statusCode).toBe(503);
+    expect(busy.headers["retry-after"]).toBe("5");
+    release();
+    expect((await Promise.all(first)).map((answer) => answer.statusCode)).toEqual(
+      Array(CONCURRENT_UPLOADS).fill(201),
+    );
+    // Once they are answered, the replica takes files again.
+    expect(
+      (await call("POST", "/messages?environment=test&partnerId=p1", body(100))).statusCode,
+    ).toBe(201);
   });
 });

@@ -9,7 +9,7 @@ import { InMemoryTokenRepository } from "../auth/repository.ts";
 import { TokenService } from "../auth/service.ts";
 import { ConfigurationService } from "../configuration/service.ts";
 import { EMPTY_LIBRARY, loadSampleLibrary, type SampleLibrary } from "./library.ts";
-import { SAMPLES_PER_MINUTE } from "./routes.ts";
+import { RUNS_PER_MINUTE, SAMPLES_PER_MINUTE } from "./routes.ts";
 import { SampleValidator, type SampleValidatorOptions } from "./validator.ts";
 
 const examples = (path: string) =>
@@ -250,6 +250,24 @@ describe("running a mapping version in test", () => {
         "mapping.run success",
       ]);
       expect(JSON.stringify(entries)).not.toContain("PO-42");
+    } finally {
+      await app.close();
+    }
+  }, 15_000);
+
+  it("allows a token a few runs a minute (#469)", async () => {
+    const { app, configuration, post } = await setup();
+    try {
+      const mapping = await configuration.createMapping({ name: "orders in" });
+      await configuration.createVersion(mapping.id, mappingDocument());
+      const url = `/environments/test/mappings/${mapping.id}/versions/1/run`;
+      for (let n = 0; n < RUNS_PER_MINUTE; n++) {
+        const ran = await post(url, { input: { documentNumber: `PO-${n}` } });
+        expect(ran.statusCode, `run ${n + 1}`).toBe(200);
+      }
+      const limited = await post(url, { input: { documentNumber: "PO-X" } });
+      expect(limited.statusCode).toBe(429);
+      expect(limited.headers["retry-after"]).toBeDefined();
     } finally {
       await app.close();
     }

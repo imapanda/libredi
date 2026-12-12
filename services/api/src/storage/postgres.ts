@@ -6,6 +6,11 @@ import type { AuditLog } from "../audit/log.ts";
 import type { StoredToken, TokenRepository } from "../auth/repository.ts";
 import type { ConfigurationRepository } from "../configuration/repository.ts";
 import type { EndpointSecretRepository } from "../configuration/secrets.ts";
+import {
+  endpointMaxFileBytes,
+  PartnerBusy,
+  type PartnerUsage,
+} from "../messages/partner-limits.ts";
 import type {
   DuplicateCheck,
   DuplicateIntake,
@@ -14,6 +19,7 @@ import type {
   IntakeArchive,
   IntakePorts,
   IntakeUnitOfWork,
+  KnownEndpoint,
   ProcessingQueue,
 } from "../messages/ports.ts";
 import {
@@ -111,6 +117,13 @@ const containing = (text: string) =>
  * a unit of work (PgIntakeUnitOfWork), inside its transaction.
  */
 type Db = pg.Pool | pg.PoolClient;
+
+/** Longest a file waits for the other files of its partner to be recorded (#480). */
+export const PARTNER_LOCK_TIMEOUT = "5s";
+
+/** Whether an id can be one of a bigint column: digits, at most 2^63 - 1. */
+const isRowId = (id: string) =>
+  /^[1-9][0-9]{0,18}$/.test(id) && BigInt(id) <= 9_223_372_036_854_775_807n;
 
 /**
  * The partner a message is recorded with, as SQL over the parameters named: the intake's, or, for a
@@ -394,6 +407,58 @@ export class PgMessageRepository implements MessageRepository {
       )
     ).rows;
     return row === undefined ? undefined : row.flow_id;
+  }
+
+  /**
+   * An advisory lock of the transaction on the partner of an environment: the intake's unit of
+   * work takes it before it reads the partner's usage and records a file, and keeps it until it
+   * commits (#480). The first key names the lock's purpose, the second the partner. A unit waits
+   * PARTNER_LOCK_TIMEOUT at most, holding its connection: past it, PartnerBusy (503), so that a
+   * burst of one partner's files cannot hold every connection of the pool.
+   */
+  async lockPartner(environment: string, partnerId: string): Promise<void> {
+    await this.#pool.query(`SET LOCAL lock_timeout = '${PARTNER_LOCK_TIMEOUT}'`);
+    try {
+      await this.#pool.query("SELECT pg_advisory_xact_lock(7230480, hashtext($1 || ':' || $2))", [
+        environment,
+        partnerId,
+      ]);
+    } catch (error) {
+      if ((error as { code?: unknown }).code === "55P03") {
+        throw new PartnerBusy("Other files of the partner are being recorded. Retry in a moment.");
+      }
+      throw error;
+    }
+    await this.#pool.query("SET LOCAL lock_timeout = DEFAULT");
+  }
+
+  async partnerUsage(
+    environment: string,
+    partnerId: string,
+    day: Date,
+    recent: Date,
+  ): Promise<PartnerUsage> {
+    if (!isRowId(partnerId)) return { files: 0, bytes: 0, recentFiles: 0 };
+    // One query for both windows, on the index (environment_id, received_at): the messages of the
+    // environment since the earlier of the two. An index with the partner needs a migration.
+    const [row] = (
+      await this.#pool.query<{ files: string; bytes: string; recent: string }>(
+        `SELECT count(*) FILTER (WHERE m.received_at >= $3)::text AS files,
+            coalesce(sum(a.size) FILTER (WHERE m.received_at >= $3 AND m.duplicate_of IS NULL), 0)::text AS bytes,
+            count(*) FILTER (WHERE m.received_at >= $4)::text AS recent
+          FROM api.messages m
+          JOIN api.environments e ON e.id = m.environment_id
+          LEFT JOIN api.archive_objects a ON a.sha256 = m.file_sha256
+          WHERE e.key = $1 AND m.partner_id = $2::bigint AND m.direction = 'inbound'
+            AND m.replay_of IS NULL AND m.received_at >= least($3::timestamptz, $4::timestamptz)`,
+        [environment, partnerId, day, recent],
+      )
+    ).rows;
+    return {
+      files: Number(row?.files ?? 0),
+      bytes: Number(row?.bytes ?? 0),
+      recentFiles: Number(row?.recent ?? 0),
+    };
   }
 
   /**
@@ -736,20 +801,37 @@ export class PgEndpointDirectory implements EndpointDirectory {
     this.#pool = pool;
   }
 
-  async endpoint(
-    environment: string,
-    endpointId: string,
-  ): Promise<{ id: string; partnerId: string | null } | undefined> {
+  async endpoint(environment: string, endpointId: string): Promise<KnownEndpoint | undefined> {
     const [row] = (
-      await this.#pool.query<{ id: string; partner_id: string | null }>(
-        `SELECT en.id::text AS id, en.partner_id::text AS partner_id
+      await this.#pool.query<{
+        id: string;
+        partner_id: string | null;
+        settings: Record<string, unknown> | null;
+      }>(
+        `SELECT en.id::text AS id, en.partner_id::text AS partner_id, en.settings
           FROM api.endpoints en JOIN api.environments e ON e.id = en.environment_id
           WHERE e.key = $1 AND (en.name = $2 OR en.id::text = $2) AND en.enabled
           ORDER BY en.name = $2 DESC LIMIT 1`,
         [environment, endpointId],
       )
     ).rows;
-    return row === undefined ? undefined : { id: row.id, partnerId: row.partner_id };
+    return row === undefined
+      ? undefined
+      : {
+          id: row.id,
+          partnerId: row.partner_id,
+          maxFileBytes: endpointMaxFileBytes(row.settings ?? {}),
+        };
+  }
+
+  async partner(environment: string, id: string): Promise<boolean> {
+    if (!isRowId(id)) return false;
+    const { rowCount } = await this.#pool.query(
+      `SELECT FROM api.partners p JOIN api.environments e ON e.id = p.environment_id
+        WHERE e.key = $1 AND p.id = $2::bigint`,
+      [environment, id],
+    );
+    return (rowCount ?? 0) > 0;
   }
 }
 

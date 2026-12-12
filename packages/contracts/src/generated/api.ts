@@ -41,7 +41,8 @@ export type AuditAction =
   | "mcp.call"
   | "message.replay"
   | "message.receive"
-  | "message.bulk-replay";
+  | "message.bulk-replay"
+  | "message.refused";
 /**
  * How the action came: the console or the MCP server (which say so in a `Libredi-Client`
  * header, `console` or `mcp`), or the api called directly. Informative: the token is what
@@ -1210,14 +1211,16 @@ export interface ArchivedFile {
   /**
    * The endpoint the file came through. It gives the direction: an endpoint of a partner
    * receives inbound messages, one of the ERP (no partner) outbound ones; without it, the
-   * message is inbound. An endpoint the environment does not have is 422.
+   * message is inbound, of the partner `partnerId`. An endpoint the environment does not
+   * have is 422.
    *
    */
   endpointId?: string;
   /**
    * Through an endpoint of a partner, the partner is that endpoint's: another one is 422.
    * Through an endpoint of the ERP, the partner the outbound file is for, when the caller
-   * knows it (otherwise the worker finds it from the file and its flow).
+   * knows it (otherwise the worker finds it from the file and its flow). Without an
+   * endpoint, the partner the file comes from. It must be one of the environment (422).
    *
    */
   partnerId?: string;

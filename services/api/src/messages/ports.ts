@@ -168,6 +168,8 @@ export class MemoryIntakeUnitOfWork implements IntakeUnitOfWork {
         history: (id) => this.#ports.messages.history(id),
         flowOf: (id) => this.#ports.messages.flowOf(id),
         counts: (environment, since) => this.#ports.messages.counts(environment, since),
+        partnerUsage: (environment, partnerId, day, recent) =>
+          this.#ports.messages.partnerUsage(environment, partnerId, day, recent),
       },
       queue: {
         send: async (queue, job) => {
@@ -216,13 +218,23 @@ export class MemoryProcessingQueue implements ProcessingQueue {
  */
 export interface EndpointDirectory {
   /**
-   * The endpoint named by its id or, as the connectors name endpoints, by its name: its id and its
-   * partner (null for the ERP). Undefined when it does not exist in that environment.
+   * The endpoint named by its id or, as the connectors name endpoints, by its name: its id, its
+   * partner (null for the ERP), and the largest file it takes when its settings say
+   * (`maxFileBytes`, #398). Undefined when it does not exist in that environment.
    */
-  endpoint(
-    environment: string,
-    idOrName: string,
-  ): Promise<{ id: string; partnerId: string | null } | undefined>;
+  endpoint(environment: string, idOrName: string): Promise<KnownEndpoint | undefined>;
+  /**
+   * Whether a partner of that id is one of the environment (#480). A directory without it checks
+   * no partner: the configuration has it, so the api does.
+   */
+  partner?(environment: string, id: string): Promise<boolean>;
+}
+
+/** An endpoint as the intake needs it. */
+export interface KnownEndpoint {
+  readonly id: string;
+  readonly partnerId: string | null;
+  readonly maxFileBytes?: number | undefined;
 }
 
 /** No configuration: every endpoint is unknown. */

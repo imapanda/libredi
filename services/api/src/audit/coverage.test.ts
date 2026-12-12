@@ -58,6 +58,7 @@ const SHOWN_ELSEWHERE: Readonly<Record<string, string>> = {
   "message.bulk-replay": "../messages/bulk-replay.test.ts",
   "alert-settings.test": "./audit.test.ts",
   "mcp.call": "./audit.test.ts",
+  "message.refused": "../messages/partner-limits.test.ts",
 };
 
 /** A small mapping (contracts/mapping): an order number, with one fixture. */
@@ -88,7 +89,11 @@ describe("the audit log covers every write (#149)", () => {
   it("has no action that no operation records, but the MCP calls", () => {
     const declared = new Set(WRITES.map(({ operation }) => operation["x-libredi-audit"]));
     for (const action of AUDIT_ACTIONS) {
-      if (action !== "mcp.call") expect(declared, action).toContain(action);
+      // An MCP call, and a file refused by its partner's limits (noted once a minute, #398), are
+      // recorded by no single operation.
+      if (action !== "mcp.call" && action !== "message.refused") {
+        expect(declared, action).toContain(action);
+      }
     }
   });
 
@@ -188,7 +193,7 @@ describe("the audit log covers every write (#149)", () => {
     await call(
       "receiveMessage",
       "POST",
-      "/messages?environment=test&fileName=order.edi",
+      `/messages?environment=test&partnerId=${partner.id}&fileName=order.edi`,
       Buffer.from("UNA:+.? 'UNB+UNOC:3+A+B+261211:2300+1'"),
       { "content-type": "application/octet-stream" },
     );
