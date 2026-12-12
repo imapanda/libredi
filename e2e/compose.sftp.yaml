@@ -1,0 +1,11 @@
+# What scripts/test-sftp-isolation.sh adds to compose.yaml (#399): SFTPGo gets an admin of the run
+# only, and its REST API is published on 127.0.0.1 for the run, so that the script creates the two
+# partners' users as an installation does. Nothing else of the stack is started.
+services:
+  sftp-gateway:
+    environment:
+      SFTPGO_DATA_PROVIDER__CREATE_DEFAULT_ADMIN: "true"
+      SFTPGO_DEFAULT_ADMIN_USERNAME: isolation-admin
+      SFTPGO_DEFAULT_ADMIN_PASSWORD: ${SFTP_ADMIN_PASSWORD:?}
+    ports:
+      - "127.0.0.1:${SFTP_API_PORT:?}:8080"

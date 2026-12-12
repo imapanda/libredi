@@ -89,7 +89,7 @@ then holds the password verifiers of the login roles in the clear.
   harmless (objects are never changed or reused). An object needed by the database is never
   missing, as long as files are archived before their records are written, as the
   [architecture](architecture.md#reliability-model) requires.
-- **`.env`** holds the database password and the master keys of the secrets. It is not in the
+- **`.env`** holds the database password and the private sealing keys of the secrets. It is not in the
   backup: keep a copy of it apart, as safely as the private key.
 - **S3 archives** are not copied by the script: use the versioning or replication of the bucket.
 - **Off the machine.** Copy the folder to another machine or a bucket (it is encrypted, so any
@@ -106,7 +106,8 @@ A backup that was never restored is a hope. `verify-backup.sh` restores one into
 PostgreSQL of the same image, with no network, removed at the end, and checks:
 
 1. the signature, with `--signer` (without it, it says that where the backup comes from is not
-   checked); the checksums of the files; then that age decrypts each of them (a cut file fails);
+   checked); the checksums of the files, and that the folder holds no file they do not list; then
+   that age decrypts each of them (a cut file fails);
 2. the roles, then the database, restored in one transaction that stops at the first error;
 3. that every archive object has the hash it is named by, and that every object the database refers
    to (`api.archive_objects`) is in the backup.
@@ -127,11 +128,12 @@ docker compose up --wait
 ```
 
 1. **Everything is checked first**: the signature (`--signer`; `--unsigned` restores an unsigned
-   backup, such as one older than signatures, knowingly), the checksums, then every file is
-   decrypted once, and every object of the archive is unpacked beside the archive, by the `tar` of
-   a container that sees nothing else, and checked: only folders and objects at their place, each
-   with the hash it is named by. The wrong key or a damaged or forged backup is refused before
-   anything changes.
+   backup, such as one older than signatures, knowingly), the checksums, and that the folder holds
+   no file they do not list (the signature covers that list: a file added beside it is refused,
+   not restored), then every file is decrypted once, and every object of the archive is unpacked
+   beside the archive, by the `tar` of a container that sees nothing else, and checked: only
+   folders and objects at their place, each with the hash it is named by. The wrong key or a
+   damaged or forged backup is refused before anything changes.
 2. **Without `--yes`**, the script stops there and says what it would do.
 3. **The roles** that are missing are created; a role that exists is not changed.
 4. **The database is replaced** by the one of the backup, in a single transaction
