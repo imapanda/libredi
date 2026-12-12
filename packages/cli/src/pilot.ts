@@ -19,11 +19,11 @@ export const PILOT_USAGE = `Usage: libredi pilot day <pilot.yaml> [--date <YYYY-
 Compares the ERP files that Libredi and the EDI provider wrote on one day, for each flow of the
 pilot file, and writes the reports of the day (docs/pilot-exit-criteria.md):
 
-  <reports>/<date>/<flow>/ours/, theirs/   the files of the day, as they were compared
-  <reports>/<date>/<flow>.json             the report of libredi compare --json
+  <reports>/<date>/<flow>/ours/, theirs/    the files of the day, as they were compared
+  <reports>/<date>/<flow>.json              the report of libredi compare --json
   <reports>/<date>/summary.json, summary.md
-                                           each flow's counts, the rules and their reasons, and
-                                           the working days in a row without a difference
+                                            each flow's counts, the rules and their reasons, and
+                                            the working days in a row without a difference
 
 The files of a day are those of the folder <ours>/<date>/ (or <theirs>/<date>/) when there is
 one, else the files of <ours> (or <theirs>) last modified on that day, in the time zone of the
