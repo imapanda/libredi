@@ -129,7 +129,9 @@ docker compose logs -f worker connectors            # follow several
 ## Dashboards and alerts
 
 On `main`: metrics (#277) and the dashboards, alert rules and Prometheus configuration (#276), in
-`infra/observability`. Compose does not run Prometheus or Grafana: you add them.
+`infra/observability`. `compose.monitoring.yaml` runs Prometheus, Alertmanager (email, webhook)
+and a heartbeat for a dead man's switch on the same machine: [monitoring](monitoring.md). Grafana
+is yours to add. Without the overlay:
 
 1. Set `METRICS_PORT=9464` on the services (an override file of `compose.yaml`); the port stays on
    the internal network.
@@ -143,13 +145,16 @@ On `main`: metrics (#277) and the dashboards, alert rules and Prometheus configu
 
 | Alert | What it means | What to do |
 | --- | --- | --- |
-| `LibrediServiceDown` (critical) | No replica of a service has answered for 2 minutes | `docker compose ps`, `docker compose logs <service>`; restart it with `docker compose up --detach <service>`. If it fails again at start, the reason is in the last log lines |
+| `LibrediServiceDown` (critical) | No replica of a service has answered for 2 minutes, or none runs | `docker compose ps`, `docker compose logs <service>`; restart it with `docker compose up --detach <service>`. If it fails again at start, the reason is in the last log lines |
 | `LibrediQueueStuck` (critical) | The oldest job of a queue has waited more than 10 minutes | [A queue that does not drain](#a-queue-that-does-not-drain) |
 | `LibrediMessagesFailed` | Messages are `failed` and wait for a person | [A failed message](#a-failed-message-and-replay) |
 | `LibrediJobsFailing` | More than 10 % of the jobs of a queue are retried or dead-lettered | The worker's logs, by message id: a partner server down (retries will pass), or a bug (they will not) |
 | `LibrediJobsDeadLettered` | Jobs failed on their last attempt | [The dead-letter queue](#the-dead-letter-queue) |
 | `LibrediAcknowledgementsOverdue` | A partner did not acknowledge an interchange in time (CONTRL, APERAK, MDN) | Check with the partner that it received the file; resend if needed. The message stays `delivered` |
 | `LibrediServerErrors` | A service answers more than 5 % of its requests with an error | Its logs, by request id |
+| `LibrediAlertSweepStopped` | The worker has not looked for messages that need a person for 10 minutes: no in-app alert goes | The worker's logs (scheduler, queue `worker_schedules`) |
+| `LibrediAlertsNotDelivered` | In-app alerts were refused by their mail relay or webhook, or not handed to the connectors | The logs of the worker and the connectors; the endpoint of the channel |
+| `LibrediWatchdog` (none) | Always firing: the heartbeat of the [dead man's switch](monitoring.md#the-dead-mans-switch) | Nothing: route it to the heartbeat, never to a person |
 
 The storage and backups have alerts of their own (`LibrediStorageFilling`,
 `LibrediBackupMissing`...), fed by the scripts through node_exporter: [storage](#storage) and
