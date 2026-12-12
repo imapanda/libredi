@@ -195,6 +195,15 @@ In review (#336, on the alerts of #281). Administrators set, per environment, wh
 test alert. An alert is sent once per incident: failed messages, stuck queues, acknowledgements
 overdue, certificates about to expire (#329).
 
+Above the settings, **What waits for a person** lists the messages of the environment chosen that
+the worker alerts on now: failed, stuck in a step, or delivered and not acknowledged in time,
+oldest first, with the message (a link to it), the partner, since when, why (the error's code and
+sentence) and whether someone is on it. The list is read again every minute. Operators in test,
+and admins of production in production, press **Acknowledge** on a row, with an optional note;
+the row then reads "Acknowledged by" the token and the date, and the audit log has
+`alert.acknowledge`. Viewers see the list without the button. Acknowledging stops nothing: the
+worker's alerts go on, and the acknowledgement tells the team that someone is on it.
+
 ## Audit log
 
 In review (#344, #345). Administrators see who did what and when: tokens created and revoked,
