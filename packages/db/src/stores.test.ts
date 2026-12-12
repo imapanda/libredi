@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { migrate } from "./migrate.ts";
@@ -407,6 +409,17 @@ describe.skipIf(TEST_DATABASE_URL === "")("the stores of the services", () => {
           },
         },
       ]);
+      // The figure scripts/check-postgres.sh gives Prometheus, from its own query.
+      const script = readFileSync(
+        fileURLToPath(new URL("../../../scripts/check-postgres.sh", import.meta.url)),
+        "utf8",
+      );
+      const query = /psql_into "\$work\.messages" <<'SQL'; then\n([\s\S]*?)\nSQL\n/.exec(
+        script,
+      )?.[1];
+      expect(query).toBeDefined();
+      const figures = (await pool.query(query as string)).rows.map((row) => Object.values(row)[0]);
+      expect(figures).toContain('duplicate_interchanges_last_hour{environment="test"} 1');
       // Only from received.
       expect(
         await as("libredi_worker", (client) =>

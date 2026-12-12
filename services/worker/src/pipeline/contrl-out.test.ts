@@ -214,6 +214,36 @@ describe("the CONTRL the worker sends back", () => {
     ]);
   });
 
+  it("rejects an interchange received again with 26, duplicate detected (#556)", async () => {
+    const text = new TextDecoder().decode(await read(ASKS));
+    await receive(new TextEncoder().encode(text));
+    // Sent again, with another time in its UNB: a duplicate, not processed, and told so.
+    const again = await receive(
+      new TextEncoder().encode(text.replace("301015:0830", "301015:0835")),
+    );
+    expect(store.transitions.get(again)?.map((t) => t.to)).toEqual(["duplicate"]);
+    const answers = (await contrls()).map((c) => c.reading.acknowledgements[0]);
+    expect(answers.map((a) => [a?.reference, a?.action, a?.code])).toEqual([
+      ["IC000112", "7", null],
+      ["IC000112", "4", "26"],
+    ]);
+  });
+
+  it("rejects a file that repeats one interchange among new ones: 26 for it, the file for the other", async () => {
+    const text = new TextDecoder().decode(await read(ASKS));
+    await receive(new TextEncoder().encode(text));
+    const other = text.replace("UNA:+.? '\n", "").replaceAll("IC000112", "IC000113");
+    const mixed = await receive(new TextEncoder().encode(`${text}${other}`));
+    expect(store.transitions.get(mixed)?.map((t) => [t.to, t.error?.code])).toEqual([
+      ["failed", "INTERCHANGE_RECEIVED_ALREADY"],
+    ]);
+    const answers = (await contrls()).slice(1).flatMap((c) => c.reading.acknowledgements);
+    expect(answers.map((a) => [a.reference, a.action, a.code])).toEqual([
+      ["IC000112", "4", "26"],
+      ["IC000113", "4", null],
+    ]);
+  });
+
   it("sends no CONTRL for an interchange that is not from the partner of its endpoint", async () => {
     // The partner of the endpoint is not the company the interchange names as its sender.
     store.identifiers.set("1", [{ qualifier: "14", value: "9520000000059" }]);

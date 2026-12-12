@@ -223,3 +223,22 @@ tests:
             exp_annotations:
               summary: "/ on host:9100 is 90% full"
               description: "Docker's images, build cache and container logs share the disk with the volumes: docker system df, docker image prune. See docs/operations.md#storage."
+
+  - name: interchanges received again are told, in their environment only
+    interval: 1m
+    input_series:
+      - series: 'libredi_postgres_duplicate_interchanges_last_hour{environment="test"}'
+        values: '0x10 2x10'
+      - series: 'libredi_postgres_duplicate_interchanges_last_hour{environment="production"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: LibrediInterchangesReceivedAgain
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: LibrediInterchangesReceivedAgain
+        exp_alerts:
+          - exp_labels: { severity: warning, environment: test }
+            exp_annotations:
+              summary: "2 files of interchanges received already, in the last hour, in test"
+              description: "Not processed, and answered with a CONTRL that rejects them as duplicates (26). A partner that sent them again is fine; a partner whose control references start again loses real orders: look at the duplicates in the console, and replay those that are new. See docs/operations.md#interchanges-received-again."

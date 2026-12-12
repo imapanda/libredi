@@ -12,6 +12,16 @@ groups:
           summary: "No replica of {{ $labels.service }} answers"
           description: "Prometheus has not reached any replica of {{ $labels.service }} for 2 minutes."
 
+      # scripts/check-postgres.sh: files the worker did not process because their interchanges
+      # (sender, recipient, control reference) were received already (#556).
+      - alert: LibrediInterchangesReceivedAgain
+        expr: sum by (environment) (libredi_postgres_duplicate_interchanges_last_hour) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} files of interchanges received already, in the last hour, in {{ $labels.environment }}"
+          description: "Not processed, and answered with a CONTRL that rejects them as duplicates (26). A partner that sent them again is fine; a partner whose control references start again loses real orders: look at the duplicates in the console, and replay those that are new. See docs/operations.md#interchanges-received-again."
+
       - alert: LibrediMessagesFailed
         expr: sum by (environment) (libredi_messages_in_state{state="failed"}) > 0
         for: 5m
