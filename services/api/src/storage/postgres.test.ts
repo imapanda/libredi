@@ -275,6 +275,45 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
       ).toEqual({ duplicate: false });
     });
 
+    it("counts the messages per partner and state, and gives the error of a failed one", async () => {
+      const messages = new PgMessageRepository(api);
+      const since = new Date("2030-01-01T00:00:00Z");
+      const at = new Date("2030-01-02T00:00:00Z");
+      const failed = message({ receivedAt: at });
+      await messages.insert(failed);
+      await messages.insert(message({ receivedAt: at }));
+      await messages.insert(message({ receivedAt: new Date("2029-12-31T00:00:00Z") }));
+      await owner.query(
+        `SELECT api.record_transition($1, 'received', 'failed', 'worker', NULL, NULL, NULL, '{"code": "PROCESSING_STOPPED", "message": "Stopped."}')`,
+        [failed.id],
+      );
+      expect(
+        (await messages.counts("test", since)).sort((a, b) => a.state.localeCompare(b.state)),
+      ).toEqual([
+        { partnerId: partner, state: "failed", count: 1 },
+        { partnerId: partner, state: "received", count: 1 },
+      ]);
+      expect(await messages.counts("production", since)).toEqual([]);
+      expect((await messages.findById(failed.id))?.error).toEqual({
+        code: "PROCESSING_STOPPED",
+        message: "Stopped.",
+      });
+    });
+
+    it("names the flow of a message, for a replay with its versions (#439)", async () => {
+      const messages = new PgMessageRepository(api);
+      const withFlow = message({ endpointId: await endpointId("partner-drop") });
+      await messages.insert(withFlow);
+      const flow = (await owner.query("SELECT id::text AS id FROM api.flows WHERE name = 'orders'"))
+        .rows[0].id;
+      expect(await messages.flowOf(withFlow.id)).toBe(flow);
+      // From the ERP's endpoint, outbound, without a partner: no flow to find.
+      const without = message({ partnerId: null, direction: "outbound" });
+      await messages.insert(without);
+      expect(await messages.flowOf(without.id)).toBeNull();
+      expect(await messages.flowOf(uuidv7(Date.now()))).toBeUndefined();
+    });
+
     it("reads the history the worker records: moves, errors and their positions, documents, outputs, replays (#122)", async () => {
       const messages = new PgMessageRepository(api);
       const value = message({ endpointId: await endpointId("partner-drop") });
@@ -394,6 +433,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
         {
           version: 1,
           createdAt: expect.any(Date),
+          mappings: [],
           files: [{ fileName: "orders.csv", sha256: hex("csv"), size: 5, deliveredAt: at(4) }],
         },
       ]);
@@ -401,6 +441,112 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
         { id: replay, state: "received", receivedAt: new Date("2026-11-30T11:00:00Z") },
       ]);
       expect(await messages.history(uuidv7(Date.now()))).toBeUndefined();
+    });
+
+    it("names the flow and the mapping versions that mapped a message, made its output, and a replay was given (#452)", async () => {
+      const messages = new PgMessageRepository(api);
+      const value = message({ endpointId: await endpointId("partner-drop") });
+      await messages.insert(value);
+      const { flow_id: flow, name: flowName } = (
+        await owner.query(
+          "SELECT f.id::text AS flow_id, f.name FROM api.messages m JOIN api.flows f ON f.id = m.flow_id WHERE m.id = $1",
+          [value.id],
+        )
+      ).rows[0];
+      const mapping = String(
+        (
+          await owner.query(
+            "INSERT INTO api.mappings (name) VALUES ('orders-in, named') RETURNING id",
+          )
+        ).rows[0].id,
+      );
+      const version = async (number: number) =>
+        String(
+          (
+            await owner.query(
+              `INSERT INTO api.mapping_versions (mapping_id, version, document, sha256)
+                VALUES ($1, $2, '{}', sha256(convert_to($3, 'UTF8'))) RETURNING id`,
+              [mapping, number, `version ${number}`],
+            )
+          ).rows[0].id,
+        );
+      const [v1, v2] = [await version(1), await version(2)];
+      const worker = new pg.Pool({
+        connectionString: database.url,
+        max: 1,
+        options: "-c role=libredi_worker",
+      });
+      try {
+        const store = new PgMessageStore();
+        for (const [from, to] of [
+          ["received", "parsed"],
+          ["parsed", "validated"],
+        ] as const) {
+          await store.record(worker, value.id, { from, to, at: new Date(), component: "worker" });
+        }
+        await store.record(worker, value.id, {
+          from: "validated",
+          to: "mapped",
+          at: new Date("2026-11-30T10:00:03.000Z"),
+          component: "worker",
+          configuration: { flowId: flow, mappingVersionIds: [v2] },
+        });
+        // The output, with the versions that made it, as the worker records it.
+        await worker.query("SELECT api.worker_record_output($1, $2::bigint[], $3::jsonb)", [
+          value.id,
+          [v2],
+          JSON.stringify([{ sha256: hex("named csv"), size: 5, fileName: "orders.csv" }]),
+        ]);
+      } finally {
+        await worker.end();
+      }
+      const replay = uuidv7(Date.now());
+      await owner.query(
+        `INSERT INTO api.messages (id, environment_id, direction, partner_id, flow_id, file_sha256, state, replay_of, replay_mapping_version_ids)
+          SELECT $1, environment_id, direction, partner_id, flow_id, file_sha256, 'received', id, $3::bigint[]
+          FROM api.messages WHERE id = $2`,
+        [replay, value.id, [v1]],
+      );
+
+      const named = (id: string, number: number) => ({
+        versionId: id,
+        mappingId: mapping,
+        name: "orders-in, named",
+        version: number,
+      });
+      const history = await messages.history(value.id);
+      expect(history?.transitions.find((t) => t.to === "mapped")).toMatchObject({
+        flowId: flow,
+        flowName,
+        mappingVersions: [v2],
+        mappings: [named(v2, 2)],
+      });
+      expect(history?.transitions[0]?.mappings).toEqual([]);
+      expect(history?.outputs[0]?.mappings).toEqual([named(v2, 2)]);
+      expect(history?.replayedWith).toBeNull();
+      const replayed = await messages.history(replay);
+      expect(replayed?.replayedWith).toEqual([named(v1, 1)]);
+      expect(replayed?.transitions).toEqual([]);
+
+      // A history cut at its first 500 moves still names what mapped the message last.
+      await owner.query(
+        `INSERT INTO api.transitions (message_id, from_state, to_state, component, flow_id)
+          SELECT $1, 'received', 'parsed', 'worker', $2::bigint FROM generate_series(1, 500)`,
+        [replay, flow],
+      );
+      await owner.query(
+        `INSERT INTO api.transitions (message_id, from_state, to_state, component, flow_id, mapping_version_ids, at)
+          VALUES ($1, 'validated', 'mapped', 'worker', $2::bigint, $3::bigint[], '2026-11-30T12:00:00Z')`,
+        [replay, flow, [v1]],
+      );
+      const long = await messages.history(replay);
+      expect(long?.transitionsTruncated).toBe(true);
+      expect(long?.transitions.some((t) => t.to === "mapped")).toBe(false);
+      expect(long?.processedWith).toEqual({
+        flow: { id: flow, name: flowName },
+        mappings: [named(v1, 1)],
+        at: new Date("2026-11-30T12:00:00Z"),
+      });
     });
 
     it("lists newest first, filtered by state, partner, dates and text, a page at a time", async () => {

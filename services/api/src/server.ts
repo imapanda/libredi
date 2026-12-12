@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import type { Server } from "node:http";
 import { fileURLToPath } from "node:url";
+import { FORWARDERS_VARIABLE, trustedForwarders } from "@libredi/service-kit";
 import type { FastifyServerOptions } from "fastify";
 import { AlertIncidentService } from "./alerts/incidents.ts";
 import { AlertSettingsService } from "./alerts/service.ts";
@@ -8,7 +9,7 @@ import { buildApp, ShutdownSignal } from "./app.ts";
 import { InMemoryTokenRepository } from "./auth/repository.ts";
 import { TokenService } from "./auth/service.ts";
 import { type FixtureRunner, PooledFixtureRunner } from "./configuration/mappings.ts";
-import { EndpointSecretService, keyringFromEnv } from "./configuration/secrets.ts";
+import { EndpointSecretService, sealKeyFromEnv } from "./configuration/secrets.ts";
 import { ConfigurationService } from "./configuration/service.ts";
 import { directoryArchive, TranslatorFixtureRunner } from "./configuration/translator.ts";
 import { endpointTesterFromEnv } from "./connectors/endpoint-test.ts";
@@ -100,11 +101,12 @@ export async function createApiServer(
     fixtures,
     ...(storage === undefined ? {} : { repository: storage.configuration }),
   });
-  // The master keys of the secrets of the endpoints (#397): without them, storing one answers 503.
+  // The public sealing key of the secrets of the endpoints (#397): without it, storing one answers
+  // 503. The api has no private key: it cannot open what it seals.
   const endpointSecrets = new EndpointSecretService({
     configuration,
     repository: storage?.endpointSecrets,
-    keyring: keyringFromEnv(env),
+    sealKey: sealKeyFromEnv(env),
   });
   const tokens = new TokenService(storage?.tokens ?? new InMemoryTokenRepository());
   const intake =
@@ -130,10 +132,13 @@ export async function createApiServer(
     }
   }
   const shutdown = new ShutdownSignal();
+  // Who may say the address of a client (the proxy, the MCP server): LIBREDI_TRUSTED_FORWARDERS.
+  const forwarders = trustedForwarders(env[FORWARDERS_VARIABLE]);
   // The settings and the incidents are in the database when there is one: the worker's sweeps
   // read the same settings (migration 0030).
   const alerts = new AlertSettingsService(storage?.alertSettings, storage?.alertTests);
   const app = buildApp({
+    trustForwarder: (address) => forwarders.trusts(address),
     alerts,
     ...(storage === undefined
       ? {}
@@ -159,6 +164,7 @@ export async function createApiServer(
     configuration,
     endpointSecrets,
   });
+  app.addHook("onClose", async () => forwarders.close());
   await app.ready();
   if (!(await tokens.hasActiveAdmin())) {
     app.log.warn("no admin API token: set LIBREDI_ADMIN_TOKEN (scripts/init-env.sh generates one)");

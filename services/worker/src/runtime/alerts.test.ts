@@ -1,16 +1,20 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { AlertSettings } from "@libredi/alerts";
 import { migrate } from "@libredi/db";
 import { freshDatabase, TEST_DATABASE_URL, type TestDatabase } from "@libredi/db/testing";
-import type { Job } from "@libredi/queue";
+import type { Job, SqlClient } from "@libredi/queue";
+import { Registry } from "@libredi/service-kit";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { alertDeliveryId } from "../pipeline/alerts.ts";
 import { MemoryArchive } from "../pipeline/memory.ts";
+import type { Archive } from "../pipeline/ports.ts";
 import {
   ALERT_ATTEMPTS,
   AlertSettingsError,
+  alertMessages,
   alertResult,
   createAlertSweep,
   loadAlertSettings,
@@ -179,12 +183,13 @@ describe.skipIf(TEST_DATABASE_URL === "")("the alert sweep on PostgreSQL", () =>
     return id;
   };
   /** One sweep job, as a replica takes it: in a transaction, as the worker's login role. */
-  const sweep = async (now: Date) => {
+  const sweep = async (now: Date, registry?: Registry) => {
     const handler = createAlertSweep({
       settings,
       archive,
       log: (e) => logs.push(e),
       now: () => now,
+      ...(registry === undefined ? {} : { registry }),
     });
     const client = await worker.connect();
     try {
@@ -219,8 +224,16 @@ describe.skipIf(TEST_DATABASE_URL === "")("the alert sweep on PostgreSQL", () =>
     await message(new Date(T0.getTime() - 2 * 3_600_000)); // received two hours ago, still there
     await message(new Date(T0.getTime() - 60_000)); // received a minute ago: not stuck yet
 
-    await Promise.all([sweep(T0), sweep(T0), sweep(T0)]);
+    const registry = new Registry();
+    await Promise.all([sweep(T0, registry), sweep(T0, registry), sweep(T0, registry)]);
     const sent = await deliveries();
+    // Prometheus is told of the four alerts and of the sweep (#457).
+    expect(registry.render()).toContain(
+      'libredi_alerts_total{environment="production",outcome="sent"} 4\n',
+    );
+    expect(registry.render()).toMatch(
+      /libredi_alert_sweep_timestamp_seconds\{environment="production"\} \d+/,
+    );
     // Two incidents, two channels: four alerts, each a job of the connectors.
     expect(sent).toHaveLength(4);
     expect(new Set(sent.map((job) => job.payload["endpoint"]))).toEqual(
@@ -239,6 +252,45 @@ describe.skipIf(TEST_DATABASE_URL === "")("the alert sweep on PostgreSQL", () =>
     // The next minutes find the same incidents: nothing more.
     await sweep(new Date(T0.getTime() + 60_000));
     expect(await deliveries()).toHaveLength(4);
+  });
+
+  it("waits for an acknowledgement of an outbound message only: an inbound one stays delivered (#499)", async () => {
+    // Both delivered a day and a half ago: the delay of production is a day.
+    const delivered = async (direction: "inbound" | "outbound"): Promise<string> => {
+      const id = (
+        await owner.query(
+          "INSERT INTO api.messages (environment_id, direction, partner_id, received_at) VALUES ($1, $2, $3, $4) RETURNING id",
+          [environment, direction, partner, new Date(T0.getTime() - 40 * 3_600_000)],
+        )
+      ).rows[0].id as string;
+      let from = "received";
+      for (const to of ["parsed", "validated", "mapped", "delivered"]) {
+        await owner.query(
+          "SELECT api.try_transition($1, $2, $3, 'worker', NULL, NULL, NULL, NULL)",
+          [id, from, to],
+        );
+        from = to;
+      }
+      await owner.query("UPDATE api.transitions SET at = $2 WHERE message_id = $1", [
+        id,
+        new Date(T0.getTime() - 36 * 3_600_000),
+      ]);
+      return id;
+    };
+    const inbound = await delivered("inbound");
+    const outbound = await delivered("outbound");
+    const client = await worker.connect();
+    try {
+      const found = new Map(
+        (await alertMessages(client, settings.get("production") as AlertSettings, T0)).map(
+          (snapshot) => [snapshot.id, snapshot.state],
+        ),
+      );
+      expect(found.get(outbound)).toBe("delivered");
+      expect(found.has(inbound)).toBe(false);
+    } finally {
+      client.release();
+    }
   });
 
   it("sends again an alert the connectors could not deliver, after the retry delay", async () => {
@@ -480,11 +532,17 @@ describe.skipIf(TEST_DATABASE_URL === "")("the alert sweep on PostgreSQL", () =>
       await client.query("COMMIT");
       expect(await deliveries()).toHaveLength(0);
 
-      // The migration put one sweep per environment in worker.schedules, due at once.
+      // The migrations put one alert sweep and one retention sweep (0021) per environment in
+      // worker.schedules, due at once, each sent to its own queue.
       const { rows } = await client.query<{ schedule: string }>(
         "SELECT schedule FROM worker.run_due_schedules() ORDER BY schedule",
       );
-      expect(rows.map((row) => row.schedule)).toEqual(["alerts-production", "alerts-test"]);
+      expect(rows.map((row) => row.schedule)).toEqual([
+        "alerts-production",
+        "alerts-test",
+        "retention-production",
+        "retention-test",
+      ]);
       const jobs = (
         await owner.query<{ message: Job }>(
           "SELECT message FROM pgmq.q_worker_schedules ORDER BY msg_id",
@@ -493,6 +551,16 @@ describe.skipIf(TEST_DATABASE_URL === "")("the alert sweep on PostgreSQL", () =>
       expect(jobs.map((job) => `${job.type} ${job.environment}`).sort()).toEqual([
         "alerts.sweep production",
         "alerts.sweep test",
+      ]);
+      // Retention has a queue of its own: no alert sweep waits behind it.
+      const retention = (
+        await owner.query<{ message: Job }>(
+          "SELECT message FROM pgmq.q_worker_retention ORDER BY msg_id",
+        )
+      ).rows.map((row) => row.message);
+      expect(retention.map((job) => `${job.type} ${job.environment}`).sort()).toEqual([
+        "retention.sweep production",
+        "retention.sweep test",
       ]);
       expect(
         (await client.query("SELECT count(*)::int AS n FROM worker.run_due_schedules()")).rows[0].n,
@@ -509,5 +577,48 @@ describe.skipIf(TEST_DATABASE_URL === "")("the alert sweep on PostgreSQL", () =>
       endpoint: string;
     };
     expect(alertDeliveryId("a".repeat(64), channel)).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-8/);
+  });
+});
+
+describe("the metrics of the in-app alerts", () => {
+  it("say when an environment without channels was swept, and count the alerts not delivered", async () => {
+    const registry = new Registry();
+    const handler = createAlertSweep({
+      settings: new Map(),
+      archive: {} as Archive,
+      log: () => {},
+      registry,
+    });
+    const job: Job = {
+      type: "alerts.sweep",
+      version: 1,
+      environment: "test",
+      enqueuedAt: new Date().toISOString(),
+      payload: {},
+    };
+    // Without settings the sweep reads nothing: no client is needed.
+    await handler(job, {} as SqlClient);
+    expect(registry.render()).toMatch(
+      /libredi_alert_sweep_timestamp_seconds\{environment="test"\} \d+/,
+    );
+
+    const client = { query: async () => ({ rows: [{ attempts: 1 }] }) } as unknown as SqlClient;
+    const result = alertResult(() => {}, registry);
+    await result("0190f4a0-0000-8000-8000-000000000001", "delivered", undefined, client);
+    await result(
+      "0190f4a0-0000-8000-8000-000000000002",
+      "failed",
+      { code: "SMTP_REFUSED", message: "550" },
+      client,
+    );
+    expect(registry.render()).toContain("libredi_alert_deliveries_failed_total 1\n");
+    // Every series is there from the start, at 0: increase() sees the first failure.
+    expect(new Registry().render()).toBe("");
+    const fresh = new Registry();
+    alertResult(() => {}, fresh);
+    expect(fresh.render()).toContain("libredi_alert_deliveries_failed_total 0\n");
+    expect(fresh.render()).toContain(
+      'libredi_alerts_total{environment="production",outcome="failed"} 0\n',
+    );
   });
 });

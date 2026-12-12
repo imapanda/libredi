@@ -41,6 +41,7 @@ export type AuditAction =
   | "mcp.call"
   | "message.replay"
   | "message.receive"
+  | "message.bulk-replay"
   | "alert.acknowledge";
 /**
  * How the action came: the console or the MCP server (which say so in a `Libredi-Client`
@@ -314,7 +315,9 @@ export interface Components {
     PromotionReport: PromotionReport;
     PromotionResult: PromotionResult;
     Message: Message;
+    MessageCounts: MessageCounts;
     MessageErrorIssue: MessageErrorIssue;
+    MappingVersionRef: MappingVersionRef;
     MessageTransition: MessageTransition;
     MessageDocument: MessageDocument;
     MessageOutputFile: MessageOutputFile;
@@ -322,6 +325,9 @@ export interface Components {
     MessageReplayLink: MessageReplayLink;
     MessageHistory: MessageHistory;
     MessageReplay: MessageReplay;
+    MessageBulkReplay: MessageBulkReplay;
+    MessageBulkReplayItem: MessageBulkReplayItem;
+    MessageBulkReplayResult: MessageBulkReplayResult;
     ArchivedFile: ArchivedFile;
     MessageList: MessageList;
     EndpointTestResult: EndpointTestResult;
@@ -541,7 +547,7 @@ export interface EndpointSecret {
    */
   field: string;
   /**
-   * The master key that seals it; another than the current one until a rewrap.
+   * The sealing key it is sealed to; another than the current one until a rewrap.
    */
   keyId: string;
   updatedAt: string;
@@ -820,6 +826,39 @@ export interface Message {
    */
   replayOf: string | null;
   receivedAt: string;
+  /**
+   * Why it failed, while it is `failed`: the code and the sentence the worker recorded. The
+   * history (GET /messages/{id}/history) has the positions in the file and every earlier
+   * error.
+   *
+   */
+  error: {
+    code: string;
+    message: string;
+  } | null;
+}
+/**
+ * How many messages of an environment, per partner and state, since a moment.
+ */
+export interface MessageCounts {
+  environment: string;
+  since: string;
+  rows: {
+    /**
+     * Null for the messages without a partner (from the ERP).
+     */
+    partnerId: string | null;
+    state:
+      | "received"
+      | "duplicate"
+      | "parsed"
+      | "validated"
+      | "mapped"
+      | "delivered"
+      | "acknowledged"
+      | "failed";
+    count: number;
+  }[];
 }
 /**
  * A problem the worker found in the file, and where it is.
@@ -843,6 +882,15 @@ export interface MessageErrorIssue {
    * Offset in the file of the byte at fault, from 0.
    */
   offset: number;
+}
+/**
+ * A version of a mapping: its id in the configuration, the mapping it is a version of, the name of that mapping and the number of the version, as GET /mappings/{id}/versions/{version} reads it.
+ */
+export interface MappingVersionRef {
+  versionId: string;
+  mappingId: string;
+  name: string;
+  version: number;
 }
 /**
  * A move of a message from one state to another, never changed afterwards.
@@ -873,9 +921,13 @@ export interface MessageTransition {
   component: string;
   flowId: string | null;
   /**
-   * The mapping versions the move ran with.
+   * The mapping versions the move ran with, as recorded: ids of the configuration, or names such as `orders-in@3` for a flow that is not stored.
    */
   mappingVersions: string[];
+  /**
+   * Those versions that are versions of the configuration, named, in order. A name such as `orders-in@3` of a flow that was not stored stays in `mappingVersions` only.
+   */
+  mappings: MappingVersionRef[];
   /**
    * For a move to `failed`, why, as it was then.
    */
@@ -928,6 +980,10 @@ export interface MessageOutputFile {
 export interface MessageOutput {
   version: number;
   createdAt: string;
+  /**
+   * The mapping versions that made these files, in the order they ran.
+   */
+  mappings: MappingVersionRef[];
   files: MessageOutputFile[];
 }
 /**
@@ -985,18 +1041,45 @@ export interface MessageHistory {
    * The messages that replay this one, newest first, at most 100.
    */
   replays: MessageReplayLink[];
+  /**
+   * The flow and the mapping versions that mapped the message, from its last move to `mapped` (#452), even when that move is past the transitions given; null until it is mapped.
+   */
+  processedWith: {
+    /**
+     * The flow of the message; its name is null once the flow is gone.
+     */
+    flow: {
+      id: string;
+      name: string | null;
+    } | null;
+    /**
+     * The mapping versions, in the order they ran.
+     */
+    mappings: MappingVersionRef[];
+    /**
+     * When the message was mapped.
+     */
+    at: string;
+  } | null;
+  /**
+   * For a replay, the mapping versions it was given when it was replayed, which it runs instead of those of its flow (empty when it was given none); null for a message that is not a replay.
+   */
+  replayedWith: MappingVersionRef[] | null;
 }
 /**
  * How a message is replayed.
  */
 export interface MessageReplay {
   /**
-   * The mapping versions to run, in the order they run; each must exist.
+   * The mapping versions to run, in the order they run; each must exist. Left out, the
+   * versions the message's flow runs now: what sends back a message whose processing
+   * stopped (#439).
+   *
    *
    * @minItems 1
    * @maxItems 10
    */
-  mappings:
+  mappings?:
     | [FlowMapping]
     | [FlowMapping, FlowMapping]
     | [FlowMapping, FlowMapping, FlowMapping]
@@ -1041,6 +1124,94 @@ export interface MessageReplay {
    * Why it is replayed, for the people who read its history.
    */
   reason?: string;
+}
+/**
+ * Several messages to replay with the same mapping versions, and why.
+ */
+export interface MessageBulkReplay {
+  /**
+   * @minItems 1
+   * @maxItems 100
+   */
+  messageIds: [string, ...string[]];
+  /**
+   * The mapping versions to run, in the order they run; each must exist. Left out, each
+   * message runs the versions its own flow runs now.
+   *
+   *
+   * @minItems 1
+   * @maxItems 10
+   */
+  mappings?:
+    | [FlowMapping]
+    | [FlowMapping, FlowMapping]
+    | [FlowMapping, FlowMapping, FlowMapping]
+    | [FlowMapping, FlowMapping, FlowMapping, FlowMapping]
+    | [FlowMapping, FlowMapping, FlowMapping, FlowMapping, FlowMapping]
+    | [FlowMapping, FlowMapping, FlowMapping, FlowMapping, FlowMapping, FlowMapping]
+    | [FlowMapping, FlowMapping, FlowMapping, FlowMapping, FlowMapping, FlowMapping, FlowMapping]
+    | [
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping
+      ]
+    | [
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping
+      ]
+    | [
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping,
+        FlowMapping
+      ];
+  /**
+   * Why they are replayed, for the people who read their history.
+   */
+  reason?: string;
+}
+/**
+ * What became of one message of a bulk replay.
+ */
+export interface MessageBulkReplayItem {
+  messageId: string;
+  outcome: "replayed" | "already-replayed" | "refused";
+  /**
+   * The new message, when it was replayed now or by an earlier send.
+   */
+  replayId: string | null;
+  /**
+   * For a refusal, the status a single replay would have had (404, 409, 422).
+   */
+  status: number | null;
+  /**
+   * For a refusal, why.
+   */
+  detail: string | null;
+}
+export interface MessageBulkReplayResult {
+  replayed: number;
+  alreadyReplayed: number;
+  refused: number;
+  items: MessageBulkReplayItem[];
 }
 /**
  * A file a connector received and wrote to the archive.
