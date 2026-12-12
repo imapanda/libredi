@@ -407,9 +407,10 @@ endpoint](connectors.md#testing-an-endpoint)).
   `connectors/connectors.json` and `secrets/` for the connectors
   ([connectors](connectors.md#in-compose)); `registries/` for the worker, and
   `alerts/alerts.json`, who the worker tells of a failed or stuck message
-  ([alerts](operations.md#alerts)). The flows are not files: the worker runs those the api stores,
-  which you create in the console or import with `libredi flow import`
-  ([partner onboarding](partner-onboarding.md)).
+  ([alerts](operations.md#alerts)); and `retention/retention.json`, how long each environment keeps
+  its messages and files ([retention](operations.md#retention), Libredi's defaults without it).
+  The flows are not files: the worker runs those the api stores, which you create in the console or
+  import with `libredi flow import` ([partner onboarding](partner-onboarding.md)).
 
 At each `docker compose up`, the one-shot `migrate` service runs first: it applies the missing
 migrations, then creates the login role of each service (`libredi_api_login`...) or sets its
