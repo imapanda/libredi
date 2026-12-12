@@ -19,6 +19,11 @@ export interface McpHttpOptions {
   readonly allowedOrigins?: readonly string[];
   /** The clock, in milliseconds; the tests set it. */
   readonly now?: () => number;
+  /**
+   * Told of a request the server could not answer as it meant to (a client that left in the middle
+   * of its request, a failure of the server itself): the service's log. The server goes on.
+   */
+  readonly onError?: (error: unknown) => void;
 }
 
 /**
@@ -167,6 +172,9 @@ class Refusals {
   }
 }
 
+/** The methods of Streamable HTTP; any other is 405, before anything reads the request. */
+const METHODS = new Set(["GET", "POST", "DELETE"]);
+
 /** Largest JSON-RPC request accepted, in bytes: tool arguments are small. */
 const MAX_BODY_BYTES = 1024 * 1024;
 const BEARER = /^Bearer +(\S+)$/i;
@@ -245,10 +253,51 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
   const health = { status: "ok", service: options.service };
   const allowedOrigins = [...(options.allowedOrigins ?? [])];
 
-  const server = createServer({ connectionsCheckingInterval: 1_000 }, async (request, response) => {
+  /**
+   * A request the server could not answer as it meant to: reported, and answered 500 when nothing
+   * was sent yet, else its connection is closed. One request never stops the server.
+   */
+  const failed = (response: ServerResponse, error: unknown) => {
+    // Neither the report nor the answer may fail in turn: the server goes on whoever embeds it.
+    try {
+      options.onError?.(error);
+    } catch {
+      // A log that cannot be written loses this line only.
+    }
+    try {
+      if (response.headersSent || response.destroyed) {
+        response.destroy();
+        return;
+      }
+      sendJson(
+        response,
+        500,
+        problem(500, "Internal Server Error", "The request could not be answered."),
+        { "content-type": "application/problem+json", connection: "close" },
+      );
+    } catch {
+      response.destroy();
+    }
+  };
+
+  const server = createServer({ connectionsCheckingInterval: 1_000 }, (request, response) => {
+    // A client that leaves in the middle of its request ends its read with an error: caught here.
+    serve(request, response).catch((error: unknown) => failed(response, error));
+  });
+
+  async function serve(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const path = (request.url ?? "/").split("?", 1)[0];
     if (path === "/healthz") {
       sendJson(response, 200, health);
+      return;
+    }
+    if (!METHODS.has(request.method ?? "")) {
+      sendJson(
+        response,
+        405,
+        problem(405, "Method Not Allowed", "The MCP endpoint takes GET, POST and DELETE."),
+        { "content-type": "application/problem+json", allow: "GET, POST, DELETE" },
+      );
       return;
     }
     if (path !== "/" && path !== "/mcp") {
@@ -394,7 +443,7 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
     }
     for await (const chunk of answer.body) response.write(chunk);
     response.end();
-  });
+  }
   server.requestTimeout = 60_000;
   server.headersTimeout = 10_000;
   server.keepAliveTimeout = 5_000;

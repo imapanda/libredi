@@ -156,6 +156,29 @@ describe("requests per token", () => {
   });
 });
 
+describe("requests per address, through a service on the private network", () => {
+  it("counts each client a service forwards on its own: one client at its limit stops no other", async () => {
+    // As the MCP server calls the api: from its container's private address, with the address of
+    // its client in X-Forwarded-For, the first call of a request checking the token.
+    const { app, first } = await setup({ requestsPerMinute: 3 });
+    const from = (client: string, headers: Record<string, string>) =>
+      app.inject({
+        url: "/auth/me",
+        remoteAddress: "172.20.0.5",
+        headers: { ...headers, "x-forwarded-for": client },
+      });
+    const madeUp = { authorization: `Bearer libredi_ffffffffffffffff_${"a".repeat(43)}` };
+    for (let n = 0; n < 3; n++) {
+      expect((await from("203.0.113.7", madeUp)).statusCode).toBe(401);
+    }
+    const limited = await from("203.0.113.7", madeUp);
+    expect(limited.statusCode).toBe(429);
+    expect(Number(limited.headers["retry-after"])).toBeGreaterThan(0);
+    // Another client of the same service, with a real token, is not concerned.
+    expect((await from("198.51.100.9", first)).statusCode).toBe(200);
+  });
+});
+
 describe("route timeouts", () => {
   it("answers 503 and closes the connection when a route takes longer than its time", async () => {
     const { app, first } = await setup({ routeTimeoutMs: 50 });

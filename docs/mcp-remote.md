@@ -25,6 +25,10 @@ no longer needs it.
   assistant may read. It keeps no credential of its own.
 - It is stateless: each request gets a fresh MCP server, so any number of `mcp` replicas can serve
   one assistant (`docker compose up --scale mcp=3`).
+- It takes the methods of Streamable HTTP, `GET`, `POST` and `DELETE`; any other gets 405,
+  `OPTIONS` included: it answers no CORS preflight, so a page of another origin cannot call it. A
+  request it cannot finish (a client that leaves in the middle of its request) is closed and
+  logged, and the service goes on serving the others.
 
 In Claude Code, for example:
 
