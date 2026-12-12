@@ -133,10 +133,27 @@ describe("from a partner's specification to a flow in test, ready for a person t
     expect(flow).toContain("2 of 2 samples converted");
     expect(flow).toContain("Neither the import nor the promotion is a tool");
     const draft = join(draftsFolder, "fictitious-grocer");
-    expect(await readFile(join(draft, "converted", "order-1002.edi.out"), "utf8")).toContain(
+    expect(await readFile(join(draft, "converted", "2-order-1002.edi.out"), "utf8")).toContain(
       "L;1;9520000010041;;SAMPLE CHEESE BY WEIGHT;12,5;KGM;14,20",
     );
     expect(await readFile(join(draft, "REVIEW.md"), "utf8")).toMatch(/## Flow[\s\S]*## Fixtures/);
+
+    // The mapping drafted again: the review says the flow must be drafted again too, until it is.
+    await call("draft_mapping", {
+      name: "fictitious-grocer",
+      specification,
+      content: await readFile(join(example, "draft", "mapping.yaml"), "utf8"),
+      replace: true,
+    });
+    expect(await readFile(join(draft, "REVIEW.md"), "utf8")).toContain("run draft_flow again");
+    await call("draft_flow", {
+      name: "fictitious-grocer",
+      title: "Fictitious grocer orders to the ERP",
+      format: "erp/orders.csv.yaml",
+      samples,
+      registries: [registries.folder],
+    });
+    expect(await readFile(join(draft, "REVIEW.md"), "utf8")).not.toContain("run draft_flow again");
 
     // 5. A person imports the draft into test, where the partner and the endpoints are.
     const client = createApiClient({

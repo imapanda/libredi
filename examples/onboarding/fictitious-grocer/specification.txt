@@ -14,25 +14,25 @@ The recipient is the supplier, by its GLN, qualifier 14. Every interchange has a
 
 3. Header of an order
 BGM  Message name 220 (order). Element 1004 is the order number, at most 17 characters,
-     unique for the cooperative. Message function 9 (original) only.
+      unique for the cooperative. Message function 9 (original) only.
 DTM  Qualifier 137: the date of the order, format 102 (CCYYMMDD). Mandatory.
 DTM  Qualifier 2: the requested delivery date, format 102. Optional: when the cooperative
-     does not send it, the supplier delivers on its usual day.
+      does not send it, the supplier delivers on its usual day.
 NAD  Party qualifier BY: the cooperative, by its GLN (code list agency 9), with its name.
 NAD  Party qualifier SU: the supplier, by its GLN (agency 9).
 NAD  Party qualifier DP: the delivery point, a warehouse of the cooperative, by its GLN
-     (agency 9), with its name and address.
+      (agency 9), with its name and address.
 CUX  Currency qualifier 2, currency EUR. Always sent.
 FICTITIOUS GROCER COOPERATIVE - ORDERS - page 3
 
 4. Lines
 Each line is a segment group 25, in the order of the order:
 LIN  Element 1082 is the line number, from 1. The product is identified by its GTIN in
-     C212, with item type EN.
+      C212, with item type EN.
 PIA  Additional identification 1, the supplier's article number, type SA. Optional.
 IMD  Description type F (free form), the description in C273 component 7008.
 QTY  Qualifier 21, the ordered quantity, with its unit: PCE (pieces) or KGM (kilograms)
-     for goods sold by weight.
+      for goods sold by weight.
 PRI  Group 28. Qualifier AAA: the net unit price, in the currency of CUX, per unit of QTY.
 
 5. Trailer

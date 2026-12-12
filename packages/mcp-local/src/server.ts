@@ -379,7 +379,7 @@ export function createServer(
   return server;
 }
 
-const DRAFT_INSTRUCTIONS = `This server was also given a drafts folder. To draft a mapping from a partner's specification: take it in with ingest_specification when it is a PDF (or to keep a copy), and the partner's sample files with ingest_samples; read it with read_specification, write the mapping (contracts/mapping) with a confidence and a specRef citing the page for every field that reads the input, and save it with draft_mapping; then run its fixtures with run_draft_fixtures. What is taken in stays in the user's drafts folder, private and out of any repository; but what you read from it is part of this conversation: quote as little of it as you need, and use fictitious values in fixtures. Drafts are for the test environment. Never present a draft as ready for production: promotion is for a person, who reviews REVIEW.md; no tool of this server promotes anything.`;
+const DRAFT_INSTRUCTIONS = `This server was also given a drafts folder. To draft a mapping from a partner's specification: take it in with ingest_specification when it is a PDF (or to keep a copy), and the partner's sample files with ingest_samples; read it with read_specification, write the mapping (contracts/mapping) with a confidence and a specRef citing the page for every field that reads the input, and save it with draft_mapping; then run its fixtures with run_draft_fixtures, and save the flow around it with draft_flow (the ERP format in use, the samples converted through it). What is taken in stays in the user's drafts folder, private and out of any repository; but what you read from it is part of this conversation: quote as little of it as you need, and use fictitious values in fixtures. Drafts are for the test environment. Never present a draft as ready for production: promotion is for a person, who reviews REVIEW.md; no tool of this server promotes anything.`;
 
 /** Runs `libredi test` on a mapping file. */
 async function testMapping(file: string, cwd: string) {
@@ -569,10 +569,24 @@ function registerDraftTools(
         "mapping.yaml",
         `${header}${input.content.endsWith("\n") ? input.content : `${input.content}\n`}`,
       );
+      // A flow drafted around the earlier mapping was checked against it, not this one.
+      const hadFlow = await readFile(join(folder, "flow.yaml")).then(
+        () => true,
+        () => false,
+      );
+      const review = withFixtures(
+        reviewDocument(input.name, specification, fields),
+        fixtureSummary(outcome),
+      );
       await drafts.write(
         folder,
         "REVIEW.md",
-        withFixtures(reviewDocument(input.name, specification, fields), fixtureSummary(outcome)),
+        hadFlow
+          ? withFlow(
+              review,
+              "flow.yaml was drafted around an earlier version of this mapping, and converted/ holds what that version gave: run draft_flow again before the draft is imported.",
+            )
+          : review,
       );
       const low = fields.filter((field) => field.confidence === "low").map((field) => field.path);
       return result(
@@ -677,6 +691,11 @@ function registerDraftTools(
       const folder = await drafts.folder(input.name, false);
       const formatFile = await folders.file(input.format);
       const format = formatName(formatFile);
+      // Read once: the format checked is the one kept.
+      const formatBytes = await readFile(formatFile);
+      if (formatBytes.length > MAX_FORMAT_BYTES) {
+        throw new ToolProblem(`${basename(formatFile)} is not an ERP format: it is over 1 MB.`);
+      }
       const flowText = `# Flow written by an AI assistant around the draft mapping, for the test environment.\n# To be reviewed (REVIEW.md), imported into test and promoted by a person.\n${stringify(
         {
           formatVersion: 1,
@@ -695,7 +714,7 @@ function registerDraftTools(
       const outputs: { file: string; bytes: Buffer }[] = [];
       try {
         await copyFile(join(folder, "mapping.yaml"), join(scratch, "mapping.yaml"));
-        await copyFile(formatFile, join(scratch, format));
+        await writeFile(join(scratch, format), formatBytes, { mode: 0o600 });
         await writeFile(join(scratch, "flow.yaml"), flowText, { mode: 0o600 });
         let multiple = false;
         try {
@@ -703,7 +722,9 @@ function registerDraftTools(
           multiple = "files" in flow.format && flow.format.files.length > 1;
         } catch (error) {
           if (!(error instanceof FlowError)) throw error;
-          throw new ToolProblem(`The flow cannot be used: ${error.message}`);
+          throw new ToolProblem(
+            `The flow cannot be used: ${error.message.replaceAll(scratch, "the draft")}`,
+          );
         }
         const registries: string[] = [];
         for (const path of input.registries ?? []) {
@@ -724,17 +745,24 @@ function registerDraftTools(
             ],
             cwd,
           );
-          const name = basename(sample);
+          // A sample's name is the partner's: kept short and plain, and numbered, so that two
+          // samples of one name never take each other's place.
+          const name = `${i + 1}-${basename(sample)
+            .replace(/[^A-Za-z0-9._-]/g, "_")
+            .slice(0, 80)}`;
           if (outcome.status !== 0) {
-            const reason = outcome.stderr.split("\n")[0]?.replace(/^libredi: /, "") ?? "";
-            converted.push(`- ${name}: not converted (${reason.slice(0, 300)})`);
+            // Why is not quoted: the converter's message can quote the sample.
+            converted.push(
+              `- ${name}: not converted (libredi convert ended with status ${outcome.status}; run it on the sample to see why)`,
+            );
             continue;
           }
           if (multiple) {
-            converted.push(`- ${name}: converted, its files in converted/${name}.*`);
-            for (const file of await readdir(out)) {
+            const files = await readdir(out);
+            for (const file of files) {
               outputs.push({ file: `${name}.${file}`, bytes: await readFile(join(out, file)) });
             }
+            converted.push(`- ${name}: converted, ${files.length} files in converted/${name}.*`);
           } else {
             const bytes = await readFile(out);
             outputs.push({ file: `${name}.out`, bytes });
@@ -744,12 +772,14 @@ function registerDraftTools(
       } finally {
         await rm(scratch, { recursive: true, force: true });
       }
-      await drafts.write(folder, format, await readFile(formatFile));
-      await drafts.write(folder, "flow.yaml", flowText);
-      if (outputs.length > 0) {
-        const target = await drafts.subfolder(folder, "converted");
-        for (const output of outputs) await drafts.write(target, output.file, output.bytes);
+      // What an earlier run converted goes, then this run's outputs, the format, the review, and the
+      // flow last: a flow file in the draft is always one whose review says what it gives.
+      const target = await drafts.subfolder(folder, "converted");
+      for (const entry of await readdir(target, { withFileTypes: true })) {
+        if (entry.isFile()) await rm(join(target, entry.name));
       }
+      for (const output of outputs) await drafts.write(target, output.file, output.bytes);
+      await drafts.write(folder, format, formatBytes);
       const summary = [
         `The flow \`${input.title.replace(/[\r\n`]/g, " ")}\` (flow.yaml) chains mapping.yaml to the ERP format ${format}, copied from ${basename(formatFile)}. It loads as \`libredi convert\` loads a flow.`,
         "",
@@ -759,6 +789,7 @@ function registerDraftTools(
       ].join("\n");
       const review = await readFile(join(folder, "REVIEW.md"), "utf8");
       await drafts.write(folder, "REVIEW.md", withFlow(review, summary));
+      await drafts.write(folder, "flow.yaml", flowText);
       const failed = converted.filter((line) => line.includes(": not converted")).length;
       return result(
         [
@@ -772,6 +803,9 @@ function registerDraftTools(
     }),
   );
 }
+
+/** The largest ERP format file a draft copies. */
+const MAX_FORMAT_BYTES = 1024 * 1024;
 
 /** The name a format file keeps in a draft: its own, unless it would take a file of the draft. */
 function formatName(file: string): string {
