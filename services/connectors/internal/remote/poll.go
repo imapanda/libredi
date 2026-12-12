@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"path"
 	"slices"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/lease"
+	"github.com/imapanda/libredi/services/connectors/internal/quarantine"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
 
@@ -52,34 +54,39 @@ type Poller struct {
 	// upload under a temporary name and rename at the end.
 	TakeUnstable bool
 	// MaxSize skips larger files without downloading them; zero means no limit here
-	// (the archive may still refuse a file).
+	// (the archive may still refuse a file). Whatever it is, a download never goes past the
+	// size the server listed: a server that sends more is cut there, and nothing is stored.
 	MaxSize int64
+	// TooLarge, when set, is told of each file over MaxSize, once per size and time of the
+	// file: it is left in place, and reported again only once it changes.
+	TooLarge func(remotePath string, size int64)
+	// Quarantine, when set, counts the failures of each file and sets aside one that keeps
+	// failing, or that the intake refuses for good (#275): moved to QuarantineDir when there
+	// is one, left in place otherwise, and never taken again until released or changed.
+	Quarantine    *quarantine.Policy
+	QuarantineDir string
 
 	Leases      lease.Leaser
 	Owner       string        // this replica's identity, for the lease
 	LeaseTTL    time.Duration // one minute when zero
 	PollTimeout time.Duration // bounds one poll, connection included; ten minutes when zero
 
-	mu   sync.Mutex
-	seen map[string]Entry // previous listing, for the stability check
-	// refused holds the files Deliver refused for good (ErrRefused: a file over what its
-	// partner may send, an object of another size), with when: left in place, they are not
-	// downloaded again until they change or RefusedRetry has passed (a limit may have been
-	// raised meanwhile), and they do not stop the poller.
-	refused map[string]refusal
-	now     func() time.Time // time.Now unless a test sets it
+	mu       sync.Mutex
+	seen     map[string]Entry // previous listing, for the stability check
+	tooLarge map[string]Entry // files over MaxSize already reported
+	longer   map[string]Entry // files the server sent more of than it listed, already reported
+	broke    string           // the file the server stopped answering on, in the last poll
 }
 
-// RefusedRetry is how long a file refused for good is left alone before it is tried again.
-const RefusedRetry = time.Hour
-
-// ErrRefused marks, in the error Deliver returns, a refusal of the file itself rather than of the
-// endpoint: the file stays in place and the poller goes on with the others.
-var ErrRefused = errors.New("the file is refused")
-
-type refusal struct {
-	entry Entry
-	at    time.Time
+func cmpBool(a, b bool) int {
+	switch {
+	case a == b:
+		return 0
+	case !a:
+		return -1
+	default:
+		return 1
+	}
 }
 
 // PollOnce takes the endpoint's lease, then downloads, delivers and removes (or moves)
@@ -126,17 +133,22 @@ func (p *Poller) poll(ctx context.Context, h *lease.Held) ([]Received, error) {
 		return nil, fmt.Errorf("list %s: %w", p.Dir, err)
 	}
 	slices.SortFunc(entries, func(a, b Entry) int { return strings.Compare(a.Name, b.Name) })
-
-	previous := p.seen
-	p.seen = make(map[string]Entry, len(entries))
-	refused := p.refused
-	p.refused = make(map[string]refusal)
-	now := time.Now
-	if p.now != nil {
-		now = p.now
+	// A file the server stopped answering on, in the last poll, goes last: if it is what breaks
+	// the session, it no longer holds the others back.
+	if p.broke != "" {
+		slices.SortStableFunc(entries, func(a, b Entry) int {
+			return cmpBool(a.Name == p.broke, b.Name == p.broke)
+		})
+		p.broke = ""
 	}
+
+	previous, reported, longer := p.seen, p.tooLarge, p.longer
+	p.seen = make(map[string]Entry, len(entries))
+	p.tooLarge = make(map[string]Entry)
+	p.longer = make(map[string]Entry)
 	var received []Received
 	var errs []error
+	setAside := p.Quarantine.Skipper(ctx, p.Endpoint) // one read of the store per poll
 	for _, e := range entries {
 		if ctx.Err() != nil {
 			errs = append(errs, ctx.Err())
@@ -153,11 +165,22 @@ func (p *Poller) poll(ctx context.Context, h *lease.Held) ([]Received, error) {
 			continue // new or still changing: look again next poll
 		}
 		if p.MaxSize > 0 && e.Size > p.MaxSize {
+			p.tooLarge[e.Name] = e
+			if before, ok := reported[e.Name]; ok && sameFile(before, e) {
+				continue // reported when it was first seen
+			}
+			if p.TooLarge != nil {
+				p.TooLarge(path.Join(p.Dir, e.Name), e.Size)
+			}
 			errs = append(errs, fmt.Errorf("%s: %d bytes, over the %d limit: left in place", path.Join(p.Dir, e.Name), e.Size, p.MaxSize))
 			continue
 		}
-		if before, ok := refused[e.Name]; ok && sameFile(before.entry, e) && now().Sub(before.at) < RefusedRetry {
-			p.refused[e.Name] = before // reported when it was refused; taken again once it changes
+		key := quarantine.Key{Endpoint: p.Endpoint, Name: e.Name, Size: e.Size, ModTime: e.ModTime}
+		if setAside(key) {
+			continue // set aside: until released, or until it changes
+		}
+		if before, ok := longer[e.Name]; ok && sameFile(before, e) {
+			p.longer[e.Name] = e // the server sends more than it lists: reported once, until it changes
 			continue
 		}
 		r, err := p.fetch(ctx, s, h, e)
@@ -165,28 +188,80 @@ func (p *Poller) poll(ctx context.Context, h *lease.Held) ([]Received, error) {
 			received = append(received, r)
 			delete(p.seen, e.Name)
 		}
-		var refused refusedFile
-		if errors.As(err, &refused) {
-			// One file refused for good is that file's problem, not the endpoint's: it stays
-			// in place and the poller goes on.
-			p.refused[e.Name] = refusal{entry: e, at: now()}
-			err = fmt.Errorf("%s: refused, left in place until it changes: %w", path.Join(p.Dir, e.Name), refused)
+		if err == nil {
+			p.Quarantine.Taken(ctx, key)
+			continue
 		}
-		if err != nil {
+		if errors.Is(err, errLonger) {
+			// Most likely still being written: not a failure of the file. Left until it changes.
+			p.longer[e.Name] = e
 			errs = append(errs, err)
+			continue
 		}
+		if _, later := retry.AfterOf(err); later || errors.Is(err, archive.ErrUnavailable) {
+			// The intake asked to wait (a partner's quota), or it or the archive is unavailable:
+			// not the file's failure, and the next file would get the same. The poll stops here.
+			errs = append(errs, err)
+			break
+		}
+		if r.Ref != "" || ctx.Err() != nil || errors.Is(err, lease.ErrLost) {
+			// Delivered, then not removed (the intake knows it: downloaded again, it gives the
+			// same message), or the poll's problem: not a failure of the file.
+			errs = append(errs, err)
+			continue
+		}
+		// Whose failure? A file gone meanwhile failed nothing; a server that no longer answers
+		// fails the poll, not the file. Only a file still there, on a server that answers, counts.
+		if _, statErr := s.Stat(path.Join(p.Dir, e.Name)); errors.Is(statErr, fs.ErrNotExist) {
+			errs = append(errs, err)
+			continue
+		} else if statErr != nil && !errors.Is(statErr, fs.ErrPermission) {
+			errs = append(errs, err, fmt.Errorf("the server no longer answers: %w", statErr))
+			p.broke = e.Name
+			break
+		}
+		errs = append(errs, p.failed(ctx, s, key, e, err))
 	}
 	return received, errors.Join(errs...)
 }
 
+// failed counts a failure of a file, and sets it aside when it is refused for good or keeps
+// failing. Its error never stops the poller: Run stops on the endpoint's own permanent errors.
+func (p *Poller) failed(ctx context.Context, s Session, key quarantine.Key, e Entry, err error) error {
+	code := "FAILED"
+	if retry.IsPermanent(err) {
+		code = "REFUSED"
+	}
+	if !p.Quarantine.Failed(ctx, key, code, retry.IsPermanent(err)) {
+		return retry.NotPermanent(err)
+	}
+	where := ""
+	var moveErr error
+	if p.QuarantineDir != "" {
+		from := path.Join(p.Dir, e.Name)
+		to := path.Join(p.QuarantineDir, time.Now().UTC().Format("20060102T150405.000000000Z")+"-"+e.Name)
+		if moveErr = s.Rename(from, to); moveErr == nil {
+			where = to
+		} else {
+			moveErr = fmt.Errorf("move %s to %s: %w", from, p.QuarantineDir, moveErr)
+		}
+	}
+	// Left in place when there is no quarantine folder, or the move failed: skipped all the same.
+	if qErr := p.Quarantine.SetAside(ctx, key, code, where); qErr != nil {
+		return errors.Join(retry.NotPermanent(err), moveErr, qErr)
+	}
+	if where == "" && !p.Quarantine.Remembers() {
+		// Nowhere to put it and nothing to remember it: offered again at the next poll.
+		return errors.Join(fmt.Errorf("%s refused (%s), left in place: %w", path.Join(p.Dir, e.Name), code, retry.NotPermanent(err)), moveErr)
+	}
+	return errors.Join(fmt.Errorf("%s set aside (%s): %w", path.Join(p.Dir, e.Name), code, retry.NotPermanent(err)), moveErr)
+}
+
 func sameFile(a, b Entry) bool { return a.Size == b.Size && a.ModTime.Equal(b.ModTime) }
 
-// refusedFile is a file Deliver refused for good: the intake said retrying cannot help. It does
-// not unwrap, so that its permanence stays the file's and never stops the poller, as a permanent
-// error of the endpoint itself (a refused login, a missing folder) still does.
-type refusedFile struct{ err error }
-
-func (r refusedFile) Error() string { return r.err.Error() }
+// errLonger is a download the server sent more of than it listed: reported once, then left
+// until the file changes.
+var errLonger = errors.New("the server sent more than the size it listed")
 
 func (p *Poller) fetch(ctx context.Context, s Session, h *lease.Held, e Entry) (Received, error) {
 	remotePath := path.Join(p.Dir, e.Name)
@@ -194,10 +269,14 @@ func (p *Poller) fetch(ctx context.Context, s Session, h *lease.Held, e Entry) (
 	if err != nil {
 		return Received{}, fmt.Errorf("open %s: %w", remotePath, err)
 	}
-	ref, size, err := p.Archive.Put(ctx, r)
+	// The size listed, or nothing stored: a cut transfer and a longer one leave no object.
+	ref, size, err := p.Archive.Put(ctx, archive.Exactly(r, e.Size))
 	// Only Close tells a complete transfer from a cut one (FTP 226 against 426).
 	if closeErr := r.Close(); err == nil && closeErr != nil {
 		err = fmt.Errorf("transfer not confirmed: %w", closeErr)
+	}
+	if errors.Is(err, archive.ErrTooLarge) {
+		return Received{}, fmt.Errorf("download %s: %w: %w", remotePath, errLonger, err)
 	}
 	if err != nil {
 		return Received{}, fmt.Errorf("download %s: %w", remotePath, err)
@@ -210,9 +289,6 @@ func (p *Poller) fetch(ctx context.Context, s Session, h *lease.Held, e Entry) (
 	}
 	got := Received{Endpoint: p.Endpoint, RemotePath: remotePath, Ref: ref, Size: size, ModTime: e.ModTime}
 	if err := p.Deliver(ctx, got); err != nil {
-		if errors.Is(err, ErrRefused) {
-			return Received{}, refusedFile{fmt.Errorf("deliver %s: %w", remotePath, err)}
-		}
 		return Received{}, fmt.Errorf("deliver %s: %w", remotePath, err)
 	}
 	// Irreversible step: check the file again, and that this replica still holds the lease.
@@ -252,8 +328,6 @@ func checkUnchanged(s Session, remotePath string, listed Entry) error {
 // connection failure (wrong password, host key mismatch, missing folder) stops Run after
 // reporting it: polling again with a wrong password could lock the partner's account.
 func (p *Poller) Run(ctx context.Context, interval time.Duration, onError func(error)) error {
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
 	for {
 		_, err := p.PollOnce(ctx)
 		if err != nil && !errors.Is(err, lease.ErrHeld) && ctx.Err() == nil {
@@ -264,10 +338,13 @@ func (p *Poller) Run(ctx context.Context, interval time.Duration, onError func(e
 				return err
 			}
 		}
+		// The interval, or the wait the intake asked for (Retry-After), whichever is longer.
+		timer := time.NewTimer(retry.Wait(err, interval))
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return nil
-		case <-ticker.C:
+		case <-timer.C:
 		}
 	}
 }

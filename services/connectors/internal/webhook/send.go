@@ -3,12 +3,16 @@ package webhook
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"time"
 
 	"github.com/imapanda/libredi/services/connectors/internal/config"
@@ -97,6 +101,15 @@ func (e StatusError) Error() string { return fmt.Sprintf("webhook: status %d", e
 // Send posts body with a fresh timestamp and signature on every attempt and the same
 // idempotency key. Network errors, 408, 429 and 5xx are retried; other statuses are not.
 func (s *Sender) Send(ctx context.Context, idempotencyKey, contentType string, body []byte) (Result, error) {
+	return s.SendFrom(ctx, idempotencyKey, contentType, func() (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(body)), nil
+	})
+}
+
+// SendFrom is Send for a body read from open, never held whole: it is read once to sign it,
+// then once more for each attempt, as it goes out. open must give the same bytes each time (an
+// archived file does).
+func (s *Sender) SendFrom(ctx context.Context, idempotencyKey, contentType string, open func() (io.ReadCloser, error)) (Result, error) {
 	if idempotencyKey == "" {
 		return Result{}, errors.New("webhook: an idempotency key is required")
 	}
@@ -110,14 +123,26 @@ func (s *Sender) Send(ctx context.Context, idempotencyKey, contentType string, b
 	}
 	var res Result
 	attempts, err := retry.Do(ctx, policy, func(ctx context.Context, _ int) error {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.url, bytes.NewReader(body))
+		ts := now().Unix()
+		signature, size, err := signFrom(s.secret, ts, open)
 		if err != nil {
+			return err
+		}
+		var body io.ReadCloser = http.NoBody // an empty file: no body to probe
+		if size > 0 {
+			if body, err = open(); err != nil {
+				return err
+			}
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.url, body)
+		if err != nil {
+			_ = body.Close()
 			return retry.Permanent(err)
 		}
-		ts := now().Unix()
+		req.ContentLength = size
 		req.Header.Set("Content-Type", contentType)
 		req.Header.Set(HeaderTimestamp, fmt.Sprint(ts))
-		req.Header.Set(HeaderSignature, Sign(s.secret, ts, body))
+		req.Header.Set(HeaderSignature, signature)
 		req.Header.Set(HeaderIdempotency, idempotencyKey)
 		resp, err := s.client.Do(req)
 		if err != nil {
@@ -145,6 +170,23 @@ func (s *Sender) Send(ctx context.Context, idempotencyKey, contentType string, b
 		return res, fmt.Errorf("webhook %s: %w", redacted(s.url), err)
 	}
 	return res, nil
+}
+
+// signFrom is Sign over the body open gives, read as it comes; it returns the body's size too.
+func signFrom(secret []byte, ts int64, open func() (io.ReadCloser, error)) (string, int64, error) {
+	body, err := open()
+	if err != nil {
+		return "", 0, err
+	}
+	defer func() { _ = body.Close() }()
+	mac := hmac.New(sha256.New, secret)
+	mac.Write([]byte(strconv.FormatInt(ts, 10)))
+	mac.Write([]byte("."))
+	size, err := io.Copy(mac, body)
+	if err != nil {
+		return "", 0, err
+	}
+	return "sha256=" + hex.EncodeToString(mac.Sum(nil)), size, nil
 }
 
 // redacted is a webhook URL as errors and logs show it (#469): its scheme and host only. The

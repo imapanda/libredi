@@ -26,6 +26,7 @@ export const AUDIT_ACTIONS = [
   "mcp.call",
   "message.replay",
   "message.receive",
+  "message.bulk-replay",
   "message.refused",
 ] as const;
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];

@@ -166,6 +166,8 @@ export class MemoryIntakeUnitOfWork implements IntakeUnitOfWork {
           this.#ports.messages.findByIdempotencyKey(environment, key),
         list: (filter) => this.#ports.messages.list(filter),
         history: (id) => this.#ports.messages.history(id),
+        flowOf: (id) => this.#ports.messages.flowOf(id),
+        counts: (environment, since) => this.#ports.messages.counts(environment, since),
         partnerUsage: (environment, partnerId, day, recent) =>
           this.#ports.messages.partnerUsage(environment, partnerId, day, recent),
       },
