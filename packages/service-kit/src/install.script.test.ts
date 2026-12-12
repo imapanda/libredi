@@ -11,7 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 /*
  * scripts/install.sh with stand-ins for docker, curl and uname: its options, its prerequisites, its
@@ -47,6 +47,15 @@ executable(
   `echo "curl $*" >>"$CALLS"
 case "$*" in
   *api.github.com*) [ -n "\${STUB_LATEST:-}" ] || exit 22; printf '{\\n  "tag_name": "%s",\\n  "name": "x"\\n}\\n' "$STUB_LATEST" ;;
+  */releases/download/*)
+    # The files of a release, from the folder STUB_RELEASE: --output <file> <url>.
+    out=""; url=""
+    while [ "$#" -gt 0 ]; do
+      case "$1" in --output) out=$2; shift ;; https://*) url=$1 ;; esac
+      shift
+    done
+    [ -f "$STUB_RELEASE/\${url##*/}" ] || exit 22
+    cp "$STUB_RELEASE/\${url##*/}" "$out" ;;
 esac
 exit 0`,
 );
@@ -55,13 +64,18 @@ executable(
   `case "$1" in -s) echo "\${STUB_UNAME_S:-Linux}" ;; -m) echo "\${STUB_UNAME_M:-x86_64}" ;; esac`,
 );
 
-function install(args: string[], env: Record<string, string> = {}) {
+function install(args: string[], env: Record<string, string> = {}, extraPath = "") {
   const calls = join(folder, `calls-${Math.random().toString(36).slice(2)}`);
   writeFileSync(calls, "");
   const result = spawnSync("sh", [script, ...args], {
     encoding: "utf8",
     cwd: folder,
-    env: { PATH: `${bin}:${process.env["PATH"] ?? ""}`, HOME: folder, CALLS: calls, ...env },
+    env: {
+      PATH: `${extraPath}${bin}:${process.env["PATH"] ?? ""}`,
+      HOME: folder,
+      CALLS: calls,
+      ...env,
+    },
   });
   return {
     status: result.status,
@@ -109,7 +123,7 @@ describe("scripts/install.sh", () => {
     [["--email", "ops@example.org\nacme_ca http://x"], "--email expects an address"],
     [["--build"], "--build needs --source"],
     [["--source", "/nowhere"], "is not a checkout of Libredi"],
-    [["--source", root], "--source needs --build, or a --version"],
+    [["--source", root], "--source needs --build, --images <tag>, or a --version"],
     [["--dir", "/"], "--dir must name a folder"],
   ])("refuses the options %j before it does anything", (args, message) => {
     const result = install(args);
@@ -163,11 +177,29 @@ describe("scripts/install.sh", () => {
     const result = install(["--dir", dir, "--dry-run"], { STUB_LATEST: "v1.2.3" });
     expect(result.status).toBe(0);
     expect(result.out).toContain(
-      `would download https://github.com/imapanda/libredi/archive/refs/tags/v1.2.3.tar.gz into ${dir}`,
+      "would download https://github.com/imapanda/libredi/releases/download/v1.2.3/libredi-1.2.3.tar.gz, check it against SHA256SUMS and its signature,",
     );
     expect(result.out).toContain("would set LIBREDI_VERSION in .env");
-    expect(result.out).toContain("Pulling the images of Libredi v1.2.3 from ghcr.io/imapanda");
+    expect(result.out).toContain("Pulling the images 1.2.3 of Libredi from ghcr.io/imapanda");
     expect(result.out).toContain(`would run: docker compose pull --quiet, in ${dir}`);
+  });
+
+  it("runs the published images of a tag with the files of a checkout", () => {
+    const dir = join(folder, "images");
+    const result = install(["--source", root, "--images", "edge", "--dir", dir, "--dry-run"]);
+    expect([result.status, result.err]).toEqual([0, ""]);
+    expect(result.out).toContain("would set LIBREDI_VERSION in .env");
+    expect(result.out).toContain("Pulling the images edge of Libredi from ghcr.io/imapanda");
+    for (const [args, message] of [
+      [["--images", "edge"], "--images goes with --source"],
+      [["--source", root, "--images", "edge", "--build"], "--images goes with --source"],
+      [["--source", root, "--images", "edge;id"], "--images expects a tag of the images"],
+      [["--source", root, "--images", "-rf"], "--images expects a tag of the images"],
+    ] as const) {
+      const refused = install([...args, "--dir", dir, "--dry-run"]);
+      expect([refused.status, refused.calls]).toEqual([1, []]);
+      expect(refused.err).toContain(message);
+    }
   });
 
   it("asks for a --version while there is no release", () => {
@@ -199,8 +231,10 @@ describe("scripts/install.sh", () => {
     // The backup before an upgrade is encrypted (scripts/backup.sh): keys, or plaintext by choice.
     const unkeyed = install(["--dir", installed, "--version", "v1.1.0", "--upgrade", "--dry-run"]);
     expect(unkeyed.status).toBe(1);
-    expect(unkeyed.err).toContain("--upgrade backs up first, encrypted: give --backup-recipients");
-    expect(unkeyed.calls).toEqual([]);
+    expect(unkeyed.err).toContain(
+      "the upgrade from Libredi v1.0.0 (release) backs up first, encrypted: give --backup-recipients",
+    );
+    expect(changes(unkeyed.calls)).toEqual([]);
 
     const keys = join(folder, "backup-recipients.txt");
     writeFileSync(keys, "age1example\n");
@@ -209,7 +243,7 @@ describe("scripts/install.sh", () => {
     });
     expect(upgrade.status).toBe(0);
     expect(upgrade.out).toContain(
-      "Backing up Libredi v1.0.0 before replacing it with the release v1.1.0",
+      "Stopping the services that take files (api worker connectors), and backing up Libredi v1.0.0 (release)",
     );
     expect(upgrade.out).toContain(
       `would run: scripts/backup.sh --recipients ${keys} --out backups/before-v1.1.0-`,
@@ -225,6 +259,202 @@ describe("scripts/install.sh", () => {
       "--dry-run",
     ]);
     expect(plaintext.out).toContain("would run: scripts/backup.sh --plaintext --out backups/");
+  });
+
+  it("upgrades in the order of docs/upgrades.md, and keeps a pending backup", () => {
+    const dir = join(folder, "upgrade-order");
+    mkdirSync(dir);
+    writeFileSync(
+      join(dir, ".libredi-install"),
+      "version=images:sha-1111111\nfrom=source\nstate=complete\n",
+    );
+    writeFileSync(
+      join(dir, ".env"),
+      "POSTGRES_PASSWORD=x\nCOMPOSE_PROFILES=tls,sftp\nLIBREDI_ADMIN_TOKEN=\n",
+    );
+    const args = ["--source", root, "--images", "sha-2222222", "--dir", dir, "--dry-run"];
+    // Other images than the installed ones: an upgrade, with its backup.
+    const refused = install(args);
+    expect(refused.status).toBe(1);
+    expect(refused.err).toContain("Libredi images:sha-1111111 (source) is installed");
+    const upgrade = install([...args, "--upgrade", "--backup-plaintext"]);
+    expect([upgrade.status, upgrade.err]).toEqual([0, ""]);
+    const order = [
+      `would copy the files of ${root} into ${dir}`,
+      "Pulling the images sha-2222222, while Libredi images:sha-1111111 (source) runs",
+      `would run: docker compose pull --quiet, in ${dir}`,
+      "Stopping the services that take files (api worker connectors sftp-gateway)",
+      `would run: docker compose stop api worker connectors sftp-gateway, in ${dir}`,
+      "would run: scripts/backup.sh --plaintext --out backups/before-sha-2222222-",
+      "Starting the stack",
+    ].map((line) => upgrade.out.indexOf(line));
+    expect(order.every((at) => at >= 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+
+    // An upgrade whose backup was not taken yet: the next run takes it, without --upgrade.
+    writeFileSync(
+      join(dir, ".libredi-install"),
+      "version=images:sha-2222222\nfrom=source\nstate=incomplete\nprevious=images:sha-1111111 (source)\n",
+    );
+    const unkeyed = install(args.filter((arg) => arg !== "--upgrade"));
+    expect(unkeyed.status).toBe(1);
+    expect(unkeyed.err).toContain(
+      "the upgrade from Libredi images:sha-1111111 (source) backs up first",
+    );
+    const resumed = install([...args, "--backup-plaintext"]);
+    expect(resumed.status).toBe(0);
+    expect(resumed.out).toContain("and backing up Libredi images:sha-1111111 (source)");
+
+    // Once the backup is taken, it is not taken again, unless its folder is gone.
+    writeFileSync(
+      join(dir, ".libredi-install"),
+      "version=images:sha-2222222\nfrom=source\nstate=incomplete\nprevious=images:sha-1111111 (source)\nbackup=backups/before-x\n",
+    );
+    const gone = install([...args, "--backup-plaintext"]);
+    expect(gone.out).toContain("and backing up Libredi images:sha-1111111 (source)");
+    mkdirSync(join(dir, "backups", "before-x"), { recursive: true });
+    const after = install(args);
+    expect(after.status).toBe(0);
+    expect(after.out).not.toContain("backing up");
+
+    // Towards other images while it is under way: what it replaces, and its backup, stay.
+    const elsewhere = ["--source", root, "--images", "sha-3333333", "--dir", dir, "--dry-run"];
+    const unasked = install(elsewhere);
+    expect(unasked.status).toBe(1);
+    expect(unasked.err).toContain(
+      "an upgrade of Libredi images:sha-1111111 (source) to images:sha-2222222 is under way",
+    );
+    const moved = install([...elsewhere, "--upgrade"]);
+    expect([moved.status, moved.err]).toEqual([0, ""]);
+    expect(moved.out).not.toContain("backing up");
+  });
+
+  it("refuses an older release than the one installed, unless asked", () => {
+    const dir = join(folder, "downgrade");
+    mkdirSync(dir);
+    const installed = (version: string) =>
+      writeFileSync(
+        join(dir, ".libredi-install"),
+        `version=${version}\nfrom=release\nstate=complete\n`,
+      );
+    const run = (version: string, ...more: string[]) =>
+      install([
+        "--dir",
+        dir,
+        "--version",
+        version,
+        "--upgrade",
+        "--backup-plaintext",
+        "--dry-run",
+        ...more,
+      ]);
+    installed("v1.1.0");
+    const older = run("v1.0.0");
+    expect(older.status).toBe(1);
+    expect(older.err).toContain("Libredi v1.1.0 is installed in");
+    expect(older.err).toContain("and v1.0.0 is older");
+    expect(run("v1.0.0", "--allow-downgrade").status).toBe(0);
+    expect(run("v1.2.0").status).toBe(0);
+    // The order of Semantic Versioning, pre-releases included.
+    installed("v1.0.0");
+    expect(run("v1.0.0-rc.1").status).toBe(1);
+    installed("v1.0.0-rc.2");
+    expect(run("v1.0.0-rc.10").status).toBe(0);
+    expect(run("v1.0.0").status).toBe(0);
+    expect(run("v1.0.0-rc.1").status).toBe(1);
+    expect(run("v1.0.0-beta.9").status).toBe(1);
+  });
+
+  it("switches to the new version only once the old one is backed up and the backup checked", () => {
+    const dir = join(folder, "switch-after-backup");
+    mkdirSync(dir);
+    writeFileSync(join(dir, ".libredi-install"), "version=v1.0.0\nfrom=release\nstate=complete\n");
+    writeFileSync(
+      join(dir, ".env"),
+      "POSTGRES_PASSWORD=x\nLIBREDI_VERSION=1.0.0\nLIBREDI_ADMIN_TOKEN=\n",
+    );
+    const plaintext = install([
+      "--dir",
+      dir,
+      "--version",
+      "v1.1.0",
+      "--upgrade",
+      "--backup-plaintext",
+      "--dry-run",
+    ]);
+    expect([plaintext.status, plaintext.err]).toEqual([0, ""]);
+    const at = (line: string) => plaintext.out.indexOf(line);
+    expect(at("would set LIBREDI_VERSION in .env")).toBeGreaterThan(
+      at("would run: scripts/verify-backup.sh backups/before-v1.1.0-"),
+    );
+    expect(at("would run: scripts/verify-backup.sh")).toBeGreaterThan(
+      at("would run: scripts/backup.sh --plaintext"),
+    );
+    expect(plaintext.out.split("would set LIBREDI_VERSION in .env").length).toBe(2);
+
+    // Encrypted, without the private key here: its checksums only, and it says so.
+    const keys = join(folder, "switch-recipients.txt");
+    writeFileSync(keys, "age1example\n");
+    const encrypted = install([
+      "--dir",
+      dir,
+      "--version",
+      "v1.1.0",
+      "--upgrade",
+      "--backup-recipients",
+      keys,
+      "--dry-run",
+    ]);
+    expect(encrypted.status).toBe(0);
+    expect(encrypted.out).toContain("Checking the checksums of the backup (give --backup-identity");
+    const identity = join(folder, "switch-identity.txt");
+    writeFileSync(identity, "AGE-SECRET-KEY-EXAMPLE\n");
+    const restored = install([
+      "--dir",
+      dir,
+      "--version",
+      "v1.1.0",
+      "--upgrade",
+      "--backup-recipients",
+      keys,
+      "--backup-identity",
+      identity,
+      "--dry-run",
+    ]);
+    expect(restored.out).toContain(`would run: scripts/verify-backup.sh backups/before-v1.1.0-`);
+    expect(restored.out).toContain(`--identity ${identity}`);
+  });
+
+  it("starts a first installation that did not finish again, with another version", () => {
+    const dir = join(folder, "unfinished");
+    mkdirSync(dir);
+    writeFileSync(
+      join(dir, ".libredi-install"),
+      "version=v1.0.0\nfrom=release\nstate=incomplete\n",
+    );
+    const result = install(["--dir", dir, "--version", "v1.1.0", "--dry-run"]);
+    expect([result.status, result.err]).toEqual([0, ""]);
+    expect(result.out).not.toContain("backing up");
+    expect(result.out).toContain("would download");
+  });
+
+  it("refuses a marker that holds something else than what it writes", () => {
+    const dir = join(folder, "odd-marker");
+    mkdirSync(dir);
+    writeFileSync(
+      join(dir, ".libredi-install"),
+      "version=v1.0.0\x1b[2J\nfrom=release\nstate=complete\n",
+    );
+    const control = install(["--dir", dir, "--version", "v1.0.0", "--dry-run"]);
+    expect(control.status).toBe(1);
+    expect(control.err).toContain("holds something else than what this script writes");
+    writeFileSync(
+      join(dir, ".libredi-install"),
+      "version=v1.0.0\nfrom=release\nstate=incomplete\nprevious=v0.9.0 (release)\nbackup=/etc\n",
+    );
+    const outside = install(["--dir", dir, "--version", "v1.0.0", "--dry-run"]);
+    expect(outside.status).toBe(1);
+    expect(outside.err).toContain("names a backup outside");
   });
 
   it("replaces a release with a checkout only with --upgrade, after a backup", () => {
@@ -266,7 +496,7 @@ describe("scripts/install.sh", () => {
     expect(retry.status).toBe(0);
     expect(retry.out).not.toContain("Backing up");
     expect(retry.out).toContain(
-      "would download https://github.com/imapanda/libredi/archive/refs/tags/v1.0.0.tar.gz",
+      "would download https://github.com/imapanda/libredi/releases/download/v1.0.0/libredi-1.0.0.tar.gz",
     );
   });
 
@@ -292,5 +522,103 @@ describe("scripts/install.sh", () => {
     const skipped = install(["--dir", empty, "--version", "v1.0.0", "--dry-run"]);
     expect(skipped.status).toBe(0);
     expect(skipped.out).toContain("skipped: LIBREDI_ADMIN_TOKEN is empty in .env");
+  });
+  describe("the files of a release", () => {
+    // A release: an archive without compose.images.yaml (so that the install stops right after the
+    // checks), its SHA256SUMS and a signature file; and a stand-in for cosign.
+    const release = join(folder, "release");
+    const withCosign = join(folder, "cosign-bin");
+    let good = "";
+    beforeAll(() => {
+      mkdirSync(join(release, "libredi-1.0.0"), { recursive: true });
+      writeFileSync(join(release, "libredi-1.0.0", "compose.yaml"), "services: {}\n");
+      const tar = spawnSync("tar", ["-czf", "libredi-1.0.0.tar.gz", "libredi-1.0.0"], {
+        cwd: release,
+      });
+      expect(tar.status).toBe(0);
+      rmSync(join(release, "libredi-1.0.0"), { recursive: true });
+      writeFileSync(join(release, "SHA256SUMS.sigstore.json"), "{}\n");
+      const sum = spawnSync("sha256sum", ["libredi-1.0.0.tar.gz"], {
+        cwd: release,
+        encoding: "utf8",
+      });
+      expect(sum.status).toBe(0);
+      good = sum.stdout;
+      mkdirSync(withCosign);
+      writeFileSync(
+        join(withCosign, "cosign"),
+        `#!/bin/sh\necho "cosign $*" >>"$CALLS"\n[ -z "\${STUB_COSIGN_STATUS:-}" ] || echo "stub cosign: no" >&2\nexit "\${STUB_COSIGN_STATUS:-0}"\n`,
+      );
+      chmodSync(join(withCosign, "cosign"), 0o755);
+    });
+    let n = 0;
+    const run = (sums: string, env: Record<string, string> = {}, cosign = true) => {
+      writeFileSync(join(release, "SHA256SUMS"), sums);
+      n += 1;
+      const dir = join(folder, `release-install-${n}`);
+      return {
+        dir,
+        ...install(
+          ["--dir", dir, "--version", "v1.0.0"],
+          // Without the stand-in, a PATH of the system's tools only: no cosign of the host.
+          { STUB_RELEASE: release, ...(cosign ? {} : { PATH: `${bin}:/usr/bin:/bin` }), ...env },
+          cosign ? `${withCosign}:` : "",
+        ),
+      };
+    };
+
+    it("checks the archive against SHA256SUMS, and SHA256SUMS against its signature", () => {
+      const result = run(good);
+      expect(result.out).toContain(
+        "libredi-1.0.0.tar.gz matches SHA256SUMS, signed by imapanda/libredi's release workflow",
+      );
+      const cosign = result.calls.find((call) => call.startsWith("cosign verify-blob"));
+      expect(cosign).toContain(
+        "--certificate-identity https://github.com/imapanda/libredi/.github/workflows/bundle.yml@refs/heads/main",
+      );
+      expect(cosign).toContain(
+        "--certificate-oidc-issuer https://token.actions.githubusercontent.com",
+      );
+      // The checks passed: what stops it is the archive of the test, which is not a release.
+      expect(result.err).toContain("v1.0.0 has no compose.images.yaml");
+    });
+
+    it("installs nothing from an archive that does not match SHA256SUMS", () => {
+      const result = run(good.replace(/^./, (c) => (c === "0" ? "1" : "0")));
+      expect(result.status).toBe(1);
+      expect(result.err).toContain("libredi-1.0.0.tar.gz does not match SHA256SUMS");
+      expect(existsSync(result.dir)).toBe(false);
+      const unlisted = run("");
+      expect(unlisted.err).toContain("instead of nothing");
+    });
+
+    it("installs nothing when the signature of SHA256SUMS is not the release workflow's", () => {
+      const result = run(good, { STUB_COSIGN_STATUS: "1" });
+      expect(result.status).toBe(1);
+      expect(result.err).toContain(
+        "cosign could not check that SHA256SUMS of v1.0.0 is signed by imapanda/libredi's release workflow",
+      );
+      // What cosign said is shown.
+      expect(result.err).toContain("stub cosign: no");
+      expect(existsSync(result.dir)).toBe(false);
+    });
+
+    it("says that the signature was not checked when cosign is not installed", () => {
+      const result = run(good, {}, false);
+      expect(result.out).toContain(
+        "libredi-1.0.0.tar.gz matches SHA256SUMS; install cosign to check the signature",
+      );
+    });
+
+    it("stops when a file of the release is missing", () => {
+      rmSync(join(release, "SHA256SUMS.sigstore.json"));
+      try {
+        const result = run(good);
+        expect(result.status).toBe(1);
+        expect(result.err).toContain("cannot download SHA256SUMS.sigstore.json of v1.0.0");
+      } finally {
+        writeFileSync(join(release, "SHA256SUMS.sigstore.json"), "{}\n");
+      }
+    });
   });
 });

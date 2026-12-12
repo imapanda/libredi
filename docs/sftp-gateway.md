@@ -143,8 +143,9 @@ backends, plugins). In production, close that path:
 The acceptance rule is "an upload produces one message, even with retries". The archive
 comes first ([architecture](architecture.md), "Archive first"):
 
-1. A partner uploads `in/orders.edi`. SFTPGo writes it atomically (`upload_mode`) and fires
-   an `upload` event.
+1. A partner uploads `in/orders.edi`. SFTPGo writes it atomically (`upload_mode` 1, set in
+   `compose.yaml`: under a hidden temporary name, renamed once complete, removed if the upload
+   fails) and fires an `upload` event.
 2. The event rule `libredi-upload-to-intake` (`infra/sftpgo/upload-rule.json`), restricted
    to `/in/*`, runs an **HTTP action**: a multipart `POST` to the connectors service,
    `http://connectors:8080/hooks/sftpgo/upload`, on the private network, with the user
@@ -165,6 +166,10 @@ comes first ([architecture](architecture.md), "Archive first"):
    creating a second one: an upload produces one message, even with retries. The sweeper of
    the connectors sends again the files left in `in/` ([below](#files-left-in-in)).
 
+The hook writes the uploaded file to the archive as it reads it, never holding it whole, and
+handles 8 uploads at once; the others wait for their turn as long as SFTPGo waits for them. A file
+over 50 MiB is refused (413) as soon as it passes the limit, and the archive keeps nothing of it.
+
 The hook may take up to 75 seconds to read the upload and answer, more than the 60 seconds
 SFTPGo waits: a slow api makes SFTPGo count a failure, and the sweeper finds the file, rather
 than the connectors losing an answer SFTPGo was still waiting for.
@@ -182,11 +187,18 @@ rule would have moved it. A file the intake refuses for good, or one over 50 MiB
 `in/.rejected/` for a person to look at. Each file found is logged at the `error` level
 (`an upload was left in the in folder`), and `libredi_sftp_gateway_swept_total` counts what
 the sweeper did by `outcome`: `recorded`, `rejected`, or `failed` (left for the next sweep).
+The sweeper relies on atomic uploads: with SFTPGo's default `upload_mode` 0, an upload that
+stalls or breaks stays in `in/` cut short, and would be recorded as it is.
 
 - A sweep takes at most 100 files per user; the next one takes the others.
 - A file whose download is not the size listed is still being written, and is left.
-- A file that fails three sweeps in a row (for example one recorded that cannot be moved) is
-  left alone until the connectors restart, with a last `error` line: a person must look.
+- A file recorded (or refused for good) that cannot be moved out of `in/` after three sweeps is
+  left alone until the connectors restart, with a last `error` line: a person must look. Any
+  other failure (the intake, the archive or SFTPGo unavailable) leaves the file for the next
+  sweep, however many times (#510): after an outage of the api, the files are recorded.
+- When the intake is unavailable, or asks to wait (429: the partner's quota), the sweep of that
+  user stops at the file; after a 429, its files are not downloaded again before the time the
+  intake gave (a minute when it gave none, a day at most).
 - A long name is shortened in `in/.processed/` (its beginning and a hash), so that the move
   fits in 255 bytes. Names with control characters are not swept.
 
@@ -223,6 +235,44 @@ writing them into the user's `out/` folder through the shared storage, under a t
 renamed at the end, for the partner to download. **Not built yet**: the connectors do not mount the
 gateway's storage and have no endpoint of that kind. Until then, files go out to a partner's own
 server (an `sftp` or `ftp` endpoint that pushes), by mail or by webhook ([connectors](connectors.md)).
+
+## Partners kept apart
+
+Each partner's account sees its own home folder as `/`, and nothing above it. CI proves it at every
+change of the gateway (`scripts/test-sftp-isolation.sh`, #399): PostgreSQL and SFTPGo of
+`compose.yaml` in a project of their own, and three partners, each with a home folder of its own, a
+key, and every permission inside its folder (the most a partner could be given): `alpha`, whose
+files are the target, `beta`, and `al`, whose folder `/srv/sftpgo/al` is a prefix of alpha's (a
+check that compares paths as strings would let it through). Beta and al try to reach alpha's files:
+
+| Way in | Tried |
+| --- | --- |
+| Up the tree | `ls`, `cd`, `get`, `put`, `rename` (a file, a folder), `rm`, `mkdir`, `chmod` through `..` |
+| Other spellings | absolute paths (`/srv/sftpgo/alpha`, `/alpha`), `./../`, `//`, `\`, `%2e%2e`, upper case, full-width dots and slash |
+| Symbolic links | links planted on disk in their folders (to `../alpha`, to `/srv/sftpgo/alpha`, to alpha's file, to `/`), and links they make themselves, then reads and writes through them |
+| Hard links | `ln` (`hardlink@openssh.com`) to alpha's file, by `..` and by absolute path |
+| Another account | their key on alpha's account |
+| SSH commands | `cat`, `sha1sum`, `md5sum`, `sha256sum`, `sha512sum`, `cd`, `scp -f`, `ls`; and `scp -O` both ways |
+
+The test fails if any output or download of beta or al holds alpha's file (its content, its
+checksums, or the name of a file no command names), if anything outside their own folders changed
+(type, mode, owner, links, size, time, link target or content), or if a key opens another
+account. Their own uploads and downloads must work before and after, so that a broken or banned
+account cannot pass for a safe one; a copy of the test that gives beta the parent folder fails.
+
+Not covered by the test: FTP and WebDAV, off in SFTPGo by default and not published by Compose,
+and SFTPGo's REST API, which Compose does not publish either (only port 2022 is).
+
+**Partners' accounts in production**: one home folder per partner, never shared by two accounts
+(SFTPGo allows it) and never through a virtual folder; the local file system; and the least
+permissions, not `*`:
+
+```json
+{ "/": ["list"], "/in": ["list", "upload", "overwrite", "create_dirs", "rename"],
+  "/out": ["list", "download"] }
+```
+
+No `create_symlinks`, `chmod`, `chown`, `chtimes` or `delete` unless a partner needs it.
 
 ## Not decided yet
 
