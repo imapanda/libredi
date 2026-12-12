@@ -38,7 +38,7 @@ One command, which changes nothing, for what needs a person now. For each part, 
 | Services | A service of the stack is not started, or a replica is not running and healthy; `migrate` did not exit 0 |
 | Database | PostgreSQL does not answer, or no migration was applied |
 | Queues | A job that can be taken has waited more than 10 minutes (one that waits for its retry does not count), or a dead letter waits |
-| Messages | A message is `failed`, or has been in a step for more than an hour, by environment |
+| Messages | A message is `failed` and was not replayed, or has been in a step for more than an hour, by environment |
 | Scheduler | A schedule of the worker (the alert sweeps) is 5 minutes late: no in-app alert goes out |
 | Alerts | With `compose.monitoring.yaml` (`docs/monitoring.md`): an alert of Prometheus fires (the watchdog apart) |
 | Backups | No backup in 26 hours, or no check of one in 8 days, from the figures that `backup.sh` and `verify-backup.sh` write with `--metrics` (`LIBREDI_METRICS_PATH`, `./data/metrics` by default), or the newest folder of `--backups` |
