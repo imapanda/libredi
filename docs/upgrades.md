@@ -33,16 +33,52 @@ notes say which version to upgrade through first.
 
 ## Running an upgrade
 
-The old version keeps running while the new one is fetched and built; the flows stop from the
-backup to the start, so that the backup is the last state of the old version. From the folder of
-the stack:
+Read the release notes of every version between yours and the new one first. Then follow the
+path of your installation.
 
-1. **Read the release notes** of every version between yours and the new one.
-2. **Get the new version**: `git fetch --tags && git checkout v<version>`, then
+### An installation made by install.sh
+
+An installation of `scripts/install.sh` is the files of a release (no `.git`) and runs its signed,
+published images ([install](install.md)). `install.sh --upgrade` moves it to another version, in
+this order, and stops with nothing changed at the first step that fails:
+
+```bash
+sh install.sh --upgrade --version v<version> --dir ~/libredi \
+  --backup-recipients /etc/libredi/backup-recipients.txt --backup-sign-key /etc/libredi/backup-signing.key
+```
+
+1. It gets the files of the new version and checks them (their checksums, and with `cosign`
+   their signature).
+2. It runs the [checks before an upgrade](#checks-before-an-upgrade) of the new version
+   (`scripts/check-upgrade.sh`) on the database of the running stack, reading only. When one
+   lists something, it stops there, with what to fix: fix it, then run the same command again.
+3. It backs up the running stack with the scripts of the installed version, encrypted to
+   `--backup-recipients` and signed with `--backup-sign-key`, into `backups/` of the folder.
+4. It replaces the files, keeping `.env`, `config/`, `data/` and `compose.override.yaml`; runs
+   `scripts/init-env.sh`, which adds to `.env` the settings the new version needs; pulls the
+   images of the new version; and starts the stack. The one-shot `migrate` service runs first
+   (below), and the services start once it has succeeded.
+
+Then check: `docker compose ps`, `docker compose logs migrate`, the health routes, and a test
+message through a test flow. The backup is taken while the stack runs: what is received between
+the backup and the start is in the new version, not in the backup.
+
+### A git checkout
+
+A clone that builds its images (`--build`, development, or the [upgrade drill](#the-upgrade-drill))
+upgrades by hand. The old version keeps running while the new one is fetched and built; the flows
+stop from the backup to the start, so that the backup is the last state of the old version. From
+the folder of the stack:
+
+1. **Get the new version**: `git fetch --tags && git checkout v<version>`, then
    `scripts/init-env.sh`, which adds to `.env` the settings the new version needs and never
    changes one that is set (until it has run, `docker compose` refuses to start).
-3. **Build its images**: `docker compose build` (they will come from the registry once releases
-   publish them). Nothing restarts yet.
+2. **Check the data against the new version**, with the stack of the current version still
+   running: `scripts/check-upgrade.sh`. It runs the [checks before an upgrade](#checks-before-an-upgrade)
+   of the new version on the database, reading only, and lists what that version would refuse.
+   Fix what it lists, run it again until it says there is nothing to fix, then go on. It exits
+   with 1 while something is listed.
+3. **Build its images**: `docker compose build`. Nothing restarts yet.
 4. **Stop the services that take files, then back up** with the scripts of the new version, which
    run age from its image; PostgreSQL keeps running for the backup. Nothing is received from here
    to the start, so nothing is lost if you roll back ([backup](backup.md)):
@@ -56,17 +92,19 @@ the stack:
 
    Keep `.env` aside too. Where the private key is, `scripts/verify-backup.sh` proves the backup
    restores. Do not delete it before the new version has run for a while.
-5. **Start**: `docker compose up --wait`. The one-shot `migrate` service runs first: it applies the
-   missing migrations in order, each in one transaction, under an advisory lock, then sets the
-   login roles; the services start once it has succeeded, and take the jobs that waited in the
-   queues ([contracts between services](#contracts-between-services)). `--wait` returns once every
-   service is healthy.
+5. **Start**: `docker compose up --wait`.
 6. **Check**: `docker compose ps`, `docker compose logs migrate`, the health routes, and a test
    message through a test flow.
 
-A failed migration leaves nothing behind: its transaction is rolled back, `migrate` exits with an
-error that `docker compose logs migrate` shows, and the services do not start. Fix the cause and
-start again, or roll back.
+### What the start does
+
+The one-shot `migrate` service runs first: it applies the missing migrations in order, each in one
+transaction, under an advisory lock, then sets the login roles; the services start once it has
+succeeded, and take the jobs that waited in the queues
+([contracts between services](#contracts-between-services)). A failed migration leaves nothing
+behind: its transaction is rolled back, `migrate` exits with an error that
+`docker compose logs migrate` shows, and the services do not start. Fix the cause and start again,
+or roll back.
 
 ## Rolling back
 
@@ -118,6 +156,16 @@ fictitious data:
 It takes about 20 minutes (two versions are built). CI runs it every week and on every pull
 request that adds a migration ([CI](ci-cd.md#upgrade-drill)).
 
+## Checks before an upgrade
+
+`scripts/upgrade-checks/` holds one query per check, read by `scripts/check-upgrade.sh`. A
+release whose new rules would refuse data an earlier version accepted adds one, and its notes
+say to run the script.
+
+| Check | From | Lists | Fix |
+| --- | --- | --- | --- |
+| `senders` | Migration 0019 | Each partner of an environment that files may come from (an active partner with an enabled endpoint or flow, or inbound files in the last 90 days) but has no identifiers; each sender (UNB) of the last 90 days that is none of the identifiers of the partner it came from; inbound files of the last 90 days that came from no partner. From that version, the worker refuses such files ([`SENDER_NOT_PARTNER`](validation-errors.md#sender_not_partner)). | Add to the partner the identifier, with its qualifier, that its interchanges give as sender ([console](console.md), Partners page). Files from no partner were posted to the api without `partnerId` (post them with it), or came through an endpoint without a partner (give the endpoint its partner). A replay of a file older than 90 days is checked like a new file: if you replay old files, check their senders too. |
+
 ## Rules for changes
 
 What a pull request must do so that the upgrades above stay safe. A reviewer checks them.
@@ -168,6 +216,24 @@ by the version before and after it ([contracts](../contracts/README.md)):
   variable is missing; it is added to `.env.example`.
 - A removed or renamed setting is still read, with a warning, for one minor version.
 
+### Flows from files to the database (#452)
+
+Until v1.0.0-rc.1, the worker read flow folders (`LIBREDI_FLOWS_DIR`, `config/flows`, with
+`LIBREDI_FLOW_FOLDERS` naming each flow's folder). It now runs the flows the api stores, and
+ignores those variables with a warning at start. Before upgrading, import each folder into its
+test environment, with its endpoints, then promote it, as [partner onboarding](partner-onboarding.md)
+says:
+
+```bash
+LIBREDI_API_TOKEN=$ADMIN_TOKEN pnpm --filter @libredi/cli libredi flow import \
+  "$PWD/config/flows/orders-to-csv/flow.yaml" --api http://127.0.0.1:8080/api \
+  --partner 'Sample Retail' --destination erp-orders
+```
+
+The `endpoint` of a folder's `deliver.yaml` is `--destination`, and its
+`acknowledgements.endpoint` is `--acknowledgements`. Then remove the two variables from `.env` and
+the `flows` folder of the configuration.
+
 ### PostgreSQL itself
 
 A new major version of PostgreSQL in `infra/postgres` cannot read the data folder of the previous
@@ -177,6 +243,6 @@ version of PostgreSQL changes nothing on disk.
 
 ## Not yet
 
-Published images and signed releases, and upgrades of several machines (Kubernetes), come with
-the release and hosting work of milestones 7 and 10; a rollback drill (back to the previous
-release, from its backup) with the next release.
+Upgrades of several machines (Kubernetes) come with the hosting work of milestone 10, and a
+rollback drill (back to the previous release, from its backup) with the next release. Published,
+signed images and releases exist (#429, #471): `install.sh` installs and upgrades from them.
