@@ -265,15 +265,21 @@ func TestTwoDeploymentsOnePerEnvironmentShareTheQueue(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	eventually(t, "the deliveries", func() bool {
+	// Wait for what the jobs do, not for an empty queue: a job one deployment just gave back
+	// waits a moment, out of sight, and the queue looks empty meanwhile.
+	wants := map[string]string{testDir: "UNH+1+ORDERS+TEST'", prodDir: "UNH+1+ORDERS+PROD'"}
+	eventually(t, "the deliveries and the dead letter", func() bool {
+		for dir, want := range wants {
+			if b, err := os.ReadFile(filepath.Join(dir, "orders.edi")); err != nil || string(b) != want {
+				return false
+			}
+		}
+		return len(queue.Dead(DefaultQueue)) > 0
+	})
+	eventually(t, "the queue empty", func() bool {
 		s, _ := queue.Stats(t.Context(), DefaultQueue)
 		return s.Depth == 0 && s.InFlight == 0
 	})
-	for dir, want := range map[string]string{testDir: "UNH+1+ORDERS+TEST'", prodDir: "UNH+1+ORDERS+PROD'"} {
-		if b, err := os.ReadFile(filepath.Join(dir, "orders.edi")); err != nil || string(b) != want {
-			t.Errorf("%s holds %q, %v; want %q", dir, b, err, want)
-		}
-	}
 	if dead := queue.Dead(DefaultQueue); len(dead) != 1 || !strings.Contains(dead[0].Reason, "nowhere") || dead[0].Attempts != 1 {
 		t.Fatalf("dead letters %+v; want only the job for an unknown endpoint, at its first attempt", dead)
 	}
