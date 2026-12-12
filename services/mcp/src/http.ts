@@ -35,8 +35,12 @@ export function parseAllowedOrigins(value: string | undefined): string[] {
     });
 }
 
-/** Largest JSON-RPC request accepted, in bytes: tool arguments are small. */
-const MAX_BODY_BYTES = 1024 * 1024;
+/**
+ * Largest JSON-RPC request accepted, in bytes: the base64 of a sample of 1 MiB for validate_sample
+ * (1.33 MiB), with the escaping of JSON and the envelope (#529). The proxy has the same limit
+ * (infra/caddy/routes.caddy).
+ */
+export const MAX_BODY_BYTES = 1536 * 1024;
 const BEARER = /^Bearer +(\S+)$/i;
 
 function sendJson(
@@ -167,9 +171,18 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
 
     const body = request.method === "POST" ? await readBody(request) : undefined;
     if (request.method === "POST" && body === undefined) {
-      sendJson(response, 413, problem(413, "Payload Too Large", "A request is at most 1 MiB."), {
-        "content-type": "application/problem+json",
-      });
+      sendJson(
+        response,
+        413,
+        problem(
+          413,
+          "Payload Too Large",
+          "A request is at most 1.5 MiB: a sample of 1 MiB, as base64.",
+        ),
+        {
+          "content-type": "application/problem+json",
+        },
+      );
       return;
     }
     const headers = new Headers();

@@ -332,7 +332,21 @@ export function createReadTools(
     },
     guarded("run_mapping")(async (input, api) => {
       if (input.dry_run) {
-        // Read only: the environment and the version that would run, nothing is run.
+        // Read only: what the real call checks (the role and the environments of the token, #530),
+        // the environment and the version that would run; nothing is run.
+        const token = await api.getCurrentToken();
+        if (token.role === "viewer") {
+          return result(
+            "Dry run, nothing was run. run_mapping would be refused: the API token of this connection is a viewer, and running a mapping needs an operator.",
+            true,
+          );
+        }
+        if (!token.environments.includes(input.environment as "test" | "production")) {
+          return result(
+            `Dry run, nothing was run. run_mapping would be refused: the API token of this connection does not act on ${input.environment}.`,
+            true,
+          );
+        }
         const environments = await api.listEnvironments();
         const target = environments.items.find((e) => e.key === input.environment);
         if (target === undefined || target.isProduction) {
