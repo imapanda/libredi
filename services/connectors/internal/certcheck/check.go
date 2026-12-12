@@ -1,6 +1,7 @@
 package certcheck
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -82,16 +83,18 @@ type Checker struct {
 	Owner       string
 	Log         *slog.Logger
 	Now         func() time.Time
-	// Expiry, when set, receives the days left of each certificate.
+	// Expiry, when set, receives the days left of each certificate, by endpoint and
+	// environment: two endpoints may share a name in two environments.
 	Expiry *obs.Metric
 	// Untrusted, when set, is 1 for an endpoint whose host key or certificate is refused (not
-	// the pinned key, not trusted, expired), 0 once it is checked again and fine.
+	// the pinned key, not trusted, expired), 0 once it is checked again and fine; by endpoint
+	// and environment, as Expiry.
 	Untrusted *obs.Metric
 
 	mu      sync.Mutex
 	sent    map[string]bool
-	checked map[string]time.Time // endpoint -> last check asked by a refused transfer
-	bad     map[string]bool      // endpoints refused at their last check
+	checked map[string]time.Time // environment/endpoint -> last check asked by a refused transfer
+	bad     map[string]bool      // environment/endpoint of those refused at their last check
 	alerted map[string]time.Time // endpoint and kind -> last alert, for a key that keeps changing
 }
 
@@ -112,29 +115,35 @@ const (
 // transfer to or from it was just refused for its host key or its certificate. It alerts at
 // once, as a scheduled check would (once per incident). It does nothing for an endpoint it
 // checked less than OnDemandInterval ago, or one it does not know.
-func (c *Checker) CheckEndpoint(ctx context.Context, endpoint string) error {
+func (c *Checker) CheckEndpoint(ctx context.Context, environment, endpoint string) error {
 	for _, t := range c.Targets {
-		if t.Endpoint != endpoint {
+		if t.Endpoint != endpoint || c.env(t) != environment {
 			continue
 		}
 		c.mu.Lock()
 		if c.checked == nil {
 			c.checked = map[string]time.Time{}
 		}
-		if last, ok := c.checked[endpoint]; ok && c.now().Sub(last) < OnDemandInterval {
+		if last, ok := c.checked[c.key(t)]; ok && c.now().Sub(last) < OnDemandInterval {
 			c.mu.Unlock()
 			return nil
 		}
-		c.checked[endpoint] = c.now()
+		c.checked[c.key(t)] = c.now()
 		c.mu.Unlock()
 		return c.checkOne(ctx, t)
 	}
 	return nil
 }
 
+// env is the target's environment: the Checker's when it names none.
+func (c *Checker) env(t Target) string { return cmp.Or(t.Environment, c.Environment) }
+
+// key names a target: two endpoints may share a name in two environments.
+func (c *Checker) key(t Target) string { return c.env(t) + "/" + t.Endpoint }
+
 // checkOne checks one target under a lease of its own.
 func (c *Checker) checkOne(ctx context.Context, t Target) error {
-	return lease.Hold(ctx, c.Leases, "certcheck:"+t.Endpoint, c.Owner, time.Minute, func(ctx context.Context, _ *lease.Held) error {
+	return lease.Hold(ctx, c.Leases, "certcheck:"+c.key(t), c.Owner, time.Minute, func(ctx context.Context, _ *lease.Held) error {
 		return c.check(ctx, t)
 	})
 }
@@ -143,7 +152,7 @@ func (c *Checker) checkOne(ctx context.Context, t Target) error {
 func (c *Checker) recheck(ctx context.Context) {
 	for _, t := range c.Targets {
 		c.mu.Lock()
-		bad := c.bad[t.Endpoint]
+		bad := c.bad[c.key(t)]
 		c.mu.Unlock()
 		if bad {
 			if err := c.checkOne(ctx, t); err != nil && !errors.Is(err, lease.ErrHeld) && ctx.Err() == nil {
@@ -153,12 +162,12 @@ func (c *Checker) recheck(ctx context.Context) {
 	}
 }
 
-func (c *Checker) untrusted(endpoint string, refused bool) {
+func (c *Checker) untrusted(t Target, refused bool) {
 	c.mu.Lock()
 	if c.bad == nil {
 		c.bad = map[string]bool{}
 	}
-	c.bad[endpoint] = refused
+	c.bad[c.key(t)] = refused
 	c.mu.Unlock()
 	if c.Untrusted == nil {
 		return
@@ -167,7 +176,7 @@ func (c *Checker) untrusted(endpoint string, refused bool) {
 	if refused {
 		v = 1
 	}
-	c.Untrusted.Set(v, endpoint)
+	c.Untrusted.Set(v, t.Endpoint, c.env(t))
 }
 
 // CheckOnce probes every target under the lease "certcheck", so one replica checks at a
@@ -202,27 +211,31 @@ func (c *Checker) check(ctx context.Context, t Target) error {
 		return nil
 	}
 	now := c.now()
-	c.untrusted(t.Endpoint, f.HostKeyChanged || f.Expired || (t.Protocol != ProtoSSH && f.Invalid != nil))
+	c.untrusted(t, f.HostKeyChanged || f.Expired || (t.Protocol != ProtoSSH && f.Invalid != nil))
 	switch {
 	case t.Protocol == ProtoSSH:
 		if f.HostKeyChanged {
-			return c.emit(ctx, Event{Kind: KindHostKeyChanged, EndpointID: t.Endpoint, HostKeyFingerprint: f.HostKey,
+			return c.emit(ctx, Event{Environment: t.Environment, Kind: KindHostKeyChanged, EndpointID: t.Endpoint, HostKeyFingerprint: f.HostKey,
 				Summary: fmt.Sprintf("The SFTP server of endpoint %s presents a host key that is not the pinned one (%s): check with the partner before trusting it.", t.Endpoint, f.HostKey)},
 				t.Endpoint, KindHostKeyChanged, f.HostKey)
 		}
 		return nil
 	case f.Expired:
-		return c.emit(ctx, Event{Kind: KindCertificateExpired, EndpointID: t.Endpoint, NotAfter: &f.NotAfter,
+		return c.emit(ctx, Event{Environment: t.Environment, Kind: KindCertificateExpired, EndpointID: t.Endpoint, NotAfter: &f.NotAfter,
 			Summary: fmt.Sprintf("The certificate of endpoint %s expired on %s.", t.Endpoint, f.NotAfter.UTC().Format(time.DateOnly))},
 			t.Endpoint, KindCertificateExpired, f.Serial)
 	case f.Invalid != nil:
-		return c.emit(ctx, Event{Kind: KindCertificateUntrusted, EndpointID: t.Endpoint,
+		return c.emit(ctx, Event{Environment: t.Environment, Kind: KindCertificateUntrusted, EndpointID: t.Endpoint,
 			Summary: fmt.Sprintf("The certificate of endpoint %s is not trusted (%s).", t.Endpoint, reason(f.Invalid))},
 			t.Endpoint, KindCertificateUntrusted, f.Serial, reason(f.Invalid))
 	}
 	days := int(f.NotAfter.Sub(now).Hours() / 24)
 	if c.Expiry != nil {
-		c.Expiry.Set(float64(days), t.Endpoint)
+		env := t.Environment
+		if env == "" {
+			env = c.Environment
+		}
+		c.Expiry.Set(float64(days), t.Endpoint, env)
 	}
 	thresholds := c.Thresholds
 	if thresholds == nil {
@@ -239,7 +252,7 @@ func (c *Checker) check(ctx context.Context, t Target) error {
 	if crossed == -1 {
 		return nil
 	}
-	return c.emit(ctx, Event{Kind: KindCertificateExpiring, EndpointID: t.Endpoint, NotAfter: &f.NotAfter, DaysLeft: &days,
+	return c.emit(ctx, Event{Environment: t.Environment, Kind: KindCertificateExpiring, EndpointID: t.Endpoint, NotAfter: &f.NotAfter, DaysLeft: &days,
 		Summary: fmt.Sprintf("The certificate of endpoint %s expires in %d days, on %s.", t.Endpoint, days, f.NotAfter.UTC().Format(time.DateOnly))},
 		t.Endpoint, KindCertificateExpiring, f.Serial, fmt.Sprint(crossed))
 }
@@ -260,7 +273,11 @@ func reason(err error) string {
 
 // emit sends e once per incident, the incident being named by parts.
 func (c *Checker) emit(ctx context.Context, e Event, parts ...string) error {
-	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
+	if e.Environment == "" {
+		e.Environment = c.Environment
+	}
+	// The environment is part of the id: two endpoints may share a name in two environments.
+	sum := sha256.Sum256([]byte(strings.Join(append([]string{e.Environment}, parts...), "\x00")))
 	e.ID = hex.EncodeToString(sum[:])
 	c.mu.Lock()
 	if c.sent == nil {
@@ -268,15 +285,15 @@ func (c *Checker) emit(ctx context.Context, e Event, parts ...string) error {
 	}
 	already := c.sent[e.ID]
 	churn := (e.Kind == KindHostKeyChanged || e.Kind == KindCertificateUntrusted) &&
-		c.now().Sub(c.alerted[e.EndpointID+"\x00"+e.Kind]) < AlertInterval
+		c.now().Sub(c.alerted[e.Environment+"\x00"+e.EndpointID+"\x00"+e.Kind]) < AlertInterval
 	c.mu.Unlock()
 	if already || churn {
 		return nil
 	}
-	e.Type, e.Version, e.Environment, e.Since = "libredi.alert", 1, c.Environment, c.now().UTC()
+	e.Type, e.Version, e.Since = "libredi.alert", 1, c.now().UTC()
 	e.Link = strings.TrimSuffix(c.ConsoleURL, "/") + "/endpoints/" + url.PathEscape(e.EndpointID)
-	if c.Environment != "" {
-		e.Summary = strings.ToUpper(c.Environment[:1]) + c.Environment[1:] + ": " + strings.ToLower(e.Summary[:1]) + e.Summary[1:]
+	if e.Environment != "" {
+		e.Summary = strings.ToUpper(e.Environment[:1]) + e.Environment[1:] + ": " + strings.ToLower(e.Summary[:1]) + e.Summary[1:]
 	}
 	if err := c.Alerts.Emit(ctx, e); err != nil {
 		return err
@@ -289,7 +306,7 @@ func (c *Checker) emit(ctx context.Context, e Event, parts ...string) error {
 	if c.alerted == nil {
 		c.alerted = map[string]time.Time{}
 	}
-	c.alerted[e.EndpointID+"\x00"+e.Kind] = c.now()
+	c.alerted[e.Environment+"\x00"+e.EndpointID+"\x00"+e.Kind] = c.now()
 	c.mu.Unlock()
 	return nil
 }

@@ -125,6 +125,8 @@ export interface PartnerIdentifier {
 export interface Archive {
   put(bytes: Uint8Array): Promise<string>;
   get(sha256: string): Promise<Uint8Array>;
+  /** Whether the archive holds the object, without reading it; optional. */
+  has?(sha256: string): Promise<boolean>;
 }
 
 /** A failure of the translator that a retry cannot fix: the mapping fails on this document (422). */

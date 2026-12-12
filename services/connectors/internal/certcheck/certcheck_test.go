@@ -352,26 +352,63 @@ func TestARefusedTransferChecksItsEndpointAtOnce(t *testing.T) {
 		{Endpoint: "rotated", Protocol: ProtoSSH, Addr: ln.Addr().String(), HostKeyFingerprint: "SHA256:previouskeypreviouskeypreviouskeypreviouske"},
 	}, rec, func() time.Time { return now })
 	r := obs.NewRegistry()
-	c.Untrusted = r.Gauge("libredi_connector_endpoint_untrusted", "refused", "endpoint")
-	if err := c.CheckEndpoint(t.Context(), "rotated"); err != nil {
+	c.Untrusted = r.Gauge("libredi_connector_endpoint_untrusted", "refused", "endpoint", "environment")
+	if err := c.CheckEndpoint(t.Context(), "test", "rotated"); err != nil {
 		t.Fatal(err)
 	}
 	if len(rec.events) != 1 || rec.events[0].Kind != KindHostKeyChanged ||
-		!strings.Contains(r.Render(), `libredi_connector_endpoint_untrusted{endpoint="rotated"} 1`) {
+		!strings.Contains(r.Render(), `libredi_connector_endpoint_untrusted{endpoint="rotated",environment="test"} 1`) {
 		t.Fatalf("events %+v\n%s", rec.events, r.Render())
 	}
-	if err := c.CheckEndpoint(t.Context(), "rotated"); err != nil || probes.Load() != 1 {
+	if err := c.CheckEndpoint(t.Context(), "test", "rotated"); err != nil || probes.Load() != 1 {
 		t.Fatalf("checked again within a minute: %v, %d probes", err, probes.Load())
 	}
-	if err := c.CheckEndpoint(t.Context(), "unknown"); err != nil || probes.Load() != 1 {
+	if err := c.CheckEndpoint(t.Context(), "test", "unknown"); err != nil || probes.Load() != 1 {
 		t.Fatalf("an unknown endpoint: %v, %d probes", err, probes.Load())
+	}
+	if err := c.CheckEndpoint(t.Context(), "production", "rotated"); err != nil || probes.Load() != 1 {
+		t.Fatalf("the name in an environment that has no such endpoint: %v, %d probes", err, probes.Load())
 	}
 	c.Targets[0].HostKeyFingerprint = ssh.FingerprintSHA256(signer.PublicKey()) // the pin updated
 	now = now.Add(OnDemandInterval)
-	if err := c.CheckEndpoint(t.Context(), "rotated"); err != nil || probes.Load() != 2 {
+	if err := c.CheckEndpoint(t.Context(), "test", "rotated"); err != nil || probes.Load() != 2 {
 		t.Fatalf("a minute later: %v, %d probes", err, probes.Load())
 	}
-	if !strings.Contains(r.Render(), `libredi_connector_endpoint_untrusted{endpoint="rotated"} 0`) {
+	if !strings.Contains(r.Render(), `libredi_connector_endpoint_untrusted{endpoint="rotated",environment="test"} 0`) {
 		t.Fatalf("the gauge after the fix:\n%s", r.Render())
+	}
+}
+
+// #437: two endpoints of one name in two environments each have their alert, which names its
+// environment, and their own gauge of the days left.
+func TestEndpointsOfOneNameInTwoEnvironmentsAlertApart(t *testing.T) {
+	cfg, pool := pki(t, time.Now().Add(-time.Hour), time.Now().Add(5*24*time.Hour+time.Hour))
+	addr := tlsServer(t, cfg)
+	now := time.Now()
+	rec := &recorder{}
+	c := checker([]Target{
+		{Endpoint: "erp-webhook", Protocol: ProtoTLS, Addr: addr, RootCAs: pool},
+		{Endpoint: "erp-webhook", Environment: "production", Protocol: ProtoTLS, Addr: addr, RootCAs: pool},
+	}, rec, func() time.Time { return now })
+	reg := obs.NewRegistry()
+	c.Expiry = reg.Gauge("libredi_connector_certificate_days_left", "days", "endpoint", "environment")
+	if err := c.CheckOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.events) != 2 || rec.events[0].ID == rec.events[1].ID {
+		t.Fatalf("events %+v, want one alert per environment", rec.events)
+	}
+	envs := map[string]string{}
+	for _, e := range rec.events {
+		envs[e.Environment] = e.Summary
+	}
+	if !strings.HasPrefix(envs["test"], "Test: ") || !strings.HasPrefix(envs["production"], "Production: ") {
+		t.Fatalf("summaries %v", envs)
+	}
+	text := reg.Render()
+	for _, env := range []string{"test", "production"} {
+		if !strings.Contains(text, `libredi_connector_certificate_days_left{endpoint="erp-webhook",environment="`+env+`"} 5`) {
+			t.Fatalf("no gauge for %s:\n%s", env, text)
+		}
 	}
 }

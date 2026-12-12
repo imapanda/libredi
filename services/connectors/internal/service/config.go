@@ -103,6 +103,9 @@ type SFTPGatewayConfig struct {
 	Username string            `json:"username"`
 	Password secret.Ref        `json:"password"`
 	Partners map[string]string `json:"partners,omitempty"` // SFTPGo user -> partner id
+	// Environments gives the environment of an SFTPGo user's uploads, test or production
+	// (#437); a user absent from it uploads to intake.environment.
+	Environments map[string]string `json:"environments,omitempty"`
 	// Sweep sends again the files a failed hook call left in the users' in folders (#421).
 	Sweep *SweepConfig `json:"sweep,omitempty"`
 }
@@ -175,10 +178,16 @@ const (
 type Endpoint struct {
 	// ID is the endpoint's id in the api. Needed by the endpoints whose secrets are
 	// stored sealed in the database ({"stored": "<field>"}): it names whose secrets they are.
-	ID      string `json:"id,omitempty"`
-	Name    string `json:"name"`
-	Kind    string `json:"kind"`
-	Partner string `json:"partner,omitempty"` // partner id given to the intake
+	ID   string `json:"id,omitempty"`
+	Name string `json:"name"`
+	Kind string `json:"kind"`
+	// Environment is the environment the endpoint serves, test or production (#437): a
+	// delivery job of an environment goes only through an endpoint of that environment, and
+	// a file received at the endpoint is recorded in it. intake.environment when empty. Two
+	// endpoints may share a name in two environments: a test flow and its production copy
+	// name the same endpoint, and each reaches its own.
+	Environment string `json:"environment,omitempty"`
+	Partner     string `json:"partner,omitempty"` // partner id given to the intake
 	// MaxFileBytes is the largest file the endpoint takes in, when it polls: a larger one is
 	// left at its source, reported once, and never downloaded past the limit.
 	// DefaultMaxFileBytes when zero, as the api's intake.
@@ -338,23 +347,49 @@ func (c *Config) Validate() error {
 	if c.Intake != nil {
 		if c.Intake.URL == "" || c.Intake.Environment == "" {
 			errs = append(errs, errors.New("intake needs url and environment"))
+		} else if !validEnvironment(c.Intake.Environment) {
+			errs = append(errs, errors.New("intake.environment must be test or production"))
 		}
 		errs = append(errs, c.Intake.Token.Validate())
 		if c.Intake.Token.Stored != "" {
 			errs = append(errs, errors.New("intake.token: a stored secret is for endpoints only; use env or file"))
 		}
 	}
+	if g := c.SFTPGateway; g != nil {
+		for user, env := range g.Environments {
+			if !validEnvironment(env) {
+				errs = append(errs, fmt.Errorf("sftpGateway.environments: user %q: %q is not test or production", user, env))
+			}
+		}
+	}
 	sources := 0
 	seen, ids := map[string]bool{}, map[string]bool{}
+	polled := map[string]string{} // drop folder -> the endpoint that polls it
 	for i := range c.Endpoints {
 		e := &c.Endpoints[i]
 		if err := e.validate(); err != nil {
 			errs = append(errs, fmt.Errorf("endpoint %q: %w", e.Name, err))
 		}
-		if seen[e.Name] {
-			errs = append(errs, fmt.Errorf("endpoint %q is defined twice", e.Name))
+		env := c.EndpointEnvironment(*e)
+		switch {
+		case env == "":
+			errs = append(errs, fmt.Errorf("endpoint %q: needs an environment, test or production (or intake.environment as the default)", e.Name))
+		case !validEnvironment(env):
+			errs = append(errs, fmt.Errorf("endpoint %q: environment %q is not test or production", e.Name, env))
 		}
-		seen[e.Name] = true
+		if seen[env+"/"+e.Name] {
+			errs = append(errs, fmt.Errorf("endpoint %q is defined twice in the environment %s", e.Name, env))
+		}
+		seen[env+"/"+e.Name] = true
+		// One folder polled by two endpoints would record each file in whichever environment
+		// scans it first.
+		if e.Folder != nil && e.Poll != nil {
+			dir := filepath.Clean(e.Folder.Dir)
+			if other, ok := polled[dir]; ok {
+				errs = append(errs, fmt.Errorf("endpoints %q and %q poll the same folder %s", other, e.Name, dir))
+			}
+			polled[dir] = e.Name
+		}
 		if e.ID != "" {
 			if ids[e.ID] {
 				errs = append(errs, fmt.Errorf("endpoint %q: id %s is used by another endpoint", e.Name, e.ID))
@@ -391,6 +426,31 @@ func (e Endpoint) MaxFile() int64 {
 		return e.MaxFileBytes
 	}
 	return DefaultMaxFileBytes
+}
+
+// Environments a configuration names: those of the api's environments table (#274).
+func validEnvironment(env string) bool { return env == "test" || env == "production" }
+
+// EndpointEnvironment is the environment an endpoint serves: its own, or else the intake's.
+func (c *Config) EndpointEnvironment(e Endpoint) string {
+	if e.Environment != "" {
+		return e.Environment
+	}
+	if c.Intake != nil {
+		return c.Intake.Environment
+	}
+	return ""
+}
+
+// GatewayEnvironment is the environment of an SFTPGo user's uploads.
+func (c *Config) GatewayEnvironment(user string) string {
+	if g := c.SFTPGateway; g != nil && g.Environments[user] != "" {
+		return g.Environments[user]
+	}
+	if c.Intake != nil {
+		return c.Intake.Environment
+	}
+	return ""
 }
 
 func (e *Endpoint) validate() error {

@@ -22,8 +22,8 @@ func TestDeliveriesToOneEndpointAreBounded(t *testing.T) {
 	block := make(chan struct{})
 	started := make(chan struct{}, 4)
 	s := &Service{perEndpoint: 2, log: slog.New(slog.NewTextHandler(io.Discard, nil)), senders: map[string]sender{
-		"slow": func(context.Context, Delivery) error { started <- struct{}{}; <-block; return nil },
-		"fast": func(context.Context, Delivery) error { return nil },
+		senderKey("test", "slow"): func(context.Context, Delivery) error { started <- struct{}{}; <-block; return nil },
+		senderKey("test", "fast"): func(context.Context, Delivery) error { return nil },
 	}}
 	job := func(endpoint string) jobs.ClaimedJob {
 		return jobs.ClaimedJob{Message: envelope(t, "33333333-3333-4333-8333-333333333333", map[string]any{
@@ -32,7 +32,11 @@ func TestDeliveriesToOneEndpointAreBounded(t *testing.T) {
 	done := make(chan error, 2)
 	for range 2 {
 		go func() { done <- s.handle(t.Context(), job("slow"), jobs.JobContext{}) }()
-		<-started
+		select {
+		case <-started:
+		case err := <-done:
+			t.Fatalf("a delivery to a slow endpoint did not start: %v", err)
+		}
 	}
 	err := s.handle(t.Context(), job("slow"), jobs.JobContext{})
 	if wait, ok := retry.AfterOf(err); !errors.Is(err, jobs.ErrBusy) || !ok || wait <= 0 {
@@ -76,12 +80,16 @@ func TestADeliveryWaitsForASlotOnlySoLong(t *testing.T) {
 	defer close(block)
 	started := make(chan struct{}, 1)
 	s := &Service{perEndpoint: 1, log: slog.New(slog.NewTextHandler(io.Discard, nil)), senders: map[string]sender{
-		"stuck": func(context.Context, Delivery) error { started <- struct{}{}; <-block; return nil },
+		senderKey("test", "stuck"): func(context.Context, Delivery) error { started <- struct{}{}; <-block; return nil },
 	}}
 	job := jobs.ClaimedJob{Message: envelope(t, "44444444-4444-4444-8444-444444444444", map[string]any{
 		"endpoint": "stuck", "fileName": "po.edi", "archiveSha256": fmt.Sprintf("%064d", 0)})}
 	go func() { _ = s.handle(t.Context(), job, jobs.JobContext{}) }()
-	<-started
+	select {
+	case <-started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the first delivery did not start")
+	}
 	job.EnqueuedAt = time.Now().Add(-MaxBusyWait - time.Minute)
 	err := s.handle(t.Context(), job, jobs.JobContext{})
 	if err == nil || errors.Is(err, jobs.ErrBusy) || retry.IsPermanent(err) {
