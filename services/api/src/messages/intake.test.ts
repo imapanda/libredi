@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { buildApp } from "../app.ts";
 import { InMemoryTokenRepository } from "../auth/repository.ts";
 import { TokenService } from "../auth/service.ts";
-import { IdempotencyConflict, IntakeService } from "./intake.ts";
+import { ArchiveObjectGone, IdempotencyConflict, IntakeService } from "./intake.ts";
 import {
   type IntakeArchive,
   MemoryIntakeArchive,
@@ -120,6 +120,44 @@ describe("IntakeService", () => {
     );
     expect(new Set(results.map((result) => result.message.id)).size).toBe(1);
     expect(results.filter((result) => !result.replayed)).toHaveLength(1);
+  });
+
+  it("stores the bytes again when retention removed them between the write and the record", async () => {
+    const archive = new MemoryIntakeArchive();
+    // The archive has these bytes already, from a message past its retention, and skips the
+    // write; retention removes them before the record is written.
+    await archive.put(FILE);
+    class RemovedMeanwhile extends MemoryMessageRepository {
+      override async insert(message: StoredMessage, idempotencyKey?: string): Promise<void> {
+        archive.objects.clear();
+        await super.insert(message, idempotencyKey);
+      }
+    }
+    const intake = new IntakeService({ archive, messages: new RemovedMeanwhile() });
+    const result = await intake.receive({ environment: "test", bytes: FILE });
+    expect(await archive.stat(result.message.fileSha256)).toEqual({ size: FILE.length });
+  });
+
+  it("refuses, records nothing and asks for a retry when a connector's file went before its record", async () => {
+    const archive = new MemoryIntakeArchive();
+    const { sha256, size } = await archive.put(FILE);
+    class RemovedMeanwhile extends MemoryMessageRepository {
+      override async insert(message: StoredMessage, idempotencyKey?: string): Promise<void> {
+        archive.objects.clear();
+        await super.insert(message, idempotencyKey);
+      }
+    }
+    const messages = new RemovedMeanwhile();
+    const intake = new IntakeService({ archive, messages });
+    const request = {
+      environment: "test",
+      sha256,
+      size,
+      receivedAt: new Date(),
+      idempotencyKey: "k1",
+    };
+    await expect(intake.receiveArchived(request)).rejects.toBeInstanceOf(ArchiveObjectGone);
+    expect(await messages.findByIdempotencyKey("test", "k1")).toBeUndefined();
   });
 
   it("records nothing when the archive fails: no record without its bytes", async () => {

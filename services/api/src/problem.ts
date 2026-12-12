@@ -55,6 +55,16 @@ export function registerProblemHandlers(app: FastifyInstance): void {
         errors: validationIssues(error, location),
       });
     }
+    // An archived file being removed by retention while it is recorded again (packages/db 0021):
+    // the caller stores it again and retries.
+    if ((error as { code?: unknown }).code === "55P03") {
+      request.log.warn(errorFields(error), "request refused: an archived file is being removed");
+      reply.header("retry-after", "5");
+      return sendProblem(request, reply, 503, {
+        detail:
+          "An archived file of this request is being removed by retention: send the request again.",
+      });
+    }
     const status = error.statusCode ?? 500;
     if (status >= 400 && status < 500) {
       return sendProblem(request, reply, status, { detail: error.message });
@@ -65,6 +75,8 @@ export function registerProblemHandlers(app: FastifyInstance): void {
       // The kind of error from info up; its text, which can quote a document, at debug only (#400).
       request.log.warn(errorFields(error), "request refused");
       request.log.debug(errorDetails(error), "request refused");
+      const retryAfter = (error as { retryAfterSeconds?: unknown }).retryAfterSeconds;
+      if (typeof retryAfter === "number") reply.header("retry-after", String(retryAfter));
       return sendProblem(request, reply, status, { detail: error.message });
     }
     request.log.error(errorFields(error), "request failed");
