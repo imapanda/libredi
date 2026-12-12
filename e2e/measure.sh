@@ -174,9 +174,14 @@ inputs=$(query "SELECT string_agg(sha, ',') FROM (SELECT encode(edifact_sha256, 
   FROM api.documents WHERE edifact_sha256 IS NOT NULL LIMIT 500) d")
 say ""
 say "## The translator alone, ${E2E_TRANSLATOR_REQUESTS:-2000} requests of the mapping of orders"
+if [ -z "$mapping" ] || [ -z "$inputs" ]; then
+  say "    skipped: no mapping of orders or no archived tree to map"
+  mapping=""
+fi
 # As the api stores it (fixtures included), and as the worker sends it (without its fixtures, which
 # the translator does not run).
 for run in "stored 1" "stored 4" "stored 16" "sent 16"; do
+  [ -n "$mapping" ] || break
   set -- $run
   concurrency=$2
   cpu="$work/translator-cpu-$concurrency"
@@ -213,10 +218,9 @@ for run in "stored 1" "stored 4" "stored 16" "sent 16"; do
       times.sort((a, b) => a - b);
       const at = (p) => times[Math.min(times.length - 1, Math.floor(p * times.length))].toFixed(1);
       console.log(`${(total / seconds).toFixed(0)} requests/s, p50 ${at(0.5)} ms, p95 ${at(0.95)} ms, ${failed} failed`);
-    ')
+    ') || answer="the client failed"  # reported, and the sampler stopped, rather than the script ended
   touch "$work/stop-cpu"
   wait "$sampler" || true
   rm -f "$work/stop-cpu"
   say "    $1, $concurrency at a time: $answer; translator CPU, mean $(awk '{ s += $1; n++ } END { printf "%.0f", n ? s / n : 0 }' "$cpu") %, highest $(awk '{ if ($1 > m) m = $1 } END { print m + 0 }' "$cpu") %"
 done
-

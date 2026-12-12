@@ -1,7 +1,7 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { Mapping } from "@libredi/mapping";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { MappingFailed } from "../pipeline/ports.ts";
 import { HttpTranslator } from "./translator.ts";
 
@@ -34,24 +34,44 @@ beforeAll(async () => {
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 });
-afterAll(() => new Promise<void>((resolve) => server.close(() => resolve())));
+beforeEach(() => {
+  bodies.length = 0;
+});
+afterAll(
+  () =>
+    new Promise<void>((resolve) => {
+      server.closeAllConnections();
+      server.close(() => resolve());
+    }),
+);
 
 describe("the translator over HTTP", () => {
-  const mapping = {
+  const document = {
     formatVersion: 1,
     name: "orders",
     version: 2,
     fields: { documentNumber: { expression: 'BGM.e2 & "\\"quoted\\""' } },
-  } as unknown as Mapping;
+  };
+  const mapping = document as unknown as Mapping;
 
   it("sends the mapping and the reference of the input, the mapping written once for all documents", async () => {
+    // The same document, counting how often it is written as JSON.
+    let written = 0;
+    const counted = { ...document } as unknown as Mapping;
+    Object.defineProperty(counted, "toJSON", {
+      value: () => {
+        written += 1;
+        return document;
+      },
+    });
     const translator = new HttpTranslator(url);
-    expect(await translator.runMapping(mapping, "a".repeat(64))).toBe("0".repeat(64));
-    expect(await translator.runMapping(mapping, "b".repeat(64))).toBe("0".repeat(64));
+    expect(await translator.runMapping(counted, "a".repeat(64))).toBe("0".repeat(64));
+    expect(await translator.runMapping(counted, "b".repeat(64))).toBe("0".repeat(64));
     expect(bodies).toEqual([
-      { mapping, input: { sha256: "a".repeat(64) } },
-      { mapping, input: { sha256: "b".repeat(64) } },
+      { mapping: document, input: { sha256: "a".repeat(64) } },
+      { mapping: document, input: { sha256: "b".repeat(64) } },
     ]);
+    expect(written).toBe(1);
   });
 
   it("says that a mapping failed on a document, which no retry would change", async () => {
