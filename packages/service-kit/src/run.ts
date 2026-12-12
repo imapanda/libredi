@@ -2,6 +2,7 @@ import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { readPort } from "./config.ts";
 import { createHealthServer } from "./health.ts";
+import { errorDetails, errorFields } from "./log.ts";
 import { instrumentServer, startObservability } from "./observe.ts";
 
 export interface ServiceOptions {
@@ -134,7 +135,8 @@ export async function runService(
       .then(
         () => process.exit(0),
         (error: unknown) => {
-          logger.error("shutdown failed", { error: String(error) });
+          logger.error("shutdown failed", errorFields(error));
+          logger.debug("shutdown failed", errorDetails(error));
           process.exit(1);
         },
       );

@@ -60,6 +60,14 @@
     },
     "partners": {
       "retail": "1"
+    },
+    "sweep": {
+      "url": "http://sftp-gateway:8080",
+      "apiKey": {
+        "env": "LIBREDI_SFTPGO_API_KEY"
+      },
+      "after": "10s",
+      "interval": "10s"
     }
   }
 }

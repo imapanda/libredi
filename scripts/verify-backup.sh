@@ -14,10 +14,10 @@
 #             successful check is written there, for the alerts of infra/observability.
 #
 # It checks the signature and the checksums of the files, decrypts them (age refuses a cut file, or
-# one changed by someone without the public key), creates
-# the roles, restores the database in one transaction stopping at the first error, checks the hash
-# of every archive object, and that every object the database refers to is in the backup. Then it
-# prints what the backup holds. Exits 1 when a check fails. See docs/backup.md.
+# one changed by someone without the public key), creates the roles, restores the databases
+# (Libredi's and the SFTP gateway's) in one transaction each, stopping at the first error, checks
+# the hash of every archive object, and that every object the database refers to is in the backup.
+# Then it prints what the backup holds. Exits 1 when a check fails. See docs/backup.md.
 set -eu
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
@@ -157,6 +157,37 @@ open_file database.dump | docker exec --interactive "$container" pg_restore --us
   echo "pg_restore" >>"$work/failed"
 check_failed
 
+# The SFTP gateway, when the backup has it: its database restored the same way, its host keys
+# decrypted and listed.
+sftpgo_line="none in this backup"
+if has sftpgo.dump; then
+  owner=$(psql_verify --command="SELECT CASE WHEN EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'sftpgo') THEN 'sftpgo' ELSE 'libredi' END")
+  psql_verify --command="CREATE DATABASE sftpgo OWNER $owner" >/dev/null
+  open_file sftpgo.dump | docker exec --interactive "$container" pg_restore --username=libredi \
+    --dbname=sftpgo --clean --if-exists --single-transaction --exit-on-error ||
+    echo "pg_restore of sftpgo" >>"$work/failed"
+  check_failed
+  users=$(docker exec "$container" psql --username=libredi --dbname=sftpgo --tuples-only --no-align \
+    --command="SELECT count(*) FROM users" 2>/dev/null || echo "an unknown number of")
+  sftpgo_line="its database ($users users)"
+fi
+if has sftpgo-keys.tar; then
+  open_file sftpgo-keys.tar | docker exec --interactive "$container" tar -tv -f - >"$work/keys" ||
+    echo "listing the SFTP gateway's host keys" >>"$work/failed"
+  check_failed
+  files=$(grep -c '^-' "$work/keys" || true)
+  [ "$files" -gt 0 ] || fail "the SFTP gateway's host keys are empty in the backup"
+  sftpgo_line="${sftpgo_line#none in this backup}"
+  sftpgo_line="${sftpgo_line:+$sftpgo_line, }its host keys ($files files)"
+fi
+if has sftpgo-folders.tar; then
+  open_file sftpgo-folders.tar | docker exec --interactive "$container" tar -t -f - >"$work/folders" ||
+    echo "listing the SFTP gateway's folders" >>"$work/failed"
+  check_failed
+  sftpgo_line="${sftpgo_line#none in this backup}"
+  sftpgo_line="${sftpgo_line:+$sftpgo_line, }its folders ($(wc -l <"$work/folders" | tr -d ' '))"
+fi
+
 # 4. The archive: every object has the hash it is named by, and every object the database refers
 # to is there. The objects are unpacked in the throwaway container, and go with it.
 # A database where no migration ran (a stack only started) has no table of Libredi.
@@ -222,6 +253,7 @@ echo "  latest migration:   $migration"
 echo "  messages:           $messages"
 echo "  archive:            $archive_line"
 echo "  jobs in the queues: $queues"
+echo "  SFTP gateway:       $sftpgo_line"
 
 if [ -n "$metrics" ]; then
   temporary=$(mktemp "$metrics/.libredi_backup_verify.prom.XXXXXX")

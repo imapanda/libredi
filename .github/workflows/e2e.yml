@@ -1,7 +1,8 @@
-# End to end on the Compose stack (#114, #115): scripts/e2e-compose.sh, by hand and every night.
-# Not required to merge: it builds every image and runs the whole chain, about ten minutes, so it
-# does not run on each pull request (the minutes of the CI are limited). Its report goes to the
-# summary of the job. See docs/ci-cd.md.
+# End to end on the Compose stack (#114, #115): scripts/e2e-compose.sh, by hand and every night,
+# then the restore drill (e2e/restore-drill.sh): back up, destroy every volume, restore, compare.
+# Not required to merge: it builds every image and runs the whole chain, about twelve minutes, so
+# it runs on a pull request only when the backup scripts or the drill change (the minutes of the CI
+# are limited). Its report goes to the summary of the job. See docs/ci-cd.md.
 name: E2E
 
 on:
@@ -11,13 +12,25 @@ on:
         description: "Also measure the chain with this many orders per run (e2e/measure.sh); empty for none"
         required: false
         type: string
+      drill:
+        description: "Then run the restore drill (e2e/restore-drill.sh)"
+        required: false
+        type: boolean
+        default: true
+  pull_request:
+    paths:
+      - ".github/workflows/e2e.yml"
+      - "e2e/restore-drill.sh"
+      - "scripts/backup.sh"
+      - "scripts/restore.sh"
+      - "scripts/verify-backup.sh"
   schedule:
     - cron: "17 2 * * *"
 
 permissions: {}
 
 concurrency:
-  group: ${{ github.workflow }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -40,6 +53,8 @@ jobs:
       - name: Run the chain end to end, with fictitious data only
         env:
           E2E_MEASURE: ${{ inputs.measure }}
+          # Every night and on pull requests; by hand, unless unticked.
+          E2E_DRILL: ${{ (github.event_name != 'workflow_dispatch' || inputs.drill) && '1' || '' }}
         run: |
           set -o pipefail
           scripts/e2e-compose.sh 2>&1 | tee e2e.log
@@ -50,6 +65,7 @@ jobs:
             echo "## End to end"
             echo
             if grep -q '^OK: #115' e2e.log; then echo "#114 and #115 pass."; else echo "**The run failed**: see the log below and the job's output."; fi
+            if grep -q '^OK: restore drill' e2e.log; then echo "The restore drill passes."; fi
             echo
             echo '```text'
             grep -v '^#[0-9]\+ \|^ *Container \|^ *Network \|^ *Volume \|^ *Image ' e2e.log | tail -n 150
