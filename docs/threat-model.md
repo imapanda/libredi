@@ -123,7 +123,8 @@ On `main`:
 - **Files archived first, idempotently** (#273): the bytes are written to the archive before the
   message is recorded, and a file is attributed to the partner of the endpoint it came through,
   never to another one named in the request (#326, #331). The archive is content-addressed: every
-  read checks the SHA-256 (#229), and retention runs per environment with a dry run (#241).
+  read checks the SHA-256 (#229), and a retention policy per environment with a dry run exists
+  (#241), which no service runs yet (#456).
 - **Outbound destinations are guarded** (#358): every connection of the connectors to an endpoint
   (SFTP, FTP, IMAP, SMTP, webhooks, the connection test and the certificate checks) is checked on
   the address actually dialled, after resolution, so DNS rebinding is refused too. Loopback,
@@ -241,7 +242,7 @@ gap with the issue that tracks it. A row without a gap has none known today.
 | T | A file is changed in transit or after receipt | AS2 signature and MIC in the MDN (ADR 13, after v1.0); archived by SHA-256 before acknowledgement (#273), checked on every read (#229) | |
 | T | A file is processed twice (an AS2 resend, a poll that repeats) | Deduplication by SHA-256 at the intake (#273, #376); OpenAS2 does not detect duplicates, so this stays the guarantee (ADR 13) | |
 | R | A partner denies sending, or we cannot prove we delivered | Archive of raw files, signed MDN, CONTRL; audit log (#344, in review) | Durable, append-only audit log in the M3 schema (#237, in review) |
-| I | A partner reads another partner's folder | One SFTPGo account per partner, limited to its folder (#289) | A test that proves it (#399) |
+| I | A partner reads another partner's folder | One SFTPGo account per partner, limited to its folder (#289); a test in CI tries every way in, through `..`, absolute paths, links, another account and SSH commands ([SFTP gateway](sftp-gateway.md#partners-kept-apart), #399) | |
 | I | A file is attributed to the wrong partner, or test changes production's partners | Attributed to the partner of the endpoint, never to one named in the request (#326, #331); partners per environment (#389, in review) | |
 | I | Secrets of an endpoint leak from the database or a backup | Stored sealed, opened by the connectors only (#301, #397); the connection test passes secrets by reference, never reads the service's own variables (#349), and sends a stored secret only to the destination of the connectors' configuration, with its user, TLS mode and host key | A changed secret reaches the connectors when they restart |
 | D | Huge or endless uploads, too many connections, a file that fails on every poll | Container limits (#306) | Size, rate and quotas per partner (#398); quarantine of poison files (#275) |
@@ -310,7 +311,7 @@ gap with the issue that tracks it. A row without a gap has none known today.
 | T | A stored file is changed | Content addressing: every read checks the SHA-256 (#229); backups checksummed and signed by the server, and restored and checked every week by `verify-backup.sh` (#402) | |
 | I | A backup or a disk leaks | Endpoint secrets stored sealed, the master keys outside the database and its backups (#397); backups encrypted with age to public keys, the private key off the server, and signed by the server so that a restore refuses a forged one; the archive and the database on encrypted volumes or S3 default encryption, by decision ([backup](backup.md#the-archive-and-the-database-at-rest), #402) | |
 | I | A flaw of the api reads the database, or its answers and logs show a secret | The api's role cannot read a sealed value, only which fields are set (#397); values are never answered, logged or audited | An attacker running code in the api has the master keys: it still needs a dump or a backup for the values |
-| D | The database or the archive fills up | Retention per environment with a dry run (#241), container limits (#306), alerts on stuck queues and failing jobs, alerts before the database, the archive or the backups fill up, in space or in files (#402) | |
+| D | The database or the archive fills up | Container limits (#306), logs of every container capped at 100 MB, alerts on stuck queues and failing jobs, alerts before the database, the archive or the backups fill up, in space or in files (#402) | Run the retention policy (#241, a library) on a schedule, and decide what the database keeps (#456) |
 | E | A service uses another's tables | One schema and one role per service in the migrations (#237, in review) | |
 
 ### Supply chain and repository
@@ -342,7 +343,7 @@ the hosted offer.
 | P2 | **Workers in processes** for the mappings | Done (#247, #381) |
 | P2 | **Keep test and production apart in the connectors** (#437) and **check each interchange's sender** | In review (#459, #485) |
 | P2 | **Neutralise formulas in CSV cells** written for the ERP | Done (#352) |
-| P2 | **Prove the SFTP isolation** between partners (#399) and **validate jobs on read** (#401) | Open |
+| P2 | **Prove the SFTP isolation** between partners (#399) and **validate jobs on read** (#401) | SFTP isolation proved (#399); jobs open |
 | P3 | **Container limits and readiness**: limits are in place (#306); a readiness that stops routing to a replica that is full is not | Half done |
 | P3 | Encrypt and verify backups and the archive (#402); row-level security per tenant (#175); SBOM and signed images (#18); review rules for outside contributors (#403) | Done except row-level security (#433, #429, #438); one instance per customer until then |
 
