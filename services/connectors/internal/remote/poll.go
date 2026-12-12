@@ -52,16 +52,21 @@ type Poller struct {
 	// upload under a temporary name and rename at the end.
 	TakeUnstable bool
 	// MaxSize skips larger files without downloading them; zero means no limit here
-	// (the archive may still refuse a file).
+	// (the archive may still refuse a file). Whatever it is, a download never goes past the
+	// size the server listed: a server that sends more is cut there, and nothing is stored.
 	MaxSize int64
+	// TooLarge, when set, is told of each file over MaxSize, once per size and time of the
+	// file: it is left in place, and reported again only once it changes.
+	TooLarge func(remotePath string, size int64)
 
 	Leases      lease.Leaser
 	Owner       string        // this replica's identity, for the lease
 	LeaseTTL    time.Duration // one minute when zero
 	PollTimeout time.Duration // bounds one poll, connection included; ten minutes when zero
 
-	mu   sync.Mutex
-	seen map[string]Entry // previous listing, for the stability check
+	mu       sync.Mutex
+	seen     map[string]Entry // previous listing, for the stability check
+	tooLarge map[string]Entry // files over MaxSize already reported
 }
 
 // PollOnce takes the endpoint's lease, then downloads, delivers and removes (or moves)
@@ -109,8 +114,9 @@ func (p *Poller) poll(ctx context.Context, h *lease.Held) ([]Received, error) {
 	}
 	slices.SortFunc(entries, func(a, b Entry) int { return strings.Compare(a.Name, b.Name) })
 
-	previous := p.seen
+	previous, reported := p.seen, p.tooLarge
 	p.seen = make(map[string]Entry, len(entries))
+	p.tooLarge = make(map[string]Entry)
 	var received []Received
 	var errs []error
 	for _, e := range entries {
@@ -129,6 +135,13 @@ func (p *Poller) poll(ctx context.Context, h *lease.Held) ([]Received, error) {
 			continue // new or still changing: look again next poll
 		}
 		if p.MaxSize > 0 && e.Size > p.MaxSize {
+			p.tooLarge[e.Name] = e
+			if before, ok := reported[e.Name]; ok && sameFile(before, e) {
+				continue // reported when it was first seen
+			}
+			if p.TooLarge != nil {
+				p.TooLarge(path.Join(p.Dir, e.Name), e.Size)
+			}
 			errs = append(errs, fmt.Errorf("%s: %d bytes, over the %d limit: left in place", path.Join(p.Dir, e.Name), e.Size, p.MaxSize))
 			continue
 		}
@@ -152,7 +165,7 @@ func (p *Poller) fetch(ctx context.Context, s Session, h *lease.Held, e Entry) (
 	if err != nil {
 		return Received{}, fmt.Errorf("open %s: %w", remotePath, err)
 	}
-	ref, size, err := p.Archive.Put(ctx, r)
+	ref, size, err := p.Archive.Put(ctx, archive.AtMost(r, e.Size))
 	// Only Close tells a complete transfer from a cut one (FTP 226 against 426).
 	if closeErr := r.Close(); err == nil && closeErr != nil {
 		err = fmt.Errorf("transfer not confirmed: %w", closeErr)

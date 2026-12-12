@@ -3,6 +3,8 @@ package sftpgateway
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -192,7 +194,7 @@ func TestSweepSendsAgainWhatTheHookLeftInTheInFolder(t *testing.T) {
 	}
 	got := in.received[0]
 	if got.User != "retail" || got.Path != "/in/po-0100.edi" || got.FileName != "po-0100.edi" ||
-		got.IdempotencyKey != uploadKey("retail", "/in/po-0100.edi", []byte("UNB+UNOA:3+RETAIL'")) ||
+		got.IdempotencyKey != uploadKey("retail", "/in/po-0100.edi", sha256Hex("UNB+UNOA:3+RETAIL'")) ||
 		got.Size != int64(len("UNB+UNOA:3+RETAIL'")) || !got.Ref.Valid() {
 		t.Fatalf("intake got %+v", got)
 	}
@@ -373,4 +375,9 @@ func TestSweepNamesAndLimits(t *testing.T) {
 			t.Errorf("a target name of %d bytes", len(name))
 		}
 	}
+}
+
+func sha256Hex(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
 }

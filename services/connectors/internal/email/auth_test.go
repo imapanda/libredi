@@ -3,6 +3,7 @@ package email
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"strings"
 	"testing"
@@ -154,5 +155,39 @@ func TestIMAPTrustsOnlyTheTopmostAuthenticationResults(t *testing.T) {
 	}
 	if len(rejected) != 1 || !strings.Contains(rejected[0], "1@partner.test") {
 		t.Fatalf("rejected %v", rejected)
+	}
+}
+
+// An attachment over the endpoint's maximum (the archive it writes through) sends the message
+// to the error mailbox and is reported, instead of failing at every poll (the advisory of
+// the size limits).
+func TestIMAPMovesAMessageWithAnAttachmentOverTheMaximumToTheErrorMailbox(t *testing.T) {
+	cfg, user := startIMAP(t, signedMessage(t, "orders@partner.test", "2@partner.test", nil, strings.Repeat("x", 4096)))
+	if err := user.Create("Errors", nil); err != nil {
+		t.Fatal(err)
+	}
+	cfg.ErrorMailbox = "Errors"
+	p, err := NewPoller("mailbox-1", cfg, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reported []string
+	p.Archive, p.Leases, p.Owner = archive.Limit(&archive.Memory{}, 1024), &lease.Memory{}, "r1"
+	p.TooLarge = func(what string, _ int64) { reported = append(reported, what) }
+	p.Deliver = func(context.Context, Received) error { t.Error("delivered"); return nil }
+	if _, err := p.PollOnce(t.Context()); !errors.Is(err, archive.ErrTooLarge) {
+		t.Fatalf("got %v, want the attachment over the limit", err)
+	}
+	if len(reported) != 1 {
+		t.Fatalf("reported %v, want the attachment once", reported)
+	}
+	for mailbox, want := range map[string]uint32{"INBOX": 0, "Errors": 1} {
+		st, err := user.Status(mailbox, &imap.StatusOptions{NumMessages: true})
+		if err != nil || *st.NumMessages != want {
+			t.Fatalf("%s holds %v messages (%v), want %d", mailbox, st, err, want)
+		}
+	}
+	if _, err := p.PollOnce(t.Context()); err != nil {
+		t.Fatalf("the next poll: %v; want nothing left to take", err)
 	}
 }

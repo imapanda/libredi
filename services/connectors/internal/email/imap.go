@@ -1,7 +1,6 @@
 package email
 
 import (
-	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -96,6 +95,9 @@ type Poller struct {
 	Deliver func(ctx context.Context, r Received) error
 	// Rejected, when set, is told about messages from senders not allowed.
 	Rejected func(from, messageID string)
+	// TooLarge, when set, is told of a message or an attachment over its limit: the message
+	// goes to the error mailbox, where a person sees it, instead of being tried again.
+	TooLarge func(what string, size int64)
 	Leases   lease.Leaser
 	Owner    string
 	password string
@@ -228,21 +230,71 @@ func (p *Poller) process(ctx context.Context, client *imapclient.Client, h *leas
 		return nil, errors.Join(fmt.Errorf("message of %d bytes over the %d limit", head[0].RFC822Size, limit), p.failed(client, uids))
 	}
 
+	// The message is read as it comes, never past the limit: the server's RFC822.SIZE is its
+	// own word. The fetch is read to its end before the next command on the connection.
 	section := &imap.FetchItemBodySection{Peek: true}
-	body, err := client.Fetch(uids, &imap.FetchOptions{BodySection: []*imap.FetchItemBodySection{section}}).Collect()
-	if err != nil || len(body) != 1 {
-		return nil, errors.Join(errors.New("fetch body"), err)
-	}
-	reader, err := mail.CreateReader(bytes.NewReader(body[0].FindBodySection(section)))
-	if err != nil {
-		return nil, errors.Join(fmt.Errorf("parse: %w", err), p.failed(client, uids))
-	}
-	if mode := p.Config.RequireAuthentication; mode != "" &&
-		!Authenticated(reader.Header.Values("Authentication-Results"), domainOf(from), p.Config.AuthServID, mode) {
+	fetch := client.Fetch(uids, &imap.FetchOptions{BodySection: []*imap.FetchItemBodySection{section}})
+	got, outcome, err := p.parts(ctx, fetch.Next(), limit, from, env)
+	closeErr := fetch.Close()
+	switch outcome {
+	case refuse:
 		if p.Rejected != nil {
 			p.Rejected(from, env.MessageID)
 		}
 		return nil, p.done(client, uids)
+	case fail:
+		return got, errors.Join(err, p.failed(client, uids))
+	case keep:
+		return got, errors.Join(err, closeErr)
+	}
+	if closeErr != nil {
+		return got, closeErr
+	}
+	if err := h.Confirm(ctx); err != nil {
+		return got, err
+	}
+	return got, p.done(client, uids)
+}
+
+// What becomes of a message once its parts are read.
+type outcome int
+
+const (
+	keep   outcome = iota // an error worth trying again: the message stays as it is
+	take                  // every attachment delivered: flagged or moved as done
+	refuse                // not from whom it says: done, without delivery
+	fail                  // never to be taken (too large, unreadable): to the error mailbox
+)
+
+// parts reads the body of msg, at most limit bytes of it, and archives and delivers its
+// attachments one by one, as they come.
+func (p *Poller) parts(ctx context.Context, msg *imapclient.FetchMessageData, limit int64, from string, env *imap.Envelope) ([]Received, outcome, error) {
+	if msg == nil {
+		return nil, keep, errors.New("fetch body: no message")
+	}
+	var literal imap.LiteralReader
+	for item := msg.Next(); item != nil; item = msg.Next() {
+		if b, ok := item.(imapclient.FetchItemDataBodySection); ok {
+			literal = b.Literal
+			break
+		}
+	}
+	if literal == nil {
+		return nil, keep, errors.New("fetch body: no body")
+	}
+	if literal.Size() > limit {
+		p.tooLarge("message", literal.Size())
+		return nil, fail, fmt.Errorf("message of %d bytes over the %d limit", literal.Size(), limit)
+	}
+	// body knows whether the message passed its limit, whatever the parser makes of the error.
+	body := &watched{r: archive.AtMost(literal, limit)}
+	reader, err := mail.CreateReader(body)
+	if err != nil {
+		return nil, fail, fmt.Errorf("parse: %w", err)
+	}
+	if mode := p.Config.RequireAuthentication; mode != "" &&
+		!Authenticated(reader.Header.Values("Authentication-Results"), domainOf(from), p.Config.AuthServID, mode) {
+		return nil, refuse, nil
 	}
 	messageID := env.MessageID
 	if id, err := reader.Header.MessageID(); err == nil && id != "" {
@@ -254,8 +306,12 @@ func (p *Poller) process(ctx context.Context, client *imapclient.Client, h *leas
 		if errors.Is(err, io.EOF) {
 			break
 		}
+		if body.over {
+			p.tooLarge("message", limit+1)
+			return got, fail, fmt.Errorf("message over the %d limit", limit)
+		}
 		if err != nil {
-			return got, fmt.Errorf("parse part %d: %w", i, err)
+			return got, keep, fmt.Errorf("parse part %d: %w", i, err)
 		}
 		h, ok := part.Header.(*mail.AttachmentHeader)
 		if !ok {
@@ -263,20 +319,42 @@ func (p *Poller) process(ctx context.Context, client *imapclient.Client, h *leas
 		}
 		name, _ := h.Filename()
 		ref, size, err := p.Archive.Put(ctx, part.Body)
+		if body.over || errors.Is(err, archive.ErrTooLarge) {
+			// Over the endpoint's maximum: never to be taken, tried again at every poll otherwise.
+			p.tooLarge(safeName(name), size)
+			return got, fail, fmt.Errorf("archive %q: %w", name, err)
+		}
 		if err != nil {
-			return got, fmt.Errorf("archive %q: %w", name, err)
+			return got, keep, fmt.Errorf("archive %q: %w", name, err)
 		}
 		r := Received{Endpoint: p.Endpoint, MessageID: messageID, From: from, Subject: env.Subject,
 			Filename: safeName(name), Ref: ref, Size: size}
 		if err := p.Deliver(ctx, r); err != nil {
-			return got, fmt.Errorf("deliver %q: %w", name, err)
+			return got, keep, fmt.Errorf("deliver %q: %w", name, err)
 		}
 		got = append(got, r)
 	}
-	if err := h.Confirm(ctx); err != nil {
-		return got, err
+	return got, take, nil
+}
+
+// watched reads r and remembers whether it passed its limit.
+type watched struct {
+	r    io.Reader
+	over bool
+}
+
+func (w *watched) Read(b []byte) (int, error) {
+	n, err := w.r.Read(b)
+	if errors.Is(err, archive.ErrTooLarge) {
+		w.over = true
 	}
-	return got, p.done(client, uids)
+	return n, err
+}
+
+func (p *Poller) tooLarge(what string, size int64) {
+	if p.TooLarge != nil {
+		p.TooLarge(what, size)
+	}
 }
 
 // failed moves a message Libredi cannot take to the error mailbox, where a person sees it,
