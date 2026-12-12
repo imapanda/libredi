@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/imapanda/libredi/services/connectors/internal/secret"
 	"io"
 	"net"
 	"os"
@@ -129,13 +130,13 @@ func TestRewrapSecretsRejectsABadConfiguration(t *testing.T) {
 	noDB := write(`{"archiveDir":"/a","endpoints":[]}`)
 	broken := write(`{"archiveDir":`)
 	for name, env := range map[string]map[string]string{
-		"no configuration": {"LIBREDI_MASTER_KEYS": key},
-		"broken file":      {"CONNECTORS_CONFIG": broken, "LIBREDI_MASTER_KEYS": key},
-		"missing file":     {"CONNECTORS_CONFIG": filepath.Join(dir, "none.json"), "LIBREDI_MASTER_KEYS": key},
-		"no database":      {"CONNECTORS_CONFIG": noDB, "LIBREDI_MASTER_KEYS": key},
+		"no configuration": {"LIBREDI_SEAL_PRIVATE_KEYS": key},
+		"broken file":      {"CONNECTORS_CONFIG": broken, "LIBREDI_SEAL_PRIVATE_KEYS": key},
+		"missing file":     {"CONNECTORS_CONFIG": filepath.Join(dir, "none.json"), "LIBREDI_SEAL_PRIVATE_KEYS": key},
+		"no database":      {"CONNECTORS_CONFIG": noDB, "LIBREDI_SEAL_PRIVATE_KEYS": key},
 		"no keyring":       {"CONNECTORS_CONFIG": withDB, "DB": "postgres://u@127.0.0.1:1/x"},
-		"bad keyring":      {"CONNECTORS_CONFIG": withDB, "DB": "postgres://u@127.0.0.1:1/x", "LIBREDI_MASTER_KEYS": "k1:SECRET-NOT-A-KEY"},
-		"database unset":   {"CONNECTORS_CONFIG": withDB, "LIBREDI_MASTER_KEYS": key},
+		"bad keyring":      {"CONNECTORS_CONFIG": withDB, "DB": "postgres://u@127.0.0.1:1/x", "LIBREDI_SEAL_PRIVATE_KEYS": "k1:SECRET-NOT-A-KEY"},
+		"database unset":   {"CONNECTORS_CONFIG": withDB, "LIBREDI_SEAL_PRIVATE_KEYS": key},
 	} {
 		var out strings.Builder
 		getenv := func(k string) string { return env[k] }
@@ -145,6 +146,26 @@ func TestRewrapSecretsRejectsABadConfiguration(t *testing.T) {
 		if strings.Contains(out.String(), "SECRET-NOT-A-KEY") || strings.Contains(out.String(), "AQIDBAUG") {
 			t.Errorf("%s: the log shows a key: %s", name, out.String())
 		}
+	}
+}
+
+func TestSealPublicKeyPrintsTheApisLineAndNothingSecret(t *testing.T) {
+	const private = "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA="
+	var out strings.Builder
+	env := map[string]string{"LIBREDI_SEAL_PRIVATE_KEYS": "k2:" + private + ",k1:ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8="}
+	if code := run([]string{"seal-public-key"}, func(k string) string { return env[k] }, &out); code != 0 {
+		t.Fatalf("exit code %d: %s", code, out.String())
+	}
+	ring, err := secret.ParseKeyring(env["LIBREDI_SEAL_PRIVATE_KEYS"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); got != "LIBREDI_SEAL_PUBLIC_KEY="+ring.PublicKey()+"\n" || strings.Contains(got, private) {
+		t.Errorf("printed %q", got)
+	}
+	out.Reset()
+	if code := run([]string{"seal-public-key"}, func(string) string { return "" }, &out); code != 2 {
+		t.Errorf("without keys: exit code %d", code)
 	}
 }
 
@@ -160,7 +181,7 @@ func TestRewrapSecretsListensOnNoPortAndFailsWhenTheDatabaseIsDown(t *testing.T)
 		t.Fatal(err)
 	}
 	defer func() { _ = busy.Close() }()
-	env := map[string]string{"CONNECTORS_CONFIG": path, "LIBREDI_MASTER_KEYS": "k1:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=",
+	env := map[string]string{"CONNECTORS_CONFIG": path, "LIBREDI_SEAL_PRIVATE_KEYS": "k1:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=",
 		"DB": "postgres://u:pw@" + net.JoinHostPort("127.0.0.1", "1") + "/x?connect_timeout=2", "PORT": strconv.Itoa(busy.Addr().(*net.TCPAddr).Port)}
 	var out strings.Builder
 	if code := run([]string{"rewrap-secrets"}, func(k string) string { return env[k] }, &out); code != 1 {

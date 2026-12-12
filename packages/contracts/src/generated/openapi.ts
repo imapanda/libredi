@@ -530,7 +530,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "configuration"
         ],
         "summary": "Create an endpoint",
-        "description": "Settings never hold a secret: name it, and let the deployment provide it. Endpoints are\nconfigured in each environment, production included: promotion finds them by name.\n",
+        "description": "Settings never hold a secret: name it, and let the deployment provide it. Endpoints are\nconfigured in each environment, production included: promotion finds them by name.\nA setting whose name's last word is `password`, `passwd`, `pwd`, `pass`, `passphrase`,\n`secret`, `token`, `credential(s)`, `authorization` or `key` (`apiKey`, `privateKey`, not\n`publicKey` or `hostKey`), split on camelCase, `_` and `-`, at any depth, must be a\nreference, `{\"stored\": \"<field>\"}`, `{\"env\": \"NAME\"}` or `{\"file\": \"/path\"}`, null or a\nboolean: anything else is refused with 400, which names the setting and never its value.\nSo are settings nested deeper than 16 levels. Every reader of the endpoint, a viewer\nincluded, reads its settings.\n",
         "x-libredi-role": "admin",
         "x-libredi-audit": "endpoint.create",
         "parameters": [
@@ -578,6 +578,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "configuration"
         ],
         "summary": "Change an endpoint",
+        "description": "The settings are checked as for a new endpoint: a secret is named by reference, never\ngiven (400).\n",
         "x-libredi-role": "admin",
         "x-libredi-audit": "endpoint.update",
         "parameters": [
@@ -633,7 +634,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "configuration"
         ],
         "summary": "Which secrets of an endpoint are stored",
-        "description": "The fields of the endpoint whose secret is stored, sealed (#397), with the master key that\nseals each and when an admin last set it. Never a value: the api cannot read them, sealed\nor not, and only the connectors open them when they connect.\n",
+        "description": "The fields of the endpoint whose secret is stored, sealed (#397), with the sealing key each\nis sealed to and when an admin last set it. Never a value: the api can neither read nor\nopen them, and only the connectors open them when they connect.\n",
         "x-libredi-role": "viewer",
         "parameters": [
           {
@@ -678,7 +679,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "configuration"
         ],
         "summary": "Store a secret of an endpoint, sealed",
-        "description": "Seals the value (envelope encryption under the current master key of\n`LIBREDI_MASTER_KEYS`, bound to `endpoint:<id>:<field>`) and stores it, replacing the one\nbefore. The value is in this request only: no answer, log or audit entry ever contains it.\nThe endpoint's settings name it as `{\"stored\": \"<field>\"}`; the connectors open it when\nthey connect, and read it again when they restart. 503 when the api has no master key.\n",
+        "description": "Seals the value to the public sealing key of `LIBREDI_SEAL_PUBLIC_KEY` (X25519 and\nAES-256-GCM, bound to `endpoint:<environment>:<id>:<field>`) and stores it, replacing the\none before. The api cannot open what it seals: only the connectors hold the private keys.\nThe value is in this request only: no answer, log or audit entry ever contains it. The\nendpoint's settings name it as `{\"stored\": \"<field>\"}`; the connectors open it when they\nconnect, and read it again when they restart. 503 when the api has no public sealing key.\n",
         "x-libredi-role": "admin",
         "x-libredi-audit": "endpoint-secret.set",
         "parameters": [
@@ -2731,7 +2732,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           },
           "keyId": {
             "type": "string",
-            "description": "The master key that seals it; another than the current one until a rewrap."
+            "description": "The sealing key it is sealed to; another than the current one until a rewrap."
           },
           "updatedAt": {
             "type": "string",
