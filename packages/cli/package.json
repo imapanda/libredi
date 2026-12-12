@@ -9,7 +9,10 @@
     "libredi": "./src/main.ts"
   },
   "exports": {
-    ".": "./src/run.ts"
+    ".": "./src/run.ts",
+    "./flow": "./src/flow.ts",
+    "./flow-import": "./src/flow-import.ts",
+    "./testing": "./src/testing.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
@@ -17,6 +20,7 @@
     "libredi": "node src/main.ts"
   },
   "dependencies": {
+    "@libredi/api-client": "workspace:*",
     "@libredi/edifact": "workspace:*",
     "@libredi/erp-formats": "workspace:*",
     "@libredi/mapping": "workspace:*",

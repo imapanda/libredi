@@ -309,6 +309,12 @@ export class EnvelopeChecker {
       state.groups > 0 ? [state.groups, "groups"] : [state.messages, "messages"];
     this.#count(state, unz, "UNZ_COUNT_MISMATCH", counted, unit);
     this.#reference(state, unz, state.unb, 5, "UNZ_REFERENCE_MISMATCH");
+    if (state.messages === 0 && state.groups === 0) {
+      this.#sink.add(
+        { code: "EMPTY_INTERCHANGE", segment: unz.number, tag: "UNZ", offset: unz.start },
+        state.locate,
+      );
+    }
   }
 
   // --- Group ------------------------------------------------------------------------------
@@ -337,6 +343,12 @@ export class EnvelopeChecker {
     this.#mandatory(state, une);
     this.#count(state, une, "UNE_COUNT_MISMATCH", group.messages, "messages");
     this.#reference(state, une, group.ung, 5, "UNE_REFERENCE_MISMATCH");
+    if (group.messages === 0) {
+      this.#sink.add(
+        { code: "EMPTY_GROUP", segment: une.number, tag: "UNE", offset: une.start },
+        state.locate,
+      );
+    }
   }
 
   /** A group is still open when `next` arrives: its UNE is missing, just before `next`. */

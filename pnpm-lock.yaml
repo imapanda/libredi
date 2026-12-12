@@ -240,8 +240,8 @@ catalogs:
       specifier: 16.0.0
       version: 16.0.0
     jsonata:
-      specifier: 2.2.2
-      version: 2.2.2
+      specifier: 2.3.1
+      version: 2.3.1
     pdfjs-dist:
       specifier: 6.5.438
       version: 6.5.438
@@ -341,6 +341,9 @@ importers:
 
   packages/cli:
     dependencies:
+      '@libredi/api-client':
+        specifier: workspace:*
+        version: link:../api-client
       '@libredi/edifact':
         specifier: workspace:*
         version: link:../edifact
@@ -395,7 +398,7 @@ importers:
         version: 16.0.0
       jsonata:
         specifier: 'catalog:'
-        version: 2.2.2
+        version: 2.3.1
       typescript:
         specifier: 'catalog:'
         version: 7.0.2
@@ -524,7 +527,7 @@ importers:
     dependencies:
       jsonata:
         specifier: 'catalog:'
-        version: 2.2.2
+        version: 2.3.1
     devDependencies:
       '@libredi/contracts':
         specifier: workspace:*
@@ -716,9 +719,21 @@ importers:
       '@libredi/api-client':
         specifier: workspace:*
         version: link:../../packages/api-client
+      '@libredi/cli':
+        specifier: workspace:*
+        version: link:../../packages/cli
+      '@libredi/mcp-local':
+        specifier: workspace:*
+        version: link:../../packages/mcp-local
       '@libredi/translator':
         specifier: workspace:*
         version: link:../translator
+      '@modelcontextprotocol/client':
+        specifier: 'catalog:'
+        version: 2.4.0
+      '@modelcontextprotocol/server':
+        specifier: 'catalog:'
+        version: 2.4.0
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.11
@@ -831,7 +846,7 @@ importers:
         version: 3.0.1(ajv@8.20.0)
       jsonata:
         specifier: 'catalog:'
-        version: 2.2.2
+        version: 2.3.1
       react:
         specifier: 'catalog:'
         version: 19.3.1
@@ -1945,8 +1960,8 @@ packages:
   json-schema-traverse@1.0.0:
     resolution: {integrity: sha512-NM8/P9n3XjXhIZn1lLhkFaACTOURQXjWhV4BA/RnOv8xvgqtqpAX9IO4mRQxSx1Rlo4tqzeqb0sOlruaOy3dug==}
 
-  jsonata@2.2.2:
-    resolution: {integrity: sha512-XDFH2PuaAXv0AXJEWwElXbqADmKFGKMLMkFb+qOz0EhjQW2EIJ6pgtordLU+4u3IVERyBfqy6bi6kZKEncvRqA==}
+  jsonata@2.3.1:
+    resolution: {integrity: sha512-ge3YNxpyy8fxBoRXTLWB1NQ5xyYOYXSLZY/j0ujoTFgUG0CmvClSgQN7umB2IKaDv6LCO6WW47/4ytxxTP0I/A==}
     engines: {node: '>= 8'}
 
   light-my-request@6.8.1:
@@ -3358,7 +3373,7 @@ snapshots:
 
   json-schema-traverse@1.0.0: {}
 
-  jsonata@2.2.2: {}
+  jsonata@2.3.1: {}
 
   light-my-request@6.8.1:
     dependencies:

@@ -48,15 +48,20 @@ func hostPort(host string, port, def int) string {
 
 // certTargets lists what to check for each endpoint; endpoints without TLS or SSH have
 // nothing to check.
-func certTargets(endpoints []Endpoint) ([]certcheck.Target, error) {
+func certTargets(cfg *Config) ([]certcheck.Target, error) {
 	var out []certcheck.Target
-	for _, e := range endpoints {
-		t := certcheck.Target{Endpoint: e.Name}
+	for _, e := range cfg.Endpoints {
+		t := certcheck.Target{Endpoint: e.Name, Environment: cfg.EndpointEnvironment(e)}
 		var caFile string
 		switch {
 		case e.SFTP != nil:
 			t.Protocol, t.Addr = certcheck.ProtoSSH, hostPort(e.SFTP.Host, e.SFTP.Port, 22)
-			t.HostKeyFingerprint, t.KnownHostsFile = e.SFTP.HostKeyFingerprint, e.SFTP.KnownHostsFile
+			// The pin as the transfers read it, so the check asks the server for the same key type.
+			pin, err := e.SFTP.HostKeyPin()
+			if err != nil {
+				return nil, fmt.Errorf("endpoint %s: %w", e.Name, err)
+			}
+			t.HostKeyFingerprint, t.KnownHostsFile, t.HostKeyAlgorithms = pin.Fingerprint, e.SFTP.KnownHostsFile, pin.Algorithms
 		case e.FTP != nil:
 			switch e.FTP.TLS {
 			case remote.FTPPlaintext:

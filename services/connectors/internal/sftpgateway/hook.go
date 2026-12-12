@@ -14,7 +14,6 @@
 package sftpgateway
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -26,6 +25,7 @@ import (
 	"net/http"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
@@ -37,6 +37,10 @@ import (
 // intake and make SFTPGo count a recorded upload as failed (#421).
 const HookTimeout = 75 * time.Second
 
+// SlotWait is how long an upload waits for a slot: less than the 60 s SFTPGo waits for the
+// answer, so that it gets one (503) rather than a cut connection.
+const SlotWait = 50 * time.Second
+
 // Upload is one file received by the SFTP gateway.
 type Upload struct {
 	User           string      // SFTPGo user name, one per partner endpoint or ERP
@@ -45,8 +49,6 @@ type Upload struct {
 	Ref            archive.Ref // where the bytes are in the shared archive
 	Size           int64
 	IdempotencyKey string // the same for every attempt of one upload
-
-	body []byte // read from the request, until it is archived
 }
 
 // Intake records a received file as a message, idempotently on Upload.IdempotencyKey, and
@@ -67,6 +69,13 @@ type Hook struct {
 	Username string
 	Password []byte
 	MaxSize  int64 // largest file accepted, 50 MiB when zero (the intake's limit)
+	// MaxConcurrent bounds the uploads handled at once, 8 when zero: a request waits for a
+	// slot for SlotWait, less than SFTPGo waits for an answer. Each streams its file to the
+	// archive, so memory does not grow with the size of the uploads.
+	MaxConcurrent int
+
+	slotsOnce sync.Once
+	slots     chan struct{}
 }
 
 // Form fields the SFTPGo action sends (infra/sftpgo/upload-rule.json).
@@ -81,9 +90,6 @@ const (
 // the file is not Recordable (a temporary name, or not directly in the in folder) or the
 // intake rejects the upload, and 503 when it fails (SFTPGo keeps the file).
 func (h *Hook) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	rc := http.NewResponseController(w)
-	_ = rc.SetReadDeadline(time.Now().Add(HookTimeout))
-	_ = rc.SetWriteDeadline(time.Now().Add(HookTimeout))
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
 		problem(w, http.StatusMethodNotAllowed)
@@ -97,32 +103,40 @@ func (h *Hook) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusUnauthorized)
 		return
 	}
+	h.slotsOnce.Do(func() {
+		n := h.MaxConcurrent
+		if n <= 0 {
+			n = 8
+		}
+		h.slots = make(chan struct{}, n)
+	})
+	// A slot, within SlotWait: a request that gets none is answered 503, and sent again by the sweeper.
+	wait := time.NewTimer(SlotWait)
+	defer wait.Stop()
+	select {
+	case h.slots <- struct{}{}:
+		defer func() { <-h.slots }()
+	case <-r.Context().Done():
+		problem(w, http.StatusServiceUnavailable)
+		return
+	case <-wait.C:
+		w.Header().Set("Retry-After", "60")
+		problem(w, http.StatusServiceUnavailable)
+		return
+	}
+	// The time to read the upload and answer starts with the slot, not with the request.
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Now().Add(HookTimeout))
+	_ = rc.SetWriteDeadline(time.Now().Add(HookTimeout))
 	limit := h.MaxSize
 	if limit <= 0 {
 		limit = 50 << 20
 	}
-	u, status := readUpload(http.MaxBytesReader(w, r.Body, limit+1<<20), r.Header.Get("Content-Type"), limit)
+	u, status := h.readUpload(r.Context(), http.MaxBytesReader(w, r.Body, limit+1<<20), r.Header.Get("Content-Type"), limit)
 	if status != 0 {
 		problem(w, status)
 		return
 	}
-	// A client's temporary name, or a file renamed out of the in folder, is not a file to record.
-	// Any answer but 2xx stops the rule before it moves the file, so a client that uploads
-	// "orders.tmp" can rename it to "orders.edi", which the rename rule then posts.
-	if !Recordable(u.Path) {
-		problem(w, http.StatusUnprocessableEntity)
-		return
-	}
-	ref, size, err := h.Archive.Put(r.Context(), bytes.NewReader(u.body))
-	switch {
-	case errors.Is(err, archive.ErrTooLarge):
-		problem(w, http.StatusRequestEntityTooLarge)
-		return
-	case err != nil:
-		problem(w, http.StatusServiceUnavailable)
-		return
-	}
-	u.Ref, u.Size, u.body = ref, size, nil
 	id, err := h.Intake.Receive(r.Context(), u)
 	switch {
 	case errors.Is(err, ErrRejected):
@@ -136,8 +150,10 @@ func (h *Hook) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"messageId": id})
 }
 
-// readUpload parses the multipart form. It returns a non-zero HTTP status on failure.
-func readUpload(body io.Reader, contentType string, limit int64) (Upload, int) {
+// readUpload parses the multipart form, and writes the file part to the archive as it comes,
+// through AtMost: the hook holds a few kilobytes of an upload, whatever its size. It returns a
+// non-zero HTTP status on failure.
+func (h *Hook) readUpload(ctx context.Context, body io.Reader, contentType string, limit int64) (Upload, int) {
 	if !strings.HasPrefix(contentType, "multipart/form-data") {
 		return Upload{}, http.StatusUnsupportedMediaType
 	}
@@ -158,9 +174,12 @@ func readUpload(body io.Reader, contentType string, limit int64) (Upload, int) {
 		}
 		switch part.FormName() {
 		case FieldUser, FieldPath:
-			v, err := io.ReadAll(io.LimitReader(part, 4096))
+			v, err := io.ReadAll(io.LimitReader(part, 4097))
 			if err != nil {
 				return Upload{}, statusOf(err)
+			}
+			if len(v) > 4096 {
+				return Upload{}, http.StatusBadRequest // a name, not a file
 			}
 			if part.FormName() == FieldUser {
 				u.User = string(v)
@@ -168,15 +187,31 @@ func readUpload(body io.Reader, contentType string, limit int64) (Upload, int) {
 				u.Path = string(v)
 			}
 		case FieldFile:
-			var buf bytes.Buffer
-			n, err := io.Copy(&buf, io.LimitReader(part, limit+1))
-			if err != nil {
-				return Upload{}, statusOf(err)
+			// One file, after the user and the path, as SFTPGo sends them: nothing is archived
+			// for a request that is refused anyway.
+			if gotFile || u.User == "" || !strings.HasPrefix(u.Path, "/") ||
+				strings.ContainsAny(u.User+u.Path, "\x00\r\n") {
+				return Upload{}, http.StatusBadRequest
 			}
-			if n > limit {
+			// A client's temporary name, or a file renamed out of the in folder, is not a file
+			// to record, and is not archived. Any answer but 2xx stops the rule before it moves
+			// the file, so a client that uploads "orders.tmp" can rename it to "orders.edi",
+			// which the rename rule then posts.
+			if !Recordable(u.Path) {
+				return Upload{}, http.StatusUnprocessableEntity
+			}
+			ref, size, err := h.Archive.Put(ctx, archive.AtMost(part, limit))
+			switch {
+			case errors.Is(err, archive.ErrTooLarge):
 				return Upload{}, http.StatusRequestEntityTooLarge
+			case err != nil && statusOf(err) == http.StatusRequestEntityTooLarge:
+				return Upload{}, http.StatusRequestEntityTooLarge
+			case err != nil && errors.Is(err, io.ErrUnexpectedEOF):
+				return Upload{}, http.StatusBadRequest // a body cut short
+			case err != nil:
+				return Upload{}, http.StatusServiceUnavailable
 			}
-			u.body, gotFile = buf.Bytes(), true
+			u.Ref, u.Size, gotFile = ref, size, true
 		}
 		_ = part.Close()
 	}
@@ -184,16 +219,16 @@ func readUpload(body io.Reader, contentType string, limit int64) (Upload, int) {
 		return Upload{}, http.StatusBadRequest
 	}
 	u.FileName = path.Base(u.Path)
-	u.IdempotencyKey = uploadKey(u.User, u.Path, u.body)
+	u.IdempotencyKey = uploadKey(u.User, u.Path, string(u.Ref))
 	return u, 0
 }
 
-// uploadKey is the idempotency key of an upload: the user, the path and the content. The
-// hook and the sweeper use it both, so that a file the sweeper sends again after a failed
-// hook gives the message the hook may have recorded.
-func uploadKey(user, path string, body []byte) string {
-	sum := sha256.Sum256(body)
-	key := sha256.Sum256([]byte(user + "\x00" + path + "\x00" + hex.EncodeToString(sum[:])))
+// uploadKey is the idempotency key of an upload: the user, the path and the content, by its
+// SHA-256 in hexadecimal (its archive reference). The hook and the sweeper use it both, so that
+// a file the sweeper sends again after a failed hook gives the message the hook may have
+// recorded. The key is the one of earlier versions, which hashed the bytes themselves.
+func uploadKey(user, path, sha256Hex string) string {
+	key := sha256.Sum256([]byte(user + "\x00" + path + "\x00" + sha256Hex))
 	return "sftp:" + hex.EncodeToString(key[:])
 }
 

@@ -35,9 +35,20 @@ export const ApiToken = z.strictObject({
   createdAt: DateTime,
   expiresAt: DateTime.nullable(),
   revokedAt: DateTime.nullable(),
+  retiresAt: DateTime.nullable(),
 });
 
 export const ApiTokenList = z.strictObject({ items: z.array(ApiToken) });
+
+export const TokenRotation = z.strictObject({
+  graceHours: z.int().min(0).max(168).optional(),
+  expiresInDays: z.int().min(1).max(3650).optional(),
+});
+export const RotatedApiToken = z.strictObject({
+  token: ApiToken,
+  secret: z.string(),
+  retiring: ApiToken,
+});
 
 export const NewApiToken = z.strictObject({
   name: z.string().min(1).max(100),
@@ -70,15 +81,46 @@ export const Message = z.strictObject({
   duplicateOf: z.string().nullable(),
   replayOf: z.string().nullable(),
   receivedAt: DateTime,
+  /** Why it failed, while it is failed: the code and the worker's sentence (#122's history has more). */
+  error: z.strictObject({ code: z.string(), message: z.string() }).nullable(),
 });
 
 /** How a failed message is replayed: the mapping versions to run, and why. */
 export const MessageReplay = z.strictObject({
+  // Left out: the versions the message's flow runs now (#439).
   mappings: z
     .array(z.strictObject({ mappingId: z.string(), version: z.int().min(1) }))
     .min(1)
-    .max(10),
+    .max(10)
+    .optional(),
   reason: z.string().max(500).optional(),
+});
+
+/** Messages replayed at most by one bulk action: the confirmation names each of them. */
+export const BULK_REPLAY_LIMIT = 100;
+
+const MessageId = Message.shape.id;
+
+/** How several messages are replayed at once, each as a new message linked to it (#124). */
+export const MessageBulkReplay = z.strictObject({
+  messageIds: z.array(MessageId).min(1).max(BULK_REPLAY_LIMIT),
+  mappings: MessageReplay.shape.mappings,
+  reason: MessageReplay.shape.reason,
+});
+
+export const MessageBulkReplayItem = z.strictObject({
+  messageId: z.string(),
+  outcome: z.enum(["replayed", "already-replayed", "refused"]),
+  replayId: z.string().nullable(),
+  status: z.int().nullable(),
+  detail: z.string().nullable(),
+});
+
+export const MessageBulkReplayResult = z.strictObject({
+  replayed: z.int().min(0),
+  alreadyReplayed: z.int().min(0),
+  refused: z.int().min(0),
+  items: z.array(MessageBulkReplayItem),
 });
 
 export const ArchivedFile = z.strictObject({
@@ -95,6 +137,19 @@ export const ArchivedFile = z.strictObject({
 export const MessageList = z.strictObject({
   items: z.array(Message),
   nextCursor: z.string().nullable(),
+});
+
+/** How many messages of an environment, per partner and state, received since a moment. */
+export const MessageCounts = z.strictObject({
+  environment: z.string(),
+  since: DateTime,
+  rows: z.array(
+    z.strictObject({
+      partnerId: z.string().nullable(),
+      state: Message.shape.state,
+      count: z.int().min(1),
+    }),
+  ),
 });
 
 const MessageState = Message.shape.state;
@@ -121,6 +176,13 @@ const MessageError = z.strictObject({
   issueCount: z.int().min(0).nullable(),
 });
 
+export const MappingVersionRef = z.strictObject({
+  versionId: z.string(),
+  mappingId: z.string(),
+  name: z.string(),
+  version: z.int().min(1),
+});
+
 export const MessageTransition = z.strictObject({
   from: MessageState,
   to: MessageState,
@@ -128,7 +190,14 @@ export const MessageTransition = z.strictObject({
   component: z.string(),
   flowId: z.string().nullable(),
   mappingVersions: z.array(z.string()),
+  mappings: z.array(MappingVersionRef),
   error: z.strictObject({ code: z.string(), message: z.string() }).nullable(),
+});
+
+export const MessageProcessing = z.strictObject({
+  flow: z.strictObject({ id: z.string(), name: z.string().nullable() }).nullable(),
+  mappings: z.array(MappingVersionRef),
+  at: DateTime,
 });
 
 const ArchivedObject = z.strictObject({ sha256: Sha256, size: z.int().min(0) });
@@ -152,6 +221,7 @@ export const MessageOutputFile = z.strictObject({
 export const MessageOutput = z.strictObject({
   version: z.int().min(1),
   createdAt: DateTime,
+  mappings: z.array(MappingVersionRef),
   files: z.array(MessageOutputFile),
 });
 
@@ -168,6 +238,8 @@ export const MessageHistory = z.strictObject({
   documents: z.array(MessageDocument),
   outputs: z.array(MessageOutput),
   replays: z.array(MessageReplayLink),
+  processedWith: MessageProcessing.nullable(),
+  replayedWith: z.array(MappingVersionRef).nullable(),
 });
 
 const EnvironmentKey = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/);
@@ -482,6 +554,7 @@ export const MappingRunResult = z.strictObject({
 export const AuditAction = z.enum([
   "token.create",
   "token.revoke",
+  "token.rotate",
   "partner.create",
   "partner.update",
   "endpoint.create",
@@ -500,6 +573,8 @@ export const AuditAction = z.enum([
   "sample.validate",
   "mcp.call",
   "message.replay",
+  "message.receive",
+  "message.bulk-replay",
 ]);
 export const AuditVia = z.enum(["api", "console", "mcp"]);
 export const AuditEntry = z.strictObject({
@@ -551,8 +626,11 @@ export const COMPONENTS = {
   ApiTokenList,
   NewApiToken,
   CreatedApiToken,
+  TokenRotation,
+  RotatedApiToken,
   Message,
   MessageList,
+  MessageCounts,
   MessageErrorIssue,
   MessageTransition,
   MessageDocument,
@@ -560,6 +638,9 @@ export const COMPONENTS = {
   MessageOutput,
   MessageReplayLink,
   MessageHistory,
+  MessageBulkReplay,
+  MessageBulkReplayItem,
+  MessageBulkReplayResult,
   ArchivedFile,
   Environment,
   EnvironmentList,
