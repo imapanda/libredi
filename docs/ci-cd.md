@@ -179,6 +179,13 @@ version, and a tag whose commit is not on `main`, before anything is built.
    and pushed to the registry. Only then do the tags that move (`edge`; `X.Y`, `X`, `latest`) point
    to the index, so they never name an image that is not signed and attested.
 
+GitHub Container Registry does not always serve a manifest right after it was pushed
+([#463](https://github.com/imapanda/libredi/issues/463)), so `publish-image.sh` tries every call to
+the registry again, six times over 45 seconds (each call at most 2 minutes), before the job fails,
+and waits for a tag it moved to point to the new index. Before it is signed, the index read back
+must hold, for each architecture, the very image that the build job pushed. `test-publish-image.sh`
+checks all of it with a stand-in for `docker`.
+
 The tags come from [`image-tags.sh`](../.github/scripts/image-tags.sh), tested by
 `test-image-tags.sh` in the same workflow:
 
@@ -249,6 +256,10 @@ token are readable by their owner only, and that no password or token of `.env` 
   images, as a user installs it; a step of the [release checklist](release-checklist.md).
 - **By hand with images** (`edge`, `sha-<commit>`): this commit's files with the published images
   of that tag, to try the images of `main` on a fresh machine before a release.
+- **By hand with `upgrade_from`** (a tag of images): an upgrade test instead. It installs those
+  images, adds a partner, then runs `install.sh --upgrade` to the images of `images` (or to this
+  commit, built), and checks that the partner is still there, that a backup was taken, and that
+  the upgrade completed. The upgrade drill of [upgrades](upgrades.md) covers more data.
 
 The unit test of the script (`packages/service-kit/src/install.script.test.ts`, with stand-ins for
 `docker` and `curl`) runs in **Workspace** on every pull request: options, prerequisites, dry run,
