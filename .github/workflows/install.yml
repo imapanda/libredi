@@ -27,7 +27,11 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "A release to install from its download and published images (vX.Y.Z); empty: this commit, built"
+        description: "A release to install from its download and published images (vX.Y.Z); empty: this commit"
+        required: false
+        type: string
+      images:
+        description: "Without a version: the tag of the published images to run with this commit's files (edge, sha-<commit>); empty: build them"
         required: false
         type: string
 
@@ -60,10 +64,13 @@ jobs:
       - name: Install on a fresh machine, twice, and check it
         env:
           VERSION: ${{ inputs.version }}
-          GHCR_TOKEN: ${{ inputs.version != '' && secrets.GITHUB_TOKEN || '' }}
+          IMAGES: ${{ inputs.images }}
+          GHCR_TOKEN: ${{ (inputs.version != '' || inputs.images != '') && secrets.GITHUB_TOKEN || '' }}
         run: |
           if [ -n "$VERSION" ]; then
             GHCR_USER=$GITHUB_ACTOR scripts/test-install.sh --version "$VERSION"
+          elif [ -n "$IMAGES" ]; then
+            GHCR_USER=$GITHUB_ACTOR scripts/test-install.sh --images "$IMAGES"
           else
             scripts/test-install.sh
           fi
