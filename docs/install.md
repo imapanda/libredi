@@ -368,8 +368,9 @@ start), then `docker compose logs --tail 20 connectors`: they refuse to start wi
 wrong.
 
 - **A partner's own SFTP or FTP server**, polled for its files and pushed the results:
-  `"kind": "sftp"` with the fingerprint of its host key (`hostKeyFingerprint`), which is required,
-  or `"kind": "ftp"` with `"tls": "explicit"`.
+  `"kind": "sftp"` with the fingerprint of its host key and the key's type (`hostKeyFingerprint`,
+  `"SHA256:... (ED25519)"`, as `ssh-keygen -l` prints it), which is required, or `"kind": "ftp"`
+  with `"tls": "explicit"`.
 - **Email**: `"kind": "imap"` polls a mailbox for attachments from `allowedSenders`; set
   `requireAuthentication` to `dkim` or `dmarc`, with the `authServId` of your mail server, so that
   only mail the server authenticated is taken. `"kind": "smtp"` sends files as attachments.

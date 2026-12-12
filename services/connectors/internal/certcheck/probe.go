@@ -43,6 +43,9 @@ type Target struct {
 	// For ProtoSSH: the pinned key, as SFTPConfig has it.
 	HostKeyFingerprint string
 	KnownHostsFile     string
+	// HostKeyAlgorithms are asked for, as the transfers do (remote.SFTPConfig.HostKeyPin), so
+	// the server presents the pinned key's type; Go's default order when empty.
+	HostKeyAlgorithms []string
 }
 
 // Finding is what a probe saw.
@@ -172,7 +175,7 @@ func probeSSH(ctx context.Context, t Target) (Finding, error) {
 		return Finding{}, errors.New("certcheck: no pinned host key")
 	}
 	var f Finding
-	cfg := &ssh.ClientConfig{User: "libredi-certcheck", HostKeyCallback: func(host string, remote net.Addr, key ssh.PublicKey) error {
+	cfg := &ssh.ClientConfig{User: "libredi-certcheck", HostKeyAlgorithms: t.HostKeyAlgorithms, HostKeyCallback: func(host string, remote net.Addr, key ssh.PublicKey) error {
 		f.HostKey = ssh.FingerprintSHA256(key)
 		f.HostKeyChanged = check(host, remote, key) != nil
 		return errStop // never authenticate: the key is all this check needs

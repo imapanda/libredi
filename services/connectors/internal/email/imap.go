@@ -160,6 +160,30 @@ func (p *Poller) dial(ctx context.Context) (*imapclient.Client, error) {
 	}
 }
 
+// loginError makes a refusal of the credentials permanent, so Run stops: a wrong password
+// tried again and again may lock the account. A plain NO is one, as most servers answer a
+// wrong password so, and so is a NO with a code that does not say it is temporary. A cut
+// connection, a BAD or BYE answer, and a NO the server says is temporary (RFC 5530:
+// UNAVAILABLE, LIMIT, INUSE, SERVERBUG) are tried again at the next poll, as SFTP and FTP do.
+// A certificate that fails verification (implicit TLS shakes hands on the first command) stays
+// permanent, as an SFTP host key does.
+func loginError(host string, err error) error {
+	err = fmt.Errorf("imap %s: login: %w", host, err)
+	var certificate *tls.CertificateVerificationError
+	if errors.As(err, &certificate) {
+		return retry.Permanent(err)
+	}
+	var refused *imap.Error
+	if !errors.As(err, &refused) || refused.Type != imap.StatusResponseTypeNo {
+		return err
+	}
+	switch refused.Code {
+	case imap.ResponseCodeUnavailable, imap.ResponseCodeLimit, imap.ResponseCodeInUse, imap.ResponseCodeServerBug:
+		return err
+	}
+	return retry.Permanent(err)
+}
+
 func (p *Poller) poll(ctx context.Context, h *lease.Held) ([]Received, error) {
 	c := p.Config
 	client, err := p.dial(ctx)
@@ -174,8 +198,7 @@ func (p *Poller) poll(ctx context.Context, h *lease.Held) ([]Received, error) {
 		}
 	}()
 	if err := client.Login(c.User, p.password).Wait(); err != nil {
-		// Not retried by Run: a wrong password tried again and again may lock the account.
-		return nil, retry.Permanent(fmt.Errorf("imap %s: login: %w", c.Host, err))
+		return nil, loginError(c.Host, err)
 	}
 	mailbox := c.Mailbox
 	if mailbox == "" {
