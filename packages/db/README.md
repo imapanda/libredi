@@ -315,6 +315,18 @@ environment (#456, [operations](../../docs/operations.md#retention)); these func
 - Retention deletes rows in batches, as a pilot needs. Partitioning (question 2 below) would make
   it a `DROP` at a larger scale.
 
+### The sender of an inbound interchange ([`0019`](migrations/0019_sender_refused_audit.sql))
+
+An inbound interchange comes from the partner of its endpoint: before anything reads the file, the
+worker checks that its sender (UNB) is one of that partner's identifiers, read through
+`api.worker_partner_identifiers` (0017), and fails the message with `SENDER_NOT_PARTNER` otherwise
+([validation errors](../../docs/validation-errors.md#sender_not_partner)), as it fails a CONTRL
+with `CONTRL_SENDER_NOT_PARTNER` (0017).
+
+- A move to `failed` with either code adds an entry to the audit log (`message.sender-refused`,
+  with the transition, the code, the partner and the endpoint), written by a trigger whoever makes
+  the move, as for a late delivery (0008).
+
 ### The floor of retention ([`0029`](migrations/0029_retention_floors.sql))
 
 From the production review of `0021`:

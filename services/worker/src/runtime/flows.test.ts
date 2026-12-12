@@ -1,40 +1,322 @@
-import { cp, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { folderFlows } from "./flows.ts";
+import { readFile } from "node:fs/promises";
+import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
+import { FlowNotConfigured } from "../pipeline/ports.ts";
+import { type FlowRecord, flowOfRecord, StoredFlows, type StoredVersion } from "./flows.ts";
 
-/* The flows of a folder, read as `libredi convert` reads them: the reference flows of examples. */
+/*
+ * The flows the api stores, as api.worker_flow gives them, into what the pipeline runs (#452): the
+ * reference flows of examples/flows, recorded as `libredi flow import` records them.
+ */
 
 const repo = new URL("../../../../", import.meta.url);
-let folder: string;
+const yaml = async (path: string) =>
+  parse(await readFile(new URL(path, repo), "utf8")) as Record<string, unknown>;
 
-beforeAll(async () => {
-  folder = await mkdtemp(join(tmpdir(), "libredi-flows-"));
-  for (const name of ["orders-to-csv", "csv-to-desadv"]) {
-    await cp(new URL(`examples/flows/${name}/`, repo), join(folder, name), { recursive: true });
-    await writeFile(join(folder, name, "deliver.yaml"), `endpoint: ${name}-out\n`);
-  }
-});
-afterAll(() => rm(folder, { recursive: true, force: true }));
-
-describe("flows read from a folder", () => {
-  it("takes the direction and the message from the mapping on the EDIFACT side", async () => {
-    const flows = await folderFlows(folder, new Map([["7", "csv-to-desadv"]]), []);
-    const inbound = await flows.get("orders-to-csv");
-    expect(inbound).toMatchObject({
-      direction: "inbound",
-      message: { type: "ORDERS", version: "D", release: "96A" },
-      endpoint: "orders-to-csv-out",
+/** A reference flow as the api stores it: its format and envelope in settings, its versions. */
+async function example(name: string, overrides: Partial<FlowRecord> = {}): Promise<FlowRecord> {
+  const folder = `examples/flows/${name}/`;
+  const file = await yaml(`${folder}flow.yaml`);
+  const mappings: StoredVersion[] = [];
+  for (const [i, path] of (file["mappings"] as string[]).entries()) {
+    const document = await yaml(`${folder}${path}`);
+    mappings.push({
+      versionId: String(40 + i),
+      mappingId: String(10 + i),
+      name: `mapping ${i + 1}`,
+      version: 3,
+      status: "promoted",
+      document,
     });
-    // Its first mapping is the ERP's, which reads CSV into canonical documents: "inbound".
-    const outbound = await flows.get("csv-to-desadv");
-    expect(outbound).toMatchObject({
+  }
+  const partner = mappings.find(
+    (m) => (m.document["flow"] as { message: { syntax: string } }).message.syntax === "edifact",
+  )?.document["flow"] as { direction: string; message: { type: string; version: string } };
+  return {
+    id: "7",
+    environment: "test",
+    isProduction: false,
+    direction: partner.direction,
+    syntax: "edifact",
+    messageType: partner.message.type,
+    messageVersion: partner.message.version,
+    associationCode:
+      (file["message"] as { associationCode?: string } | undefined)?.associationCode ?? "",
+    acknowledgement: "none",
+    settings: {
+      format: await yaml(`${folder}${file["format"] as string}`),
+      ...(file["envelope"] === undefined ? {} : { envelope: file["envelope"] }),
+    },
+    enabled: true,
+    destinationEndpoint: "erp-orders",
+    mappings,
+    ...overrides,
+  };
+}
+
+const refusal = (record: FlowRecord, chosen?: readonly string[]) => {
+  try {
+    flowOfRecord(record, [], chosen);
+  } catch (error) {
+    expect(error).toBeInstanceOf(FlowNotConfigured);
+    return (error as Error).message;
+  }
+  throw new Error("the flow was not refused");
+};
+
+describe("a stored flow", () => {
+  it("runs inbound with its record's message, its versions and its destination endpoint", async () => {
+    const flow = flowOfRecord(await example("orders-to-csv"), []);
+    expect(flow).toMatchObject({
+      direction: "inbound",
+      id: "7",
+      message: { type: "ORDERS", version: "D", release: "96A", agency: "UN" },
+      endpoint: "erp-orders",
+      format: { format: "csv" },
+      outputName: "output.csv",
+    });
+    // The api's name and number, whatever the document says, and the id the history records.
+    expect(flow.mappings.map((m) => [m.versionId, m.name, m.version])).toEqual([
+      ["40", "mapping 1", 3],
+    ]);
+    expect(flow.mappings[0]).toHaveProperty("fields");
+  });
+
+  it("runs outbound with the envelope and association code of its record", async () => {
+    const flow = flowOfRecord(
+      await example("csv-to-desadv", { destinationEndpoint: "partner-in" }),
+      [],
+    );
+    expect(flow).toMatchObject({
       direction: "outbound",
       message: { type: "DESADV", version: "D", release: "96A", associationCode: "EAN007" },
-      envelope: { lineBreak: "\n" },
+      envelope: { lineBreak: "\n", sender: { id: "9520000000035" } },
+      endpoint: "partner-in",
     });
-    expect((await flows.get("7"))?.id).toBe("7");
-    expect(flows.ids).toEqual(expect.arrayContaining(["orders-to-csv", "csv-to-desadv", "7"]));
+    expect(flow.mappings.map((m) => m.versionId)).toEqual(["40", "41"]);
+  });
+
+  it("reads a message version written without its dot, as the console proposes it", async () => {
+    const flow = flowOfRecord(await example("orders-to-csv", { messageVersion: "D96A" }), []);
+    expect(flow.message).toMatchObject({ version: "D", release: "96A" });
+  });
+
+  it("sends the CONTRLs of an inbound flow to the endpoint its settings name", async () => {
+    const record = await example("orders-to-csv", { acknowledgement: "contrl" });
+    expect(refusal(record)).toContain("settings.acknowledgements.endpoint");
+    const flow = flowOfRecord(
+      { ...record, settings: { ...record.settings, acknowledgements: { endpoint: "partner-in" } } },
+      [],
+    );
+    expect(flow).toMatchObject({ acknowledgements: { endpoint: "partner-in" } });
+  });
+
+  it("names the file of a JSON format as its settings say, and its files as configured", async () => {
+    const record = await example("orders-to-csv");
+    const flow = flowOfRecord(
+      {
+        ...record,
+        settings: { ...record.settings, outputName: "orders.csv", fileNames: "as-configured" },
+      },
+      [],
+    );
+    expect(flow).toMatchObject({ outputName: "orders.csv", fileNames: "as-configured" });
+  });
+
+  it("refuses, with what to fix, a flow that cannot run", async () => {
+    const record = await example("orders-to-csv");
+    const outbound = await example("csv-to-desadv");
+    expect(refusal({ ...record, settings: {} })).toBe(
+      "Flow 7: it has no ERP format (settings.format, contracts/erp-formats).",
+    );
+    expect(refusal({ ...record, settings: { format: { format: "csv" } } })).toMatch(
+      /^Flow 7: its ERP format \(settings\.format\) is not valid: /,
+    );
+    expect(refusal({ ...record, settings: { format: { format: "pdf" } } })).toContain(
+      "must be csv, fixed-width, json or xml",
+    );
+    expect(refusal({ ...record, destinationEndpoint: null })).toBe(
+      "Flow 7: it has no destination endpoint to deliver to.",
+    );
+    expect(refusal({ ...record, destinationEndpoint: "ERP orders" })).toContain(
+      'its destination endpoint "ERP orders" cannot name an endpoint of the connectors',
+    );
+    expect(refusal({ ...record, mappings: [] })).toBe("Flow 7: it has no mapping.");
+    expect(refusal({ ...record, syntax: "x12" })).toContain("the worker runs EDIFACT flows");
+    expect(refusal({ ...record, messageVersion: "96A" })).toContain('"96A" is not a directory');
+    expect(refusal({ ...outbound, settings: { format: outbound.settings["format"] } })).toContain(
+      "settings.envelope",
+    );
+    expect(refusal({ ...record, direction: "both" })).toBe("Flow 7: its direction is both.");
+    expect(refusal({ ...record, enabled: false })).toBe(
+      "Flow 7: it is disabled: enable it, then replay the message.",
+    );
+    expect(
+      refusal({
+        ...record,
+        mappings: [{ ...(record.mappings[0] as StoredVersion), document: null as never }],
+      }),
+    ).toBe('Flow 7: mapping "mapping 1" version 3 has no document.');
+    const envelope = outbound.settings["envelope"] as Record<string, unknown>;
+    expect(
+      refusal({
+        ...outbound,
+        settings: { ...outbound.settings, envelope: { ...envelope, sender: {} } },
+      }),
+    ).toContain("sender and recipient with their id");
+    expect(
+      refusal({
+        ...outbound,
+        settings: { ...outbound.settings, envelope: { ...envelope, lineBreak: 5 } },
+      }),
+    ).toBe("Flow 7: settings.envelope.lineBreak is lf, crlf or none.");
+  });
+
+  it("runs no draft in production: the promotion froze its versions", async () => {
+    const record = await example("orders-to-csv", {
+      environment: "production",
+      isProduction: true,
+    });
+    expect(() => flowOfRecord(record, [])).not.toThrow();
+    const draft = {
+      ...record,
+      mappings: record.mappings.map((m) => ({ ...m, status: "draft" as const })),
+    };
+    expect(refusal(draft)).toBe(
+      'Flow 7: mapping "mapping 1" version 3 is a draft, and production runs promoted versions only: promote the flow.',
+    );
+    // A retired version: never in the flow's chain, but a replay may run it.
+    const retired = {
+      ...record,
+      mappings: record.mappings.map((m) => ({ ...m, status: "retired" as const })),
+    };
+    expect(refusal(retired)).toBe(
+      'Flow 7: mapping "mapping 1" version 3 is retired, and production runs promoted versions only: promote the flow with a promoted version.',
+    );
+    expect(() => flowOfRecord(retired, [], ["40"])).not.toThrow();
+    // A draft runs in test.
+    expect(() =>
+      flowOfRecord({ ...draft, environment: "test", isProduction: false }, []),
+    ).not.toThrow();
+  });
+
+  it("refuses a replay whose chosen version does not exist", async () => {
+    const record = await example("orders-to-csv");
+    expect(refusal(record, ["40", "99"])).toBe(
+      "Flow 7: mapping version 99, chosen for this replay, does not exist.",
+    );
+    expect(() => flowOfRecord(record, [], ["40"])).not.toThrow();
+  });
+});
+
+describe("the stored flows of a worker", () => {
+  const client = { query: async () => ({ rows: [] }) };
+
+  async function counting(record?: FlowRecord) {
+    const base = record ?? (await example("orders-to-csv"));
+    const reads: (readonly string[] | undefined)[] = [];
+    let now = 0;
+    let onRead: (() => void) | undefined;
+    const flows = new StoredFlows([], {
+      maxAgeMs: 1_000,
+      maxEntries: 3,
+      now: () => now,
+      read: async (_client, id, chosen) => {
+        reads.push(chosen);
+        onRead?.();
+        return id === "404" ? undefined : { ...base, id };
+      },
+    });
+    return {
+      flows,
+      reads,
+      tick: (ms: number) => {
+        now += ms;
+      },
+      during: (callback: () => void) => {
+        onRead = callback;
+      },
+    };
+  }
+
+  it("reads a flow once, until the configuration changes", async () => {
+    const { flows, reads } = await counting();
+    expect((await flows.get("7", { client }))?.id).toBe("7");
+    await flows.get("7", { client });
+    expect(reads).toHaveLength(1);
+    flows.invalidate();
+    await flows.get("7", { client });
+    expect(reads).toHaveLength(2);
+  });
+
+  it("reads it again once it is older than maxAgeMs, for a change it did not hear of", async () => {
+    const { flows, reads, tick } = await counting();
+    await flows.get("7", { client });
+    tick(999);
+    await flows.get("7", { client });
+    expect(reads).toHaveLength(1);
+    tick(1);
+    await flows.get("7", { client });
+    expect(reads).toHaveLength(2);
+  });
+
+  it("does not keep a flow read while a change was committing", async () => {
+    const { flows, reads, during } = await counting();
+    during(() => flows.invalidate());
+    await flows.get("7", { client });
+    during(() => undefined);
+    await flows.get("7", { client });
+    expect(reads).toHaveLength(2);
+    await flows.get("7", { client });
+    expect(reads).toHaveLength(2);
+  });
+
+  it("keeps a replay's versions apart from the flow's", async () => {
+    const { flows, reads } = await counting();
+    await flows.get("7", { client });
+    const replay = await flows.get("7", { client, mappingVersionIds: ["40"] });
+    expect(replay?.mappings.map((m) => m.versionId)).toEqual(["40"]);
+    await flows.get("7", { client, mappingVersionIds: ["40"] });
+    expect(reads).toEqual([undefined, ["40"]]);
+  });
+
+  it("keeps what refused a flow, and a flow that does not exist, until the configuration changes", async () => {
+    const { flows, reads } = await counting(
+      await example("orders-to-csv", { destinationEndpoint: null }),
+    );
+    await expect(flows.get("7", { client })).rejects.toThrow(FlowNotConfigured);
+    await expect(flows.get("7", { client })).rejects.toThrow("no destination endpoint");
+    expect(await flows.get("404", { client })).toBeUndefined();
+    expect(await flows.get("404", { client })).toBeUndefined();
+    expect(reads).toHaveLength(2);
+  });
+
+  it("keeps at most maxEntries flows, forgetting the oldest", async () => {
+    const { flows, reads } = await counting();
+    for (const id of ["1", "2", "3", "4"]) await flows.get(id, { client });
+    expect(flows.size).toBe(3);
+    await flows.get("4", { client });
+    expect(reads).toHaveLength(4);
+    await flows.get("1", { client });
+    expect(reads).toHaveLength(5);
+  });
+
+  it("shares one read between the consumers that miss the same flow at once", async () => {
+    const { flows, reads } = await counting();
+    const flowsRead = await Promise.all([1, 2, 3].map(() => flows.get("7", { client })));
+    expect(flowsRead.map((flow) => flow?.id)).toEqual(["7", "7", "7"]);
+    expect(reads).toHaveLength(1);
+  });
+
+  it("fails what it cannot make of a record, rather than retrying it", async () => {
+    const record = await example("orders-to-csv");
+    const { flows } = await counting({ ...record, settings: null as never });
+    await expect(flows.get("7", { client })).rejects.toThrow(FlowNotConfigured);
+    await expect(flows.get("7", { client })).rejects.toThrow(/^Flow 7 cannot be read: /);
+  });
+
+  it("is read on the connection of a job only", async () => {
+    const { flows } = await counting();
+    await expect(flows.get("7")).rejects.toThrow("connection of a job");
   });
 });

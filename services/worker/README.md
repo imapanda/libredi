@@ -11,8 +11,6 @@ check and stops cleanly; with a database (below) it runs the pipeline of `src/pi
 | `LIBREDI_DATABASE_URL` | none | PostgreSQL with the schema of [`packages/db`](../../packages/db/README.md), as a login role member of `libredi_worker`. Without it the worker takes no job (its queues are in PostgreSQL) and says so; it only answers its health check |
 | `LIBREDI_TRANSLATOR_URL` | none | The translator service (#254). Without it, mappings run in the worker's process (`LocalTranslator`), with a warning |
 | `LIBREDI_ARCHIVE_DIR` | `/var/lib/libredi/archive` | The archive folder shared with the api and the connectors (the layout of #229 and of the Go connectors) |
-| `LIBREDI_FLOWS_DIR` | `/etc/libredi/flows` | One folder per flow, as `libredi convert` reads it (`flow.yaml`, its mappings and format), with a `deliver.yaml`: `endpoint` (the connectors' outbound endpoint) and, inbound, `acknowledgements.endpoint` |
-| `LIBREDI_FLOW_FOLDERS` | none | Database flow ids to flow folders: `1=orders-to-csv,2=csv-to-desadv`, until the api serves flows (#82) |
 | `LIBREDI_REGISTRIES_DIR` | none | The registries (JSON) of the EDIFACT directories the flows read and write |
 | `LIBREDI_WORKER_CONCURRENCY` | 4 | Jobs of the pipeline handled at the same time (ADR 12): as many consumers of `messages`, each with its own connection and heartbeat connection |
 | `LIBREDI_WORKER_BATCH` | 1 | Jobs each consumer reads at once; more than one leases jobs that wait behind the one in hand |
@@ -35,7 +33,8 @@ of `libredi_worker`: an ORDERS recorded as the api's intake records it goes to `
 `transport.deliver` whose archived CSV is the reference flow's, then to `delivered` on the
 connectors' `transport.result`, every transition recorded under the worker's login role; a message
 left `received` for two hours is alerted through the scheduler, the sweep and a `transport.deliver`
-to the alert's endpoint; and the worker stops cleanly. `src/runtime/alerts.test.ts` checks the
+to the alert's endpoint; a new mapping version runs at the next message without a restart;
+production refuses a draft; and the worker stops cleanly. `src/runtime/alerts.test.ts` checks the
 settings file, and the sweep on PostgreSQL: each alert once per channel with three replicas sweeping
 at once, sent again 5 minutes after the connectors could not deliver it, and given up after its
 sixth attempt.
@@ -98,6 +97,33 @@ delivered one goes 30 days after its retention; a file another environment's mes
 stays; bytes recorded again cancel their removal, and are refused while it runs; a legal hold set
 and lifted gives two audit entries; a full job sends a follow-up; production refuses less than a
 year. `src/pipeline/archive-guard.test.ts` checks the guard of a job's files.
+
+## The flows it runs
+
+The worker runs the flows the api stores (#452), never files: the flow of each message in its
+environment, read through `api.worker_flow` (migration `0020`) on the connection of the job, with
+its mapping versions in order and the names of its endpoints. What the columns of a flow do not
+say is in its `settings` ([contracts/flow](../../contracts/flow/README.md#in-the-database)): the
+ERP format, the envelope of an outbound flow, the endpoint of the CONTRLs. The ERP files go to its
+destination endpoint.
+
+| Rule | Why |
+| --- | --- |
+| A message runs the flow's mapping versions as they are when each step runs; the move to `mapped` and the output record their ids | The history says which versions produced the output |
+| A replay runs the versions recorded on it when it was replayed (`replay_mapping_version_ids`), not those of the flow | An operator who replays with a fixed version gets that version |
+| Production runs promoted versions only: a flow whose chain holds a draft or a retired version fails its messages; a replay may run a retired version it was given | Only a promotion, after the fixtures pass, freezes versions for production; a version is retired, not deleted, to be replayed with |
+| A flow that cannot run fails the message with `FLOW_NOT_CONFIGURED` and the reason, from the step it was at | A configuration error is visible in the console, and fixed by a person; no dead letter |
+| Flows are kept in memory, and forgotten when the configuration changes | A trigger notifies `libredi_configuration` on each change (migration `0020`); each worker listens on a connection of its own. A flow is read again once it is a minute old in any case: a notification lost while the listener reconnected, or data a restore loaded, take effect within a minute |
+
+**Behind a connection pooler in transaction mode** (PgBouncer with `pool_mode = transaction`, the
+poolers of some managed databases), `LISTEN` gets nothing: the session that listens is not kept.
+The worker then hears of no change, and runs a changed flow once what it keeps of it is a minute
+old. Point `LIBREDI_DATABASE_URL` at PostgreSQL itself, or at a pooler in session mode, for a
+promotion to take effect at once; the pgmq wake-ups of the queues need it too.
+
+`LIBREDI_FLOWS_DIR` and `LIBREDI_FLOW_FOLDERS`, which earlier versions read, are ignored, with a
+warning at start: import those folders with `libredi flow import`
+([upgrades](../../docs/upgrades.md)).
 
 ## The pipeline of an inbound message
 
