@@ -263,6 +263,22 @@ docker compose exec postgres psql -U libredi -d libredi -c "SELECT jsonb_pretty(
 changed, a folder that does not exist). Sending the job again before that only fills the queue
 again.
 
+**A job that breaks its schema** goes to the dead-letter queue at once, never tried and never
+acted on (#401): every consumer checks the job it reads against the JSON Schemas of
+`contracts/jobs` (the envelope, then the payload of its type and version) before anything else.
+The reason says where and which rule, never a value of the job:
+
+| Consumer | Reason |
+| --- | --- |
+| connectors (`connectors_deliver`) | `invalid transport.deliver job: the payload is not valid: /payload/fileName: pattern` |
+| worker (`messages`, `worker_events`) | `InvalidJobError: the job envelope is not valid: /messageId must match format "uuid"` |
+
+Such a job was written by something other than the service that owns the queue, or by an older
+or newer release: find the sender before anything else, and do not send the letter again as it
+is. The connectors send the worker no result for a job whose envelope breaks its schema (its
+message id cannot be trusted); for a valid envelope with a payload that does not, the message
+goes to `failed` with the code `INVALID_JOB`.
+
 > **The state of the message follows a delivery sent again.** When a delivery fails for good,
 > the connectors report it and the worker moves the message to `failed`. Once the cause is fixed,
 > send the letter again, below: when the connectors deliver the file, the worker moves the message
@@ -289,8 +305,9 @@ docker compose exec postgres psql -U libredi -d libredi -v ON_ERROR_STOP=1 -c "B
 
 What a delivery sent twice does depends on the endpoint:
 
-- **A webhook**: the message id is the idempotency key of the call, so an ERP that checks it
-  imports the file once.
+- **A webhook**: the call carries a key of the delivery as `Idempotency-Key` (the SHA-256 of the
+  message id, the endpoint, the file name and the file's SHA-256), so an ERP that checks it
+  imports the file once. Two files of one message have two keys.
 - **A drop folder or an SFTP server**: there is no key. The connector compares by SHA-256: a file
   already there with the same content counts as delivered, and a different file under the same
   name is refused (`CONFLICT`) rather than overwritten.
@@ -316,6 +333,18 @@ segment and what to do (#335); the codes and what to do are in
    delivered or acknowledged message can be replayed, not one still in progress. In production,
    only promoted mapping versions can be chosen. A request repeated with the same Idempotency-Key
    gives back the same replay.
+
+   **Which versions a replay runs** (#452): exactly those recorded on it when it was replayed
+   (`replay_mapping_version_ids`), whatever the flow chains by the time it runs, a retired version
+   included (a version is retired, not deleted, to be replayed); the move to
+   `mapped` and the output record them, and the console shows them. The rest of the flow (its ERP
+   format, envelope and endpoints) is the flow as it is when the replay runs. A message that is not
+   a replay runs the versions its flow chains when each step runs.
+
+A message failed with **`FLOW_NOT_CONFIGURED`** found its flow unable to run: no flow, a mapping
+version missing, no ERP format or destination endpoint, a draft in production. The message says
+which. Fix the flow (import it again in test, then promote it), then replay the message: retrying
+the job would find the same flow.
 
 ## Backups and restore
 

@@ -110,6 +110,9 @@ the whole chain with fictitious data, about twelve minutes, too long for each pu
   folder, and its message is `delivered`.
 - **#115**: a despatch CSV from the ERP becomes a DESADV in the partner's folder, and the partner's
   CONTRL moves it to `acknowledged`.
+- **#452**: the two flows are created through the api; the flow of orders is promoted to
+  production, which runs its promoted mapping version only while test runs a new draft, and the
+  new version once it is promoted too (`e2e/promotion.sh`).
 - **The restore drill** (`E2E_DRILL`, on unless unticked by hand): an encrypted, signed backup,
   every volume destroyed, a restore, the same data row for row and the same archive byte for byte,
   then a new order and despatch through the restored stack ([backup](backup.md#the-restore-drill)).
