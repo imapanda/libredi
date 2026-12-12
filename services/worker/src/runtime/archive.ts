@@ -9,5 +9,6 @@ export async function folderArchive(root: string): Promise<Archive> {
       return (await archive.put(bytes)).sha256;
     },
     get: (sha256) => archive.get(sha256),
+    has: (sha256) => archive.has(sha256),
   };
 }
