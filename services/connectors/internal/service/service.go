@@ -214,7 +214,8 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 		if err != nil {
 			return nil, fmt.Errorf("sftpGateway: %w", err)
 		}
-		gatewayIntake := &sftpgateway.APIIntake{Client: in, Partners: g.Partners, Environment: cfg.GatewayEnvironment}
+		gatewayIntake := &sftpgateway.APIIntake{Client: in, Endpoints: g.Endpoints, Partners: g.Partners,
+			Environment: cfg.GatewayEnvironment}
 		s.hook = &sftpgateway.Hook{
 			Intake:   gatewayIntake,
 			Archive:  s.archive,

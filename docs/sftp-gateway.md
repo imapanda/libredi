@@ -5,9 +5,9 @@ server is [SFTPGo](https://github.com/drakkan/sftpgo), run as an unmodified cont
 ([ADR 3](adr/0003-reuse-before-build.md)): Libredi writes no SFTP server code. This page
 records the design of the `sftp-gateway` service and the licence terms that come with it.
 
-Status: the Compose service and its database exist, behind the `sftp` profile (below).
-The upload hook (#105) lands with the api intake. The configuration names below were
-checked against SFTPGo v2.7.6.
+Status: the Compose service and its database exist, behind the `sftp` profile (below), and the
+connectors serve its upload hook (#105, below). The configuration names below were checked
+against SFTPGo v2.7.6.
 
 Outbound transfers to a partner's own SFTP server are not the gateway's job: the
 `connectors` service pushes and polls those (`services/connectors/internal/remote`).
@@ -87,10 +87,15 @@ handshake on 127.0.0.1 and its tables in the `sftpgo` database.
 
 ## Users, folders and storage
 
-- **One SFTPGo user per partner endpoint, and one for the ERP**, each with an `in/` folder
-  (files to Libredi) and an `out/` folder (files from Libredi). Partners log in with a
-  public key, or a password when they cannot; passwords and keys never live in the
-  repository.
+- **One SFTPGo user per partner, and one for the ERP**, each with an `in/` folder (files to
+  Libredi) and an `out/` folder (files from Libredi). Partners log in with a public key, or a
+  password when they cannot; passwords and keys never live in the repository.
+- **One api endpoint per SFTPGo user** (#546): the connectors' `sftpGateway.endpoints` maps
+  each user to the endpoint its uploads are recorded through (`sftp-gateway` for a user it does
+  not name). The api takes the direction and the partner of a file from its endpoint: a
+  partner's endpoint makes inbound files of that partner, the ERP's (no partner) outbound files.
+  So two partners never share an endpoint, and the ERP's uploads are never taken for a
+  partner's. Each environment has its endpoints: `sftpGateway.environments` says a user's.
 - **Storage shared by every replica**: SFTPGo's S3 backend (the same bucket family as the
   archive, under its own prefix) or a shared volume. A replica keeps nothing on its local
   disk.
@@ -209,7 +214,8 @@ API key of the user scope bound to no user:
    }
    ```
 
-The users are those of `partners`, plus `users`. The key can act as any user that allows it:
+The users are those of `endpoints`, `partners` and `environments`, plus `users`. The key can act
+as any user that allows it:
 keep it with the connectors' secrets, and give the option only to the users of the gateway.
 
 The hook talks to the api's intake through the `Intake` interface; `APIIntake`, its HTTP

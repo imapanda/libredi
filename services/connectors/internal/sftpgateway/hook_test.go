@@ -201,3 +201,32 @@ func TestAPIIntakeClassifiesAnswers(t *testing.T) {
 		}
 	}
 }
+
+// #546: each SFTPGo user's uploads are recorded through its own endpoint in the api, whose
+// partner and direction the api takes: two partners and the ERP, side by side. A user the
+// gateway maps to none goes through sftp-gateway, as before.
+func TestEachUserUploadsThroughItsOwnEndpoint(t *testing.T) {
+	store := &archive.Memory{}
+	fake := &fakeAPI{archive: store, byKey: map[string]string{}}
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+	hook := &Hook{Username: "sftpgo", Password: []byte("hook-secret"), Archive: store,
+		Intake: &APIIntake{Client: newIntakeClient(t, srv.URL, "test-token"),
+			Endpoints: map[string]string{"acme": "acme-sftp", "globex": "globex-sftp", "erp": "erp-sftp"}}}
+	want := map[string]string{"acme": "acme-sftp", "globex": "globex-sftp", "erp": "erp-sftp", "other": DefaultEndpoint}
+	for user := range want {
+		body, ct := form(t, user, "/in/"+user+".edi", "UNH+1+ORDERS'"+user)
+		if w := post(t, hook, "sftpgo", "hook-secret", body, ct); w.Code != http.StatusOK {
+			t.Fatalf("%s: status %d: %s", user, w.Code, w.Body)
+		}
+	}
+	if len(fake.requests) != len(want) {
+		t.Fatalf("%d files recorded, want %d", len(fake.requests), len(want))
+	}
+	for _, r := range fake.requests {
+		user, _, _ := strings.Cut(*r.RemoteName, ":")
+		if r.EndpointId == nil || *r.EndpointId != want[user] {
+			t.Errorf("%s's upload went through %v, want %s", user, r.EndpointId, want[user])
+		}
+	}
+}

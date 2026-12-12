@@ -142,6 +142,15 @@ INSERT INTO api.endpoints (environment_id, partner_id, name, kind) VALUES
 -- The interchanges of the partner are numbered IC000901, IC000902...: the reference flow's.
 INSERT INTO api.reference_counters (environment_id, partner_id, kind, next_value, prefix, width)
   VALUES (1, 1, 'interchange', 901, 'IC', 6);
+-- #546: a second partner and the ERP upload over SFTP too, each through an endpoint of its own.
+INSERT INTO api.partners (environment_id, name) VALUES (1, 'Second Retail');
+INSERT INTO api.endpoints (environment_id, partner_id, name, kind) VALUES
+  (1, 2, 'globex-sftp', 'sftp-folder'),
+  (1, NULL, 'erp-sftp', 'sftp-folder');
+-- The api names the partners, endpoints, mappings and flows it creates from one sequence, set
+-- past the ids of the time of the migration (0014): past these rows too.
+SELECT setval('api.configuration_ids', greatest(
+  (SELECT max(id) FROM api.partners), (SELECT max(id) FROM api.endpoints), 1)) \gset
 SQL
 
 compose up --detach --wait sftp-gateway
@@ -156,11 +165,14 @@ sftpgo_post() {
   curl --silent --show-error --fail --header "Authorization: Bearer $token" \
     --header 'Content-Type: application/json' --data-binary @- "$sftpgo/$1" >/dev/null
 }
-PUBLIC_KEY=$(cat "$work/partner.key.pub") node -e "
-  console.log(JSON.stringify({ username: 'retail', status: 1, home_dir: '/srv/sftpgo/retail',
-    public_keys: [process.env.PUBLIC_KEY], permissions: { '/': ['*'] },
-    filters: { allow_api_key_auth: true } }));
-" | sftpgo_post users
+# The second partner's and the ERP's users (#546), with the same key of this run.
+for sftp_user in retail globex erp; do
+  SFTP_USER=$sftp_user PUBLIC_KEY=$(cat "$work/partner.key.pub") node -e "
+    console.log(JSON.stringify({ username: process.env.SFTP_USER, status: 1,
+      home_dir: '/srv/sftpgo/' + process.env.SFTP_USER, public_keys: [process.env.PUBLIC_KEY],
+      permissions: { '/': ['*'] }, filters: { allow_api_key_auth: true } }));
+  " | sftpgo_post users
+done
 HOOK_PASSWORD="$E2E_HOOK_PASSWORD" node -e "
   const rule = JSON.parse(require('node:fs').readFileSync('infra/sftpgo/upload-rule.json', 'utf8'));
   rule.event_actions[0].options.http_config.password.payload = process.env.HOOK_PASSWORD;
@@ -298,6 +310,31 @@ recorded=$(query "SELECT count(*) FROM api.messages m JOIN api.endpoints e ON e.
 compose logs --no-color connectors | grep -q 'an upload was left in the in folder' ||
   { echo "The connectors did not report the upload left in in/" >&2; exit 1; }
 echo "OK: #421, an upload whose hook call failed is recorded by the sweeper, moved to in/.processed, and reported."
+
+echo
+echo "#546: a second partner and the ERP upload over SFTP, each as its own user..."
+user_sftp() {
+  sftp -q -b - -i "$work/partner.key" -P "$LIBREDI_SFTP_PORT" -o StrictHostKeyChecking=no \
+    -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "$1@127.0.0.1"
+}
+sed -e 's/IC000101/IC054601/g' -e 's/PO-0100/PO-0546/' examples/flows/orders-to-csv/fixtures/po-0100.edi >"$work/po-0546.edi"
+printf '%s\n' '-mkdir in' "put $work/po-0546.edi in/po-0546.edi" | user_sftp globex
+printf '%s\n' '-mkdir in' 'put examples/flows/csv-to-desadv/fixtures/des-0001.csv in/despatch-0546.csv' | user_sftp erp
+recorded() {
+  query "SELECT e.name || ' ' || coalesce(m.partner_id::text, '-') || ' ' || m.direction FROM api.messages m
+    JOIN api.endpoints e ON e.id = m.endpoint_id WHERE m.file_name LIKE '%$1'"
+}
+tries=0
+until [ -n "$(recorded po-0546.edi)" ] && [ -n "$(recorded despatch-0546.csv)" ]; do
+  tries=$((tries + 1))
+  [ "$tries" -lt 60 ] || { echo "The uploads of globex and erp were not recorded" >&2; query "SELECT file_name, endpoint_id, partner_id, direction FROM api.messages"; exit 1; }
+  sleep 1
+done
+[ "$(recorded po-0546.edi)" = "globex-sftp 2 inbound" ] || { echo "globex's upload: $(recorded po-0546.edi)" >&2; exit 1; }
+[ "$(recorded despatch-0546.csv)" = "erp-sftp - outbound" ] || { echo "the ERP's upload: $(recorded despatch-0546.csv)" >&2; exit 1; }
+[ "$(recorded po-0100.edi)" = "sftp-gateway 1 inbound" ] || { echo "retail's upload: $(recorded po-0100.edi)" >&2; exit 1; }
+echo "Recorded: retail's through sftp-gateway (partner 1), globex's through globex-sftp (partner 2), the ERP's through erp-sftp, outbound."
+echo "OK: #546, two partners and the ERP upload over SFTP, each through its own endpoint, with its own partner and direction."
 
 if [ "${E2E_MEASURE:-}" != "" ]; then
   echo
