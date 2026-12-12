@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 )
 
 func TestFilesystemLayoutMatchesTheTypeScriptBackend(t *testing.T) {
@@ -81,5 +82,20 @@ func TestFilesystemErrors(t *testing.T) {
 	}
 	if left, _ := os.ReadDir(filepath.Join(a.Root, "tmp")); len(left) != 0 {
 		t.Fatalf("temporary files left: %v", left)
+	}
+}
+
+// A failure to store is the archive's (ErrUnavailable); a failure to read is the source's.
+func TestPutTellsTheArchivesFailuresFromTheSources(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "not-a-folder")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := (&Filesystem{Root: file}).Put(t.Context(), strings.NewReader("UNB'")); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("an archive that cannot write: %v", err)
+	}
+	cut := io.MultiReader(strings.NewReader("UNB'"), iotest.ErrReader(errors.New("connection reset")))
+	if _, _, err := (&Filesystem{Root: t.TempDir()}).Put(t.Context(), cut); err == nil || errors.Is(err, ErrUnavailable) {
+		t.Fatalf("a source that fails: %v", err)
 	}
 }
