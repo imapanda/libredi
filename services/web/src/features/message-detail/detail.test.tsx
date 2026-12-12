@@ -59,6 +59,7 @@ async function open(direction: "inbound" | "outbound" = "inbound") {
         component: "worker",
         flowId: "7",
         mappingVersions: [],
+        mappings: [],
         error: null,
       },
       {
@@ -68,6 +69,7 @@ async function open(direction: "inbound" | "outbound" = "inbound") {
         component: "worker",
         flowId: "7",
         mappingVersions: ["orders-in@2"],
+        mappings: [],
         error: { code: "UNKNOWN_CODE", message: "Code 999 is not in the code list (and 1 more)" },
       },
     ],
@@ -85,6 +87,7 @@ async function open(direction: "inbound" | "outbound" = "inbound") {
       {
         version: 1,
         createdAt: "2030-10-15T08:00:03.000Z",
+        mappings: [],
         files: [
           {
             fileName: "orders-1.csv",
