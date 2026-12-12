@@ -34,7 +34,7 @@ const maxAnswer = 1 << 20
 type Options struct {
 	URL         string           // the api, for example "http://api:8080"
 	Token       string           // API token of an operator, sent as a bearer token
-	Environment string           // environment key the messages belong to
+	Environment string           // environment of the messages, unless a File names its own
 	HTTPClient  *http.Client     // nil means a client with a 60 s timeout
 	Now         func() time.Time // nil means time.Now
 }
@@ -47,6 +47,8 @@ type File struct {
 	EndpointID     string // the endpoint it came through
 	RemoteName     string // its name where the connector found it
 	PartnerID      string // when the connector knows it; empty means not sent
+	// Environment is the environment of the endpoint (#437); the client's when empty.
+	Environment string
 }
 
 // ErrNoMessageID means the api answered 200 or 201 without a message in its body. Recording
@@ -110,8 +112,12 @@ func New(o Options) (*Client, error) {
 // *StatusError (the api refused: see Permanent), ErrNoMessageID, or a transport error, which
 // is worth retrying.
 func (c *Client) Record(ctx context.Context, f File) (string, error) {
+	environment := f.Environment
+	if environment == "" {
+		environment = c.environment
+	}
 	file := api.ArchivedFile{
-		Environment: c.environment, ArchiveSha256: string(f.Ref), Size: int(f.Size),
+		Environment: environment, ArchiveSha256: string(f.Ref), Size: int(f.Size),
 		ReceivedAt: c.now().UTC(), IdempotencyKey: f.IdempotencyKey,
 		EndpointId: &f.EndpointID, RemoteName: &f.RemoteName,
 	}
