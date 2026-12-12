@@ -15,7 +15,11 @@
 #       points the other tags (edge; X.Y, X and latest) to that index, once it is signed and
 #       attested, and checks that each of them is that very index.
 #
-# Needs docker (with Buildx) and jq.
+# Needs docker (with Buildx) and jq. GitHub Container Registry does not always serve a manifest
+# right after it was pushed (#463): every call to the registry is tried again, PUBLISH_TRIES times
+# (6) with a growing wait (PUBLISH_RETRY_DELAY seconds, 3, then twice, three times...: 45 s in all),
+# before the job fails. `imagetools create` with the same sources is idempotent. Tested by
+# test-publish-image.sh.
 set -eu
 
 usage() {
@@ -46,12 +50,47 @@ is_digest() {
   esac
 }
 
-# The digest of what a reference points to, computed from the manifest the registry serves.
-digest_of() {
-  docker buildx imagetools inspect "$1" --raw > "$work/manifest"
+# Runs a command again until it passes, with a growing wait, or fails after the last try.
+retry() {
+  try=1
+  until "$@"; do
+    if [ "$try" -ge "${PUBLISH_TRIES:-6}" ]; then
+      echo "publish-image: $* failed $try times" >&2
+      return 1
+    fi
+    pause=$((try * ${PUBLISH_RETRY_DELAY:-3}))
+    echo "publish-image: $* failed (try $try), again in $pause s" >&2
+    sleep "$pause"
+    try=$((try + 1))
+  done
+}
+
+# A call to the registry, which may not hang longer than 2 minutes, retries and all within the job.
+registry() { timeout 120 docker buildx imagetools "$@"; }
+# Each read writes its whole output again, so that a failed try leaves nothing behind.
+read_raw() { registry inspect "$1" --raw >"${2:-$work/manifest}"; }
+read_image() { registry inspect "$1" --format '{{ json .Image }}' >"$work/image.json"; }
+read_sbom() {
+  registry inspect "$1" --format "{{ json (index .SBOM \"linux/$2\").SPDX }}" >"$3"
+}
+# The digest of the single linux/<arch> image of an index file.
+platform_of() {
+  jq -r --arg a "$2" '[.manifests[] | select(.platform.os == "linux"
+    and .platform.architecture == $a)] | if length == 1 then .[0].digest else empty end' "$1"
+}
+
+# The digest of the manifest read last, as the registry serves it.
+read_digest() {
   sum=$( (sha256sum "$work/manifest" 2>/dev/null || shasum -a 256 "$work/manifest") | cut -d ' ' -f 1)
   echo "sha256:$sum"
 }
+# The digest of what a reference points to.
+digest_of() {
+  retry read_raw "$1"
+  read_digest
+}
+# Whether a reference points to a digest: false while the registry still serves the one before.
+points_to() { read_raw "$1" && [ "$(read_digest)" = "$2" ]; }
 
 tags=$("$here/image-tags.sh")
 first=$(printf '%s\n' "$tags" | head -n 1)
@@ -67,9 +106,13 @@ case "$mode" in
     }
     amd64=$(pushed amd64)
     arm64=$(pushed arm64)
+    # The image of each architecture, in the index that build-image.sh pushed for it: the index
+    # read back below must hold these very images before it is signed.
+    retry read_raw "$amd64" "$work/pushed-amd64.json"
+    retry read_raw "$arm64" "$work/pushed-arm64.json"
 
     # The labels of the image (one Dockerfile, the same on both architectures), as annotations.
-    docker buildx imagetools inspect "$amd64" --format '{{ json .Image }}' > "$work/image.json"
+    retry read_image "$amd64"
     jq -e 'if has("config") then . else ([.[]] | first) end | .config.Labels // {}' \
       "$work/image.json" > "$work/labels.json"
     set --
@@ -81,23 +124,24 @@ case "$mode" in
     if [ -n "${GITHUB_SHA:-}" ]; then
       set -- "$@" --annotation "index:org.opencontainers.image.revision=$GITHUB_SHA"
     fi
-    docker buildx imagetools create "$@" --tag "$repository:$first" "$amd64" "$arm64"
+    retry registry create "$@" --tag "$repository:$first" "$amd64" "$arm64"
 
     digest=$(digest_of "$repository:$first")
     echo "digest=$digest" >> "$output"
     for arch in amd64 arm64; do
-      platform=$(jq -r --arg a "$arch" '[.manifests[] | select(.platform.os == "linux"
-        and .platform.architecture == $a)] | if length == 1 then .[0].digest else empty end' \
-        "$work/manifest")
+      platform=$(platform_of "$work/manifest" "$arch")
       is_digest "$platform" || {
         echo "publish-image: no single linux/$arch image in $repository@$digest" >&2
         exit 1
       }
+      if [ "$platform" != "$(platform_of "$work/pushed-$arch.json" "$arch")" ]; then
+        echo "publish-image: $repository:$first does not hold the linux/$arch image just built" >&2
+        exit 1
+      fi
       echo "digest-$arch=$platform" >> "$output"
       # The SBOM that BuildKit attached to that architecture, for its SBOM attestation.
       sbom="$sboms/sbom-$arch.spdx.json"
-      docker buildx imagetools inspect "$repository@$digest" \
-        --format "{{ json (index .SBOM \"linux/$arch\").SPDX }}" > "$sbom"
+      retry read_sbom "$repository@$digest" "$arch" "$sbom"
       jq -e '.spdxVersion' "$sbom" > /dev/null || {
         echo "publish-image: no SPDX document for linux/$arch in $repository@$digest" >&2
         exit 1
@@ -109,14 +153,14 @@ case "$mode" in
   tags)
     digest=$3
     is_digest "$digest" || usage
-    if [ "$(digest_of "$repository:$first")" != "$digest" ]; then
+    if ! retry points_to "$repository:$first" "$digest"; then
       echo "publish-image: $repository:$first is no longer $digest" >&2
       exit 1
     fi
     for tag in $tags; do
       [ "$tag" != "$first" ] || continue
-      docker buildx imagetools create --tag "$repository:$tag" "$repository@$digest"
-      if [ "$(digest_of "$repository:$tag")" != "$digest" ]; then
+      retry registry create --tag "$repository:$tag" "$repository@$digest"
+      if ! retry points_to "$repository:$tag" "$digest"; then
         echo "publish-image: $repository:$tag does not point to $digest" >&2
         exit 1
       fi

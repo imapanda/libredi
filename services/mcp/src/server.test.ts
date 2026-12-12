@@ -69,6 +69,35 @@ const api = (async (input: string | URL | Request, init?: RequestInit) => {
       nextCursor: matching.length > limit ? (items.at(-1)?.id ?? null) : null,
     });
   }
+  const history = /^\/messages\/([^/]+)\/history$/.exec(path);
+  if (history !== null) {
+    const found = messages.find((m) => m.id === history[1]);
+    if (found === undefined)
+      return json(404, { type: "about:blank", title: "Not Found", status: 404 });
+    if (found === messages[2])
+      return json(503, { type: "about:blank", title: "Service Unavailable", status: 503 });
+    const v3 = { versionId: "57", mappingId: "12", name: "orders-in", version: 3 };
+    const failed = found.state === "failed";
+    return json(200, {
+      error: failed
+        ? {
+            code: "MISSING_SEGMENT",
+            message: "Segment BGM is missing.",
+            issues: [{ code: "MISSING_SEGMENT", found: "DTM" }],
+            issueCount: 1,
+          }
+        : null,
+      transitions: [],
+      transitionsTruncated: false,
+      documents: [],
+      outputs: [],
+      replays: [],
+      processedWith: failed
+        ? null
+        : { flow: { id: "7", name: "Distributor orders" }, mappings: [v3], at: stamp },
+      replayedWith: null,
+    });
+  }
   if (path.startsWith("/messages/")) {
     const found = messages.find((m) => m.id === path.slice("/messages/".length));
     return found === undefined
@@ -349,6 +378,37 @@ describe("the mcp service over HTTP", () => {
     const { client } = await connect();
     const found = await call(client, "get_message", { id: messages[1]?.id });
     expect(found.text).toContain("orders-149.edi");
+    /** The JSON between the markers of untrusted content. */
+    const body = (text: string) =>
+      JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1)) as Record<
+        string,
+        unknown
+      >;
+    // The flow and the mapping versions that mapped it (#452).
+    expect(body(found.text)).toMatchObject({
+      fileName: "orders-149.edi",
+      error: null,
+      processedWith: {
+        flow: { id: "7", name: "Distributor orders" },
+        mappings: [{ versionId: "57", mappingId: "12", name: "orders-in", version: 3 }],
+      },
+      replayedWith: null,
+      replays: [],
+    });
+    // A failed one says why, without the issues, which quote the file.
+    const failed = body(
+      (await call(client, "get_message", { id: messages.find((m) => m.state === "failed")?.id }))
+        .text,
+    );
+    expect(failed["error"]).toEqual({
+      code: "MISSING_SEGMENT",
+      message: "Segment BGM is missing.",
+      issueCount: 1,
+    });
+    expect(failed["processedWith"]).toBeNull();
+    // A history that cannot be read now leaves the message.
+    const alone = body((await call(client, "get_message", { id: messages[2]?.id })).text);
+    expect(alone).toMatchObject({ id: messages[2]?.id, history: "not available now" });
     const missing = await call(client, "get_message", { id: "nope" });
     expect(missing).toMatchObject({ isError: true });
     expect(missing.text).toMatch(/^There is no such item\./);
