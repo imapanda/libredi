@@ -11,7 +11,7 @@ Grafana dashboards and Prometheus alerts for a running Libredi, on the metrics t
 | [`alertmanager.example.yml`](../infra/observability/alertmanager/alertmanager.example.yml) | The receivers of Alertmanager, copied to the configuration folder by `scripts/init-env.sh` ([monitoring](monitoring.md)) |
 | [`alerts.test.yml`](../infra/observability/prometheus/alerts.test.yml) | Unit tests of the alerts on services, messages, jobs, in-app alerts, Alertmanager, storage and backups (`promtool test rules`) |
 | [`libredi-services.json`](../infra/observability/grafana/libredi-services.json) | Replicas up, requests per second, server errors, latency, requests in flight, CPU, memory, heap, event loop lag and spans, by service |
-| [`libredi-messages.json`](../infra/observability/grafana/libredi-messages.json) | Queues (depth, oldest job, wait, outcome and duration of jobs) and, once exposed, messages, translation and transports |
+| [`libredi-messages.json`](../infra/observability/grafana/libredi-messages.json) | Messages (failed, in progress, the oldest in a step, acknowledgements awaited and the oldest of them), queues (depth, oldest job, wait, outcome and duration of jobs), alerts (in-app alerts sent and failed, the last sweep, sends that did not leave, Alertmanager's included) and, once exposed, translation and transports |
 | [`libredi-host.json`](../infra/observability/grafana/libredi-host.json) | Storage (volumes, files, disks of the machine), backups (age of the last one and of its check), PostgreSQL (connections, longest transaction, transaction ids, WAL, replication slots, sizes, deadlocks) and the jobs of every pgmq queue |
 
 ## Use
@@ -74,6 +74,17 @@ acknowledged), told to Prometheus as well: they reach the operator through Alert
 worker or the connectors, which send the in-app alerts, are down. Without `METRICS_PORT` on the api,
 none of them is counted, and the alerts that read them stay silent.
 
+From the worker, about the in-app alerts it sends (#457):
+
+| Metric | Labels | Panels |
+| --- | --- | --- |
+| `libredi_alert_sweep_timestamp_seconds` | `environment` | Since the last alert sweep; alert past 10 minutes |
+| `libredi_alerts_total` | `environment`, `outcome` (`sent`, `failed`) | In-app alerts per hour |
+| `libredi_alert_deliveries_failed_total` | | Alerts that did not leave; alert on any |
+
+And from Alertmanager itself, scraped by the job `alertmanager`: `alertmanager_notifications_failed_total`
+(`integration`), for the panel of sends that did not leave and `LibrediAlertmanagerNotifyFailing`.
+
 Each count reads the whole of `api.messages` (no index has `state`, on purpose): cheap at the
 pilot's volumes, every minute and per replica of the api; watch its time past a few million
 messages.
@@ -95,9 +106,11 @@ The same rules as for the metrics of `service-kit`: no partner, message, file or
 ## Checks
 
 `scripts/check-observability.sh` runs `promtool check rules` on `alerts.yml`, `promtool test rules`
-on `alerts.test.yml` and `promtool check config` on `prometheus.yml`: the syntax, the PromQL of
-every alert and the templates of their annotations, and when the alerts on storage and backups
-fire. It downloads promtool from the release of Prometheus, at a pinned version and checksum,
+on `alerts.test.yml`, `promtool check config` on `prometheus.yml`, and `promtool check rules` on
+the queries of the Grafana dashboards, which it writes as recording rules of a file of its own:
+the syntax, the PromQL of every alert and every panel, the templates of the annotations, and
+when the alerts fire. With `amtool`, it checks the example configuration of Alertmanager and its
+routes. It downloads promtool from the release of Prometheus, at a pinned version and checksum,
 and needs no Docker. CI runs it when `infra/observability` or the script changes.
 
 `packages/contracts/src/observability-metrics.test.ts`, in `pnpm verify`, checks that every metric
@@ -107,7 +120,9 @@ or written by a script of `scripts/`. A rule over a series that nothing writes n
 the metrics of the table "Proposed" above, and a metric of that table that a service exports
 fails the test until it moves to the tables of live metrics.
 
-Not checked yet: the PromQL of the dashboards beyond their metric names (promtool does not read
-Grafana files), the import into a real Grafana, and the alerts of the services against real
+`packages/contracts/src/runbook.test.ts` checks that every alert links its entry of the
+[runbook](runbook.md) (`runbook_url`).
+
+Not checked yet: the import into a real Grafana, and the alerts of the services against real
 series. The stack has no
 Prometheus or Grafana add-on; running them is a choice of the deployment.

@@ -98,6 +98,28 @@ else
 fi
 
 "$promtool" check rules "$rules"
+# The queries of the Grafana dashboards, as recording rules of a file of their own: promtool checks
+# their PromQL as it checks the rules. The variable $environment of the dashboards becomes `.+`.
+dashboards=$(mktemp)
+trap 'rm -f "$dashboards"' EXIT
+# shellcheck disable=SC2016 # $environment is the variable of the dashboards, not of the shell
+{
+  echo "groups:"
+  echo "  - name: dashboards"
+  echo "    rules:"
+  n=0
+  sed -n 's/^[[:space:]]*"expr": "\(.*\)",\{0,1\}$/\1/p' "$root"/infra/observability/grafana/*.json |
+    sed -e 's/\\"/"/g' -e 's/\\\\/\\/g' -e 's/\$environment/.+/g' |
+    while IFS= read -r query; do
+      n=$((n + 1))
+      echo "      - record: libredi_dashboard_query_$n"
+      echo "        expr: |-"
+      echo "          $query"
+    done
+} >"$dashboards"
+grep -q 'libredi_dashboard_query_1$' "$dashboards" || { echo "check-observability: no query found in the dashboards" >&2; exit 1; }
+echo "The queries of the dashboards:"
+"$promtool" check rules "$dashboards"
 "$promtool" test rules "$tests"
 # Also loads and checks the rule files that the configuration names.
 "$promtool" check config "$config"
