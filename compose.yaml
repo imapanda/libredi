@@ -88,6 +88,12 @@ services:
     build: ./infra/postgres
     logging: *logging
     restart: unless-stopped
+    # The user of the image, from the start: its entrypoint then has nothing to change hands for,
+    # and needs no capability. Its data is in the volume, its socket and lock in tmpfs.
+    user: postgres
+    read_only: true
+    tmpfs: [/tmp, /var/run/postgresql]
+    cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     # Shared buffers (128 MiB), one process per connection, and the queue: the busiest container.
     mem_limit: 1g
@@ -122,6 +128,7 @@ services:
     build:
       context: .
       dockerfile: services/api/Dockerfile
+    user: node
     command: ["node", "dist/migrate.js"]
     # The image's health check probes the api; this container only runs and exits.
     healthcheck:
@@ -226,6 +233,7 @@ services:
   # The MCP server only talks to the api (through the proxy network).
   mcp:
     <<: *service
+    user: node
     cpus: 0.5
     networks: [edge]
     build:
@@ -241,6 +249,7 @@ services:
   # The console: static files, calling the api through the proxy (/api).
   web:
     <<: *service
+    user: node
     networks: [edge]
     build:
       context: .
@@ -293,6 +302,8 @@ services:
     image: drakkan/sftpgo:v2.7.6-alpine@sha256:484f430b2115ec8e015644b1a5e54a5f5b8568f883cb5146e9043885f691d8f7
     profiles: [sftp]
     <<: *service
+    # The image's own user; it listens on 2022 and 8080, above the ports that need a capability.
+    user: sftpgo
     networks: [edge, db]
     environment:
       SFTPGO_DATA_PROVIDER__DRIVER: postgresql
@@ -333,10 +344,14 @@ services:
       # The proxies in front of this one (a tunnel, your own reverse proxy), whose X-Forwarded-For
       # gives the address of the client; `private_ranges` covers one on this machine.
       LIBREDI_TRUSTED_PROXIES: ${LIBREDI_TRUSTED_PROXIES:-private_ranges}
+    # Not root, and no capability: port 80 of its own network namespace is open to every user of
+    # the container, which is the proxy alone. Its state is in tmpfs.
+    user: "65532:65532"
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: 0
     read_only: true
     tmpfs: [/data, /config]
     cap_drop: [ALL]
-    cap_add: [NET_BIND_SERVICE]
     security_opt: ["no-new-privileges:true"]
     # The counters of the rate limit take about 2.5 KiB per client address for 10 s: room for
     # tens of thousands of addresses at once.

@@ -91,6 +91,25 @@ each route that ran out of time (`"msg":"route timed out"`, with the route). A r
 time is not cancelled: a change it asked for may still complete, so check before retrying it. What
 is not limited yet: the number of connections at once from one address.
 
+## How the containers run
+
+Every container of `compose.yaml` runs the same way, and `packages/contracts/src/compose.test.ts`
+fails in CI for one that does not:
+
+| | What | Why |
+| --- | --- | --- |
+| User | Not root: your `LIBREDI_UID` for the services that share the archive, `node`, `postgres`, `sftpgo`, 65532 for the proxy | A flaw of a service does not hold root in its container |
+| File system | Read-only, with `/tmp` (and PostgreSQL's socket folder, the proxy's state) in memory; data only in named volumes and the archive | Nothing a flaw writes survives a restart, and no binary can be replaced |
+| Capabilities | None (`cap_drop: [ALL]`), and `no-new-privileges` | The proxy opens port 80 through `net.ipv4.ip_unprivileged_port_start`, a setting of its own network namespace only |
+| System calls | Docker's default seccomp and AppArmor profiles; no host namespace | |
+| Limits | Memory (and as much swap), CPU, processes | One service cannot take the machine |
+| Health | A health check, in `compose.yaml` or in the image | `docker compose up --wait` and `ps` say what is wrong |
+
+Exceptions, each with its reason in the test: the one-shot `migrate` has no health check, and the
+`tls` proxy runs as root with only `NET_BIND_SERVICE`. Its volume of certificates was written by
+root by the releases before: running it as a user means giving the volume to that user first, an
+upgrade step of its own.
+
 ## Health of the services and their logs
 
 On `main`.

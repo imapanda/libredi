@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
@@ -15,12 +16,25 @@ interface Service {
   memswap_limit?: string;
   cpus?: number;
   pids_limit?: number;
+  image?: string;
+  build?: string | { context?: string; dockerfile?: string };
+  user?: string;
+  read_only?: boolean;
+  cap_drop?: string[];
+  cap_add?: string[];
+  security_opt?: string[];
+  privileged?: boolean;
+  network_mode?: string;
+  pid?: string;
+  ipc?: string;
+  restart?: string;
+  healthcheck?: { test?: unknown; disable?: boolean };
 }
 
-const compose = parse(
-  readFileSync(fileURLToPath(new URL("../../../compose.yaml", import.meta.url)), "utf8"),
-  { merge: true },
-) as { services: Record<string, Service> };
+const root = fileURLToPath(new URL("../../../", import.meta.url));
+const compose = parse(readFileSync(join(root, "compose.yaml"), "utf8"), { merge: true }) as {
+  services: Record<string, Service>;
+};
 
 /** `512m`, `1g`, in MiB. */
 function mebibytes(size: string | undefined): number {
@@ -93,5 +107,91 @@ describe("compose.yaml gives every container a limit", () => {
     const translator = compose.services["translator"];
     // A process of the pool has about ten threads of its own.
     expect(translator?.pids_limit).toBeGreaterThanOrEqual(64 + 24 * (translator?.cpus ?? 0));
+  });
+});
+
+/*
+ * How every container runs (docs/operations.md, "How the containers run"): not as root, on a
+ * read-only root file system, with no capability and no way to gain one, under Docker's default
+ * seccomp profile, with a health check. A service that cannot is listed here with the reason, and
+ * a new one fails these tests until it does the same.
+ */
+const EXCEPTIONS: Readonly<
+  Record<string, { root?: string; capabilities?: string[]; health?: string }>
+> = {
+  "proxy-tls": {
+    root: "its volume of certificates was written by root by the releases before; moving it to a user is an upgrade step of its own",
+    capabilities: ["NET_BIND_SERVICE"],
+  },
+  migrate: { health: "a one-shot that applies the migrations and exits" },
+};
+
+/** The Dockerfile a service is built from, if it is built. */
+function dockerfileOf(service: Service): string | undefined {
+  if (service.build === undefined) return undefined;
+  if (typeof service.build === "string") return join(root, service.build, "Dockerfile");
+  return join(root, service.build.context ?? ".", service.build.dockerfile ?? "Dockerfile");
+}
+
+describe("compose.yaml hardens every container", () => {
+  const services = Object.entries(compose.services);
+
+  it.each(services)("%s does not run as root", (name, service) => {
+    if (EXCEPTIONS[name]?.root !== undefined) return;
+    expect(service.user, `${name} must name its user`).toBeDefined();
+    expect(String(service.user)).not.toMatch(/^(0|root)(:|$)/);
+  });
+
+  it.each(services)("%s has a read-only root file system", (_name, service) => {
+    expect(service.read_only).toBe(true);
+  });
+
+  it.each(services)(
+    "%s drops every capability, adds back only what it needs, and cannot gain one",
+    (name, service) => {
+      expect(service.cap_drop).toContain("ALL");
+      expect(service.cap_add ?? []).toEqual(EXCEPTIONS[name]?.capabilities ?? []);
+      expect(service.security_opt).toContain("no-new-privileges:true");
+      expect(service.privileged ?? false).toBe(false);
+    },
+  );
+
+  it.each(services)(
+    "%s keeps Docker's default seccomp and AppArmor profiles, and its own namespaces",
+    (_name, service) => {
+      for (const option of service.security_opt ?? []) {
+        expect(option).not.toMatch(/unconfined|^seccomp|^apparmor/);
+      }
+      for (const shared of [service.network_mode, service.pid, service.ipc]) {
+        expect(shared ?? "").not.toMatch(/^(host|container:|service:)/);
+      }
+    },
+  );
+
+  it.each(services)("%s has a health check, in compose.yaml or in its image", (name, service) => {
+    if (EXCEPTIONS[name]?.health !== undefined) {
+      expect(service.restart).toBe("no");
+      return;
+    }
+    if (service.healthcheck?.test !== undefined) {
+      expect(service.healthcheck.disable ?? false).toBe(false);
+      return;
+    }
+    const dockerfile = dockerfileOf(service);
+    expect(
+      dockerfile,
+      `${name} has no health check in compose.yaml, and no image of ours`,
+    ).toBeDefined();
+    expect(readFileSync(dockerfile as string, "utf8")).toMatch(/^HEALTHCHECK /m);
+    expect(service.healthcheck?.disable ?? false).toBe(false);
+  });
+
+  it("lets the published images change nothing of it", () => {
+    const images = parse(readFileSync(join(root, "compose.images.yaml"), "utf8"), {
+      customTags: [{ tag: "!reset", resolve: () => null }],
+    }) as { services: Record<string, Record<string, unknown>> };
+    for (const [name, service] of Object.entries(images.services)) {
+      expect(Object.keys(service).sort(), name).toEqual(["build", "image"]);
+    }
   });
 });
