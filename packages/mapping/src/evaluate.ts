@@ -232,6 +232,8 @@ const builtinFromMillis = jsonata("$fromMillis($millis, $picture, $timezone)");
 const ZONE_MARKER = /\[\s*[Zz]/;
 /** What can be an offset in a timestamp: `+01:00`, `-0500`, `+1`. */
 const OFFSETS = /[+-]\d{1,2}(?::?\d{2})?/g;
+/** How many of the last of them are tried as the offset of a timestamp. */
+const MAX_OFFSETS = 4;
 
 /** Text as JSONata's parser reads it: whatever the case, and numbers without leading zeros. */
 const comparable = (text: string): string =>
@@ -245,17 +247,15 @@ const comparable = (text: string): string =>
  * offset printed has to be the one read.
  */
 async function writesBack(millis: number, timestamp: string, picture: string): Promise<boolean> {
-  const zones = ZONE_MARKER.test(picture)
-    ? [
-        "+0000",
-        ...(timestamp.match(OFFSETS) ?? []).map((offset) => {
-          const digits = offset.slice(1).replace(":", "");
-          const [hours, minutes] =
-            digits.length <= 2 ? [digits, "00"] : [digits.slice(0, -2), digits.slice(-2)];
-          return `${offset[0]}${hours.padStart(2, "0")}${minutes}`;
-        }),
-      ]
-    : [undefined];
+  // The last offsets only, once each: a timestamp has one, at its end or near it, and a long
+  // text full of signs and digits must not cost a writing per sign.
+  const offsets = (timestamp.match(OFFSETS) ?? []).slice(-MAX_OFFSETS).map((offset) => {
+    const digits = offset.slice(1).replace(":", "");
+    const [hours, minutes] =
+      digits.length <= 2 ? [digits, "00"] : [digits.slice(0, -2), digits.slice(-2)];
+    return `${offset[0]}${hours.padStart(2, "0")}${minutes}`;
+  });
+  const zones = ZONE_MARKER.test(picture) ? [...new Set(["+0000", ...offsets])] : [undefined];
   const expected = comparable(timestamp);
   for (const timezone of zones) {
     const written = await builtinFromMillis.evaluate({}, { millis, picture, timezone });
@@ -378,7 +378,8 @@ function frozenCopy<T>(value: T): T {
     const item = stack.pop();
     if (typeof item === "object" && item !== null) {
       Object.freeze(item);
-      stack.push(...Object.values(item));
+      // One at a time: spreading a table of a million values would overflow the call stack.
+      for (const value of Object.values(item)) stack.push(value);
     }
   }
   return copy;

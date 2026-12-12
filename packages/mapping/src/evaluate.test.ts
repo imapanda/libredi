@@ -348,6 +348,17 @@ describe("compileMapping", () => {
       expect(Object.isFrozen(mapping.lookups.units)).toBe(false);
     });
 
+    it("compiles a lookup table of hundreds of thousands of keys", async () => {
+      const table = Object.fromEntries(
+        Array.from({ length: 300_000 }, (_, i) => [`k${i}`, `v${i}`]),
+      );
+      const compiled = compileMapping({
+        lookups: { codes: table },
+        fields: { a: { expression: '$lookup($lookups.codes, "k299999")' } },
+      });
+      expect(await compiled.run({})).toEqual({ a: "v299999" });
+    });
+
     it("reads a timestamp without an offset as UTC, whatever the time zone of the machine", async () => {
       const mapping = {
         fields: {

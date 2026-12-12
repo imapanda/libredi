@@ -83,6 +83,23 @@ describe("fixtureProblems (#537)", () => {
     expect(problems.get("a part")).toMatch(/^expected must have required property/);
   });
 
+  it("stops at the first error of a large document, and cuts what it echoes", () => {
+    const started = Date.now();
+    const problems = fixtureProblems(
+      mapping("outbound", "csv", [
+        {
+          name: "many wrong lines",
+          input: { ...order, lines: Array.from({ length: 200_000 }, () => ({})) },
+          expected: {},
+        },
+        { name: "a long name", input: { ...order, ["x".repeat(10_000)]: 1 }, expected: {} },
+      ]),
+    );
+    expect(Date.now() - started).toBeLessThan(2_000);
+    expect(problems.get("many wrong lines")).toMatch(/^input\/lines\/0 must have required/);
+    expect(problems.get("a long name")?.length).toBeLessThan(500);
+  });
+
   it("checks the input of an outbound mapping, which is the canonical side", () => {
     const { documentNumber: _, ...withoutNumber } = order;
     const problems = fixtureProblems(

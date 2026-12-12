@@ -38,7 +38,9 @@ let validators: ReadonlyMap<string, ValidateFunction> | undefined;
 /** The validator of a canonical document type of version 1, compiled on first use. */
 function validatorFor(documentType: string): ValidateFunction | undefined {
   if (validators === undefined) {
-    const ajv = new Ajv2020({ strict: true, allErrors: true });
+    // The first error only: a fixture of millions of wrong lines must not make millions of errors
+    // in the api, which checks fixtures at the promotion gate.
+    const ajv = new Ajv2020({ strict: true, allErrors: false });
     addFormats(ajv);
     ajv.addSchema(canonicalSchemas.common);
     validators = new Map(
@@ -51,18 +53,16 @@ function validatorFor(documentType: string): ValidateFunction | undefined {
   return validators.get(documentType);
 }
 
-/** The error to show: the deepest, so the one closest to the value that is wrong. */
-function deepest(errors: readonly ErrorObject[]): ErrorObject {
-  const depth = (error: ErrorObject) => error.instancePath.split("/").length;
-  return [...errors].sort((a, b) => depth(b) - depth(a))[0] as ErrorObject;
-}
+/** A part of a document shown in a message, cut: names and paths come from the fixture. */
+const cut = (text: string): string => (text.length > 200 ? `${text.slice(0, 200)}...` : text);
 
-function describeError(side: string, error: ErrorObject): string {
+function describeError(side: string, error: ErrorObject | undefined): string {
+  if (error === undefined) return `${side} is invalid`;
   const extra =
     error.keyword === "additionalProperties"
-      ? ` (${String((error.params as { additionalProperty?: unknown }).additionalProperty)})`
+      ? ` (${cut(String((error.params as { additionalProperty?: unknown }).additionalProperty))})`
       : "";
-  return `${side}${error.instancePath} ${error.message ?? "is invalid"}${extra}`;
+  return `${side}${cut(error.instancePath)} ${error.message ?? "is invalid"}${extra}`;
 }
 
 /** The first value of a document that is not text, with its path, or undefined. */
@@ -106,7 +106,7 @@ export function fixtureProblems(mapping: MappingFixtures): Map<string, string> {
       if (found !== undefined) {
         problems.set(
           fixture.name,
-          `${found.path} is ${JSON.stringify(found.value) ?? String(found.value)}, not text: a message read from EDIFACT gives every value as a string, so write it in quotes ("${String(found.value)}").`,
+          `${cut(found.path)} is ${JSON.stringify(found.value) ?? String(found.value)}, not text: a message read from EDIFACT gives every value as a string, so write it in quotes ("${String(found.value)}").`,
         );
         continue;
       }
@@ -117,7 +117,7 @@ export function fixtureProblems(mapping: MappingFixtures): Map<string, string> {
     if (!validate(document)) {
       problems.set(
         fixture.name,
-        `${describeError(side, deepest(validate.errors ?? []))}: the ${side} of the fixture is not a valid canonical ${String(documentType)} (contracts/canonical/v1).`,
+        `${describeError(side, validate.errors?.[0])}: the ${side} of the fixture is not a valid canonical ${String(documentType)} (contracts/canonical/v1).`,
       );
     }
   }

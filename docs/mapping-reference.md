@@ -150,7 +150,9 @@ Pitfalls:
   `[Y0001][M01][D01]`, a 13th month or a `25:00`, with a picture or without one
   (`EXPRESSION_FAILED`), where JSONata's own would move it to another day. A date in another
   layout than the picture (`"2030-10-15"` for `[Y0001][M01][D01]`) gives nothing and the field is
-  left out: add `?? $error("...")` where it must be there.
+  left out: add `?? $error("...")` where it must be there. With a time zone in the picture
+  (`[Z]`), a negative offset with minutes (`-03:30`) is refused too: JSONata reads it an hour
+  off.
 - **A two-digit year (`[Y01]`) is read in the 1900s**: `"301015"` gives 15 October 1930. Read the
   century too (`[Y0001]`), or add it (`"20" & d`).
 - **A hyphen or a space in a name needs backticks**: `` `order-number` ``. Without them,
