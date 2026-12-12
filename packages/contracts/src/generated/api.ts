@@ -21,6 +21,7 @@ export type EndpointKind =
 export type AuditAction =
   | "token.create"
   | "token.revoke"
+  | "token.rotate"
   | "partner.create"
   | "partner.update"
   | "endpoint.create"
@@ -38,7 +39,8 @@ export type AuditAction =
   | "alert-settings.test"
   | "sample.validate"
   | "mcp.call"
-  | "message.replay";
+  | "message.replay"
+  | "message.receive";
 /**
  * How the action came: the console or the MCP server (which say so in a `Libredi-Client`
  * header, `console` or `mcp`), or the api called directly. Informative: the token is what
@@ -259,6 +261,8 @@ export interface Components {
     ApiToken: ApiToken;
     ApiTokenList: ApiTokenList;
     NewApiToken: NewApiToken;
+    TokenRotation: TokenRotation;
+    RotatedApiToken: RotatedApiToken;
     CreatedApiToken: CreatedApiToken;
     Environment: Environment;
     EnvironmentList: EnvironmentList;
@@ -292,6 +296,7 @@ export interface Components {
     PromotionResult: PromotionResult;
     Message: Message;
     MessageErrorIssue: MessageErrorIssue;
+    MappingVersionRef: MappingVersionRef;
     MessageTransition: MessageTransition;
     MessageDocument: MessageDocument;
     MessageOutputFile: MessageOutputFile;
@@ -367,7 +372,16 @@ export interface ApiToken {
    * When the token stops working. Tokens created through the API always have one.
    */
   expiresAt: string | null;
+  /**
+   * When the token was revoked; null while it works.
+   */
   revokedAt: string | null;
+  /**
+   * For a token replaced by a rotation, when it stops working (it works until then); null
+   * otherwise.
+   *
+   */
+  retiresAt: string | null;
 }
 export interface ApiTokenList {
   items: ApiToken[];
@@ -388,6 +402,24 @@ export interface NewApiToken {
    * @maxItems 2
    */
   environments?: ["test" | "production"] | ["test" | "production", "test" | "production"];
+}
+export interface TokenRotation {
+  /**
+   * How long the old token keeps working; 24 by default.
+   */
+  graceHours?: number;
+  /**
+   * The lifetime of the new token; 90 days by default.
+   */
+  expiresInDays?: number;
+}
+export interface RotatedApiToken {
+  token: ApiToken;
+  /**
+   * The full new token, to send as a bearer token. Shown once.
+   */
+  secret: string;
+  retiring: ApiToken;
 }
 export interface CreatedApiToken {
   token: ApiToken;
@@ -486,7 +518,7 @@ export interface EndpointSecret {
    */
   field: string;
   /**
-   * The master key that seals it; another than the current one until a rewrap.
+   * The sealing key it is sealed to; another than the current one until a rewrap.
    */
   keyId: string;
   updatedAt: string;
@@ -790,6 +822,15 @@ export interface MessageErrorIssue {
   offset: number;
 }
 /**
+ * A version of a mapping: its id in the configuration, the mapping it is a version of, the name of that mapping and the number of the version, as GET /mappings/{id}/versions/{version} reads it.
+ */
+export interface MappingVersionRef {
+  versionId: string;
+  mappingId: string;
+  name: string;
+  version: number;
+}
+/**
  * A move of a message from one state to another, never changed afterwards.
  */
 export interface MessageTransition {
@@ -818,9 +859,13 @@ export interface MessageTransition {
   component: string;
   flowId: string | null;
   /**
-   * The mapping versions the move ran with.
+   * The mapping versions the move ran with, as recorded: ids of the configuration, or names such as `orders-in@3` for a flow that is not stored.
    */
   mappingVersions: string[];
+  /**
+   * Those versions that are versions of the configuration, named, in order. A name such as `orders-in@3` of a flow that was not stored stays in `mappingVersions` only.
+   */
+  mappings: MappingVersionRef[];
   /**
    * For a move to `failed`, why, as it was then.
    */
@@ -873,6 +918,10 @@ export interface MessageOutputFile {
 export interface MessageOutput {
   version: number;
   createdAt: string;
+  /**
+   * The mapping versions that made these files, in the order they ran.
+   */
+  mappings: MappingVersionRef[];
   files: MessageOutputFile[];
 }
 /**
@@ -930,6 +979,30 @@ export interface MessageHistory {
    * The messages that replay this one, newest first, at most 100.
    */
   replays: MessageReplayLink[];
+  /**
+   * The flow and the mapping versions that mapped the message, from its last move to `mapped` (#452), even when that move is past the transitions given; null until it is mapped.
+   */
+  processedWith: {
+    /**
+     * The flow of the message; its name is null once the flow is gone.
+     */
+    flow: {
+      id: string;
+      name: string | null;
+    } | null;
+    /**
+     * The mapping versions, in the order they ran.
+     */
+    mappings: MappingVersionRef[];
+    /**
+     * When the message was mapped.
+     */
+    at: string;
+  } | null;
+  /**
+   * For a replay, the mapping versions it was given when it was replayed, which it runs instead of those of its flow (empty when it was given none); null for a message that is not a replay.
+   */
+  replayedWith: MappingVersionRef[] | null;
 }
 /**
  * How a message is replayed.

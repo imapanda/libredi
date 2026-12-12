@@ -148,6 +148,7 @@ paths:
         be shown again. Store it at once. Creating an admin token with the bootstrap token of
         `.env` (LIBREDI_ADMIN_TOKEN) revokes the bootstrap token.
       x-libredi-role: admin
+      x-libredi-audit: token.create
       requestBody:
         required: true
         content:
@@ -172,6 +173,7 @@ paths:
         The token stops working at once. Revoking a revoked token changes nothing. The last
         active admin token cannot be revoked (409): create another admin token first.
       x-libredi-role: admin
+      x-libredi-audit: token.revoke
       parameters:
         - name: id
           in: path
@@ -181,6 +183,47 @@ paths:
       responses:
         "204":
           description: The token is revoked.
+        default:
+          $ref: "#/components/responses/Problem"
+  /tokens/{id}/rotation:
+    post:
+      operationId: rotateToken
+      tags: [auth]
+      summary: Replace an API token by a new one, without downtime
+      description: |
+        Creates a token with the same name, role and environments, whose secret is in this answer
+        only, and retires the old one after `graceHours` (24 by default, 0 to 168): until then both
+        work, so that a program can take the new secret without a gap. The old token then answers
+        401 as a revoked one; revoking it sooner stays possible. The bootstrap token of `.env`, a
+        token revoked, expired or already retiring cannot be rotated (409). An admin rotates the
+        tokens whose every environment its own token has (404 otherwise).
+      x-libredi-role: admin
+      x-libredi-audit: token.rotate
+      x-libredi-environment-scope: "A token whose every environment the caller's token has (404 otherwise)."
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TokenRotation"
+      responses:
+        "201":
+          description: The new token, with its secret, and the old one, retiring.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RotatedApiToken"
         default:
           $ref: "#/components/responses/Problem"
   /environments:
@@ -233,6 +276,7 @@ paths:
         only (409 otherwise); the same identifier may name a partner in test and one in production.
         A partner usually reaches production by the promotion of a flow, which copies it there.
       x-libredi-role: admin
+      x-libredi-audit: partner.create
       parameters:
         - name: environment
           in: path
@@ -264,6 +308,7 @@ paths:
         Identifiers, when given, replace the current ones. A partner is deactivated, never deleted:
         messages refer to it. A partner of another environment is not found (404).
       x-libredi-role: admin
+      x-libredi-audit: partner.update
       parameters:
         - name: environment
           in: path
@@ -320,7 +365,15 @@ paths:
       description: |
         Settings never hold a secret: name it, and let the deployment provide it. Endpoints are
         configured in each environment, production included: promotion finds them by name.
+        A setting whose name's last word is `password`, `passwd`, `pwd`, `pass`, `passphrase`,
+        `secret`, `token`, `credential(s)`, `authorization` or `key` (`apiKey`, `privateKey`, not
+        `publicKey` or `hostKey`), split on camelCase, `_` and `-`, at any depth, must be a
+        reference, `{"stored": "<field>"}`, `{"env": "NAME"}` or `{"file": "/path"}`, null or a
+        boolean: anything else is refused with 400, which names the setting and never its value.
+        So are settings nested deeper than 16 levels. Every reader of the endpoint, a viewer
+        included, reads its settings.
       x-libredi-role: admin
+      x-libredi-audit: endpoint.create
       parameters:
         - name: environment
           in: path
@@ -348,7 +401,11 @@ paths:
       operationId: updateEndpoint
       tags: [configuration]
       summary: Change an endpoint
+      description: |
+        The settings are checked as for a new endpoint: a secret is named by reference, never
+        given (400).
       x-libredi-role: admin
+      x-libredi-audit: endpoint.update
       parameters:
         - name: environment
           in: path
@@ -382,9 +439,9 @@ paths:
       tags: [configuration]
       summary: Which secrets of an endpoint are stored
       description: |
-        The fields of the endpoint whose secret is stored, sealed (#397), with the master key that
-        seals each and when an admin last set it. Never a value: the api cannot read them, sealed
-        or not, and only the connectors open them when they connect.
+        The fields of the endpoint whose secret is stored, sealed (#397), with the sealing key each
+        is sealed to and when an admin last set it. Never a value: the api can neither read nor
+        open them, and only the connectors open them when they connect.
       x-libredi-role: viewer
       parameters:
         - name: environment
@@ -413,11 +470,12 @@ paths:
       tags: [configuration]
       summary: Store a secret of an endpoint, sealed
       description: |
-        Seals the value (envelope encryption under the current master key of
-        `LIBREDI_MASTER_KEYS`, bound to `endpoint:<id>:<field>`) and stores it, replacing the one
-        before. The value is in this request only: no answer, log or audit entry ever contains it.
-        The endpoint's settings name it as `{"stored": "<field>"}`; the connectors open it when
-        they connect, and read it again when they restart. 503 when the api has no master key.
+        Seals the value to the public sealing key of `LIBREDI_SEAL_PUBLIC_KEY` (X25519 and
+        AES-256-GCM, bound to `endpoint:<environment>:<id>:<field>`) and stores it, replacing the
+        one before. The api cannot open what it seals: only the connectors hold the private keys.
+        The value is in this request only: no answer, log or audit entry ever contains it. The
+        endpoint's settings name it as `{"stored": "<field>"}`; the connectors open it when they
+        connect, and read it again when they restart. 503 when the api has no public sealing key.
       x-libredi-role: admin
       x-libredi-audit: endpoint-secret.set
       parameters:
@@ -510,6 +568,7 @@ paths:
         When the connectors cannot be reached, answer late (12 seconds), or are not configured for
         it: 503.
       x-libredi-role: operator
+      x-libredi-audit: endpoint.test
       parameters:
         - name: environment
           in: path
@@ -578,6 +637,7 @@ paths:
         seconds or too much memory is refused (422), another waiting behind two is 503, and a token
         validates 10 samples a minute (429 beyond).
       x-libredi-role: operator
+      x-libredi-audit: sample.validate
       parameters:
         - name: environment
           in: path
@@ -623,6 +683,7 @@ paths:
         runs mappings in the translator (`TRANSLATOR_URL`), which does not run a single input yet:
         503, saying so.
       x-libredi-role: operator
+      x-libredi-audit: mapping.run
       parameters:
         - name: environment
           in: path
@@ -686,6 +747,7 @@ paths:
       tags: [configuration]
       summary: Create a mapping
       x-libredi-role: admin
+      x-libredi-audit: mapping.create
       requestBody:
         required: true
         content:
@@ -731,6 +793,7 @@ paths:
         compile (400 otherwise). Versions are numbered by the service and never change: a change is
         a new version.
       x-libredi-role: admin
+      x-libredi-audit: mapping-version.create
       parameters:
         - name: id
           in: path
@@ -809,6 +872,7 @@ paths:
         Flows are created and changed in a test environment; production receives them by promotion
         only (409 otherwise).
       x-libredi-role: admin
+      x-libredi-audit: flow.create
       parameters:
         - name: environment
           in: path
@@ -839,6 +903,7 @@ paths:
       description: |
         Refused in production (409): change the test flow, then promote it.
       x-libredi-role: admin
+      x-libredi-audit: flow.update
       parameters:
         - name: environment
           in: path
@@ -876,6 +941,7 @@ paths:
         fields of low confidence, the endpoints production needs, the partner it would copy there)
         and answers its report, passed or not. Nothing changes.
       x-libredi-role: admin
+      x-libredi-audit: "none: it changes nothing; the promotion it checks is recorded"
       x-libredi-environments: [production]
       parameters:
         - name: environment
@@ -912,6 +978,7 @@ paths:
         copied there with its identifiers, unless one of them names another partner of production
         (422).
       x-libredi-role: admin
+      x-libredi-audit: flow.promote
       x-libredi-environments: [production]
       parameters:
         - name: environment
@@ -950,6 +1017,7 @@ paths:
         (200); the key used for another message is refused (409). On PostgreSQL the versions must
         also be those of the mappings of the message's flow, in order (`api.replay_message`).
       x-libredi-role: operator
+      x-libredi-audit: message.replay
       parameters:
         - name: environment
           in: path
@@ -1070,6 +1138,7 @@ paths:
         - A file already received as an original (same environment, partner and bytes) is
           recorded too, in state `duplicate` with `duplicateOf` set, and is not processed.
       x-libredi-role: operator
+      x-libredi-audit: message.receive
       parameters:
         - name: environment
           in: query
@@ -1131,6 +1200,7 @@ paths:
         holds the object with this size (422 otherwise), then records the message exactly as
         `POST /messages` does: duplicates, idempotency, state `received`.
       x-libredi-role: operator
+      x-libredi-audit: message.receive
       requestBody:
         required: true
         content:
@@ -1350,6 +1420,7 @@ paths:
         (an address that is not one, http to another machine, a secret shorter than 32
         characters...) are 400 with every problem.
       x-libredi-role: admin
+      x-libredi-audit: alert-settings.save
       parameters:
         - name: environment
           in: path
@@ -1382,6 +1453,7 @@ paths:
         service that reaches the Internet (ADR 10). It answers once they are handed over; delivery
         follows. Without a channel, 409.
       x-libredi-role: admin
+      x-libredi-audit: alert-settings.test
       parameters:
         - name: environment
           in: path
@@ -1485,7 +1557,7 @@ components:
       enum: [viewer, operator, admin]
     ApiToken:
       type: object
-      required: [id, name, role, environments, createdAt, expiresAt, revokedAt]
+      required: [id, name, role, environments, createdAt, expiresAt, revokedAt, retiresAt]
       additionalProperties: false
       properties:
         id:
@@ -1516,6 +1588,13 @@ components:
         revokedAt:
           type: [string, "null"]
           format: date-time
+          description: When the token was revoked; null while it works.
+        retiresAt:
+          type: [string, "null"]
+          format: date-time
+          description: |
+            For a token replaced by a rotation, when it stops working (it works until then); null
+            otherwise.
     ApiTokenList:
       type: object
       required: [items]
@@ -1552,6 +1631,32 @@ components:
           description: |
             The environments the token acts on: `test` only when left out, the least access. A
             token cannot give an environment it does not have itself (403).
+    TokenRotation:
+      type: object
+      additionalProperties: false
+      properties:
+        graceHours:
+          type: integer
+          minimum: 0
+          maximum: 168
+          description: How long the old token keeps working; 24 by default.
+        expiresInDays:
+          type: integer
+          minimum: 1
+          maximum: 3650
+          description: The lifetime of the new token; 90 days by default.
+    RotatedApiToken:
+      type: object
+      required: [token, secret, retiring]
+      additionalProperties: false
+      properties:
+        token:
+          $ref: "#/components/schemas/ApiToken"
+        secret:
+          type: string
+          description: The full new token, to send as a bearer token. Shown once.
+        retiring:
+          $ref: "#/components/schemas/ApiToken"
     CreatedApiToken:
       type: object
       required: [token, secret]
@@ -1739,7 +1844,7 @@ components:
           description: The setting the secret fills, such as `password`, `privateKey` or `secret`.
         keyId:
           type: string
-          description: The master key that seals it; another than the current one until a rewrap.
+          description: The sealing key it is sealed to; another than the current one until a rewrap.
         updatedAt:
           type: string
           format: date-time
@@ -2120,10 +2225,28 @@ components:
           type: integer
           minimum: 0
           description: Offset in the file of the byte at fault, from 0.
+    MappingVersionRef:
+      type: object
+      description: >-
+        A version of a mapping: its id in the configuration, the mapping it is a version of, the
+        name of that mapping and the number of the version, as GET /mappings/{id}/versions/{version}
+        reads it.
+      required: [versionId, mappingId, name, version]
+      additionalProperties: false
+      properties:
+        versionId:
+          type: string
+        mappingId:
+          type: string
+        name:
+          type: string
+        version:
+          type: integer
+          minimum: 1
     MessageTransition:
       type: object
       description: A move of a message from one state to another, never changed afterwards.
-      required: [from, to, at, component, flowId, mappingVersions, error]
+      required: [from, to, at, component, flowId, mappingVersions, mappings, error]
       additionalProperties: false
       properties:
         from:
@@ -2142,9 +2265,18 @@ components:
           type: [string, "null"]
         mappingVersions:
           type: array
-          description: The mapping versions the move ran with.
+          description: >-
+            The mapping versions the move ran with, as recorded: ids of the configuration, or names
+            such as `orders-in@3` for a flow that is not stored.
           items:
             type: string
+        mappings:
+          type: array
+          description: >-
+            Those versions that are versions of the configuration, named, in order. A name such
+            as `orders-in@3` of a flow that was not stored stays in `mappingVersions` only.
+          items:
+            $ref: "#/components/schemas/MappingVersionRef"
         error:
           description: For a move to `failed`, why, as it was then.
           type: [object, "null"]
@@ -2218,7 +2350,7 @@ components:
     MessageOutput:
       type: object
       description: The files a run of the mappings of a message gave.
-      required: [version, createdAt, files]
+      required: [version, createdAt, mappings, files]
       additionalProperties: false
       properties:
         version:
@@ -2227,6 +2359,11 @@ components:
         createdAt:
           type: string
           format: date-time
+        mappings:
+          type: array
+          description: The mapping versions that made these files, in the order they ran.
+          items:
+            $ref: "#/components/schemas/MappingVersionRef"
         files:
           type: array
           items:
@@ -2248,7 +2385,8 @@ components:
     MessageHistory:
       type: object
       description: What happened to a message since it was received.
-      required: [error, transitions, transitionsTruncated, documents, outputs, replays]
+      required:
+        [error, transitions, transitionsTruncated, documents, outputs, replays, processedWith, replayedWith]
       additionalProperties: false
       properties:
         error:
@@ -2293,6 +2431,42 @@ components:
           description: The messages that replay this one, newest first, at most 100.
           items:
             $ref: "#/components/schemas/MessageReplayLink"
+        processedWith:
+          description: >-
+            The flow and the mapping versions that mapped the message, from its last move to
+            `mapped` (#452), even when that move is past the transitions given; null until it is
+            mapped.
+          type: [object, "null"]
+          required: [flow, mappings, at]
+          additionalProperties: false
+          properties:
+            flow:
+              type: [object, "null"]
+              description: The flow of the message; its name is null once the flow is gone.
+              required: [id, name]
+              additionalProperties: false
+              properties:
+                id:
+                  type: string
+                name:
+                  type: [string, "null"]
+            mappings:
+              type: array
+              description: The mapping versions, in the order they ran.
+              items:
+                $ref: "#/components/schemas/MappingVersionRef"
+            at:
+              type: string
+              format: date-time
+              description: When the message was mapped.
+        replayedWith:
+          type: [array, "null"]
+          description: >-
+            For a replay, the mapping versions it was given when it was replayed, which it runs
+            instead of those of its flow (empty when it was given none); null for a message that
+            is not a replay.
+          items:
+            $ref: "#/components/schemas/MappingVersionRef"
     MessageReplay:
       type: object
       description: How a message is replayed.
@@ -2595,7 +2769,7 @@ components:
           minimum: 0
     AuditAction:
       type: string
-      enum: [token.create, token.revoke, partner.create, partner.update, endpoint.create, endpoint.update, endpoint.test, endpoint-secret.set, endpoint-secret.delete, mapping.create, mapping.run, mapping-version.create, flow.create, flow.update, flow.promote, alert-settings.save, alert-settings.test, sample.validate, mcp.call, message.replay]
+      enum: [token.create, token.revoke, token.rotate, partner.create, partner.update, endpoint.create, endpoint.update, endpoint.test, endpoint-secret.set, endpoint-secret.delete, mapping.create, mapping.run, mapping-version.create, flow.create, flow.update, flow.promote, alert-settings.save, alert-settings.test, sample.validate, mcp.call, message.replay, message.receive]
     AuditVia:
       type: string
       enum: [api, console, mcp]

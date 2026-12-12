@@ -219,8 +219,8 @@ func TestDestinationsFromTheConfiguration(t *testing.T) {
 		"4": {Kind: "ftp", Host: "ftp.example", Port: 990, Security: "implicit"},
 		"5": {Kind: "imap", Host: "imap.example", Port: 993, Security: "implicit"},
 		"6": {Kind: "imap", Host: "imap.example", Port: 143, Security: "starttls"},
-		"7": {Kind: "webhook", Scheme: "https", Host: "erp.example", Port: 443},
-		"8": {Kind: "webhook", Scheme: "http", Host: "erp.example", Port: 8080},
+		"7": {Kind: "webhook", Scheme: "https", Host: "erp.example", Port: 443, Path: "/hook"},
+		"8": {Kind: "webhook", Scheme: "http", Host: "erp.example", Port: 8080, Path: "/hook"},
 	}
 	got := DestinationsFrom(cfg)
 	if len(got) != len(want) {
@@ -232,7 +232,7 @@ func TestDestinationsFromTheConfiguration(t *testing.T) {
 		}
 	}
 	// A webhook is the same destination only with the same scheme.
-	if want["7"].same(want["8"]) || !want["7"].same(Destination{Kind: "webhook", Scheme: "https", Host: "ERP.example", Port: 443}) {
+	if want["7"].same(want["8"]) || !want["7"].same(Destination{Kind: "webhook", Scheme: "https", Host: "ERP.example", Port: 443, Path: "/hook"}) {
 		t.Error("webhook destinations")
 	}
 }
@@ -474,5 +474,31 @@ func TestTheDropFolderOfAnEndpointIsTestedOnlyAsThatEndpoint(t *testing.T) {
 	// A folder no endpoint uses, for an endpoint not configured yet.
 	if res, err := test("", other); err != nil || !res.OK {
 		t.Errorf("a new folder: %s, %v", steps(res), err)
+	}
+}
+
+func TestAWebhookIsTheSameDestinationOnlyAtTheSamePath(t *testing.T) {
+	at := func(raw string) Destination {
+		t.Helper()
+		d, ok := webhookDestination(raw)
+		if !ok {
+			t.Fatalf("%s is not a webhook URL", raw)
+		}
+		return d
+	}
+	base := at("https://erp.example/hooks/edi?tenant=1")
+	for _, same := range []string{"https://ERP.example:443/hooks/edi?tenant=1", "https://erp.example./hooks/edi?tenant=1"} {
+		if !base.same(at(same)) {
+			t.Errorf("%s is another destination", same)
+		}
+	}
+	for _, other := range []string{"https://erp.example/hooks/other?tenant=1", "https://erp.example/hooks/edi",
+		"https://erp.example/hooks/edi?tenant=2", "https://erp.example/hooks/edi/?tenant=1", "http://erp.example/hooks/edi?tenant=1"} {
+		if base.same(at(other)) {
+			t.Errorf("%s is the same destination", other)
+		}
+	}
+	if !at("https://erp.example").same(at("https://erp.example/")) {
+		t.Error("no path is the root")
 	}
 }

@@ -49,12 +49,14 @@ const (
 	AuditActionMappingRun           AuditAction = "mapping.run"
 	AuditActionMappingVersionCreate AuditAction = "mapping-version.create"
 	AuditActionMcpCall              AuditAction = "mcp.call"
+	AuditActionMessageReceive       AuditAction = "message.receive"
 	AuditActionMessageReplay        AuditAction = "message.replay"
 	AuditActionPartnerCreate        AuditAction = "partner.create"
 	AuditActionPartnerUpdate        AuditAction = "partner.update"
 	AuditActionSampleValidate       AuditAction = "sample.validate"
 	AuditActionTokenCreate          AuditAction = "token.create"
 	AuditActionTokenRevoke          AuditAction = "token.revoke"
+	AuditActionTokenRotate          AuditAction = "token.rotate"
 )
 
 // Valid indicates whether the value is a known member of the AuditAction enum.
@@ -88,6 +90,8 @@ func (e AuditAction) Valid() bool {
 		return true
 	case AuditActionMcpCall:
 		return true
+	case AuditActionMessageReceive:
+		return true
 	case AuditActionMessageReplay:
 		return true
 	case AuditActionPartnerCreate:
@@ -99,6 +103,8 @@ func (e AuditAction) Valid() bool {
 	case AuditActionTokenCreate:
 		return true
 	case AuditActionTokenRevoke:
+		return true
+	case AuditActionTokenRotate:
 		return true
 	default:
 		return false
@@ -837,7 +843,13 @@ type ApiToken struct {
 	Id string `json:"id"`
 
 	// Name What the token is for.
-	Name      string     `json:"name"`
+	Name string `json:"name"`
+
+	// RetiresAt For a token replaced by a rotation, when it stops working (it works until then); null
+	// otherwise.
+	RetiresAt *time.Time `json:"retiresAt"`
+
+	// RevokedAt When the token was revoked; null while it works.
 	RevokedAt *time.Time `json:"revokedAt"`
 
 	// Role What a token may do. viewer reads, operator also acts on messages, admin also manages configuration and tokens.
@@ -961,7 +973,7 @@ type EndpointSecret struct {
 	// Field The setting the secret fills, such as `password`, `privateKey` or `secret`.
 	Field string `json:"field"`
 
-	// KeyId The master key that seals it; another than the current one until a rewrap.
+	// KeyId The sealing key it is sealed to; another than the current one until a rewrap.
 	KeyId     string    `json:"keyId"`
 	UpdatedAt time.Time `json:"updatedAt"`
 }
@@ -1181,6 +1193,14 @@ type MappingVersionList struct {
 	Items []MappingVersion `json:"items"`
 }
 
+// MappingVersionRef A version of a mapping: its id in the configuration, the mapping it is a version of, the name of that mapping and the number of the version, as GET /mappings/{id}/versions/{version} reads it.
+type MappingVersionRef struct {
+	MappingId string `json:"mappingId"`
+	Name      string `json:"name"`
+	Version   int    `json:"version"`
+	VersionId string `json:"versionId"`
+}
+
 // Message defines model for Message.
 type Message struct {
 	Direction MessageDirection `json:"direction"`
@@ -1279,6 +1299,24 @@ type MessageHistory struct {
 	// Outputs Oldest first.
 	Outputs []MessageOutput `json:"outputs"`
 
+	// ProcessedWith The flow and the mapping versions that mapped the message, from its last move to `mapped` (#452), even when that move is past the transitions given; null until it is mapped.
+	ProcessedWith *struct {
+		// At When the message was mapped.
+		At time.Time `json:"at"`
+
+		// Flow The flow of the message; its name is null once the flow is gone.
+		Flow *struct {
+			Id   string  `json:"id"`
+			Name *string `json:"name"`
+		} `json:"flow"`
+
+		// Mappings The mapping versions, in the order they ran.
+		Mappings []MappingVersionRef `json:"mappings"`
+	} `json:"processedWith"`
+
+	// ReplayedWith For a replay, the mapping versions it was given when it was replayed, which it runs instead of those of its flow (empty when it was given none); null for a message that is not a replay.
+	ReplayedWith *[]MappingVersionRef `json:"replayedWith"`
+
 	// Replays The messages that replay this one, newest first, at most 100.
 	Replays []MessageReplayLink `json:"replays"`
 
@@ -1301,7 +1339,10 @@ type MessageList struct {
 type MessageOutput struct {
 	CreatedAt time.Time           `json:"createdAt"`
 	Files     []MessageOutputFile `json:"files"`
-	Version   int                 `json:"version"`
+
+	// Mappings The mapping versions that made these files, in the order they ran.
+	Mappings []MappingVersionRef `json:"mappings"`
+	Version  int                 `json:"version"`
 }
 
 // MessageOutputFile defines model for MessageOutputFile.
@@ -1347,9 +1388,12 @@ type MessageTransition struct {
 	FlowId *string               `json:"flowId"`
 	From   MessageTransitionFrom `json:"from"`
 
-	// MappingVersions The mapping versions the move ran with.
-	MappingVersions []string            `json:"mappingVersions"`
-	To              MessageTransitionTo `json:"to"`
+	// MappingVersions The mapping versions the move ran with, as recorded: ids of the configuration, or names such as `orders-in@3` for a flow that is not stored.
+	MappingVersions []string `json:"mappingVersions"`
+
+	// Mappings Those versions that are versions of the configuration, named, in order. A name such as `orders-in@3` of a flow that was not stored stays in `mappingVersions` only.
+	Mappings []MappingVersionRef `json:"mappings"`
+	To       MessageTransitionTo `json:"to"`
 }
 
 // MessageTransitionFrom defines model for MessageTransition.From.
@@ -1540,6 +1584,15 @@ type ReadinessStatus string
 // Role What a token may do. viewer reads, operator also acts on messages, admin also manages configuration and tokens.
 type Role string
 
+// RotatedApiToken defines model for RotatedApiToken.
+type RotatedApiToken struct {
+	Retiring ApiToken `json:"retiring"`
+
+	// Secret The full new token, to send as a bearer token. Shown once.
+	Secret string   `json:"secret"`
+	Token  ApiToken `json:"token"`
+}
+
 // SampleIssue defines model for SampleIssue.
 type SampleIssue struct {
 	Code      string  `json:"code"`
@@ -1603,6 +1656,15 @@ type SampleValidationResult struct {
 	Registries   []string `json:"registries"`
 	Valid        bool     `json:"valid"`
 	WarningCount int      `json:"warningCount"`
+}
+
+// TokenRotation defines model for TokenRotation.
+type TokenRotation struct {
+	// ExpiresInDays The lifetime of the new token; 90 days by default.
+	ExpiresInDays *int `json:"expiresInDays,omitempty"`
+
+	// GraceHours How long the old token keeps working; 24 by default.
+	GraceHours *int `json:"graceHours,omitempty"`
 }
 
 // UsageReport defines model for UsageReport.

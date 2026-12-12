@@ -57,6 +57,93 @@ export class PromotionRefused extends Error {
 
 const notFound = (what: string) => new ConfigurationError(404, `There is no ${what} with this id.`);
 
+/**
+ * The last word of a setting's name that says it holds a secret: `password`, `privateKey`,
+ * `apiKey`, `bearerToken`, `Authorization` (a header)… The name is split on camelCase, `_`, `-` and
+ * spaces. A boolean such as `requirePassword` holds none, and `tokenUrl` or `passwordFile` end with
+ * another word.
+ */
+const SECRET_WORDS = new Set([
+  "password",
+  "passwords",
+  "passwd",
+  "pwd",
+  "pass",
+  "passphrase",
+  "secret",
+  "secrets",
+  "token",
+  "tokens",
+  "credential",
+  "credentials",
+  "authorization",
+  "key",
+  "apikey",
+  "privatekey",
+]);
+/** Names ending with `key` that name no secret. */
+const PUBLIC_KEYS = new Set(["publickey", "hostkey"]);
+/** Deeper settings are refused: no endpoint needs them, and a check must not exhaust the stack. */
+const SETTINGS_DEPTH = 16;
+const SECRET_SOURCES = ["env", "file", "stored"] as const;
+
+const words = (name: string) =>
+  name
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((word) => word !== "");
+
+/** Whether a setting's name says it holds a secret. */
+export function namesASecret(name: string): boolean {
+  const all = words(name);
+  return SECRET_WORDS.has(all.at(-1) ?? "") && !PUBLIC_KEYS.has(all.slice(-2).join(""));
+}
+
+/** Whether a value is a reference to a secret: exactly one of env, file or stored, a name. */
+function isSecretReference(value: unknown): boolean {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const entries = Object.entries(value);
+  return (
+    entries.length === 1 &&
+    SECRET_SOURCES.some((source) => source === entries[0]?.[0]) &&
+    typeof entries[0]?.[1] === "string" &&
+    entries[0][1].length > 0
+  );
+}
+
+/**
+ * Refuses settings that hold a secret's value: the settings are answered to every reader of the
+ * endpoint, a viewer included, so a secret is named by reference only (`{"stored": "password"}`,
+ * `{"env": …}` or `{"file": …}`), at any depth, in objects and arrays. A setting named like a
+ * secret may also be null or a boolean (`requirePassword: true`). The message names the setting,
+ * never its value.
+ */
+export function checkSettings(settings: Readonly<Record<string, unknown>>): void {
+  const walk = (value: unknown, at: string, depth: number): void => {
+    if (depth > SETTINGS_DEPTH) {
+      throw new ConfigurationError(400, `The settings nest deeper than ${SETTINGS_DEPTH} levels.`);
+    }
+    if (Array.isArray(value)) {
+      for (const [index, item] of value.entries()) walk(item, `${at}[${index}]`, depth + 1);
+      return;
+    }
+    if (typeof value !== "object" || value === null || isSecretReference(value)) return;
+    for (const [name, inner] of Object.entries(value)) {
+      const path = at === "" ? name : `${at}.${name}`;
+      const plain = inner === null || typeof inner === "boolean" || isSecretReference(inner);
+      if (namesASecret(name) && !plain) {
+        throw new ConfigurationError(
+          400,
+          `The setting "${path}" holds a secret: name it by reference, {"stored": "<field>"} (set with PUT .../secrets/<field>), {"env": "NAME"} or {"file": "/run/secrets/name"}, never its value.`,
+        );
+      }
+      walk(inner, path, depth + 1);
+    }
+  };
+  walk(settings, "", 0);
+}
+
 export interface NewFlowInput {
   readonly partnerId: string;
   readonly name: string;
@@ -96,16 +183,23 @@ function merge<T extends object>(
   return { ...base, ...changes } as T;
 }
 
+/**
+ * Whether an interchange could name both identifiers as its sender: the worker takes a sender (UNB,
+ * identification and qualifier) for a partner's when the value is the same and the identifier's
+ * qualifier is empty or the same, whatever its scheme. Two partners of an environment never share
+ * such an identifier, or a file of one could pass for the other's.
+ */
+export function sameSender(a: PartnerIdentifier, b: PartnerIdentifier): boolean {
+  return (
+    a.value === b.value && (a.qualifier === b.qualifier || a.qualifier === "" || b.qualifier === "")
+  );
+}
+
 /** Why a partner cannot be copied to production: one of its identifiers names another one there. */
 function clashingIdentifier(partner: Partner, others: readonly Partner[]): string | undefined {
   for (const identifier of partner.identifiers) {
     const owner = others.find((other) =>
-      other.identifiers.some(
-        (candidate) =>
-          candidate.scheme === identifier.scheme &&
-          candidate.qualifier === identifier.qualifier &&
-          candidate.value === identifier.value,
-      ),
+      other.identifiers.some((candidate) => sameSender(candidate, identifier)),
     );
     if (owner !== undefined) {
       return `The identifier ${identifier.scheme} ${identifier.qualifier} ${identifier.value} of partner "${partner.name}" already names partner "${owner.name}" in production.`;
@@ -249,7 +343,9 @@ export class ConfigurationService {
     }
     for (const other of await this.#repository.listPartners(environment)) {
       if (other.id === partnerId) continue;
-      const taken = other.identifiers.find((identifier) => wanted.includes(key(identifier)));
+      const taken = other.identifiers.find((identifier) =>
+        identifiers.some((mine) => sameSender(identifier, mine)),
+      );
       if (taken !== undefined) {
         throw new ConfigurationError(
           409,
@@ -276,6 +372,7 @@ export class ConfigurationService {
     },
   ) {
     const key = this.environment(environment).key;
+    checkSettings(input.settings ?? {});
     return this.#repository.transaction(async () => {
       const partnerId = input.partnerId ?? null;
       if (partnerId !== null && (await this.#repository.getPartner(key, partnerId)) === undefined) {
@@ -316,6 +413,7 @@ export class ConfigurationService {
     },
   ) {
     const key = this.environment(environment).key;
+    if (input.settings !== undefined) checkSettings(input.settings);
     return this.#repository.transaction(async () => {
       const endpoint = await this.#repository.getEndpoint(key, id);
       if (endpoint === undefined) throw notFound("endpoint");
@@ -540,6 +638,13 @@ export class ConfigurationService {
         continue;
       }
       versions.push(version);
+      // A promotion freezes drafts; a retired version stays retired, and production runs none
+      // (#452): it would fail every message of the flow there.
+      if (version.status === "retired") {
+        problems.push(
+          `Mapping "${mapping.name}" version ${version.version} is retired: chain a version that is not.`,
+        );
+      }
       const fields = (version.document["fields"] ?? {}) as Parameters<
         typeof lowConfidenceFields
       >[0];
@@ -568,6 +673,24 @@ export class ConfigurationService {
     };
     const sourceEndpointId = await endpointIn(flow.sourceEndpointId);
     const destinationEndpointId = await endpointIn(flow.destinationEndpointId);
+    // The CONTRLs of an inbound flow go to an endpoint its settings name (the worker sends them
+    // there, #452): production must have one of that name, or every CONTRL it sends would fail.
+    if (flow.direction === "inbound" && flow.acknowledgement === "contrl") {
+      const acknowledgements = flow.settings["acknowledgements"];
+      const named =
+        typeof acknowledgements === "object" && acknowledgements !== null
+          ? (acknowledgements as Record<string, unknown>)["endpoint"]
+          : undefined;
+      if (typeof named !== "string" || named === "") {
+        problems.push(
+          "The flow sends CONTRLs and names no endpoint to send them to (settings.acknowledgements.endpoint).",
+        );
+      } else if (!production.some((candidate) => candidate.name === named)) {
+        problems.push(
+          `Production has no endpoint named "${named}", where the flow sends its CONTRLs: create it there first.`,
+        );
+      }
+    }
 
     const testPartner = await this.#repository.getPartner(source, flow.partnerId);
     let partner: { id: string } | { carry: Partner } | undefined;

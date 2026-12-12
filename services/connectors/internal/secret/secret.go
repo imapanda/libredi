@@ -59,7 +59,7 @@ func (r Ref) Resolve(getenv func(string) string) ([]byte, error) {
 	}
 	if r.Stored != "" {
 		if r.opened == nil {
-			return nil, fmt.Errorf("secret: the stored secret %q was not opened: the endpoint needs its \"id\", and the connectors a database and LIBREDI_MASTER_KEYS", r.Stored)
+			return nil, fmt.Errorf("secret: the stored secret %q was not opened: the endpoint needs its \"id\", and the connectors a database and %s", r.Stored, KeysVariable)
 		}
 		if len(*r.opened) == 0 {
 			return nil, fmt.Errorf("secret: the stored secret %q is empty", r.Stored)

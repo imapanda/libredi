@@ -26,8 +26,10 @@ type Opener interface {
 // turned off, another CA, another pinned host key) is refused.
 type Destination struct {
 	Kind string // sftp, ftp, imap, smtp or webhook
-	// Scheme is the URL scheme of a webhook.
+	// Scheme is the URL scheme of a webhook, and Path its path and query: a secret of a webhook
+	// goes to that URL only, never to another path of the same server.
 	Scheme string
+	Path   string
 	Host   string
 	Port   int
 	User   string
@@ -55,7 +57,7 @@ func asciiHost(host string) (string, bool) {
 func (d Destination) same(o Destination) bool {
 	a, okA := asciiHost(d.Host)
 	b, okB := asciiHost(o.Host)
-	return okA && okB && a == b && d.Kind == o.Kind && d.Scheme == o.Scheme && d.Port == o.Port &&
+	return okA && okB && a == b && d.Kind == o.Kind && d.Scheme == o.Scheme && d.Path == o.Path && d.Port == o.Port &&
 		d.User == o.User && d.Security == o.Security && d.CAFile == o.CAFile && d.HostKey == o.HostKey
 }
 
@@ -129,7 +131,14 @@ func webhookDestination(raw string) (Destination, bool) {
 	if port == 0 {
 		port = map[string]int{"https": 443, "http": 80}[u.Scheme]
 	}
-	return Destination{Kind: service.KindWebhook, Scheme: u.Scheme, Host: u.Hostname(), Port: port}, true
+	path := u.EscapedPath()
+	if path == "" {
+		path = "/"
+	}
+	if u.RawQuery != "" {
+		path += "?" + u.RawQuery
+	}
+	return Destination{Kind: service.KindWebhook, Scheme: u.Scheme, Host: u.Hostname(), Port: port, Path: path}, true
 }
 
 // DestinationsFrom maps the id of each endpoint of the configuration that has one to the

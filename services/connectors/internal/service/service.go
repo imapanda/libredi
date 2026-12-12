@@ -51,7 +51,7 @@ type Service struct {
 	consumer *jobs.Consumer
 	queue    jobs.Queue
 	queueNm  string
-	senders  map[string]sender
+	senders  map[string]sender // by senderKey: an endpoint is reached in its environment only
 	archive  archive.Archive
 	closers  []func()
 	now      func() time.Time
@@ -86,19 +86,25 @@ type SecretOpener interface {
 }
 
 // NewSecretStore builds the store of the endpoints' sealed secrets: the database of the
-// configuration and the keyring of LIBREDI_MASTER_KEYS. It returns nil, with no error, when
+// configuration and the private sealing keys of LIBREDI_SEAL_PRIVATE_KEYS. It returns nil, with
+// no error, when
 // the configuration has no database or no stored secret and the keyring is not set; a keyring
 // that is set but bad is an error, and so is a stored secret without a keyring. The close
 // function releases the connections.
 func NewSecretStore(ctx context.Context, cfg *Config, getenv func(string) string) (*sealedstore.Store, func(), error) {
 	needed := cfg.HasStoredSecrets()
-	value := getenv("LIBREDI_MASTER_KEYS")
+	value := getenv(secret.KeysVariable)
 	if cfg.Database.IsZero() || (!needed && strings.TrimSpace(value) == "") {
 		return nil, func() {}, nil
 	}
 	ring, err := secret.ParseKeyring(value)
 	if err != nil {
 		return nil, nil, err
+	}
+	// The api's public key, when the connectors have it too: a pair that does not match would
+	// only show when a value stored since does not open.
+	if public := getenv("LIBREDI_SEAL_PUBLIC_KEY"); strings.TrimSpace(public) != "" && !ring.MatchesPublicKey(public) {
+		return nil, nil, fmt.Errorf("LIBREDI_SEAL_PUBLIC_KEY is not the public key of the current key of %s: set it, for the api and the connectors, to what 'connectors seal-public-key' prints", secret.KeysVariable)
 	}
 	dsn, err := cfg.Database.Resolve(getenv)
 	if err != nil {
@@ -119,7 +125,7 @@ func openStored(ctx context.Context, e *Endpoint, opener SecretOpener) error {
 		return nil
 	}
 	if opener == nil {
-		return errors.New("stored secrets need a database and LIBREDI_MASTER_KEYS")
+		return errors.New("stored secrets need a database and " + secret.KeysVariable)
 	}
 	var errs []error
 	opened := map[string][]byte{}
@@ -152,7 +158,7 @@ func newServiceMetrics(r *obs.Registry) *serviceMetrics {
 		pollErrors: r.Counter("libredi_connector_poll_errors_total", "Polls or scans of an endpoint that failed", "endpoint"),
 		depth:      r.Gauge("libredi_queue_depth", "Messages waiting in a queue", "queue"),
 		oldest:     r.Gauge("libredi_queue_oldest_message_age_seconds", "Age of the oldest message waiting in a queue", "queue"),
-		certDays:   r.Gauge("libredi_connector_certificate_days_left", "Days before the TLS certificate of an endpoint expires", "endpoint"),
+		certDays:   r.Gauge("libredi_connector_certificate_days_left", "Days before the TLS certificate of an endpoint expires", "endpoint", "environment"),
 		swept:      r.Counter("libredi_sftp_gateway_swept_total", "Files a failed hook call left in an in folder of the SFTP gateway, by what the sweeper did", "outcome"),
 	}
 }
@@ -214,7 +220,7 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 		if err != nil {
 			return nil, fmt.Errorf("sftpGateway: %w", err)
 		}
-		gatewayIntake := &sftpgateway.APIIntake{Client: in, Partners: g.Partners}
+		gatewayIntake := &sftpgateway.APIIntake{Client: in, Partners: g.Partners, Environment: cfg.GatewayEnvironment}
 		s.hook = &sftpgateway.Hook{
 			Intake:   gatewayIntake,
 			Archive:  s.archive,
@@ -234,7 +240,7 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 			errs = append(errs, fmt.Errorf("endpoint %q: %w", e.Name, err))
 			continue
 		}
-		if err := s.addEndpoint(e, getenv, in, leaser, owner); err != nil {
+		if err := s.addEndpoint(e, cfg.EndpointEnvironment(e), getenv, in, leaser, owner); err != nil {
 			errs = append(errs, fmt.Errorf("endpoint %q: %w", e.Name, err))
 		}
 	}
@@ -244,7 +250,7 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 	}
 
 	if cc := cfg.CertificateCheck; cc == nil || !cc.Off {
-		targets, err := certTargets(cfg.Endpoints)
+		targets, err := certTargets(cfg)
 		if err != nil {
 			s.Close()
 			return nil, err
@@ -295,12 +301,15 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 	return s, nil
 }
 
-func (s *Service) addEndpoint(e Endpoint, getenv func(string) string, in *intake.Client, leaser lease.Leaser, owner string) error {
+// senderKey names a destination: its environment and its name (#437).
+func senderKey(environment, name string) string { return environment + "/" + name }
+
+func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string, in *intake.Client, leaser lease.Leaser, owner string) error {
 	received := func(ctx context.Context, remoteName string, ref archive.Ref, size int64) error {
 		// A file found on a partner's server starts a trace, which the intake continues.
 		trace := obs.NewTrace()
 		log := s.log.With(obs.WorkFields(trace, "", "")...).With("endpoint", e.Name)
-		if err := receive(obs.WithTrace(ctx, trace), in, e.Name, e.Partner, remoteName, ref, size); err != nil {
+		if err := receive(obs.WithTrace(ctx, trace), in, env, e.Name, e.Partner, remoteName, ref, size); err != nil {
 			obs.LogWarn(ctx, log, "the intake did not record the file: it stays for the next poll", err)
 			return err
 		}
@@ -326,7 +335,8 @@ func (s *Service) addEndpoint(e Endpoint, getenv func(string) string, in *intake
 			return err
 		}
 		if p := e.Poll; p != nil {
-			poller := &remote.Poller{Endpoint: e.Name, Dial: dial, Dir: p.Dir, Pattern: p.Pattern, MoveTo: p.MoveTo,
+			// The lease is the endpoint's in its environment: a name may be used in both.
+			poller := &remote.Poller{Endpoint: senderKey(env, e.Name), Dial: dial, Dir: p.Dir, Pattern: p.Pattern, MoveTo: p.MoveTo,
 				Archive: s.archive, Leases: leaser, Owner: owner,
 				Deliver: func(ctx context.Context, r remote.Received) error {
 					return received(ctx, r.RemotePath, r.Ref, r.Size)
@@ -340,7 +350,7 @@ func (s *Service) addEndpoint(e Endpoint, getenv func(string) string, in *intake
 		if e.Push != nil {
 			pusher := &remote.Pusher{Dial: dial, Dir: e.Push.Dir, Archive: s.archive,
 				Retry: retry.Policy{MaxAttempts: 2, Initial: time.Second, Max: 5 * time.Second}} // the job retries too
-			s.senders[e.Name] = func(ctx context.Context, d Delivery) error {
+			s.senders[senderKey(env, e.Name)] = func(ctx context.Context, d Delivery) error {
 				_, err := pusher.Push(ctx, d.FileName, archive.Ref(d.Ref))
 				return err
 			}
@@ -354,10 +364,10 @@ func (s *Service) addEndpoint(e Endpoint, getenv func(string) string, in *intake
 				}}
 			s.pollers = append(s.pollers, func(ctx context.Context) { s.every(ctx, time.Duration(p.Interval), e.Name, w.Scan) })
 		} else {
-			s.senders[e.Name] = func(ctx context.Context, d Delivery) error { return s.writeFolder(ctx, folder, d) }
+			s.senders[senderKey(env, e.Name)] = func(ctx context.Context, d Delivery) error { return s.writeFolder(ctx, folder, d) }
 		}
 	case KindIMAP:
-		p, err := email.NewPoller(e.Name, *e.IMAP, getenv)
+		p, err := email.NewPoller(senderKey(env, e.Name), *e.IMAP, getenv)
 		if err != nil {
 			return err
 		}
@@ -379,7 +389,7 @@ func (s *Service) addEndpoint(e Endpoint, getenv func(string) string, in *intake
 			return err
 		}
 		smtpEndpoint := *e.SMTP
-		s.senders[e.Name] = func(ctx context.Context, d Delivery) error {
+		s.senders[senderKey(env, e.Name)] = func(ctx context.Context, d Delivery) error {
 			m, err := s.mail(ctx, smtpEndpoint, d)
 			if err != nil {
 				return err
@@ -392,7 +402,7 @@ func (s *Service) addEndpoint(e Endpoint, getenv func(string) string, in *intake
 		if err != nil {
 			return err
 		}
-		s.senders[e.Name] = func(ctx context.Context, d Delivery) error {
+		s.senders[senderKey(env, e.Name)] = func(ctx context.Context, d Delivery) error {
 			body, err := s.read(ctx, d.Ref)
 			if err != nil {
 				return err
@@ -401,7 +411,7 @@ func (s *Service) addEndpoint(e Endpoint, getenv func(string) string, in *intake
 			if contentType == "" {
 				contentType = "application/octet-stream"
 			}
-			_, err = snd.Send(ctx, d.MessageID, contentType, body)
+			_, err = snd.Send(ctx, deliveryKey(d), contentType, body)
 			return err
 		}
 	}
@@ -442,7 +452,7 @@ func (s *Service) read(ctx context.Context, ref string) ([]byte, error) {
 // the body of the mail (an alert, whose text the worker archived under the subject's
 // name); a file that is not text is refused, without a retry.
 func (s *Service) mail(ctx context.Context, e SMTPEndpoint, d Delivery) (email.Mail, error) {
-	m := email.Mail{To: e.To, Subject: e.Subject, MessageID: d.MessageID + "@connectors.libredi"}
+	m := email.Mail{To: e.To, Subject: e.Subject, MessageID: deliveryKey(d) + "@connectors.libredi"}
 	if e.Body != BodyInlineText {
 		if m.Subject == "" {
 			m.Subject = d.FileName
@@ -468,8 +478,23 @@ func (s *Service) mail(ctx context.Context, e SMTPEndpoint, d Delivery) (email.M
 	return m, err
 }
 
-// writeFolder writes into an ERP drop folder. A retry that finds the same bytes already
-// there (in the folder or already moved to its done folder) counts as delivered.
+// deliveryKey names one delivery: the same on every retry of it, and another for each file
+// a message delivers, to each endpoint (#424: a message can deliver a header file and a
+// lines file to one ERP). It is the Idempotency-Key of a webhook and the left part of a
+// mail's Message-ID, so a receiver that drops a call it already had drops only a retry.
+// Each field is prefixed with its length: no field can run into the next.
+func deliveryKey(d Delivery) string {
+	h := sha256.New()
+	for _, field := range []string{d.MessageID, d.Endpoint, d.FileName, d.Ref} {
+		_, _ = fmt.Fprintf(h, "%d:%s;", len(field), field)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// writeFolder writes into an ERP drop folder. A retry that finds the same bytes in the
+// folder counts as delivered, once the marker that announces them is there too in the
+// marker mode (#425: the first try may have stopped between the file and its marker). Only
+// the folder is looked at: a file the ERP has already taken away is written again.
 func (s *Service) writeFolder(ctx context.Context, folder dropfolder.Config, d Delivery) error {
 	body, err := s.read(ctx, d.Ref)
 	if err != nil {
@@ -481,17 +506,33 @@ func (s *Service) writeFolder(ctx context.Context, folder dropfolder.Config, d D
 	}
 	existing, readErr := os.ReadFile(filepath.Join(folder.Dir, d.FileName))
 	if sum := sha256.Sum256(existing); readErr == nil && hex.EncodeToString(sum[:]) == d.Ref {
-		return nil
+		return dropfolder.WriteMarker(ctx, folder, d.FileName)
 	}
 	return retry.Permanent(err) // another file under that name: a person must look
 }
 
-// decode reads a transport.deliver job: its envelope, with the generated checks, and its
-// payload.
+// decode reads a transport.deliver job: it checks the whole job against the schemas of
+// contracts/jobs first (#401), then reads its envelope, with the generated checks, and its
+// payload. A job that breaks the schemas is never acted on, and its error says where and why
+// without quoting the job; what could be read of it is still returned, for its result.
 func decode(message []byte) (genjobs.JobEnvelope, Delivery, error) {
+	invalid := deliverSchemas.Check(message)
 	var env genjobs.JobEnvelope
 	if err := json.Unmarshal(message, &env); err != nil {
+		if invalid != nil {
+			return env, Delivery{}, fmt.Errorf("%w: %w", errInvalidJob, invalid)
+		}
 		return env, Delivery{}, fmt.Errorf("%w: envelope: %w", errInvalidJob, err)
+	}
+	if invalid != nil {
+		// Only a delivery job's payload names a file: a job of another type or version gets no
+		// result, as before #401, whatever its payload holds.
+		var d Delivery
+		if env.Type == DeliverJobType && env.Version == DeliverJobVersion {
+			raw, _ := json.Marshal(env.Payload)
+			_ = json.Unmarshal(raw, &d)
+		}
+		return env, d, fmt.Errorf("%w: %w", errInvalidJob, invalid)
 	}
 	if env.Type != DeliverJobType || env.Version != DeliverJobVersion {
 		return env, Delivery{}, fmt.Errorf("%w: %s v%d", errInvalidJob, env.Type, env.Version)
@@ -514,12 +555,18 @@ func decode(message []byte) (genjobs.JobEnvelope, Delivery, error) {
 
 // handle runs one transport.deliver job.
 func (s *Service) handle(ctx context.Context, job jobs.ClaimedJob, _ jobs.JobContext) error {
-	_, d, err := decode(job.Message)
+	env, d, err := decode(job.Message)
 	if err != nil {
 		return retry.Permanent(err)
 	}
-	send, ok := s.senders[d.Endpoint]
+	// Only an endpoint of the job's environment: a test message never reaches production's.
+	send, ok := s.senders[senderKey(string(env.Environment), d.Endpoint)]
 	if !ok {
+		for _, other := range []string{"test", "production"} {
+			if _, elsewhere := s.senders[senderKey(other, d.Endpoint)]; elsewhere {
+				return retry.Permanent(fmt.Errorf("%w: %q is not an endpoint of %s", errWrongEnvironment, d.Endpoint, env.Environment))
+			}
+		}
 		return retry.Permanent(fmt.Errorf("%w: %q", errUnknownEndpoint, d.Endpoint))
 	}
 	if err := send(ctx, d); err != nil {
@@ -548,7 +595,8 @@ func (s *Service) Run(ctx context.Context, grace time.Duration) {
 	<-ctx.Done()
 	if s.consumer != nil {
 		report := s.consumer.Stop(grace)
-		s.log.Info("jobs stopped", "finished", report.Finished, "released", report.Released)
+		s.log.Info("jobs stopped", "finished", report.Finished, "released", report.Released,
+			"completing", report.Completing)
 	}
 	wg.Wait()
 	s.Close()

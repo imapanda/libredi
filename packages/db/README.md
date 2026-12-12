@@ -285,6 +285,48 @@ by side (#122), so the worker records both.
   after the message moves on. `api.messages.error` also carries up to 10 issues, with their offset
   in the file, tag, element and component, for the console to point at them.
 
+### Retention ([`0021`](migrations/0021_retention.sql))
+
+The worker applies the [retention policy](../../contracts/retention/README.md) every hour to each
+environment (#456, [operations](../../docs/operations.md#retention)); these functions are its part.
+
+- `api.messages.legal_hold`: a message on hold stays, with its files, whatever its age. Setting
+  or lifting it writes an audit entry (a trigger on that column only).
+- `api.worker_retention_report(environment, policy..., limit)` counts the messages past their
+  retention now (a dry run); `api.worker_retention_apply(...)` removes up to `limit` of them (1,000
+  at most), oldest first, with what cascades from them, and keeps an original while a duplicate of
+  it stays (of the message, or of one of its interchanges). The policy comes as a default and
+  message types, each with an ISO 8601 duration of a day at least, a year in an environment where
+  `is_production`: the clock is the database's, so the worker cannot reach a younger message. A
+  message's retention counts from `received_at`, in UTC, the longest of its types (its flow's and
+  its documents'), the default otherwise, plus the grace of its state (`api.retention_grace`):
+  none for `acknowledged` and `duplicate`, 30 days for `failed` and `delivered`, and a message in
+  progress never goes. The messages are locked, and their hold and state read again, before they
+  go.
+- The rows of `api.archive_objects` that nothing refers to any more go in the same transaction,
+  and their files to `worker.archive_removals`, which the worker can read and empty but not write.
+  `api.worker_archive_removals_due` gives them to the worker an hour later, by batches, locked
+  until it has removed the files (`FOR UPDATE SKIP LOCKED`), leaving out a file that something
+  refers to again. A new row of `api.archive_objects` cancels the removal of its file in the
+  writer's transaction, and is refused at once (`lock_not_available`) while the worker holds it.
+  Indexes on every column that refers to an archived file make those checks cheap.
+- The queue `worker_retention` carries the sweeps, apart from the alerts of `worker_schedules`.
+- Each run that removes something writes one entry in the audit log (`retention.apply`).
+- Retention deletes rows in batches, as a pilot needs. Partitioning (question 2 below) would make
+  it a `DROP` at a larger scale.
+
+### The sender of an inbound interchange ([`0019`](migrations/0019_sender_refused_audit.sql))
+
+An inbound interchange comes from the partner of its endpoint: before anything reads the file, the
+worker checks that its sender (UNB) is one of that partner's identifiers, read through
+`api.worker_partner_identifiers` (0017), and fails the message with `SENDER_NOT_PARTNER` otherwise
+([validation errors](../../docs/validation-errors.md#sender_not_partner)), as it fails a CONTRL
+with `CONTRL_SENDER_NOT_PARTNER` (0017).
+
+- A move to `failed` with either code adds an entry to the audit log (`message.sender-refused`,
+  with the transition, the code, the partner and the endpoint), written by a trigger whoever makes
+  the move, as for a late delivery (0008).
+
 ## What the load test of PR #201 changed
 
 The exploratory load test (`docs/research/pgmq-load-test.md`, draft PR #201) measured a throwaway
