@@ -108,6 +108,9 @@ node --input-type=module -e "
   import { corpusRegistries } from '$repo/packages/edifact/src/testing/corpus-registry.ts';
   corpusRegistries.forEach((registry, i) => writeFileSync('$config/registries/' + i + '.json', JSON.stringify(registry)));
 "
+# Mail in, a webhook and mail out (e2e/mail.sh): its certificate, secrets and flow.
+. ./e2e/mail.sh
+mail_prepare
 chmod -R a+rwX "$work"
 
 # What a run killed before its cleanup left under this name (the compose file needs the variables
@@ -143,6 +146,7 @@ INSERT INTO api.flows (environment_id, partner_id, name, direction, message_type
 INSERT INTO api.reference_counters (environment_id, partner_id, kind, next_value, prefix, width)
   VALUES (1, 1, 'interchange', 901, 'IC', 6);
 SQL
+mail_database
 
 compose up --detach --wait sftp-gateway
 
@@ -284,6 +288,8 @@ recorded=$(query "SELECT count(*) FROM api.messages m JOIN api.endpoints e ON e.
 compose logs --no-color connectors | grep -q 'an upload was left in the in folder' ||
   { echo "The connectors did not report the upload left in in/" >&2; exit 1; }
 echo "OK: #421, an upload whose hook call failed is recorded by the sweeper, moved to in/.processed, and reported."
+
+mail_check
 
 if [ "${E2E_MEASURE:-}" != "" ]; then
   echo
