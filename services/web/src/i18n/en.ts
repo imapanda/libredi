@@ -34,7 +34,7 @@ export const en = {
   "role.admin": "Administrator",
   "login.title": "Sign in",
   "login.intro":
-    "Paste an API token. An administrator creates tokens, or uses the one in the .env file of the installation.",
+    "Paste an API token. An administrator creates them on the API tokens page. After an installation, the first one is in the file first-admin-token.",
   "login.token": "API token",
   "login.remember": "Stay signed in on this device",
   "login.rememberHint":

@@ -36,7 +36,7 @@ export const fr: Messages = {
   "role.admin": "Administrateur",
   "login.title": "Connexion",
   "login.intro":
-    "Collez un jeton d’API. Un administrateur crée les jetons, ou utilise celui du fichier .env de l’installation.",
+    "Collez un jeton d’API. Un administrateur les crée sur la page Jetons d’API. Après une installation, le premier est dans le fichier first-admin-token.",
   "login.token": "Jeton d’API",
   "login.remember": "Garder la session ouverte sur cet appareil",
   "login.rememberHint":
