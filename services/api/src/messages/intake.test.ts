@@ -515,7 +515,11 @@ describe("POST /messages/archived", () => {
     await archive.put(FILE);
     const wrongSize = await record(reference({ size: FILE.byteLength + 1 }));
     expect(wrongSize.statusCode).toBe(422);
-    expect(wrongSize.json().detail).toMatch(/bytes, not/);
+    // The same answer: nothing says the object exists, nor its size (#149).
+    expect(wrongSize.json().detail.replace(/\d+ bytes/, "")).toBe(
+      missing.json().detail.replace(/\d+ bytes/, ""),
+    );
+    expect(wrongSize.json().detail).not.toContain(String(FILE.byteLength));
   });
 
   it("takes the direction from the endpoint: a partner's is inbound, the ERP's outbound", async () => {

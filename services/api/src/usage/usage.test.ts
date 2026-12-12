@@ -12,6 +12,7 @@ async function setup() {
   const operator = (
     await tokens.create({ name: "erp", role: "operator", environments: ["test", "production"] })
   ).secret;
+  const testAdmin = (await tokens.create({ name: "test root", role: "admin" })).secret;
   const usage = new MemoryUsageMeter();
   const app = buildApp({ tokens, usage });
   const receive = (bytes: string, environment = "test", key?: string) =>
@@ -27,10 +28,25 @@ async function setup() {
     });
   const report = (query = "", token = admin) =>
     app.inject({ url: `/usage${query}`, headers: { authorization: `Bearer ${token}` } });
-  return { app, receive, report, operator, usage };
+  return { app, receive, report, operator, testAdmin, usage };
 }
 
 describe("usage counters (#177)", () => {
+  it("give an admin the rows of the environments of its token only (#149)", async () => {
+    const { receive, report, testAdmin } = await setup();
+    await receive("UNB+ONE'", "test");
+    await receive("UNB+TWO+LONGER'", "production");
+    const both = (await report()).json();
+    expect(both.rows.map((row: { environment: string }) => row.environment).sort()).toEqual([
+      "production",
+      "test",
+    ]);
+    const testOnly = (await report("", testAdmin)).json();
+    expect(testOnly.rows.map((row: { environment: string }) => row.environment)).toEqual(["test"]);
+    expect(testOnly.totals.received).toBe(1);
+    expect(testOnly.totals.archivedBytes).toBe("UNB+ONE'".length);
+  });
+
   it("count what is received and archived, per day, environment and direction", async () => {
     const { receive, report } = await setup();
     expect((await receive("UNB+ONE'", "test", "k1")).statusCode).toBe(201);

@@ -2,20 +2,40 @@ import type { AlertSettings } from "@libredi/alerts";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { type AuditLog, audit } from "../audit/log.ts";
+import { roleAllows } from "../auth/roles.ts";
 import { AlertSettingsUpdate, AlertSettingsView, AlertTestResult } from "../schemas.ts";
 import type { ZodTypeProvider } from "../zod.ts";
 import type { AlertSettingsService } from "./service.ts";
 
 const Params = z.strictObject({ environment: z.enum(["test", "production"]) });
 
-/** The settings without the secrets of the webhooks: those are written, never read back. */
-export function settingsView(settings: AlertSettings): z.input<typeof AlertSettingsView> {
+/** Where a webhook goes, without its path, which is often its credential. */
+function maskedUrl(url: string): string {
+  try {
+    return `${new URL(url).origin}/…`;
+  } catch {
+    return "…";
+  }
+}
+
+/**
+ * The settings without the secrets of the webhooks: those are written, never read back. Only an
+ * administrator, who may change them, reads the whole address of a webhook (#149).
+ */
+export function settingsView(
+  settings: AlertSettings,
+  admin: boolean,
+): z.input<typeof AlertSettingsView> {
   return {
     ...settings,
     channels: settings.channels.map((channel) =>
       channel.type === "email"
         ? { type: "email" as const, to: [...channel.to] }
-        : { type: "webhook" as const, url: channel.url, secretSet: channel.secret !== "" },
+        : {
+            type: "webhook" as const,
+            url: admin ? channel.url : maskedUrl(channel.url),
+            secretSet: channel.secret !== "",
+          },
     ),
   };
 }
@@ -34,7 +54,11 @@ export function registerAlertRoutes(
       config: { access: "viewer" },
       schema: { params: Params, response: { 200: AlertSettingsView } },
     },
-    async (request) => settingsView(await alerts.get(request.params.environment)),
+    async (request) =>
+      settingsView(
+        await alerts.get(request.params.environment),
+        request.token !== null && roleAllows(request.token.role, "admin"),
+      ),
   );
 
   api.put(
@@ -65,7 +89,7 @@ export function registerAlertRoutes(
           webhookChannels: saved.channels.filter((channel) => channel.type === "webhook").length,
         },
       });
-      return settingsView(saved);
+      return settingsView(saved, true);
     },
   );
 

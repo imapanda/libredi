@@ -77,6 +77,27 @@ describe("alert settings", () => {
     expect(test.json().channels).toEqual([]);
   });
 
+  it("show the whole address of a webhook to administrators only (#149)", async () => {
+    const { call, viewer } = await setup();
+    await call("PUT", "/environments/test/alert-settings", {
+      failed: true,
+      stuckAfterMinutes: 60,
+      acknowledgementWithinMinutes: null,
+      consoleUrl: "https://libredi.example.com",
+      channels: [
+        { type: "webhook", url: "https://hooks.example.com/services/T0/B0/k3y", secret: SECRET },
+      ],
+    });
+    // The path of a webhook is often its credential: others see where it goes, not how.
+    const read = await call("GET", "/environments/test/alert-settings", undefined, viewer);
+    expect(read.json().channels).toEqual([
+      { type: "webhook", url: "https://hooks.example.com/…", secretSet: true },
+    ]);
+    expect(read.body).not.toContain("k3y");
+    const admin = await call("GET", "/environments/test/alert-settings");
+    expect(admin.json().channels[0].url).toBe("https://hooks.example.com/services/T0/B0/k3y");
+  });
+
   it("keep the secret of a webhook sent without one, and need one for a new webhook", async () => {
     const { call, outbox } = await setup();
     await call("PUT", "/environments/test/alert-settings", settings);

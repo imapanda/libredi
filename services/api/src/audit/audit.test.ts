@@ -310,4 +310,53 @@ describe("the audit log", () => {
     expect(seen).toEqual(["mapping.create null", "endpoint.create test"]);
     expect((await as(root, "GET", "/audit")).json().items).toHaveLength(4);
   });
+
+  it("shows the entries of a token, and MCP reads by id, only to whom covers them (#149)", async () => {
+    const tokens = new TokenService(new InMemoryTokenRepository());
+    const root = (
+      await tokens.create({ name: "root", role: "admin", environments: ["test", "production"] })
+    ).secret;
+    const testAdmin = (await tokens.create({ name: "test admin", role: "admin" })).secret;
+    const app = buildApp({ tokens, audit: new MemoryAuditLog() });
+    const as = (token: string, method: "GET" | "POST" | "DELETE", url: string, payload?: object) =>
+      app.inject({
+        method,
+        url,
+        headers: {
+          authorization: `Bearer ${token}`,
+          ...(url.startsWith("/messages/") ? { "libredi-client": "mcp" } : {}),
+        },
+        ...(payload === undefined ? {} : { payload }),
+      });
+    const made = async (environments: string[]) =>
+      (
+        await as(root, "POST", "/tokens", {
+          name: `reader ${environments}`,
+          role: "viewer",
+          environments,
+        })
+      ).json().token.id as string;
+    const production = await made(["production"]);
+    await made(["test"]);
+    await as(root, "DELETE", `/tokens/${production}`);
+    // A read by id through the MCP server names no environment: the message could be anywhere.
+    await as(root, "GET", "/messages/01900000-0000-7000-8000-000000000001");
+
+    const seen = (token: string) =>
+      as(token, "GET", "/audit").then((response) =>
+        response
+          .json()
+          .items.map(
+            (entry: { action: string; details: { environments?: string[] } }) =>
+              `${entry.action} ${entry.details.environments ?? "-"}`,
+          ),
+      );
+    expect(await seen(testAdmin)).toEqual(["token.create test"]);
+    expect(await seen(root)).toEqual([
+      "mcp.call -",
+      "token.revoke production",
+      "token.create test",
+      "token.create production",
+    ]);
+  });
 });

@@ -38,7 +38,12 @@ export function registerUsageRoutes(
           `from must be a day before to, at most ${MAX_DAYS} days apart (YYYY-MM-DD).`,
         );
       }
-      const rows = await meter.report(from, to);
+      // The rows of the environments of the caller's token only: test and production never share
+      // data, counters included (#274, #149).
+      const visible = request.token?.environments ?? [];
+      const rows = (await meter.report(from, to)).filter((row) =>
+        (visible as readonly string[]).includes(row.environment),
+      );
       const totals = rows.reduce((sum, row) => addCounters(sum, row), ZERO);
       return { from, to, rows: rows.map((row) => ({ ...row })), totals: { ...totals } };
     },
