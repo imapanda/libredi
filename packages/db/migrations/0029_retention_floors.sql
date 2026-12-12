@@ -16,8 +16,63 @@ CREATE TABLE api.retention_floors (
   set_by text NOT NULL DEFAULT session_user
 );
 
--- As in 0021, with the floor of api.retention_floors, and a policy without a default compared on
--- what it names only.
+-- The floor of an environment: what its owner set, or the default above. Null for an environment
+-- the database does not have.
+CREATE FUNCTION api.retention_floor(p_environment text) RETURNS interval
+LANGUAGE sql STABLE
+SET search_path = pg_catalog, pg_temp
+AS $$
+  SELECT coalesce(rf.floor,
+    CASE WHEN e.is_production THEN interval '6 years' ELSE interval '1 day' END)
+  FROM api.environments e
+  LEFT JOIN api.retention_floors rf ON rf.environment_id = e.id
+  WHERE e.key = p_environment
+$$;
+REVOKE ALL ON FUNCTION api.retention_floor(text) FROM PUBLIC;
+
+-- Whether a duration of a policy keeps to a floor. It has the form of contracts/retention, one
+-- whole number of years, months or days (P6Y, P18M, P90D), and is not shorter than the floor from
+-- any day of four years, a cycle of leap years: a message's retention counts from its reception,
+-- in UTC, and a month from the 31st, or a year from the 29th of February, is shorter than from
+-- another day. Compared from now only, '1 mon -29 days' would pass a floor of a day and remove a
+-- message received on the 31st at once.
+CREATE FUNCTION api.retention_keeps_to(p_duration text, p_floor interval) RETURNS boolean
+LANGUAGE plpgsql STABLE
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF p_duration IS NULL OR p_floor IS NULL OR p_duration !~ '^P[1-9][0-9]{0,2}[YMD]$' THEN
+    RETURN false;
+  END IF;
+  RETURN NOT EXISTS (
+    SELECT 1 FROM generate_series(0, 1460) AS d(day)
+    CROSS JOIN LATERAL (SELECT timestamp '2024-01-01' + d.day * interval '1 day') AS a(at)
+    WHERE a.at + p_duration::interval < a.at + p_floor);
+END
+$$;
+REVOKE ALL ON FUNCTION api.retention_keeps_to(text, interval) FROM PUBLIC;
+
+-- Whether a policy keeps to a floor: its default, unless it has none (it then keeps what it does
+-- not name), and one duration for each message type, each keeping to the floor. The same answer
+-- for the worker's check before a sweep and for the removal itself.
+CREATE FUNCTION api.retention_policy_allowed(
+  p_floor interval, p_default text, p_types text[], p_retentions text[]
+)
+RETURNS boolean
+LANGUAGE sql STABLE
+SET search_path = pg_catalog, pg_temp
+AS $$
+  SELECT p_floor IS NOT NULL
+    AND cardinality(p_types) IS NOT DISTINCT FROM cardinality(p_retentions)
+    AND (p_default IS NULL OR api.retention_keeps_to(p_default, p_floor))
+    AND NOT EXISTS (
+      SELECT 1 FROM unnest(p_retentions) AS r(retention)
+      WHERE NOT api.retention_keeps_to(r.retention, p_floor))
+$$;
+REVOKE ALL ON FUNCTION api.retention_policy_allowed(interval, text, text[], text[]) FROM PUBLIC;
+
+-- As in 0021, with the floor of api.retention_floors (api.retention_policy_allowed), and a policy
+-- without a default compared on what it names only.
 CREATE OR REPLACE FUNCTION api.worker_retention_apply(
   p_environment text, p_default text, p_types text[], p_retentions text[], p_limit integer
 )
@@ -28,7 +83,6 @@ SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
   env_id smallint;
-  production boolean;
   shortest_allowed interval;
   ids uuid[];
   waiting uuid[];
@@ -39,23 +93,14 @@ DECLARE
   received_from timestamptz;
   received_to timestamptz;
 BEGIN
-  SELECT e.id, e.is_production INTO env_id, production
-  FROM api.environments e WHERE e.key = p_environment;
-  -- The owner's floor of the environment, or its default. Compared on the calendar, from now: an
-  -- interval of 360 days equals a year for <, not here.
-  shortest_allowed := coalesce(
-    (SELECT f.floor FROM api.retention_floors f WHERE f.environment_id = env_id),
-    CASE WHEN production THEN interval '6 years' ELSE interval '1 day' END);
-  -- A policy without a default keeps what it does not name: there is nothing to compare then.
-  IF (p_default IS NOT NULL AND now() + p_default::interval < now() + shortest_allowed)
-    OR cardinality(p_types) IS DISTINCT FROM cardinality(p_retentions)
-    OR EXISTS (
-      SELECT 1 FROM unnest(p_retentions) AS r(retention)
-      WHERE r.retention IS NULL OR now() + r.retention::interval < now() + shortest_allowed)
+  SELECT e.id INTO env_id FROM api.environments e WHERE e.key = p_environment;
+  shortest_allowed := api.retention_floor(p_environment);
+  IF NOT coalesce(
+    api.retention_policy_allowed(shortest_allowed, p_default, p_types, p_retentions), false)
   THEN
     RAISE EXCEPTION
-      'a retention is at least the floor of its environment (%: api.retention_floors), and each message type has one',
-      shortest_allowed
+      'a retention is at least the floor of its environment (%: api.retention_floors), as a number of years, months or days (P6Y), and each message type has one',
+      coalesce(shortest_allowed::text, 'no such environment')
       USING ERRCODE = 'invalid_parameter_value';
   END IF;
   ids := ARRAY(
@@ -134,8 +179,9 @@ END
 $$;
 -- A legal hold that the api sets or lifts, for a person (`p_actor`, as the api's audit log names
 -- one, of kind user, token or mcp): the audit entry of api.audit_legal_hold names that person
--- rather than the api's role. Returns null when the environment has no such message, false when it
--- was already so, true when it changed.
+-- rather than the api's role. The api says who asks, as for the entries it writes itself. Returns
+-- null when the environment has no such message, false when it was already so, true when it
+-- changed.
 CREATE FUNCTION api.set_legal_hold(
   p_environment text, p_message_id uuid, p_hold boolean, p_actor_kind text, p_actor text
 )
@@ -192,30 +238,22 @@ BEGIN
 END
 $$;
 
--- The floor of an environment's retention, and whether a policy keeps to it: what the worker checks
--- before a sweep, to say so once rather than fail every hour. No row for an environment the
--- database does not have.
+-- The floor of an environment's retention, and whether a policy keeps to it, as the removal
+-- decides: what the worker checks before a sweep, to say so once rather than fail every hour. No
+-- row for an environment the database does not have.
 CREATE FUNCTION api.worker_retention_floor_check(
-  p_environment text, p_default text, p_retentions text[]
+  p_environment text, p_default text, p_types text[], p_retentions text[]
 )
 RETURNS TABLE (floor text, allowed boolean)
 LANGUAGE sql STABLE
 SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
-  WITH f AS (
-    SELECT coalesce(rf.floor,
-      CASE WHEN e.is_production THEN interval '6 years' ELSE interval '1 day' END) AS floor
-    FROM api.environments e
-    LEFT JOIN api.retention_floors rf ON rf.environment_id = e.id
-    WHERE e.key = p_environment
-  )
   SELECT f.floor::text,
-    (p_default IS NULL OR now() + p_default::interval >= now() + f.floor)
-    AND NOT EXISTS (
-      SELECT 1 FROM unnest(p_retentions) AS r(retention)
-      WHERE now() + r.retention::interval < now() + f.floor)
-  FROM f
+    api.retention_policy_allowed(f.floor, p_default, p_types, p_retentions)
+  FROM (SELECT api.retention_floor(p_environment)) AS f(floor)
+  WHERE f.floor IS NOT NULL
 $$;
-REVOKE ALL ON FUNCTION api.worker_retention_floor_check(text, text, text[]) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION api.worker_retention_floor_check(text, text, text[]) TO libredi_worker;
+REVOKE ALL ON FUNCTION api.worker_retention_floor_check(text, text, text[], text[]) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION api.worker_retention_floor_check(text, text, text[], text[])
+  TO libredi_worker;

@@ -333,8 +333,11 @@ From the production review of `0021`:
 
 - `api.retention_floors`: the shortest retention of an environment, which only the database
   owner sets. Without a row, 6 years where `is_production`, a day elsewhere.
-  `api.worker_retention_apply` refuses a policy under it, whatever the worker passes, and
-  `api.worker_retention_floor_check` lets the worker say so before a sweep.
+  `api.worker_retention_apply` refuses a policy under it, whatever the worker passes: each
+  duration must have the form of `contracts/retention` (a whole number of years, months or days)
+  and keep to the floor from any day of reception (a month from the 31st is shorter than from the
+  1st). `api.worker_retention_floor_check` gives the same answer, so that the worker says so
+  before a sweep.
 - `api.set_legal_hold(environment, message, hold, actor kind, actor)` sets or lifts a hold for the
   api, which may not update the column itself; the audit entry names that person. An operator's
   `UPDATE` is still audited, under its database role.

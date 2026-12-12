@@ -718,6 +718,71 @@ describe.skipIf(TEST_DATABASE_URL === "")("the retention sweep on PostgreSQL", (
     ]);
   });
 
+  it("takes only the durations of a policy, each kept to the floor from any day of reception", async () => {
+    await owner.query("INSERT INTO api.environments (key, name) VALUES ('floors', 'Floors')");
+    const apply = (
+      defaultRetention: string | null,
+      types: string[] | null = [],
+      retentions: (string | null)[] | null = [],
+    ) =>
+      worker.query("SELECT * FROM api.worker_retention_apply('floors', $1, $2, $3, 10)", [
+        defaultRetention,
+        types,
+        retentions,
+      ]);
+    // Not the form of contracts/retention: one whole number of years, months or days.
+    for (const retention of [
+      "1 mon -29 days",
+      "-1 day",
+      "P1Y2M",
+      "PT48H",
+      "infinity",
+      "P0D",
+      "P1W",
+    ]) {
+      await expect(apply(retention), retention).rejects.toThrow(/at least the floor/);
+    }
+    // A type without its duration, or durations without their types.
+    await expect(apply("P1D", ["INVOIC"], [null])).rejects.toThrow(/at least the floor/);
+    await expect(apply("P1D", ["INVOIC"], [])).rejects.toThrow(/at least the floor/);
+    await expect(apply("P1D", [], null)).rejects.toThrow(/at least the floor/);
+    await apply("P1D", ["INVOIC"], ["P30D"]);
+    // A month from the 31st of January is 28 or 29 days: under a floor of 31 days, whatever today is.
+    await owner.query(
+      "INSERT INTO api.retention_floors (environment_id, floor) SELECT id, interval '31 days' FROM api.environments WHERE key = 'floors'",
+    );
+    await expect(apply("P1M")).rejects.toThrow(/at least the floor/);
+    await apply("P31D");
+    await apply("P2M");
+    // The worker's check answers as the removal does; nothing for an environment that is not there.
+    const check = (
+      environment: string,
+      defaultRetention: string | null,
+      types: string[],
+      retentions: (string | null)[],
+    ) =>
+      worker
+        .query("SELECT floor, allowed FROM api.worker_retention_floor_check($1, $2, $3, $4)", [
+          environment,
+          defaultRetention,
+          types,
+          retentions,
+        ])
+        .then((result) => result.rows);
+    expect(await check("floors", "P1M", [], [])).toEqual([{ floor: "31 days", allowed: false }]);
+    expect(await check("floors", "P2M", ["INVOIC"], ["P31D"])).toEqual([
+      { floor: "31 days", allowed: true },
+    ]);
+    expect(await check("floors", null, ["INVOIC"], [null])).toEqual([
+      { floor: "31 days", allowed: false },
+    ]);
+    expect(await check("nowhere", "P2M", [], [])).toEqual([]);
+    // The helpers are the owner's: the worker reaches them through its two functions only.
+    await expect(
+      worker.query("SELECT api.retention_keeps_to('P1D', interval '1 day')"),
+    ).rejects.toThrow(/permission denied/);
+  });
+
   it("sets a legal hold for the api, in the name of the person who asks", async () => {
     await owner.query(
       "CREATE ROLE libredi_test_retention_api LOGIN PASSWORD 'test-only-password' IN ROLE libredi_api",
@@ -739,14 +804,38 @@ describe.skipIf(TEST_DATABASE_URL === "")("the retention sweep on PostgreSQL", (
       expect(await set(true)).toBe(false);
       expect(await set(false)).toBe(true);
       expect(await set(true, "01900000-0000-7000-8000-000000000999")).toBeNull();
+      // The person it names is for its own update only: an operator's UPDATE after it, in the same
+      // transaction, is recorded under the operator's role.
+      const client = await owner.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query(
+          "SELECT api.set_legal_hold('test', $1, true, 'token', 'compliance-officer')",
+          [held],
+        );
+        await client.query("UPDATE api.messages SET legal_hold = false WHERE id = $1", [held]);
+        await client.query("COMMIT");
+      } finally {
+        client.release();
+      }
       const { rows } = await owner.query(
         "SELECT action, actor_kind, actor FROM api.audit_log WHERE entity_type = 'message' AND entity_id = $1 ORDER BY id",
         [held],
       );
+      const operator = (await owner.query("SELECT session_user AS name")).rows[0].name as string;
       expect(rows).toEqual([
         { action: "message.legal-hold", actor_kind: "token", actor: "compliance-officer" },
         { action: "message.legal-hold-lifted", actor_kind: "token", actor: "compliance-officer" },
+        { action: "message.legal-hold", actor_kind: "token", actor: "compliance-officer" },
+        { action: "message.legal-hold-lifted", actor_kind: "user", actor: operator },
       ]);
+      // Each role has its own functions: the worker sets no hold, the api removes nothing.
+      await expect(
+        worker.query("SELECT api.set_legal_hold('test', $1, true, 'user', 'someone')", [held]),
+      ).rejects.toThrow(/permission denied/);
+      await expect(
+        api.query("SELECT * FROM api.worker_retention_apply('test', 'P6Y', '{}', '{}', 10)"),
+      ).rejects.toThrow(/permission denied/);
       // The api may not set the column itself, only through the function.
       await expect(
         api.query("UPDATE api.messages SET legal_hold = true WHERE id = $1", [held]),
