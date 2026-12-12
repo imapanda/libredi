@@ -445,17 +445,20 @@ start:
 1. **The new release**: it downloads and checks its files, puts them in place (your `.env`,
    `config/`, `data/` and `compose.override.yaml` stay), and adds to `.env` the settings the new
    version needs. The old version keeps running.
-2. **Its images**: pulled while the old version runs.
-3. **The backup**: the services that take files stop (`api`, `worker`, `connectors`, and the SFTP
+2. **The checks before an upgrade** of the new release ([upgrades](upgrades.md#checks-before-an-upgrade)),
+   on the database of the running stack, reading only. When one lists something, it stops there,
+   with what to fix, and the old version keeps running: fix it, then run the same command again.
+3. **Its images**: pulled while the old version runs.
+4. **The backup**: the services that take files stop (`api`, `worker`, `connectors`, and the SFTP
    gateway), and `scripts/backup.sh` of the new release backs up the database and the archive,
    encrypted to your keys (`--backup-recipients`, plus `--backup-sign-key`; `--backup-plaintext`
    for a test machine), into `backups/before-<version>-<time>/`: the last state of the old version.
-4. **The check of the backup**: restored into a throw-away database when it can be read on the
+5. **The check of the backup**: restored into a throw-away database when it can be read on the
    machine (`--backup-plaintext`, or `--backup-identity` with the age private key, brought for the
    occasion: it does not live on the machine), else its checksums only, and it says so. Only then
    does `.env` name the new version: until there, a `docker compose up` or a restart of the
    machine runs the old images, which cannot migrate the database forward.
-5. **The start**: the one-shot `migrate` applies the new migrations first, then the services start;
+6. **The start**: the one-shot `migrate` applies the new migrations first, then the services start;
    the jobs that waited in the queues go on.
 
 An older release than the one installed is refused: its images would run on a database that the

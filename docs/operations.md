@@ -293,8 +293,8 @@ step is idempotent.
 Each queue has one, where a job goes after its last attempt or when it cannot be read. A letter is
 `{id, message, reason, attempts}`: the id of the job in its queue, the job itself, why it failed
 and how many times it was tried. Its `id` is a string, in the connectors (Go) as in the worker
-(TypeScript), as #312 decides. On `main`, the connectors write `connectors_deliver_dlq`; the
-worker's queues come with #319, named `<queue>_dlq` as in `@libredi/queue` since #312.
+(TypeScript), as #312 decides. The connectors write `connectors_deliver_dlq`, and the worker
+`messages_dlq`, `worker_events_dlq` and `worker_schedules_dlq` (migrations `0011` and `0016`).
 
 **Inspect** the letters (the table of a pgmq queue is `pgmq.q_<queue>`):
 
@@ -331,7 +331,7 @@ goes to `failed` with the code `INVALID_JOB`.
 > ERP would receive the file twice. Replay only to run the message again with other mapping
 > versions ([below](#a-failed-message-and-replay)).
 
-The state of the message of a letter (the database schema comes with #318):
+The state of the message of a letter:
 
 ```bash
 docker compose exec postgres psql -U libredi -d libredi -c "SELECT m.id, m.state FROM pgmq.q_connectors_deliver_dlq d JOIN api.messages m ON m.id::text = d.message->'message'->>'messageId' WHERE d.msg_id = 42;"
@@ -627,21 +627,23 @@ PostgreSQL does not answer or a query fails. Deadlocks and the disks of the mach
 
 ## Upgrades
 
-On `main`: [upgrades and migrations](upgrades.md) (#272) has the policy and the steps.
+[Upgrades and migrations](upgrades.md) has the policy and the steps. Read the release notes of
+every version in between first. An installation made by `install.sh` upgrades with it, from the
+folder where `install.sh` is: it puts the files of the new version in place, runs its checks on
+the data (and stops there, the old version running, when one lists something to fix), pulls the
+signed images, stops the services that take files, backs up, checks the backup and starts the
+stack ([the steps](install.md#upgrades)).
 
 ```bash
-scripts/backup.sh --recipients /etc/libredi/backup-recipients.txt \
-  --sign-key /etc/libredi/backup-signing.key --out /backups/libredi-before-upgrade \
-  --archive ./data/archive
-git fetch --tags && git checkout v<version>
-scripts/init-env.sh                                  # adds the settings the new version needs
-docker compose up --build --wait
+sh install.sh --upgrade --version v<version> --dir ~/libredi \
+  --backup-recipients /etc/libredi/backup-recipients.txt --backup-sign-key /etc/libredi/backup-signing.key
 docker compose ps
 ```
 
-Read the release notes of every version in between first. The migrations run before the services
-take work, each in one transaction; if a step fails, stop the services, restore the backup and
-start the earlier version again.
+A git checkout that builds its images upgrades by hand, with `scripts/check-upgrade.sh` before the
+backup ([a git checkout](upgrades.md#a-git-checkout)). The migrations run before the services take
+work, each in one transaction; if a step fails, stop the services, restore the backup and start the
+earlier version again ([rolling back](upgrades.md#rolling-back)).
 
 ## A certificate or a host key
 
@@ -770,7 +772,7 @@ The whole set-up of the pilot, and the comparison of each morning, are in the
 [shadow pilot](pilot.md) kit.
 
 On `main` (#302): `libredi compare`; the criteria and what is done with a difference are in the
-[pilot exit criteria](pilot-exit-criteria.md) (draft).
+[pilot exit criteria](pilot-exit-criteria.md), decided on 2026-12-04 (#415).
 
 ```bash
 pnpm --filter @libredi/cli libredi compare libredi/2030-10-15/ provider/2030-10-15/ \

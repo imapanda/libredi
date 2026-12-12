@@ -281,6 +281,7 @@ describe("scripts/install.sh", () => {
     expect([upgrade.status, upgrade.err]).toEqual([0, ""]);
     const order = [
       `would copy the files of ${root} into ${dir}`,
+      "would run the checks before an upgrade of the source",
       "Pulling the images sha-2222222, while Libredi images:sha-1111111 (source) runs",
       `would run: docker compose pull --quiet, in ${dir}`,
       "Stopping the services that take files (api worker connectors sftp-gateway)",
@@ -455,6 +456,56 @@ describe("scripts/install.sh", () => {
     const outside = install(["--dir", dir, "--version", "v1.0.0", "--dry-run"]);
     expect(outside.status).toBe(1);
     expect(outside.err).toContain("names a backup outside");
+  });
+
+  it("runs the checks of the new version first, and stops while the old one runs (#551)", () => {
+    // A version whose checks answer STUB_CHECK, over an installation of other images.
+    const source = join(folder, "checked-source");
+    mkdirSync(join(source, "scripts"), { recursive: true });
+    writeFileSync(join(source, "compose.yaml"), "services: {}\n");
+    writeFileSync(join(source, "scripts/init-env.sh"), "exit 0\n");
+    writeFileSync(
+      join(source, "scripts/check-upgrade.sh"),
+      'echo "check" >>"$CALLS"\nexit "$STUB_CHECK"\n',
+    );
+    writeFileSync(join(source, "scripts/backup.sh"), 'echo "backup $*" >>"$CALLS"\n');
+    const dir = join(folder, "checked");
+    mkdirSync(dir);
+    writeFileSync(
+      join(dir, ".libredi-install"),
+      "version=images:sha-1111111\nfrom=source\nstate=complete\n",
+    );
+    writeFileSync(join(dir, ".env"), "POSTGRES_PASSWORD=x\n");
+    const upgrade = (check: string) =>
+      install(
+        [
+          "--source",
+          source,
+          "--images",
+          "sha-2222222",
+          "--dir",
+          dir,
+          "--upgrade",
+          "--backup-plaintext",
+        ],
+        { STUB_CHECK: check },
+      );
+    for (const [check, said] of [
+      [
+        "1",
+        "would refuse what is listed above: fix it while Libredi images:sha-1111111 (source) runs",
+      ],
+      ["2", "cannot run the checks before an upgrade on the database"],
+    ] as const) {
+      const stopped = upgrade(check);
+      expect(stopped.status).toBe(1);
+      expect(stopped.err).toContain(said);
+      expect(stopped.calls).toContain("check");
+      // Nothing pulled, stopped or backed up: the old version runs as it did.
+      expect(stopped.calls.filter((call) => /compose (pull|stop|up)|^backup/.test(call))).toEqual(
+        [],
+      );
+    }
   });
 
   it("replaces a release with a checkout only with --upgrade, after a backup", () => {
