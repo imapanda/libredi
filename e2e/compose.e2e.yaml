@@ -4,10 +4,9 @@
 # services run as the user who runs the script (LIBREDI_UID, LIBREDI_GID; 1001 on GitHub's runners),
 # so that the script reads and removes what they write. Added here: the connectors poll a partner
 # folder and deliver to an ERP folder on the host (e2e/connectors.json), with the intake token and
-# the hook password of the run; SFTPGo gets an admin of the run. Fictitious data only.
+# the hook password of the run; SFTPGo gets an admin of the run; the api is published on 127.0.0.1
+# for the run, so that the script creates the flows through it. Fictitious data only.
 services:
-  # The api on 127.0.0.1 for the run, for the synthetic probe (scripts/probe.sh), which an
-  # installation reaches through the proxy.
   api:
     ports:
       - "127.0.0.1:${E2E_API_PORT:?}:8080"

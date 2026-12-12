@@ -104,10 +104,10 @@ Set it up once:
 
 1. **A partner of the test environment** for the probe, with the GLN of the sample
    (`9520000000011`, fictitious), and **one inbound flow** of its own: the reference flow
-   `orders-to-csv` ([install](install.md#first-partner-over-sftp),
-   [tutorial](tutorial-first-flow.md)), delivering to an endpoint of its own, a folder on this
-   machine such as `./data/probe` mounted into the connectors. The intake finds the flow from the
-   partner, since it has only one.
+   `examples/flows/orders-to-csv`, imported with `libredi flow import --partner <it>
+   --destination <its endpoint>` ([install](install.md#first-partner-over-sftp)), delivering to
+   an endpoint of its own, a folder on this machine such as `./data/probe` mounted into the
+   connectors. The intake finds the flow from the partner, since it has only one.
 2. **An api token** of the role `operator`, for the test environment only, in a file readable by
    you only: `LIBREDI_PROBE_TOKEN_FILE`.
 3. **The cron line**, from the folder of the stack:
