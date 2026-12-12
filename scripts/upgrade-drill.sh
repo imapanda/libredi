@@ -160,6 +160,8 @@ until [ "$(query "SELECT queue_length FROM pgmq.metrics('messages')")" = 1 ]; do
 done
 waiting=$(query "SELECT id FROM api.messages WHERE state = 'received' ORDER BY received_at DESC LIMIT 1")
 echo "The order $waiting waits in the queue, with the worker stopped."
+# The dead letters that the old version's own test left, if any: the upgrade must add none.
+dead_before=$(query "SELECT coalesce(sum(queue_length), 0) FROM pgmq.metrics_all() WHERE right(queue_name, 4) = '_dlq'")
 
 # What must survive, row for row: everything but the order that waits.
 fingerprint() {
@@ -282,10 +284,16 @@ until [ "$(query "SELECT state FROM api.messages WHERE id = '$waiting'")" = deli
   sleep 1
 done
 tries=0
-until [ "$(query "SELECT coalesce(sum(queue_length), 0) FROM pgmq.metrics_all()")" = 0 ]; do
+until [ "$(query "SELECT coalesce(sum(queue_length), 0) FROM pgmq.metrics_all() WHERE right(queue_name, 4) <> '_dlq'")" = 0 ]; do
   tries=$((tries + 1))
   [ "$tries" -lt 30 ] || { echo "The queues are not empty after the upgrade" >&2; query "SELECT queue_name, queue_length FROM pgmq.metrics_all()"; exit 1; }
   sleep 1
 done
-echo "The order that waited in the queue is delivered by this version, and the queues are empty."
+dead_after=$(query "SELECT coalesce(sum(queue_length), 0) FROM pgmq.metrics_all() WHERE right(queue_name, 4) = '_dlq'")
+[ "$dead_after" = "$dead_before" ] || {
+  echo "The upgrade left dead letters: $dead_before before it, $dead_after after" >&2
+  query "SELECT queue_name, queue_length FROM pgmq.metrics_all()"
+  exit 1
+}
+echo "The order that waited in the queue is delivered by this version, and the queues are empty (dead letters of before: $dead_before, unchanged)."
 echo "OK: upgrade drill from $from to $(git rev-parse --short HEAD)."
