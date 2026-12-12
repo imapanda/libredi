@@ -87,11 +87,13 @@ Under `/api` behind the proxy. *Public* operations need no token.
 | `checkFlowPromotion` | `POST /environments/{environment}/flows/{id}/promotion/check` | admin | The one of the path, and production too |
 | `promoteFlow` | `POST /environments/{environment}/flows/{id}/promotion` | admin | The one of the path, and production too |
 | `replayMessage` | `POST /environments/{environment}/messages/{id}/replay` | operator; admin in production | The one of the path |
+| `replayMessages` | `POST /environments/{environment}/messages/replays` | operator | The one of the path |
 | `listMessages` | `GET /messages` | viewer | The one of the query |
 | `receiveMessage` | `POST /messages` | operator | The one of the query |
 | `receiveArchivedMessage` | `POST /messages/archived` | operator | The one of the body (403 when the token does not have it) |
 | `getMessage` | `GET /messages/{id}` | viewer | The message's: 404 when the token does not have it |
 | `getMessageContent` | `GET /messages/{id}/content` | viewer | The message's: 404 when the token does not have it |
+| `getMessageCounts` | `GET /messages/counts` | viewer | The one of the query |
 | `getMessageHistory` | `GET /messages/{id}/history` | viewer | The message's: 404 when the token does not have it |
 | `getMessageFile` | `GET /messages/{id}/files/{sha256}` | viewer | The message's: 404 when the token does not have it |
 | `listAuditEntries` | `GET /audit` | admin | A filter. The entries of the token's environments, those of the tokens whose environments it has, and those of none (mappings); an MCP read by id, which names no environment, only for a token of every environment |
@@ -123,7 +125,7 @@ calls an operation it does not declare.
 | `list_flows` | `listFlows` | viewer | The one the call names | No |
 | `message_statistics` | `listMessages` | viewer | The one the call names | No |
 | `validate_sample` | `getSampleLibrary`, `validateSample` | operator | The one the call names | Nothing kept: a try in a test environment |
-| `run_mapping` | `listEnvironments`, `getMappingVersion`, `runMappingVersion` | operator | The one the call names | Nothing kept: a try in a test environment |
+| `run_mapping` | `listEnvironments`, `getCurrentToken`, `getMappingVersion`, `runMappingVersion` | operator | The one the call names | Nothing kept: a try in a test environment |
 
 <!-- mcp-matrix end -->
 

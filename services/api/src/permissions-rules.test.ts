@@ -63,7 +63,8 @@ async function setup() {
     app.inject({
       method: method as "GET",
       url,
-      headers: { authorization: `Bearer ${secret}` },
+      // A replay needs an idempotency key: the request must pass its checks to reach the role's.
+      headers: { authorization: `Bearer ${secret}`, "idempotency-key": "permissions-rules" },
       ...(payload === undefined ? {} : { payload }),
     });
   return { token, call, app };
