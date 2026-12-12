@@ -316,6 +316,60 @@ describe.each(Object.keys(LANGUAGES) as Language[])("accessibility, %s", (langua
     },
   );
 
+  it("the dashboard with the first-run guide, at its first step and at the test message", async () => {
+    // An empty installation: the partner form, with the production fields shown.
+    const empty = fakeApi();
+    const history = createMemoryHistory({ initialEntries: ["/"] });
+    const first = render(
+      <App baseUrl="/api" fetch={empty.fetch} history={history} language={language} />,
+    );
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText(t["login.token"]), empty.add("someone", "admin"));
+    await user.click(screen.getByRole("button", { name: t["login.submit"] }));
+    await screen.findByRole("heading", { level: 3, name: t["firstRun.partner.title"] });
+    await settled();
+    expect(await audit()).toEqual([]);
+    await user.click(screen.getByLabelText(t["firstRun.partner.alsoProduction"]));
+    expect(await audit()).toEqual([]);
+    first.unmount();
+    sessionStorage.clear();
+
+    // A partner, an endpoint and a flow, no message yet: the step of the test message.
+    const api = fakeApi();
+    api.config.partners.push(...seed().config.partners);
+    api.config.endpoints.push(...seed().config.endpoints);
+    api.config.flows.push({
+      id: "30",
+      environment: "test",
+      partnerId: "1",
+      name: "Distributor orders to the ERP",
+      direction: "inbound",
+      syntax: "edifact",
+      messageType: "ORDERS",
+      messageVersion: "D96A",
+      associationCode: "",
+      sourceEndpointId: "2",
+      destinationEndpointId: null,
+      validation: "strict",
+      acknowledgement: "none",
+      settings: {},
+      enabled: true,
+      mappings: [],
+      createdAt: "2026-11-01T10:00:00.000Z",
+      updatedAt: "2026-11-01T10:00:00.000Z",
+    });
+    const again = createMemoryHistory({ initialEntries: ["/"] });
+    render(<App baseUrl="/api" fetch={api.fetch} history={again} language={language} />);
+    await user.type(screen.getByLabelText(t["login.token"]), api.add("someone", "admin"));
+    await user.click(screen.getByRole("button", { name: t["login.submit"] }));
+    await screen.findByRole("heading", { level: 3, name: t["firstRun.message.title"] });
+    await settled();
+    expect(document.querySelector('[aria-current="step"] h3')?.textContent).toBe(
+      t["firstRun.message.title"],
+    );
+    expect(await audit()).toEqual([]);
+  });
+
   it("the console when the API cannot be reached", async () => {
     const api = seed();
     sessionStorage.setItem("libredi.token", api.add("someone", "viewer"));
