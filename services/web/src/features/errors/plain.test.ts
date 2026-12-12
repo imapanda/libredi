@@ -12,9 +12,12 @@ const recorded = [
     readdirSync(workerDir, { recursive: true, encoding: "utf8" })
       .filter((file) => file.endsWith(".ts") && !file.endsWith(".test.ts"))
       .flatMap((file) => [
-        ...readFileSync(join(workerDir, file), "utf8").matchAll(/\bcode: "([A-Z][A-Z_]+)"/g),
+        // `code: "X"` in an error, `code = "X"` of an error class, `fail("X", ...)` of a handler.
+        ...readFileSync(join(workerDir, file), "utf8").matchAll(
+          /\bcode(?:: | = )"([A-Z][A-Z0-9_]+)"|\bfail\(\s*"([A-Z][A-Z0-9_]+)"/g,
+        ),
       ])
-      .map((match) => match[1] as string),
+      .map((match) => (match[1] ?? match[2]) as string),
   ),
 ].sort();
 
@@ -44,7 +47,9 @@ describe("why a message failed, in a few words", () => {
   });
 
   it("has plain words, in each language, for every code the worker records (#120)", () => {
-    expect(recorded).toEqual(expect.arrayContaining(["PROCESSING_STOPPED", "SENDER_NOT_PARTNER"]));
+    expect(recorded).toEqual(
+      expect.arrayContaining(["PROCESSING_STOPPED", "SENDER_NOT_PARTNER", "EDIFACT_NOT_WRITTEN"]),
+    );
     for (const language of ["en", "fr"] as const) {
       const unknown = recorded.filter((code) => !plainError({ code, message: "" }, language).known);
       expect(unknown, language).toEqual([]);

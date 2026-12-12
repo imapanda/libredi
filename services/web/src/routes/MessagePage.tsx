@@ -44,22 +44,26 @@ function Failure({
   onWhere,
 }: {
   error: NonNullable<History["error"]>;
-  senders: readonly UnbParty[] | undefined;
+  /** The senders of the file's interchanges; "reading" while the check runs; "unread" without. */
+  senders: readonly UnbParty[] | "reading" | "unread";
   onWhere: () => void;
 }) {
   const dt = useDetailText();
   const { language } = useI18n();
   const id = useId();
   const plain = plainError(error, language);
-  const named = [
-    ...new Set(
-      (senders ?? []).map((sender) =>
-        sender.qualifier === null
-          ? sender.id
-          : dt("detail.failure.party", { id: sender.id, qualifier: sender.qualifier }),
-      ),
-    ),
-  ];
+  const named =
+    typeof senders === "string"
+      ? []
+      : [
+          ...new Set(
+            senders.map((sender) =>
+              sender.qualifier === null
+                ? sender.id
+                : dt("detail.failure.party", { id: sender.id, qualifier: sender.qualifier }),
+            ),
+          ),
+        ];
   return (
     <section aria-labelledby={`${id}-title`} className="failure">
       <h2 id={`${id}-title`}>{dt("detail.failure.title")}</h2>
@@ -72,11 +76,24 @@ function Failure({
       <p>
         {dt("detail.failure.code")} <code>{error.code}</code>
       </p>
-      {error.code === "SENDER_NOT_PARTNER" && named.length > 0 && (
-        <>
-          <p>{dt("detail.failure.senders", { senders: named.join(", ") })}</p>
-          <p className="hint">{dt("detail.failure.sendersHint")}</p>
-        </>
+      {error.code === "SENDER_NOT_PARTNER" && (
+        // Polite: the sender comes once the file is checked, after the rest of the section.
+        <div aria-live="polite">
+          {senders === "reading" ? (
+            <p>{dt("detail.failure.sendersReading")}</p>
+          ) : named.length === 0 ? (
+            <p>{dt("detail.failure.sendersUnread")}</p>
+          ) : (
+            <>
+              <p>
+                {dt("detail.failure.senders", {
+                  senders: new Intl.ListFormat(language, { type: "conjunction" }).format(named),
+                })}
+              </p>
+              <p className="hint">{dt("detail.failure.sendersHint")}</p>
+            </>
+          )}
+        </div>
       )}
       <p className="hint">
         {error.code === "PROCESSING_STOPPED"
@@ -350,7 +367,15 @@ function MessageDetail({ id }: { id: string }) {
       {history.data !== undefined && history.data.error !== null && (
         <Failure
           error={history.data.error}
-          senders={check.data?.ok === true ? check.data.senders : undefined}
+          senders={
+            check.data !== undefined
+              ? check.data.ok
+                ? (check.data.senders ?? "unread")
+                : "unread"
+              : content.isError || check.isError
+                ? "unread"
+                : "reading"
+          }
           onWhere={() => {
             setTab("raw");
             setFocusFile(true);
