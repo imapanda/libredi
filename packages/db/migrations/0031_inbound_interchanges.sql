@@ -15,8 +15,9 @@ SET LOCAL ROLE libredi_owner;
 -- the original. They insert in the order of the keys, not of the files, so that two files holding
 -- the same interchanges in another order cannot deadlock. Each interchange is {"senderId",
 -- "senderQualifier", "recipientId", "recipientQualifier", "reference"}, as written in a file that
--- validated (the CHECKs of 0003 refuse an empty or too long one). Call it in the transaction that
--- moves the message on, at READ COMMITTED (the default), which sees the original it waited for.
+-- validated (the CHECK constraints of 0003 refuse an empty or too long one). Call it in the
+-- transaction that moves the message on, at READ COMMITTED (the default), which sees the original
+-- it waited for.
 CREATE FUNCTION api.worker_claim_interchanges(p_message_id uuid, p_interchanges jsonb)
 RETURNS TABLE (repeated_position integer, original_message_id uuid)
 LANGUAGE plpgsql
