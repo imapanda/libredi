@@ -1107,7 +1107,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "configuration"
         ],
         "summary": "Add a version to a mapping",
-        "description": "The document must follow contracts/mapping/mapping.schema.json and its expressions must\ncompile (400 otherwise). Versions are numbered by the service and never change: a change is\na new version. It is sent as JSON, `{\"document\": ...}`, or as the mapping file itself in\nYAML (`application/yaml`, one document, at most 100 aliases), which is read into the same\ndocument and checked the same way; a YAML body that cannot be read is refused (400) with\nthe line and column only.\n",
+        "description": "The document must follow contracts/mapping/mapping.schema.json and its expressions must\ncompile (400 otherwise). Versions are numbered by the service and never change: a change is\na new version. It is sent as JSON, `{\"document\": ...}`, or as the mapping file itself in\nYAML (`application/yaml`: one document, unique keys, at most 100 aliases, only values that\nJSON holds), which is read into the same document and checked the same way; a YAML body\nthat cannot be read is refused (400) with its line and column only.\n",
         "x-libredi-role": "admin",
         "x-libredi-audit": "mapping-version.create",
         "parameters": [

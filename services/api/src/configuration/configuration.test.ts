@@ -586,16 +586,32 @@ describe("configuration over HTTP", () => {
     expect(broken.statusCode).toBe(400);
     expect(broken.json().detail).toMatch(/line \d+, column \d+/);
     expect(broken.json().detail).not.toContain("never-quoted");
-    // What a JSON body may not hold either, a document expanded by aliases, several documents.
-    for (const body of [
-      "__proto__: {}\nname: x\n",
-      "constructor:\n  prototype: {}\n",
-      `a: &a [x, x]\nb: [${Array.from({ length: 101 }, () => "*a").join(", ")}]\n`,
-      "name: a\n---\nname: b\n",
-      "name: a\nname: b\n",
-    ]) {
-      expect((await send(body)).statusCode, body).toBe(400);
+    // Each guard, on a mapping that is otherwise right, refuses it with its own reason.
+    const valid = stringify(mappingDocument());
+    for (const [defect, reason] of [
+      ["name: again\n", /DUPLICATE_KEY/],
+      ["---\nname: other\n", /several YAML documents/],
+      ["__proto__: {}\n", /may not have/],
+      ["constructor:\n  prototype: {}\n", /may not have/],
+      [
+        `anchor: &a [x, x]\nlots: [${Array.from({ length: 101 }, () => "*a").join(", ")}]\n`,
+        /too many aliases/,
+      ],
+      ["extra: !!binary aGVsbG8=\n", /values that JSON cannot/],
+      ["extra: .inf\n", /values that JSON cannot/],
+      ["extra: !unknown tag\n", /TAG_RESOLVE_FAILED/],
+    ] as const) {
+      const refused = await send(`${valid}${defect}`);
+      expect(refused.statusCode, defect).toBe(400);
+      expect(refused.json().detail, defect).toMatch(reason);
     }
+    // As many aliases as allowed are read (here refused for the key the contract does not know).
+    const allowed = await send(
+      `${valid}anchor: &a [x]\nlots: [${Array.from({ length: 99 }, () => "*a").join(", ")}]\n`,
+    );
+    expect(allowed.json().detail).toMatch(/contracts\/mapping/);
+    // An empty body is no document.
+    expect((await send("")).statusCode).toBe(400);
     // Only an administrator adds a version, whatever the body.
     expect((await send(stringify(mappingDocument()), viewer)).statusCode).toBe(403);
   });

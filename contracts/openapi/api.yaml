@@ -780,9 +780,9 @@ paths:
         The document must follow contracts/mapping/mapping.schema.json and its expressions must
         compile (400 otherwise). Versions are numbered by the service and never change: a change is
         a new version. It is sent as JSON, `{"document": ...}`, or as the mapping file itself in
-        YAML (`application/yaml`, one document, at most 100 aliases), which is read into the same
-        document and checked the same way; a YAML body that cannot be read is refused (400) with
-        the line and column only.
+        YAML (`application/yaml`: one document, unique keys, at most 100 aliases, only values that
+        JSON holds), which is read into the same document and checked the same way; a YAML body
+        that cannot be read is refused (400) with its line and column only.
       x-libredi-role: admin
       x-libredi-audit: mapping-version.create
       parameters:

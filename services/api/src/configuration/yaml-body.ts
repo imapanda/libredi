@@ -1,4 +1,5 @@
-import { parse, YAMLParseError } from "yaml";
+import { isDeepStrictEqual } from "node:util";
+import { parseAllDocuments, type YAMLError } from "yaml";
 
 /*
  * A mapping version sent as the mapping file itself, in YAML (application/yaml): what a person has
@@ -36,16 +37,40 @@ function forbidden(value: unknown): boolean {
   return false;
 }
 
-/** The value of a YAML body of one document, or a {@link YamlBodyError}. */
+/** A YAML error or warning, said by its code and where, never with the text it quotes. */
+function refusal(problem: YAMLError): YamlBodyError {
+  const at = problem.linePos?.[0];
+  return new YamlBodyError(
+    `The body is not a YAML document the api reads (${problem.code})${at === undefined ? "" : `, at line ${at.line}, column ${at.col}`}.`,
+  );
+}
+
+/**
+ * The value of a YAML body of one document, or a {@link YamlBodyError}. Only what JSON can hold:
+ * a tag that makes another value (`!!binary`, `!!set`, `!!timestamp`, `.inf`) is refused, as an
+ * unknown tag is, so that what is checked is what is stored. The library says nothing itself: its
+ * warnings would quote the body (ADR 14).
+ */
 export function yamlBody(text: string): unknown {
+  const parsed = parseAllDocuments(text, { uniqueKeys: true, logLevel: "silent" });
+  const documents = Array.isArray(parsed) ? parsed : [];
+  const [document, ...more] = documents;
+  if (document === undefined) return null;
+  if (more.length > 0) {
+    throw new YamlBodyError("The body holds several YAML documents: send one mapping.");
+  }
+  const problem = document.errors[0] ?? document.warnings[0];
+  if (problem !== undefined) throw refusal(problem);
   let value: unknown;
   try {
-    value = parse(text, { maxAliasCount: MOST_ALIASES, uniqueKeys: true });
-  } catch (error) {
-    const at = error instanceof YAMLParseError ? error.linePos?.[0] : undefined;
-    const code = error instanceof YAMLParseError ? ` (${error.code})` : "";
+    value = document.toJS({ maxAliasCount: MOST_ALIASES });
+  } catch {
+    // Too many aliases, or a document too deep to read.
+    throw new YamlBodyError("The body is not a YAML document the api reads (too many aliases).");
+  }
+  if (!isDeepStrictEqual(value, JSON.parse(JSON.stringify(value) ?? "null"))) {
     throw new YamlBodyError(
-      `The body is not a YAML document the api reads${code}${at === undefined ? "" : `, at line ${at.line}, column ${at.col}`}.`,
+      "The body holds values that JSON cannot (a tag such as !!binary or !!set, .inf or .nan): send the mapping as plain YAML.",
     );
   }
   if (forbidden(value)) {
