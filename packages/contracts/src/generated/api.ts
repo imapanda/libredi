@@ -296,6 +296,7 @@ export interface Components {
     PromotionResult: PromotionResult;
     Message: Message;
     MessageErrorIssue: MessageErrorIssue;
+    MappingVersionRef: MappingVersionRef;
     MessageTransition: MessageTransition;
     MessageDocument: MessageDocument;
     MessageOutputFile: MessageOutputFile;
@@ -821,6 +822,15 @@ export interface MessageErrorIssue {
   offset: number;
 }
 /**
+ * A version of a mapping: its id in the configuration, the mapping it is a version of, the name of that mapping and the number of the version, as GET /mappings/{id}/versions/{version} reads it.
+ */
+export interface MappingVersionRef {
+  versionId: string;
+  mappingId: string;
+  name: string;
+  version: number;
+}
+/**
  * A move of a message from one state to another, never changed afterwards.
  */
 export interface MessageTransition {
@@ -849,9 +859,13 @@ export interface MessageTransition {
   component: string;
   flowId: string | null;
   /**
-   * The mapping versions the move ran with.
+   * The mapping versions the move ran with, as recorded: ids of the configuration, or names such as `orders-in@3` for a flow that is not stored.
    */
   mappingVersions: string[];
+  /**
+   * Those versions that are versions of the configuration, named, in order. A name such as `orders-in@3` of a flow that was not stored stays in `mappingVersions` only.
+   */
+  mappings: MappingVersionRef[];
   /**
    * For a move to `failed`, why, as it was then.
    */
@@ -904,6 +918,10 @@ export interface MessageOutputFile {
 export interface MessageOutput {
   version: number;
   createdAt: string;
+  /**
+   * The mapping versions that made these files, in the order they ran.
+   */
+  mappings: MappingVersionRef[];
   files: MessageOutputFile[];
 }
 /**
@@ -961,6 +979,30 @@ export interface MessageHistory {
    * The messages that replay this one, newest first, at most 100.
    */
   replays: MessageReplayLink[];
+  /**
+   * The flow and the mapping versions that mapped the message, from its last move to `mapped` (#452), even when that move is past the transitions given; null until it is mapped.
+   */
+  processedWith: {
+    /**
+     * The flow of the message; its name is null once the flow is gone.
+     */
+    flow: {
+      id: string;
+      name: string | null;
+    } | null;
+    /**
+     * The mapping versions, in the order they ran.
+     */
+    mappings: MappingVersionRef[];
+    /**
+     * When the message was mapped.
+     */
+    at: string;
+  } | null;
+  /**
+   * For a replay, the mapping versions it was given when it was replayed, which it runs instead of those of its flow (empty when it was given none); null for a message that is not a replay.
+   */
+  replayedWith: MappingVersionRef[] | null;
 }
 /**
  * How a message is replayed.

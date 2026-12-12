@@ -7,14 +7,22 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/dropfolder"
+	"github.com/imapanda/libredi/services/connectors/internal/lease"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
+	"github.com/imapanda/libredi/services/connectors/internal/secret"
+	"github.com/imapanda/libredi/services/connectors/internal/webhook"
 )
 
 // generated is size bytes of an interchange made as it is read: a test that streams it holds
@@ -109,5 +117,48 @@ func TestWriteFolderRefusesAnotherFileUnderTheName(t *testing.T) {
 	}
 	if left, _ := os.ReadDir(dir); len(left) != 0 {
 		t.Errorf("left in the folder: %v", left)
+	}
+}
+
+// A delivery to a webhook streams the archived file, and carries the key of the delivery
+// (#424), not the message's: merging #459 (environments) and #490 (streaming) must keep both.
+// A body held whole would allocate the file's 40 MiB; the message id as key would let a
+// receiver drop the second file of a message.
+func TestAWebhookDeliveryStreamsWithTheKeyOfTheDelivery(t *testing.T) {
+	const size = 40 << 20
+	a := &archive.Filesystem{Root: t.TempDir()}
+	ref, _, err := a.Put(t.Context(), generated(size))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keys []string
+	var got atomic.Int64
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		n, _ := io.Copy(io.Discard, r.Body)
+		got.Store(n)
+		mu.Lock()
+		keys = append(keys, r.Header.Get(webhook.HeaderIdempotency))
+		mu.Unlock()
+	}))
+	defer srv.Close()
+	s := &Service{archive: a, senders: map[string]sender{}, log: slog.New(slog.DiscardHandler)}
+	e := Endpoint{Name: "erp-hook", Kind: KindWebhook, Webhook: &webhook.Config{URL: srv.URL, AllowHTTP: true,
+		Secret: secret.Ref{Env: "HOOK_SECRET"}}}
+	if err := s.addEndpoint(e, "test", func(string) string { return "hook-secret" }, nil, &lease.Memory{}, "r1"); err != nil {
+		t.Fatal(err)
+	}
+	d := Delivery{MessageID: "11111111-1111-4111-8111-111111111111", Endpoint: "erp-hook", FileName: "orders.edi", Ref: string(ref)}
+	if alloc := allocated(func() { err = s.senders[senderKey("test", "erp-hook")](t.Context(), d) }); alloc > 8<<20 {
+		t.Fatalf("a webhook of %d MiB allocated %d MiB: the file is held, not streamed", size>>20, alloc>>20)
+	}
+	if err != nil || got.Load() != size {
+		t.Fatalf("delivery: %v, the receiver got %d bytes", err, got.Load())
+	}
+	if len(keys) != 1 || keys[0] != deliveryKey(d) {
+		t.Fatalf("Idempotency-Key %v; want the key of the delivery %s", keys, deliveryKey(d))
+	}
+	if m, err := s.mail(t.Context(), SMTPEndpoint{To: []string{"erp@example.com"}}, d); err != nil || m.MessageID != deliveryKey(d)+"@connectors.libredi" {
+		t.Fatalf("mail Message-ID %q (%v); want the key of the delivery", m.MessageID, err)
 	}
 }

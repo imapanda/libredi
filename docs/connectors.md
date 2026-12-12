@@ -21,9 +21,9 @@ only, `{"stored": "password"}` ([stored secrets](#stored-secrets)).
 | `replicaId` | Name of this replica in leases; the host name when absent, which is right in almost every deployment. Each replica needs its own: a value copied to every replica would let two of them hold the same lease and take the same file |
 | `database` | PostgreSQL with pgmq: leases shared by the replicas, and the `transport.deliver` queue. Without it, leases hold in one process only: run a single replica |
 | `archiveDir` | The shared archive volume, with the layout of `@libredi/archive` |
-| `intake` | `url`, `token` (an operator API token) and `environment` of the api, whose `POST /messages/archived` records received files. Required when an endpoint polls |
+| `intake` | `url`, `token` (an operator API token, for every environment the endpoints serve) and `environment` of the api, whose `POST /messages/archived` records received files; `environment` is also the one of the endpoints that name none ([environments](#environments)). Required when an endpoint polls |
 | `certificateCheck` | `interval` (12 h by default) or `off`, and the `environment` (`test` or `production`) and `consoleUrl` every alert names: the checks of certificates and host keys, below |
-| `sftpGateway` | The hook SFTPGo's upload action calls, served at `/hooks/sftpgo/upload`: `username` and `password` (a secret reference) of the action's HTTP basic credentials, and `partners`, the partner id of each SFTPGo user; `sweep`, the sweeper that sends again the files a failed hook call left in `/in` ([files left in in](sftp-gateway.md#files-left-in-in)). Needs `intake` ([SFTP gateway](sftp-gateway.md)) |
+| `sftpGateway` | The hook SFTPGo's upload action calls, served at `/hooks/sftpgo/upload`: `username` and `password` (a secret reference) of the action's HTTP basic credentials, and `partners`, the partner id of each SFTPGo user; `environments`, the environment of each SFTPGo user's uploads (`intake.environment` for the others); `sweep`, the sweeper that sends again the files a failed hook call left in `/in` ([files left in in](sftp-gateway.md#files-left-in-in)). Needs `intake` ([SFTP gateway](sftp-gateway.md)) |
 | `deliver` | Takes `transport.deliver` jobs from `queue` (`connectors_deliver` by default) with `concurrency` workers. Needs `database`. The queues (`connectors_deliver`, its `_dlq`, and `worker_events` for the results) are created by the database migrations; the service checks they exist at start-up and stops with their names if not |
 | `connectionTest` | `allowedDirs`: the folders the connection test may read files from (secrets, CA bundles, known hosts) and test as drop folders, `/run/secrets` only when absent; `allowedEnvPrefixes`: prefixes of the environment variables it may read besides those the endpoints use ([testing an endpoint](#testing-an-endpoint)) |
 | `egress` | `allow`: the internal destinations endpoints may reach, as CIDRs, addresses or host names ([outbound destinations](#outbound-destinations)) |
@@ -70,9 +70,10 @@ its secret in a folder of its own, mount it, and list that folder in `allowedDir
 
 ## Endpoints
 
-Each endpoint has a `name` (the one jobs use), a `kind`, the section of that kind, and
-optionally a `partner` id passed to the intake, and its `id` in the api (the number the
-console shows; digits, no leading zero), which an endpoint with a stored secret needs.
+Each endpoint has a `name` (the one jobs use), a `kind`, the section of that kind, an
+`environment` (`test` or `production`; `intake.environment` when absent), optionally a
+`partner` id passed to the intake, and its `id` in the api (the number the console shows;
+digits, no leading zero), which an endpoint with a stored secret needs.
 
 | Kind | Brings files in with `poll` | Sends files out |
 | --- | --- | --- |
@@ -153,6 +154,37 @@ key. A value an admin sets at the same moment is left alone (counted as `changed
 It logs one line with the counts and, for a value that does not open, its endpoint id, field and
 code; the exit code is 0 when nothing failed, 1 when a value or the database failed, 2 for a bad
 configuration. Remove an old key once a run reports nothing left.
+
+### Environments
+
+Partners, endpoints, flows and messages belong to an environment, `test` or `production`, and
+the connectors keep them apart (#437):
+
+- A `transport.deliver` job goes only through an endpoint of its envelope's `environment`
+  with the name it gives. Two endpoints may share a name in two environments: a test flow
+  and its production copy share their folder, hence their `deliver.yaml`, and each reaches
+  its own endpoint. A job that names an endpoint of the other environment only is sent
+  nowhere: it fails at once with the code `WRONG_ENVIRONMENT`.
+- A file received at an endpoint is recorded in the endpoint's environment, and an upload to
+  the SFTP gateway in its user's (`sftpGateway.environments`). The intake token must be
+  allowed both environments when the endpoints serve both.
+- Certificate and host key alerts name the endpoint's environment, and so does the gauge of
+  the days left; each poller holds the lease of its endpoint in its environment. The other
+  metrics and the logs name an endpoint by its name only: two endpoints sharing a name share
+  their series. One folder cannot be polled by two endpoints.
+- Without `intake`, every endpoint must name its `environment`: a configuration of
+  destinations only that names none no longer loads.
+
+One connectors deployment (with as many replicas as needed) serves every environment of a
+database: two deployments with different endpoints would take each other's jobs from the
+shared `connectors_deliver` queue, and fail them. Names are unique within an environment.
+
+```json
+"endpoints": [
+  { "name": "erp-orders", "environment": "test", "kind": "folder", "folder": { "dir": "/srv/erp-test/in" } },
+  { "name": "erp-orders", "environment": "production", "kind": "folder", "folder": { "dir": "/srv/erp/in" } }
+]
+```
 
 ## Files in
 
@@ -267,9 +299,10 @@ worker's `worker_events` queue, **in the same transaction** as the end of the de
 that lost the job's lease sends none. The envelope names the message; the payload carries
 the `deliveryId` (the id of the `transport.deliver` job in its queue), the file delivered
 (`archiveSha256`), the outcome (`delivered` or `failed`), the time and the attempt. A
-failure has a code (`UNKNOWN_ENDPOINT`, `INVALID_JOB`, `FILE_UNAVAILABLE`, `CONFLICT`,
-`DESTINATION_FORBIDDEN`, `NOT_TEXT`, `REJECTED`, `UNREACHABLE`, `WORKER_STOPPED`) and a
-generic text: no data from the file or the partner's answer, which stays in the debug logs.
+failure has a code (`UNKNOWN_ENDPOINT`, `WRONG_ENVIRONMENT`, `INVALID_JOB`,
+`FILE_UNAVAILABLE`, `CONFLICT`, `DESTINATION_FORBIDDEN`, `NOT_TEXT`, `REJECTED`, `UNREACHABLE`,
+`WORKER_STOPPED`) and a generic text: no data from the file or the partner's answer, which
+stays in the debug logs.
 A job given back for a retry has no result yet.
 
 ## Certificates and host keys
@@ -294,7 +327,7 @@ endpoint in the console) and the kinds
 `certificate-expiring`, `certificate-expired`, `certificate-untrusted` and
 `host-key-changed`; they are written as error log lines until
 the alerts of the platform take endpoint incidents. `libredi_connector_certificate_days_left`
-gives the days left per endpoint.
+gives the days left per endpoint and environment.
 
 ## Observability
 
