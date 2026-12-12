@@ -88,9 +88,10 @@ SFTPGO_DB_PASSWORD=$(random)
 export E2E_HOOK_PASSWORD
 E2E_HOOK_PASSWORD=$(random)
 free_port() { node -e "const s = require('node:net').createServer().listen(0, '127.0.0.1', () => { console.log(s.address().port); s.close(); })"; }
-export LIBREDI_SFTP_PORT E2E_SFTPGO_API_PORT
+export LIBREDI_SFTP_PORT E2E_SFTPGO_API_PORT E2E_API_PORT
 LIBREDI_SFTP_PORT=$(free_port)
 E2E_SFTPGO_API_PORT=$(free_port)
+E2E_API_PORT=$(free_port)
 
 # The configuration folder, as scripts/init-env.sh makes it: the connectors' endpoints (the
 # partner's and the ERP's folders of the run), and what the worker reads: the reference flows with
@@ -285,6 +286,18 @@ recorded=$(query "SELECT count(*) FROM api.messages m JOIN api.endpoints e ON e.
 compose logs --no-color connectors | grep -q 'an upload was left in the in folder' ||
   { echo "The connectors did not report the upload left in in/" >&2; exit 1; }
 echo "OK: #421, an upload whose hook call failed is recorded by the sweeper, moved to in/.processed, and reported."
+
+# The synthetic probe (#457), as cron runs it on an installation: an order of its own through the
+# intake of the api, the worker, the translator and the connectors, followed until it is
+# delivered, and its figures for node_exporter.
+echo
+echo "The synthetic probe: an order through intake, mapping and delivery (scripts/probe.sh)..."
+mkdir -p "$work/metrics"
+LIBREDI_PROBE_URL="http://127.0.0.1:$E2E_API_PORT" LIBREDI_PROBE_TOKEN="$LIBREDI_ADMIN_TOKEN" \
+  scripts/probe.sh --partner 1 --timeout 120 --metrics "$work/metrics"
+grep -q '^libredi_probe_success 1$' "$work/metrics/libredi_probe.prom" ||
+  { echo "The probe wrote no success for node_exporter" >&2; exit 1; }
+echo "OK: the synthetic probe was delivered, and its figures are written."
 
 if [ "${E2E_MEASURE:-}" != "" ]; then
   echo

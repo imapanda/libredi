@@ -92,12 +92,43 @@ name.
 The same outside service can also fetch `https://<your domain>/api/healthz` every few minutes:
 that sees a proxy or an api down even when Alertmanager is fine.
 
+## The synthetic probe
+
+Services that answer do not prove that messages go through. `scripts/probe.sh` sends a fictitious
+order to the intake of the api, in the **test** environment, as a partner kept for it, then follows
+the message until it is delivered: parsed, validated, mapped by the translator, delivered by the
+connectors. From cron every 15 minutes, with `--metrics`, it feeds `LibrediProbeFailing` (no probe
+through for 30 minutes) and `LibrediProbeNotRunning`.
+
+Set it up once:
+
+1. **A partner of the test environment** for the probe, with the GLN of the sample
+   (`9520000000011`, fictitious), and **one inbound flow** of its own: the reference flow
+   `orders-to-csv` ([install](install.md#first-partner-over-sftp),
+   [tutorial](tutorial-first-flow.md)), delivering to an endpoint of its own, a folder on this
+   machine such as `./data/probe` mounted into the connectors. The intake finds the flow from the
+   partner, since it has only one.
+2. **An api token** of the role `operator`, for the test environment only, in a file readable by
+   you only: `LIBREDI_PROBE_TOKEN_FILE`.
+3. **The cron line**, from the folder of the stack:
+
+   ```cron
+   */15 * * * * cd /srv/libredi && LIBREDI_PROBE_TOKEN_FILE=/etc/libredi/probe-token scripts/probe.sh --partner 7 --sink ./data/probe --metrics ./data/metrics --quiet
+   ```
+
+Each run makes its file unique (its interchange reference and order number), so that the intake
+records a new message rather than a duplicate; `--sink` removes what the probe delivered more than
+an hour ago. The probe's messages stay in the test environment, under the retention of its
+settings: about a hundred a day. The E2E test of the stack runs the probe once
+(`scripts/e2e-compose.sh`).
+
 ## What tells you what
 
 | Problem | Told by |
 | --- | --- |
 | The machine, Docker, Prometheus or Alertmanager down | The heartbeat stops: your outside service |
 | A service stopped or not answering (api, worker, translator, mcp, connectors) | `LibrediServiceDown`, within 3 minutes |
+| Messages received but not processed or delivered, every service up | `LibrediProbeFailing`, with the [synthetic probe](#the-synthetic-probe) |
 | PostgreSQL down, a queue not drained, dead letters | `LibrediPostgresDown`, `LibrediQueueStuck`, `LibrediDeadLetters` (with `check-postgres.sh`) |
 | Messages failed, stuck in a step, or not acknowledged | `LibrediMessagesFailed`, `LibrediMessagesStuck`, `LibrediAcknowledgementsOverdue`, and the in-app alerts per message |
 | The in-app alerts silent: the sweep stopped, or their mails and webhooks refused | `LibrediAlertSweepStopped`, `LibrediAlertsNotDelivered` |

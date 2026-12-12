@@ -113,6 +113,28 @@ needs someone now, even at night; `warning` the same day.
   `METRICS_PORT`.
 - **Resolved when**: the api counts again (`libredi_message_figures_timestamp_seconds` moves).
 
+### LibrediProbeFailing
+
+- **Means**: no probe of `scripts/probe.sh` has gone through the whole chain (intake, worker,
+  translator, connectors, delivery) for 30 minutes, while the probe runs: messages are received
+  but not processed or not delivered, even if every service answers.
+- **Confirm**: the mail of its cron job, or `scripts/probe.sh --partner <id>` by hand: it says
+  where the message stopped (its state, the code of its error) and its id; the console shows its
+  history.
+- **Do**: as the step says: [LibrediServiceDown](#librediservicedown) or
+  [LibrediQueueStuck](#librediqueuestuck) for a step that does not move; a `failed` probe with a
+  code of mapping or delivery, when the configuration of the probe's flow or endpoint changed
+  ([monitoring](monitoring.md#the-synthetic-probe)).
+- **Resolved when**: a probe is delivered again.
+
+### LibrediProbeNotRunning
+
+- **Means**: `scripts/probe.sh` has not run for 30 minutes: the chain is not proved meanwhile.
+- **Confirm**: its cron line; `ls -l` of the metrics folder (`libredi_probe.prom`).
+- **Do**: run it by hand with `--metrics`; fix its cron line, its token
+  (`LIBREDI_PROBE_TOKEN_FILE`) or the folder it writes in.
+- **Resolved when**: it runs again every 15 minutes.
+
 ## In-app alerts
 
 ### LibrediAlertSweepStopped

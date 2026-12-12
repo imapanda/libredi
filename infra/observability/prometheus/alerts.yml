@@ -146,6 +146,33 @@ groups:
           summary: "In-app alerts could not be sent"
           description: "The connectors could not deliver them (the endpoint of a channel, the mail relay or the webhook refused them), or the worker could not hand them over: their logs say why. They are tried again."
 
+  # The synthetic probe (scripts/probe.sh, from cron with --metrics): an order of its own through
+  # the whole chain, in the test environment. Silent while it has never run (it is opt-in).
+  - name: libredi-probe
+    rules:
+      - alert: LibrediProbeFailing
+        expr: >-
+          time() - max(libredi_probe_last_success_timestamp_seconds) > 1800
+          and on () (time() - max(libredi_probe_last_run_timestamp_seconds) < 1800)
+          or (max(libredi_probe_success) == 0 and on () absent(libredi_probe_last_success_timestamp_seconds))
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediprobefailing"
+          summary: "No probe has gone through the whole chain for 30 minutes"
+          description: "Messages are received but not processed or delivered: scripts/probe.sh says where its last message stopped (cron mails it), and its history in the console shows the step."
+
+      - alert: LibrediProbeNotRunning
+        expr: time() - max(libredi_probe_last_run_timestamp_seconds) > 1800
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediprobenotrunning"
+          summary: "scripts/probe.sh has not run for 30 minutes"
+          description: "Its cron job stopped, or it cannot write in the folder of the textfile collector: the chain is not proved meanwhile."
+
   # The dead man's switch: always firing while Prometheus evaluates the rules and Alertmanager runs.
   # Alertmanager sends it every minute to a heartbeat URL outside the machine, never to a person.
   - name: libredi-watchdog
