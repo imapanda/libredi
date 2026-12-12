@@ -281,7 +281,8 @@ fetch_files() {
   archive="libredi-$image_tag.tar.gz"
   if [ -n "$dry" ]; then
     echo "    would download $base/$archive, check it against SHA256SUMS and its signature,"
-    echo "    and copy its files into $dir"
+    echo "    and unpack it"
+    new=$work/bundle
     return
   fi
   for file in "$archive" SHA256SUMS SHA256SUMS.sigstore.json; do
@@ -321,7 +322,7 @@ install_files() {
   fetch_files
   run mkdir -p "$dir"
   if [ -n "$dry" ]; then
-    echo "    would copy the files of the $origin into $dir"
+    echo "    would copy the files of ${source_dir:-$version} into $dir"
   elif [ -n "$source_dir" ]; then
     tar -C "$source_dir" --exclude=.git --exclude=node_modules --exclude=.env --exclude=./data \
       --exclude=./config --exclude=./backups --exclude=./.claude --exclude=first-admin-token \

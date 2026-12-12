@@ -283,7 +283,44 @@ describe("scripts/install.sh", () => {
     expect(upgrade.out).toContain(
       "would run: scripts/backup.sh --plaintext --out backups/before-source-",
     );
+    expect(upgrade.out).toContain(
+      `would run the checks before an upgrade of the source ${root} (scripts/check-upgrade.sh)`,
+    );
     expect(upgrade.out).toContain(`would copy the files of ${root} into ${installed}`);
+  });
+
+  it("runs the checks of the new version before the backup, and stops when they list something", () => {
+    // A version whose checks answer STUB_CHECK, and an installation whose backup is recorded.
+    const source = join(folder, "checked-source");
+    mkdirSync(join(source, "scripts"), { recursive: true });
+    writeFileSync(join(source, "compose.yaml"), "services: {}\n");
+    writeFileSync(join(source, "scripts/init-env.sh"), "exit 0\n");
+    writeFileSync(
+      join(source, "scripts/check-upgrade.sh"),
+      'echo "check $LIBREDI_STACK_DIR" >>"$CALLS"\nexit "${STUB_CHECK:-0}"\n',
+    );
+    const installed = join(folder, "checked");
+    mkdirSync(join(installed, "scripts"), { recursive: true });
+    writeFileSync(
+      join(installed, ".libredi-install"),
+      "version=v1.0.0\nfrom=release\nstate=complete\n",
+    );
+    writeFileSync(join(installed, "scripts/backup.sh"), 'echo "backup $*" >>"$CALLS"\n');
+    const options = ["--dir", installed, "--source", source, "--build", "--upgrade"];
+    const upgrade = (check: string) =>
+      install([...options, "--backup-plaintext"], { STUB_CHECK: check });
+
+    const listed = upgrade("1");
+    expect(listed.status).toBe(1);
+    expect(listed.err).toContain("would refuse what is listed above: fix it, then run this");
+    expect(listed.calls).toContain(`check ${installed}`);
+    expect(listed.calls.filter((call) => call.startsWith("backup"))).toEqual([]);
+
+    const down = upgrade("2");
+    expect(down.status).toBe(1);
+    expect(down.err).toContain("cannot run the checks before an upgrade on the database");
+    expect(down.calls.filter((call) => call.startsWith("backup"))).toEqual([]);
+    expect(readFileSync(join(installed, ".libredi-install"), "utf8")).toContain("version=v1.0.0");
   });
 
   it("takes up a run that failed after copying the files", () => {
