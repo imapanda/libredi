@@ -35,6 +35,7 @@ import {
   type Archive,
   type DocumentRecord,
   type Flow,
+  FlowNotConfigured,
   type Flows,
   type InboundFlow,
   MappingFailed,
@@ -99,6 +100,20 @@ export interface PipelineDependencies {
    */
   readonly chainSteps?: boolean;
 }
+
+/** The id of a row of api.mapping_versions. */
+const VERSION_ID = /^[1-9][0-9]{0,18}$/;
+
+/**
+ * The mapping versions of a flow as a message's history records them: the ids of
+ * api.mapping_versions, or `name@version` for a flow that is not stored (the tests' flows).
+ */
+const versionsOf = (flow: Flow): string[] =>
+  flow.mappings.map((m) => m.versionId ?? `${m.name}@${m.version}`);
+
+/** The versions the map step gave the render job: those that made the output. */
+const mappedWith = (job: Job): readonly string[] | undefined =>
+  job.payload["mappingVersionIds"] as string[] | undefined;
 
 /** A date and time as the envelope settings take it: `2030-10-16T09:00`, in UTC. */
 const preparedAt = (date: Date) => date.toISOString().slice(0, 16);
@@ -237,16 +252,44 @@ export function createPipeline(dependencies: PipelineDependencies) {
     await sendJob(client, pipelineJobs, MESSAGES_QUEUE, job);
   };
 
-  async function load(
-    client: SqlClient,
-    job: Job,
-  ): Promise<{ message: StoredMessage; flow: Flow }> {
+  async function messageOf(client: SqlClient, job: Job): Promise<StoredMessage> {
     const message = await store.get(client, messageIdOf(job));
     if (message === undefined) throw new PermanentError(`message ${job.messageId} is not known`);
-    const flow = await flows.get(message.flowId);
-    if (flow === undefined)
-      throw new PermanentError(`flow ${message.flowId} of message ${message.id} is not known`);
-    return { message, flow };
+    return message;
+  }
+
+  /**
+   * The flow of a message as it is stored now, with a replay's mapping versions (#452). A flow
+   * that is missing or cannot run fails the message, from the state the step found it in, with
+   * `FLOW_NOT_CONFIGURED` and the reason: a person fixes the flow and replays the message.
+   * Undefined then; any other error (the database) is thrown, and the job retried.
+   */
+  async function flowOf(client: SqlClient, message: StoredMessage): Promise<Flow | undefined> {
+    let reason: string;
+    try {
+      const flow =
+        message.flowId === ""
+          ? undefined
+          : await flows.get(message.flowId, {
+              client,
+              ...(message.mappingVersionIds === undefined
+                ? {}
+                : { mappingVersionIds: message.mappingVersionIds }),
+            });
+      if (flow !== undefined) return flow;
+      reason =
+        message.flowId === ""
+          ? "The message has no flow: no flow of its partner handles it."
+          : `Flow ${message.flowId} does not exist.`;
+    } catch (error) {
+      if (!(error instanceof FlowNotConfigured)) throw error;
+      reason = error.message;
+    }
+    await moved(client, message.id, message.state, "failed", {
+      component,
+      error: { code: "FLOW_NOT_CONFIGURED", message: reason.slice(0, 2000) },
+    });
+    return undefined;
   }
 
   /** Moves a message and fails the job if another attempt moved it first. */
@@ -318,12 +361,14 @@ export function createPipeline(dependencies: PipelineDependencies) {
   }
 
   async function parse(job: Job, client: SqlClient): Promise<void> {
-    const { message, flow } = await load(client, job);
+    const message = await messageOf(client, job);
     if (message.state !== "received") return; // done already
     const bytes = await archive.get(message.fileSha256);
     // A CONTRL from the partner arrives like any file of its endpoint: the intake cannot tell it
-    // apart, the worker can, from UNH. An ERP file is never one.
+    // apart, the worker can, from UNH. An ERP file is never one. It needs no flow.
     if (isContrl(bytes)) return receiveContrl(job, client);
+    const flow = await flowOf(client, message);
+    if (flow === undefined) return;
     if (flow.direction === "outbound") return parseErpFile(job, client, message, flow);
     // A file whose interchanges are not from the partner of its endpoint gets no CONTRL: the
     // acknowledgement would answer for a sender the file did not come from.
@@ -487,8 +532,10 @@ export function createPipeline(dependencies: PipelineDependencies) {
   }
 
   async function map(job: Job, client: SqlClient): Promise<void> {
-    const { message, flow } = await load(client, job);
+    const message = await messageOf(client, job);
     if (message.state !== "validated") return;
+    const flow = await flowOf(client, message);
+    if (flow === undefined) return;
     const outputs: string[] = [];
     for (const document of job.payload["documents"] as string[]) {
       let current = document;
@@ -524,14 +571,17 @@ export function createPipeline(dependencies: PipelineDependencies) {
       flow.direction === "inbound" ? "canonical" : "edifact",
       records,
     );
+    // The versions that mapped it, as the history and the output record them: ids of
+    // api.mapping_versions for a stored flow.
+    const versions = versionsOf(flow);
     await moved(client, message.id, "validated", "mapped", {
       component,
-      configuration: {
-        flowId: flow.id,
-        mappingVersionIds: flow.mappings.map((m) => `${m.name}@${m.version}`),
-      },
+      configuration: { flowId: flow.id, mappingVersionIds: versions },
     });
-    await next(client, job, "message.render", { outputs });
+    await next(client, job, "message.render", {
+      outputs,
+      ...(versions.every((id) => VERSION_ID.test(id)) ? { mappingVersionIds: versions } : {}),
+    });
   }
 
   /** Sends one archived file to the endpoint of a flow, by the connectors. */
@@ -624,7 +674,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
       sha256: await archive.put(bytes),
       size: bytes.length,
     };
-    if (!(await store.setOutputs(client, message.id, [output]))) return;
+    if (!(await store.setOutputs(client, message.id, [output], mappedWith(job)))) return;
     // What the partner's CONTRL will name: the reference, the parties and the messages.
     await store.setSent(client, message.id, {
       reference,
@@ -642,8 +692,10 @@ export function createPipeline(dependencies: PipelineDependencies) {
   }
 
   async function render(job: Job, client: SqlClient): Promise<void> {
-    const { message, flow } = await load(client, job);
+    const message = await messageOf(client, job);
     if (message.state !== "mapped" || message.outputs !== undefined) return;
+    const flow = await flowOf(client, message);
+    if (flow === undefined) return;
     if (flow.direction === "outbound") return build(job, client, message, flow);
     const documents = (await Promise.all(
       (job.payload["outputs"] as string[]).map((sha) => parsed(archive, sha)),
@@ -683,7 +735,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
         sha256: await archive.put(file.bytes),
         size: file.bytes.length,
       });
-    if (!(await store.setOutputs(client, message.id, outputs))) return;
+    if (!(await store.setOutputs(client, message.id, outputs, mappedWith(job)))) return;
     for (const output of outputs) await deliver(client, job, flow.endpoint, output);
   }
 
