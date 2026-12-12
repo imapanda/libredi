@@ -165,6 +165,14 @@ will be answered take a number), archived as `<reference>.contrl.edi`, and sent 
 `transport.deliver` to the flow's `acknowledgements.endpoint`, in the transaction of the step. A
 flow without that endpoint sends none.
 
+A file is processed whole or not at all: one message of the lifecycle for the file, mapped,
+delivered and replayed whole. So the CONTRL says the same (#540): when the file fails at
+`message.parse` (a message with a syntax error, a message the flow does not read), every
+interchange of it is rejected, `UCI` action 4, and the `UCM`s name the messages at fault only. A
+message without fault is not accepted, since it will not reach the ERP: the partner sends the
+interchange again, corrected. Accepting the good messages of a file would need a message of the
+lifecycle per EDIFACT message.
+
 A CONTRL that does not come: `acknowledgementSnapshots` gives the delivered messages as
 [`@libredi/alerts`](../../packages/alerts/README.md) reads them, and its rule
 `missing-acknowledgement` alerts once the delay of the environment has passed.
@@ -211,5 +219,7 @@ on changes nothing; a result off contract or for an unknown message is dead-lett
 
 `src/pipeline/contrl-out.test.ts`: an interchange that asks gets an accepting CONTRL numbered
 `CT000001` for its reference, to the flow's endpoint; one with a wrong UNT count fails at
-`received` and gets a CONTRL that rejects it with code 29; an interchange that does not ask, or a
-flow without an acknowledgement endpoint, gets none.
+`received` and gets a CONTRL that rejects it with code 29; an interchange of two orders, one with
+a syntax error, fails and gets a CONTRL that rejects the interchange and names the order at fault
+only; a valid interchange of a message the flow does not read fails and is rejected too; an
+interchange that does not ask, or a flow without an acknowledgement endpoint, gets none.

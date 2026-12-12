@@ -525,6 +525,11 @@ each message (reference, identifier, action), `UNT`, `UNZ`.
   said only when it is a service segment), and no `UCM`. A file that is cut off or stops being
   readable rejects the interchange it stopped in; if every interchange before it was whole, it is a
   new one, which is rejected without a record of what it was (`notAnswered: "no_address"`).
+- **Rejected with the file** (`rejected: true`, #540): for a receiver that takes a file whole or not
+  at all, as the worker does. Every interchange answered is rejected, whatever its own validation
+  says: `UCI` action 4, with the interchange's own first error if it has one, and a `UCM` only for
+  the messages at fault, which say why as above. A message without fault is not accepted: a
+  rejected interchange rejects all of its messages, and the partner sends it again whole.
 - **UNB 0031 is honoured**: a CONTRL is written for an interchange whose UNB asks for one (its ninth
   element, 0031, is `1`; any other value, or none, does not); without that `contrl()` gives null
   and `notAnswered` is `"not_requested"`, unless `always: true`. An interchange whose UNB does not

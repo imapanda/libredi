@@ -154,7 +154,10 @@ The worker runs the flows the api stores, in each environment, never files (#452
    The ERP format and the envelope go into the flow's settings
    ([contracts/flow](../contracts/flow/README.md#in-the-database)). The console does not edit them
    yet: a flow made with *New flow* alone fails its messages with `FLOW_NOT_CONFIGURED` until the
-   file is imported.
+   file is imported. Tell the partner that a file is taken whole or not at all: when one message of
+   an interchange is wrong, the CONTRL rejects the whole interchange (`UCI` action 4) and names the
+   message at fault, and the partner sends the interchange again, corrected
+   ([worker](../services/worker/README.md#acknowledgements-contrl)).
 4. **Flows**, in the console: run test files through the flow. A test flow runs its current
    versions, drafts included; a new version runs from the next message, without a restart.
 5. **Promote**: *Review and promote* shows the differences with production, field by field, and

@@ -370,10 +370,13 @@ export function createPipeline(dependencies: PipelineDependencies) {
     if (flow.direction === "outbound") return parseErpFile(job, client, message, flow);
     // A file whose interchanges are not from the partner of its endpoint gets no CONTRL: the
     // acknowledgement would answer for a sender the file did not come from.
-    if ((await checkEdifact(job, client, message, flow, bytes)) === "refused") return;
+    const checked = await checkEdifact(job, client, message, flow, bytes);
+    if (checked === "refused") return;
     // Whatever the check found, the partner gets the CONTRL its interchange asks for, in the same
-    // transaction: it exists if and only if the step committed.
-    await answer(job, client, message, flow, bytes);
+    // transaction: it exists if and only if the step committed. A file is processed whole or not
+    // at all, so a file that failed is rejected whole, its good messages too (#540): an accepted
+    // message must reach the ERP.
+    await answer(job, client, message, flow, bytes, checked === "failed");
   }
 
   /**
@@ -411,7 +414,8 @@ export function createPipeline(dependencies: PipelineDependencies) {
   /**
    * The CONTRL of each interchange of the file that asks for one (UNB 0031), written from the
    * validation with the registries of the flow, numbered, archived and sent to the flow's
-   * acknowledgement endpoint. A flow without one sends none.
+   * acknowledgement endpoint. A flow without one sends none. `rejected`: the file failed, and
+   * every interchange of it is rejected, with the messages at fault.
    */
   async function answer(
     job: Job,
@@ -419,6 +423,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
     message: StoredMessage,
     flow: InboundFlow,
     bytes: Uint8Array,
+    rejected: boolean,
   ) {
     if (flow.acknowledgements === undefined) return;
     const validation = { registries: [...flow.registries] };
@@ -426,6 +431,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
     const asked = acknowledge(bytes, {
       reference: "PROVISIONAL",
       validate: validation,
+      rejected,
     }).interchanges.filter((interchange) => interchange.contrl !== null);
     if (asked.length === 0) return;
     if (dependencies.references === undefined)
@@ -439,6 +445,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
       reference: () => references[given++] as string,
       validate: validation,
       now: dependencies.now?.() ?? new Date(),
+      rejected,
     });
     let sent = 0;
     for (const interchange of answered.interchanges) {
@@ -459,7 +466,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
     message: StoredMessage,
     flow: InboundFlow,
     bytes: Uint8Array,
-  ): Promise<"refused" | "checked"> {
+  ): Promise<"refused" | "failed" | "validated"> {
     // The summary of each interchange gives its sender (UNB).
     const report = validate(bytes, { registries: [...flow.registries], summary: true });
     // Before anything else reads the file, even a file that cannot be read whole: that it comes
@@ -486,7 +493,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
         component,
         error: validationError(unreadable, unreadable.length),
       });
-      return "checked";
+      return "failed";
     }
     await moved(client, message.id, "received", "parsed", { component });
     if (!report.valid) {
@@ -494,7 +501,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
         component,
         error: validationError(errors, report.errorCount),
       });
-      return "checked";
+      return "failed";
     }
     const expected = `${flow.message.type} ${flow.message.version}.${flow.message.release} (${flow.message.agency})`;
     const documents: string[] = [];
@@ -510,7 +517,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
             message: `Message ${unit.unh.text(1) ?? "?"} is ${found}; the flow reads ${expected}.`,
           },
         });
-        return "checked";
+        return "failed";
       }
       const tree = json(readMessage(unit, [...flow.registries]));
       const sha256 = await archive.put(tree);
@@ -526,7 +533,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
     await store.setDocuments(client, message.id, "edifact", records);
     await moved(client, message.id, "parsed", "validated", { component });
     await next(client, job, "message.map", { documents });
-    return "checked";
+    return "validated";
   }
 
   async function map(job: Job, client: SqlClient): Promise<void> {
