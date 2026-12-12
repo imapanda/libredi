@@ -16,11 +16,19 @@ export class HttpTranslator implements Translator {
     this.#timeoutMs = timeoutMs;
   }
 
+  /** Each mapping as JSON, written once: the worker keeps its flows, and sends them for each document. */
+  readonly #json = new WeakMap<Mapping, string>();
+
   async runMapping(mapping: Mapping, inputSha256: string): Promise<string> {
+    let json = this.#json.get(mapping);
+    if (json === undefined) {
+      json = JSON.stringify(mapping);
+      this.#json.set(mapping, json);
+    }
     const answer = await fetch(this.#url, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ mapping, input: { sha256: inputSha256 } }),
+      body: `{"mapping":${json},"input":${JSON.stringify({ sha256: inputSha256 })}}`,
       signal: AbortSignal.timeout(this.#timeoutMs),
     });
     const body = (await answer.json().catch(() => ({}))) as {

@@ -80,6 +80,8 @@ describe("a stored flow", () => {
       ["40", "mapping 1", 3],
     ]);
     expect(flow.mappings[0]).toHaveProperty("fields");
+    // The fixtures stay with the api: the translator never runs them.
+    expect(flow.mappings[0]).not.toHaveProperty("fixtures");
   });
 
   it("runs outbound with the envelope and association code of its record", async () => {

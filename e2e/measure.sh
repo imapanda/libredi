@@ -17,6 +17,12 @@
 #   - the highest memory of each container under load (docker stats, sampled every 2 s).
 # Results go to the standard output and to $work/measurements.md.
 #
+# The worker runs the flows the api stores (#452) and keeps them in memory: the reads of a flow from
+# the database (api.worker_flow) are counted for each batch, with PostgreSQL's statistics of
+# functions, on for the workers' sessions. After the batches, the translator is measured alone: the
+# mapping of the flow, on the trees the batches archived, sent straight to its HTTP endpoint from
+# inside the stack, E2E_TRANSLATOR_REQUESTS requests (default 2,000) 1, 4 and 16 at a time.
+#
 # The worker names each ERP file after its message (orders-<message id>.csv), and the connectors
 # never replace a file (a conflict is for a person to look at): a loop stands for the ERP and
 # takes each file as soon as it is there. An order delivered onto a file of the same name would
@@ -40,6 +46,13 @@ counters() {
             || ' ' || (SELECT xact_commit FROM pg_stat_database WHERE datname = current_database())
             || ' ' || pg_wal_lsn_diff(pg_current_wal_lsn(), '0/0')
             || ' ' || pg_database_size(current_database())"
+}
+
+# Calls of api.worker_flow, which the workers' sessions count once track_functions is on for them.
+query "ALTER DATABASE libredi SET track_functions = 'all'" >/dev/null
+compose restart worker >/dev/null 2>&1
+flow_reads() {
+  query "SELECT coalesce(sum(calls), 0) FROM pg_stat_user_functions WHERE schemaname = 'api' AND funcname = 'worker_flow'"
 }
 
 batch=0
@@ -69,6 +82,7 @@ for workers in ${E2E_WORKERS:-1 3}; do
   start=$(query "SELECT now()")
   set -- $(counters)
   rows0=$1 xacts0=$2 wal0=$3 size0=$4
+  reads0=$(flow_reads)
   archive0=$(as_root du -sk /w/archive | cut -f1)
   # The ERP, taking each file it receives.
   mkdir -p "$work/erp/taken"
@@ -106,6 +120,7 @@ for workers in ${E2E_WORKERS:-1 3}; do
   sleep 2
   set -- $(counters)
   rows1=$1 xacts1=$2 wal1=$3 size1=$4
+  reads1=$(flow_reads)
   archive1=$(as_root du -sk /w/archive | cut -f1)
   touch "$work/stop-erp"
   wait "$erp_pid" || true
@@ -128,6 +143,7 @@ for workers in ${E2E_WORKERS:-1 3}; do
   say "    rows written per order: $(echo "$rows0 $rows1 $E2E_MEASURE" | awk '{ printf "%.1f", ($2 - $1) / $3 }')"
   say "    transactions per order: $(echo "$xacts0 $xacts1 $E2E_MEASURE" | awk '{ printf "%.1f", ($2 - $1) / $3 }')"
   say "    WAL per order: $(echo "$wal0 $wal1 $E2E_MEASURE" | awk '{ printf "%.1f KiB", ($2 - $1) / $3 / 1024 }')"
+  say "    flow reads from the database: $((reads1 - reads0)) for $E2E_MEASURE orders (the worker keeps each flow, a minute at most)"
   query "SELECT relname, n_tup_ins, n_tup_upd, n_tup_del FROM pg_stat_user_tables
           WHERE n_tup_ins + n_tup_upd + n_tup_del > 0 ORDER BY n_tup_ins + n_tup_upd + n_tup_del DESC LIMIT 12" |
     sed 's/^/    cumulative rows (table|ins|upd|del): /' | tee -a "$measure_report"
@@ -148,3 +164,59 @@ for workers in ${E2E_WORKERS:-1 3}; do
   query "SELECT 'arrivals (first to last received): ' || round(extract(epoch FROM max(received_at) - min(received_at))::numeric, 1) || ' s' FROM api.messages WHERE received_at >= '$start' AND direction = 'inbound'" |
     sed 's/^/    /' | tee -a "$measure_report"
 done
+
+# The translator alone: the mapping of the flow of orders, as the api stores it, on the trees of
+# messages the batches archived, from a client in a worker's container (Node.js, fetch), with the
+# translator's CPU sampled meanwhile.
+mapping=$(query "SELECT v.document FROM api.mapping_versions v JOIN api.mappings m ON m.id = v.mapping_id
+  WHERE m.name LIKE 'Distributor orders%' ORDER BY v.version DESC LIMIT 1")
+inputs=$(query "SELECT string_agg(sha, ',') FROM (SELECT encode(edifact_sha256, 'hex') AS sha
+  FROM api.documents WHERE edifact_sha256 IS NOT NULL LIMIT 500) d")
+say ""
+say "## The translator alone, ${E2E_TRANSLATOR_REQUESTS:-2000} requests of the mapping of orders"
+# As the api stores it (fixtures included), and as the worker sends it (without its fixtures, which
+# the translator does not run).
+for run in "stored 1" "stored 4" "stored 16" "sent 16"; do
+  set -- $run
+  concurrency=$2
+  cpu="$work/translator-cpu-$concurrency"
+  : >"$cpu"
+  (while [ ! -e "$work/stop-cpu" ]; do memory | awk '$1 ~ /^translator/ { print $3 }' >>"$cpu"; done) &
+  sampler=$!
+  answer=$(compose exec -T -e MAPPING="$mapping" -e INPUTS="$inputs" -e STRIP="$1" \
+    -e REQUESTS="${E2E_TRANSLATOR_REQUESTS:-2000}" -e CONCURRENCY="$concurrency" worker \
+    node --input-type=module -e '
+      const url = "http://translator:8080/v1/mappings/run";
+      const { fixtures, ...rest } = JSON.parse(process.env.MAPPING);
+      const mapping = process.env.STRIP === "sent" ? rest : { ...rest, fixtures };
+      const inputs = process.env.INPUTS.split(",");
+      const total = Number(process.env.REQUESTS);
+      const times = [];
+      let next = 0;
+      let failed = 0;
+      const started = performance.now();
+      const client = async () => {
+        for (let i = next++; i < total; i = next++) {
+          const sent = performance.now();
+          const answer = await fetch(url, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ mapping, input: { sha256: inputs[i % inputs.length] } }),
+          });
+          await answer.arrayBuffer();
+          if (answer.status !== 200) failed++;
+          times.push(performance.now() - sent);
+        }
+      };
+      await Promise.all(Array.from({ length: Number(process.env.CONCURRENCY) }, client));
+      const seconds = (performance.now() - started) / 1000;
+      times.sort((a, b) => a - b);
+      const at = (p) => times[Math.min(times.length - 1, Math.floor(p * times.length))].toFixed(1);
+      console.log(`${(total / seconds).toFixed(0)} requests/s, p50 ${at(0.5)} ms, p95 ${at(0.95)} ms, ${failed} failed`);
+    ')
+  touch "$work/stop-cpu"
+  wait "$sampler" || true
+  rm -f "$work/stop-cpu"
+  say "    $1, $concurrency at a time: $answer; translator CPU, mean $(awk '{ s += $1; n++ } END { printf "%.0f", n ? s / n : 0 }' "$cpu") %, highest $(awk '{ if ($1 > m) m = $1 } END { print m + 0 }' "$cpu") %"
+done
+
