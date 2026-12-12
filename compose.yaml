@@ -174,23 +174,14 @@ services:
       LIBREDI_DATABASE_URL: postgres://libredi_worker_login:${LIBREDI_WORKER_DB_PASSWORD:?Run scripts/init-env.sh}@postgres:5432/libredi
       LIBREDI_TRANSLATOR_URL: http://translator:8080
       LIBREDI_ARCHIVE_DIR: /var/lib/libredi/archive
-      # The flows (a folder each, with its flow.yaml) and the registries of the EDIFACT
-      # directories, from the configuration folder. LIBREDI_FLOW_FOLDERS maps the ids of the flows
-      # in the database to their folders, such as 1=orders-to-csv,2=csv-to-desadv.
-      LIBREDI_FLOWS_DIR: /etc/libredi/flows
-      LIBREDI_FLOW_FOLDERS: ${LIBREDI_FLOW_FOLDERS:-}
+      # The registries of the EDIFACT directories, from the configuration folder. The flows are
+      # those the api stores, read from the database (#452).
       LIBREDI_REGISTRIES_DIR: /etc/libredi/registries
       # on: remove every hour what is past its retention (docs/operations.md, "Retention"); off,
       # the default: only report it.
       LIBREDI_RETENTION_APPLY: ${LIBREDI_RETENTION_APPLY:-off}
     volumes:
       - *archive
-      - type: bind
-        source: ${LIBREDI_CONFIG_PATH:-./config}/flows
-        target: /etc/libredi/flows
-        read_only: true
-        bind:
-          create_host_path: false
       - type: bind
         source: ${LIBREDI_CONFIG_PATH:-./config}/registries
         target: /etc/libredi/registries

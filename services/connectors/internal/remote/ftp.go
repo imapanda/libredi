@@ -18,6 +18,7 @@ import (
 
 	"github.com/jlaffaye/ftp"
 
+	"github.com/imapanda/libredi/services/connectors/internal/config"
 	"github.com/imapanda/libredi/services/connectors/internal/secret"
 )
 
@@ -30,13 +31,13 @@ const (
 
 // FTPConfig describes an FTP endpoint. TLS is on unless TLS is set to "none".
 type FTPConfig struct {
-	Host     string        `json:"host"`
-	Port     int           `json:"port,omitempty"` // 21 when zero (990 for implicit TLS)
-	User     string        `json:"user"`
-	Password secret.Ref    `json:"password"`
-	TLS      string        `json:"tls,omitempty"`    // explicit (default), implicit or none
-	CAFile   string        `json:"caFile,omitempty"` // PEM bundle for a private CA; system roots otherwise
-	Timeout  time.Duration `json:"timeout,omitempty"`
+	Host     string          `json:"host"`
+	Port     int             `json:"port,omitempty"` // 21 when zero (990 for implicit TLS)
+	User     string          `json:"user"`
+	Password secret.Ref      `json:"password"`
+	TLS      string          `json:"tls,omitempty"`    // explicit (default), implicit or none
+	CAFile   string          `json:"caFile,omitempty"` // PEM bundle for a private CA; system roots otherwise
+	Timeout  config.Duration `json:"timeout,omitempty"`
 }
 
 // Validate checks the configuration without reading any secret.
@@ -76,7 +77,7 @@ func (c FTPConfig) Dialer(getenv func(string) string) (Dialer, error) {
 	if err != nil {
 		return nil, err
 	}
-	timeout := c.Timeout
+	timeout := time.Duration(c.Timeout)
 	if timeout == 0 {
 		timeout = 30 * time.Second
 	}

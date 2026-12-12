@@ -9,9 +9,11 @@ const ALL_ENVIRONMENTS: readonly Environment[] = ["test", "production"];
 
 const ROLES: readonly Role[] = ["viewer", "operator", "admin"];
 
-function status(token: ApiToken, now: number): "active" | "revoked" | "expired" {
+function status(token: ApiToken, now: number): "active" | "retiring" | "revoked" | "expired" {
   if (token.revokedAt !== null) return "revoked";
   if (token.expiresAt !== null && Date.parse(token.expiresAt) <= now) return "expired";
+  // Replaced by a rotation: it works until retiresAt, which the console says.
+  if (token.retiresAt !== null) return "retiring";
   return "active";
 }
 
@@ -88,9 +90,15 @@ function TokensAdmin() {
                       ? t("tokens.never")
                       : dates.format(new Date(token.expiresAt))}
                   </td>
-                  <td>{t(`tokens.status.${state}`)}</td>
                   <td>
-                    {state === "active" && (
+                    {state === "retiring" && token.retiresAt !== null
+                      ? t("tokens.status.retiring", {
+                          date: dates.format(new Date(token.retiresAt)),
+                        })
+                      : t(`tokens.status.${state}`)}
+                  </td>
+                  <td>
+                    {(state === "active" || state === "retiring") && (
                       <button
                         type="button"
                         aria-label={t("tokens.revokeLabel", { name: token.name })}

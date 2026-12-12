@@ -19,7 +19,8 @@ import type { MessageStore, References } from "../pipeline/ports.ts";
 import { alertResult, createAlertSweep, loadAlertSettings } from "./alerts.ts";
 import { folderArchive } from "./archive.ts";
 import type { WorkerConfig } from "./config.ts";
-import { folderFlows, loadRegistries } from "./flows.ts";
+import { loadRegistries, StoredFlows } from "./flows.ts";
+import { ConfigurationListener } from "./invalidation.ts";
 import { outcomeEntries } from "./log.ts";
 import { createRetentionSweep, loadRetentionFile, retentionWarnings } from "./retention.ts";
 import { runScheduler } from "./schedules.ts";
@@ -50,6 +51,12 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
       msg: "no LIBREDI_DATABASE_URL: the worker takes no job (its queues are in PostgreSQL); it only answers its health check",
     });
     return { stop() {}, closed: async () => {} };
+  }
+  for (const name of config.ignored) {
+    log({
+      level: "warn",
+      msg: `${name} is no longer read: the worker runs the flows the api stores. Import the flow folders through the api (libredi flow import, docs/upgrades.md)`,
+    });
   }
   const archive = await folderArchive(config.archiveDir);
   const alertSettings = await loadAlertSettings(config.alertsFile);
@@ -83,8 +90,9 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
     log({ level: "warn", msg: `retention policy: ${warning}`, file: config.retentionFile });
   }
   const registries = await loadRegistries(config.registriesDir);
-  const flows = await folderFlows(config.flowsDir, config.flowFolders, registries);
-  log({ level: "info", msg: "flows loaded", flows: flows.ids, registries: registries.length });
+  // The flows the api stores, read with each job and kept until the configuration changes.
+  const flows = new StoredFlows(registries);
+  log({ level: "info", msg: "registries loaded", registries: registries.length });
   const translator =
     config.translatorUrl === undefined
       ? new LocalTranslator(archive)
@@ -132,6 +140,15 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
     for (const entry of outcomeEntries(queue, outcome)) log(entry);
   };
   const pipeline = createPipeline({ store, archive, translator, flows, references });
+  const configuration = new ConfigurationListener(
+    connect,
+    (cause) => {
+      flows.invalidate();
+      log({ level: "debug", msg: "configuration changed: flows are read again", cause });
+    },
+    log,
+  );
+  await configuration.start();
   // Woken by pgmq's notifications as soon as a job is sent; polling when they are off or lost.
   const wakeups = config.notify
     ? new Map(
@@ -215,11 +232,13 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
       stop.abort();
       clearInterval(cleaning);
       for (const wakeup of wakeups.values()) void wakeup.close();
+      void configuration.close();
     },
     closed: async () => {
       await running.catch(() => undefined);
       await scheduler;
       await Promise.all([...wakeups.values()].map((wakeup) => wakeup.close()));
+      await configuration.close();
       await Promise.all(clients.map((client) => client.end().catch(() => undefined)));
     },
   };

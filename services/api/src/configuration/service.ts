@@ -96,16 +96,23 @@ function merge<T extends object>(
   return { ...base, ...changes } as T;
 }
 
+/**
+ * Whether an interchange could name both identifiers as its sender: the worker takes a sender (UNB,
+ * identification and qualifier) for a partner's when the value is the same and the identifier's
+ * qualifier is empty or the same, whatever its scheme. Two partners of an environment never share
+ * such an identifier, or a file of one could pass for the other's.
+ */
+export function sameSender(a: PartnerIdentifier, b: PartnerIdentifier): boolean {
+  return (
+    a.value === b.value && (a.qualifier === b.qualifier || a.qualifier === "" || b.qualifier === "")
+  );
+}
+
 /** Why a partner cannot be copied to production: one of its identifiers names another one there. */
 function clashingIdentifier(partner: Partner, others: readonly Partner[]): string | undefined {
   for (const identifier of partner.identifiers) {
     const owner = others.find((other) =>
-      other.identifiers.some(
-        (candidate) =>
-          candidate.scheme === identifier.scheme &&
-          candidate.qualifier === identifier.qualifier &&
-          candidate.value === identifier.value,
-      ),
+      other.identifiers.some((candidate) => sameSender(candidate, identifier)),
     );
     if (owner !== undefined) {
       return `The identifier ${identifier.scheme} ${identifier.qualifier} ${identifier.value} of partner "${partner.name}" already names partner "${owner.name}" in production.`;
@@ -249,7 +256,9 @@ export class ConfigurationService {
     }
     for (const other of await this.#repository.listPartners(environment)) {
       if (other.id === partnerId) continue;
-      const taken = other.identifiers.find((identifier) => wanted.includes(key(identifier)));
+      const taken = other.identifiers.find((identifier) =>
+        identifiers.some((mine) => sameSender(identifier, mine)),
+      );
       if (taken !== undefined) {
         throw new ConfigurationError(
           409,
@@ -540,6 +549,13 @@ export class ConfigurationService {
         continue;
       }
       versions.push(version);
+      // A promotion freezes drafts; a retired version stays retired, and production runs none
+      // (#452): it would fail every message of the flow there.
+      if (version.status === "retired") {
+        problems.push(
+          `Mapping "${mapping.name}" version ${version.version} is retired: chain a version that is not.`,
+        );
+      }
       const fields = (version.document["fields"] ?? {}) as Parameters<
         typeof lowConfidenceFields
       >[0];
@@ -568,6 +584,24 @@ export class ConfigurationService {
     };
     const sourceEndpointId = await endpointIn(flow.sourceEndpointId);
     const destinationEndpointId = await endpointIn(flow.destinationEndpointId);
+    // The CONTRLs of an inbound flow go to an endpoint its settings name (the worker sends them
+    // there, #452): production must have one of that name, or every CONTRL it sends would fail.
+    if (flow.direction === "inbound" && flow.acknowledgement === "contrl") {
+      const acknowledgements = flow.settings["acknowledgements"];
+      const named =
+        typeof acknowledgements === "object" && acknowledgements !== null
+          ? (acknowledgements as Record<string, unknown>)["endpoint"]
+          : undefined;
+      if (typeof named !== "string" || named === "") {
+        problems.push(
+          "The flow sends CONTRLs and names no endpoint to send them to (settings.acknowledgements.endpoint).",
+        );
+      } else if (!production.some((candidate) => candidate.name === named)) {
+        problems.push(
+          `Production has no endpoint named "${named}", where the flow sends its CONTRLs: create it there first.`,
+        );
+      }
+    }
 
     const testPartner = await this.#repository.getPartner(source, flow.partnerId);
     let partner: { id: string } | { carry: Partner } | undefined;
