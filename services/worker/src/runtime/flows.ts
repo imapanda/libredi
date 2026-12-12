@@ -141,13 +141,18 @@ export function flowOfRecord(
   if (empty !== undefined) {
     throw problem(`mapping "${empty.name}" version ${empty.version} has no document.`);
   }
-  const mappings: FlowMapping[] = record.mappings.map((stored) => ({
-    ...(stored.document as unknown as Mapping),
-    // The api's name and number, which the history records, whatever the document says.
-    name: stored.name,
-    version: stored.version,
-    versionId: stored.versionId,
-  }));
+  const mappings: FlowMapping[] = record.mappings.map((stored) => {
+    // The fixtures stay with the api, which runs them before a promotion: the translator never
+    // does, and they would go with every document mapped (a third of the reference mapping).
+    const { fixtures: _fixtures, ...document } = stored.document;
+    return {
+      ...(document as unknown as Mapping),
+      // The api's name and number, which the history records, whatever the document says.
+      name: stored.name,
+      version: stored.version,
+      versionId: stored.versionId,
+    };
+  });
   const unh = versionAndRelease(record.messageVersion);
   if (unh === undefined) {
     throw problem(
