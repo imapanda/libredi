@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { buildApp } from "./app.ts";
 import { InMemoryTokenRepository } from "./auth/repository.ts";
 import { TokenService } from "./auth/service.ts";
+import { ArchiveObjectGone } from "./messages/intake.ts";
 
 // Values of a partner's document, as an engine or a proxied service quotes them (#400).
 const QUOTED = /12\.50|5412345000013/;
@@ -26,6 +27,17 @@ async function setup(level: "info" | "debug") {
       });
       scope.get("/test/refused", { config: { access: "viewer" } }, () => {
         throw new Refused("The translator quoted 12.50 back");
+      });
+      scope.get("/test/removing", { config: { access: "viewer" } }, () => {
+        throw Object.assign(
+          new Error('could not obtain lock on row in relation "archive_removals"'),
+          {
+            code: "55P03",
+          },
+        );
+      });
+      scope.get("/test/gone", { config: { access: "viewer" } }, () => {
+        throw new ArchiveObjectGone("The archive object was removed while it was recorded.");
       });
     },
   });
@@ -58,5 +70,16 @@ describe("the api's logs of a failed request", () => {
     );
     expect(debug).toHaveLength(1);
     expect(JSON.stringify(debug[0])).toMatch(/12\.50/);
+  });
+});
+
+describe("a request that met retention removing a file it records (packages/db 0021)", () => {
+  it("is answered 503 with Retry-After, for the caller to store the file again and retry", async () => {
+    const { get } = await setup("info");
+    for (const url of ["/test/removing", "/test/gone"]) {
+      const answer = await get(url);
+      expect(answer.statusCode, url).toBe(503);
+      expect(answer.headers["retry-after"], url).toBe("5");
+    }
   });
 });
