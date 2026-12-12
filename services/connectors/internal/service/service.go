@@ -437,7 +437,9 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 			return err
 		}
 		p.Archive, p.Leases, p.Owner = archive.Limit(s.archive, e.MaxFile()), leaser, owner
-		p.Deliver = func(ctx context.Context, r email.Received) error { return received(ctx, r.Filename, r.Ref, r.Size) }
+		p.Deliver = func(ctx context.Context, r email.Received) error {
+			return markRefusedFile(received(ctx, r.Filename, r.Ref, r.Size))
+		}
 		p.TooLarge = tooLarge
 		p.Rejected = func(from, id string) {
 			s.log.Warn("mail refused: sender not allowed", "endpoint", e.Name)

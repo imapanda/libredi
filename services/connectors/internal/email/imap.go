@@ -88,13 +88,20 @@ type Received struct {
 	Size      int64
 }
 
+// ErrRefused marks, in the error Deliver returns, a refusal of the file itself (over what its
+// partner may send, an object of another size) rather than of the endpoint: the mail goes to the
+// error mailbox and the poller goes on.
+var ErrRefused = errors.New("the file is refused")
+
 // Poller polls one mailbox.
 type Poller struct {
 	Endpoint string
 	Config   IMAPConfig
 	Archive  archive.Archive
 	// Deliver hands an attachment over. It must be idempotent on MessageID and Ref: a crash
-	// before the message is flagged delivers it again.
+	// before the message is flagged delivers it again. An error that wraps ErrRefused refuses
+	// that file only, and its mail goes to the error mailbox; any other error leaves the mail
+	// for a later poll.
 	Deliver func(ctx context.Context, r Received) error
 	// Rejected, when set, is told about messages from senders not allowed.
 	Rejected func(from, messageID string)
@@ -363,6 +370,7 @@ func (p *Poller) process(ctx context.Context, client *imapclient.Client, conn ne
 			p.failed(client, uids))
 	}
 	var got []Received
+	var refused []error
 	for i := 0; ; i++ {
 		part, err := nextPart(reader)
 		if err != nil {
@@ -387,20 +395,34 @@ func (p *Poller) process(ctx context.Context, client *imapclient.Client, conn ne
 		r := Received{Endpoint: p.Endpoint, MessageID: messageID, From: from, Subject: env.Subject,
 			Filename: safeName(name), Ref: ref, Size: size}
 		if err := p.Deliver(ctx, r); err != nil {
-			if retry.IsPermanent(err) {
-				// Refused for good (the intake's 413): to the error mailbox, not tried again. The
-				// files of the mail delivered before it stay delivered.
-				return got, errors.Join(fmt.Errorf("deliver %q: refused: %w; %s", name, err, where), p.failed(client, uids))
+			if errors.Is(err, ErrRefused) {
+				// The other files of the mail go on; the mail goes to the error mailbox.
+				refused = append(refused, refusedFile{fmt.Errorf("deliver %q: %w", name, err)})
+				continue
 			}
 			return got, fmt.Errorf("deliver %q: %w", name, err)
 		}
 		got = append(got, r)
 	}
 	if err := h.Confirm(ctx); err != nil {
-		return got, err
+		return got, errors.Join(append(refused, err)...)
+	}
+	if len(refused) > 0 {
+		return got, errors.Join(append(refused, fmt.Errorf("%d of the files refused for good; %s", len(refused), where),
+			p.failed(client, uids))...)
 	}
 	return got, p.done(client, uids)
 }
+
+// refusedFile is a file Deliver refused for good. It does not unwrap, so that its permanence
+// stays the file's: only a permanent error of the source itself (a refused login) stops the
+// poller. Its code reaches the logs instead.
+type refusedFile struct{ err error }
+
+func (r refusedFile) Error() string { return r.err.Error() }
+
+// Code is the errorCode of the logs (obs.Coder).
+func (r refusedFile) Code() string { return "FILE_REFUSED" }
 
 // readBody reads the body section of msg, at most limit bytes of it: a larger one fails with
 // archive.ErrTooLarge, read no further than the limit.

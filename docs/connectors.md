@@ -283,7 +283,11 @@ of an HTML body (inline, with a `Content-ID`) are not files. A mail without any 
 consumed silently: it goes to `errorMailbox`, or is marked as seen when there is none, and is
 reported as a failed poll (`poll failed` in the logs, `libredi_connector_poll_errors_total`). So
 does a mail that does not parse, with a part in a transfer encoding that cannot be decoded, or
-with more than 100 files; such a mail delivers none of its files.
+with more than 100 files; such a mail delivers none of its files. A file the intake refuses for
+good (over what its partner may send, an object of another size) sends its mail to
+`errorMailbox` too, after the other files of the mail, and the poller goes on with the next
+mails; a refusal of the endpoint itself (a token the api refuses) leaves the mail unseen, and
+each poll reports it, until the configuration is fixed.
 
 A login the server refuses for its credentials stops the mailbox's poller until the service
 restarts, so that a wrong password is not tried again and again until the account is locked: a
