@@ -1,5 +1,6 @@
 import { memoryArchive, startReplica } from "@libredi/translator/testing";
 import { describe, expect, it, onTestFinished } from "vitest";
+import { stringify } from "yaml";
 import { buildApp } from "../app.ts";
 import { MemoryAuditLog } from "../audit/log.ts";
 import { InMemoryTokenRepository } from "../auth/repository.ts";
@@ -469,7 +470,7 @@ describe("configuration over HTTP", () => {
       });
     const actions = async () =>
       (await audit.list({ limit: 100 })).items.map((entry) => `${entry.action} ${entry.outcome}`);
-    return { app, call, viewer, configuration, audit, actions };
+    return { app, call, admin, viewer, configuration, audit, actions };
   }
 
   it("lets a viewer read the configuration but not change it", async () => {
@@ -577,6 +578,63 @@ describe("configuration over HTTP", () => {
     });
     expect(response.statusCode).toBe(400);
     expect(response.json().detail).toMatch(/contracts\/mapping/);
+  });
+
+  it("takes a version as the mapping file in YAML, checked as the JSON body is", async () => {
+    const { app, call, admin, viewer, actions } = await setup();
+    const mapping = (await call("POST", "/mappings", { name: "orders" })).json();
+    const send = (body: string, token = admin) =>
+      app.inject({
+        method: "POST",
+        url: `/mappings/${mapping.id}/versions`,
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/yaml" },
+        payload: body,
+      });
+    const created = await send(stringify(mappingDocument()));
+    expect(created.statusCode).toBe(201);
+    expect(created.json()).toMatchObject({ version: 1, status: "draft" });
+    // The same document as the JSON body would have made.
+    expect((await call("GET", `/mappings/${mapping.id}/versions/1`)).json().document).toEqual(
+      mappingDocument(),
+    );
+    expect(await actions()).toContain("mapping-version.create success");
+    // Checked the same way: a document off the contract is refused.
+    const off = await send("name: x\n");
+    expect(off.statusCode).toBe(400);
+    expect(off.json().detail).toMatch(/contracts\/mapping/);
+    // A body that is not YAML: where it is wrong, never what it says (ADR 14).
+    const broken = await send("formatVersion: 1\nname: [never-quoted\n");
+    expect(broken.statusCode).toBe(400);
+    expect(broken.json().detail).toMatch(/line \d+, column \d+/);
+    expect(broken.json().detail).not.toContain("never-quoted");
+    // Each guard, on a mapping that is otherwise right, refuses it with its own reason.
+    const valid = stringify(mappingDocument());
+    for (const [defect, reason] of [
+      ["name: again\n", /DUPLICATE_KEY/],
+      ["---\nname: other\n", /several YAML documents/],
+      ["__proto__: {}\n", /may not have/],
+      ["constructor:\n  prototype: {}\n", /may not have/],
+      [
+        `anchor: &a [x, x]\nlots: [${Array.from({ length: 101 }, () => "*a").join(", ")}]\n`,
+        /too many aliases/,
+      ],
+      ["extra: !!binary AAAA\n", /values that JSON cannot/],
+      ["extra: .inf\n", /values that JSON cannot/],
+      ["extra: !unknown tag\n", /TAG_RESOLVE_FAILED/],
+    ] as const) {
+      const refused = await send(`${valid}${defect}`);
+      expect(refused.statusCode, defect).toBe(400);
+      expect(refused.json().detail, defect).toMatch(reason);
+    }
+    // As many aliases as allowed are read (here refused for the key the contract does not know).
+    const allowed = await send(
+      `${valid}anchor: &a [x]\nlots: [${Array.from({ length: 99 }, () => "*a").join(", ")}]\n`,
+    );
+    expect(allowed.json().detail).toMatch(/contracts\/mapping/);
+    // An empty body is no document.
+    expect((await send("")).statusCode).toBe(400);
+    // Only an administrator adds a version, whatever the body.
+    expect((await send(stringify(mappingDocument()), viewer)).statusCode).toBe(403);
   });
 
   it("answers 404 for an unknown environment or partner, and 409 for flows in production", async () => {
