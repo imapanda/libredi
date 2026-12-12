@@ -80,7 +80,8 @@ holds), and, with `--backups`, that the newest backup is encrypted (`--recipient
 the copies are kept is a box to tick. Keep the sealing keys and the age private key in two entries
 of the password manager, each shared only with who needs it: together they open the backups and
 the secrets in them. The signing key stays on the machine by design: whoever controls the machine
-can sign a backup, but then holds the database already.
+can sign a backup, but then holds the database already. Every other secret of the installation,
+where it lives and who holds it: [key custody](security-operations.md#key-custody).
 
 ## 4. Backups
 
@@ -113,9 +114,12 @@ Within two minutes each channel receives the alert, and the command then counts 
 whether it reached every channel is the box to tick. Take the channels of `test` out again if you
 want no alert from test.
 
-With the monitoring overlay (`compose.monitoring.yaml`), `check-stack.sh` checks that its
-receivers are not the example's, and a box asks for a test alert received by each receiver, and
-for the heartbeat seen from outside.
+With the [monitoring overlay](monitoring.md) (`compose.monitoring.yaml`), `check-stack.sh`
+checks that its receivers are not the example's, and a box asks for a test alert received by each
+receiver ([testing the receivers](monitoring.md#testing-the-receivers)) and for the heartbeat seen
+from outside. Without it, nothing tells you when the machine itself stops: a box asks for a watch
+from outside, the overlay's [dead man's switch](monitoring.md#the-dead-mans-switch) or one of your
+own.
 
 ## 6. Partners, flows and tokens
 

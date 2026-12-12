@@ -237,6 +237,7 @@ describe("scripts/check-go-live.sh", () => {
       "ok       the sweeper sends again what a failed hook left in in/, for 2 users",
     );
     expect(run.out).toContain("[ ] one alert sent end to end and received, on each channel");
+    expect(run.out).toContain("[ ] something outside this machine tells you when it stops");
     expect(run.out).toContain("[ ] an upgrade from the previous release tried on a copy");
     expect(run.out).toMatch(
       /OK: no problem found; confirm the items above by hand before real traffic\n$/,

@@ -285,7 +285,9 @@ else
 fi
 confirm "one alert sent end to end and received, on each channel (docs/go-live-checklist.md#5-alerts)"
 if printf '%s\n' "$services" | grep -qx alertmanager; then
-  confirm "a test alert of Alertmanager received by each of its receivers, and the heartbeat seen from outside"
+  confirm "a test alert of Alertmanager received by each of its receivers, and the heartbeat seen from outside (docs/monitoring.md#testing-the-receivers)"
+else
+  confirm "something outside this machine tells you when it stops: the monitoring overlay's dead man's switch, or a watch of your own (docs/monitoring.md#the-dead-mans-switch)"
 fi
 
 # 6. Partners and flows: identifiers (SENDER_NOT_PARTNER), flows in production, the intake, tokens.
