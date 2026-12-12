@@ -20,7 +20,22 @@ export const detailEn = {
   "detail.failure.where": "See where in the file",
   "detail.failure.stopped":
     "The worker gave up on this message after its retries: a service it needs, or the disk, was most likely unavailable. Once the cause is fixed, replay it with the versions of its flow: it runs again from its file, as a new message.",
+  "detail.failure.fixThenReplay":
+    "Once the cause is fixed, replay this message (operators in test, administrators of production in production): the same file sent again is recorded as a duplicate of this one, and does not run. A file the partner corrects is a new message.",
+  "detail.failure.sendersReading": "Reading the sender from the file…",
+  "detail.failure.sendersUnread":
+    "The sender could not be read from the file here: see its UNB segment in the file.",
+  "detail.failure.senders": "The file names as its sender (UNB): {senders}.",
+  "detail.failure.party": "{id} (qualifier {qualifier})",
+  "detail.failure.sendersHint":
+    "If this identifier is the partner's, add it to the partner's identifiers on Partners, then replay this message. If it is not, the file came through the endpoint of another partner.",
   "detail.replays": "Replayed as",
+  "detail.processedWith": "Processed with",
+  "detail.processed.flow": "the flow “{name}”",
+  "detail.processed.flowId": "the flow {id}",
+  "detail.processed.versions": "mapping versions {versions}",
+  "detail.replayedWith": "Replayed with",
+  "detail.replayedWith.none": "versions not recorded",
   "detail.event.received": "Received.",
   "detail.event.duplicate": "Recorded as a duplicate: not processed.",
   "detail.event.from": "from {state}",
@@ -52,6 +67,7 @@ export const detailEn = {
   "detail.download": "Download {name}",
   "detail.outputs.none": "No output yet: files appear once the mappings have run.",
   "detail.outputs.heading": "Output {version}, written on {date}",
+  "detail.outputs.versions": "(mapping versions: {versions})",
   "detail.outputs.file": "File",
   "detail.outputs.size": "Size",
   "detail.outputs.delivered": "Delivered",

@@ -12,4 +12,11 @@ export const WORKER_TITLES_FR: Readonly<Record<string, string>> = {
   EDIFACT_NOT_WRITTEN: "Le fichier EDIFACT ne peut pas être écrit",
   DOCUMENT_NOT_EDIFACT: "Le mapping donne ce qui ne peut pas être un message EDIFACT",
   INVALID: "Le fichier n’est pas valide",
+  FLOW_NOT_CONFIGURED: "Aucun flux n’est configuré pour ce message",
+  SENDER_NOT_PARTNER: "L’expéditeur du fichier n’est pas le partenaire d’où il vient",
+  CONTRL_NO_PARTNER: "Un accusé de réception (CONTRL) venu d’aucun partenaire",
+  CONTRL_SENDER_NOT_PARTNER:
+    "L’expéditeur de l’accusé de réception (CONTRL) n’est pas son partenaire",
+  TOO_MANY_MESSAGES:
+    "Le fichier contient trop de messages\u00A0: demandez au partenaire de le scinder",
 };

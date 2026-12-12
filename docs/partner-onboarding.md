@@ -200,6 +200,14 @@ The worker runs the flows the api stores, in each environment, never files (#452
    ([`TOO_MANY_MESSAGES`](validation-errors.md#too_many_messages)).
 4. **Flows**, in the console: run test files through the flow. A test flow runs its current
    versions, drafts included; a new version runs from the next message, without a restart.
+
+   **A test file failed?** Fix the cause (an identifier of the partner, an endpoint, the flow or
+   its mapping), then **replay** the message from its page in the console (or
+   `POST /environments/test/messages/{id}/replay` with an `Idempotency-Key`): it runs again from
+   its file, as a new message, with the versions its flow runs now. Sending the same file again
+   does not: it is recorded as a `duplicate` of the failed message, and nothing runs. On a file
+   refused for its sender (`SENDER_NOT_PARTNER`), the message's page shows the sender its
+   interchanges name (UNB): add it to the partner's identifiers if it is theirs.
 5. **Promote**: *Review and promote* shows the differences with production, field by field, and
    runs the checks. The promotion is refused, and nothing changes, while a fixture fails or a field
    has low confidence; once it passes, its mapping versions are frozen and production runs them.

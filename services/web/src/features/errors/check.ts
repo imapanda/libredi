@@ -25,9 +25,22 @@ export interface FileIssue {
   readonly offset: number;
 }
 
+/** A party of UNB (the sender, here): its identifier and, when written, its qualifier. */
+export interface UnbParty {
+  /** Which interchange of the file, from 0. */
+  readonly interchange: number;
+  readonly id: string;
+  readonly qualifier: string | null;
+}
+
 export type FileCheck =
   | {
       readonly ok: true;
+      /**
+       * The sender each interchange names (UNB), for a file refused for its sender. Only a check
+       * of the bytes has it; the reports of the worker and of the api do not.
+       */
+      readonly senders?: readonly UnbParty[];
       readonly issues: readonly FileIssue[];
       /** All the issues found, including those not kept. */
       readonly issueCount: number;

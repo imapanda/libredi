@@ -21,6 +21,7 @@
 #   E2E_CHAOS=300 scripts/e2e-compose.sh   # then kills replicas under load (e2e/chaos.sh, #101)
 #   E2E_DRILL=1 scripts/e2e-compose.sh     # then backs up, destroys every volume and restores
 #                                          # (e2e/restore-drill.sh)
+#   E2E_CONSOLE=1 scripts/e2e-compose.sh   # then runs the console in a real browser (e2e/console.sh)
 #
 # Needs docker compose, node and pnpm (for the migrations and the registries), curl, sftp and
 # ssh-keygen. Fictitious data only.
@@ -317,4 +318,8 @@ fi
 
 if [ "${E2E_DRILL:-}" != "" ]; then
   . ./e2e/restore-drill.sh
+fi
+
+if [ "${E2E_CONSOLE:-}" != "" ]; then
+  . ./e2e/console.sh
 fi

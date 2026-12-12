@@ -1,5 +1,6 @@
 import type { Components } from "@libredi/contracts/api";
 import type { FileCheck, FileIssue } from "../errors/check.ts";
+import { versionLabels } from "./versions.ts";
 
 type Message = Components["schemas"]["Message"];
 type History = Components["schemas"]["MessageHistory"];
@@ -50,7 +51,7 @@ export function timelineOf(message: Message, history: History): TimelineEvent[] 
         from: transition.from,
         to: transition.to,
         component: transition.component,
-        mappingVersions: transition.mappingVersions,
+        mappingVersions: versionLabels(transition.mappings, transition.mappingVersions),
         error: transition.error,
       }),
     ),

@@ -7,6 +7,7 @@ import { decodeFile } from "../../segments.ts";
 import { useSession } from "../../session.tsx";
 import { FileProblem } from "./FileProblem.tsx";
 import { useDetailText } from "./messages.ts";
+import { versionLabels } from "./versions.ts";
 
 type History = Components["schemas"]["MessageHistory"];
 type OutputFile = History["outputs"][number]["files"][number];
@@ -108,6 +109,14 @@ export function OutputsPanel({ messageId, history }: { messageId: string; histor
               version: String(output.version),
               date: dates.format(new Date(output.createdAt)),
             })}
+            {output.mappings.length > 0 && (
+              <span className="hint">
+                {" "}
+                {dt("detail.outputs.versions", {
+                  versions: versionLabels(output.mappings).join(", "),
+                })}
+              </span>
+            )}
           </caption>
           <thead>
             <tr>

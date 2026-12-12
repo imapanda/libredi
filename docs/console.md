@@ -84,9 +84,15 @@ Everyone sees it; a token sees only the messages of its environments (#122).
 
 - **The facts**: its id, environment, direction, partner, state, size and SHA-256. A duplicate
   links to its original, a replay to the message it repeats, and a replayed message to each of
-  its replays, with their state.
+  its replays, with their state. **Processed with**: the flow and the mapping versions (`name vN`)
+  of its move to *Mapped*; for a replay, **Replayed with**: the versions it was given. Each move
+  of *What happened* and each output name their versions the same way (#478, #492).
 - **Why it failed**: the error the worker recorded, in plain language, with its code. When the
-  file failed validation, *See where in the file* opens the file at its problems.
+  file failed validation, *See where in the file* opens the file at its problems. It says what to
+  do: fix the cause, then replay the message, since the same file sent again is only recorded as
+  a `duplicate` of it. A file refused for its sender (`SENDER_NOT_PARTNER`) also shows the sender
+  its interchanges name (UNB, with its qualifier), read from the file in the browser, to add to
+  the partner's identifiers if it is theirs.
 - **Replay** (#370): a failed, delivered or acknowledged message is replayed as a new message
   from the same file, linked to it, with a reason, and with the mapping versions its flow runs now
   (the default, #439) or a mapping version chosen. A message whose processing stopped
