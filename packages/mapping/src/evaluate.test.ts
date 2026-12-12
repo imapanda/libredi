@@ -202,6 +202,42 @@ describe("compileMapping", () => {
     });
   });
 
+  // jsonata 2.3 changed how dates, numbers, predicates and prototypes are evaluated (#409): what
+  // the mapping reference promises, and what the sandbox refuses, still hold.
+  describe("on the jsonata of the catalog", () => {
+    const value = async (expression: string, input: unknown = {}) =>
+      (await compileMapping({ fields: { v: { expression } } }).run(input))["v"];
+
+    it("gives the dates, padding and joins of the cheat sheet of docs/mapping-reference.md", async () => {
+      expect(
+        await value('$fromMillis($toMillis(d, "[Y0001][M01][D01]"), "[Y0001]-[M01]-[D01]")', {
+          d: "20301015",
+        }),
+      ).toBe("2030-10-15");
+      expect(await value('$pad("12", -6, "0")')).toBe("000012");
+      expect(await value('$join(["BY", "SU"], ",")')).toBe("BY,SU");
+      expect(await value('$trim("  A  B ")')).toBe("A B");
+      // A timestamp without an offset is read as UTC (our $toMillis), whatever the host's zone.
+      expect(await value('$toMillis("2030-10-15T08:30:00")')).toBe(Date.UTC(2030, 9, 15, 8, 30));
+    });
+
+    it("never reaches the prototype of the input", async () => {
+      for (const path of [
+        "constructor",
+        "__proto__",
+        "prototype",
+        "x.constructor",
+        "$.__proto__",
+      ]) {
+        expect(await value(`$exists(${path})`, { x: {} })).toBe(false);
+      }
+    });
+
+    it("evaluates template strings, which a mapping may use", async () => {
+      expect(await value("«a{1 + 1}b»")).toBe("a2b");
+    });
+  });
+
   it("keeps a field named __proto__ as a field", async () => {
     const output = await compileMapping({ fields: { ["__proto__"]: { expression: '"x"' } } }).run(
       {},

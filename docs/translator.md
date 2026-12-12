@@ -75,9 +75,10 @@ A wrong value stops the service at start. The request body is limited to 1 MiB.
 Each worker is a child process of the replica, started when a document needs one, with its own
 heap limit (`--max-old-space-size`, `TRANSLATOR_MEMORY_MB`) and the only environment it needs: no
 secret. V8 aborts the process that holds a heap that has run out of memory, and a worker thread
-shares its process with the replica: `$count($sort([1..1000000], function($a, $b) { $a < $b }))`
-aborted a whole replica in two runs out of six ([#233](https://github.com/imapanda/libredi/issues/233)),
-and a hostile mapping could do it every time. In a process, the abort ends the worker, the document
+shares its process with the replica: a document that needed more memory than the limit aborted a
+whole replica in two runs out of six ([#233](https://github.com/imapanda/libredi/issues/233)), and
+a hostile mapping could do it every time, with `$count($keys($merge([1..999999].{$string($): 1})))`
+for example. In a process, the abort ends the worker, the document
 is answered with the code `OUT_OF_MEMORY` (a 422), the next one starts a new worker, and the replica
 and its other documents go on. `services/translator/src/bundle.process.test.ts` runs the bundle that
 the image runs and shows it: the worker is `dist/worker-process.js` with the heap limit of the settings,
