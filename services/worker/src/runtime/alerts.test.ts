@@ -5,11 +5,13 @@ import { type AlertSettings, type Channel, channelKey, incidentId } from "@libre
 import { ArchiveError } from "@libredi/archive";
 import { migrate } from "@libredi/db";
 import { freshDatabase, TEST_DATABASE_URL, type TestDatabase } from "@libredi/db/testing";
-import type { Job } from "@libredi/queue";
+import type { Job, SqlClient } from "@libredi/queue";
+import { Registry } from "@libredi/service-kit";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { alertDeliveryId } from "../pipeline/alerts.ts";
 import { MemoryArchive } from "../pipeline/memory.ts";
+import type { Archive } from "../pipeline/ports.ts";
 import {
   ALERT_ATTEMPTS,
   AlertSettingsError,
@@ -284,12 +286,13 @@ describe.skipIf(TEST_DATABASE_URL === "")("the alert sweep on PostgreSQL", () =>
     return id;
   };
   /** One sweep job, as a replica takes it: in a transaction, as the worker's login role. */
-  const sweep = async (now: Date) => {
+  const sweep = async (now: Date, registry?: Registry) => {
     const handler = createAlertSweep({
       settings,
       archive,
       log: (e) => logs.push(e),
       now: () => now,
+      ...(registry === undefined ? {} : { registry }),
     });
     const client = await worker.connect();
     try {
@@ -324,8 +327,16 @@ describe.skipIf(TEST_DATABASE_URL === "")("the alert sweep on PostgreSQL", () =>
     await message(new Date(T0.getTime() - 2 * 3_600_000)); // received two hours ago, still there
     await message(new Date(T0.getTime() - 60_000)); // received a minute ago: not stuck yet
 
-    await Promise.all([sweep(T0), sweep(T0), sweep(T0)]);
+    const registry = new Registry();
+    await Promise.all([sweep(T0, registry), sweep(T0, registry), sweep(T0, registry)]);
     const sent = await deliveries();
+    // Prometheus is told of the four alerts and of the sweep (#457).
+    expect(registry.render()).toContain(
+      'libredi_alerts_total{environment="production",outcome="sent"} 4\n',
+    );
+    expect(registry.render()).toMatch(
+      /libredi_alert_sweep_timestamp_seconds\{environment="production"\} \d+/,
+    );
     // Two incidents, two channels: four alerts, each a job of the connectors.
     expect(sent).toHaveLength(4);
     expect(new Set(sent.map((job) => job.payload["endpoint"]))).toEqual(
@@ -630,5 +641,48 @@ describe.skipIf(TEST_DATABASE_URL === "")("the alert sweep on PostgreSQL", () =>
       endpoint: string;
     };
     expect(alertDeliveryId("a".repeat(64), channel)).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-8/);
+  });
+});
+
+describe("the metrics of the in-app alerts", () => {
+  it("say when an environment without channels was swept, and count the alerts not delivered", async () => {
+    const registry = new Registry();
+    const handler = createAlertSweep({
+      settings: new Map(),
+      archive: {} as Archive,
+      log: () => {},
+      registry,
+    });
+    const job: Job = {
+      type: "alerts.sweep",
+      version: 1,
+      environment: "test",
+      enqueuedAt: new Date().toISOString(),
+      payload: {},
+    };
+    // Without settings the sweep reads nothing: no client is needed.
+    await handler(job, {} as SqlClient);
+    expect(registry.render()).toMatch(
+      /libredi_alert_sweep_timestamp_seconds\{environment="test"\} \d+/,
+    );
+
+    const client = { query: async () => ({ rows: [{ attempts: 1 }] }) } as unknown as SqlClient;
+    const result = alertResult(() => {}, registry);
+    await result("0190f4a0-0000-8000-8000-000000000001", "delivered", undefined, client);
+    await result(
+      "0190f4a0-0000-8000-8000-000000000002",
+      "failed",
+      { code: "SMTP_REFUSED", message: "550" },
+      client,
+    );
+    expect(registry.render()).toContain("libredi_alert_deliveries_failed_total 1\n");
+    // Every series is there from the start, at 0: increase() sees the first failure.
+    expect(new Registry().render()).toBe("");
+    const fresh = new Registry();
+    alertResult(() => {}, fresh);
+    expect(fresh.render()).toContain("libredi_alert_deliveries_failed_total 0\n");
+    expect(fresh.render()).toContain(
+      'libredi_alerts_total{environment="production",outcome="failed"} 0\n',
+    );
   });
 });

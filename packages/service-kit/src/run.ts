@@ -20,6 +20,13 @@ export interface ServiceOptions {
    * the requests in flight have finished.
    */
   readonly onClose?: () => Promise<void>;
+  /**
+   * What a promise that fails with nothing waiting for it does. `log` (the default): logged, and
+   * the service goes on, for a service whose work is requests, where one request is what failed.
+   * `exit`: logged, then the service stops as on SIGTERM and exits with 1, for a service whose work
+   * is held between requests (a job, a lease), which a restart recovers better than going on.
+   */
+  readonly onUnhandledRejection?: "log" | "exit";
   /** Port to listen on; 0 picks a free one. Defaults to the PORT variable, then 8080. */
   readonly port?: number;
   /** Interface to listen on. Defaults to every interface (needed inside a container). */
@@ -116,6 +123,7 @@ export async function runService(
   const running = await startService(options);
 
   let shuttingDown = false;
+  let exitCode = 0;
   const shutdown = (signal: NodeJS.Signals): void => {
     // A repeated signal is ignored, and said so, instead of killing the drain.
     if (shuttingDown) {
@@ -133,7 +141,7 @@ export async function runService(
       .close()
       .then(() => observability.stop())
       .then(
-        () => process.exit(0),
+        () => process.exit(exitCode),
         (error: unknown) => {
           logger.error("shutdown failed", errorFields(error));
           logger.debug("shutdown failed", errorDetails(error));
@@ -146,5 +154,16 @@ export async function runService(
   // the signal instead of draining (issue #200).
   process.on("SIGTERM", shutdown);
   process.on("SIGINT", shutdown);
+  // A promise that fails with nothing waiting for it would stop Node.js at once, and with it every
+  // request the service is serving: it is logged (its name and code, ADR 14), then the service goes
+  // on, or drains and exits with 1 (onUnhandledRejection).
+  process.on("unhandledRejection", (reason) => {
+    logger.error("unhandled rejection", errorFields(reason));
+    logger.debug("unhandled rejection", errorDetails(reason));
+    if (options.onUnhandledRejection === "exit") {
+      exitCode = 1;
+      shutdown("SIGTERM");
+    }
+  });
   logger.info("listening", { port: running.port });
 }
