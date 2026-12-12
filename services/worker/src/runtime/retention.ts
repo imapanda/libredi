@@ -161,6 +161,23 @@ export function createRetentionSweep(options: RetentionSweepOptions) {
       [`libredi.retention.sweep.${environment}`],
     );
     if (lock[0]?.locked !== true) return;
+    // The floor that the database owner sets (api.retention_floors): a policy under it is refused,
+    // said once a sweep, and nothing is removed.
+    const { rows: floors } = await client.query<{ floor: string; allowed: boolean }>(
+      "SELECT floor, allowed FROM api.worker_retention_floor_check($1, $2, $3, $4)",
+      [environment, parameters.default, parameters.types, parameters.retentions],
+    );
+    const floor = floors[0];
+    if (floor === undefined) return;
+    if (!floor.allowed) {
+      options.log({
+        level: "error",
+        msg: "the retention policy is shorter than the floor of its environment, which the database owner sets (api.retention_floors): nothing is removed",
+        environment,
+        floor: floor.floor,
+      });
+      return;
+    }
     const policyArguments = [
       environment,
       parameters.default,

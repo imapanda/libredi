@@ -47,5 +47,6 @@ counted on the calendar in UTC from the moment the file was archived.
   its files go when no other message refers to them. A message on legal hold
   (`api.messages.legal_hold`) stays, and so does one still in progress; a failed or delivered one
   goes 30 days after its retention. The audit log stays.
-- **A floor in the database**: a retention under a day is refused, and under a year in a
-  production environment, whatever the policy says.
+- **A floor in the database**, which only its owner sets (`api.retention_floors`): a retention
+  under it is refused, whatever the policy says. Without one, 6 years in a production environment,
+  a day elsewhere.
