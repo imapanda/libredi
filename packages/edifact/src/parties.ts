@@ -67,12 +67,14 @@ const article = (name: string) => (/^[aeiou]/.test(name) ? "an" : "a");
 
 /** The problems of the messages of a file: none when every expected party is there, as expected. */
 export function checkParties(
-  messages: readonly Message[],
+  messages: Iterable<Message>,
   expected: readonly PartyExpectation[],
   file = "the file",
 ): PartyProblem[] {
   const problems: PartyProblem[] = [];
-  for (const [i, message] of messages.entries()) {
+  let i = -1;
+  for (const message of messages) {
+    i += 1;
     const which = `Message ${i + 1} of ${file}`;
     // The NAD segments of the message, read once, with their place in it: segment by segment,
     // without the list of every segment being built.

@@ -14,7 +14,6 @@ export {
   type AcknowledgeOptions,
   type AcknowledgeResult,
   acknowledge,
-  CONTRL_ERROR_CODES,
   type ContrlOptions,
   type ContrlReading,
   type Correlation,
@@ -23,7 +22,6 @@ export {
   contrl,
   contrlData,
   correlate,
-  DEFAULT_CONTRL_ERROR_CODE,
   type ErrorReport,
   type InterchangeAcknowledgement,
   type MessageAcknowledgement,
@@ -116,6 +114,12 @@ export {
   splitMessages,
 } from "./split.ts";
 export type { ErrorNote, InterchangeSummary, MessageSummary } from "./summary.ts";
+export {
+  CONTRL_ERROR_CODES,
+  DEFAULT_CONTRL_ERROR_CODE,
+  SYNTAX_ERROR_WORDS,
+  syntaxErrorWords,
+} from "./syntax-errors.ts";
 export { Tokenizer, type TokenizerOptions } from "./tokenizer.ts";
 export { type TokenBatch, TokenKind } from "./tokens.ts";
 export type {

@@ -138,6 +138,7 @@ Each result below was computed by the runner on the message above, with
 | A decimal comma to a point | `$replace("12,50", ",", ".")` | `"12.50"` |
 | Pad with zeros | `$pad("12", -6, "0")` | `"000012"` |
 | Trim and join | `$trim("  A  B ")`, `$join(SG2.NAD.e1, ",")` | `"A B"`, `"BY,SU"` |
+| Build a text from values (JSONata 2.3) | `«Order {BGM.e2}»` | `"Order PO-0001"` |
 
 Pitfalls:
 
