@@ -2,6 +2,7 @@ import { FilesystemArchive } from "@libredi/archive";
 import type { JobEnvelope } from "@libredi/contracts/jobs";
 import { PgTokenRepository } from "@libredi/db";
 import pg from "pg";
+import type { AuditLog } from "../audit/log.ts";
 import type { StoredToken, TokenRepository } from "../auth/repository.ts";
 import type { ConfigurationRepository } from "../configuration/repository.ts";
 import type { EndpointSecretRepository } from "../configuration/secrets.ts";
@@ -19,6 +20,7 @@ import {
   ContentTaken,
   HISTORY_LIMITS,
   IdempotencyKeyTaken,
+  type MappingVersionRef,
   type MessageFilter,
   type MessageHistory,
   type MessageRepository,
@@ -29,6 +31,7 @@ import {
   type StoredMessage,
   type StoredOutput,
 } from "../messages/repository.ts";
+import { PgAuditLog } from "./audit.ts";
 import { PgConfigurationRepository, wroteRow } from "./configuration.ts";
 import { PgEndpointSecretRepository } from "./endpoint-secrets.ts";
 
@@ -365,9 +368,15 @@ export class PgMessageRepository implements MessageRepository {
    */
   async history(id: string): Promise<MessageHistory | undefined> {
     const [message] = (
-      await this.#pool.query<{ error: unknown }>("SELECT error FROM api.messages WHERE id = $1", [
-        id,
-      ])
+      await this.#pool.query<{
+        error: unknown;
+        replay_of: string | null;
+        replay_ids: string[] | null;
+      }>(
+        `SELECT error, replay_of, replay_mapping_version_ids::text[] AS replay_ids
+          FROM api.messages WHERE id = $1`,
+        [id],
+      )
     ).rows;
     if (message === undefined) return undefined;
     const transitions = (
@@ -411,13 +420,14 @@ export class PgMessageRepository implements MessageRepository {
       await this.#pool.query<{
         version: number;
         created_at: Date;
+        mapping_version_ids: string[];
         file_name: string;
         sha256: string;
         size: string;
         delivered_at: Date | null;
       }>(
-        `SELECT o.version, o.created_at, f.file_name, encode(f.sha256, 'hex') AS sha256,
-            a.size::text AS size, f.delivered_at
+        `SELECT o.version, o.created_at, o.mapping_version_ids::text[] AS mapping_version_ids,
+            f.file_name, encode(f.sha256, 'hex') AS sha256, a.size::text AS size, f.delivered_at
           FROM api.outputs o
           JOIN api.output_files f ON f.output_id = o.id
           JOIN api.archive_objects a ON a.sha256 = f.sha256
@@ -432,11 +442,85 @@ export class PgMessageRepository implements MessageRepository {
         [id, HISTORY_LIMITS.replays],
       )
     ).rows;
+    // A history cut at its first moves may miss the last move to `mapped`: read it on its own.
+    const truncated = transitions.length > HISTORY_LIMITS.transitions;
+    const [lastMapped] = truncated
+      ? (
+          await this.#pool.query<{
+            at: Date;
+            flow_id: string | null;
+            mapping_version_ids: string[] | null;
+          }>(
+            `SELECT at, flow_id::text AS flow_id, mapping_version_ids::text[] AS mapping_version_ids
+              FROM api.transitions WHERE message_id = $1 AND to_state = 'mapped'
+              ORDER BY id DESC LIMIT 1`,
+            [id],
+          )
+        ).rows
+      : [];
+    // The mapping versions named by the moves, the outputs and the replay, with the name of their
+    // mapping and their number (#452), and the names of the flows: two lookups by primary key. A
+    // version is never deleted (the api has no right to), so every id is found.
+    const versionIds = [
+      ...new Set([
+        ...(lastMapped?.mapping_version_ids ?? []),
+        ...transitions.flatMap((row) => row.mapping_version_ids ?? []),
+        ...files.flatMap((row) => row.mapping_version_ids),
+        ...(message.replay_ids ?? []),
+      ]),
+    ];
+    const versions = new Map(
+      versionIds.length === 0
+        ? []
+        : (
+            await this.#pool.query<{
+              id: string;
+              mapping_id: string;
+              name: string;
+              version: number;
+            }>(
+              `SELECT v.id::text AS id, v.mapping_id::text AS mapping_id, m.name, v.version
+                FROM api.mapping_versions v JOIN api.mappings m ON m.id = v.mapping_id
+                WHERE v.id = ANY($1::bigint[])`,
+              [versionIds],
+            )
+          ).rows.map((row) => [
+            row.id,
+            { versionId: row.id, mappingId: row.mapping_id, name: row.name, version: row.version },
+          ]),
+    );
+    const named = (ids: readonly string[] | null): MappingVersionRef[] =>
+      (ids ?? []).flatMap((versionId) => {
+        const found = versions.get(versionId);
+        return found === undefined ? [] : [found];
+      });
+    const flowIds = [
+      ...new Set(
+        [...transitions, ...(lastMapped === undefined ? [] : [lastMapped])].flatMap((row) =>
+          row.flow_id === null ? [] : [row.flow_id],
+        ),
+      ),
+    ];
+    const flowNames = new Map(
+      flowIds.length === 0
+        ? []
+        : (
+            await this.#pool.query<{ id: string; name: string }>(
+              "SELECT id::text AS id, name FROM api.flows WHERE id = ANY($1::bigint[])",
+              [flowIds],
+            )
+          ).rows.map((row) => [row.id, row.name]),
+    );
     const outputs: StoredOutput[] = [];
     for (const file of files) {
       let output = outputs.at(-1);
       if (output?.version !== file.version) {
-        output = { version: file.version, createdAt: new Date(file.created_at), files: [] };
+        output = {
+          version: file.version,
+          createdAt: new Date(file.created_at),
+          mappings: named(file.mapping_version_ids),
+          files: [],
+        };
         outputs.push(output);
       }
       (output.files as StoredOutput["files"][number][]).push({
@@ -458,9 +542,11 @@ export class PgMessageRepository implements MessageRepository {
           at: new Date(row.at),
           component: row.component,
           flowId: row.flow_id,
+          flowName: row.flow_id === null ? null : (flowNames.get(row.flow_id) ?? null),
           // The worker names the versions it ran in the detail (`orders-in@3`) when they are not
           // ids of api.mapping_versions.
           mappingVersions: row.mapping_version_ids ?? strings(detail?.["mappingVersions"]),
+          mappings: named(row.mapping_version_ids),
           error: codeAndMessage(detail?.["error"]),
         };
       }),
@@ -479,6 +565,25 @@ export class PgMessageRepository implements MessageRepository {
         state: row.state,
         receivedAt: new Date(row.received_at),
       })),
+      replayedWith: message.replay_of === null ? null : named(message.replay_ids),
+      ...(truncated
+        ? {
+            processedWith:
+              lastMapped === undefined
+                ? null
+                : {
+                    flow:
+                      lastMapped.flow_id === null
+                        ? null
+                        : {
+                            id: lastMapped.flow_id,
+                            name: flowNames.get(lastMapped.flow_id) ?? null,
+                          },
+                    mappings: named(lastMapped.mapping_version_ids),
+                    at: new Date(lastMapped.at),
+                  },
+          }
+        : {}),
     };
   }
 }
@@ -735,6 +840,8 @@ export interface PostgresStorage {
   readonly endpoints: EndpointDirectory;
   readonly unitOfWork: IntakeUnitOfWork;
   readonly configuration: ConfigurationRepository;
+  /** The audit log, in the database: shared by the replicas, kept across restarts (#468). */
+  readonly audit: AuditLog;
   readonly endpointSecrets: EndpointSecretRepository;
   close(): Promise<void>;
 }
@@ -784,6 +891,7 @@ export async function postgresStorage(
     endpoints: new PgEndpointDirectory(pool),
     unitOfWork: new PgIntakeUnitOfWork(pool),
     configuration: new PgConfigurationRepository(pool),
+    audit: new PgAuditLog(pool),
     endpointSecrets: new PgEndpointSecretRepository(pool),
     archive: await FilesystemArchive.open(archiveDir),
     close: () => pool.end(),
