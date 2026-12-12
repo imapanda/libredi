@@ -181,7 +181,10 @@ copy, so a document never changes the output of the next ones
 
 - `libredi test <mapping>` runs every fixture in the sandbox and shows each difference with its
   path ([CLI](../packages/cli/README.md#libredi-test)); the local MCP server has the same tool,
-  `test_mapping` ([Local MCP server](mcp-local.md)).
+  `test_mapping` ([Local MCP server](mcp-local.md)). A fixture also fails (`FIXTURE_INVALID`)
+  when its canonical side is not a valid canonical document, or when the input of an inbound
+  EDIFACT mapping holds a value that is not text, which no message gives; the promotion gate
+  checks the same ([fixtures](../contracts/mapping/README.md#fixtures)).
 - Start the file with the `yaml-language-server` comment so that an editor checks it as you type.
 - No YAML anchors or merge keys; quote lookup keys and values (`"01"`, not `01`).
 - A reviewer reads every field of `medium` and `low` confidence, checks each `specRef` against the

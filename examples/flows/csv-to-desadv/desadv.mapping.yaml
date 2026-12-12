@@ -171,6 +171,7 @@ fixtures:
       issueDate: "2030-10-20T09:00:00+02:00"
       parties:
         supplier: { gln: "9520000000035" }
+        buyer: { gln: "9520000000011" }
       lines:
         - { lineNumber: 1, product: { gtin: "9520000010010" }, quantity: { value: "6", unit: PCE } }
     expected:
@@ -179,6 +180,7 @@ fixtures:
         - { e1: { c1: "137", c2: "20301020", c3: "102" } }
       SG2:
         - NAD: { e1: SU, e2: { c1: "9520000000035", c3: "9" } }
+        - NAD: { e1: BY, e2: { c1: "9520000000011", c3: "9" } }
       SG10:
         - CPS: { e1: "1" }
           SG15:

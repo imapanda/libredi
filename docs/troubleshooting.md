@@ -59,6 +59,8 @@ not parse or calls an unavailable function; 4: anything else.
 | `... not expected, got ...` | The output has a value the fixture does not expect | Update the fixture if the value is right, or filter the expression |
 | `expected "10", got 10` | A number where the target is text, or the other way round | Canonical amounts and quantities are text: do not use `$number` there |
 | A lookup never matches | YAML read a key as a number (`01` becomes `1`) | Quote every key and value of a lookup table |
+| `FIXTURE_INVALID: input/... is 21, not text` | The input of an inbound EDIFACT mapping holds a number, a boolean or `null`: the reader gives text only | Quote the value (`"21"`), and compare with text in the expression (`c1 = "21"`) |
+| `FIXTURE_INVALID: expected/... must ...` | The canonical side of the fixture (`expected` inbound, `input` outbound) is not a valid canonical document | Give the whole document, with its required properties, and amounts and quantities as text (`"2.50"`) |
 | `Low confidence, to review before promotion: ...` | Fields of `low` confidence | Not an error: a person reviews them, then raises or removes the confidence |
 
 ## Local MCP server

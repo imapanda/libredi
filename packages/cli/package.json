@@ -18,6 +18,7 @@
   },
   "dependencies": {
     "@libredi/api-client": "workspace:*",
+    "@libredi/contracts": "workspace:*",
     "@libredi/edifact": "workspace:*",
     "@libredi/erp-formats": "workspace:*",
     "@libredi/mapping": "workspace:*",

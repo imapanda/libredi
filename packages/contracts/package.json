@@ -10,11 +10,13 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
+  "dependencies": {
+    "ajv": "catalog:",
+    "ajv-formats": "catalog:"
+  },
   "devDependencies": {
     "@seriousme/openapi-schema-validator": "catalog:",
     "@types/node": "catalog:",
-    "ajv": "catalog:",
-    "ajv-formats": "catalog:",
     "fast-check": "catalog:",
     "json-schema-to-typescript": "catalog:",
     "jsonata": "catalog:",
@@ -28,6 +30,8 @@
     "./openapi": "./src/generated/openapi.ts",
     "./mapping-schema": "./src/generated/mapping-schema.ts",
     "./jobs": "./src/generated/jobs.ts",
-    "./reference-evaluator": "./src/reference-evaluator.ts"
+    "./reference-evaluator": "./src/reference-evaluator.ts",
+    "./canonical-schemas": "./src/generated/canonical-schemas.ts",
+    "./fixtures": "./src/fixtures.ts"
   }
 }

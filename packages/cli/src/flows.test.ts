@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { fixtureProblems } from "@libredi/contracts/fixtures";
 import { parseInterchanges, readMessage, validate } from "@libredi/edifact";
 import { corpusRegistries } from "@libredi/edifact/testing/corpus-registry";
 import { compileMapping, diffJson } from "@libredi/mapping";
@@ -86,6 +87,8 @@ describe("the reference flows", () => {
     it("has mappings that pass their own fixtures", async () => {
       const flow = await loadFlow(path);
       for (const mapping of flow.mappings) {
+        // Fixtures a real message can give, with a valid canonical side (#537).
+        expect([...fixtureProblems(mapping)], mapping.name).toEqual([]);
         const compiled = compileMapping(mapping);
         for (const fixture of mapping.fixtures) {
           const output = await compiled.run(fixture.input);

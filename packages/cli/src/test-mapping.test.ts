@@ -87,15 +87,73 @@ describe("libredi test", () => {
     const { status, out } = await cli(["test", path]);
     expect(status).toBe(1);
     const lines = out.split("\n");
-    expect(lines.slice(0, 5)).toEqual([
+    expect(lines.slice(0, 4)).toEqual([
       "small.mapping.yaml: Test mapping, version 2",
       "FAIL missing and unexpected",
       '  lines[1]: missing, expected {"lineNumber":2}',
       '  documentNumber: not expected, got "1"',
-      "FAIL a bad number",
     ]);
-    expect(lines[5]).toMatch(/^ {2}EXPRESSION_FAILED in lines\[1\]\.lineNumber: .*\(D3030\)$/);
-    expect(lines.slice(6)).toEqual(["Result: 2 of 2 fixtures fail.", ""]);
+    // Neither expected side is a whole canonical order: said after what the run gave.
+    expect(lines[4]).toMatch(/^ {2}FIXTURE_INVALID: expected\S* must have required property /);
+    expect(lines[5]).toBe("FAIL a bad number");
+    expect(lines[6]).toMatch(/^ {2}EXPRESSION_FAILED in lines\[1\]\.lineNumber: .*\(D3030\)$/);
+    expect(lines[7]).toMatch(/^ {2}FIXTURE_INVALID: expected\S* must have required property /);
+    expect(lines.slice(8)).toEqual(["Result: 2 of 2 fixtures fail.", ""]);
+  });
+
+  it("fails a fixture whose input no EDIFACT message gives, and exits 1 (#537)", async () => {
+    const path = await write(
+      "units.mapping.yaml",
+      `formatVersion: 1
+name: Order units
+version: 1
+flow:
+  direction: inbound
+  message: { syntax: edifact, type: ORDERS, version: D.96A }
+  canonical: { documentType: order, schemaVersion: 1 }
+fields:
+  documentNumber: { expression: BGM.e2 }
+  lines:
+    forEach: SG25
+    fields:
+      quantity:
+        fields:
+          value: { expression: 'QTY.e1[c1 = 21].c2' }
+          unit: { expression: 'QTY.e1[c1 = 21].c3' }
+fixtures:
+  - name: one line
+    input:
+      BGM: { e2: PO-0100 }
+      SG25:
+        - QTY: [{ e1: { c1: 21, c2: "12", c3: PCE } }]
+    expected:
+      documentNumber: PO-0100
+      lines: [{ quantity: { value: "12", unit: PCE } }]
+`,
+    );
+    const { status, out, err } = await cli(["test", path]);
+    expect([status, err]).toEqual([1, ""]);
+    expect(out).toContain(
+      'FAIL one line\n  FIXTURE_INVALID: input/SG25/0/QTY/0/e1/c1 is 21, not text: a message read from EDIFACT gives every value as a string, so write it in quotes ("21").\n',
+    );
+  });
+
+  it("fails a fixture whose canonical side is not a valid canonical document, though the run gives it (#537)", async () => {
+    const path = await write(
+      "part.mapping.yaml",
+      mapping(
+        "  documentNumber: { expression: number }",
+        `  - name: a part of an order
+    input: { number: "PO-0100" }
+    expected: { documentNumber: "PO-0100" }`,
+      ),
+    );
+    const { status, out } = await cli(["test", path]);
+    expect(status).toBe(1);
+    expect(out).toMatch(
+      /\nFAIL a part of an order\n {2}FIXTURE_INVALID: expected must have required property '[a-zA-Z]+': the expected of the fixture is not a valid canonical order \(contracts\/canonical\/v1\)\.\n/,
+    );
+    expect(out).toContain("Result: 1 of 1 fixture fails.\n");
   });
 
   it("stops a runaway fixture at the time limit", async () => {

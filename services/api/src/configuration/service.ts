@@ -5,6 +5,7 @@ import {
   type FixtureRunner,
   lowConfidenceFields,
   PooledFixtureRunner,
+  withFixtureChecks,
 } from "./mappings.ts";
 import {
   DEFAULT_ENVIRONMENTS,
@@ -563,7 +564,7 @@ export class ConfigurationService {
         mappingId: mapping.id,
         name: mapping.name,
         version: version.version,
-        fixtures: await this.#fixtures.run(version.document),
+        fixtures: withFixtureChecks(version.document, await this.#fixtures.run(version.document)),
         lowConfidence: lowConfidenceFields(fields),
       });
     }
