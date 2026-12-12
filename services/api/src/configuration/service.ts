@@ -98,16 +98,23 @@ function merge<T extends object>(
   return { ...base, ...changes } as T;
 }
 
+/**
+ * Whether an interchange could name both identifiers as its sender: the worker takes a sender (UNB,
+ * identification and qualifier) for a partner's when the value is the same and the identifier's
+ * qualifier is empty or the same, whatever its scheme. Two partners of an environment never share
+ * such an identifier, or a file of one could pass for the other's.
+ */
+export function sameSender(a: PartnerIdentifier, b: PartnerIdentifier): boolean {
+  return (
+    a.value === b.value && (a.qualifier === b.qualifier || a.qualifier === "" || b.qualifier === "")
+  );
+}
+
 /** Why a partner cannot be copied to production: one of its identifiers names another one there. */
 function clashingIdentifier(partner: Partner, others: readonly Partner[]): string | undefined {
   for (const identifier of partner.identifiers) {
     const owner = others.find((other) =>
-      other.identifiers.some(
-        (candidate) =>
-          candidate.scheme === identifier.scheme &&
-          candidate.qualifier === identifier.qualifier &&
-          candidate.value === identifier.value,
-      ),
+      other.identifiers.some((candidate) => sameSender(candidate, identifier)),
     );
     if (owner !== undefined) {
       return `The identifier ${identifier.scheme} ${identifier.qualifier} ${identifier.value} of partner "${partner.name}" already names partner "${owner.name}" in production.`;
@@ -260,7 +267,9 @@ export class ConfigurationService {
     }
     for (const other of await this.#repository.listPartners(environment)) {
       if (other.id === partnerId) continue;
-      const taken = other.identifiers.find((identifier) => wanted.includes(key(identifier)));
+      const taken = other.identifiers.find((identifier) =>
+        identifiers.some((mine) => sameSender(identifier, mine)),
+      );
       if (taken !== undefined) {
         throw new ConfigurationError(
           409,
