@@ -101,7 +101,12 @@ partner in test and production is two partners with the same name. A partner rea
 with the promotion of its first flow, which copies it there with its identifiers.
 
 - *New partner*: a name, then *Add an identifier* for each one. A GLN has 13 digits, a SIRET 14:
-  the form says so before saving.
+  the form says so before saving. Give every identifier the partner sends under, with its
+  qualifier: an inbound file is processed only when the sender of its interchanges (UNB) is one of
+  them, and is refused otherwise
+  ([`SENDER_NOT_PARTNER`](validation-errors.md#sender_not_partner)). Two partners of an
+  environment cannot have identifiers one sender could carry: the same value with the same
+  qualifier, or with no qualifier on either side, whatever the scheme.
 - *Change*, on a row, to rename a partner, change its identifiers, or make it inactive.
 - How to bring a new partner in, step by step: [partner onboarding](partner-onboarding.md).
 
@@ -116,6 +121,11 @@ Everyone sees them; an administrator creates them.
 - **Settings never hold a password or a key**: give the name of the secret, which the installation
   provides. A setting named like a secret (`password`, `apiToken`) with a value is refused, and
   such settings are shown *(hidden)*.
+- **Secrets** (#397): an administrator stores a password, a private key or a webhook secret of an
+  endpoint in its *Secrets* panel. It is sealed at once and never shown again, to anyone; the panel
+  lists which fields are set, under which master key and since when. The settings name it as
+  `{"stored": "password"}`, and the connectors use it from their next restart
+  ([the master key of the secrets](operations.md#the-master-key-of-the-secrets)).
 - **Test the connection**, in review: the connectors test an endpoint step by step (name, network,
   TLS or SSH host key, sign-in, listing, writing) and say which step fails (#349); the button of
   the console that calls it comes with #127.

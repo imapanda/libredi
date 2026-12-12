@@ -177,6 +177,7 @@ jobs:
       connectors: ${{ steps.plan.outputs.connectors }}
       as2-partner: ${{ steps.plan.outputs.as2-partner }}
       archive-s3: ${{ steps.plan.outputs.archive-s3 }}
+      sftp-isolation: ${{ steps.plan.outputs.sftp-isolation }}
       fuzz: ${{ steps.plan.outputs.fuzz }}
       einvoice: ${{ steps.plan.outputs.einvoice }}
       performance: ${{ steps.plan.outputs.performance }}
@@ -289,6 +290,14 @@ jobs:
               - 'pnpm-workspace.yaml'
               - 'packages/archive/**'
               - 'scripts/test-archive-s3.sh'
+            # A partner's SFTP account cannot reach another partner's folder (#399).
+            sftp-isolation:
+              - '.github/workflows/ci.yml'
+              - 'compose.yaml'
+              - 'infra/postgres/**'
+              - 'infra/sftpgo/**'
+              - 'e2e/compose.sftp.yaml'
+              - 'scripts/test-sftp-isolation.sh'
             database:
               - *ts-shared
               - 'infra/postgres/**'
@@ -338,7 +347,7 @@ jobs:
         run: |
           # A manual run has no base to compare with: check everything.
           if [ "$EVENT" = workflow_dispatch ]; then
-            CHANGES='["workspace","compose","database","api","worker","translator","mcp","web","connectors","as2-partner","chaos","fuzz","einvoice","performance","archive-s3","observability"]'
+            CHANGES='["workspace","compose","database","api","worker","translator","mcp","web","connectors","as2-partner","chaos","fuzz","einvoice","performance","archive-s3","sftp-isolation","observability"]'
           fi
           {
             echo "workspace=$(jq 'any(.[]; . == "workspace")' <<< "$CHANGES")"
@@ -348,6 +357,7 @@ jobs:
             echo "connectors=$(jq 'any(.[]; . == "connectors")' <<< "$CHANGES")"
             echo "as2-partner=$(jq 'any(.[]; . == "as2-partner")' <<< "$CHANGES")"
             echo "archive-s3=$(jq 'any(.[]; . == "archive-s3")' <<< "$CHANGES")"
+            echo "sftp-isolation=$(jq 'any(.[]; . == "sftp-isolation")' <<< "$CHANGES")"
             echo "fuzz=$(jq 'any(.[]; . == "fuzz")' <<< "$CHANGES")"
             echo "einvoice=$(jq 'any(.[]; . == "einvoice")' <<< "$CHANGES")"
             echo "performance=$(jq 'any(.[]; . == "performance")' <<< "$CHANGES")"
@@ -689,6 +699,23 @@ jobs:
       - name: The conformance suite through the AWS SDK against versitygw
         run: scripts/test-archive-s3.sh
 
+  # The SFTP gateway of compose.yaml (SFTPGo on PostgreSQL), two partners: the second one tries to
+  # list, read, write, rename, delete and link its way into the first one's folder (#399).
+  sftp-isolation:
+    name: SFTP gateway (partners kept apart)
+    needs: changes
+    if: needs.changes.outputs.sftp-isolation == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: A second partner tries to reach the first one's folder
+        run: scripts/test-sftp-isolation.sh
+
   database:
     name: Database (migrations on PostgreSQL)
     needs: changes
@@ -775,6 +802,7 @@ jobs:
       - as2-partner
       - chaos
       - archive-s3
+      - sftp-isolation
       - compose
       - observability
     runs-on: ubuntu-latest
