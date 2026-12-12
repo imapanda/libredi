@@ -3462,6 +3462,32 @@ export const openapi: { readonly [key: string]: unknown } = {
           }
         }
       },
+      "MappingVersionRef": {
+        "type": "object",
+        "description": "A version of a mapping: its id in the configuration, the mapping it is a version of, the name of that mapping and the number of the version, as GET /mappings/{id}/versions/{version} reads it.",
+        "required": [
+          "versionId",
+          "mappingId",
+          "name",
+          "version"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "versionId": {
+            "type": "string"
+          },
+          "mappingId": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      },
       "MessageTransition": {
         "type": "object",
         "description": "A move of a message from one state to another, never changed afterwards.",
@@ -3472,6 +3498,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "component",
           "flowId",
           "mappingVersions",
+          "mappings",
           "error"
         ],
         "additionalProperties": false,
@@ -3518,9 +3545,16 @@ export const openapi: { readonly [key: string]: unknown } = {
           },
           "mappingVersions": {
             "type": "array",
-            "description": "The mapping versions the move ran with.",
+            "description": "The mapping versions the move ran with, as recorded: ids of the configuration, or names such as `orders-in@3` for a flow that is not stored.",
             "items": {
               "type": "string"
+            }
+          },
+          "mappings": {
+            "type": "array",
+            "description": "Those versions that are versions of the configuration, named, in order. A name such as `orders-in@3` of a flow that was not stored stays in `mappingVersions` only.",
+            "items": {
+              "$ref": "#/components/schemas/MappingVersionRef"
             }
           },
           "error": {
@@ -3664,6 +3698,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "required": [
           "version",
           "createdAt",
+          "mappings",
           "files"
         ],
         "additionalProperties": false,
@@ -3675,6 +3710,13 @@ export const openapi: { readonly [key: string]: unknown } = {
           "createdAt": {
             "type": "string",
             "format": "date-time"
+          },
+          "mappings": {
+            "type": "array",
+            "description": "The mapping versions that made these files, in the order they ran.",
+            "items": {
+              "$ref": "#/components/schemas/MappingVersionRef"
+            }
           },
           "files": {
             "type": "array",
@@ -3725,7 +3767,9 @@ export const openapi: { readonly [key: string]: unknown } = {
           "transitionsTruncated",
           "documents",
           "outputs",
-          "replays"
+          "replays",
+          "processedWith",
+          "replayedWith"
         ],
         "additionalProperties": false,
         "properties": {
@@ -3796,6 +3840,66 @@ export const openapi: { readonly [key: string]: unknown } = {
             "description": "The messages that replay this one, newest first, at most 100.",
             "items": {
               "$ref": "#/components/schemas/MessageReplayLink"
+            }
+          },
+          "processedWith": {
+            "description": "The flow and the mapping versions that mapped the message, from its last move to `mapped` (#452), even when that move is past the transitions given; null until it is mapped.",
+            "type": [
+              "object",
+              "null"
+            ],
+            "required": [
+              "flow",
+              "mappings",
+              "at"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "flow": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "description": "The flow of the message; its name is null once the flow is gone.",
+                "required": [
+                  "id",
+                  "name"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                }
+              },
+              "mappings": {
+                "type": "array",
+                "description": "The mapping versions, in the order they ran.",
+                "items": {
+                  "$ref": "#/components/schemas/MappingVersionRef"
+                }
+              },
+              "at": {
+                "type": "string",
+                "format": "date-time",
+                "description": "When the message was mapped."
+              }
+            }
+          },
+          "replayedWith": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "description": "For a replay, the mapping versions it was given when it was replayed, which it runs instead of those of its flow (empty when it was given none); null for a message that is not a replay.",
+            "items": {
+              "$ref": "#/components/schemas/MappingVersionRef"
             }
           }
         }
