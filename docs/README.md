@@ -7,6 +7,7 @@
 | [Roadmap](roadmap.md) | Milestones in order, with their epics |
 | [Code of conduct](../CODE_OF_CONDUCT.md) | Contributor Covenant 3.0: how we behave with each other, how to report a problem privately on GitHub, what the maintainers do about it |
 | [Tutorial: a first flow](tutorial-first-flow.md) | From a clean machine to an EDIFACT order converted to the CSV of an ERP with `libredi convert`, then reading and testing the mapping |
+| [Shadow pilot](pilot.md) | The kit to run the shadow pilot on a machine of your own: where real data may be, the folders, feeding a copy of the provider's files, the comparison of each morning, stopping, and a try with fictitious data first |
 | [Pilot exit criteria](pilot-exit-criteria.md) | When the shadow pilot with the current EDI provider ends (decided on 2026-12-04), how `libredi compare` checks it, and what is done with a difference |
 | [Architecture decisions](adr/) | The decisions of the project, one file each, numbered in the order they were accepted |
 | [Threat model](threat-model.md) | Draft: assets, actors, trust boundaries, the controls on `main` and in review, the threats by service (STRIDE), and what to do first, by priority |
@@ -15,7 +16,7 @@
 | [Research: languages](research/languages.md) | Language per service, benchmarks, rewrite triggers |
 | [Research: AS2 spike](research/as2-spike.md) | The Go AS2 prototype of the M8 interop gate, now the AS2 test partner: what it does, how it was tested, the risks |
 | [Research: GitHub](research/github-setup.md) | GitHub features used by the project |
-| [Install](install.md) | What Libredi can do today and how to install it on one machine: the command line, the registry, the Compose stack |
+| [Install](install.md) | Production on one Linux machine: requirements, the install script, DNS and HTTPS, a first partner, backups, upgrades, troubleshooting |
 | [Health dashboards](health-dashboards.md) | The Grafana dashboards, Prometheus alerts and scrape configuration of the repository, and the metrics they read |
 | [Upgrades and migrations](upgrades.md) | Policy: versions, supported upgrade paths, how to run an upgrade, and the rules changes follow (database migrations, contracts, configuration) |
 | [Backup and restore](backup.md) | Back up and restore the database of the stack and the archive, with the checks the scripts make |

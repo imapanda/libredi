@@ -42,6 +42,7 @@ you only:
 /srv/pilot/                      chmod 700, outside any Git checkout
   libredi/                       the installation (install.sh --dir)
   cli/                           a clone of Libredi at the same release, for the command line
+  flows/<flow>/                  the flows of the pilot: flow.yaml, mappings, ERP format
   inbound/<partner>/             copies of the files each partner sent the provider
   ours/<flow>/                   the files Libredi delivers, for the ERP (its side)
   theirs/<flow>/<date>/          copies of the files the provider delivered to the ERP (its side)
@@ -53,8 +54,11 @@ you only:
 
 ```bash
 sudo mkdir -p /srv/pilot && sudo chown "$USER": /srv/pilot && chmod 700 /srv/pilot
-cd /srv/pilot && mkdir -p inbound ours theirs to-partners registries reports
+cd /srv/pilot && mkdir -p flows inbound ours theirs to-partners registries reports
 ```
+
+The services run as you (`LIBREDI_UID` in `libredi/.env`): the folders they read and write are
+yours, which is what makes the connectors able to move a file once taken.
 
 **Libredi**, with the [install script](install.md#install-with-the-script), checked against the
 release's `SHA256SUMS`: no `--domain` and no `--sftp`, since nothing reaches it from outside.
@@ -92,7 +96,7 @@ services:
 ```bash
 libredi registry build --out /srv/pilot/registries
 cp /srv/pilot/registries/*.json /srv/pilot/libredi/config/registries/
-docker compose --project-directory /srv/pilot/libredi restart worker
+(cd /srv/pilot/libredi && docker compose restart worker)
 ```
 
 **Each partner**, with the identifiers it uses in its interchanges (the sender of their UNB): a
@@ -127,7 +131,7 @@ LIBREDI_API_TOKEN=$(cat ~/libredi-admin-token) libredi flow import "$PWD/flows/r
 
 **The pilot file**, `/srv/pilot/pilot.yaml`: the flows to compare, the folders of both sides, how
 the files of a day are paired, and the rules of the pilot, each with its reason
-([exit criteria](pilot-exit-criteria.md#every-day-libredi-pilot-day)):
+([exit criteria](pilot-exit-criteria.md), "Every day"):
 
 ```yaml
 reports: /srv/pilot/reports
@@ -165,7 +169,7 @@ A file late from the provider goes into the folder of its day, and that day is c
 It copies the files of the day of both sides into `reports/<date>/<flow>/`, compares them, and
 writes `reports/<date>/summary.md` (which cron mails: counts and rules only),
 `summary.json` and the report of each flow. Its exit status is 0 when every flow is identical, 1
-when one differs, 3 when a flow could not be compared ([libredi pilot day](../packages/cli/README.md#libredi-pilot-day)).
+when one differs, 3 when a flow could not be compared ([`libredi pilot day`](../packages/cli/README.md)).
 
 - **Identical**: the count of working days in a row without a difference grows; criterion 5 needs
   10.
@@ -197,26 +201,59 @@ dead-letter queues and the alerts ([operations](operations.md)). Keep the backup
 
 The whole kit, with the fictitious reference flow `examples/flows/orders-to-csv` of the clone,
 before any real file: a fictitious distributor's order, as the partner would send it, and the CSV
-the provider would have delivered for it. In `/srv/pilot`, after [The machine](#the-machine):
+the provider would have delivered for it. It runs in the test environment, so nothing needs a
+promotion. In `/srv/pilot`, after [The machine](#the-machine), with the registries of D.96A in
+`libredi/config/registries/`:
 
-1. The partner `Sample Retail`, with the GLN `9520000000011` (the sender of the sample), its three
-   endpoints, `connectors.json` and the intake token as in [Configuration](#configuration), the
-   flow imported into test and promoted, and the registries of D.96A in `config/registries`.
-2. The copies of a day:
+1. **The partner and its endpoints**, in the api, with the GLN of the sample's sender:
 
    ```bash
-   cp cli/examples/flows/orders-to-csv/fixtures/po-0100.edi inbound/retail/
-   mkdir -p theirs/orders/$(date -d yesterday +%F)
-   cp cli/examples/flows/orders-to-csv/fixtures/po-0100.orders.csv theirs/orders/$(date -d yesterday +%F)/
+   api=http://127.0.0.1:8080/api
+   (umask 077 && printf 'Authorization: Bearer %s\n' "$(cat libredi/first-admin-token)" >.auth)
+   post() { curl -sf -H @.auth -H 'content-type: application/json' -d "$2" "$api/$1"; }
+   partner=$(post environments/test/partners '{"name":"Sample Retail",
+     "identifiers":[{"scheme":"gln","qualifier":"14","value":"9520000000011"}]}' | jq -r .id)
+   for e in retail-inbound retail-contrl; do
+     post environments/test/endpoints "{\"name\":\"$e\",\"kind\":\"local-folder\",\"partnerId\":\"$partner\"}"
+   done
+   post environments/test/endpoints '{"name":"erp-orders","kind":"local-folder"}'
+   (umask 077 && post tokens '{"name":"connectors intake","role":"operator",
+     "environments":["test"],"expiresInDays":365}' | jq -r .secret >libredi/config/secrets/intake-token)
    ```
 
-3. Once the message is `delivered` in the console, the comparison of the day:
+2. **The connectors**: `libredi/config/connectors/connectors.json` with the three endpoints of
+   [Configuration](#configuration) (`"partner"` is `$partner`) and an `intake` for `test` with the
+   token above, then `(cd libredi && docker compose up --detach --wait connectors)`.
+3. **The flow**, imported into test:
 
    ```bash
-   touch -d yesterday ours/orders/*.csv
-   libredi pilot day /srv/pilot/pilot.yaml
-   cat reports/$(date -d yesterday +%F)/summary.md
+   LIBREDI_API_TOKEN=$(cat libredi/first-admin-token) libredi flow import \
+     "$PWD/cli/examples/flows/orders-to-csv/flow.yaml" --api http://127.0.0.1:8080/api \
+     --partner 'Sample Retail' --source retail-inbound --destination erp-orders \
+     --acknowledgements retail-contrl
+   ```
+
+4. **The copies of a day** (yesterday's, as cron compares the day before):
+
+   ```bash
+   day=$(date -d yesterday +%F)
+   cp cli/examples/flows/orders-to-csv/fixtures/po-0100.edi inbound/retail/
+   mkdir -p theirs/orders/$day
+   cp cli/examples/flows/orders-to-csv/fixtures/po-0100.orders.csv theirs/orders/$day/
+   ```
+
+   Within a minute the order moves to `inbound/retail/done/`, its message is `delivered` in the
+   console, and Libredi's CSV is in `ours/orders/`.
+5. **The comparison**, with a `pilot.yaml` whose flow is `cli/examples/flows/orders-to-csv`,
+   `ours/orders` and `theirs/orders`, paired by `header.ORDER_NO`; Libredi's file is dated
+   yesterday, as if it had come then:
+
+   ```bash
+   touch -d "$day 12:00" ours/orders/*
+   libredi pilot day /srv/pilot/pilot.yaml; echo $?     # 0: identical
+   cat reports/$day/summary.md
    ```
 
    One flow, one pair, identical: the kit works. Then delete what the try left
-   (`docker compose down --volumes` in `libredi/`, the folders' files) and start the real pilot.
+   (`docker compose down --volumes` in `libredi/`, the files of the folders, `.auth`) and start
+   the real pilot.
