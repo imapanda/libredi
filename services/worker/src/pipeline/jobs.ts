@@ -123,3 +123,30 @@ export const scheduleJobs = new JobTypes([
     },
   },
 ]);
+
+/**
+ * The queue of retention (#456, packages/db 0021): its sweeps wait behind no alert, and no alert
+ * behind them.
+ */
+export const RETENTION_QUEUE = "worker_retention";
+
+/**
+ * `retention.sweep` applies the retention policy to its environment, a bounded part each job:
+ * from worker.schedules every hour (`scheduledFor`), then as follow-ups while more is due
+ * (`continuation`, their number).
+ */
+export const retentionJobs = new JobTypes([
+  {
+    type: "retention.sweep",
+    version: 1,
+    messageId: "none",
+    payloadSchema: {
+      type: "object",
+      properties: {
+        scheduledFor: { type: "string", format: "date-time" },
+        continuation: { type: "integer", minimum: 1 },
+      },
+      additionalProperties: false,
+    },
+  },
+]);
