@@ -122,14 +122,17 @@ configuration, the endpoint names it with `{"stored": "<field>"}` where it would
   "name": "acme-sftp",
   "kind": "sftp",
   "sftp": { "host": "sftp.acme.example", "user": "libredi", "password": { "stored": "password" },
-            "hostKeyFingerprint": "SHA256:..." },
+            "hostKeyFingerprint": "SHA256:... (ED25519)" },
   "push": { "dir": "/in" }
 }
 ```
 
 - The field (`password`, `privateKey`, `secret`) is the one the console stored, and the
   secret is the one sealed for this endpoint id in its environment: a value copied to another
-  endpoint, field or environment does not open.
+  endpoint, field or environment does not open. The endpoint of the api behind the `id` must
+  serve the environment of the endpoint that names it (#578): a test endpoint copied from a
+  production one, `id` included, stops the start-up, naming the endpoint, the id and both
+  environments (`OTHER_ENVIRONMENT`), rather than send production's credential to the test host.
   Any stored field of the endpoint may fill any of its secret settings: what binds a secret is
   its endpoint, and so its destination.
 - Only endpoints may have one. `database`, `intake.token` and `sftpGateway.password` stay `env` or
@@ -282,6 +285,16 @@ reported as a failed poll (`poll failed` in the logs, `libredi_connector_poll_er
 does a mail that does not parse, with a part in a transfer encoding that cannot be decoded, or
 with more than 100 files; such a mail delivers none of its files.
 
+A login the server refuses for its credentials stops the mailbox's poller until the service
+restarts, so that a wrong password is not tried again and again until the account is locked: a
+`NO` without a code, or with `AUTHENTICATIONFAILED`, `AUTHORIZATIONFAILED`, `EXPIRED` or another
+code that does not say it is temporary. So does a certificate that fails verification. A
+connection cut during the login, a `BAD` or `BYE` answer, and a refusal the server says is
+temporary ([RFC 5530](https://www.rfc-editor.org/rfc/rfc5530): `UNAVAILABLE`, `LIMIT`, `INUSE`,
+`SERVERBUG`) are tried again, as SFTP and FTP do. Since some servers answer a wrong password by
+cutting the connection, each login failure in a row doubles the wait before the next poll, up to
+an hour; a poll that does not fail at the login goes back to the interval.
+
 The pollers and the SFTP gateway hook record files through one client
 (`services/connectors/internal/intake`), built on the Go client generated from
 `contracts/openapi/api.yaml`, so the request, the headers (bearer token, `traceparent`) and the
@@ -403,6 +416,26 @@ endpoint in the console) and the kinds
 `host-key-changed`; they are written as error log lines until
 the alerts of the platform take endpoint incidents. `libredi_connector_certificate_days_left`
 gives the days left per endpoint and environment.
+
+**Pinning an SFTP host key.** An SSH server has host keys of several types (a stock OpenSSH
+server has Ed25519, ECDSA and RSA ones) and presents the one of the first type the client asks
+for. The transfers and this check ask for the pinned key's type, so they see the key you pinned:
+
+- with `hostKeyFingerprint`, write the key's type after the fingerprint, as `ssh-keygen -l`
+  prints it: `"SHA256:... (ED25519)"` (`ED25519`, `ECDSA` or `RSA`; the whole line,
+  `256 SHA256:... comment (ED25519)`, is read too). Get the fingerprint from the partner, or
+  read it with `ssh-keyscan -t ed25519 <host> | ssh-keygen -lf -` and confirm it with them;
+- with `knownHostsFile`, the types of the file's lines for the host and port are asked for;
+- `hostKeyAlgorithms` (for example `["ssh-ed25519"]`), when set, is asked for instead. An RSA
+  key is asked for signed with SHA-2 (`rsa-sha2-512`, `rsa-sha2-256`): a server that only signs
+  with SHA-1 needs `"hostKeyAlgorithms": ["ssh-rsa"]`.
+
+A fingerprint without its type gets Go's order, ECDSA first: an Ed25519 fingerprint then refuses
+a server that also has an ECDSA key (`host key mismatch for ...: got SHA256:... (ECDSA)`). Add
+the type and restart. A key the pin refuses, by fingerprint or by `knownHostsFile` (a host the
+file does not have included), and a server that no longer has a key of the pinned type, stop the
+endpoint's poller and fail its deliveries for good, until the configuration is fixed and the
+service restarted; this check then reads the key the server presents and alerts it.
 
 ## Observability
 

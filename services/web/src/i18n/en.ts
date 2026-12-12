@@ -283,6 +283,7 @@ export const en = {
   "promotion.confidence.unset": "not stated",
   "promotion.checkTitle": "Checks",
   "promotion.checking": "Running the fixtures…",
+  "promotion.promoting": "Promoting: the fixtures run again, which can take up to two minutes…",
   "promotion.checkError": "The checks could not be run.",
   "promotion.checkPassed":
     "Every fixture passes and no field has low confidence: the flow can be promoted.",
@@ -293,6 +294,7 @@ export const en = {
   "tokens.empty": "No token yet.",
   "tokens.loading": "Loading tokens…",
   "tokens.error": "The tokens could not be loaded.",
+  "tokens.revokeError": "The token could not be revoked.",
   "tokens.column.name": "Name",
   "tokens.column.role": "Role",
   "tokens.column.created": "Created",

@@ -120,7 +120,20 @@ func NewSecretStore(ctx context.Context, cfg *Config, getenv func(string) string
 	if err != nil {
 		return nil, nil, fmt.Errorf("database: %w", err)
 	}
-	return &sealedstore.Store{DB: pool, Keyring: ring}, pool.Close, nil
+	// The environment each endpoint id serves, as the configuration says; an id that two endpoints
+	// of different environments name serves neither.
+	environments := map[string]string{}
+	for _, e := range cfg.Endpoints {
+		if e.ID == "" {
+			continue
+		}
+		env := cfg.EndpointEnvironment(e)
+		if before, seen := environments[e.ID]; seen && before != env {
+			env = "two environments"
+		}
+		environments[e.ID] = env
+	}
+	return &sealedstore.Store{DB: pool, Keyring: ring, Environments: environments}, pool.Close, nil
 }
 
 // openStored opens the stored secrets of e, in place. A failure names the endpoint, the field
