@@ -61,11 +61,14 @@ func TestLoadReportsMistakes(t *testing.T) {
 		"no archive":             `{"endpoints":[]}`,
 		"poll without intake":    `{"archiveDir":"/a","endpoints":[{"name":"f","kind":"folder","folder":{"dir":"/f"},"poll":{"interval":"10s"}}]}`,
 		"deliver without db":     `{"archiveDir":"/a","deliver":{},"endpoints":[]}`,
+		"deliver too wide":       `{"archiveDir":"/a","database":{"env":"DB"},"deliver":{"concurrency":17},"endpoints":[]}`,
 		"duplicate endpoint":     `{"archiveDir":"/a","endpoints":[{"name":"f","kind":"folder","folder":{"dir":"/f"}},{"name":"f","kind":"folder","folder":{"dir":"/g"}}]}`,
 		"interval too short":     `{"archiveDir":"/a","intake":{"url":"http://api","environment":"test","token":{"env":"T"}},"endpoints":[{"name":"f","kind":"folder","folder":{"dir":"/f"},"poll":{"interval":"10ms"}}]}`,
 		"kind and section":       `{"archiveDir":"/a","endpoints":[{"name":"f","kind":"sftp","folder":{"dir":"/f"}}]}`,
 		"sftp without hostkey":   `{"archiveDir":"/a","endpoints":[{"name":"s","kind":"sftp","sftp":{"host":"h","user":"u","password":{"env":"P"}},"push":{"dir":"/in"}}]}`,
 		"bad name":               `{"archiveDir":"/a","endpoints":[{"name":"Bad Name","kind":"folder","folder":{"dir":"/f"}}]}`,
+		"maxFileBytes too large": `{"archiveDir":"/a","endpoints":[{"name":"f","kind":"folder","maxFileBytes":2147483648,"folder":{"dir":"/f"}}]}`,
+		"maxFileBytes negative":  `{"archiveDir":"/a","endpoints":[{"name":"f","kind":"folder","maxFileBytes":-1,"folder":{"dir":"/f"}}]}`,
 		"interval not string":    `{"archiveDir":"/a","endpoints":[{"name":"f","kind":"folder","folder":{"dir":"/f"},"poll":{"interval":30}}]}`,
 		"gateway without intake": `{"archiveDir":"/a","endpoints":[],"sftpGateway":{"username":"sftpgo","password":{"env":"P"}}}`,
 		"gateway without user":   `{"archiveDir":"/a","intake":{"url":"http://api","environment":"test","token":{"env":"T"}},"endpoints":[],"sftpGateway":{"password":{"env":"P"}}}`,
@@ -588,9 +591,13 @@ func TestNewSecretStore(t *testing.T) {
 	stored, _ := loadConfig(t, `{"database":{"env":"DB"},"archiveDir":"/a","endpoints":[`+storedSFTP+`]}`)
 	plain, _ := loadConfig(t, `{"database":{"env":"DB"},"archiveDir":"/a","endpoints":[]}`)
 	noDB, _ := loadConfig(t, `{"archiveDir":"/a","endpoints":[]}`)
-	env := func(keys string) func(string) string {
+	env := func(keys string, public ...string) func(string) string {
 		return func(k string) string {
-			return map[string]string{"DB": "postgres://u@127.0.0.1:1/x", "LIBREDI_MASTER_KEYS": keys}[k]
+			values := map[string]string{"DB": "postgres://u@127.0.0.1:1/x", "LIBREDI_SEAL_PRIVATE_KEYS": keys}
+			if len(public) > 0 {
+				values["LIBREDI_SEAL_PUBLIC_KEY"] = public[0]
+			}
+			return values[k]
 		}
 	}
 	// No keyring, nothing stored: no store, and no error.
@@ -617,6 +624,24 @@ func TestNewSecretStore(t *testing.T) {
 		t.Fatalf("store: %v, %v", s, err)
 	}
 	closer()
+	// The environment of each endpoint id, as the configuration gives it (#578).
+	if s.Environments["12"] != "test" {
+		t.Errorf("environments: %v", s.Environments)
+	}
+	// With the api's public key: it must be the current key's, checked at start-up.
+	ring, _ := secret.ParseKeyring(key)
+	if s, closer, err := NewSecretStore(t.Context(), stored, env(key, ring.PublicKey())); err != nil || s == nil {
+		t.Errorf("the matching public key: %v", err)
+	} else {
+		closer()
+	}
+	other := "k1:" + strings.Split(func() string {
+		r, _ := secret.ParseKeyring("k1:ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=")
+		return r.PublicKey()
+	}(), ":")[1]
+	if _, _, err := NewSecretStore(t.Context(), stored, env(key, other)); err == nil || !strings.Contains(err.Error(), "seal-public-key") {
+		t.Errorf("another public key: %v", err)
+	}
 }
 
 // The configuration of the E2E (e2e/connectors.json), with the sweeper of #421, is valid.
