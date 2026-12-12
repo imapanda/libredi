@@ -15,7 +15,7 @@ import { reason } from "./plain.ts";
  */
 
 export const FLOW_USAGE = `Usage: libredi flow import <flow.yaml> --api <url> --partner <name> --destination <endpoint>
-         [--environment <key>] [--source <endpoint>] [--acknowledgements <endpoint>] [--json]
+          [--environment <key>] [--source <endpoint>] [--acknowledgements <endpoint>] [--json]
 
 Imports a flow file (contracts/flow), its mappings and its ERP format into the configuration of
 an environment, through the api: the worker runs the flows the api stores, not files.
@@ -27,16 +27,16 @@ an environment, through the api: the worker runs the flows the api stores, not f
     options are what the flow becomes: its settings, endpoints and acknowledgement are replaced.
 
 Options:
-  --api <url>                The api, such as http://localhost:8080 or https://edi.example.com/api.
-  --environment <key>        A test environment (default test): production is reached by
-                             promotion only, in the console or the api.
-  --partner <name>           The partner of the flow, by name or id: it must exist.
-  --destination <endpoint>   Where the worker delivers: the ERP's endpoint for an inbound flow,
-                             the partner's for an outbound one, by name or id.
-  --source <endpoint>        Where the files come from, by name or id.
+  --api <url>                 The api, such as http://localhost:8080 or https://edi.example.com/api.
+  --environment <key>         A test environment (default test): production is reached by
+                              promotion only, in the console or the api.
+  --partner <name>            The partner of the flow, by name or id: it must exist.
+  --destination <endpoint>    Where the worker delivers: the ERP's endpoint for an inbound flow,
+                              the partner's for an outbound one, by name or id.
+  --source <endpoint>         Where the files come from, by name or id.
   --acknowledgements <endpoint>
-                             Inbound: send the CONTRLs the partner asks for to this endpoint.
-  --json                     Write what was done as JSON.
+                              Inbound: send the CONTRLs the partner asks for to this endpoint.
+  --json                      Write what was done as JSON.
 
 The token is read from LIBREDI_API_TOKEN: a token of the admin role for the environment.
 
