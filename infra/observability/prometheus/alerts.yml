@@ -73,6 +73,17 @@ groups:
           summary: "{{ $labels.service }} answers more than 5 % of requests with an error"
           description: "Read the logs of the service: every request carries its request id."
 
+      # An endpoint the connectors left off at start because its configuration cannot be used,
+      # such as a mailbox without authServId: the others run, this one moves no file.
+      - alert: LibrediEndpointDisabled
+        expr: max by (endpoint) (libredi_connector_endpoint_disabled) > 0
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The endpoint {{ $labels.endpoint }} is disabled"
+          description: "The connectors' log says why (endpoint disabled): fix connectors.json and restart them."
+
   # Storage and backups, from the files that scripts/check-storage.sh, backup.sh and
   # verify-backup.sh write for the textfile collector of node_exporter (--metrics), scraped by the
   # job libredi-host of prometheus.yml. See docs/backup.md#alerts.

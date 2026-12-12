@@ -39,7 +39,8 @@ func TestAuthenticated(t *testing.T) {
 		{"forged by the sender", []string{"mx.evil.test; dkim=pass header.d=partner.test"}, "partner.test", AuthDKIM, false},
 		{"another server above ours", []string{"mx.evil.test; dkim=pass header.d=partner.test", mx + "; dkim=pass header.d=partner.test"}, "partner.test", AuthDKIM, false},
 		{"forged with our id below our fail", []string{mx + "; dkim=fail header.d=partner.test", mx + "; dkim=pass header.d=partner.test"}, "partner.test", AuthDKIM, false},
-		{"our pass above a forged fail", []string{mx + "; dkim=pass header.d=partner.test", mx + "; dkim=fail header.d=partner.test"}, "partner.test", AuthDKIM, true},
+		{"our pass above another of our id", []string{mx + "; dkim=pass header.d=partner.test", mx + "; dkim=fail header.d=partner.test"}, "partner.test", AuthDKIM, false},
+		{"our pass above another server's", []string{mx + "; dkim=pass header.d=partner.test", "mx.other.test; dkim=fail header.d=partner.test"}, "partner.test", AuthDKIM, true},
 		{"dmarc pass with comment", []string{mx + " 1; spf=pass smtp.mailfrom=partner.test; dmarc=pass (p=reject dis=none) header.from=Partner.Test"}, "partner.test", AuthDMARC, true},
 		{"dmarc other domain", []string{mx + "; dmarc=pass header.from=evil.test"}, "partner.test", AuthDMARC, false},
 		{"dkim does not satisfy dmarc", []string{mx + "; dkim=pass header.d=partner.test"}, "partner.test", AuthDMARC, false},
@@ -98,8 +99,11 @@ func TestIMAPRequiresTheReceivingServersVerdict(t *testing.T) {
 		t.Fatalf("rejected %v", rejected)
 	}
 	cfg.AuthServID = ""
-	if cfg.Validate() == nil {
-		t.Fatal("requireAuthentication without authServId accepted")
+	if cfg.Validate() != nil || cfg.SenderCheck() == nil {
+		t.Fatal("requireAuthentication without authServId: the file must load, the mailbox must stay off")
+	}
+	if _, err := NewPoller("mailbox-1", cfg, env); err == nil {
+		t.Fatal("a poller without authServId was made")
 	}
 }
 
@@ -144,7 +148,10 @@ func TestIMAPTrustsOnlyTheTopmostAuthenticationResults(t *testing.T) {
 			"Authentication-Results: "+mx+"; dkim=pass header.d=partner.test"), // forged by the sender
 		raw("orders@partner.test", "2@partner.test",
 			"Authentication-Results: "+mx+"; dkim=pass header.d=partner.test",
-			"Authentication-Results: "+mx+"; dkim=fail header.d=partner.test"), // a stray one below
+			"Authentication-Results: mx.other.test; dkim=fail header.d=partner.test"), // another server's below
+		raw("orders@partner.test", "3@partner.test",
+			"Authentication-Results: "+mx+"; dkim=pass header.d=partner.test",
+			"Authentication-Results: "+mx+"; dkim=fail header.d=partner.test"), // our id twice: not stripped
 	)
 	cfg.RequireAuthentication, cfg.AuthServID = AuthDKIM, mx
 	p, err := NewPoller("mailbox-1", cfg, env)
@@ -159,7 +166,7 @@ func TestIMAPTrustsOnlyTheTopmostAuthenticationResults(t *testing.T) {
 	if err != nil || len(got) != 1 || got[0].MessageID != "2@partner.test" {
 		t.Fatalf("got %+v, %v", got, err)
 	}
-	if len(rejected) != 1 || !strings.Contains(rejected[0], "1@partner.test") {
+	if len(rejected) != 2 || !strings.Contains(rejected[0], "1@partner.test") || !strings.Contains(rejected[1], "3@partner.test") {
 		t.Fatalf("rejected %v", rejected)
 	}
 }

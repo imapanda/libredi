@@ -749,8 +749,6 @@ func TestConfigValidation(t *testing.T) {
 	bad := []interface{ Validate() error }{
 		IMAPConfig{Server: server, AuthServID: testMX}, // no allowed sender
 		IMAPConfig{Server: Server{Host: "h", User: "u", Password: pw, TLS: TLSNone}, AllowedSenders: []string{"@a"}, AuthServID: testMX}, // password in clear
-		IMAPConfig{Server: server, AllowedSenders: []string{"@a"}},                                                                       // senders checked by default, but against no server
-		IMAPConfig{Server: server, AllowedSenders: []string{"@a"}, RequireAuthentication: AuthDKIM},                                      // the same with dkim
 		IMAPConfig{Server: server, AllowedSenders: []string{"@a"}, AuthServID: testMX, RequireAuthentication: "spf"},                     // no such check
 		IMAPConfig{Server: server, AllowedSenders: []string{"@a"}, AuthServID: testMX, RequireAuthentication: "DMARC"},                   // in lower case only
 		SMTPConfig{Server: Server{Host: "h"}, From: "not an address"},
@@ -770,9 +768,21 @@ func TestConfigValidation(t *testing.T) {
 			t.Errorf("%+v refused: %v", c, err)
 		}
 	}
-	if err := (IMAPConfig{Server: server, AllowedSenders: []string{"@a"}}).Validate(); err == nil ||
-		!strings.Contains(err.Error(), "authServId is required") || !strings.Contains(err.Error(), "requireAuthentication: none") {
-		t.Errorf("the error does not say what to set: %v", err)
+	// Without authServId, the file loads (Validate) but the mailbox stays off (SenderCheck).
+	for _, c := range []IMAPConfig{
+		{Server: server, AllowedSenders: []string{"@a"}},
+		{Server: server, AllowedSenders: []string{"@a"}, RequireAuthentication: AuthDKIM},
+	} {
+		if err := c.Validate(); err != nil {
+			t.Errorf("%+v refused: %v", c, err)
+		}
+		if err := c.SenderCheck(); err == nil || !strings.Contains(err.Error(), "authServId is required") ||
+			!strings.Contains(err.Error(), "requireAuthentication: none") {
+			t.Errorf("%+v: the error does not say what to set: %v", c, err)
+		}
+	}
+	if err := (IMAPConfig{Server: server, AllowedSenders: []string{"@a"}, RequireAuthentication: AuthNone}).SenderCheck(); err != nil {
+		t.Errorf("none needs no authServId: %v", err)
 	}
 	if !Allowed("Orders@Partner.Test", []string{"@partner.test"}) || Allowed("x@partner.test.evil", []string{"@partner.test"}) ||
 		Allowed("x@evil.test", []string{"partner.test"}) {

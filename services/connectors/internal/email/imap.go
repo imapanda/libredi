@@ -61,24 +61,31 @@ type IMAPConfig struct {
 	MaxMessageSize int64 `json:"maxMessageSize,omitempty"`
 }
 
-// Validate checks the configuration without reading the password.
+// Validate checks the configuration without reading the password. A missing AuthServID is not
+// one of its errors but SenderCheck's: a configuration written before senders were checked by
+// default still loads, and only that mailbox stays off (NewPoller refuses it).
 func (c IMAPConfig) Validate() error {
 	err := c.validate("imap", true)
 	if len(c.AllowedSenders) == 0 {
 		err = errors.Join(err, fmt.Errorf("imap %s: allowedSenders is required", c.Host))
 	}
 	switch c.Authentication() {
-	case AuthNone:
-	case AuthDKIM, AuthDMARC:
-		if c.AuthServID == "" {
-			err = errors.Join(err, fmt.Errorf("imap %s: authServId is required to check senders: the authserv-id that "+
-				"the receiving mail server writes in its Authentication-Results headers (or requireAuthentication: none, "+
-				"which takes the From header as the sender wrote it)", c.Host))
-		}
+	case AuthNone, AuthDKIM, AuthDMARC:
 	default:
 		err = errors.Join(err, fmt.Errorf("imap %s: requireAuthentication must be dmarc, dkim or none, got %q", c.Host, c.RequireAuthentication))
 	}
 	return err
+}
+
+// SenderCheck says why the senders of this mailbox cannot be checked: no AuthServID while the
+// check is on. A poller is never made without it.
+func (c IMAPConfig) SenderCheck() error {
+	if c.Authentication() != AuthNone && c.AuthServID == "" {
+		return fmt.Errorf("imap %s: authServId is required to check senders: the authserv-id that "+
+			"the receiving mail server writes in its Authentication-Results headers (or requireAuthentication: none, "+
+			"which takes the From header as the sender wrote it)", c.Host)
+	}
+	return nil
 }
 
 // Authentication is the sender check in force: RequireAuthentication, or dmarc when empty.
@@ -132,7 +139,7 @@ type Poller struct {
 
 // NewPoller validates the configuration and reads the password once.
 func NewPoller(endpoint string, c IMAPConfig, getenv func(string) string) (*Poller, error) {
-	if err := c.Validate(); err != nil {
+	if err := errors.Join(c.Validate(), c.SenderCheck()); err != nil {
 		return nil, err
 	}
 	pw, err := c.Password.Resolve(getenv)

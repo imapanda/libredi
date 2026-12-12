@@ -20,8 +20,10 @@ const (
 // server's own verdict. A sender can write Authentication-Results headers too, even with
 // the right authserv-id, and they sit below; and a header of another server above the
 // receiving server's is suspect. headers must be in the order of the message, top first.
-// The receiving server should also remove the Authentication-Results headers that come
-// from outside with its authserv-id (RFC 8601, section 5).
+// The receiving server must add its verdict to every mail, and remove the
+// Authentication-Results headers that come from outside with its authserv-id (RFC 8601,
+// section 5). A mail with another header of that id below the first is refused: the server
+// does not remove them, and nothing tells which one it wrote.
 //
 // For DKIM, only the signing domain (header.d) counts, never header.i, which the signer
 // chooses. Alignment is relaxed, as in DMARC: header.d may be the From domain or a parent of
@@ -34,6 +36,11 @@ func Authenticated(headers []string, fromDomain, authServID, method string) bool
 	parts := resinfos(headers[0])
 	if len(parts[0]) == 0 || !strings.EqualFold(parts[0][0], authServID) {
 		return false
+	}
+	for _, h := range headers[1:] {
+		if below := resinfos(h); len(below[0]) > 0 && strings.EqualFold(below[0][0], authServID) {
+			return false
+		}
 	}
 	for _, words := range parts[1:] {
 		if len(words) == 0 {

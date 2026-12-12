@@ -100,7 +100,17 @@ empty, or `dkim` for a DKIM pass aligned with that domain. The verdict is read i
 server, which is therefore required; for DKIM only the signing domain (`header.d`) counts, and a
 mail must have a single From header, the address the allow-list checks.
 `"requireAuthentication": "none"` turns the check off and takes the From header as written, for a
-mailbox that only a trusted relay writes to; the service warns about it when it starts. A mail
+mailbox that only a trusted relay writes to; the service warns about it when it starts. A mailbox
+without `authServId` while the check is on, as a configuration written before it was the default,
+is left off with the error `SENDER_CHECK_NOT_CONFIGURED` in the log and
+`libredi_connector_endpoint_disabled` at 1; the other endpoints run.
+
+The check relies on the receiving mail server, which must do two things (RFC 8601, section 5):
+add its `Authentication-Results` header, with its authserv-id, at the top of every mail it takes
+in, and remove the ones that arrive from outside with that id. If it does not add one, the
+topmost header can be one the sender wrote. Libredi reads only the topmost header, and refuses a
+mail that has a second one with the same id below, which a server that removes them never lets
+through. A mail
 from a sender not allowed is marked as done, one whose sender is not authenticated goes to
 `errorMailbox`; both are logged as warnings with the code `SENDER_NOT_ALLOWED` or
 `SENDER_NOT_AUTHENTICATED`, and the address and the Message-ID only at the debug level.
@@ -248,6 +258,7 @@ The connectors follow the conventions of the TypeScript services (`docs/observab
 | `libredi_connector_files_received_total` | counter | `endpoint` |
 | `libredi_connector_files_delivered_total` | counter | `endpoint` |
 | `libredi_connector_poll_errors_total` | counter | `endpoint` |
+| `libredi_connector_endpoint_disabled` | gauge | `endpoint`: 1 for an endpoint left off at start (alert `LibrediEndpointDisabled`) |
 | `libredi_sftp_gateway_swept_total` | counter | `outcome` (`recorded`, `rejected`, `failed`) |
 | `process_uptime_seconds`, `process_resident_memory_bytes`, `go_goroutines`, `go_heap_inuse_bytes` | gauge | |
 

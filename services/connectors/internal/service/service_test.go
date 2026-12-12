@@ -23,9 +23,11 @@ import (
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/dropfolder"
 	"github.com/imapanda/libredi/services/connectors/internal/egress"
+	"github.com/imapanda/libredi/services/connectors/internal/email"
 	"github.com/imapanda/libredi/services/connectors/internal/generated/api"
 	genjobs "github.com/imapanda/libredi/services/connectors/internal/generated/jobs"
 	"github.com/imapanda/libredi/services/connectors/internal/jobs"
+	"github.com/imapanda/libredi/services/connectors/internal/obs"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 	"github.com/imapanda/libredi/services/connectors/internal/secret"
 	"github.com/imapanda/libredi/services/connectors/internal/webhook"
@@ -488,5 +490,44 @@ func TestTheE2EConfigurationIsValid(t *testing.T) {
 	}
 	if g := cfg.SFTPGateway; g == nil || g.Sweep == nil || !slices.Equal(sweepUsers(g), []string{"retail"}) {
 		t.Fatalf("sftpGateway %+v: want a sweep of the user retail", cfg.SFTPGateway)
+	}
+}
+
+// A mailbox configured before its senders were checked by default (no authServId) stays off,
+// with an error in the log and in a gauge, and the other endpoints start (#489).
+func TestAMailboxWithoutAuthServIDIsDisabledAlone(t *testing.T) {
+	dir := t.TempDir()
+	cfg := &Config{
+		ArchiveDir:       dir,
+		Intake:           &IntakeConfig{URL: "http://127.0.0.1:1", Token: secret.Ref{Env: "INTAKE_TOKEN"}, Environment: "test"},
+		CertificateCheck: &CertCheckConfig{Off: true}, // so that the only poller would be the mailbox's
+		Endpoints: []Endpoint{
+			{Name: "old-mailbox", Kind: KindIMAP, Poll: &PollConfig{Interval: Duration(time.Hour)},
+				IMAP: &email.IMAPConfig{Server: email.Server{Host: "imap.mail.example", User: "edi",
+					Password: secret.Ref{Env: "MAIL_PASSWORD"}}, AllowedSenders: []string{"@partner.example"}}},
+			{Name: "erp-out", Kind: KindFolder, Folder: &dropfolder.Config{Dir: dir}},
+		},
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("the configuration must still load: %v", err)
+	}
+	var logs strings.Builder
+	registry := obs.NewRegistry()
+	env := map[string]string{"INTAKE_TOKEN": "intake-token", "MAIL_PASSWORD": "not-a-real-password"}
+	svc, err := New(context.Background(), cfg, func(k string) string { return env[k] },
+		slog.New(slog.NewJSONHandler(&logs, nil)), Options{Metrics: registry})
+	if err != nil {
+		t.Fatalf("one mailbox stopped the service: %v", err)
+	}
+	defer svc.Close()
+	if len(svc.pollers) != 0 || svc.senders["erp-out"] == nil {
+		t.Fatalf("%d pollers, senders %v: want the mailbox off and the folder on", len(svc.pollers), svc.senders)
+	}
+	if !strings.Contains(logs.String(), `"errorCode":"SENDER_CHECK_NOT_CONFIGURED"`) ||
+		!strings.Contains(logs.String(), `"endpoint":"old-mailbox"`) {
+		t.Fatalf("no error in the log: %s", logs.String())
+	}
+	if !strings.Contains(registry.Render(), `libredi_connector_endpoint_disabled{endpoint="old-mailbox"} 1`) {
+		t.Fatalf("no gauge: %s", registry.Render())
 	}
 }

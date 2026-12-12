@@ -76,6 +76,7 @@ type Options struct {
 
 type serviceMetrics struct {
 	received, delivered, pollErrors, depth, oldest, certDays, swept *obs.Metric
+	disabled                                                        *obs.Metric
 }
 
 func newServiceMetrics(r *obs.Registry) *serviceMetrics {
@@ -91,6 +92,7 @@ func newServiceMetrics(r *obs.Registry) *serviceMetrics {
 		oldest:     r.Gauge("libredi_queue_oldest_message_age_seconds", "Age of the oldest message waiting in a queue", "queue"),
 		certDays:   r.Gauge("libredi_connector_certificate_days_left", "Days before the TLS certificate of an endpoint expires", "endpoint"),
 		swept:      r.Counter("libredi_sftp_gateway_swept_total", "Files a failed hook call left in an in folder of the SFTP gateway, by what the sweeper did", "outcome"),
+		disabled:   r.Gauge("libredi_connector_endpoint_disabled", "1 for an endpoint left off because its configuration cannot be used", "endpoint"),
 	}
 }
 
@@ -290,6 +292,17 @@ func (s *Service) addEndpoint(e Endpoint, getenv func(string) string, in *intake
 			s.senders[e.Name] = func(ctx context.Context, d Delivery) error { return s.writeFolder(ctx, folder, d) }
 		}
 	case KindIMAP:
+		if e.IMAP.SenderCheck() != nil {
+			// A mailbox configured before its senders were checked by default: it stays off, said
+			// in the log and in a gauge an alert watches, and the other endpoints run.
+			s.log.Error("endpoint disabled: its senders cannot be checked; set authServId, the authserv-id of "+
+				"the receiving mail server, or requireAuthentication: none, then restart",
+				"endpoint", e.Name, "errorCode", "SENDER_CHECK_NOT_CONFIGURED")
+			if s.metrics != nil {
+				s.metrics.disabled.Set(1, e.Name)
+			}
+			return nil
+		}
 		p, err := email.NewPoller(e.Name, *e.IMAP, getenv)
 		if err != nil {
 			return err
