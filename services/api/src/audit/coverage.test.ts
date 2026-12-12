@@ -55,6 +55,7 @@ const SHOWN_ELSEWHERE: Readonly<Record<string, string>> = {
   "sample.validate": "../samples/samples.test.ts",
   "flow.promote": "../configuration/configuration.test.ts",
   "message.replay": "../messages/replay.test.ts",
+  "message.bulk-replay": "../messages/bulk-replay.test.ts",
   "alert-settings.test": "./audit.test.ts",
   "mcp.call": "./audit.test.ts",
 };
