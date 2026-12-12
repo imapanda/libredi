@@ -9,12 +9,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -29,6 +31,7 @@ import (
 	"github.com/imapanda/libredi/services/connectors/internal/jobs"
 	"github.com/imapanda/libredi/services/connectors/internal/lease"
 	"github.com/imapanda/libredi/services/connectors/internal/obs"
+	"github.com/imapanda/libredi/services/connectors/internal/quarantine"
 	"github.com/imapanda/libredi/services/connectors/internal/remote"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 	"github.com/imapanda/libredi/services/connectors/internal/sealedstore"
@@ -52,6 +55,9 @@ type Service struct {
 	queue    jobs.Queue
 	queueNm  string
 	senders  map[string]sender // by senderKey: an endpoint is reached in its environment only
+	// failures keeps the failures of the files of the source endpoints, and their quarantine
+	// (#275): in the database, for every replica; in memory without one.
+	failures quarantine.Store
 	archive  archive.Archive
 	closers  []func()
 	now      func() time.Time
@@ -144,7 +150,7 @@ func openStored(ctx context.Context, e *Endpoint, opener SecretOpener) error {
 }
 
 type serviceMetrics struct {
-	received, delivered, pollErrors, depth, oldest, certDays, swept *obs.Metric
+	received, delivered, pollErrors, depth, oldest, certDays, swept, tooLarge, quarantined *obs.Metric
 }
 
 func newServiceMetrics(r *obs.Registry) *serviceMetrics {
@@ -153,13 +159,15 @@ func newServiceMetrics(r *obs.Registry) *serviceMetrics {
 	}
 	// The endpoint label is the name from the configuration, a bounded set.
 	return &serviceMetrics{
-		received:   r.Counter("libredi_connector_files_received_total", "Files received from an endpoint and recorded by the intake", "endpoint"),
-		delivered:  r.Counter("libredi_connector_files_delivered_total", "Files delivered to an endpoint", "endpoint"),
-		pollErrors: r.Counter("libredi_connector_poll_errors_total", "Polls or scans of an endpoint that failed", "endpoint"),
-		depth:      r.Gauge("libredi_queue_depth", "Messages waiting in a queue", "queue"),
-		oldest:     r.Gauge("libredi_queue_oldest_message_age_seconds", "Age of the oldest message waiting in a queue", "queue"),
-		certDays:   r.Gauge("libredi_connector_certificate_days_left", "Days before the TLS certificate of an endpoint expires", "endpoint", "environment"),
-		swept:      r.Counter("libredi_sftp_gateway_swept_total", "Files a failed hook call left in an in folder of the SFTP gateway, by what the sweeper did", "outcome"),
+		received:    r.Counter("libredi_connector_files_received_total", "Files received from an endpoint and recorded by the intake", "endpoint"),
+		delivered:   r.Counter("libredi_connector_files_delivered_total", "Files delivered to an endpoint", "endpoint"),
+		pollErrors:  r.Counter("libredi_connector_poll_errors_total", "Polls or scans of an endpoint that failed", "endpoint"),
+		depth:       r.Gauge("libredi_queue_depth", "Messages waiting in a queue", "queue"),
+		oldest:      r.Gauge("libredi_queue_oldest_message_age_seconds", "Age of the oldest message waiting in a queue", "queue"),
+		certDays:    r.Gauge("libredi_connector_certificate_days_left", "Days before the TLS certificate of an endpoint expires", "endpoint", "environment"),
+		swept:       r.Counter("libredi_sftp_gateway_swept_total", "Files a failed hook call left in an in folder of the SFTP gateway, by what the sweeper did", "outcome"),
+		tooLarge:    r.Counter("libredi_connector_files_too_large_total", "Files over the maxFileBytes of their endpoint, left at their source", "endpoint"),
+		quarantined: r.Counter("libredi_connector_files_quarantined_total", "Files of a source endpoint set aside: refused for good, or failed too many polls in a row", "endpoint", "code"),
 	}
 }
 
@@ -169,10 +177,22 @@ func (m *serviceMetrics) inc(c func(*serviceMetrics) *obs.Metric, label string) 
 	}
 }
 
+func (m *serviceMetrics) incPair(c func(*serviceMetrics) *obs.Metric, a, b string) {
+	if m != nil {
+		c(m).Inc(a, b)
+	}
+}
+
 // New builds the service: it reads every secret and checks every endpoint now, so a
 // configuration mistake stops the start-up instead of failing hours later.
 func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog.Logger, opt Options) (*Service, error) {
-	s := &Service{log: log, senders: map[string]sender{}, archive: &archive.Filesystem{Root: cfg.ArchiveDir}, now: time.Now,
+	// The archive takes no file larger than the largest an endpoint or the SFTP gateway may take:
+	// a writer that forgets its own limit still cannot fill the disk with one file.
+	largest := int64(DefaultMaxFileBytes)
+	for _, e := range cfg.Endpoints {
+		largest = max(largest, e.MaxFile())
+	}
+	s := &Service{log: log, senders: map[string]sender{}, archive: &archive.Filesystem{Root: cfg.ArchiveDir, MaxSize: largest}, now: time.Now,
 		metrics: newServiceMetrics(opt.Metrics)}
 	owner := cfg.ReplicaID
 	if owner == "" {
@@ -195,12 +215,13 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 			return nil, fmt.Errorf("database: %w", err)
 		}
 		leaser = &lease.Postgres{Config: pgcfg}
+		pool, err := pgxpool.New(ctx, string(dsn))
+		if err != nil {
+			return nil, fmt.Errorf("database: %w", err)
+		}
+		s.closers = append(s.closers, pool.Close)
+		s.failures = &quarantine.Postgres{Pool: pool}
 		if queue == nil && cfg.Deliver != nil {
-			pool, err := pgxpool.New(ctx, string(dsn))
-			if err != nil {
-				return nil, fmt.Errorf("database: %w", err)
-			}
-			s.closers = append(s.closers, pool.Close)
 			queue = &jobs.Postgres{Pool: pool}
 		}
 	} else {
@@ -318,6 +339,34 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 		log.Debug("file received", "remoteName", remoteName, "archiveSha256", string(ref))
 		return nil
 	}
+	// A file that keeps failing, or that the intake refuses for good, is set aside, logged once
+	// and counted (#275).
+	maxFailures := 0
+	if e.Poll != nil {
+		maxFailures = e.Poll.MaxFailures
+	}
+	if s.failures == nil {
+		s.failures = &quarantine.Memory{}
+	}
+	setAside := &quarantine.Policy{Store: s.failures, MaxFailures: maxFailures,
+		Quarantined: func(k quarantine.Key, code, where string) {
+			s.metrics.incPair(func(m *serviceMetrics) *obs.Metric { return m.quarantined }, e.Name, code)
+			s.log.Error("a file set aside: it is not taken again until a person releases it or it changes",
+				"endpoint", e.Name, "code", code, "size", k.Size, "movedAside", where != "")
+			s.log.Debug("a file set aside", "endpoint", e.Name, "remoteName", k.Name, "to", where)
+		},
+		StoreFailed: func(err error) {
+			s.log.Warn("could not read or record the failures of a file: it is handled as if it had none",
+				"endpoint", e.Name, "error", err.Error())
+		}}
+	// A file over the endpoint's maximum stays at its source, reported once until it changes.
+	tooLarge := func(remotePath string, size int64) {
+		s.metrics.inc(func(m *serviceMetrics) *obs.Metric { return m.tooLarge }, e.Name)
+		s.log.Error("a file over the maximum of its endpoint is left at its source", "endpoint", e.Name,
+			"size", size, "maxFileBytes", e.MaxFile())
+		s.log.Debug("a file over the maximum of its endpoint is left at its source", "endpoint", e.Name,
+			"remoteName", remotePath)
+	}
 	onError := func(err error) {
 		s.metrics.inc(func(m *serviceMetrics) *obs.Metric { return m.pollErrors }, e.Name)
 		obs.LogError(context.Background(), s.log, "poll failed", err, "endpoint", e.Name)
@@ -337,7 +386,9 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 		if p := e.Poll; p != nil {
 			// The lease is the endpoint's in its environment: a name may be used in both.
 			poller := &remote.Poller{Endpoint: senderKey(env, e.Name), Dial: dial, Dir: p.Dir, Pattern: p.Pattern, MoveTo: p.MoveTo,
-				Archive: s.archive, Leases: leaser, Owner: owner,
+				Archive: archive.Limit(s.archive, e.MaxFile()), MaxSize: e.MaxFile(), TooLarge: tooLarge,
+				Quarantine: setAside, QuarantineDir: p.QuarantineDir,
+				Leases: leaser, Owner: owner,
 				Deliver: func(ctx context.Context, r remote.Received) error {
 					return received(ctx, r.RemotePath, r.Ref, r.Size)
 				}}
@@ -358,7 +409,8 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 	case KindFolder:
 		folder := *e.Folder
 		if p := e.Poll; p != nil {
-			w := &dropfolder.Watcher{Config: folder, Archive: s.archive, Leases: leaser, Owner: owner,
+			w := &dropfolder.Watcher{Config: folder, Archive: archive.Limit(s.archive, e.MaxFile()), Leases: leaser, Owner: owner,
+				Name: e.Name, Quarantine: setAside,
 				Deliver: func(ctx context.Context, r dropfolder.Received) error {
 					return received(ctx, filepath.Join(r.Dir, r.Name), r.Ref, r.Size)
 				}}
@@ -371,8 +423,9 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 		if err != nil {
 			return err
 		}
-		p.Archive, p.Leases, p.Owner = s.archive, leaser, owner
+		p.Archive, p.Leases, p.Owner = archive.Limit(s.archive, e.MaxFile()), leaser, owner
 		p.Deliver = func(ctx context.Context, r email.Received) error { return received(ctx, r.Filename, r.Ref, r.Size) }
+		p.TooLarge = tooLarge
 		p.Rejected = func(from, id string) {
 			s.log.Warn("mail refused: sender not allowed", "endpoint", e.Name)
 			s.log.Debug("mail refused: sender not allowed", "endpoint", e.Name, "from", from, "mailMessageId", id)
@@ -403,15 +456,13 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 			return err
 		}
 		s.senders[senderKey(env, e.Name)] = func(ctx context.Context, d Delivery) error {
-			body, err := s.read(ctx, d.Ref)
-			if err != nil {
-				return err
-			}
 			contentType := d.ContentType
 			if contentType == "" {
 				contentType = "application/octet-stream"
 			}
-			_, err = snd.Send(ctx, deliveryKey(d), contentType, body)
+			// Streamed from the archive, signed then sent: never held whole. A file the archive
+			// does not have fails at once (s.open's error is permanent).
+			_, err := snd.SendFrom(ctx, deliveryKey(d), contentType, func() (io.ReadCloser, error) { return s.open(ctx, d.Ref) })
 			return err
 		}
 	}
@@ -420,31 +471,46 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 
 // every runs scan every interval until ctx is done; a lease held elsewhere is silent.
 func (s *Service) every(ctx context.Context, interval time.Duration, name string, scan func(context.Context) ([]dropfolder.Received, error)) {
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
 	for {
-		if _, err := scan(ctx); err != nil && !errors.Is(err, lease.ErrHeld) && ctx.Err() == nil {
+		_, err := scan(ctx)
+		if err != nil && !errors.Is(err, lease.ErrHeld) && ctx.Err() == nil {
 			s.metrics.inc(func(m *serviceMetrics) *obs.Metric { return m.pollErrors }, name)
 			obs.LogError(ctx, s.log, "scan failed", err, "endpoint", name)
 		}
+		// The interval, or the wait the intake asked for (Retry-After), whichever is longer.
+		timer := time.NewTimer(retry.Wait(err, interval))
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return
-		case <-ticker.C:
+		case <-timer.C:
 		}
 	}
 }
 
-func (s *Service) read(ctx context.Context, ref string) ([]byte, error) {
+// open reads an archived file as it comes: a delivery never holds it whole. A file the archive
+// does not have will not come: its error is permanent.
+func (s *Service) open(ctx context.Context, ref string) (io.ReadCloser, error) {
 	r, err := s.archive.Get(ctx, archive.Ref(ref))
+	if errors.Is(err, archive.ErrNotFound) {
+		return nil, retry.Permanent(err)
+	}
 	if err != nil {
-		if errors.Is(err, archive.ErrNotFound) {
-			return nil, retry.Permanent(err)
-		}
 		return nil, err
 	}
-	defer func() { _ = r.Close() }()
-	return io.ReadAll(r)
+	return corruptedIsPermanent{r}, nil
+}
+
+// corruptedIsPermanent marks the error of an archived file that no longer hashes to its
+// reference as permanent: reading it again would not change it.
+type corruptedIsPermanent struct{ io.ReadCloser }
+
+func (c corruptedIsPermanent) Read(p []byte) (int, error) {
+	n, err := c.ReadCloser.Read(p)
+	if errors.Is(err, archive.ErrCorrupted) {
+		err = retry.Permanent(err)
+	}
+	return n, err
 }
 
 // mail is the mail that delivers d through an smtp endpoint. The subject is the
@@ -496,19 +562,59 @@ func deliveryKey(d Delivery) string {
 // marker mode (#425: the first try may have stopped between the file and its marker). Only
 // the folder is looked at: a file the ERP has already taken away is written again.
 func (s *Service) writeFolder(ctx context.Context, folder dropfolder.Config, d Delivery) error {
-	body, err := s.read(ctx, d.Ref)
+	body, err := s.open(ctx, d.Ref)
 	if err != nil {
 		return err
 	}
-	err = dropfolder.Write(ctx, folder, d.FileName, bytes.NewReader(body))
+	err = dropfolder.Write(ctx, folder, d.FileName, body) // streamed from the archive
+	_ = body.Close()
 	if !errors.Is(err, dropfolder.ErrExists) {
 		return err
 	}
-	existing, readErr := os.ReadFile(filepath.Join(folder.Dir, d.FileName))
-	if sum := sha256.Sum256(existing); readErr == nil && hex.EncodeToString(sum[:]) == d.Ref {
+	same, checkErr := s.sameFile(ctx, folder.Dir, d.FileName, d.Ref)
+	switch {
+	case checkErr != nil:
+		return errors.Join(err, checkErr) // tried again: the file could not be read
+	case same:
 		return dropfolder.WriteMarker(ctx, folder, d.FileName)
 	}
 	return retry.Permanent(err) // another file under that name: a person must look
+}
+
+// sameFile reports whether the file name of a folder holds the archived file ref: the sizes
+// first, then the SHA-256, read as it comes. The file is opened inside the folder, never through
+// a link that leads out of it, and without waiting: a FIFO under the name is not the file. A
+// file that went, or that is not a regular file, is not the same; an error reading it is
+// returned, to try again.
+func (s *Service) sameFile(ctx context.Context, dir, name, ref string) (bool, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = root.Close() }()
+	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return false, err
+	}
+	if !info.Mode().IsRegular() {
+		return false, nil
+	}
+	if size, ok := archive.SizeOf(ctx, s.archive, archive.Ref(ref)); ok && size != info.Size() {
+		return false, nil
+	}
+	h := sha256.New()
+	if _, err := io.Copy(h, dropfolder.ContextReader(ctx, f)); err != nil {
+		return false, err
+	}
+	return hex.EncodeToString(h.Sum(nil)) == ref, nil
 }
 
 // decode reads a transport.deliver job: it checks the whole job against the schemas of
@@ -582,6 +688,26 @@ func (s *Service) handle(ctx context.Context, job jobs.ClaimedJob, _ jobs.JobCon
 // and waits for the pollers to return.
 func (s *Service) Run(ctx context.Context, grace time.Duration) {
 	var wg sync.WaitGroup
+	if pruner, ok := s.failures.(interface {
+		Prune(ctx context.Context, failedFor, quarantinedFor time.Duration) (int64, error)
+	}); ok && len(s.pollers) > 0 {
+		// The failures and the quarantine of files that went from their source are forgotten
+		// after a while.
+		wg.Go(func() {
+			ticker := time.NewTicker(time.Hour)
+			defer ticker.Stop()
+			for {
+				if _, err := pruner.Prune(ctx, quarantine.PruneAge, quarantine.QuarantineAge); err != nil && ctx.Err() == nil {
+					obs.LogWarn(ctx, s.log, "could not prune the failures of files", err)
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+				}
+			}
+		})
+	}
 	for _, poll := range s.pollers {
 		wg.Go(func() { poll(ctx) })
 	}
