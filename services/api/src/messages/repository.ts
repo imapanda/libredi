@@ -153,6 +153,24 @@ export interface StoredIssue {
   readonly offset: number;
 }
 
+/**
+ * A mapping version, by its id in api.mapping_versions, with the mapping it is a version of, the
+ * mapping's name and the version's number (#452).
+ */
+export interface MappingVersionRef {
+  readonly versionId: string;
+  readonly mappingId: string;
+  readonly name: string;
+  readonly version: number;
+}
+
+/** The flow and the mapping versions that mapped a message: its last move to `mapped`. */
+export interface Processing {
+  readonly flow: { readonly id: string; readonly name: string | null } | null;
+  readonly mappings: readonly MappingVersionRef[];
+  readonly at: Date;
+}
+
 export interface StoredTransition {
   readonly from: MessageState;
   readonly to: MessageState;
@@ -161,6 +179,10 @@ export interface StoredTransition {
   readonly flowId: string | null;
   /** The mapping versions the move ran with, as the worker named them (`orders-in@3`). */
   readonly mappingVersions: readonly string[];
+  /** Those versions, named, when they are versions of api.mapping_versions. */
+  readonly mappings?: readonly MappingVersionRef[];
+  /** The name of the flow, when it still exists. */
+  readonly flowName?: string | null;
   /** For a move to `failed`: why, as it was then (a later move clears the message's error). */
   readonly error: { readonly code: string; readonly message: string } | null;
 }
@@ -183,6 +205,8 @@ export interface StoredDocument {
 export interface StoredOutput {
   readonly version: number;
   readonly createdAt: Date;
+  /** The mapping versions that made it. */
+  readonly mappings?: readonly MappingVersionRef[];
   readonly files: readonly {
     readonly fileName: string;
     readonly sha256: string;
@@ -207,6 +231,28 @@ export interface MessageHistory {
   readonly outputs: readonly StoredOutput[];
   /** The messages that replay this one, newest first. */
   readonly replays: readonly Pick<StoredMessage, "id" | "state" | "receivedAt">[];
+  /**
+   * A replay: the mapping versions it was given when it was replayed, which it runs instead of
+   * those of its flow. Absent (null) for a message that is not a replay.
+   */
+  readonly replayedWith?: readonly MappingVersionRef[] | null;
+  /**
+   * The flow and versions of the last move to `mapped`, when the repository read it on its own:
+   * the moves of a long history are cut at {@link HISTORY_LIMITS}, and that move may be past the
+   * cut. Otherwise it comes from `transitions`.
+   */
+  readonly processedWith?: Processing | null;
+}
+
+/** The flow and the mapping versions of the last move to `mapped` of a history; null before. */
+export function processingOf(transitions: readonly StoredTransition[]): Processing | null {
+  const mapped = transitions.findLast((transition) => transition.to === "mapped");
+  if (mapped === undefined) return null;
+  return {
+    flow: mapped.flowId === null ? null : { id: mapped.flowId, name: mapped.flowName ?? null },
+    mappings: mapped.mappings ?? [],
+    at: mapped.at,
+  };
 }
 
 /** The most a history holds: a message with more is one to look at in the database. */
@@ -342,7 +388,8 @@ export class MemoryMessageRepository implements MessageRepository {
   }
 
   async history(id: string): Promise<MessageHistory | undefined> {
-    if (!this.#messages.has(id)) return undefined;
+    const message = this.#messages.get(id);
+    if (message === undefined) return undefined;
     const recorded = this.#histories.get(id) ?? {};
     const transitions = recorded.transitions ?? [];
     return {
@@ -356,6 +403,7 @@ export class MemoryMessageRepository implements MessageRepository {
         .sort((a, b) => (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
         .slice(0, HISTORY_LIMITS.replays)
         .map(({ id, state, receivedAt }) => ({ id, state, receivedAt })),
+      replayedWith: message.replayOf === null ? null : (recorded.replayedWith ?? []),
     };
   }
 }
