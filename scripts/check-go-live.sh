@@ -1,0 +1,339 @@
+#!/bin/sh
+# Before real partner traffic reaches an installation: what a command can check of the go-live
+# checklist (docs/go-live-checklist.md), on the machine itself. It runs scripts/check-stack.sh,
+# then checks HTTPS on the domain of .env, the keys (the master keys set, no age private key on
+# the machine, the newest backup encrypted and signed), the backups and their check, the alerts
+# (their settings, an alert delivered), the partners' identifiers, the flows of production and the
+# intake of the connectors, the SFTP gateway's users (keys only, a session limit), retention, and
+# the first admin token. What only a person can confirm is listed at the end.
+#
+#   scripts/check-go-live.sh [--backups <folder>] [--metrics <folder>]
+#
+# --backups  the folder of the backups of scripts/backup.sh: the newest one must be recent,
+#            encrypted and signed.
+# --metrics  the folder the scripts write their figures to (backup.sh, verify-backup.sh
+#            --metrics); default LIBREDI_METRICS_PATH (of .env), or ./data/metrics.
+#
+# Exits 0 when no check found a problem (the items to confirm by hand remain), 1 otherwise, 2 on
+# a wrong option. It changes nothing (its queries are read-only), and prints names and counts:
+# never a secret, nor a document value.
+set -eu
+
+repo=$(cd "$(dirname "$0")/.." && pwd)
+backups=""
+metrics=""
+
+usage() {
+  echo "Usage: scripts/check-go-live.sh [--backups <folder>] [--metrics <folder>]" >&2
+  exit 2
+}
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --backups) [ $# -ge 2 ] || usage; backups=$2; shift 2 ;;
+    --metrics) [ $# -ge 2 ] || usage; metrics=$2; shift 2 ;;
+    -h | --help) usage ;;
+    *) echo "check-go-live: unknown argument $1" >&2; usage ;;
+  esac
+done
+[ -z "$backups" ] || [ -d "$backups" ] || { echo "check-go-live: no folder $backups" >&2; exit 2; }
+[ -z "$metrics" ] || [ -d "$metrics" ] || { echo "check-go-live: no folder $metrics" >&2; exit 2; }
+command -v docker >/dev/null 2>&1 || { echo "check-go-live: docker is needed" >&2; exit 2; }
+command -v jq >/dev/null 2>&1 || { echo "check-go-live: jq is needed" >&2; exit 2; }
+
+cd "$repo"
+problems=0
+by_hand=""
+section() { printf '\n%s\n' "$*"; }
+ok() { printf '  ok       %s\n' "$*"; }
+note() { printf '  note     %s\n' "$*"; }
+problem() {
+  problems=$((problems + 1))
+  printf '  PROBLEM  %s\n' "$*"
+}
+# What only a person can confirm, listed at the end.
+confirm() {
+  by_hand="$by_hand
+  [ ] $*"
+}
+# A setting of .env: the last line that sets it, without quotes.
+setting() {
+  sed -n "s/^$1=//p" .env 2>/dev/null | tail -n 1 | sed -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'\$/\\1/"
+}
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+now=$(date +%s)
+config=$(setting LIBREDI_CONFIG_PATH)
+config=${config:-./config}
+
+# Every call to Docker or PostgreSQL has a time limit, as in check-stack.sh.
+limit=${CHECK_STACK_TIMEOUT:-20}
+compose() { timeout "$limit" docker compose "$@"; }
+# A read-only query of a database of the stack's PostgreSQL (libredi by default), on its input.
+query() {
+  compose exec -T -e PGOPTIONS="-c default_transaction_read_only=on" postgres \
+    psql --username=libredi --dbname="${1:-libredi}" --set=ON_ERROR_STOP=1 --quiet --tuples-only \
+    --no-align --field-separator='|' 2>/dev/null
+}
+services=$(compose config --services 2>/dev/null || true)
+database=""
+compose exec -T postgres pg_isready --username=libredi --dbname=libredi >/dev/null 2>&1 && database=1
+
+echo "Go-live checks of $repo (docs/go-live-checklist.md)"
+
+# 1. The stack: scripts/check-stack.sh, whose problems are problems here too.
+section "1. The stack (scripts/check-stack.sh)"
+set --
+[ -z "$backups" ] || set -- --backups "$backups"
+[ -z "$metrics" ] || set -- "$@" --metrics "$metrics"
+status=0
+"${CHECK_STACK:-$repo/scripts/check-stack.sh}" "$@" >"$work/stack" 2>&1 || status=$?
+sed 's/^/  /' "$work/stack"
+if [ "$status" -eq 0 ]; then ok "check-stack.sh: nothing needs a person"; else
+  problem "check-stack.sh found what needs a person (above)"
+fi
+
+# 2. The address: the domain of .env answers over HTTPS with a certificate curl trusts, sends
+# HSTS, and sends HTTP to HTTPS.
+section "2. DNS and HTTPS"
+domain=$(setting LIBREDI_DOMAIN)
+if [ -z "$domain" ]; then
+  note "no LIBREDI_DOMAIN in .env (install.sh --domain): the stack is published by a front of your own"
+  confirm "HTTPS of your own front: a valid certificate, HTTP sent to HTTPS, HSTS (docs/operations.md#before-exposing-the-stack)"
+else
+  if command -v getent >/dev/null 2>&1; then
+    if address=$(getent hosts "$domain" | awk '{ print $1; exit }') && [ -n "$address" ]; then
+      ok "$domain resolves to $address"
+    else
+      problem "$domain does not resolve: its DNS record (docs/install.md#dns-and-https)"
+    fi
+  fi
+  code=$(curl --silent --show-error --max-time 15 --output /dev/null --dump-header "$work/headers" \
+    --write-out '%{http_code}' "https://$domain/api/healthz" 2>"$work/curl") || code=""
+  if [ "$code" = 200 ]; then
+    ok "https://$domain answers, with a certificate this machine trusts"
+    if grep -qi '^strict-transport-security:.*max-age=[1-9]' "$work/headers"; then
+      ok "HSTS is sent"
+    else
+      problem "https://$domain sends no HSTS (LIBREDI_HSTS_MAX_AGE, docs/operations.md#before-exposing-the-stack)"
+    fi
+  else
+    problem "https://$domain/api/healthz: $(tr '\n' ' ' <"$work/curl" | cut -c1-160)${code:+ (HTTP $code)}"
+  fi
+  plain=$(curl --silent --max-time 15 --output /dev/null --write-out '%{http_code}' "http://$domain/" 2>/dev/null) || plain=""
+  case "$plain" in
+    301 | 308) ok "http://$domain is sent to HTTPS" ;;
+    *) problem "http://$domain answers ${plain:-nothing}, not a redirect to HTTPS: port 80 open, for Let's Encrypt too" ;;
+  esac
+fi
+
+# 3. The keys: those that open the secrets and the backups are kept apart from the machine.
+section "3. Keys kept apart"
+if [ -n "$(setting LIBREDI_MASTER_KEYS)" ]; then
+  ok "LIBREDI_MASTER_KEYS is set in .env (the endpoints' secrets are sealed with it)"
+else
+  problem "no LIBREDI_MASTER_KEYS in .env: scripts/init-env.sh adds one (docs/operations.md#the-master-key-of-the-secrets)"
+fi
+confirm "a copy of LIBREDI_MASTER_KEYS (.env), kept apart from this machine and from its backups (docs/operations.md#the-master-key-of-the-secrets)"
+# An age private key on the machine opens every backup: it belongs in a password manager. Only
+# names of small files are read; never what they hold.
+{
+  find "$repo" -xdev \( -path "$repo/data" -o -path "$repo/.git" -o -path "$repo/node_modules" \
+    -o -path "$repo/backups" \) -prune -o -type f -size -64k -print 2>/dev/null
+  find /etc/libredi -xdev -type f -size -64k -print 2>/dev/null
+  [ -z "$backups" ] || find "$backups" -maxdepth 2 -type f -size -64k -print 2>/dev/null
+} | while IFS= read -r file; do
+  grep -lE 'AGE-SECRET-KEY-1[02-9ACDEFGHJKLMNPQRSTUVWXYZ]{58}' "$file" 2>/dev/null || true
+done >"$work/age-keys"
+if [ -s "$work/age-keys" ]; then
+  while IFS= read -r file; do
+    problem "$file holds an age private key, which opens every backup: move it off this machine (docs/backup.md#the-keys)"
+  done <"$work/age-keys"
+else
+  ok "no age private key in $repo, /etc/libredi${backups:+ or $backups}"
+fi
+if [ -n "$backups" ]; then
+  newest=$(find "$backups" -mindepth 2 -maxdepth 2 -name backup.txt 2>/dev/null | while IFS= read -r file; do
+    printf '%s %s\n' "$(sed -n 's/^created: //p' "$file")" "$file"
+  done | sort | tail -n 1 | cut -d' ' -f2-)
+  if [ -z "$newest" ]; then
+    problem "no backup in $backups (docs/backup.md#back-up)"
+  else
+    name=$(basename "$(dirname "$newest")")
+    if grep -q '^encryption: none' "$newest"; then
+      problem "the newest backup, $name, is not encrypted (--plaintext): give backup.sh --recipients (docs/backup.md#the-keys)"
+    elif grep -q '^signed by: nobody' "$newest" || ! grep -q '^signed by: ' "$newest"; then
+      problem "the newest backup, $name, is not signed: give backup.sh --sign-key (docs/backup.md#the-keys)"
+    else
+      keys=$(awk '/^encryption: age/ { on = 1; next } on && /^[[:space:]]+age1/ { n++ } on && !/^[[:space:]]/ { on = 0 } END { print n + 0 }' "$newest")
+      ok "the newest backup, $name, is encrypted to $keys public keys, and signed"
+    fi
+  fi
+else
+  note "give --backups <folder> to check that the newest backup is encrypted and signed"
+fi
+confirm "the age private key of the backups in a password manager and on paper, never on this machine, with backup-signing.key.pub beside it (docs/backup.md#the-keys)"
+
+# 4. The backups: scheduled, and one of them restored as a check.
+section "4. Backups"
+if crontab -l 2>/dev/null | grep -v '^[[:space:]]*#' | grep -q 'backup\.sh'; then
+  ok "the crontab of $(id -un) runs scripts/backup.sh"
+else
+  note "no backup.sh in the crontab of $(id -un): if another user or scheduler runs it, section 1 says when it last did (docs/backup.md#schedule)"
+fi
+if [ -z "$metrics" ]; then
+  metrics=${LIBREDI_METRICS_PATH:-$(setting LIBREDI_METRICS_PATH)}
+  metrics=${metrics:-./data/metrics}
+fi
+verified=$(cat "$metrics"/*.prom 2>/dev/null |
+  sed -n 's/^libredi_backup_last_verified_timestamp_seconds \([0-9][0-9]*\)\(\.[0-9]*\)\{0,1\}$/\1/p' | head -n 1)
+if [ -n "$verified" ] && [ $((now - verified)) -le $((8 * 24 * 3600)) ]; then
+  ok "a backup was restored and checked within 8 days (verify-backup.sh --metrics)"
+else
+  confirm "a backup of this machine restored as a check with scripts/verify-backup.sh, where the private key is, and its weekly check scheduled (docs/backup.md#verify)"
+fi
+
+# 5. The alerts: settings for production, and an alert delivered.
+section "5. Alerts"
+alerts="$config/alerts/alerts.json"
+if [ ! -f "$alerts" ]; then
+  problem "no $alerts: nobody is told of a failed message (docs/operations.md#alerts)"
+elif ! channels=$(jq -e '.environments.production.channels | length' "$alerts" 2>/dev/null) || [ "$channels" -eq 0 ]; then
+  problem "$alerts has no channel for production (docs/operations.md#alerts)"
+elif grep -q 'example\.\(org\|com\)' "$alerts"; then
+  problem "$alerts still sends to the example's addresses (example.org)"
+else
+  ok "the alerts of production go to $channels channels ($alerts)"
+fi
+if [ -n "$database" ] && sends=$(echo "SELECT count(*) FILTER (WHERE status = 'sent'), coalesce(to_char(max(at) FILTER (WHERE status = 'sent'), 'YYYY-MM-DD'), ''), count(*) FILTER (WHERE status = 'failed') FROM worker.alert_sends" | query); then
+  sent=$(printf '%s' "$sends" | cut -d'|' -f1)
+  last=$(printf '%s' "$sends" | cut -d'|' -f2)
+  failed=$(printf '%s' "$sends" | cut -d'|' -f3)
+  [ "${failed:-0}" -eq 0 ] || problem "$failed alerts were not delivered: the endpoints of their channels (docs/operations.md#alerts)"
+  if [ "${sent:-0}" -gt 0 ]; then
+    ok "$sent alerts were delivered, the last on $last"
+  else
+    confirm "one alert sent end to end and received, on each channel (docs/go-live-checklist.md#5-alerts)"
+  fi
+else
+  problem "cannot read the alerts sent (worker.alert_sends)"
+fi
+if printf '%s\n' "$services" | grep -qx alertmanager; then
+  confirm "a test alert of Alertmanager received by each of its receivers, and the heartbeat seen from outside"
+fi
+
+# 6. Partners and flows: identifiers (SENDER_NOT_PARTNER), flows in production, the intake.
+section "6. Partners and flows"
+if [ -z "$database" ]; then
+  problem "PostgreSQL does not answer: partners and flows are not checked"
+else
+  if rows=$(query <scripts/upgrade-checks/senders.sql); then
+    printf '%s\n' "$rows" | while IFS='|' read -r environment partner what detail; do
+      [ -n "$environment" ] || continue
+      if [ "$environment" = production ]; then
+        printf '  PROBLEM  %s\n' "production, $partner: $what: $detail"
+      else
+        printf '  note     %s\n' "$environment, $partner: $what: $detail"
+      fi
+    done
+    found=$(printf '%s\n' "$rows" | grep -c '^production|' || true)
+    problems=$((problems + found))
+    [ -n "$rows" ] || ok "every partner has its identifiers, and every sender of the last 90 days is one of them"
+  else
+    problem "cannot run scripts/upgrade-checks/senders.sql"
+  fi
+  if flows=$(echo "SELECT count(*) FILTER (WHERE f.enabled), count(*) FROM api.flows f JOIN api.environments e ON e.id = f.environment_id WHERE e.key = 'production'" | query); then
+    enabled=${flows%%|*}
+    if [ "${enabled:-0}" -gt 0 ]; then
+      ok "$enabled flows are enabled in production"
+    else
+      problem "no flow is enabled in production: import it into test, then promote it (docs/partner-onboarding.md)"
+    fi
+  else
+    problem "cannot read the flows (api.flows)"
+  fi
+  if tokens=$(echo "SELECT name, to_char(expires_at, 'YYYY-MM-DD') FROM api.tokens WHERE revoked_at IS NULL AND NOT bootstrap AND expires_at > now() AND expires_at < now() + interval '30 days' ORDER BY expires_at" | query); then
+    printf '%s\n' "$tokens" | while IFS='|' read -r token expires; do
+      [ -z "$token" ] || printf '  note     %s\n' "the token \"$token\" expires on $expires: rotate it before (docs/operations.md#api-tokens)"
+    done
+  fi
+fi
+connectors="$config/connectors/connectors.json"
+if [ -f "$connectors" ]; then
+  intake=$(jq -r '.intake.environment // empty' "$connectors" 2>/dev/null || true)
+  case "$intake" in
+    production) ok "the connectors record what they take in production ($connectors)" ;;
+    "") note "no intake in $connectors: the connectors take nothing in" ;;
+    *) problem "the connectors record what they take in $intake, not production (intake.environment of $connectors)" ;;
+  esac
+else
+  note "no $connectors: the connectors run no endpoint"
+fi
+
+# 7. The SFTP gateway, when the stack runs it: keys only, limits, its admin API kept local.
+section "7. SFTP gateway"
+if ! printf '%s\n' "$services" | grep -qx sftp-gateway; then
+  note "no SFTP gateway in this stack"
+elif [ -z "$database" ]; then
+  problem "PostgreSQL does not answer: the gateway's users are not checked"
+elif users=$(query sftpgo <<'SQL'
+SELECT username, (coalesce(password, '') <> '')::int,
+  CASE WHEN jsonb_typeof(k) = 'array' THEN jsonb_array_length(k) ELSE 0 END, max_sessions,
+  CASE WHEN jsonb_typeof(f -> 'allowed_ip') = 'array' THEN jsonb_array_length(f -> 'allowed_ip') ELSE 0 END
+FROM (SELECT username, password, max_sessions, nullif(public_keys::text, '')::jsonb AS k,
+  nullif(filters::text, '')::jsonb AS f FROM users WHERE status = 1) AS u
+ORDER BY username
+SQL
+); then
+  printf '%s\n' "$users" | while IFS='|' read -r user password keys sessions allowed; do
+    [ -n "$user" ] || continue
+    [ "$password" -eq 0 ] || printf '  PROBLEM  %s\n' "$user can log in with a password: keys only (docs/install.md#first-partner-over-sftp)"
+    [ "$keys" -gt 0 ] || [ "$password" -eq 1 ] || printf '  note     %s\n' "$user has no public key: it cannot log in"
+    [ "$sessions" -gt 0 ] || printf '  PROBLEM  %s\n' "$user has no session limit: set its max_sessions (docs/install.md#first-partner-over-sftp)"
+    [ "$allowed" -gt 0 ] || printf '  note     %s\n' "$user may connect from any address: its filters.allowed_ip, when the partner's are known"
+  done
+  bad=$(printf '%s\n' "$users" | awk -F'|' '$1 != "" { n += ($2 != 0) + ($4 == 0) } END { print n + 0 }')
+  problems=$((problems + bad))
+  count=$(printf '%s\n' "$users" | grep -c . || true)
+  [ "$bad" -gt 0 ] || ok "$count active users log in with keys only, each with a session limit"
+  admin=$(compose port sftp-gateway 8080 2>/dev/null || true)
+  case "$admin" in
+    "" | 127.0.0.1:* | "[::1]":*) ok "the gateway's admin API is not published beyond this machine" ;;
+    *) problem "the gateway's admin API is published on $admin: keep it on 127.0.0.1 (docs/install.md#first-partner-over-sftp)" ;;
+  esac
+  confirm "the SFTP port open to the partners' addresses only, in the cloud's firewall, and the host key's fingerprint given to each partner (docs/install.md#first-partner-over-sftp)"
+else
+  problem "cannot read the gateway's users (database sftpgo)"
+fi
+
+# 8. Retention: what Libredi keeps, and for how long, is a decision of the business.
+section "8. Retention"
+retention=$(setting LIBREDI_RETENTION_APPLY)
+if [ -n "$retention" ]; then
+  ok "LIBREDI_RETENTION_APPLY=$retention is set in .env"
+else
+  note "no retention setting in .env: Libredi keeps every message and file (docs/operations.md#what-is-kept-and-for-how-long)"
+fi
+confirm "what Libredi keeps, and for how long, agreed with the business (docs/operations.md#what-is-kept-and-for-how-long)"
+
+# 9. Upgrades and the first admin token.
+section "9. Upgrades and access"
+if [ -f .libredi-install ]; then
+  ok "installed with install.sh: $(sed -n 's/^version=//p' .libredi-install), $(sed -n 's/^state=//p' .libredi-install)"
+else
+  note "not installed with install.sh: upgrades follow docs/upgrades.md"
+fi
+confirm "an upgrade from the previous release tried on a copy of this machine, with its backup and its way back (docs/install.md#upgrades)"
+if [ -f first-admin-token ]; then
+  note "first-admin-token still holds an admin token: keep it in a password manager, then remove the file (docs/operations.md#api-tokens)"
+fi
+
+if [ -n "$by_hand" ]; then
+  section "To confirm by hand"
+  printf '%s\n' "$by_hand" | sed 1d
+fi
+echo
+if [ "$problems" -gt 0 ]; then
+  echo "$problems problems to fix before real traffic"
+  exit 1
+fi
+echo "OK: no problem found; confirm the items above by hand before real traffic"
