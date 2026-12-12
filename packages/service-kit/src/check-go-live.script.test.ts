@@ -90,11 +90,24 @@ const READY: Record<string, string> = {
     published("sftp-gateway", "0.0.0.0", 2022, 2022),
     JSON.stringify({ Service: "api", Publishers: [] }),
   ].join("\n"),
-  // user | password | keys | max_sessions | allowed addresses
-  STUB_SFTP_USERS: "retail|0|1|2|1\nwholesale|0|2|4|0\n",
+  // user | password | keys | max_sessions | allowed addresses | the sweeper may act as it
+  STUB_SFTP_USERS: "retail|0|1|2|1|1\nwholesale|0|2|4|0|1\n",
 };
 // An age private key of the right shape, made here so that no file of the repository holds one.
 const AGE_KEY = `AGE-SECRET-${"KEY-1"}${"Q".repeat(58)}`;
+
+/** The connectors of an installation ready to go live: production intake, the gateway swept. */
+const CONNECTORS = {
+  intake: { url: "http://api:8080", environment: "production" },
+  sftpGateway: {
+    partners: { retail: "7", wholesale: "8" },
+    sweep: {
+      url: "http://sftp-gateway:8080",
+      apiKey: { file: "/etc/libredi/secrets/sftpgo-api-key" },
+    },
+  },
+  endpoints: [],
+};
 
 /** A fresh installation folder, ready to go live, which a test then changes. */
 function layout() {
@@ -135,13 +148,9 @@ function layout() {
       },
     }),
   );
-  writeFileSync(
-    join(install, "config/connectors/connectors.json"),
-    JSON.stringify({
-      intake: { url: "http://api:8080", environment: "production" },
-      endpoints: [],
-    }),
-  );
+  writeFileSync(join(install, "config/connectors/connectors.json"), JSON.stringify(CONNECTORS));
+  mkdirSync(join(install, "config/secrets"), { recursive: true });
+  writeFileSync(join(install, "config/secrets/sftpgo-api-key"), "key-of-the-test\n");
   writeFileSync(
     join(install, "data/metrics/libredi_backup_verify.prom"),
     `libredi_backup_last_verified_timestamp_seconds ${now - 86400}\n`,
@@ -221,6 +230,9 @@ describe("scripts/check-go-live.sh", () => {
     ]);
     expect(run.out).toContain("To confirm by hand");
     expect(run.out).toContain("[ ] a copy of LIBREDI_MASTER_KEYS (.env), kept apart");
+    expect(run.out).toContain(
+      "ok       the sweeper sends again what a failed hook left in in/, for 2 users",
+    );
     expect(run.out).toContain("[ ] one alert sent end to end and received, on each channel");
     expect(run.out).toContain("[ ] an upgrade from the previous release tried on a copy");
     expect(run.out).toMatch(
@@ -252,7 +264,7 @@ describe("scripts/check-go-live.sh", () => {
       "https://edi.pilot.invalid/api/healthz: curl: (60) SSL certificate problem:[2J self-signed certificate",
       "http://edi.pilot.invalid answers 200, not a redirect to HTTPS: port 80 open, for Let's Encrypt too",
       "api is published on port 8080 of every address: Docker passes the host's firewall; bind it to 127.0.0.1 (docs/operations.md#before-exposing-the-stack)",
-      "no LIBREDI_MASTER_KEYS in .env: scripts/init-env.sh adds one (docs/operations.md#the-master-key-of-the-secrets)",
+      "no key for the endpoints' secrets in .env: scripts/init-env.sh adds it (docs/operations.md)",
       ".env, which holds the passwords and the master keys, is readable by others (mode 644): chmod 600 .env",
       `${backups}/libredi.key holds an age private key, which opens every backup: move it off this machine (docs/backup.md#the-keys)`,
       `${install}/libredi-backup.key holds an age private key, which opens every backup: move it off this machine (docs/backup.md#the-keys)`,
@@ -321,7 +333,7 @@ describe("scripts/check-go-live.sh", () => {
     );
     writeFileSync(
       join(install, "config/connectors/connectors.json"),
-      JSON.stringify({ intake: { environment: "test" } }),
+      JSON.stringify({ ...CONNECTORS, intake: { environment: "test" } }),
     );
     const run = check({
       STUB_ALERTS: "0||2",
@@ -372,7 +384,7 @@ describe("scripts/check-go-live.sh", () => {
     });
     const run = check(
       {
-        STUB_SFTP_USERS: "retail|0|1|2|1\nwholesale|1|0|0|0\nnobody|0|0|1|0\n",
+        STUB_SFTP_USERS: "retail|0|1|2|1|1\nwholesale|1|0|0|0|1\nnobody|0|0|1|0|0\n",
         STUB_ADMIN_PORT: "0.0.0.0:8090",
       },
       [],
@@ -420,6 +432,57 @@ describe("scripts/check-go-live.sh", () => {
       "note     PostgreSQL does not answer (section 1): the gateway's users",
     );
     expect(run.status).toBe(1);
+  });
+
+  it("names what is wrong with the sweeper of the gateway", () => {
+    const { sweep: _, ...noSweep } = CONNECTORS.sftpGateway;
+    writeFileSync(
+      join(install, "config/connectors/connectors.json"),
+      JSON.stringify({ ...CONNECTORS, sftpGateway: noSweep }),
+    );
+    expect(problems(check().out)).toEqual([
+      "no sweeper (sftpGateway.sweep of ./config/connectors/connectors.json): a file whose hook call failed stays in in/ unseen (docs/sftp-gateway.md#files-left-in-in)",
+    ]);
+
+    writeFileSync(join(install, "config/connectors/connectors.json"), JSON.stringify(CONNECTORS));
+    rmSync(join(install, "config/secrets/sftpgo-api-key"));
+    const run = check({ STUB_SFTP_USERS: "retail|0|1|2|1|1\nwholesale|0|1|2|1|0\n" });
+    expect(problems(run.out)).toEqual([
+      "the sweeper's API key /etc/libredi/secrets/sftpgo-api-key is not in ./config/secrets: create it (docs/sftp-gateway.md#files-left-in-in)",
+      "wholesale does not let the sweeper act as it (filters.allow_api_key_auth): its files left in in/ are never sent again",
+    ]);
+    expect(run.out).toContain(
+      "ok       the sweeper sends again what a failed hook left in in/, for 1 users",
+    );
+
+    const gone = check({ STUB_SFTP_USERS: "retail|0|1|2|1|1\n" });
+    expect(gone.out).toContain(
+      "note     the sweeper looks at wholesale, which is no active user of the gateway",
+    );
+  });
+
+  it("checks the seal key pair of the secrets, and notes flow folders left in .env", () => {
+    writeFileSync(
+      join(install, ".env"),
+      "LIBREDI_SEAL_PUBLIC_KEY=pub\nLIBREDI_SEAL_PRIVATE_KEYS=2030-12:Zq7sealvalue\nLIBREDI_MASTER_KEYS=old\nLIBREDI_FLOW_FOLDERS=orders\n",
+    );
+    let run = check({}, []);
+    expect(problems(run.out)).toEqual([]);
+    expect(run.out).toContain(
+      "ok       the seal key pair of the endpoints' secrets is set in .env",
+    );
+    expect(run.out).toContain("note     LIBREDI_MASTER_KEYS is still in .env");
+    expect(run.out).toContain("[ ] a copy of LIBREDI_SEAL_PRIVATE_KEYS (.env)");
+    expect(run.out).toContain(
+      "note     LIBREDI_FLOW_FOLDERS is in .env, and the worker no longer reads it",
+    );
+    expect(run.out).not.toContain("Zq7sealvalue");
+
+    writeFileSync(join(install, ".env"), "LIBREDI_SEAL_PUBLIC_KEY=pub\n");
+    run = check({}, []);
+    expect(problems(run.out)).toEqual([
+      "only half of the seal key pair is in .env (LIBREDI_SEAL_PUBLIC_KEY and LIBREDI_SEAL_PRIVATE_KEYS): scripts/init-env.sh adds it (docs/operations.md)",
+    ]);
   });
 
   it("checks no gateway when the stack has none, and stops on a wrong option", () => {

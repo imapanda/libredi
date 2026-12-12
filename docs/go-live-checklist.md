@@ -22,11 +22,11 @@ go-live is written ([below](#the-record-of-the-go-live)).
 | --- | --- | --- | --- |
 | 1 | [The stack](#1-the-stack) | `check-stack.sh`: services, database, queues, messages, scheduler, alerts that fire, backups | |
 | 2 | [DNS, HTTPS and published ports](#2-dns-https-and-published-ports) | The domain of `.env` resolves, answers over HTTPS with a trusted certificate, sends HSTS, sends HTTP to HTTPS; no other port published on every address | A front of your own, without `--domain`; the cloud's firewall |
-| 3 | [Keys kept apart](#3-keys-kept-apart) | `LIBREDI_MASTER_KEYS` set; `.env` readable by its owner only; no age private key in the installation, `/etc/libredi`, your home folder or the backups; the newest backup encrypted and signed | Where the master keys, the age private key and the signing key's public half are kept |
+| 3 | [Keys kept apart](#3-keys-kept-apart) | The keys of the endpoints' secrets set (the seal key pair, or `LIBREDI_MASTER_KEYS` before it); `.env` readable by its owner only; no age private key in the installation, `/etc/libredi`, your home folder or the backups; the newest backup encrypted and signed | Where the master keys, the age private key and the signing key's public half are kept |
 | 4 | [Backups](#4-backups) | A backup within 26 hours, scheduled; one restored as a check within 8 days, when its figure is on the machine | A restore checked where the private key is |
 | 5 | [Alerts](#5-alerts) | Channels for production, not the example's; alerts delivered; none that failed in 7 days | One alert received on each channel |
-| 6 | [Partners, flows and tokens](#6-partners-flows-and-tokens) | Every partner's identifiers (`SENDER_NOT_PARTNER`); flows enabled in production; the connectors' intake in production; tokens that expire within 30 days, long-lived admin tokens, the first admin token still active | |
-| 7 | [SFTP gateway](#7-sftp-gateway) | Each user: keys only, a session limit; the admin API on the machine only, and closed | Host key fingerprints given |
+| 6 | [Partners, flows and tokens](#6-partners-flows-and-tokens) | Every partner's identifiers (`SENDER_NOT_PARTNER`); flows enabled in production; no flow folders left in `.env`; the connectors' intake in production; tokens that expire within 30 days, long-lived admin tokens, the first admin token still active | |
+| 7 | [SFTP gateway](#7-sftp-gateway) | Each user: keys only, a session limit; the sweeper set, with its key, and each user it looks at allowing it; the admin API on the machine only, and closed | Host key fingerprints given |
 | 8 | [Retention](#8-retention) | `LIBREDI_RETENTION_APPLY` of `.env`, when set | What is kept, and for how long, agreed |
 | 9 | [Upgrades and access](#9-upgrades-and-access) | Installed with `install.sh`; token files the install left (`first-admin-token`, `.auth`, `.sftpgo-auth`) | An upgrade from the previous release tried on a copy |
 
@@ -65,11 +65,13 @@ Three keys must survive the loss of the machine, and the first two must not be o
 
 | Key | Where it lives | Without it |
 | --- | --- | --- |
-| The **master keys** of the endpoints' secrets, `LIBREDI_MASTER_KEYS` of `.env` | `.env`, and a copy apart from the machine and from its backups (a password manager) | The stored passwords, keys and webhook secrets of the endpoints cannot be opened: enter them all again ([master key](operations.md#the-master-key-of-the-secrets)) |
+| The **keys of the endpoints' secrets**: the private keys of the seal key pair, `LIBREDI_SEAL_PRIVATE_KEYS` of `.env` (the master keys `LIBREDI_MASTER_KEYS` in a release before it) | `.env`, and a copy apart from the machine and from its backups (a password manager) | The stored passwords, keys and webhook secrets of the endpoints cannot be opened: enter them all again ([operations](operations.md)) |
 | The **age private key** of the backups | Never on the machine: a password manager, and on paper in a safe | No backup can be restored ([the keys](backup.md#the-keys)) |
 | The **signing key** of the backups, `backup-signing.key` | On the machine; its public half, `backup-signing.key.pub`, beside the age private key | A restore cannot tell a backup of yours from a forged one |
 
-The command checks that `LIBREDI_MASTER_KEYS` is set, that `.env` is readable by its owner only
+The command checks that the keys of the secrets are set (both halves of the seal key pair, or
+`LIBREDI_MASTER_KEYS`; a `LIBREDI_MASTER_KEYS` left beside the pair is a note, to destroy once
+every secret is stored again), that `.env` is readable by its owner only
 (mode 600), that no small file of the installation, of `/etc/libredi`, of your home folder (three
 levels down) or of the backups folder holds an age private key (it names the file, never what it
 holds), and, with `--backups`, that the newest backup is encrypted (`--recipients`) and signed
@@ -122,9 +124,10 @@ for the heartbeat seen from outside.
   partner of production without identifiers, or a sender of the last 90 days that is none of them,
   is a problem; in test, a note.
 - **The flows of production**: the worker runs the flows that the api stores in production, which
-  reach it by promotion only ([partner onboarding](partner-onboarding.md)). Flows written as files
-  are imported first ([upgrades](upgrades.md)). The command counts the flows enabled in
-  production: none is a problem.
+  reach it by promotion only ([partner onboarding](partner-onboarding.md)). The worker no longer
+  reads flow folders: `LIBREDI_FLOW_FOLDERS` or `LIBREDI_FLOWS_DIR` left in `.env` is a note,
+  their flows to import first ([upgrades](upgrades.md#flows-from-files-to-the-database-452)).
+  The command counts the flows enabled in production: none is a problem.
 - **The intake of the connectors**: `intake.environment` of `config/connectors/connectors.json`
   must be `production`, or the partners' files are recorded in test, and never reach the ERP.
 - **Tokens** ([API tokens](operations.md#api-tokens)): one that expires within 30 days is a note
@@ -138,13 +141,19 @@ for the heartbeat seen from outside.
 When the stack runs the gateway (`install.sh --sftp`), the command reads its users (SFTPGo's
 database, read-only):
 
-- **Keys only**: a user that can log in with a password is a problem. The gateway has no
-  protection of its own against password guessing; partners log in with their public key
-  ([first partner over SFTP](install.md#first-partner-over-sftp)). A partner that truly cannot
-  stays a problem here: write the exception and its reason in the record of the go-live.
+- **Keys only**: a user that can log in with a password (one set, and not denied by
+  `filters.denied_login_methods`) is a problem: a password can be guessed, a key cannot; partners
+  log in with their public key ([first partner over SFTP](install.md#first-partner-over-sftp)). A
+  partner that truly cannot stays a problem here: write the exception and its reason in the
+  record of the go-live.
 - **A session limit**: `max_sessions` of each user (2 is enough for most partners); none is a
   problem. A user without `filters.allowed_ip` is a note: set the partner's addresses when it
   gives them.
+- **The sweeper** (`sftpGateway.sweep` of `connectors.json`) sends again a file that a failed
+  call of the upload hook left in `in/`; without it, such a file stays there unseen, while the
+  partner believes it delivered. Missing is a problem, as are its API key missing from
+  `config/secrets/` and a user it looks at that does not allow it (`filters.allow_api_key_auth`)
+  ([files left in in](sftp-gateway.md#files-left-in-in)).
 - **The admin API** stays on `127.0.0.1`: published elsewhere, it is a problem. Close it when
   you are done, as the install guide says: `SFTPGO_ADMIN_PASSWORD` still in `.env` is a note.
 

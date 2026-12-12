@@ -172,10 +172,23 @@ fi
 
 # 3. The keys: those that open the secrets and the backups are kept apart from the machine.
 section "3. Keys kept apart"
-if [ -n "$(setting LIBREDI_MASTER_KEYS)" ]; then
+# The keys of the endpoints' secrets: a seal key pair (the api seals to the public key, only the
+# connectors open), or, in a release before it, the master keys both held.
+if [ -n "$(setting LIBREDI_SEAL_PUBLIC_KEY)" ] || [ -n "$(setting LIBREDI_SEAL_PRIVATE_KEYS)" ]; then
+  secret_keys=LIBREDI_SEAL_PRIVATE_KEYS
+  if [ -n "$(setting LIBREDI_SEAL_PUBLIC_KEY)" ] && [ -n "$(setting LIBREDI_SEAL_PRIVATE_KEYS)" ]; then
+    ok "the seal key pair of the endpoints' secrets is set in .env (LIBREDI_SEAL_PUBLIC_KEY, LIBREDI_SEAL_PRIVATE_KEYS)"
+  else
+    problem "only half of the seal key pair is in .env (LIBREDI_SEAL_PUBLIC_KEY and LIBREDI_SEAL_PRIVATE_KEYS): scripts/init-env.sh adds it (docs/operations.md)"
+  fi
+  [ -z "$(setting LIBREDI_MASTER_KEYS)" ] ||
+    note "LIBREDI_MASTER_KEYS is still in .env: once every secret stored with it is stored again, destroy it (docs/operations.md)"
+elif [ -n "$(setting LIBREDI_MASTER_KEYS)" ]; then
+  secret_keys=LIBREDI_MASTER_KEYS
   ok "LIBREDI_MASTER_KEYS is set in .env (the endpoints' secrets are sealed with it)"
 else
-  problem "no LIBREDI_MASTER_KEYS in .env: scripts/init-env.sh adds one (docs/operations.md#the-master-key-of-the-secrets)"
+  secret_keys=LIBREDI_MASTER_KEYS
+  problem "no key for the endpoints' secrets in .env: scripts/init-env.sh adds it (docs/operations.md)"
 fi
 mode=$(stat -c %a .env 2>/dev/null || echo "")
 case "$mode" in
@@ -183,7 +196,7 @@ case "$mode" in
   *00) ok ".env is readable by its owner only" ;;
   *) problem ".env, which holds the passwords and the master keys, is readable by others (mode $mode): chmod 600 .env" ;;
 esac
-confirm "a copy of LIBREDI_MASTER_KEYS (.env), kept apart from this machine and from its backups (docs/operations.md#the-master-key-of-the-secrets)"
+confirm "a copy of $secret_keys (.env), kept apart from this machine and from its backups (docs/operations.md)"
 # An age private key on the machine opens every backup: it belongs in a password manager. Small
 # files only; their names are printed, never what they hold.
 {
@@ -327,6 +340,10 @@ SQL
     problem "cannot read the tokens (api.tokens)"
   fi
 fi
+for name in LIBREDI_FLOW_FOLDERS LIBREDI_FLOWS_DIR; do
+  [ -z "$(setting "$name")" ] ||
+    note "$name is in .env, and the worker no longer reads it: it runs the flows the api stores; import those folders, then remove the line (docs/upgrades.md#flows-from-files-to-the-database-452)"
+done
 connectors="$config/connectors/connectors.json"
 if [ ! -f "$connectors" ]; then
   note "no $connectors: the connectors run no endpoint"
@@ -352,13 +369,14 @@ SELECT username,
   (coalesce(password, '') <> '' AND NOT coalesce(f -> 'denied_login_methods' ? 'password', false))::int,
   CASE WHEN jsonb_typeof(k) = 'array' THEN jsonb_array_length(k) ELSE 0 END,
   coalesce(max_sessions, 0),
-  CASE WHEN jsonb_typeof(f -> 'allowed_ip') = 'array' THEN jsonb_array_length(f -> 'allowed_ip') ELSE 0 END
+  CASE WHEN jsonb_typeof(f -> 'allowed_ip') = 'array' THEN jsonb_array_length(f -> 'allowed_ip') ELSE 0 END,
+  (coalesce(f -> 'allow_api_key_auth', 'false'::jsonb) = 'true'::jsonb)::int
 FROM (SELECT username, password, max_sessions, nullif(public_keys::text, '')::jsonb AS k,
   nullif(filters::text, '')::jsonb AS f FROM users WHERE status = 1) AS u
 ORDER BY username
 SQL
 ); then
-  printf '%s\n' "$users" | while IFS='|' read -r user password keys sessions allowed; do
+  printf '%s\n' "$users" | while IFS='|' read -r user password keys sessions allowed _; do
     [ -n "$user" ] || continue
     [ "$password" -eq 0 ] || printf '  PROBLEM  %s\n' "$user can log in with a password: keys only (docs/install.md#first-partner-over-sftp)"
     [ "$keys" -gt 0 ] || [ "$password" -eq 1 ] || printf '  note     %s\n' "$user has no public key: it cannot log in"
@@ -380,6 +398,37 @@ SQL
   esac
   [ -z "$(setting SFTPGO_ADMIN_PASSWORD)" ] ||
     note "SFTPGO_ADMIN_PASSWORD is still in .env: close the gateway's admin when you are done (docs/install.md#first-partner-over-sftp)"
+  # The sweeper, which sends again what a failed hook call left in in/ (#421): its key, and each
+  # user it looks at allowing it.
+  gateway=""
+  [ ! -f "$connectors" ] || gateway=$(jq -c '.sftpGateway // empty' "$connectors" 2>/dev/null || true)
+  if [ -z "$gateway" ]; then
+    note "no sftpGateway in $connectors: the gateway's uploads reach nobody"
+  elif [ "$(printf '%s' "$gateway" | jq -r 'has("sweep")')" != true ]; then
+    problem "no sweeper (sftpGateway.sweep of $connectors): a file whose hook call failed stays in in/ unseen (docs/sftp-gateway.md#files-left-in-in)"
+  else
+    key=$(printf '%s' "$gateway" | jq -r '.sweep.apiKey.file // empty' | clean)
+    case "$key" in
+      /etc/libredi/secrets/*)
+        [ -s "$config/secrets/${key#/etc/libredi/secrets/}" ] ||
+          problem "the sweeper's API key $key is not in $config/secrets: create it (docs/sftp-gateway.md#files-left-in-in)" ;;
+    esac
+    printf '%s' "$gateway" | jq -r '((.partners // {}) | keys) + (.sweep.users // []) | unique | .[]' |
+      clean >"$work/swept"
+    swept=0
+    while IFS= read -r user; do
+      [ -n "$user" ] || continue
+      row=$(printf '%s\n' "$users" | awk -F'|' -v u="$user" '$1 == u' | head -n 1)
+      if [ -z "$row" ]; then
+        note "the sweeper looks at $user, which is no active user of the gateway"
+      elif [ "$(printf '%s' "$row" | cut -d'|' -f6)" != 1 ]; then
+        problem "$user does not let the sweeper act as it (filters.allow_api_key_auth): its files left in in/ are never sent again"
+      else
+        swept=$((swept + 1))
+      fi
+    done <"$work/swept"
+    [ "$swept" -eq 0 ] || ok "the sweeper sends again what a failed hook left in in/, for $swept users"
+  fi
   confirm "the fingerprint of the gateway's host key given to each partner (docs/install.md#first-partner-over-sftp)"
 else
   problem "cannot read the gateway's users (database sftpgo)"
