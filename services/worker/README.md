@@ -130,7 +130,7 @@ One job per step, on the `messages` queue of [`@libredi/queue`](../../packages/q
 
 | Job | From → to | Does |
 | --- | --- | --- |
-| `message.parse` | `received` → `parsed` → `validated` | Validates the file with the registries of its flow. An error of syntax or envelope fails it at `received`, an error of structure or data at `parsed`, a message of another type than the flow reads too. Each message of the file is read as a document ([`readMessage`](../../packages/edifact/README.md)) and archived |
+| `message.parse` | `received` → `parsed` → `validated` | Validates the file with the registries of its flow. An error of syntax or envelope fails it at `received`, an error of structure or data at `parsed`, a message of another type than the flow reads too. Each message of the file is read as a document ([`readMessage`](../../packages/edifact/README.md)) and archived, one message at a time. A file of more than 10,000 messages (`MOST_MESSAGES_PER_FILE`) fails at `received` with `TOO_MANY_MESSAGES` before it is validated, without a CONTRL; its interchanges and groups count too |
 | `message.map` | `validated` → `mapped` | Runs the mappings of the flow on each document through the translator, by archive reference. The transition records the flow and the mapping versions. A mapping that fails on the document fails the message; a translator that does not answer is retried |
 | `message.render` | `mapped` | Writes the ERP files with [`@libredi/erp-formats`](../../packages/erp-formats/README.md), archives them, records them on the message, and sends one `transport.deliver` job per file to the connectors (`connectors_deliver` queue, #311) |
 
@@ -211,10 +211,51 @@ will be answered take a number), archived as `<reference>.contrl.edi`, and sent 
 `transport.deliver` to the flow's `acknowledgements.endpoint`, in the transaction of the step. A
 flow without that endpoint sends none.
 
+A file is processed whole or not at all: one message of the lifecycle for the file, mapped,
+delivered and replayed whole. So the CONTRL says the same (#540): when the file fails at
+`message.parse` (a message with a syntax error, a message the flow does not read), every
+interchange of it is rejected, `UCI` action 4, and the `UCM`s name the messages at fault only. A
+message without fault is not accepted, since it will not reach the ERP: the partner sends the
+interchange again, corrected. Accepting the good messages of a file would need a message of the
+lifecycle per EDIFACT message. A message of another type than the flow reads gets its own `UCM`,
+rejected with 17 (no agreement); an interchange without a message is rejected with 32 (lower level
+empty, `EMPTY_INTERCHANGE`, #573).
+
+An accepting CONTRL means that the interchange passed the checks of `message.parse`: its syntax and
+structure against the flow's registries, and the type of its messages. What comes after (the
+mapping, the ERP format, the delivery) is not in it: a failure there is the operator's to fix and
+replay, and the partner is not told again.
+
 A CONTRL that does not come: the alert sweep (`api.worker_alert_messages`) gives the delivered
 outbound messages as [`@libredi/alerts`](../../packages/alerts/README.md) reads them, and its rule
 `missing-acknowledgement` alerts once the delay of the environment has passed. An inbound message
 stays `delivered` once its file is written for the ERP: it waits for no acknowledgement (#499).
+
+## When a job is given up
+
+A job of the `messages` queue that the queue gives up (a `PermanentError`, the last attempt, a
+poison job, a job that is not valid) fails its message. In the transaction that sends the letter to
+`messages_dlq` and removes the job, the message moves to `failed` with the code
+`PROCESSING_STOPPED` and a sentence: `Processing stopped while running the mappings after 16
+attempt(s): TypeError: fetch failed. Once the cause is fixed, replay the message.` The letter keeps
+the full error. An error-level log line, `message processing stopped`, names the message, the job
+type, the attempts and the kind of the error (never its text, ADR 14). Jobs of `worker_events`
+(transport results) are not concerned. A message is failed only from the states its job's step
+starts from (`message.parse`: received or parsed; `message.map`: validated; `message.render`:
+mapped; `contrl.receive`: received): a stray or duplicate job of a message already further on
+leaves it as it is, with a `warn` line. A job that names no message gets an `error` line. Outcomes
+are logged by level: a dead letter at `error`, a retry or a lost lease at `warn`.
+
+The jobs of that queue are tried 16 times, 5 s apart and doubling up to 300 s: about 50 minutes,
+so that an outage of the translator, of the archive's disk or of the database needs no person.
+A mapping the ERP format cannot write (a value it requires is missing from the partner's document)
+fails the message at once with `ERP_FILE_NOT_WRITTEN`: sending it again would fail the same way.
+Also given up at once: a request the translator refuses (a 4xx but 408 and 429), and a step that
+finds its message moved on by another attempt.
+
+To send such a message again, replay it: from the console, or with
+`POST /environments/{environment}/messages/{id}/replay`, which runs with the versions of the
+message's flow.
 
 ## Tests
 
@@ -258,5 +299,7 @@ on changes nothing; a result off contract or for an unknown message is dead-lett
 
 `src/pipeline/contrl-out.test.ts`: an interchange that asks gets an accepting CONTRL numbered
 `CT000001` for its reference, to the flow's endpoint; one with a wrong UNT count fails at
-`received` and gets a CONTRL that rejects it with code 29; an interchange that does not ask, or a
-flow without an acknowledgement endpoint, gets none.
+`received` and gets a CONTRL that rejects it with code 29; an interchange of two orders, one with
+a syntax error, fails and gets a CONTRL that rejects the interchange and names the order at fault
+only; a valid interchange of a message the flow does not read fails and is rejected too; an
+interchange that does not ask, or a flow without an acknowledgement endpoint, gets none.

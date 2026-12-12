@@ -9,7 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { folderArchive } from "./archive.ts";
 import { readConfig } from "./config.ts";
-import { connectionsOf, type RunningWorker, startWorker } from "./start.ts";
+import { connectionsOf, PIPELINE_RETRY, type RunningWorker, startWorker } from "./start.ts";
 
 /*
  * The worker as it runs in production, on PostgreSQL: its login role is a member of
@@ -426,5 +426,85 @@ describe.skipIf(TEST_DATABASE_URL === "")("the worker on PostgreSQL", () => {
     await worker?.closed();
     worker = undefined;
     expect(logs.filter((entry) => entry["level"] === "error")).toEqual([]);
+  }, 30_000);
+
+  it("fails the message of a job it gives up, in the transaction of the letter, and logs it (#439)", async () => {
+    // A message of the test environment, a replay of one already received (its file is archived
+    // and its content is not a second original), and a job about it that is not valid: the worker
+    // gives it up at once, without reading the flow.
+    const [original] = (
+      await owner.query<{
+        id: string;
+        environment_id: number;
+        partner_id: string;
+        flow_id: string;
+      }>(
+        "SELECT id, environment_id, partner_id, flow_id FROM api.messages WHERE environment_id = (SELECT id FROM api.environments WHERE key = 'test') AND replay_of IS NULL AND duplicate_of IS NULL ORDER BY received_at LIMIT 1",
+      )
+    ).rows;
+    if (original === undefined) throw new Error("the tests above leave a message of test");
+    const id = String(
+      (
+        await owner.query(
+          "INSERT INTO api.messages (environment_id, direction, partner_id, flow_id, file_sha256, file_name, replay_of) SELECT environment_id, direction, partner_id, flow_id, file_sha256, 'stopped.edi', id FROM api.messages WHERE id = $1 RETURNING id",
+          [original.id],
+        )
+      ).rows[0].id,
+    );
+    await owner.query("SELECT pgmq.send('messages', $1::jsonb)", [
+      JSON.stringify({
+        type: "message.parse",
+        version: 1,
+        messageId: id,
+        environment: "test",
+        enqueuedAt: new Date().toISOString(),
+        payload: {},
+      }),
+    ]);
+    const url = new URL(database.url);
+    url.username = "libredi_test_worker";
+    url.password = "test-only-password";
+    logs.length = 0;
+    worker = await startWorker(
+      readConfig({
+        LIBREDI_DATABASE_URL: url.toString(),
+        LIBREDI_ARCHIVE_DIR: join(scratch, "archive"),
+        LIBREDI_REGISTRIES_DIR: join(scratch, "registries"),
+        LIBREDI_ALERTS_FILE: join(scratch, "alerts", "alerts.json"),
+      }),
+      (entry) => logs.push(entry),
+    );
+    const failed = await until(id, ["failed"]);
+    expect(failed.error).toMatchObject({ code: "PROCESSING_STOPPED" });
+    expect(failed.error?.message).toContain("while reading the file after 1 attempt(s)");
+    const letters = await owner.query(
+      "SELECT message FROM pgmq.q_messages_dlq WHERE message->'message'->>'messageId' = $1",
+      [id],
+    );
+    expect(letters.rows).toHaveLength(1);
+    expect(logs).toContainEqual(
+      expect.objectContaining({
+        level: "error",
+        msg: "message processing stopped",
+        messageId: id,
+        jobType: "message.parse",
+        attempts: 1,
+      }),
+    );
+    worker.stop();
+    await worker.closed();
+    worker = undefined;
+  }, 30_000);
+});
+
+describe("the retry budget of the pipeline", () => {
+  it("rides out an outage of about 50 minutes, with delays of at most 5 minutes", () => {
+    expect(PIPELINE_RETRY).toEqual({ maxAttempts: 16, baseDelaySeconds: 5, maxDelaySeconds: 300 });
+    let total = 0;
+    for (let attempt = 1; attempt < (PIPELINE_RETRY.maxAttempts ?? 0); attempt++) {
+      total += Math.min(300, 5 * 2 ** (attempt - 1));
+    }
+    expect(total / 60).toBeGreaterThan(48);
+    expect(total / 60).toBeLessThan(55);
   });
 });

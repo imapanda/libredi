@@ -1,6 +1,6 @@
 import { FilesystemArchive } from "@libredi/archive";
 import { PgMessageStore, PgReferences } from "@libredi/db";
-import { consume, type Outcome, type SqlClient } from "@libredi/queue";
+import { consume, type Outcome, type RetryPolicy, type SqlClient } from "@libredi/queue";
 import { errorDetails, errorFields } from "@libredi/service-kit";
 import pg from "pg";
 import { createEventHandler, createPipeline } from "../pipeline/handlers.ts";
@@ -16,6 +16,7 @@ import {
 } from "../pipeline/jobs.ts";
 import { LocalTranslator } from "../pipeline/memory.ts";
 import type { MessageStore, References } from "../pipeline/ports.ts";
+import { createDeadLetterHandler } from "../pipeline/stopped.ts";
 import { alertResult, createAlertSweep, loadAlertSettings } from "./alerts.ts";
 import { folderArchive } from "./archive.ts";
 import type { WorkerConfig } from "./config.ts";
@@ -26,6 +27,18 @@ import { createRetentionSweep, loadRetentionFile, retentionWarnings } from "./re
 import { runScheduler } from "./schedules.ts";
 import { HttpTranslator } from "./translator.ts";
 import { Wakeup } from "./wakeup.ts";
+
+/**
+ * The retries of the pipeline's jobs: an outage of the translator, of the archive's disk or of the
+ * database, of up to about 50 minutes, needs no person. 16 attempts leave 15 delays: 5, 10, 20, 40,
+ * 80 and 160 s (315 s), then 300 s nine times (2 700 s), 3 015 s in all, with the time each attempt
+ * takes to fail on top. A job that fails on its data gives up at once (PermanentError).
+ */
+export const PIPELINE_RETRY: Partial<RetryPolicy> = {
+  maxAttempts: 16,
+  baseDelaySeconds: 5,
+  maxDelaySeconds: 300,
+};
 
 export type Log = (entry: Record<string, unknown>) => void;
 
@@ -204,6 +217,10 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
           batch: config.batch,
           visibilitySeconds: 60,
           heartbeat,
+          retry: PIPELINE_RETRY,
+          // A job given up fails its message, in the transaction of the letter. Not for
+          // EVENTS_QUEUE below: its jobs are transport results, whose failure has another meaning.
+          onDeadLetter: createDeadLetterHandler({ store, log }),
           ...waitFor(MESSAGES_QUEUE),
           onOutcome: onOutcome(MESSAGES_QUEUE),
         }),

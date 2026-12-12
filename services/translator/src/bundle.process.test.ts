@@ -157,7 +157,9 @@ describe("the bundled translator", () => {
   it("survives a document that exhausts the memory of its worker, and answers the next", {
     timeout: 60_000,
   }, async () => {
-    const { response } = await run("$count($sort([1..1000000], function($a, $b){ $a < $b }))");
+    // A million keys exhaust any 32 MiB heap at once, whatever jsonata's version; the sort of a
+    // million elements no longer does since jsonata 2.3, whose $sort holds far less memory (#409).
+    const { response } = await run("$count($keys($merge([1..999999].{$string($): 1})))");
     expect(response.status).toBe(422);
     expect(await response.json()).toMatchObject({ code: "OUT_OF_MEMORY" });
     expect((await fetch(`${base()}/healthz`)).status).toBe(200);
