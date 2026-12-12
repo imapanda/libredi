@@ -159,8 +159,11 @@ Pitfalls:
   with `EXPRESSION_FAILED`.
 - **Numbers come with a point** when read from EDIFACT, whatever decimal mark the UNA string
   declares: a file whose UNA declares a comma gives `"12.50"` for `12,50`
-  ([#235](https://github.com/imapanda/libredi/issues/235)). They stay text: `$number()` turns
-  them into numbers.
+  ([#235](https://github.com/imapanda/libredi/issues/235)). They come in the form of a canonical
+  decimal: `012` gives `"12"`, `02.50` `"2.50"`, `24.` `"24"` and `.5` `"0.5"`, with no other
+  digit changed ([#534](https://github.com/imapanda/libredi/issues/534)). This holds for the data
+  elements of type `n` in the registry: a value of type `an`, such as a quantity in some
+  directories, stays as written. They stay text: `$number()` turns them into numbers.
 
 ## What the sandbox refuses
 
