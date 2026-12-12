@@ -596,8 +596,12 @@ describe("the metrics of the in-app alerts", () => {
       enqueuedAt: new Date().toISOString(),
       payload: {},
     };
-    // Without settings the sweep reads nothing: no client is needed.
-    await handler(job, {} as SqlClient);
+    // Without settings, saved through the api (#548) or in the file, the sweep reads only that
+    // nothing was saved.
+    const nothingSaved = {
+      query: async () => ({ rows: [{ settings: null }] }),
+    } as unknown as SqlClient;
+    await handler(job, nothingSaved);
     expect(registry.render()).toMatch(
       /libredi_alert_sweep_timestamp_seconds\{environment="test"\} \d+/,
     );
