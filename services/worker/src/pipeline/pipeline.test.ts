@@ -46,6 +46,8 @@ const yaml = async (path: string) =>
   parse(new TextDecoder().decode(await read(path))) as Record<string, unknown>;
 
 let db: PGlite;
+/** The partner the fixtures come from, as the intake records it from their endpoint. */
+const DISTRIBUTOR = "1";
 let archive: MemoryArchive;
 let store: MemoryMessageStore;
 let flow: InboundFlow;
@@ -73,9 +75,24 @@ async function ordersFlow(mappings?: InboundFlow["mappings"]): Promise<InboundFl
 
 /** A message received, archived, with its first job sent: what the intake of the api does. */
 async function receive(path: string): Promise<string> {
+  return receiveBytes(new Uint8Array(await read(path)));
+}
+
+/** The same, for bytes, from the distributor's endpoint; `null` for a file of no partner. */
+async function receiveBytes(
+  bytes: Uint8Array,
+  partner: string | null = DISTRIBUTOR,
+): Promise<string> {
   const id = randomUUID();
-  const fileSha256 = await archive.put(new Uint8Array(await read(path)));
-  store.add({ id, environment: "test", flowId: flow.id, state: "received", fileSha256 });
+  const fileSha256 = await archive.put(bytes);
+  store.add({
+    id,
+    environment: "test",
+    flowId: flow.id,
+    state: "received",
+    fileSha256,
+    ...(partner === null ? {} : { partner }),
+  });
   await sendJob(db, pipelineJobs, MESSAGES_QUEUE, {
     type: "message.parse",
     version: 1,
@@ -117,6 +134,8 @@ beforeEach(async () => {
   await createQueue(db, DELIVER_QUEUE);
   archive = new MemoryArchive();
   store = new MemoryMessageStore();
+  // The UNB sender of the fixtures of the reference flow: the distributor's GLN.
+  store.identifiers.set(DISTRIBUTOR, [{ qualifier: "14", value: "9520000000011" }]);
   flow = await ordersFlow();
 }, 20_000);
 afterEach(() => db.close());
@@ -283,6 +302,69 @@ describe("the pipeline of the worker", () => {
     expect(history(structure)).toEqual(["received>parsed", "parsed>failed"]);
     expect(store.transitions.get(structure)?.[1]?.error?.code).toBe("MISSING_MANDATORY_SEGMENT");
     expect(await deliveries()).toEqual([]);
+  });
+
+  describe("an interchange that does not come from the partner of its endpoint", () => {
+    const ORDERS = "examples/flows/orders-to-csv/fixtures/po-0100.edi";
+    /** The error of a message refused at received, before anything read its documents. */
+    const refused = (id: string) => {
+      expect(store.transitions.get(id)?.map((t) => `${t.from}>${t.to}`)).toEqual([
+        "received>failed",
+      ]);
+      expect(store.documents.get(id)).toBeUndefined();
+      const error = store.transitions.get(id)?.[0]?.error;
+      expect(error?.code).toBe("SENDER_NOT_PARTNER");
+      // ADR 14: an error names places, never a value of the file.
+      expect(error?.message).not.toMatch(/952000000|IC0001/);
+      return error?.message;
+    };
+
+    it("is refused at received: nothing is read, mapped or delivered", async () => {
+      // The partner of the endpoint is another company than the one the file names as sender.
+      store.identifiers.set(DISTRIBUTOR, [{ qualifier: "14", value: "9520000000059" }]);
+      const id = await receive(ORDERS);
+      await work();
+      expect(refused(id)).toBe(
+        "The sender of interchange 1 of the file (UNB) is not one of the identifiers of the partner it came from: the file is not processed, and gets no acknowledgement.",
+      );
+      expect(await deliveries()).toEqual([]);
+    });
+
+    it("is refused when the qualifier differs; an identifier without qualifier takes any", async () => {
+      store.identifiers.set(DISTRIBUTOR, [{ qualifier: "ZZ", value: "9520000000011" }]);
+      const other = await receive(ORDERS);
+      await work();
+      refused(other);
+      store.identifiers.set(DISTRIBUTOR, [
+        { qualifier: "ZZ", value: "9520000000099" },
+        { qualifier: "", value: "9520000000011" },
+      ]);
+      const same = await receive(ORDERS);
+      await work();
+      expect(store.messages.get(same)?.state).not.toBe("failed");
+      expect(await deliveries()).toHaveLength(1);
+    });
+
+    it("is refused when any interchange of the file is another sender's", async () => {
+      const text = new TextDecoder().decode(await read(ORDERS));
+      // The same interchange again, from another sender, under its own reference.
+      const second = text
+        .replace(/^UNA[^\n]*\n/, "")
+        .replace("9520000000011:14", "9520000000059:14")
+        .replaceAll("IC000101", "IC000199");
+      const id = await receiveBytes(new TextEncoder().encode(text + second));
+      await work();
+      expect(refused(id)).toMatch(/^The sender of interchange 2 of the file \(UNB\)/);
+    });
+
+    it("is refused when the partner has no identifiers, or the file came from no partner", async () => {
+      store.identifiers.delete(DISTRIBUTOR);
+      const bare = await receive(ORDERS);
+      const nobody = await receiveBytes(new Uint8Array(await read(ORDERS)), null);
+      await work();
+      expect(refused(bare)).toMatch(/has no identifiers.*Add to the partner the identifier/);
+      expect(refused(nobody)).toMatch(/^The file came from no partner/);
+    });
   });
 
   it("fails a message the mapping cannot map, with the mapping and the field in its error", async () => {

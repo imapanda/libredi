@@ -133,8 +133,10 @@ the validator on the EDIFACT side. The reference flows of `examples/flows` show 
 
 The worker runs the flows the api stores, in each environment, never files (#452). In test:
 
-1. **Partners**, in the console: the partner and its identifiers, including the one its CONTRL
-   comes from (its UNB sender): a CONTRL from an identifier the partner does not have is refused.
+1. **Partners**, in the console: the partner and its identifiers, among them the one its
+   interchanges and its CONTRL give as sender (UNB), with its qualifier: without it, every inbound
+   file of the partner is refused ([`SENDER_NOT_PARTNER`](validation-errors.md#sender_not_partner)),
+   and its CONTRL too.
 2. **Endpoints**, in the console: how its files come and go, secrets by name only, and the endpoint
    the worker delivers to (the ERP's folder for an inbound flow, the partner's for an outbound one).
    Their names are those of the connectors' endpoints.
