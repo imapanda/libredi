@@ -1,6 +1,5 @@
 import { CharacterChecker, type CharacterSet, encodeText, findUnencodable } from "./charset.ts";
 import { ParseError, TokenizeError } from "./errors.ts";
-import type { IssueCode } from "./issues.ts";
 import { type ParseOptions, parseMessages } from "./parser.ts";
 import type { Separators } from "./separators.ts";
 import {
@@ -10,6 +9,7 @@ import {
   serializeData,
 } from "./serialize.ts";
 import type { ErrorNote, InterchangeSummary, MessageSummary } from "./summary.ts";
+import { CONTRL_ERROR_CODES, DEFAULT_CONTRL_ERROR_CODE } from "./syntax-errors.ts";
 import type { Message, Segment } from "./tree.ts";
 import { type ValidateOptions, type ValidationReport, validate } from "./validate.ts";
 
@@ -30,9 +30,21 @@ import { type ValidateOptions, type ValidationReport, validate } from "./validat
  * samples: error code, tag, position. An error in the body of a message cannot name a service
  * segment, and is said the way ISO 9735 has it: the UCM is rejected, a UCS gives the position of
  * the segment in the message (and the error, when it concerns the whole segment) and a UCD the
- * error and the position of the data element. The corpus has no sample of that, so it is written
- * from memory of the standard, like the error codes. Messages inside a group (UNG/UNE) are
- * answered under the UCI like any other: there is no UCF.
+ * error and the position of the data element. Messages inside a group (UNG/UNE) are answered under
+ * the UCI like any other: there is no UCF. The error codes are those of syntax-errors.ts.
+ *
+ * Positions follow the counting of the acknowledgement, which is not that of Libredi's issues:
+ *
+ * - the segment position of a UCS counts the UNH of the message as 1. A missing segment is placed
+ *   at the last segment processed before the place where it was expected (an issue names the
+ *   segment found there instead, the next one);
+ * - the data element position of S011 (in UCI, UCM and UCD) counts the segment tag as 1, so the
+ *   first data element after the tag is 2: one more than the element number of an issue, which
+ *   counts from the first data element. The component position counts the first component as 1,
+ *   as an issue does.
+ *
+ * Reading a partner's CONTRL takes the element position back to Libredi's numbering (one less),
+ * so that what the console and the errors show counts as the issues do.
  *
  * Reading: a CONTRL that came in is turned into the status of the interchange and the messages it
  * names, and matched with the interchanges that were sent.
@@ -42,43 +54,6 @@ import { type ValidateOptions, type ValidationReport, validate } from "./validat
 
 /** UCI/UCM action codes (0083). */
 export const ACTION = { accepted: "7", rejected: "4", received: "8" } as const;
-
-/**
- * The syntax error code (0085) that says why, for each issue code that can reject. 28 and 29 are
- * the codes of the sample corpus, written from memory of ISO 9735 and unconfirmed. The other values
- * are this table's own, also from memory, and less likely to be right: nobody has checked any of
- * them against the standard or against the guideline of a partner. Check them here before relying
- * on a CONTRL in production, and change the table and the corpus together.
- */
-export const CONTRL_ERROR_CODES: Readonly<Partial<Record<IssueCode, string>>> = {
-  UNT_REFERENCE_MISMATCH: "28",
-  UNE_REFERENCE_MISMATCH: "28",
-  UNZ_REFERENCE_MISMATCH: "28",
-  UNT_COUNT_MISMATCH: "29",
-  UNE_COUNT_MISMATCH: "29",
-  UNZ_COUNT_MISMATCH: "29",
-  UNSUPPORTED_SYNTAX_VERSION: "2",
-  UNSUPPORTED_CHARSET: "2",
-  MISSING_MANDATORY_ELEMENT: "13",
-  MISSING_MANDATORY_SEGMENT: "13",
-  MISSING_ENVELOPE_SEGMENT: "13",
-  INVALID_DATA_TYPE: "12",
-  VALUE_TOO_LONG: "12",
-  VALUE_TOO_SHORT: "12",
-  INVALID_CHARACTER: "21",
-  UNKNOWN_CODE: "14",
-  SEGMENT_OUT_OF_ORDER: "15",
-  UNKNOWN_SEGMENT: "15",
-  UNEXPECTED_SEGMENT: "15",
-  UNEXPECTED_ELEMENT: "16",
-  UNEXPECTED_COMPONENT: "16",
-  TOO_MANY_REPETITIONS: "16",
-  ELEMENT_REPEATED_TOO_OFTEN: "16",
-  REPETITION_NOT_ALLOWED: "15",
-};
-
-/** What is said for an issue that has no code in the table (a file that could not be read...): invalid value. */
-export const DEFAULT_CONTRL_ERROR_CODE = "12";
 
 export type AcknowledgementOutcome = "accepted" | "partially_rejected" | "rejected";
 
@@ -172,14 +147,17 @@ function echoer(set: CharacterSet, separators: Separators): (value: string) => s
   };
 }
 
+/**
+ * The S011 of an error: the data element position counting the segment tag as 1 (one more than the
+ * element number of the issue), then the component position, for a component of a composite.
+ */
 function position(note: ErrorNote): ElementData | null {
   if (note.element === null) {
     return null;
   }
   const simple = note.tag !== null && SIMPLE_ELEMENTS[note.tag]?.includes(note.element) === true;
-  return note.component === null || simple
-    ? [String(note.element)]
-    : [String(note.element), String(note.component)];
+  const element = String(note.element + 1);
+  return note.component === null || simple ? [element] : [element, String(note.component)];
 }
 
 /** The error code, the tag and the position that a UCI or a UCM says about an error. */
@@ -208,7 +186,9 @@ function messageSegments(summary: MessageSummary, echo: (value: string) => strin
   if (!inBody) {
     return [{ tag: "UCM", elements: [...head, ACTION.rejected, ...why(bad)] }];
   }
-  const place = String(bad.segment - summary.firstSegment + 1);
+  // UNH is 1. A missing segment is placed at the segment before the one the issue names.
+  const found = bad.segment - summary.firstSegment + 1;
+  const place = String(bad.code === "MISSING_MANDATORY_SEGMENT" ? Math.max(1, found - 1) : found);
   const at = position(bad);
   return [
     { tag: "UCM", elements: [...head, ACTION.rejected] },
@@ -389,7 +369,10 @@ export interface ErrorReport {
   readonly code: string | null;
   /** The tag of the service segment at fault. */
   readonly segment: string | null;
-  /** The position of the data element (and component) at fault. */
+  /**
+   * The data element at fault, in Libredi's numbering: 1 is the first data element after the tag,
+   * and 0 the tag itself (the CONTRL counts the tag as 1, and this is one less).
+   */
   readonly element: number | null;
   readonly component: number | null;
 }
@@ -402,6 +385,7 @@ export interface SegmentError {
   readonly code: string | null;
   readonly elements: readonly {
     readonly code: string | null;
+    /** In Libredi's numbering, as in {@link ErrorReport}. */
     readonly element: number | null;
     readonly component: number | null;
   }[];
@@ -447,13 +431,19 @@ function whole(text: string | undefined): number | null {
   return text !== undefined && text !== "" && Number.isInteger(n) && n > 0 ? n : null;
 }
 
+/** A data element position of S011, which counts the tag as 1, in Libredi's numbering (one less). */
+function elementOf(text: string | undefined): number | null {
+  const n = whole(text);
+  return n === null ? null : n - 1;
+}
+
 function errorOf(segment: Segment, first: number): ErrorReport {
   const code = segment.text(first) ?? "";
   const tag = segment.text(first + 1) ?? "";
   return {
     code: code === "" ? null : code,
     segment: tag === "" ? null : tag,
-    element: whole(segment.text(first + 2, 1)),
+    element: elementOf(segment.text(first + 2, 1)),
     component: whole(segment.text(first + 2, 2)),
   };
 }
@@ -572,7 +562,7 @@ function readMessage(message: Message, found: InterchangeAcknowledgement[]): voi
               ...last.elements,
               {
                 code: code === "" ? null : code,
-                element: whole(segment.text(2, 1)),
+                element: elementOf(segment.text(2, 1)),
                 component: whole(segment.text(2, 2)),
               },
             ],
