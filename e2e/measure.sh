@@ -11,6 +11,9 @@
 #   - throughput, orders per second, from the first received to the last delivered;
 #   - latency of each order from received (api.messages.received_at) to delivered (its transition);
 #   - PostgreSQL rows written (pg_stat_user_tables), transactions and WAL bytes, per order;
+#   - how PostgreSQL holds up: the growth of the database and of the archive per order, and for
+#     the busiest tables their dead rows, the share of updates that were HOT, the runs of
+#     autovacuum and their size;
 #   - the highest memory of each container under load (docker stats, sampled every 2 s).
 # Results go to the standard output and to $work/measurements.md.
 #
@@ -35,7 +38,8 @@ memory() {
 counters() {
   query "SELECT (SELECT sum(n_tup_ins + n_tup_upd + n_tup_del) FROM pg_stat_user_tables)
             || ' ' || (SELECT xact_commit FROM pg_stat_database WHERE datname = current_database())
-            || ' ' || pg_wal_lsn_diff(pg_current_wal_lsn(), '0/0')"
+            || ' ' || pg_wal_lsn_diff(pg_current_wal_lsn(), '0/0')
+            || ' ' || pg_database_size(current_database())"
 }
 
 batch=0
@@ -64,7 +68,8 @@ for workers in ${E2E_WORKERS:-1 3}; do
   sleep 2 # statistics of PostgreSQL are flushed about every second
   start=$(query "SELECT now()")
   set -- $(counters)
-  rows0=$1 xacts0=$2 wal0=$3
+  rows0=$1 xacts0=$2 wal0=$3 size0=$4
+  archive0=$(as_root du -sk /w/archive | cut -f1)
   # The ERP, taking each file it receives.
   mkdir -p "$work/erp/taken"
   (
@@ -100,7 +105,8 @@ for workers in ${E2E_WORKERS:-1 3}; do
   done
   sleep 2
   set -- $(counters)
-  rows1=$1 xacts1=$2 wal1=$3
+  rows1=$1 xacts1=$2 wal1=$3 size1=$4
+  archive1=$(as_root du -sk /w/archive | cut -f1)
   touch "$work/stop-erp"
   wait "$erp_pid" || true
   rm -f "$work/stop-erp"
@@ -125,6 +131,14 @@ for workers in ${E2E_WORKERS:-1 3}; do
   query "SELECT relname, n_tup_ins, n_tup_upd, n_tup_del FROM pg_stat_user_tables
           WHERE n_tup_ins + n_tup_upd + n_tup_del > 0 ORDER BY n_tup_ins + n_tup_upd + n_tup_del DESC LIMIT 12" |
     sed 's/^/    cumulative rows (table|ins|upd|del): /' | tee -a "$measure_report"
+  say "    database growth per order: $(echo "$size0 $size1 $E2E_MEASURE" | awk '{ printf "%.1f KiB", ($2 - $1) / $3 / 1024 }')"
+  say "    archive growth per order: $(echo "$archive0 $archive1 $E2E_MEASURE" | awk '{ printf "%.1f KiB", ($2 - $1) / $3 }')"
+  query "SELECT schemaname || '.' || relname || ': ' || n_live_tup || ' live, ' || n_dead_tup || ' dead, '
+            || CASE WHEN n_tup_upd > 0 THEN round(100.0 * n_tup_hot_upd / n_tup_upd) || ' % of updates HOT, ' ELSE '' END
+            || autovacuum_count || ' autovacuums, ' || pg_size_pretty(pg_total_relation_size(relid))
+          FROM pg_stat_user_tables WHERE n_tup_ins + n_tup_upd + n_tup_del > 0
+          ORDER BY pg_total_relation_size(relid) DESC LIMIT 10" |
+    sed 's/^/    table: /' | tee -a "$measure_report"
   say ""
   say "Under load, per container: highest memory (MiB), mean and highest CPU (% of one core):"
   awk '{ n[$1]++; cpu[$1] += $3; if ($2 > mem[$1]) mem[$1] = $2; if ($3 > top[$1]) top[$1] = $3 }
