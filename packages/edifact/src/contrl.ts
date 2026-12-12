@@ -70,6 +70,20 @@ export interface ContrlOptions {
   readonly always?: boolean;
   /** CR and LF after the UNA string and every segment. Default one LF, as in the corpus. */
   readonly lineBreak?: string;
+  /**
+   * Reject the interchange whatever its own validation says: the file it came in is not taken. A
+   * receiver that processes a file whole or not at all, as the worker does, must not accept the
+   * good messages of a file it fails. The UCI says 4, with the interchange's own error if it has
+   * one; the UCMs name the messages at fault only, since a rejected interchange rejects all of its
+   * messages. Default false.
+   */
+  readonly rejected?: boolean;
+  /**
+   * With `rejected`: the syntax error code (0085) of a message that the receiver refuses though
+   * its syntax is right, such as 17 (no agreement) for a message of a type it does not take. That
+   * message gets a UCM of its own with the code; null for one it does not refuse.
+   */
+  readonly refusedMessage?: (message: MessageSummary) => string | null;
 }
 
 /** How the interchange was received: accepted whole, in part, or rejected. */
@@ -175,12 +189,25 @@ function codeOf(note: ErrorNote): string {
   return CONTRL_ERROR_CODES[note.code] ?? DEFAULT_CONTRL_ERROR_CODE;
 }
 
-/** The UCM of a message, and the UCS and UCD after it when the error is in its body. */
-function messageSegments(summary: MessageSummary, echo: (value: string) => string): SegmentData[] {
+/**
+ * The UCM of a message, and the UCS and UCD after it when the error is in its body. `refused`: the
+ * code of a receiver's refusal of a message whose syntax is right.
+ */
+function messageSegments(
+  summary: MessageSummary,
+  echo: (value: string) => string,
+  refused: string | null = null,
+): SegmentData[] {
   const head: ElementData[] = [echo(summary.reference), summary.identifier.slice(0, 4).map(echo)];
   const bad = summary.errorCount > 0 ? summary.firstError : null;
   if (bad === null) {
-    return [{ tag: "UCM", elements: [...head, ACTION.accepted] }];
+    return [
+      {
+        tag: "UCM",
+        elements:
+          refused === null ? [...head, ACTION.accepted] : [...head, ACTION.rejected, refused],
+      },
+    ];
   }
   const inBody = bad.tag !== null && !SERVICE_TAGS.has(bad.tag);
   if (!inBody) {
@@ -254,24 +281,35 @@ export function contrlData(
   const set = options.characterSet ?? summary.characterSet ?? "UNOA";
   checkOptions(options, set, summary);
   const [date, time] = dateAndTime(options.now ?? new Date(), version);
-  const outcome = outcomeOf(summary);
+  const outcome = options.rejected === true ? "rejected" : outcomeOf(summary);
   const echo = echoer(set, summary.separators);
   const party = (parts: readonly string[]): string[] => parts.map(echo);
 
-  // The interchange: accepted, or rejected with the first thing that was wrong with it.
+  // The interchange: accepted, or rejected with the first thing that was wrong with it, if anything
+  // was (a file not taken for a fault of another interchange, or of a message, rejects it as is).
   const uci: SegmentData = {
     tag: "UCI",
     elements: [
       echo(summary.reference as string),
       party(sender),
       party(recipient),
-      ...(outcome === "rejected" && summary.firstError !== null
-        ? [ACTION.rejected, ...why(summary.firstError)]
-        : [ACTION.accepted]),
+      ...(outcome !== "rejected"
+        ? [ACTION.accepted]
+        : summary.errorCount > 0 && summary.firstError !== null
+          ? [ACTION.rejected, ...why(summary.firstError)]
+          : [ACTION.rejected]),
     ],
   };
+  // Each message, unless the interchange itself is at fault; of a rejected interchange, only the
+  // messages at fault, which say why.
+  const refusal = (m: MessageSummary) =>
+    options.rejected === true ? (options.refusedMessage?.(m) ?? null) : null;
   const messages =
-    outcome === "rejected" ? [] : summary.messages.flatMap((m) => messageSegments(m, echo));
+    summary.errorCount > 0
+      ? []
+      : summary.messages
+          .filter((m) => outcome !== "rejected" || m.errorCount > 0 || refusal(m) !== null)
+          .flatMap((m) => messageSegments(m, echo, refusal(m)));
   const body: SegmentData[] = [
     {
       tag: "UNH",
@@ -343,7 +381,7 @@ export function acknowledge(bytes: Uint8Array, options: AcknowledgeOptions): Ack
   const report = validate(bytes, { ...options.validate, summary: true });
   const { reference, validate: _validate, ...rest } = options;
   const interchanges = report.interchanges.map((summary): Acknowledged => {
-    const outcome = outcomeOf(summary);
+    const outcome = options.rejected === true ? "rejected" : outcomeOf(summary);
     const why = notAnswered(summary, options.always);
     if (why !== null) {
       return { summary, outcome, contrl: null, notAnswered: why };

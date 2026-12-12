@@ -212,8 +212,7 @@ func (p *Poller) session(ctx context.Context, h *lease.Held, tried map[imap.UID]
 		}
 	}()
 	if err := client.Login(c.User, p.password).Wait(); err != nil {
-		// Not retried by Run: a wrong password tried again and again may lock the account.
-		return nil, false, retry.Permanent(fmt.Errorf("imap %s: login: %w", c.Host, err))
+		return nil, false, loginError(c.Host, err)
 	}
 	mailbox := c.Mailbox
 	if mailbox == "" {
@@ -577,9 +576,11 @@ func safeName(name string) string {
 }
 
 // Run polls every interval until ctx is done. Polls skipped because another replica holds
-// the lease are silent; other errors go to onError, which may be nil. A failed login stops
-// Run after reporting it.
+// the lease are silent; other errors go to onError, which may be nil. A login refused for its
+// credentials stops Run after reporting it; after other login failures in a row, Run waits
+// longer each time (loginBackoff).
 func (p *Poller) Run(ctx context.Context, interval time.Duration, onError func(error)) error {
+	failedLogins := 0
 	for {
 		_, err := p.PollOnce(ctx)
 		if err != nil && !errors.Is(err, lease.ErrHeld) && ctx.Err() == nil {
@@ -590,6 +591,12 @@ func (p *Poller) Run(ctx context.Context, interval time.Duration, onError func(e
 				return err
 			}
 		}
+		var failed loginFailed
+		if errors.As(err, &failed) {
+			failedLogins++
+		} else if !errors.Is(err, lease.ErrHeld) {
+			failedLogins = 0
+		}
 		// The interval, or the wait the intake asked for (Retry-After), whichever is longer.
 		timer := time.NewTimer(retry.Wait(err, interval))
 		select {
@@ -597,6 +604,13 @@ func (p *Poller) Run(ctx context.Context, interval time.Duration, onError func(e
 			timer.Stop()
 			return nil
 		case <-timer.C:
+		}
+		if failedLogins > 1 {
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(loginBackoff(interval, failedLogins) - interval):
+			}
 		}
 	}
 }
