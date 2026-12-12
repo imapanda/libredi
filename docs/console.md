@@ -10,17 +10,20 @@ depend on its **role**.
 
 | Role | In the console |
 | --- | --- |
-| **Read-only** (`viewer`) | Every page but the API tokens, without the forms: messages, partners, endpoints, flows, mappings |
-| **Operator** (`operator`) | The same pages as read-only, and the replay of a message of test (#370) |
-| **Administrator** (`admin`) | Everything: the forms of partners, endpoints and flows, promotion to production, the replay of a message of production, API tokens, the audit log and the alert settings |
+| **Read-only** (`viewer`) | Dashboard, messages, partners, endpoints, flows, mappings and alerts, without the forms |
+| **Operator** (`operator`) | The same pages, the replay of a message of test (#370), acknowledging an alert in test, and *Samples* |
+| **Administrator** (`admin`) | Everything: the forms of partners, endpoints and flows, promotion to production, the replay of a message of production, *Audit log*, *Usage* and *API tokens* |
 
 The API checks the same role on every call ([development guide](development.md)): a page hidden
 from a role could not do anything for it anyway.
 
 ## Sign in
 
-Paste an **API token** and sign in. An administrator creates tokens on the *API tokens* page; the
-first one is the bootstrap token in the `.env` file of the installation
+Paste an **API token** and sign in. An administrator creates tokens on the *API tokens* page. The
+first one, on an installation made by `install.sh`, is in the file `first-admin-token`
+([install](install.md#sign-in)): the install used the bootstrap token of `.env` to create it, which
+revoked the bootstrap token, so pasting `LIBREDI_ADMIN_TOKEN` answers *This token is unknown,
+revoked or expired*. On a development stack, the bootstrap token is the first one
 ([development guide](development.md)).
 
 - **Stay signed in on this device** keeps the token in this browser until it expires, for 30 days
@@ -210,8 +213,10 @@ fixtures run as you change it. Everyone can open it: it works on a file of your 
 nothing on the server.
 
 - *Open a mapping file* (a `.mapping.yaml`) or *Open the example*, then *Download* when it is done.
-  Mappings are not stored by the API yet: a reviewed mapping is added to a flow by an
-  administrator.
+  The editor does not save to the API: the API stores mappings and their versions (`/mappings`),
+  and `libredi flow import` creates them from a flow's folder
+  ([partner onboarding](partner-onboarding.md)), so put the downloaded file in the flow's folder
+  and import it again.
 - **The fields**: each with its expression, its confidence (high, medium, low or not given), where
   the specification describes it, and a note. *Show only the fields with low confidence* lists
   those a person must review.
@@ -243,23 +248,42 @@ expiry dates, and whether they are revoked.
 
 ## Alerts
 
-In review (#336, on the alerts of #281). Administrators set, per environment, where alerts go
-(email addresses, a webhook signed with a shared secret) and which kinds they receive, and send a
-test alert. An alert is sent once per incident: failed messages, stuck queues, acknowledgements
-overdue, certificates about to expire (#329).
+Everyone sees it; it shows the environment chosen (production first, when the token has it).
+
+**What waits for a person** lists the messages of that environment that need someone now: failed,
+stuck in a step, or delivered and not acknowledged in time, oldest first, with the message (a link
+to it), the partner, since when, why (the error's code and sentence) and whether someone is on
+it. The list is read again every minute; it reads the messages of the last 9 days, 5,000 at most,
+and says when there are more than it shows. It uses the default thresholds (failed, or in a step
+for 60 minutes; no acknowledgement check), which may differ from those of the worker's file.
+
+Operators in test, and admins of production in production, press **Acknowledge** on a row, with an
+optional note; the row then reads "Acknowledged by" the token and the date, and the audit log has
+`alert.acknowledge`. Viewers see the list without the button. Acknowledging stops nothing: the
+worker's alerts go on, and the acknowledgement tells the team that someone is on it.
+
+**Where the alerts are set**: the page says it, and changes nothing. The worker sends the alerts,
+by email and by signed webhook, once per incident and channel, from `alerts/alerts.json` of the
+configuration folder, which it reads when it starts ([operations](operations.md#alerts)). It
+alerts on a `failed` message, a message `stuck` in a step, and a `missing-acknowledgement`;
+certificates and host keys about to expire are in the logs of the connectors and their gauge
+([operations](operations.md#a-certificate-or-a-host-key)), not in these alerts. The console
+offered settings and a test alert before (#548): the api kept them in memory and nothing used
+them, so the page no longer offers them.
 
 ## Audit log
 
-Administrators see who did what and when (#344, #345): tokens created and revoked,
-partners, endpoints, mappings and flows changed, promotions (refused ones too), alert settings,
-and every call of an AI assistant through the remote MCP server. Filter by action, environment,
-token or channel (console, API, MCP); refused actions are marked. Nothing secret is kept: no
-password, no setting value, no file content. The log is in the database (`api.audit_log`, #468):
-it survives restarts and upgrades, every replica of the api writes to the same one, and the api
-can only add to it. An administrator sees the entries of its environments, those of the tokens
-it can list, and those of no environment (mappings); an MCP read by id, which names no
-environment, only if it has every environment. What the database would refuse in an entry (a NUL
-in an argument, details over 16 KB) is replaced, never the entry itself.
+Administrators see who did what and when (#344, #345): tokens created and revoked, partners,
+endpoints, mappings and flows changed, promotions (refused ones too), alerts acknowledged, alert
+settings saved through the API (#548), and every call of an AI assistant through the remote MCP
+server. Filter by action, environment, token or channel (console, API, MCP); refused actions are
+marked. Nothing secret is kept: no password, no setting value, no file content. The log is in the
+database (`api.audit_log`, #468): it survives restarts and upgrades, every replica of the api
+writes to the same one, and the api can only add to it. An administrator sees the entries of its
+environments, those of the tokens it can list, and those of no environment (mappings); an MCP
+read by id, which names no environment, only if it has every environment. What the database
+would refuse in an entry (a NUL in an argument, details over 16 KB) is replaced, never the entry
+itself.
 
 **Every write of the api is in it**, or says in the contract why it is not (`x-libredi-audit`):
 every file received is an entry (`message.receive`: who sent it, its hash and size, never its
@@ -267,6 +291,23 @@ content), kept apart from the changes so that a flood of files never pushes one 
 check changes nothing.
 `services/api/src/audit/coverage.test.ts` fails on a write that declares neither, and shows each
 action recorded. An admin sees the entries of its environments.
+
+## Samples
+
+Operators and administrators, with the test environment. *Validate a sample* checks an EDIFACT
+file of 1 MiB at most as Libredi would on reception, against the directories installed and, if
+chosen, a partner's overrides ([partner overrides](partner-overrides.md)), without keeping it:
+nothing is recorded, sent or processed. The result lists each problem with its line, column and
+segment, in plain words ([validation errors](validation-errors.md)), and says what was checked
+(the envelopes only when no directory is installed).
+
+## Usage
+
+Administrators only. What the installation did, counted per day (UTC), environment and direction,
+over a period: files received, duplicates, delivered, failed, bytes archived and translation time,
+and, for 1,000 files received, the bytes archived and the time of translation. Counters only:
+nothing about partners or files. It measures, for capacity planning; it bills nothing
+(`GET /usage`, [development guide](development.md)).
 
 ## About and licences
 
