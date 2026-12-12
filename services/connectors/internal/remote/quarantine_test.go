@@ -24,9 +24,10 @@ type stubServer struct {
 	mu       sync.Mutex
 	files    map[string]string // path -> content
 	opened   []string
-	failOpen map[string]bool // names whose Open fails: a file the server cannot read
-	gone     map[string]bool // names Stat no longer finds: removed meanwhile
-	statErr  error           // what every Stat answers: a server that stopped answering
+	failOpen map[string]bool  // names whose Open fails: a file the server cannot read
+	gone     map[string]bool  // names Stat no longer finds: removed meanwhile
+	statErr  error            // what every Stat answers: a server that stopped answering
+	statFor  map[string]error // what Stat answers for a name
 }
 
 func newStub(files ...string) *stubServer {
@@ -57,6 +58,9 @@ func (s *stubServer) Stat(p string) (Entry, error) {
 	defer s.mu.Unlock()
 	if s.statErr != nil {
 		return Entry{}, s.statErr
+	}
+	if err := s.statFor[path.Base(p)]; err != nil {
+		return Entry{}, err
 	}
 	c, ok := s.files[p]
 	if !ok || s.gone[path.Base(p)] {
@@ -244,5 +248,31 @@ func TestPollCountsNeitherAFileGoneNorAServerThatStopsAnswering(t *testing.T) {
 	}
 	if len(*set) != 0 || len(s.opened) != opened+5 {
 		t.Fatalf("set aside %v, opened %v: want one download a poll, nothing set aside", *set, s.opened[opened:])
+	}
+}
+
+// A file the server refuses to show (permission denied) is the file's failure, counted; a file
+// on which the server stops answering goes last at the next poll, so the others are taken.
+func TestPollCountsAFileItMayNotReadAndTakesOthersBeforeOneThatBreaksTheSession(t *testing.T) {
+	s := newStub("a.edi")
+	s.failOpen = map[string]bool{"a.edi": true}
+	s.statFor = map[string]error{"a.edi": fs.ErrPermission}
+	p, set := quarantinePoller(s, func(Received) error { return nil })
+	for range 3 {
+		_, _ = p.PollOnce(t.Context())
+	}
+	if len(*set) != 1 {
+		t.Fatalf("set aside %v; want the file the server may not read", *set)
+	}
+
+	s = newStub("a.edi", "b.edi")
+	s.failOpen = map[string]bool{"a.edi": true}
+	s.statFor = map[string]error{"a.edi": errors.New("connection lost")}
+	p, _ = quarantinePoller(s, func(Received) error { return nil })
+	if got, _ := p.PollOnce(t.Context()); len(got) != 0 {
+		t.Fatalf("first poll took %v; want it stopped at a.edi", got)
+	}
+	if got, _ := p.PollOnce(t.Context()); len(got) != 1 || path.Base(got[0].RemotePath) != "b.edi" {
+		t.Fatalf("second poll took %v; want b.edi, before a.edi", got)
 	}
 }

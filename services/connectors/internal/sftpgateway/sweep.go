@@ -125,20 +125,34 @@ func (s *Sweeper) sweepUser(ctx context.Context, user string, report *SweepRepor
 	if now().Before(wait) {
 		return nil // the intake asked to wait: nothing is downloaded again before
 	}
+	// The files to send again: hidden files are SFTPGo's own (.processed, uploads in progress)
+	// and the sweeper's. Those that failed least go first, so that files failing sweep after
+	// sweep do not take the MaxFiles places of the others.
+	type file struct {
+		Entry
+		id string
+		t  tries
+	}
+	var files []file
 	failures := map[string]tries{} // the files of this listing that failed: the others are forgotten
-	var errs []error
-	handled := 0
 	for _, e := range entries {
-		// Hidden files are SFTPGo's own (.processed, uploads in progress) and the sweeper's.
 		if !e.Regular() || strings.HasPrefix(e.Name, ".") || CheckName(e.Name) != nil ||
 			now().Sub(e.LastModified) < after {
 			continue
 		}
 		id := e.Name + "\x00" + strconv.FormatInt(e.Size, 10) + "\x00" + e.LastModified.String()
-		t := previous[id]
+		if t, ok := previous[id]; ok {
+			failures[id] = t // kept as it is unless this sweep gets to the file
+		}
+		files = append(files, file{e, id, previous[id]})
+	}
+	slices.SortStableFunc(files, func(a, b file) int { return a.t.failed - b.t.failed })
+	var errs []error
+	handled := 0
+	for _, f := range files {
+		e, id, t := f.Entry, f.id, f.t
 		if t.notMoved >= maxTries {
-			failures[id] = t // left alone: logged when it was given up
-			continue
+			continue // left alone: logged when it was given up
 		}
 		if handled == maxFiles || ctx.Err() != nil {
 			break // the next sweep takes the others
@@ -183,8 +197,10 @@ func (s *Sweeper) sweepUser(ctx context.Context, user string, report *SweepRepor
 			}
 		case rejected:
 			report.Rejected++
+			delete(failures, id)
 		default:
 			report.Recorded++
+			delete(failures, id)
 		}
 	}
 	s.mu.Lock()
@@ -233,6 +249,8 @@ func (s *Sweeper) resend(ctx context.Context, user string, e Entry, now time.Tim
 	switch {
 	case errors.Is(err, archive.ErrTooLarge), errors.Is(err, io.ErrUnexpectedEOF):
 		return false, errChanged // not the size listed: still being written, and nothing stored
+	case errors.Is(err, archive.ErrUnavailable):
+		return false, retry.Later(err) // the archive's failure: the user's other files would get it too
 	case err != nil:
 		return false, err
 	case size != e.Size:

@@ -146,8 +146,10 @@ func (p *Postgres) Prune(ctx context.Context, failedFor, quarantinedFor time.Dur
 		return 0, err
 	}
 	over, err := p.Pool.Exec(ctx, `DELETE FROM `+p.table()+` t USING (
-			SELECT endpoint, name, size, modified_at, row_number() OVER (
-				PARTITION BY endpoint ORDER BY greatest(last_failed_at, quarantined_at) DESC) AS n
+			-- The files set aside go last: plain failures make room first.
+			SELECT endpoint, name, size, modified_at, row_number() OVER (PARTITION BY endpoint
+				ORDER BY quarantined_at IS NOT NULL AND released_at IS NULL DESC,
+					greatest(last_failed_at, quarantined_at) DESC) AS n
 			FROM `+p.table()+`) old
 		WHERE old.n > $1 AND (t.endpoint, t.name, t.size, t.modified_at) = (old.endpoint, old.name, old.size, old.modified_at)`,
 		maxRows)

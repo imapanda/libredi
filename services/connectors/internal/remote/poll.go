@@ -75,6 +75,18 @@ type Poller struct {
 	seen     map[string]Entry // previous listing, for the stability check
 	tooLarge map[string]Entry // files over MaxSize already reported
 	longer   map[string]Entry // files the server sent more of than it listed, already reported
+	broke    string           // the file the server stopped answering on, in the last poll
+}
+
+func cmpBool(a, b bool) int {
+	switch {
+	case a == b:
+		return 0
+	case !a:
+		return -1
+	default:
+		return 1
+	}
 }
 
 // PollOnce takes the endpoint's lease, then downloads, delivers and removes (or moves)
@@ -121,6 +133,14 @@ func (p *Poller) poll(ctx context.Context, h *lease.Held) ([]Received, error) {
 		return nil, fmt.Errorf("list %s: %w", p.Dir, err)
 	}
 	slices.SortFunc(entries, func(a, b Entry) int { return strings.Compare(a.Name, b.Name) })
+	// A file the server stopped answering on, in the last poll, goes last: if it is what breaks
+	// the session, it no longer holds the others back.
+	if p.broke != "" {
+		slices.SortStableFunc(entries, func(a, b Entry) int {
+			return cmpBool(a.Name == p.broke, b.Name == p.broke)
+		})
+		p.broke = ""
+	}
 
 	previous, reported, longer := p.seen, p.tooLarge, p.longer
 	p.seen = make(map[string]Entry, len(entries))
@@ -195,8 +215,9 @@ func (p *Poller) poll(ctx context.Context, h *lease.Held) ([]Received, error) {
 		if _, statErr := s.Stat(path.Join(p.Dir, e.Name)); errors.Is(statErr, fs.ErrNotExist) {
 			errs = append(errs, err)
 			continue
-		} else if statErr != nil {
+		} else if statErr != nil && !errors.Is(statErr, fs.ErrPermission) {
 			errs = append(errs, err, fmt.Errorf("the server no longer answers: %w", statErr))
+			p.broke = e.Name
 			break
 		}
 		errs = append(errs, p.failed(ctx, s, key, e, err))
