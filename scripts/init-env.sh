@@ -102,8 +102,8 @@ config=$(setting LIBREDI_CONFIG_PATH)
 config=${config:-./config}
 owner="$(setting LIBREDI_UID):$(setting LIBREDI_GID)"
 
-mkdir -p "$archive" "$config/connectors" "$config/secrets" "$config/flows" "$config/registries" \
-  "$config/alerts"
+mkdir -p "$archive" "$config/connectors" "$config/secrets" "$config/registries" \
+  "$config/alerts" "$config/retention"
 if [ ! -e "$config/connectors/connectors.json" ]; then
   cp services/connectors/connectors.compose.json "$config/connectors/connectors.json"
   echo "Created $config/connectors/connectors.json, without endpoints: see docs/connectors.md."

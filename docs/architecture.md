@@ -13,7 +13,7 @@
 | **Environment** | `test` or `production` inside an instance. Each has its own partners' endpoints, mapping versions, numbering counters, archive and messages. Configuration is promoted from test to production, never edited live in production. |
 | **Partner** | A trading partner and its identifiers (GLN, SIRET, EDIFACT/X12 interchange IDs and qualifiers). |
 | **Endpoint** | How bytes travel to or from a partner or the ERP: an SFTP folder of the gateway, a remote SFTP or FTP server, an AS2 station, an HTTP webhook, a mailbox, a local drop folder. |
-| **Flow** | Partner + direction + message type + version: the mappings, the ERP format and, outbound, the envelope. A file (`flow.yaml`, [`examples/flows`](../examples/flows)) whose mapping chain is checked at load by the contract `contracts/flow` (#255). |
+| **Flow** | Partner + direction + message type + version: the mappings, the ERP format and, outbound, the envelope. The api stores it per environment, with its mapping versions; the worker runs it as stored (#452). A file (`flow.yaml`, [`examples/flows`](../examples/flows)) writes one, checked by the contract `contracts/flow` (#255), and `libredi flow import` imports it. |
 | **Mapping** | A versioned, declarative file that turns a parsed message into a canonical document (and back), with its fixtures as tests ([`contracts/mapping`](../contracts/mapping/README.md)). |
 | **Canonical document** | Libredi's neutral model of an order, order response, despatch advice, invoice ([`contracts/canonical`](../contracts/canonical/README.md)). Partner mappings target it; ERP formats read and write it. |
 | **Message** | One document travelling through Libredi, with its raw bytes in the archive, its state history, its errors and its links to related messages. |
@@ -60,7 +60,7 @@ Business rules live in the worker and in the mappings.
 | `web` | The console: sign-in, dashboard, messages and their detail, partners, endpoints, flows, tokens, the mapping editor. | #265, #295, #298, #307, the error panel of a message (#335), completion in the mapping editor (#337), differences before promotion (#333) | Audit log (#344) |
 | `mcp` | MCP server for AI assistants, through the `api` with the caller's token. | The local server `libredi-mcp` (#223); the service itself, with read-only tools over Streamable HTTP behind an API token (#334) | Calls in the audit log (#345) |
 | `postgres` | State, configuration, queues (pgmq). | With pgmq | The M3 schema (#237, #318), the outbox (#251) |
-| archive | Raw and rendered files, by SHA-256. | A shared folder, written by the api and the connectors (#310); the `@libredi/archive` package with filesystem and S3 backends (#229), which only the translator uses so far, and retention policies with a dry run (#241), which no service runs yet | |
+| archive | Raw and rendered files, by SHA-256. | A shared folder, written by the api and the connectors (#310); the `@libredi/archive` package with filesystem and S3 backends (#229), and retention policies with a dry run (#241), which the worker applies every hour (#456) | |
 
 ## Communication
 
@@ -192,8 +192,9 @@ sequenceDiagram
    on `main`; their delivery by the connectors, #360, and their settings, #336, are in review).
 9. **Tested mappings.** A flow reaches production by promotion only, and only when the fixtures of
    its mappings pass and no field of low confidence is left to review (#295).
-10. **Retention** per environment, with a dry run (#241, in `@libredi/archive`, on `main`; no
-    service runs it yet).
+10. **Retention** per environment, with a dry run (#241, in `@libredi/archive`): the worker sweeps
+    each environment every hour, reports what is past its retention and, once told to, removes the
+    messages and then the files that no message refers to any more (#456).
 
 ## Scaling rules every service follows
 

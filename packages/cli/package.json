@@ -17,6 +17,7 @@
     "libredi": "node src/main.ts"
   },
   "dependencies": {
+    "@libredi/api-client": "workspace:*",
     "@libredi/edifact": "workspace:*",
     "@libredi/erp-formats": "workspace:*",
     "@libredi/mapping": "workspace:*",
