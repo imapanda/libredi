@@ -263,6 +263,7 @@ install_files() {
     else
       tar -C "$source_dir" --exclude=.git --exclude=node_modules --exclude=.env --exclude=./data \
         --exclude=./config --exclude=./backups --exclude=./.claude --exclude=first-admin-token \
+        --exclude=./compose.override.yaml --exclude=./tls-extra.caddy \
         -cf - . | tar -C "$dir" -xf -
     fi
     return
@@ -353,11 +354,25 @@ if [ -z "$(env_get SFTPGO_DB_PASSWORD)" ]; then
   # Read when PostgreSQL first starts: set now, so that the SFTP gateway can be turned on later.
   env_set SFTPGO_DB_PASSWORD "$(random_hex 24)"
 fi
+# The changes of this installation to the services (a port, a setting of the SFTP gateway...): a file
+# of its own, which no release contains, so that an upgrade keeps it. Docker Compose reads it last.
+override="$dir/compose.override.yaml"
+if [ ! -f "$override" ]; then
+  if [ -n "$dry" ]; then
+    echo "    would create compose.override.yaml, for the changes of this installation"
+  else
+    cat >"$override" <<'EOF'
+# The changes of this installation to compose.yaml: a port, a setting of the SFTP gateway... It is
+# read last, and no release contains it, so an upgrade keeps it (docs/install.md).
+services: {}
+EOF
+  fi
+fi
 if [ -n "$build" ]; then
-  env_set COMPOSE_FILE compose.yaml
+  env_set COMPOSE_FILE compose.yaml:compose.override.yaml
 else
   # Every `docker compose` in this folder then runs the published images of this version.
-  env_set COMPOSE_FILE compose.yaml:compose.images.yaml
+  env_set COMPOSE_FILE compose.yaml:compose.images.yaml:compose.override.yaml
   env_set LIBREDI_VERSION "$image_tag"
 fi
 [ -z "$port" ] || env_set LIBREDI_PORT "$port"
@@ -414,7 +429,21 @@ if [ -z "$dry" ]; then
     fail "the stack started but the api does not answer on $base/api/healthz"
 fi
 
-# --- 6. The first admin token ---------------------------------------------------------------------
+# --- 6. The environments --------------------------------------------------------------------------
+
+# Partners, endpoints and flows belong to an environment, and API tokens to `test` and
+# `production`: the two exist from the start. Nothing is changed when they are there.
+step "Creating the environments test and production"
+if [ -n "$dry" ]; then
+  echo "    would add them to the database, unless they are there"
+else
+  compose exec -T postgres psql --quiet --username=libredi --dbname=libredi --set ON_ERROR_STOP=1 \
+    --command "INSERT INTO api.environments (key, name, is_production) VALUES
+      ('test', 'Test', false), ('production', 'Production', true) ON CONFLICT (key) DO NOTHING" ||
+    fail "cannot create the environments in the database: 'docker compose logs postgres' says why"
+fi
+
+# --- 7. The first admin token ---------------------------------------------------------------------
 
 # The bootstrap token of .env creates a named admin token, which revokes it. The secret goes to a
 # file only its owner reads; it is never printed.

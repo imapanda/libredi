@@ -1,4 +1,9 @@
 export {
+  DEFAULT_ENVIRONMENTS,
+  type EnvironmentRow,
+  ensureEnvironments,
+} from "./environments.ts";
+export {
   ensureLogins,
   LOGINS_LOCK,
   type Login,
