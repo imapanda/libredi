@@ -418,6 +418,61 @@ describe("the pipeline of the worker", () => {
     ]);
   });
 
+  it("dead-letters jobs that break their schema, sent around the queue's checks, and goes on (#401)", async () => {
+    const forged = (job: Record<string, unknown>) =>
+      db.query("SELECT pgmq.send($1, $2::jsonb)", [MESSAGES_QUEUE, JSON.stringify(job)]);
+    const id = randomUUID();
+    store.add({
+      id,
+      environment: "test",
+      flowId: flow.id,
+      state: "received",
+      fileSha256: "0".repeat(64),
+    });
+    const envelope = { version: 1, environment: "test", enqueuedAt: new Date().toISOString() };
+    await forged({
+      ...envelope,
+      type: "message.parse",
+      messageId: id,
+      payload: { fileSha256: "../../etc/passwd" },
+    });
+    await forged({ ...envelope, type: "message.erase", messageId: id, payload: {} });
+    await forged({
+      ...envelope,
+      type: "message.parse",
+      messageId: "order-4711",
+      payload: { fileSha256: "0".repeat(64) },
+    });
+    await forged({ type: "message.parse" });
+    const valid = await receive("examples/flows/orders-to-csv/fixtures/po-0100.edi");
+    const outcomes = await work();
+    expect(outcomes.slice(0, 4)).toMatchObject([
+      {
+        result: "dead",
+        error: expect.stringMatching(
+          /^InvalidJobError: the payload of message\.parse version 1 is not valid: \/fileSha256 must match pattern/,
+        ),
+      },
+      { result: "dead", error: "InvalidJobError: job type message.erase version 1 is not known" },
+      {
+        result: "dead",
+        error: expect.stringMatching(
+          /^InvalidJobError: the job envelope is not valid: \/messageId must match format "uuid"/,
+        ),
+      },
+      {
+        result: "dead",
+        error: expect.stringMatching(
+          /^InvalidJobError: the job envelope is not valid: \/ must have required property/,
+        ),
+      },
+    ]);
+    // Nothing was done for the forged jobs; the valid one went through.
+    expect(store.messages.get(id)?.state).toBe("received");
+    expect(outcomes.slice(4).every((outcome) => outcome.result === "done")).toBe(true);
+    expect(store.messages.get(valid)?.state).not.toBe("received");
+  });
+
   describe("with the steps chained in one job (the default)", () => {
     it("takes the ORDERS to the same delivery, with the same transitions, in one job and no other job sent", async () => {
       const id = await receive("examples/flows/orders-to-csv/fixtures/po-0100.edi");
