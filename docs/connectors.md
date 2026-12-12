@@ -170,8 +170,14 @@ the endpoint, the file name and the archive reference. The consumer
 file and completes the job; a transport failure is retried with backoff, then
 dead-lettered to `connectors_deliver_dlq`. A job for
 an unknown endpoint, of another type or version, or with an invalid payload is
-dead-lettered at once. Retries do not duplicate: the SFTP and FTP pushes and the drop
-folder find the same bytes already there; webhooks carry the message id as
+dead-lettered at once. Every job is first checked against the schemas of `contracts/jobs`
+(the envelope and the payload, formats and patterns included), embedded in the binary by
+`scripts/generate-go.sh` (`internal/jobschema`, #401); its dead letter says where and which
+rule, never a value of the job, and a job whose envelope breaks its schema gets no result. A job
+over 64 KiB, with two keys that differ only in case (Go would read the one the schema did not
+check), or with a number written with an exponent is refused before that.
+Retries do not duplicate: the SFTP and FTP pushes and the drop folder find the same bytes
+already there; webhooks carry the message id as
 `Idempotency-Key`; mails carry a Message-ID derived from it.
 
 An `smtp` endpoint sends the file as an attachment by default (`"body": "attachment"`),

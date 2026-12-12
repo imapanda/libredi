@@ -263,6 +263,22 @@ docker compose exec postgres psql -U libredi -d libredi -c "SELECT jsonb_pretty(
 changed, a folder that does not exist). Sending the job again before that only fills the queue
 again.
 
+**A job that breaks its schema** goes to the dead-letter queue at once, never tried and never
+acted on (#401): every consumer checks the job it reads against the JSON Schemas of
+`contracts/jobs` (the envelope, then the payload of its type and version) before anything else.
+The reason says where and which rule, never a value of the job:
+
+| Consumer | Reason |
+| --- | --- |
+| connectors (`connectors_deliver`) | `invalid transport.deliver job: the payload is not valid: /payload/fileName: pattern` |
+| worker (`messages`, `worker_events`) | `InvalidJobError: the job envelope is not valid: /messageId must match format "uuid"` |
+
+Such a job was written by something other than the service that owns the queue, or by an older
+or newer release: find the sender before anything else, and do not send the letter again as it
+is. The connectors send the worker no result for a job whose envelope breaks its schema (its
+message id cannot be trusted); for a valid envelope with a payload that does not, the message
+goes to `failed` with the code `INVALID_JOB`.
+
 > **The state of the message follows a delivery sent again.** When a delivery fails for good,
 > the connectors report it and the worker moves the message to `failed`. Once the cause is fixed,
 > send the letter again, below: when the connectors deliver the file, the worker moves the message
