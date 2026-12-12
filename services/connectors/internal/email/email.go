@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/imapanda/libredi/services/connectors/internal/config"
 	"github.com/imapanda/libredi/services/connectors/internal/egress"
 	"github.com/imapanda/libredi/services/connectors/internal/secret"
 )
@@ -31,13 +32,13 @@ const (
 
 // Server holds what IMAP and SMTP endpoints have in common.
 type Server struct {
-	Host     string        `json:"host"`
-	Port     int           `json:"port,omitempty"` // default of the protocol and mode when zero
-	User     string        `json:"user,omitempty"`
-	Password secret.Ref    `json:"password,omitzero"`
-	TLS      string        `json:"tls,omitempty"`    // implicit (IMAP default), starttls (SMTP default) or none
-	CAFile   string        `json:"caFile,omitempty"` // PEM bundle for a private CA; system roots otherwise
-	Timeout  time.Duration `json:"timeout,omitempty"`
+	Host     string          `json:"host"`
+	Port     int             `json:"port,omitempty"` // default of the protocol and mode when zero
+	User     string          `json:"user,omitempty"`
+	Password secret.Ref      `json:"password,omitzero"`
+	TLS      string          `json:"tls,omitempty"`    // implicit (IMAP default), starttls (SMTP default) or none
+	CAFile   string          `json:"caFile,omitempty"` // PEM bundle for a private CA; system roots otherwise
+	Timeout  config.Duration `json:"timeout,omitempty"`
 }
 
 func (s Server) validate(protocol string, needUser bool) error {
@@ -86,7 +87,7 @@ func (s Server) tlsConfig() (*tls.Config, error) {
 
 func (s Server) timeout() time.Duration {
 	if s.Timeout > 0 {
-		return s.Timeout
+		return time.Duration(s.Timeout)
 	}
 	return 30 * time.Second
 }

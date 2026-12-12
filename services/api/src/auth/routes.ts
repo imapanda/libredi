@@ -2,14 +2,25 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { type AuditLog, audit } from "../audit/log.ts";
 import { sendProblem } from "../problem.ts";
-import { ApiToken, ApiTokenList, CreatedApiToken, NewApiToken } from "../schemas.ts";
+import {
+  ApiToken,
+  ApiTokenList,
+  CreatedApiToken,
+  NewApiToken,
+  RotatedApiToken,
+  TokenRotation,
+} from "../schemas.ts";
 import type { ZodTypeProvider } from "../zod.ts";
 import type { StoredToken } from "./repository.ts";
 import { coversEnvironments } from "./roles.ts";
 import type { TokenService } from "./service.ts";
 
-/** The public view of a token: everything but the hash of its secret. */
-export function tokenView(token: StoredToken): z.input<typeof ApiToken> {
+/**
+ * The public view of a token: everything but the hash of its secret. A revocation to come is a
+ * retirement (a rotation): the token works until then, and says when.
+ */
+export function tokenView(token: StoredToken, now: Date = new Date()): z.input<typeof ApiToken> {
+  const retiring = token.revokedAt !== null && token.revokedAt.getTime() > now.getTime();
   return {
     id: token.id,
     name: token.name,
@@ -17,7 +28,8 @@ export function tokenView(token: StoredToken): z.input<typeof ApiToken> {
     environments: [...token.environments],
     createdAt: token.createdAt.toISOString(),
     expiresAt: token.expiresAt?.toISOString() ?? null,
-    revokedAt: token.revokedAt?.toISOString() ?? null,
+    revokedAt: retiring ? null : (token.revokedAt?.toISOString() ?? null),
+    retiresAt: retiring ? (token.revokedAt?.toISOString() ?? null) : null,
   };
 }
 
@@ -33,7 +45,7 @@ export function registerAuthRoutes(
     { config: { access: "viewer" }, schema: { response: { 200: ApiToken } } },
     (request) => {
       if (request.token === null) throw new Error("authenticated route without a token");
-      return tokenView(request.token);
+      return tokenView(request.token, tokens.now());
     },
   );
 
@@ -44,7 +56,7 @@ export function registerAuthRoutes(
     async (request) => ({
       items: (await tokens.list())
         .filter((token) => request.token !== null && coversEnvironments(request.token, token))
-        .map(tokenView),
+        .map((token) => tokenView(token, tokens.now())),
     }),
   );
 
@@ -73,7 +85,52 @@ export function registerAuthRoutes(
         },
       });
       reply.code(201).header("cache-control", "no-store");
-      return { token: tokenView(created.token), secret: created.secret };
+      return { token: tokenView(created.token, tokens.now()), secret: created.secret };
+    },
+  );
+
+  api.post(
+    "/tokens/:id/rotation",
+    {
+      config: { access: "admin" },
+      schema: {
+        params: z.strictObject({ id: z.string() }),
+        body: TokenRotation,
+        response: { 201: RotatedApiToken },
+      },
+    },
+    async (request, reply) => {
+      const rotated = await tokens.rotate(request.params.id, request.token ?? undefined, {
+        graceHours: request.body.graceHours ?? 24,
+        expiresInDays: request.body.expiresInDays,
+      });
+      if (rotated === undefined) {
+        return sendProblem(request, reply, 404, { detail: "There is no token with this id." });
+      }
+      request.log.info(
+        { rotatedTokenId: rotated.retiring.id, newTokenId: rotated.token.id },
+        "token rotated",
+      );
+      await audit(log, request, {
+        action: "token.rotate",
+        environment: null,
+        targetType: "token",
+        targetId: rotated.retiring.id,
+        details: {
+          name: rotated.token.name,
+          role: rotated.token.role,
+          // Who may read this entry: an admin whose token has these environments (#149).
+          environments: [...rotated.token.environments],
+          replacedBy: rotated.token.id,
+          retiresAt: rotated.retiring.revokedAt?.toISOString() ?? null,
+        },
+      });
+      reply.code(201).header("cache-control", "no-store");
+      return {
+        token: tokenView(rotated.token, tokens.now()),
+        secret: rotated.secret,
+        retiring: tokenView(rotated.retiring, tokens.now()),
+      };
     },
   );
 

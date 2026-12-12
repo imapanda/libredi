@@ -61,6 +61,7 @@ Under `/api` behind the proxy. *Public* operations need no token.
 | `listTokens` | `GET /tokens` | admin | The tokens whose every environment the caller's token has |
 | `createToken` | `POST /tokens` | admin | Only environments the caller's token has (403 otherwise); test only by default |
 | `revokeToken` | `DELETE /tokens/{id}` | admin | A token whose every environment the caller's token has (404 otherwise) |
+| `rotateToken` | `POST /tokens/{id}/rotation` | admin | A token whose every environment the caller's token has (404 otherwise) |
 | `listEnvironments` | `GET /environments` | viewer | None: the names of the environments |
 | `listPartners` | `GET /environments/{environment}/partners` | viewer | The one of the path |
 | `createPartner` | `POST /environments/{environment}/partners` | admin | The one of the path |
