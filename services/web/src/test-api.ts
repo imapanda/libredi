@@ -23,6 +23,8 @@ export function fakeApi() {
     endpoints: [] as Schemas["Endpoint"][],
     mappings: [] as Schemas["Mapping"][],
     flows: [] as Schemas["Flow"][],
+    /** The alert settings saved through the api, by environment (#548); the defaults otherwise. */
+    alertSettings: new Map<string, Schemas["AlertSettingsView"]>(),
     /** The incidents the alerts list answers, by environment, and the acknowledgements asked. */
     incidents: [] as { environment: string; item: Schemas["AlertIncident"] }[],
     acknowledgements: [] as { environment: string; incident: string; body: unknown }[],
@@ -223,6 +225,20 @@ export function fakeApi() {
       }
       if (path.endsWith("/flows")) {
         return json(200, { items: config.flows.filter((f) => f.environment === environment) });
+      }
+      if (path.endsWith("/alert-settings")) {
+        return json(
+          200,
+          config.alertSettings.get(environment ?? "") ?? {
+            environment: environment as "test" | "production",
+            failed: true,
+            stuckAfterMinutes: 60,
+            acknowledgementWithinMinutes: null,
+            consoleUrl: "http://localhost:8080",
+            channels: [],
+            savedAt: null,
+          },
+        );
       }
       if (path.endsWith("/alerts")) {
         const limit = Number(url.searchParams.get("limit") ?? "100");

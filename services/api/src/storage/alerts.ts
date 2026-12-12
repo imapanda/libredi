@@ -1,4 +1,4 @@
-import type { Environment, MessageState } from "@libredi/alerts";
+import type { AlertSettings, Environment, MessageState } from "@libredi/alerts";
 import type pg from "pg";
 import type {
   Acknowledgement,
@@ -8,12 +8,13 @@ import type {
   AlertMessageSource,
 } from "../alerts/incidents.ts";
 import { MAX_CANDIDATES } from "../alerts/incidents.ts";
+import type { AlertSettingsRepository, SavedAlertSettings } from "../alerts/service.ts";
 
 /*
  * What the console's list of alerts reads and writes on PostgreSQL, as libredi_api: the messages
  * the worker's sweeps look at (the rules of api.worker_alert_messages, migration 0016, on the
- * tables the api may read) and the acknowledgements of api.alert_acknowledgements (migration
- * 0024), which the api alone reads and writes.
+ * tables the api may read), the acknowledgements of api.alert_acknowledgements (migration 0024),
+ * which the api alone reads and writes, and the settings of api.alert_settings (migration 0030).
  */
 
 interface MessageRow {
@@ -129,4 +130,74 @@ export class PgAcknowledgementStore implements AcknowledgementStore {
       throw new Error(`the environment ${environment} is not in the database`);
     return { acknowledgement: first, created: false };
   }
+}
+
+/**
+ * The alert settings of api.alert_settings (migration 0030): one row per environment, which the
+ * worker's sweeps read through api.worker_alert_settings. A row holds an environment's settings
+ * as the service checked them, without the environment (the row's) and without any secret.
+ */
+export class PgAlertSettingsRepository implements AlertSettingsRepository {
+  readonly #pool: pg.Pool;
+
+  constructor(pool: pg.Pool) {
+    this.#pool = pool;
+  }
+
+  async get(environment: Environment): Promise<SavedAlertSettings | undefined> {
+    const { rows } = await this.#pool.query<{ settings: StoredSettings; saved_at: Date }>(
+      `SELECT s.settings, s.saved_at
+          FROM api.alert_settings s
+          JOIN api.environments e ON e.id = s.environment_id
+        WHERE e.key = $1`,
+      [environment],
+    );
+    const row = rows[0];
+    if (row === undefined) return undefined;
+    const { channels, ...rest } = row.settings;
+    return {
+      settings: {
+        ...rest,
+        environment,
+        channels: channels.map((channel) =>
+          channel.type === "email" ? channel : { ...channel, secret: "" },
+        ),
+      },
+      savedAt: row.saved_at,
+    };
+  }
+
+  async save(settings: AlertSettings): Promise<Date> {
+    const { environment, channels, ...rest } = settings;
+    const stored: StoredSettings = {
+      ...rest,
+      channels: channels.map((channel) =>
+        channel.type === "email"
+          ? { type: "email", to: [...channel.to], endpoint: channel.endpoint ?? "" }
+          : { type: "webhook", url: channel.url, endpoint: channel.endpoint ?? "" },
+      ),
+    };
+    const { rows } = await this.#pool.query<{ saved_at: Date }>(
+      `INSERT INTO api.alert_settings (environment_id, settings)
+          SELECT id, $2::jsonb FROM api.environments WHERE key = $1
+        ON CONFLICT (environment_id) DO UPDATE SET settings = EXCLUDED.settings, saved_at = now()
+        RETURNING saved_at`,
+      [environment, JSON.stringify(stored)],
+    );
+    const row = rows[0];
+    if (row === undefined) throw new Error(`no environment ${environment}`);
+    return row.saved_at;
+  }
+}
+
+/** A row's settings: an environment's entry of the worker's alerts file. */
+interface StoredSettings {
+  readonly failed: boolean;
+  readonly stuckAfterMinutes: number | null;
+  readonly acknowledgementWithinMinutes: number | null;
+  readonly consoleUrl: string;
+  readonly channels: readonly (
+    | { readonly type: "email"; readonly to: readonly string[]; readonly endpoint: string }
+    | { readonly type: "webhook"; readonly url: string; readonly endpoint: string }
+  )[];
 }

@@ -18,15 +18,20 @@ import type { AlertSettingsService } from "./service.ts";
 
 const Params = z.strictObject({ environment: z.enum(["test", "production"]) });
 
-/** The settings without the secrets of the webhooks: those are written, never read back. */
-export function settingsView(settings: AlertSettings): z.input<typeof AlertSettingsView> {
+/** The settings as the api answers them: each channel with its endpoint, and no secret. */
+export function settingsView(saved: {
+  settings: AlertSettings;
+  savedAt: Date | null;
+}): z.input<typeof AlertSettingsView> {
+  const { settings } = saved;
   return {
     ...settings,
     channels: settings.channels.map((channel) =>
       channel.type === "email"
-        ? { type: "email" as const, to: [...channel.to] }
-        : { type: "webhook" as const, url: channel.url, secretSet: channel.secret !== "" },
+        ? { type: "email" as const, to: [...channel.to], endpoint: channel.endpoint ?? "" }
+        : { type: "webhook" as const, url: channel.url, endpoint: channel.endpoint ?? "" },
     ),
+    savedAt: saved.savedAt === null ? null : saved.savedAt.toISOString(),
   };
 }
 
@@ -57,7 +62,7 @@ export function registerAlertRoutes(
       config: { access: "viewer" },
       schema: { params: Params, response: { 200: AlertSettingsView } },
     },
-    async (request) => settingsView(await alerts.get(request.params.environment)),
+    async (request) => settingsView(await alerts.view(request.params.environment)),
   );
 
   api.put(
@@ -67,7 +72,8 @@ export function registerAlertRoutes(
       schema: { params: Params, body: AlertSettingsUpdate, response: { 200: AlertSettingsView } },
     },
     async (request, reply) => {
-      const saved = await alerts.save(request.params.environment, request.body);
+      const result = await alerts.save(request.params.environment, request.body);
+      const saved = result.settings;
       // JSON, never HTML: the saved settings echo what was sent.
       reply.header("content-type", "application/json; charset=utf-8");
       request.log.info(
@@ -88,7 +94,7 @@ export function registerAlertRoutes(
           webhookChannels: saved.channels.filter((channel) => channel.type === "webhook").length,
         },
       });
-      return settingsView(saved);
+      return settingsView(result);
     },
   );
 

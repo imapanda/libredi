@@ -54,15 +54,25 @@ export type AlertChannelView =
   | {
       type: "email";
       to: string[];
+      /**
+       * The outbound endpoint of the connectors that sends it (SMTP).
+       */
+      endpoint: string;
     }
   | {
       type: "webhook";
       url: string;
       /**
-       * A secret is kept for this webhook. The secret itself is never returned.
+       * The outbound endpoint of the connectors that posts it, and signs it.
        */
-      secretSet: boolean;
+      endpoint: string;
     };
+/**
+ * A channel names the outbound endpoint of the connectors that sends it, by name: the endpoint
+ * holds the server, its credentials and, for a webhook, the secret that signs every request.
+ * No secret is sent or kept here.
+ *
+ */
 export type AlertChannelInput =
   | {
       type: "email";
@@ -244,14 +254,21 @@ export type AlertChannelInput =
             string,
             string
           ];
+      /**
+       * An `smtp` endpoint; list the same addresses in its `to`.
+       */
+      endpoint: string;
     }
   | {
       type: "webhook";
+      /**
+       * What the alert says it was sent to; the endpoint holds the address it posts to.
+       */
       url: string;
       /**
-       * Signs every request. Leave it out to keep the saved one.
+       * A `webhook` endpoint, which holds the signing secret.
        */
-      secret?: string;
+      endpoint: string;
     };
 export type AlertIncidentKind = "failed" | "stuck" | "missing-acknowledgement";
 
@@ -1250,6 +1267,10 @@ export interface AlertSettingsView {
    */
   consoleUrl: string;
   channels: AlertChannelView[];
+  /**
+   * When they were saved; null when never, and the worker then alerts from its file.
+   */
+  savedAt: string | null;
 }
 export interface AlertSettingsUpdate {
   failed: boolean;

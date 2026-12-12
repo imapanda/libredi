@@ -21,7 +21,9 @@ import type { Archive } from "../pipeline/ports.ts";
  * Who is told when a message needs a person (#420): the sweep of each environment, a job of
  * worker.schedules every minute, finds the failed, stuck and unacknowledged messages with
  * @libredi/alerts and sends each alert once per incident and channel, as a transport.deliver job of
- * the connectors (pipeline/alerts.ts). The settings come from a file of the configuration folder.
+ * the connectors (pipeline/alerts.ts). The settings of an environment are those saved through the
+ * api (api.alert_settings, migration 0030), read at each sweep, or else its entry of a file of the
+ * configuration folder (#548).
  */
 
 export type Log = (entry: Record<string, unknown>) => void;
@@ -288,6 +290,7 @@ export async function alertMessages(
 }
 
 export interface AlertSweepOptions {
+  /** The settings of the file, for the environments that have none saved through the api. */
   readonly settings: AlertSettingsByEnvironment;
   readonly archive: Archive;
   readonly log: Log;
@@ -298,8 +301,41 @@ export interface AlertSweepOptions {
 export const SWEEP_INCIDENTS = 100;
 
 /**
+ * The settings a sweep of `environment` uses: those saved through the api, read now so that a
+ * change applies within a minute without a restart, or else the environment's entry of the file.
+ * The api checks what it saves; settings it saved that this worker cannot use (a row edited by
+ * hand, or by a newer api) are logged, and the sweep falls back on the file.
+ */
+export async function sweepSettings(
+  client: SqlClient,
+  environment: Environment,
+  file: AlertSettingsByEnvironment,
+  log: Log,
+): Promise<AlertSettings | undefined> {
+  const { rows } = await client.query<{ settings: unknown }>(
+    "SELECT api.worker_alert_settings($1) AS settings",
+    [environment],
+  );
+  const saved = rows[0]?.settings;
+  if (saved !== null && saved !== undefined) {
+    try {
+      return parseAlertSettings({ environments: { [environment]: saved } }).get(environment);
+    } catch (error) {
+      log({
+        level: "error",
+        msg: "the alert settings saved through the api cannot be used: the sweep uses the file's",
+        environment,
+        error: (error as Error).message,
+      });
+    }
+  }
+  return file.get(environment);
+}
+
+/**
  * The handler of `alerts.sweep`: the incidents of the job's environment, each sent once per channel
- * in the job's transaction. An environment without settings or channels sends nothing. One sweep
+ * in the job's transaction, with its settings ({@link sweepSettings}). An environment without
+ * settings or channels sends nothing. One sweep
  * per environment at a time (an advisory lock of the transaction): a sweep that finds another still
  * running leaves it the work. The incidents already sent are left out before the batch is cut, so
  * that a long list of old ones never hides a new one.
@@ -307,7 +343,7 @@ export const SWEEP_INCIDENTS = 100;
 export function createAlertSweep(options: AlertSweepOptions) {
   return async (job: Job, client: SqlClient): Promise<void> => {
     const environment = job.environment as Environment;
-    const settings = options.settings.get(environment);
+    const settings = await sweepSettings(client, environment, options.settings, options.log);
     if (settings === undefined || settings.channels.length === 0) return;
     const { rows: lock } = await client.query<{ locked: boolean }>(
       "SELECT pg_try_advisory_xact_lock(hashtext($1)) AS locked",

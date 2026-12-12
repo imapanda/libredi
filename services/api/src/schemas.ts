@@ -368,16 +368,22 @@ export const PromotionResult = z.strictObject({ flow: Flow, report: PromotionRep
 
 const Minutes = z.int().min(1).max(10080).nullable();
 
+/** The name of an outbound endpoint of the connectors, as `transport.deliver` takes it. */
+const AlertEndpoint = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,62}$/);
 export const AlertChannelView = z.discriminatedUnion("type", [
-  z.strictObject({ type: z.literal("email"), to: z.array(z.string()) }),
-  z.strictObject({ type: z.literal("webhook"), url: z.string(), secretSet: z.boolean() }),
+  z.strictObject({ type: z.literal("email"), to: z.array(z.string()), endpoint: z.string() }),
+  z.strictObject({ type: z.literal("webhook"), url: z.string(), endpoint: z.string() }),
 ]);
 export const AlertChannelInput = z.discriminatedUnion("type", [
-  z.strictObject({ type: z.literal("email"), to: z.array(z.string().max(254)).min(1).max(20) }),
+  z.strictObject({
+    type: z.literal("email"),
+    to: z.array(z.string().max(254)).min(1).max(20),
+    endpoint: AlertEndpoint,
+  }),
   z.strictObject({
     type: z.literal("webhook"),
     url: z.string().max(2000),
-    secret: z.string().min(32).max(200).optional(),
+    endpoint: AlertEndpoint,
   }),
 ]);
 export const AlertSettingsView = z.strictObject({
@@ -387,6 +393,8 @@ export const AlertSettingsView = z.strictObject({
   acknowledgementWithinMinutes: Minutes,
   consoleUrl: z.string(),
   channels: z.array(AlertChannelView),
+  /** When they were saved; null: never, the defaults, and the worker alerts from its file. */
+  savedAt: DateTime.nullable(),
 });
 export const AlertSettingsUpdate = z.strictObject({
   failed: z.boolean(),

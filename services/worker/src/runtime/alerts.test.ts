@@ -328,6 +328,60 @@ describe.skipIf(TEST_DATABASE_URL === "")("the alert sweep on PostgreSQL", () =>
     );
   });
 
+  it("uses the settings saved through the api over the file's, at the next sweep (#548)", async () => {
+    const saved = {
+      failed: true,
+      stuckAfterMinutes: null,
+      acknowledgementWithinMinutes: null,
+      consoleUrl: "https://edi.example.org",
+      channels: [{ type: "email", to: ["night-desk@example.org"], endpoint: "saved-mail" }],
+    };
+    const save = (value: unknown) =>
+      owner.query(
+        `INSERT INTO api.alert_settings (environment_id, settings) VALUES ($1, $2::jsonb)
+          ON CONFLICT (environment_id) DO UPDATE SET settings = EXCLUDED.settings`,
+        [environment, JSON.stringify(value)],
+      );
+    try {
+      await clear();
+      const now = Date.now() + 3 * 3_600_000;
+      await message(new Date(now - 3_600_000), new Date(now - 60_000));
+      await save(saved);
+      // No restart: the same handler, the file's settings in its options, reads the saved ones.
+      await sweep(new Date(now));
+      const sent = await deliveries();
+      expect(sent.length).toBeGreaterThan(0);
+      expect(new Set(sent.map((job) => job.payload["endpoint"]))).toEqual(new Set(["saved-mail"]));
+
+      // Settings this worker cannot use are logged, and the sweep falls back on the file's.
+      await clear();
+      await message(new Date(now - 3_600_000), new Date(now - 30_000));
+      await save({ ...saved, failed: "yes" });
+      await sweep(new Date(now + 60_000));
+      expect(new Set((await deliveries()).map((job) => job.payload["endpoint"]))).toEqual(
+        new Set(["alerts-mail", "alerts-hook"]),
+      );
+      expect(logs).toContainEqual(
+        expect.objectContaining({
+          level: "error",
+          environment: "production",
+          msg: expect.stringMatching(/saved through the api cannot be used/),
+          error: expect.stringMatching(/failed is true or false/),
+        }),
+      );
+    } finally {
+      await owner.query("DELETE FROM api.alert_settings");
+    }
+  });
+
+  it("lets the worker read the saved settings only through api.worker_alert_settings", async () => {
+    await expect(worker.query("SELECT settings FROM api.alert_settings")).rejects.toMatchObject({
+      code: "42501",
+    });
+    const { rows } = await worker.query("SELECT api.worker_alert_settings('production') AS s");
+    expect(rows[0].s).toBeNull();
+  });
+
   it("sends nothing for an environment without channels, and the schedules sweep each environment every minute", async () => {
     await clear();
     const handler = createAlertSweep({ settings: new Map(), archive, log: () => {} });

@@ -130,8 +130,9 @@ export async function createApiServer(
     }
   }
   const shutdown = new ShutdownSignal();
-  // The incidents are read from the database when there is one, with the thresholds of the settings.
-  const alerts = new AlertSettingsService();
+  // The settings and the incidents are in the database when there is one: the worker's sweeps
+  // read the same settings (migration 0030).
+  const alerts = new AlertSettingsService(storage?.alertSettings);
   const app = buildApp({
     alerts,
     ...(storage === undefined

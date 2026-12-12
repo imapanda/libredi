@@ -162,7 +162,8 @@ the emails and webhooks below are not.
 
 On `main` (#420): the worker tells people when a message needs one, by email and by signed webhook,
 **once per incident and channel**, whatever the number of worker replicas. Without settings it
-tells no one, and says so at start (`no alert settings` in `docker compose logs worker`).
+tells no one; without a file it says so at start (`no alert settings` in
+`docker compose logs worker`).
 
 | Alert | When |
 | --- | --- |
@@ -170,9 +171,28 @@ tells no one, and says so at start (`no alert settings` in `docker compose logs 
 | `stuck` | A message has stayed in `received`, `parsed`, `validated` or `mapped` for `stuckAfterMinutes` |
 | `missing-acknowledgement` | A message has been `delivered` for `acknowledgementWithinMinutes` and no CONTRL or MDN acknowledged it |
 
-**Set them up** in `alerts/alerts.json` of the configuration folder (`./config` by default), from
-[`alerts.example.json`](../services/worker/alerts.example.json), then restart the worker
-(`docker compose up --detach worker`):
+**Set them up** per environment, in either place:
+
+- **Through the API** (#548): an administrator saves an environment's settings, the same entry as
+  in the file below, with `PUT /api/environments/{environment}/alert-settings`; `GET` reads them
+  back with `savedAt`, and the console's *Alerts* page shows them. They are kept in the database
+  (`api.alert_settings`, migration 0030), and **every sweep reads them**: a change applies within
+  a minute, without a restart, and they take the place of the file's entry for that environment.
+  Saving is in the audit log (`alert-settings.save`).
+- **In the file** `alerts/alerts.json` of the configuration folder (`./config` by default), from
+  [`alerts.example.json`](../services/worker/alerts.example.json), then restart the worker
+  (`docker compose up --detach worker`). An environment with settings saved through the API does
+  not use its entry.
+
+```bash
+curl --fail-with-body -X PUT -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H 'Content-Type: application/json' https://edi.example.org/api/environments/production/alert-settings \
+  -d '{"failed": true, "stuckAfterMinutes": 60, "acknowledgementWithinMinutes": 1440,
+       "consoleUrl": "https://edi.example.org",
+       "channels": [{"type": "email", "to": ["edi-team@example.org"], "endpoint": "alerts-mail"}]}'
+```
+
+The file:
 
 ```json
 {
@@ -196,7 +216,9 @@ tells no one, and says so at start (`no alert settings` in `docker compose logs 
   the connectors reach the Internet.
 - `null` turns an alert off (`"stuckAfterMinutes": null`); a missing setting takes its default
   (failed: true, stuck after 60 minutes, no acknowledgement alert). The worker refuses to start on
-  a file it cannot use, and says every problem at once.
+  a file it cannot use, and says every problem at once. The API refuses settings the same way
+  (400, every problem); a saved row the worker cannot use (edited by hand) is logged at each sweep
+  (`the alert settings saved through the api cannot be used`), and the file's entry is used.
 - **How it runs**: every replica of the worker looks every 30 seconds for the schedules that are
   due (`worker.schedules`); each minute gives one sweep per environment, which one replica takes
   (queue `worker_schedules`), one at a time per environment. The sweep looks at the messages
@@ -216,14 +238,13 @@ tells no one, and says so at start (`no alert settings` in `docker compose logs 
   docker compose exec postgres psql -U libredi -d libredi -c "SELECT status, count(*), max(at) FROM worker.alert_sends GROUP BY status;"
   ```
 
-The console's *Alerts* page lists the incidents that wait now (found as the sweeps find them, but
-with the default thresholds: failed, or in a step for 60 minutes, no acknowledgement check) and
-their acknowledgements (`api.alert_acknowledgements`). Acknowledging does not stop the worker's
-alerts: it tells the team that someone is on it.
-
-The console does not read or write this file: the page says where it is, and offers no settings
-(#548). The api's `/alert-settings` routes keep their settings in memory, and nothing alerts from
-them. The certificate and host key alerts of the connectors (#329) are in their logs and their
+The console's *Alerts* page lists the incidents that wait now (found as the sweeps find them, with
+the thresholds saved through the API, or else the defaults: failed, or in a step for 60 minutes,
+no acknowledgement check) and their acknowledgements (`api.alert_acknowledgements`).
+Acknowledging does not stop the worker's alerts: it tells the team that someone is on it. The page
+shows the settings saved through the API, read-only, and says where the alerts are set; it does
+not read or write the file. *Send a test alert* (`POST …/alert-settings/test`) sends nothing yet.
+The certificate and host key alerts of the connectors (#329) are in their logs and their
 gauge `libredi_connector_certificate_days_left` ([below](#a-certificate-or-a-host-key)), not in
 these emails yet.
 

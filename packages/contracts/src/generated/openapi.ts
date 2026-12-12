@@ -1987,7 +1987,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "alerts"
         ],
         "summary": "Read the alert settings of an environment",
-        "description": "What alerts, and where. Webhook secrets are never returned: `secretSet` says that one is\nkept. Before anything is saved, the defaults are returned (alerts on failed messages, no\nchannel).\n\n**The worker does not read these settings** (#548): it alerts from `alerts/alerts.json` of\nthe configuration folder (docs/operations.md, Alerts). The api keeps them in memory, lost\nwhen it restarts, and uses them only as the thresholds of the list of incidents.\n",
+        "description": "What alerts, and where, as saved in the database (`api.alert_settings`). Before anything is\nsaved, the defaults are returned (alerts on failed messages, no channel) with `savedAt`\nnull: the worker then alerts from its file, `alerts/alerts.json` of the configuration\nfolder (docs/operations.md, Alerts). The list of incidents uses these thresholds.\n",
         "x-libredi-role": "viewer",
         "parameters": [
           {
@@ -2025,7 +2025,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "alerts"
         ],
         "summary": "Save the alert settings of an environment",
-        "description": "Replaces the settings. A webhook channel without `secret` keeps the secret of the saved\nchannel with the same URL; a new URL needs one. Settings that the alerts package refuses\n(an address that is not one, http to another machine, a secret shorter than 32\ncharacters...) are 400 with every problem.\n\n**Nothing is alerted from what is saved here** (#548): the worker reads its own file. The\nconsole no longer offers this form.\n",
+        "description": "Replaces the settings of the environment, in the database. **The worker's sweeps read them\nwithin a minute, without a restart, instead of the environment's entry of its file**\n(#548). Each channel names the outbound endpoint of the connectors that sends it (`smtp`\nfor an email, `webhook` for a webhook), which holds the credentials and the signing\nsecret: no secret is sent or kept here. Settings that the alerts package refuses (an\naddress that is not one, http to another machine, an endpoint name that is not one...)\nare 400 with every problem.\n",
         "x-libredi-role": "admin",
         "x-libredi-audit": "alert-settings.save",
         "parameters": [
@@ -4532,7 +4532,8 @@ export const openapi: { readonly [key: string]: unknown } = {
             "type": "object",
             "required": [
               "type",
-              "to"
+              "to",
+              "endpoint"
             ],
             "additionalProperties": false,
             "properties": {
@@ -4545,6 +4546,10 @@ export const openapi: { readonly [key: string]: unknown } = {
                 "items": {
                   "type": "string"
                 }
+              },
+              "endpoint": {
+                "type": "string",
+                "description": "The outbound endpoint of the connectors that sends it (SMTP)."
               }
             }
           },
@@ -4553,7 +4558,7 @@ export const openapi: { readonly [key: string]: unknown } = {
             "required": [
               "type",
               "url",
-              "secretSet"
+              "endpoint"
             ],
             "additionalProperties": false,
             "properties": {
@@ -4564,21 +4569,23 @@ export const openapi: { readonly [key: string]: unknown } = {
               "url": {
                 "type": "string"
               },
-              "secretSet": {
-                "type": "boolean",
-                "description": "A secret is kept for this webhook. The secret itself is never returned."
+              "endpoint": {
+                "type": "string",
+                "description": "The outbound endpoint of the connectors that posts it, and signs it."
               }
             }
           }
         ]
       },
       "AlertChannelInput": {
+        "description": "A channel names the outbound endpoint of the connectors that sends it, by name: the endpoint\nholds the server, its credentials and, for a webhook, the secret that signs every request.\nNo secret is sent or kept here.\n",
         "oneOf": [
           {
             "type": "object",
             "required": [
               "type",
-              "to"
+              "to",
+              "endpoint"
             ],
             "additionalProperties": false,
             "properties": {
@@ -4594,6 +4601,11 @@ export const openapi: { readonly [key: string]: unknown } = {
                   "type": "string",
                   "maxLength": 254
                 }
+              },
+              "endpoint": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$",
+                "description": "An `smtp` endpoint; list the same addresses in its `to`."
               }
             }
           },
@@ -4601,7 +4613,8 @@ export const openapi: { readonly [key: string]: unknown } = {
             "type": "object",
             "required": [
               "type",
-              "url"
+              "url",
+              "endpoint"
             ],
             "additionalProperties": false,
             "properties": {
@@ -4611,13 +4624,13 @@ export const openapi: { readonly [key: string]: unknown } = {
               },
               "url": {
                 "type": "string",
-                "maxLength": 2000
+                "maxLength": 2000,
+                "description": "What the alert says it was sent to; the endpoint holds the address it posts to."
               },
-              "secret": {
+              "endpoint": {
                 "type": "string",
-                "minLength": 32,
-                "maxLength": 200,
-                "description": "Signs every request. Leave it out to keep the saved one."
+                "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$",
+                "description": "A `webhook` endpoint, which holds the signing secret."
               }
             }
           }
@@ -4631,7 +4644,8 @@ export const openapi: { readonly [key: string]: unknown } = {
           "stuckAfterMinutes",
           "acknowledgementWithinMinutes",
           "consoleUrl",
-          "channels"
+          "channels",
+          "savedAt"
         ],
         "additionalProperties": false,
         "properties": {
@@ -4673,6 +4687,14 @@ export const openapi: { readonly [key: string]: unknown } = {
             "items": {
               "$ref": "#/components/schemas/AlertChannelView"
             }
+          },
+          "savedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When they were saved; null when never, and the worker then alerts from its file."
           }
         }
       },

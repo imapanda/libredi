@@ -315,16 +315,34 @@ export const en = {
   "alerts.title": "Alerts",
   "alerts.where.title": "Where the alerts are set",
   "alerts.where.file":
-    "The worker sends the alerts, by email and by webhook, from the file alerts/alerts.json of the configuration folder (./config by default). It reads the file when it starts, each environment apart.",
+    "The worker sends the alerts, by email and by webhook, with the settings of each environment: those saved through the API (its alert-settings route), read at every sweep, or else those of the file alerts/alerts.json of the configuration folder (./config by default), read when the worker starts.",
   "alerts.where.kinds":
     "It alerts on a failed message, a message that stays in a step too long, and a delivered message with no acknowledgement in time. Certificates and host keys about to expire are in the logs of the connectors.",
   "alerts.where.channels":
     "Each channel names an outbound endpoint of the connectors, which holds the mail server, or the address and secret of the webhook.",
   "alerts.where.apply":
-    "After a change to the file, restart the worker: docker compose up --detach worker.",
+    "Settings saved through the API apply at the next sweep, within a minute. After a change to the file, restart the worker: docker compose up --detach worker.",
   "alerts.where.notHere":
-    "This page does not change the alerts. The list above uses the default thresholds (failed, or in a step for 60 minutes; no acknowledgement check), which may differ from those of the file.",
+    "This page does not change the alerts. The list above uses the settings saved through the API, or else the default thresholds (failed, or in a step for 60 minutes; no acknowledgement check), which may differ from those of the file.",
   "alerts.where.guide": "How to set up the alerts (operations guide, opens in a new tab)",
+  "alerts.saved.title": "Saved for this environment",
+  "alerts.saved.loading": "Loading the saved settings…",
+  "alerts.saved.error": "The saved settings could not be loaded.",
+  "alerts.saved.none":
+    "No settings were saved through the API for this environment: the worker uses those of its file, if it has any.",
+  "alerts.saved.at":
+    "Saved through the API on {date}: the worker uses these, not the file's, for this environment.",
+  "alerts.saved.failed": "A failed message",
+  "alerts.saved.stuck": "A message in a step for",
+  "alerts.saved.acknowledgement": "No acknowledgement after",
+  "alerts.saved.minutes": "{minutes} minutes",
+  "alerts.saved.never": "Never",
+  "alerts.saved.yes": "Alerts",
+  "alerts.saved.no": "Does not alert",
+  "alerts.saved.channels": "Channels",
+  "alerts.saved.noChannel": "None: nobody is told.",
+  "alerts.saved.email": "Email to {to}, through the endpoint {endpoint}",
+  "alerts.saved.webhook": "Webhook {url}, through the endpoint {endpoint}",
   "alerts.waiting.title": "What waits for a person",
   "alerts.waiting.hint":
     "Messages that failed, stay in a step too long, or were delivered and not acknowledged in time. Acknowledging tells the team you are on it; the alerts go on.",

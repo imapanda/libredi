@@ -3,6 +3,7 @@ import type { JobEnvelope } from "@libredi/contracts/jobs";
 import { PgTokenRepository } from "@libredi/db";
 import pg from "pg";
 import type { AcknowledgementStore, AlertMessageSource } from "../alerts/incidents.ts";
+import type { AlertSettingsRepository } from "../alerts/service.ts";
 import type { AuditLog } from "../audit/log.ts";
 import type { StoredToken, TokenRepository } from "../auth/repository.ts";
 import type { ConfigurationRepository } from "../configuration/repository.ts";
@@ -31,7 +32,11 @@ import {
   type StoredMessage,
   type StoredOutput,
 } from "../messages/repository.ts";
-import { PgAcknowledgementStore, PgAlertMessageSource } from "./alerts.ts";
+import {
+  PgAcknowledgementStore,
+  PgAlertMessageSource,
+  PgAlertSettingsRepository,
+} from "./alerts.ts";
 import { PgAuditLog } from "./audit.ts";
 import { PgConfigurationRepository, wroteRow } from "./configuration.ts";
 import { PgEndpointSecretRepository } from "./endpoint-secrets.ts";
@@ -744,6 +749,7 @@ export interface PostgresStorage {
   readonly endpointSecrets: EndpointSecretRepository;
   readonly alertMessages: AlertMessageSource;
   readonly alertAcknowledgements: AcknowledgementStore;
+  readonly alertSettings: AlertSettingsRepository;
   close(): Promise<void>;
 }
 
@@ -796,6 +802,7 @@ export async function postgresStorage(
     endpointSecrets: new PgEndpointSecretRepository(pool),
     alertMessages: new PgAlertMessageSource(pool),
     alertAcknowledgements: new PgAcknowledgementStore(pool),
+    alertSettings: new PgAlertSettingsRepository(pool),
     archive: await FilesystemArchive.open(archiveDir),
     close: () => pool.end(),
   };

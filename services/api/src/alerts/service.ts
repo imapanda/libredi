@@ -13,14 +13,26 @@ export class NoAlertChannel extends Error {
   readonly statusCode = 409;
 }
 
-/** A webhook as the console sends it: without `secret`, the saved one is kept. */
+/**
+ * A channel as the api takes it: it names the outbound endpoint of the connectors that sends it,
+ * which holds the server, its credentials and the webhook's signing secret. No secret here.
+ */
 export type ChannelInput =
-  | { readonly type: "email"; readonly to: readonly string[] }
-  | { readonly type: "webhook"; readonly url: string; readonly secret?: string | undefined };
+  | { readonly type: "email"; readonly to: readonly string[]; readonly endpoint: string }
+  | { readonly type: "webhook"; readonly url: string; readonly endpoint: string };
 
 export type SettingsInput = Omit<AlertSettings, "environment" | "channels"> & {
   readonly channels: readonly ChannelInput[];
 };
+
+/** Settings as saved, and when. */
+export interface SavedAlertSettings {
+  readonly settings: AlertSettings;
+  readonly savedAt: Date;
+}
+
+/** checkSettings asks a webhook for a secret; the endpoint of the connectors holds it. */
+const SIGNED_BY_THE_ENDPOINT = "x".repeat(32);
 
 /** A test alert, as it leaves for one channel. */
 export interface TestAlert {
@@ -46,19 +58,25 @@ export class MemoryAlertOutbox implements AlertOutbox {
   }
 }
 
-/** Where settings are kept: in memory until the M3 schema has a table for them. */
+/**
+ * Where settings are kept: api.alert_settings (migration 0030) when the api has a database, which
+ * the worker's sweeps read; in memory for the tests and a database-less api.
+ */
 export interface AlertSettingsRepository {
-  get(environment: Environment): Promise<AlertSettings | undefined>;
-  save(settings: AlertSettings): Promise<void>;
+  get(environment: Environment): Promise<SavedAlertSettings | undefined>;
+  /** Saves them, and answers when. */
+  save(settings: AlertSettings): Promise<Date>;
 }
 
 export class MemoryAlertSettingsRepository implements AlertSettingsRepository {
-  readonly #settings = new Map<Environment, AlertSettings>();
+  readonly #settings = new Map<Environment, SavedAlertSettings>();
   async get(environment: Environment) {
     return this.#settings.get(environment);
   }
   async save(settings: AlertSettings) {
-    this.#settings.set(settings.environment, settings);
+    const savedAt = new Date();
+    this.#settings.set(settings.environment, { settings, savedAt });
+    return savedAt;
   }
 }
 
@@ -87,35 +105,40 @@ export class AlertSettingsService {
   }
 
   async get(environment: Environment): Promise<AlertSettings> {
-    return (await this.#repository.get(environment)) ?? defaultSettings(environment);
+    return (await this.#repository.get(environment))?.settings ?? defaultSettings(environment);
   }
 
-  /** Replaces the settings, keeping the secret of a webhook sent without one. */
-  async save(environment: Environment, input: SettingsInput): Promise<AlertSettings> {
-    const saved = await this.get(environment);
-    const problems: string[] = [];
-    const channels = input.channels.map((channel, index): Channel => {
-      if (channel.type === "email") return { type: "email", to: [...channel.to] };
-      const kept = saved.channels.find(
-        (old): old is Extract<Channel, { type: "webhook" }> =>
-          old.type === "webhook" && old.url === channel.url,
-      );
-      const secret = channel.secret ?? kept?.secret;
-      if (secret === undefined) {
-        problems.push(`channels[${index}]: a new webhook needs a secret`);
-        return { type: "webhook", url: channel.url, secret: "" };
-      }
-      return { type: "webhook", url: channel.url, secret };
+  /** The settings and when they were saved: null when never, and the defaults are answered. */
+  async view(environment: Environment): Promise<{ settings: AlertSettings; savedAt: Date | null }> {
+    const saved = await this.#repository.get(environment);
+    return saved ?? { settings: defaultSettings(environment), savedAt: null };
+  }
+
+  /**
+   * Replaces the settings, checked as the worker checks its file: each channel names its endpoint,
+   * and a webhook's secret is the endpoint's.
+   */
+  async save(
+    environment: Environment,
+    input: SettingsInput,
+  ): Promise<{ settings: AlertSettings; savedAt: Date }> {
+    const channels = input.channels.map(
+      (channel): Channel =>
+        channel.type === "email"
+          ? { type: "email", to: [...channel.to], endpoint: channel.endpoint }
+          : { type: "webhook", url: channel.url, secret: "", endpoint: channel.endpoint },
+    );
+    const settings: AlertSettings = { ...input, environment, channels };
+    const problems = checkSettings({
+      ...settings,
+      channels: channels.map((channel) =>
+        channel.type === "webhook" ? { ...channel, secret: SIGNED_BY_THE_ENDPOINT } : channel,
+      ),
     });
-    if (problems.length === 0) {
-      problems.push(...checkSettings({ ...input, environment, channels }));
-    }
     if (problems.length > 0) {
       throw new InvalidAlertSettings(`The settings cannot be saved: ${problems.join("; ")}.`);
     }
-    const settings: AlertSettings = { ...input, environment, channels };
-    await this.#repository.save(settings);
-    return settings;
+    return { settings, savedAt: await this.#repository.save(settings) };
   }
 
   /** Hands a test alert to the outbox for every channel of the saved settings. */

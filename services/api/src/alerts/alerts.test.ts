@@ -8,8 +8,6 @@ import {
   MemoryAlertSettingsRepository,
 } from "./service.ts";
 
-const SECRET = "s".repeat(32);
-
 async function setup() {
   const tokens = new TokenService(new InMemoryTokenRepository());
   const admin = (
@@ -37,8 +35,8 @@ const settings = {
   acknowledgementWithinMinutes: 120,
   consoleUrl: "https://libredi.example.com",
   channels: [
-    { type: "email", to: ["ops@example.com"] },
-    { type: "webhook", url: "https://hooks.example.com/libredi", secret: SECRET },
+    { type: "email", to: ["ops@example.com"], endpoint: "alerts-mail" },
+    { type: "webhook", url: "https://hooks.example.com/libredi", endpoint: "alerts-hook" },
   ],
 };
 
@@ -59,45 +57,48 @@ describe("alert settings", () => {
       acknowledgementWithinMinutes: null,
       consoleUrl: "http://localhost:8080",
       channels: [],
+      // Never saved: the worker alerts from its file.
+      savedAt: null,
     });
   });
 
-  it("are saved per environment, and never give a webhook secret back", async () => {
+  it("are saved per environment, each channel with the endpoint that sends it", async () => {
     const { call } = await setup();
     const saved = await call("PUT", "/environments/production/alert-settings", settings);
     expect(saved.statusCode).toBe(200);
-    expect(saved.body).not.toContain(SECRET);
-    expect(saved.json().channels).toEqual([
-      { type: "email", to: ["ops@example.com"] },
-      { type: "webhook", url: "https://hooks.example.com/libredi", secretSet: true },
-    ]);
+    expect(saved.json().channels).toEqual(settings.channels);
+    expect(Date.parse(saved.json().savedAt)).not.toBeNaN();
     const read = await call("GET", "/environments/production/alert-settings");
     expect(read.json()).toEqual(saved.json());
     const test = await call("GET", "/environments/test/alert-settings");
     expect(test.json().channels).toEqual([]);
   });
 
-  it("keep the secret of a webhook sent without one, and need one for a new webhook", async () => {
-    const { call, outbox } = await setup();
-    await call("PUT", "/environments/test/alert-settings", settings);
-    const kept = await call("PUT", "/environments/test/alert-settings", {
+  it("need the endpoint of each channel, and take no secret: the endpoint holds it", async () => {
+    const { call } = await setup();
+    const noEndpoint = await call("PUT", "/environments/test/alert-settings", {
       ...settings,
       channels: [{ type: "webhook", url: "https://hooks.example.com/libredi" }],
     });
-    expect(kept.statusCode).toBe(200);
-    await call("POST", "/environments/test/alert-settings/test");
-    expect(outbox.sent[0]?.channel).toEqual({
-      type: "webhook",
-      url: "https://hooks.example.com/libredi",
-      secret: SECRET,
-    });
-
-    const fresh = await call("PUT", "/environments/test/alert-settings", {
+    expect(noEndpoint.statusCode).toBe(400);
+    const withSecret = await call("PUT", "/environments/test/alert-settings", {
       ...settings,
-      channels: [{ type: "webhook", url: "https://other.example.com/hook" }],
+      channels: [
+        {
+          type: "webhook",
+          url: "https://hooks.example.com/libredi",
+          endpoint: "alerts-hook",
+          secret: "s".repeat(32),
+        },
+      ],
     });
-    expect(fresh.statusCode).toBe(400);
-    expect(fresh.json().detail).toMatch(/a new webhook needs a secret/);
+    expect(withSecret.statusCode).toBe(400);
+    const badName = await call("PUT", "/environments/test/alert-settings", {
+      ...settings,
+      channels: [{ type: "email", to: ["ops@example.com"], endpoint: "Alerts Mail" }],
+    });
+    expect(badName.statusCode).toBe(400);
+    expect((await call("GET", "/environments/test/alert-settings")).json().savedAt).toBeNull();
   });
 
   it("are refused with every problem the alerts package finds", async () => {
@@ -105,8 +106,8 @@ describe("alert settings", () => {
     const response = await call("PUT", "/environments/test/alert-settings", {
       ...settings,
       channels: [
-        { type: "email", to: ["not an address"] },
-        { type: "webhook", url: "http://hooks.example.com/libredi", secret: SECRET },
+        { type: "email", to: ["not an address"], endpoint: "alerts-mail" },
+        { type: "webhook", url: "http://hooks.example.com/libredi", endpoint: "alerts-hook" },
       ],
     });
     expect(response.statusCode).toBe(400);

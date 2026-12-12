@@ -325,16 +325,34 @@ export const fr: Messages = {
   "alerts.title": "Alertes",
   "alerts.where.title": "Où se règlent les alertes",
   "alerts.where.file":
-    "Le worker envoie les alertes, par e-mail et par webhook, d’après le fichier alerts/alerts.json du dossier de configuration (./config par défaut). Il le lit à son démarrage, pour chaque environnement séparément.",
+    "Le worker envoie les alertes, par e-mail et par webhook, selon les réglages de chaque environnement\u00A0: ceux enregistrés par l’API (sa route alert-settings), lus à chaque balayage, ou sinon ceux du fichier alerts/alerts.json du dossier de configuration (./config par défaut), lus au démarrage du worker.",
   "alerts.where.kinds":
     "Il alerte sur un message en échec, un message qui reste trop longtemps dans une étape, et un message livré sans accusé de réception à temps. Les certificats et clés d’hôte qui expirent bientôt sont dans les journaux des connecteurs.",
   "alerts.where.channels":
     "Chaque canal nomme un point d’échange sortant des connecteurs, qui porte le serveur de messagerie, ou l’adresse et le secret du webhook.",
   "alerts.where.apply":
-    "Après une modification du fichier, redémarrez le worker\u00A0: docker compose up --detach worker.",
+    "Les réglages enregistrés par l’API s’appliquent au balayage suivant, dans la minute. Après une modification du fichier, redémarrez le worker\u00A0: docker compose up --detach worker.",
   "alerts.where.notHere":
-    "Cette page ne modifie pas les alertes. La liste ci-dessus applique les seuils par défaut (échec, ou 60\u00A0minutes dans une étape\u00A0; pas de contrôle d’accusé de réception), qui peuvent différer de ceux du fichier.",
+    "Cette page ne modifie pas les alertes. La liste ci-dessus applique les réglages enregistrés par l’API, ou sinon les seuils par défaut (échec, ou 60\u00A0minutes dans une étape\u00A0; pas de contrôle d’accusé de réception), qui peuvent différer de ceux du fichier.",
   "alerts.where.guide": "Mettre en place les alertes (guide d’exploitation, dans un nouvel onglet)",
+  "alerts.saved.title": "Enregistrés pour cet environnement",
+  "alerts.saved.loading": "Chargement des réglages enregistrés…",
+  "alerts.saved.error": "Les réglages enregistrés n’ont pas pu être chargés.",
+  "alerts.saved.none":
+    "Aucun réglage n’a été enregistré par l’API pour cet environnement\u00A0: le worker applique ceux de son fichier, s’il en a.",
+  "alerts.saved.at":
+    "Enregistrés par l’API le {date}\u00A0: le worker applique ceux-ci, et non ceux du fichier, pour cet environnement.",
+  "alerts.saved.failed": "Un message en échec",
+  "alerts.saved.stuck": "Un message dans une étape depuis",
+  "alerts.saved.acknowledgement": "Pas d’accusé de réception après",
+  "alerts.saved.minutes": "{minutes}\u00A0minutes",
+  "alerts.saved.never": "Jamais",
+  "alerts.saved.yes": "Alerte",
+  "alerts.saved.no": "N’alerte pas",
+  "alerts.saved.channels": "Canaux",
+  "alerts.saved.noChannel": "Aucun\u00A0: personne n’est prévenu.",
+  "alerts.saved.email": "E-mail à {to}, par le point d’échange {endpoint}",
+  "alerts.saved.webhook": "Webhook {url}, par le point d’échange {endpoint}",
   "alerts.waiting.title": "Ce qui attend quelqu’un",
   "alerts.waiting.hint":
     "Les messages en échec, bloqués trop longtemps dans une étape, ou livrés sans accusé de réception à temps. Acquitter dit à l’équipe que vous vous en occupez\u00A0; les alertes continuent.",

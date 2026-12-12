@@ -601,15 +601,11 @@ describe("configuration screens", () => {
 });
 
 describe("alerts", () => {
-  it("says where the alerts are set, and offers no settings that nothing would use (#548)", async () => {
+  it("says where the alerts are set, and offers no form (#548)", async () => {
     const api = fakeApi();
     renderApp(api, "/alerts");
     await signIn(api.add("root", "admin"));
     expect(await screen.findByRole("heading", { name: "Alerts" })).toBeTruthy();
-    // Once the page has asked what it asks, so that a later request would be seen below.
-    await waitFor(() =>
-      expect(api.calls.some((call) => call.includes("/environments/production/alerts"))).toBe(true),
-    );
     const where = screen.getByRole("region", { name: "Where the alerts are set" });
     expect(where.textContent).toContain("alerts/alerts.json");
     expect(where.textContent).toContain("docker compose up --detach worker");
@@ -622,24 +618,69 @@ describe("alerts", () => {
       href: "https://github.com/imapanda/libredi/blob/main/docs/operations.md#alerts",
       target: "_blank",
     });
-    // Not even for an administrator: no field, no save, no test alert, and no request for them.
+    // Nothing saved for production: the worker uses its file.
+    const saved = within(where).getByRole("region", { name: "Saved for this environment" });
+    expect(
+      await within(saved).findByText(
+        /^No settings were saved through the API for this environment/,
+      ),
+    ).toBeTruthy();
+    // Not even for an administrator: no field, no save, no test alert, and only reads.
     expect(screen.queryByRole("checkbox")).toBeNull();
     expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Send a test alert" })).toBeNull();
-    expect(api.calls.filter((call) => call.includes("/alert-settings"))).toEqual([]);
+    expect(api.calls.filter((call) => call.includes("/alert-settings"))).toEqual([
+      "GET /api/environments/production/alert-settings",
+    ]);
   });
 
-  it("says the same to a viewer, in each environment", async () => {
+  it("shows the settings saved through the api, which the worker uses, in each environment", async () => {
     const api = fakeApi();
+    api.config.alertSettings.set("test", {
+      environment: "test",
+      failed: false,
+      stuckAfterMinutes: 45,
+      acknowledgementWithinMinutes: null,
+      consoleUrl: "https://edi.example.org",
+      channels: [
+        {
+          type: "email",
+          to: ["edi-team@example.org", "night-desk@example.org"],
+          endpoint: "alerts-mail",
+        },
+        { type: "webhook", url: "https://hooks.example.org/edi", endpoint: "alerts-hook" },
+      ],
+      savedAt: "2030-10-15T08:00:00.000Z",
+    });
     renderApp(api, "/alerts");
     const user = await signIn(api.add("reader", "viewer"));
-    expect(await screen.findByRole("region", { name: "Where the alerts are set" })).toBeTruthy();
+    await screen.findByRole("region", { name: "Saved for this environment" });
     await user.selectOptions(screen.getByLabelText("Environment"), "test");
-    await waitFor(() =>
-      expect(api.calls.some((call) => call.includes("/environments/test/alerts"))).toBe(true),
-    );
-    expect(screen.getByRole("region", { name: "Where the alerts are set" })).toBeTruthy();
-    expect(api.calls.filter((call) => call.includes("/alert-settings"))).toEqual([]);
+    const saved = screen.getByRole("region", { name: "Saved for this environment" });
+    expect(
+      await within(saved).findByText(/^Saved through the API on .*: the worker uses these/),
+    ).toBeTruthy();
+    const terms = within(saved)
+      .getAllByRole("term")
+      .map((term) => term.textContent);
+    expect(terms).toEqual([
+      "A failed message",
+      "A message in a step for",
+      "No acknowledgement after",
+      "Channels",
+    ]);
+    expect(
+      within(saved)
+        .getAllByRole("definition")
+        .map((definition) => definition.textContent),
+    ).toEqual([
+      "Does not alert",
+      "45 minutes",
+      "Never",
+      "Email to edi-team@example.org, night-desk@example.org, through the endpoint alerts-mail",
+      "Webhook https://hooks.example.org/edi, through the endpoint alerts-hook",
+    ]);
+    expect(screen.queryByRole("checkbox")).toBeNull();
   });
 });
 

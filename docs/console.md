@@ -206,8 +206,9 @@ Everyone sees it; it shows the environment chosen (production first, when the to
 stuck in a step, or delivered and not acknowledged in time, oldest first, with the message (a link
 to it), the partner, since when, why (the error's code and sentence) and whether someone is on
 it. The list is read again every minute; it reads the messages of the last 9 days, 5,000 at most,
-and says when there are more than it shows. It uses the default thresholds (failed, or in a step
-for 60 minutes; no acknowledgement check), which may differ from those of the worker's file.
+and says when there are more than it shows. It uses the thresholds saved through the API, or else
+the default ones (failed, or in a step for 60 minutes; no acknowledgement check), which may differ
+from those of the worker's file.
 
 Operators in test, and admins of production in production, press **Acknowledge** on a row, with an
 optional note; the row then reads "Acknowledged by" the token and the date, and the audit log has
@@ -215,13 +216,17 @@ optional note; the row then reads "Acknowledged by" the token and the date, and 
 worker's alerts go on, and the acknowledgement tells the team that someone is on it.
 
 **Where the alerts are set**: the page says it, and changes nothing. The worker sends the alerts,
-by email and by signed webhook, once per incident and channel, from `alerts/alerts.json` of the
-configuration folder, which it reads when it starts ([operations](operations.md#alerts)). It
-alerts on a `failed` message, a message `stuck` in a step, and a `missing-acknowledgement`;
-certificates and host keys about to expire are in the logs of the connectors and their gauge
-([operations](operations.md#a-certificate-or-a-host-key)), not in these alerts. The console
-offered settings and a test alert before (#548): the api kept them in memory and nothing used
-them, so the page no longer offers them.
+by email and by signed webhook, once per incident and channel, with each environment's settings:
+those saved through the API, which every sweep reads, or else those of `alerts/alerts.json` of the
+configuration folder, which it reads when it starts ([operations](operations.md#alerts)). Under
+**Saved for this environment**, the page shows the settings saved through the API, read-only:
+when, what alerts, and each channel with the endpoint of the connectors that sends it; or that
+none were saved, and the file is used. It alerts on a `failed` message, a message `stuck` in a
+step, and a `missing-acknowledgement`; certificates and host keys about to expire are in the logs
+of the connectors and their gauge ([operations](operations.md#a-certificate-or-a-host-key)), not
+in these alerts. The console offered a form before (#548), when the api kept the settings in
+memory and nothing used them; settings are now saved through the API, and a form can come back
+on top of it.
 
 ## Audit log
 
