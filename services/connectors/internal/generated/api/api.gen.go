@@ -49,14 +49,14 @@ const (
 	AuditActionMappingRun           AuditAction = "mapping.run"
 	AuditActionMappingVersionCreate AuditAction = "mapping-version.create"
 	AuditActionMcpCall              AuditAction = "mcp.call"
-	AuditActionMessagePost          AuditAction = "message.post"
-	AuditActionMessageRefused       AuditAction = "message.refused"
+	AuditActionMessageReceive       AuditAction = "message.receive"
 	AuditActionMessageReplay        AuditAction = "message.replay"
 	AuditActionPartnerCreate        AuditAction = "partner.create"
 	AuditActionPartnerUpdate        AuditAction = "partner.update"
 	AuditActionSampleValidate       AuditAction = "sample.validate"
 	AuditActionTokenCreate          AuditAction = "token.create"
 	AuditActionTokenRevoke          AuditAction = "token.revoke"
+	AuditActionTokenRotate          AuditAction = "token.rotate"
 )
 
 // Valid indicates whether the value is a known member of the AuditAction enum.
@@ -90,9 +90,7 @@ func (e AuditAction) Valid() bool {
 		return true
 	case AuditActionMcpCall:
 		return true
-	case AuditActionMessagePost:
-		return true
-	case AuditActionMessageRefused:
+	case AuditActionMessageReceive:
 		return true
 	case AuditActionMessageReplay:
 		return true
@@ -105,6 +103,8 @@ func (e AuditAction) Valid() bool {
 	case AuditActionTokenCreate:
 		return true
 	case AuditActionTokenRevoke:
+		return true
+	case AuditActionTokenRotate:
 		return true
 	default:
 		return false
@@ -843,7 +843,13 @@ type ApiToken struct {
 	Id string `json:"id"`
 
 	// Name What the token is for.
-	Name      string     `json:"name"`
+	Name string `json:"name"`
+
+	// RetiresAt For a token replaced by a rotation, when it stops working (it works until then); null
+	// otherwise.
+	RetiresAt *time.Time `json:"retiresAt"`
+
+	// RevokedAt When the token was revoked; null while it works.
 	RevokedAt *time.Time `json:"revokedAt"`
 
 	// Role What a token may do. viewer reads, operator also acts on messages, admin also manages configuration and tokens.
@@ -865,8 +871,7 @@ type ArchivedFile struct {
 
 	// EndpointId The endpoint the file came through. It gives the direction: an endpoint of a partner
 	// receives inbound messages, one of the ERP (no partner) outbound ones; without it, the
-	// message is inbound, of the partner `partnerId`. An endpoint the environment does not
-	// have is 422.
+	// message is inbound. An endpoint the environment does not have is 422.
 	EndpointId  *string `json:"endpointId,omitempty"`
 	Environment string  `json:"environment"`
 
@@ -875,8 +880,7 @@ type ArchivedFile struct {
 
 	// PartnerId Through an endpoint of a partner, the partner is that endpoint's: another one is 422.
 	// Through an endpoint of the ERP, the partner the outbound file is for, when the caller
-	// knows it (otherwise the worker finds it from the file and its flow). Without an
-	// endpoint, the partner the file comes from. It must be one of the environment (422).
+	// knows it (otherwise the worker finds it from the file and its flow).
 	PartnerId *string `json:"partnerId,omitempty"`
 
 	// ReceivedAt When the connector received the file.
@@ -1548,6 +1552,15 @@ type ReadinessStatus string
 // Role What a token may do. viewer reads, operator also acts on messages, admin also manages configuration and tokens.
 type Role string
 
+// RotatedApiToken defines model for RotatedApiToken.
+type RotatedApiToken struct {
+	Retiring ApiToken `json:"retiring"`
+
+	// Secret The full new token, to send as a bearer token. Shown once.
+	Secret string   `json:"secret"`
+	Token  ApiToken `json:"token"`
+}
+
 // SampleIssue defines model for SampleIssue.
 type SampleIssue struct {
 	Code      string  `json:"code"`
@@ -1611,6 +1624,15 @@ type SampleValidationResult struct {
 	Registries   []string `json:"registries"`
 	Valid        bool     `json:"valid"`
 	WarningCount int      `json:"warningCount"`
+}
+
+// TokenRotation defines model for TokenRotation.
+type TokenRotation struct {
+	// ExpiresInDays The lifetime of the new token; 90 days by default.
+	ExpiresInDays *int `json:"expiresInDays,omitempty"`
+
+	// GraceHours How long the old token keeps working; 24 by default.
+	GraceHours *int `json:"graceHours,omitempty"`
 }
 
 // UsageReport defines model for UsageReport.
@@ -1763,18 +1785,7 @@ type ClientInterface interface {
 	// For services that write the file to the shared archive themselves (connectors, the SFTP
 	// gateway), so that the bytes do not travel twice (ADR 10). The api checks that the archive
 	// holds the object with this size (422 otherwise), then records the message exactly as
-	// `POST /messages` does: duplicates, idempotency, state `received`. A file of a partner over
-	// what that partner may send is refused, before the archive is read: 413 for its size, 429
-	// with `Retry-After` for a rate or a daily quota (#398).
-	//
-	// The route of the services of the deployment, which call the api on its private network:
-	// a request through the reverse proxy (`X-Forwarded-For`) or from outside the private
-	// networks is 403. The request names the endpoint the file came through, or its partner
-	// (422 without either). Without an endpoint, the caller sends the file as that partner,
-	// under the rules of `POST /messages`: a partner of the environment, an administrator in
-	// production (403), and an entry `message.post` in the audit log. A `receivedAt` still to
-	// come is recorded as the time the api received the file. Files of one partner that wait
-	// more than 5 seconds for each other get 503 with `Retry-After`.
+	// `POST /messages` does: duplicates, idempotency, state `received`.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -1786,18 +1797,7 @@ type ClientInterface interface {
 	// For services that write the file to the shared archive themselves (connectors, the SFTP
 	// gateway), so that the bytes do not travel twice (ADR 10). The api checks that the archive
 	// holds the object with this size (422 otherwise), then records the message exactly as
-	// `POST /messages` does: duplicates, idempotency, state `received`. A file of a partner over
-	// what that partner may send is refused, before the archive is read: 413 for its size, 429
-	// with `Retry-After` for a rate or a daily quota (#398).
-	//
-	// The route of the services of the deployment, which call the api on its private network:
-	// a request through the reverse proxy (`X-Forwarded-For`) or from outside the private
-	// networks is 403. The request names the endpoint the file came through, or its partner
-	// (422 without either). Without an endpoint, the caller sends the file as that partner,
-	// under the rules of `POST /messages`: a partner of the environment, an administrator in
-	// production (403), and an entry `message.post` in the audit log. A `receivedAt` still to
-	// come is recorded as the time the api received the file. Files of one partner that wait
-	// more than 5 seconds for each other get 503 with `Retry-After`.
+	// `POST /messages` does: duplicates, idempotency, state `received`.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -1843,18 +1843,7 @@ func (c *Client) GetHealth(ctx context.Context, reqEditors ...RequestEditorFn) (
 // For services that write the file to the shared archive themselves (connectors, the SFTP
 // gateway), so that the bytes do not travel twice (ADR 10). The api checks that the archive
 // holds the object with this size (422 otherwise), then records the message exactly as
-// `POST /messages` does: duplicates, idempotency, state `received`. A file of a partner over
-// what that partner may send is refused, before the archive is read: 413 for its size, 429
-// with `Retry-After` for a rate or a daily quota (#398).
-//
-// The route of the services of the deployment, which call the api on its private network:
-// a request through the reverse proxy (`X-Forwarded-For`) or from outside the private
-// networks is 403. The request names the endpoint the file came through, or its partner
-// (422 without either). Without an endpoint, the caller sends the file as that partner,
-// under the rules of `POST /messages`: a partner of the environment, an administrator in
-// production (403), and an entry `message.post` in the audit log. A `receivedAt` still to
-// come is recorded as the time the api received the file. Files of one partner that wait
-// more than 5 seconds for each other get 503 with `Retry-After`.
+// `POST /messages` does: duplicates, idempotency, state `received`.
 //
 // Takes any type of body and a specified content type.
 //
@@ -1876,18 +1865,7 @@ func (c *Client) ReceiveArchivedMessageWithBody(ctx context.Context, contentType
 // For services that write the file to the shared archive themselves (connectors, the SFTP
 // gateway), so that the bytes do not travel twice (ADR 10). The api checks that the archive
 // holds the object with this size (422 otherwise), then records the message exactly as
-// `POST /messages` does: duplicates, idempotency, state `received`. A file of a partner over
-// what that partner may send is refused, before the archive is read: 413 for its size, 429
-// with `Retry-After` for a rate or a daily quota (#398).
-//
-// The route of the services of the deployment, which call the api on its private network:
-// a request through the reverse proxy (`X-Forwarded-For`) or from outside the private
-// networks is 403. The request names the endpoint the file came through, or its partner
-// (422 without either). Without an endpoint, the caller sends the file as that partner,
-// under the rules of `POST /messages`: a partner of the environment, an administrator in
-// production (403), and an entry `message.post` in the audit log. A `receivedAt` still to
-// come is recorded as the time the api received the file. Files of one partner that wait
-// more than 5 seconds for each other get 503 with `Retry-After`.
+// `POST /messages` does: duplicates, idempotency, state `received`.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -2119,18 +2097,7 @@ type ClientWithResponsesInterface interface {
 	// For services that write the file to the shared archive themselves (connectors, the SFTP
 	// gateway), so that the bytes do not travel twice (ADR 10). The api checks that the archive
 	// holds the object with this size (422 otherwise), then records the message exactly as
-	// `POST /messages` does: duplicates, idempotency, state `received`. A file of a partner over
-	// what that partner may send is refused, before the archive is read: 413 for its size, 429
-	// with `Retry-After` for a rate or a daily quota (#398).
-	//
-	// The route of the services of the deployment, which call the api on its private network:
-	// a request through the reverse proxy (`X-Forwarded-For`) or from outside the private
-	// networks is 403. The request names the endpoint the file came through, or its partner
-	// (422 without either). Without an endpoint, the caller sends the file as that partner,
-	// under the rules of `POST /messages`: a partner of the environment, an administrator in
-	// production (403), and an entry `message.post` in the audit log. A `receivedAt` still to
-	// come is recorded as the time the api received the file. Files of one partner that wait
-	// more than 5 seconds for each other get 503 with `Retry-After`.
+	// `POST /messages` does: duplicates, idempotency, state `received`.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -2142,18 +2109,7 @@ type ClientWithResponsesInterface interface {
 	// For services that write the file to the shared archive themselves (connectors, the SFTP
 	// gateway), so that the bytes do not travel twice (ADR 10). The api checks that the archive
 	// holds the object with this size (422 otherwise), then records the message exactly as
-	// `POST /messages` does: duplicates, idempotency, state `received`. A file of a partner over
-	// what that partner may send is refused, before the archive is read: 413 for its size, 429
-	// with `Retry-After` for a rate or a daily quota (#398).
-	//
-	// The route of the services of the deployment, which call the api on its private network:
-	// a request through the reverse proxy (`X-Forwarded-For`) or from outside the private
-	// networks is 403. The request names the endpoint the file came through, or its partner
-	// (422 without either). Without an endpoint, the caller sends the file as that partner,
-	// under the rules of `POST /messages`: a partner of the environment, an administrator in
-	// production (403), and an entry `message.post` in the audit log. A `receivedAt` still to
-	// come is recorded as the time the api received the file. Files of one partner that wait
-	// more than 5 seconds for each other get 503 with `Retry-After`.
+	// `POST /messages` does: duplicates, idempotency, state `received`.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -2407,18 +2363,7 @@ func (c *ClientWithResponses) GetHealthWithResponse(ctx context.Context, reqEdit
 // For services that write the file to the shared archive themselves (connectors, the SFTP
 // gateway), so that the bytes do not travel twice (ADR 10). The api checks that the archive
 // holds the object with this size (422 otherwise), then records the message exactly as
-// `POST /messages` does: duplicates, idempotency, state `received`. A file of a partner over
-// what that partner may send is refused, before the archive is read: 413 for its size, 429
-// with `Retry-After` for a rate or a daily quota (#398).
-//
-// The route of the services of the deployment, which call the api on its private network:
-// a request through the reverse proxy (`X-Forwarded-For`) or from outside the private
-// networks is 403. The request names the endpoint the file came through, or its partner
-// (422 without either). Without an endpoint, the caller sends the file as that partner,
-// under the rules of `POST /messages`: a partner of the environment, an administrator in
-// production (403), and an entry `message.post` in the audit log. A `receivedAt` still to
-// come is recorded as the time the api received the file. Files of one partner that wait
-// more than 5 seconds for each other get 503 with `Retry-After`.
+// `POST /messages` does: duplicates, idempotency, state `received`.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -2436,18 +2381,7 @@ func (c *ClientWithResponses) ReceiveArchivedMessageWithBodyWithResponse(ctx con
 // For services that write the file to the shared archive themselves (connectors, the SFTP
 // gateway), so that the bytes do not travel twice (ADR 10). The api checks that the archive
 // holds the object with this size (422 otherwise), then records the message exactly as
-// `POST /messages` does: duplicates, idempotency, state `received`. A file of a partner over
-// what that partner may send is refused, before the archive is read: 413 for its size, 429
-// with `Retry-After` for a rate or a daily quota (#398).
-//
-// The route of the services of the deployment, which call the api on its private network:
-// a request through the reverse proxy (`X-Forwarded-For`) or from outside the private
-// networks is 403. The request names the endpoint the file came through, or its partner
-// (422 without either). Without an endpoint, the caller sends the file as that partner,
-// under the rules of `POST /messages`: a partner of the environment, an administrator in
-// production (403), and an entry `message.post` in the audit log. A `receivedAt` still to
-// come is recorded as the time the api received the file. Files of one partner that wait
-// more than 5 seconds for each other get 503 with `Retry-After`.
+// `POST /messages` does: duplicates, idempotency, state `received`.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
