@@ -4,14 +4,21 @@
 # services run as the user who runs the script (LIBREDI_UID, LIBREDI_GID; 1001 on GitHub's runners),
 # so that the script reads and removes what they write. Added here: the connectors poll a partner
 # folder and deliver to an ERP folder on the host (e2e/connectors.json), with the intake token and
-# the hook password of the run; SFTPGo gets an admin of the run. Fictitious data only.
+# the hook password of the run; SFTPGo gets an admin of the run; the api is published on 127.0.0.1
+# for the run, so that the script creates the flows through it. Fictitious data only.
 services:
+  api:
+    ports:
+      - "127.0.0.1:${E2E_API_PORT:?}:8080"
+
   connectors:
     environment:
       LIBREDI_CONNECTORS_API_TOKEN: ${LIBREDI_ADMIN_TOKEN:?}
       LIBREDI_SFTPGO_HOOK_PASSWORD: ${E2E_HOOK_PASSWORD:?}
       # SFTPGo's API key for the sweeper, made by the script once SFTPGo runs (#421).
       LIBREDI_SFTPGO_API_KEY: ${E2E_SFTPGO_API_KEY:-}
+      # The counters each replica keeps, which e2e/replicas.sh adds up (not published).
+      METRICS_PORT: "9464"
     volumes:
       - ${E2E_DIR:?}/partner:/srv/partner
       - ${E2E_DIR:?}/erp:/srv/erp

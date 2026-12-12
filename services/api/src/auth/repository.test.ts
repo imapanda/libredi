@@ -49,6 +49,29 @@ export function describeTokenRepository(name: string, create: () => Promise<Toke
       expect(await repository.revoke("missing", first)).toBeUndefined();
     });
 
+    it("never dates a revocation before the token's creation", async () => {
+      const repository = await create();
+      const created = new Date("2026-01-01T00:00:00Z");
+      await repository.insert(token("young", "2026-01-01T00:00:00Z"));
+      // The api dates a revocation 5 minutes back: a token made a minute ago is revoked from its
+      // creation, not refused by the database.
+      const before = new Date(created.getTime() - 5 * 60 * 1000);
+      expect((await repository.revoke("young", before))?.revokedAt).toEqual(created);
+      expect((await repository.findById("young"))?.revokedAt).toEqual(created);
+    });
+
+    it("retires at a time to come, and an earlier revocation wins (#149)", async () => {
+      const repository = await create();
+      await repository.insert(token("r", "2026-01-01T00:00:00Z"));
+      const later = new Date("2026-06-02T00:00:00Z");
+      const sooner = new Date("2026-06-01T12:00:00Z");
+      expect((await repository.revoke("r", later))?.revokedAt).toEqual(later);
+      // A revocation before the retirement moves it sooner; one after it changes nothing.
+      expect((await repository.revoke("r", sooner))?.revokedAt).toEqual(sooner);
+      expect((await repository.revoke("r", later))?.revokedAt).toEqual(sooner);
+      expect((await repository.findById("r"))?.revokedAt).toEqual(sooner);
+    });
+
     it("runs the check with the token and the admins, and revokes nothing when it throws", async () => {
       const repository = await create();
       await repository.insert({ ...token("b", "2026-01-01T00:00:00Z"), role: "admin" });

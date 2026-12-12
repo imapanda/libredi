@@ -46,16 +46,33 @@ relies on ([pilot exit criteria](pilot-exit-criteria.md)). Version 1.0 comes aft
 As the user who will run it, on the machine:
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/imapanda/libredi/v1.0.0-rc.1/scripts/install.sh
+release=https://github.com/imapanda/libredi/releases/download/v1.0.0-rc.1
+curl -fsSLO "$release/install.sh" -O "$release/SHA256SUMS" -O "$release/SHA256SUMS.sigstore.json"
+grep ' install.sh$' SHA256SUMS | sha256sum -c             # install.sh: OK
 less install.sh                                          # read it first
 sh install.sh --check                                    # only check the prerequisites
 sh install.sh --version v1.0.0-rc.1 --dry-run            # say what it would do, change nothing
 sh install.sh --version v1.0.0-rc.1 --domain edi.example.org --email ops@example.org --sftp
 ```
 
-Take the script from the tag of the release you install, as above, not from `main`. It trusts
-GitHub's HTTPS for the files of the release; the images are signed by the workflow that built them,
-and [CI/CD](ci-cd.md#verifying-an-image) says how to check them before you start the stack.
+Take the script from the release you install, as above. The release's `SHA256SUMS` lists the
+SHA-256 of `install.sh` and of the archive of the release, `libredi-<version>.tar.gz`, which the
+script downloads and checks against it before it uses a file of it. `SHA256SUMS` itself is signed
+by the workflow that builds the releases: with [cosign](https://docs.sigstore.dev/cosign/)
+installed, the script checks that signature too, and you can check it before you run the script:
+
+```bash
+cosign verify-blob --bundle SHA256SUMS.sigstore.json SHA256SUMS \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity https://github.com/imapanda/libredi/.github/workflows/bundle.yml@refs/heads/main \
+  --certificate-github-workflow-repository imapanda/libredi \
+  --certificate-github-workflow-trigger workflow_dispatch
+```
+
+It needs cosign 3 or later. Without cosign, the checksums only prove that the files are the ones of
+the release page: a release page that was tampered with would pass. The
+images are signed by the workflow that built them, and [CI/CD](ci-cd.md#verifying-an-image) says
+how to check them before you start the stack.
 
 What it does, in `~/libredi` unless `--dir` says otherwise:
 
@@ -89,6 +106,7 @@ in that folder uses the same images and profiles, from `.env`.
 | `--upgrade` | Moves the installation to another `--version`, after a backup ([Upgrades](#upgrades)) |
 | `--check`, `--dry-run` | Only check the prerequisites; say what would be done and change nothing |
 | `--source <checkout> --build` | Installs a checkout of the repository, building its images |
+| `--source <checkout> --images <tag>` | Installs a checkout with the published images of a tag, such as `edge` (the last of `main`) |
 
 ## DNS and HTTPS
 
@@ -298,22 +316,34 @@ the password in your password manager), both together, and
 `docker compose up --detach --wait sftp-gateway`. The admin stays in SFTPGo's database; to add a
 partner, put both back.
 
-**6. The flow**: the mapping and the flow in the api ([partner onboarding](partner-onboarding.md),
-step 7), and their files on the machine, which the worker reads. Copy the folder of the flow (its
-`flow.yaml`, mappings and ERP format: `examples/flows` has three to start from) to
-`config/flows/<folder>`, and add a `deliver.yaml` that names the connectors endpoint of the
-results. Then map the id the api gave the flow to its folder in `.env`, put the
-[registries](#the-edifact-registry) of your EDIFACT directories in `config/registries/`, and
-restart the worker (it reads them when it starts). The registries are built with the command line,
-on a workstation with Node.js (`libredi registry build --out <folder>`): copy the `.json` files it
-writes into `config/registries/`.
+**6. The flow.** The worker runs the flows the api stores, in each environment. First the ERP's
+endpoint, where the worker delivers the results: the connectors' endpoint of the same name, here
+`erp-orders`:
 
 ```bash
-cp -r ~/retail-orders config/flows/retail-orders        # your flow's folder
-printf 'endpoint: erp-orders\n' >config/flows/retail-orders/deliver.yaml
-sed -i 's/^LIBREDI_FLOW_FOLDERS=.*/LIBREDI_FLOW_FOLDERS=1=retail-orders/' .env   # the flow's id
-docker compose up --detach --wait worker
+post environments/test/endpoints '{"name":"erp-orders","kind":"local-folder"}' | jq -r .id
 ```
+
+Then import the folder of the flow (its `flow.yaml`, mappings and ERP format: `examples/flows`
+has three to start from) into test with the command line, on a workstation with Node.js and a
+checkout of Libredi, through a tunnel to the machine's proxy. It creates the mappings and their
+versions, and the flow of the partner, with the endpoint its files come through and the one it
+delivers to ([partner onboarding](partner-onboarding.md), step 7):
+
+```bash
+ssh -N -L 8080:127.0.0.1:8080 you@edi.example.org &     # the api, on the workstation
+LIBREDI_API_TOKEN="$(cat ~/libredi-admin-token)" pnpm --filter @libredi/cli libredi flow import \
+  "$PWD/retail-orders/flow.yaml" --api http://127.0.0.1:8080/api \
+  --partner 'Sample Retail' --source sftp-gateway --destination erp-orders
+```
+
+`~/libredi-admin-token` is a copy of `first-admin-token`, readable by you only. A flow changed
+later is imported again: a new version of each changed mapping, which the worker runs from the
+next message, without a restart. Last, put the [registries](#the-edifact-registry) of your
+EDIFACT directories in `config/registries/`, and restart the worker, which reads them when it
+starts. The registries are built with the command line too (`libredi registry build --out
+<folder>`): copy the `.json` files it writes into `config/registries/`, then
+`docker compose restart worker`.
 
 **7. A test file.** The partner, or you with its private key (`retail` below), creates `in/` and
 uploads a file into it; the first connection asks to accept the host key, to compare with the
@@ -338,8 +368,9 @@ start), then `docker compose logs --tail 20 connectors`: they refuse to start wi
 wrong.
 
 - **A partner's own SFTP or FTP server**, polled for its files and pushed the results:
-  `"kind": "sftp"` with the fingerprint of its host key (`hostKeyFingerprint`), which is required,
-  or `"kind": "ftp"` with `"tls": "explicit"`.
+  `"kind": "sftp"` with the fingerprint of its host key and the key's type (`hostKeyFingerprint`,
+  `"SHA256:... (ED25519)"`, as `ssh-keygen -l` prints it), which is required, or `"kind": "ftp"`
+  with `"tls": "explicit"`.
 - **Email**: `"kind": "imap"` polls a mailbox for attachments from `allowedSenders`; set
   `requireAuthentication` to `dkim` or `dmarc`, with the `authServId` of your mail server, so that
   only mail the server authenticated is taken. `"kind": "smtp"` sends files as attachments.
@@ -368,10 +399,12 @@ endpoint](connectors.md#testing-an-endpoint)).
   [backup and restore](backup.md)).
 - **The configuration**, `LIBREDI_CONFIG_PATH` (`./config`), read-only for the services:
   `connectors/connectors.json` and `secrets/` for the connectors
-  ([connectors](connectors.md#in-compose)); `flows/` and `registries/` for the worker, with
-  `LIBREDI_FLOW_FOLDERS` mapping the id of each flow to its folder (`1=orders-to-csv`); and
+  ([connectors](connectors.md#in-compose)); `registries/` for the worker, and
   `alerts/alerts.json`, who the worker tells of a failed or stuck message
-  ([alerts](operations.md#alerts)).
+  ([alerts](operations.md#alerts)); and `retention/retention.json`, how long each environment keeps
+  its messages and files ([retention](operations.md#retention), Libredi's defaults without it).
+  The flows are not files: the worker runs those the api stores, which you create in the console or
+  import with `libredi flow import` ([partner onboarding](partner-onboarding.md)).
 
 At each `docker compose up`, the one-shot `migrate` service runs first: it applies the missing
 migrations, then creates the login role of each service (`libredi_api_login`...) or sets its
@@ -379,8 +412,8 @@ password again from `.env`. It is the only container with the database owner's p
 services start once it has succeeded (`docker compose logs migrate` says why when it fails).
 
 `.env` holds every password of the installation: keep a copy of it apart from the backups, as
-safely; the master keys of the secrets of the endpoints will be there too
-([operations](operations.md#the-master-key-of-the-secrets)).
+safely; the private sealing keys of the secrets of the endpoints are there too
+([operations](operations.md#the-sealing-keys-of-the-secrets)).
 Change the services through `compose.override.yaml`, not `compose.yaml`: an upgrade replaces the
 files of the release, and keeps `.env`, `config/`, `data/` and `compose.override.yaml`.
 
@@ -395,18 +428,45 @@ the crontab and the alerts.
 ## Upgrades
 
 Read the release notes of every version between yours and the new one, then take `install.sh` from
-the tag of the new release and run it on the installation:
+the new release, check it as for the [install](#install-with-the-script), and run it on the
+installation:
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/imapanda/libredi/v1.0.0/scripts/install.sh
+release=https://github.com/imapanda/libredi/releases/download/v1.0.0
+curl -fsSLO "$release/install.sh" -O "$release/SHA256SUMS"
+grep ' install.sh$' SHA256SUMS | sha256sum -c
 sh install.sh --upgrade --version v1.0.0 --dir ~/libredi \
   --backup-recipients /etc/libredi/backup-recipients.txt
 ```
 
-It backs up first (with `scripts/backup.sh`; add `--backup-sign-key`, or `--backup-plaintext` for a
-test machine), then gets the files of the new release, adds the settings it needs to `.env`, pulls
-its images and starts it: the migrations run before the services take work. If something fails,
-restore the backup with the earlier version ([upgrades](upgrades.md)).
+It follows the order of [upgrades](upgrades.md), and the flows stop only from the backup to the
+start:
+
+1. **The new release**: it downloads and checks its files, puts them in place (your `.env`,
+   `config/`, `data/` and `compose.override.yaml` stay), and adds to `.env` the settings the new
+   version needs. The old version keeps running.
+2. **Its images**: pulled while the old version runs.
+3. **The backup**: the services that take files stop (`api`, `worker`, `connectors`, and the SFTP
+   gateway), and `scripts/backup.sh` of the new release backs up the database and the archive,
+   encrypted to your keys (`--backup-recipients`, plus `--backup-sign-key`; `--backup-plaintext`
+   for a test machine), into `backups/before-<version>-<time>/`: the last state of the old version.
+4. **The check of the backup**: restored into a throw-away database when it can be read on the
+   machine (`--backup-plaintext`, or `--backup-identity` with the age private key, brought for the
+   occasion: it does not live on the machine), else its checksums only, and it says so. Only then
+   does `.env` name the new version: until there, a `docker compose up` or a restart of the
+   machine runs the old images, which cannot migrate the database forward.
+5. **The start**: the one-shot `migrate` applies the new migrations first, then the services start;
+   the jobs that waited in the queues go on.
+
+An older release than the one installed is refused: its images would run on a database that the
+newer one migrated forward. Going back is a restore of the backup of the older version
+([upgrades](upgrades.md)), then `--allow-downgrade`.
+
+If the backup fails, the services that were stopped start again and nothing is migrated: fix the
+cause and run the same command again. A run stopped after the backup takes up where it was, without
+backing up twice. To go back to the earlier version, restore that backup into a fresh database of
+the earlier version ([upgrades](upgrades.md)): migrations never run backwards. Keep the backup until
+the new version has run for a while.
 
 ## Everyday commands
 
