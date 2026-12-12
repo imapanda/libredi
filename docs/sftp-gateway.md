@@ -165,6 +165,10 @@ comes first ([architecture](architecture.md), "Archive first"):
    the same idempotency key, so the api returns the message it already recorded instead of
    creating a second one: an upload produces one message, even with retries. The sweeper of
    the connectors sends again the files left in `in/` ([below](#files-left-in-in)).
+6. A file over what its partner may send (#398) is one of those: over its size, for good (the
+   hook answers 422); over a rate or a daily quota, until it frees (503, the file is sent again
+   later). See [what a partner may send](operations.md#what-a-partner-may-send). SFTPGo can also
+   stop a large upload before it ends: the `max_upload_file_size` filter of the user.
 
 The hook writes the uploaded file to the archive as it reads it, never holding it whole, and
 handles 8 uploads at once; the others wait for their turn as long as SFTPGo waits for them. A file

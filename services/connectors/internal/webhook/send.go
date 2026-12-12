@@ -34,9 +34,10 @@ func (c Config) Validate() error {
 	u, err := url.Parse(c.URL)
 	switch {
 	case err != nil:
-		return fmt.Errorf("webhook: url: %w", err)
+		// Not the parser's error: it quotes the URL, which may hold a secret.
+		return errors.New("webhook: url is not a URL")
 	case u.Host == "" || (u.Scheme != "https" && !(u.Scheme == "http" && c.AllowHTTP)):
-		return fmt.Errorf("webhook: url must be an absolute https URL (http needs allowHttp), got %q", c.URL)
+		return fmt.Errorf("webhook: url must be an absolute https URL (http needs allowHttp), got %q", redacted(c.URL))
 	case u.User != nil:
 		return errors.New("webhook: url must not hold credentials")
 	}
@@ -145,6 +146,11 @@ func (s *Sender) SendFrom(ctx context.Context, idempotencyKey, contentType strin
 		req.Header.Set(HeaderIdempotency, idempotencyKey)
 		resp, err := s.client.Do(req)
 		if err != nil {
+			// The client's error quotes the whole URL: its cause alone (#469).
+			var urlErr *url.Error
+			if errors.As(err, &urlErr) {
+				return urlErr.Err
+			}
 			return err
 		}
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
@@ -161,7 +167,7 @@ func (s *Sender) SendFrom(ctx context.Context, idempotencyKey, contentType strin
 	})
 	res.Attempts = attempts
 	if err != nil {
-		return res, fmt.Errorf("webhook %s: %w", s.url, err)
+		return res, fmt.Errorf("webhook %s: %w", redacted(s.url), err)
 	}
 	return res, nil
 }
@@ -181,4 +187,15 @@ func signFrom(secret []byte, ts int64, open func() (io.ReadCloser, error)) (stri
 		return "", 0, err
 	}
 	return "sha256=" + hex.EncodeToString(mac.Sum(nil)), size, nil
+}
+
+// redacted is a webhook URL as errors and logs show it (#469): its scheme and host only. The
+// query, the user information and often the path of a webhook hold a secret; the endpoint's name
+// says which one it is.
+func redacted(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return "(a URL)"
+	}
+	return u.Scheme + "://" + u.Host
 }

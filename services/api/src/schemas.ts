@@ -575,6 +575,7 @@ export const AuditAction = z.enum([
   "message.replay",
   "message.receive",
   "message.bulk-replay",
+  "message.refused",
 ]);
 export const AuditVia = z.enum(["api", "console", "mcp"]);
 export const AuditEntry = z.strictObject({

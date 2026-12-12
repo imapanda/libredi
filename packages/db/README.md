@@ -327,6 +327,15 @@ with `CONTRL_SENDER_NOT_PARTNER` (0017).
   with the transition, the code, the partner and the endpoint), written by a trigger whoever makes
   the move, as for a late delivery (0008).
 
+### What a partner sent ([`0027`](migrations/0027_partner_count.sql))
+
+The api's intake counts the inbound files of a partner since midnight (UTC) and in the last
+minute, for every file it records (#398). `api.messages.recorded_at` is when the database recorded
+a message (`now()` by default): the count reads it, not `received_at`, which a connector gives for
+the files it archived, on the partial index `messages_partner_recorded` (environment, partner,
+`recorded_at`; inbound, replays left out). The messages recorded before the migration have no
+`recorded_at` and are not counted, on the day of the upgrade only.
+
 ## What the load test of PR #201 changed
 
 The exploratory load test (`docs/research/pgmq-load-test.md`, draft PR #201) measured a throwaway

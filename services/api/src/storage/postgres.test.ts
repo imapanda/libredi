@@ -7,6 +7,13 @@ import { describeTokenRepository } from "../auth/repository.test.ts";
 import type { TokenRepository } from "../auth/repository.ts";
 import { TokenNotRotatable, TokenService } from "../auth/service.ts";
 import { generateToken } from "../auth/tokens.ts";
+import { IntakeService } from "../messages/intake.ts";
+import {
+  DEFAULT_PARTNER_LIMITS,
+  PartnerBusy,
+  PartnerLimitReached,
+} from "../messages/partner-limits.ts";
+import { MemoryIntakeArchive } from "../messages/ports.ts";
 import {
   ContentTaken,
   IdempotencyKeyTaken,
@@ -16,6 +23,7 @@ import {
 import { uuidv7 } from "../messages/uuid.ts";
 import { EnvironmentMissing } from "./configuration.ts";
 import {
+  PARTNER_USAGE_SQL,
   PgDuplicateCheck,
   PgEndpointDirectory,
   PgIntakeUnitOfWork,
@@ -169,6 +177,78 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
       expect(await messages.findById(value.id)).toBeUndefined();
     });
 
+    it("counts what a partner sent since a moment: its inbound files, and the bytes of the originals (#398)", async () => {
+      const messages = new PgMessageRepository(api);
+      const other = String(
+        (
+          await owner.query(
+            "INSERT INTO api.partners (environment_id, name) VALUES ((SELECT id FROM api.environments WHERE key = 'test'), 'Usage Retail') RETURNING id",
+          )
+        ).rows[0].id,
+      );
+      const since = new Date("2030-01-01T00:00:00Z");
+      const at = (minutes: number) => new Date(since.getTime() + minutes * 60_000);
+      const original = message({ partnerId: other, size: 100, receivedAt: at(1) });
+      await messages.insert(original);
+      // The same bytes again: a file, but no new bytes.
+      await messages.insert(
+        message({
+          partnerId: other,
+          fileSha256: original.fileSha256,
+          size: 100,
+          state: "duplicate",
+          duplicateOf: original.id,
+          receivedAt: at(2),
+        }),
+      );
+      await messages.insert(message({ partnerId: other, size: 50, receivedAt: at(3) }));
+      // Before the moment, outbound, or another partner's: not counted.
+      await messages.insert(message({ partnerId: other, size: 7, receivedAt: at(-1) }));
+      await messages.insert(
+        message({ partnerId: other, direction: "outbound", size: 7, receivedAt: at(4) }),
+      );
+      await messages.insert(message({ size: 7, receivedAt: at(5) }));
+      // The count reads when the database recorded a message (migration 0027): here, the times
+      // the caller gave. A file said to be received in the window but recorded before it is not
+      // counted.
+      await owner.query("UPDATE api.messages SET recorded_at = received_at WHERE partner_id = $1", [
+        other,
+      ]);
+      const early = message({ partnerId: other, size: 9, receivedAt: at(1) });
+      await messages.insert(early);
+      await owner.query("UPDATE api.messages SET recorded_at = $2 WHERE id = $1", [
+        early.id,
+        at(-30),
+      ]);
+      // The day from `since`; the recent window from minute 2, and from before the day.
+      expect(await messages.partnerUsage("test", other, since, at(2))).toEqual({
+        files: 3,
+        bytes: 150,
+        recentFiles: 2,
+      });
+      expect(await messages.partnerUsage("test", other, since, at(-2))).toEqual({
+        files: 3,
+        bytes: 150,
+        recentFiles: 4,
+      });
+      expect(await messages.partnerUsage("test", other, at(10), at(10))).toEqual({
+        files: 0,
+        bytes: 0,
+        recentFiles: 0,
+      });
+      expect(await messages.partnerUsage("production", other, since, since)).toEqual({
+        files: 0,
+        bytes: 0,
+        recentFiles: 0,
+      });
+      // An id no bigint holds is no partner's.
+      expect(await messages.partnerUsage("test", "9999999999999999999", since, since)).toEqual({
+        files: 0,
+        bytes: 0,
+        recentFiles: 0,
+      });
+    });
+
     it("falls back to the only flow of the partner in the direction given, without an endpoint", async () => {
       const messages = new PgMessageRepository(api);
       const value = message({ direction: "outbound" });
@@ -268,12 +348,13 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
 
     it("counts the messages per partner and state, and gives the error of a failed one", async () => {
       const messages = new PgMessageRepository(api);
-      const since = new Date("2030-01-01T00:00:00Z");
-      const at = new Date("2030-01-02T00:00:00Z");
+      // A year of its own: the other tests of the file record messages in 2030.
+      const since = new Date("2031-01-01T00:00:00Z");
+      const at = new Date("2031-01-02T00:00:00Z");
       const failed = message({ receivedAt: at });
       await messages.insert(failed);
       await messages.insert(message({ receivedAt: at }));
-      await messages.insert(message({ receivedAt: new Date("2029-12-31T00:00:00Z") }));
+      await messages.insert(message({ receivedAt: new Date("2030-12-31T00:00:00Z") }));
       await owner.query(
         `SELECT api.record_transition($1, 'received', 'failed', 'worker', NULL, NULL, NULL, '{"code": "PROCESSING_STOPPED", "message": "Stopped."}')`,
         [failed.id],
@@ -578,6 +659,75 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
     });
   });
 
+  describe("the count of a partner's files (#479)", () => {
+    it("reads the time the database recorded a file, not the one its caller gave", async () => {
+      const messages = new PgMessageRepository(api);
+      const later = String(
+        (
+          await owner.query(
+            "INSERT INTO api.partners (environment_id, name) SELECT id, 'Later Retail' FROM api.environments WHERE key = 'test' RETURNING id",
+          )
+        ).rows[0].id,
+      );
+      const now = Date.now();
+      // Said to be received in 2099, and before the day: recorded now, both are counted now.
+      await messages.insert(message({ partnerId: later, receivedAt: new Date("2099-01-01Z") }));
+      await messages.insert(message({ partnerId: later, receivedAt: new Date("2001-01-01Z") }));
+      const usage = await messages.partnerUsage(
+        "test",
+        later,
+        new Date(now - 3_600_000),
+        new Date(now - 60_000),
+      );
+      expect(usage).toMatchObject({ files: 2, recentFiles: 2 });
+    });
+
+    it("reads the partner's index on a day of many partners' files", async () => {
+      // 40 partners, 100 files each over the day.
+      await owner.query(
+        `INSERT INTO api.partners (environment_id, name)
+          SELECT e.id, 'Bulk ' || n FROM api.environments e, generate_series(1, 40) n WHERE e.key = 'test'`,
+      );
+      await owner.query(
+        `INSERT INTO api.archive_objects (sha256, size)
+          SELECT sha256(('bulk ' || n)::bytea), 10 FROM generate_series(1, 4000) n`,
+      );
+      await owner.query(
+        `INSERT INTO api.messages (environment_id, direction, partner_id, file_sha256, received_at, recorded_at)
+          SELECT p.environment_id, 'inbound', p.id, sha256(('bulk ' || n)::bytea),
+            now() - make_interval(secs => n * 20), now() - make_interval(secs => n * 20)
+          FROM generate_series(1, 4000) n
+          JOIN api.partners p ON p.name = 'Bulk ' || (n % 40 + 1)`,
+      );
+      await owner.query("ANALYZE api.messages");
+      const bulk = String(
+        (await owner.query("SELECT id FROM api.partners WHERE name = 'Bulk 7'")).rows[0].id,
+      );
+      const day = new Date(Date.now() - 86_400_000);
+      // Without the choice of a scan of the whole table, which a table this small may win: which
+      // index the count can use is the question.
+      const client = await owner.connect();
+      await client.query("BEGIN");
+      await client.query("SET LOCAL enable_seqscan = off");
+      const plan = JSON.stringify(
+        (
+          await client.query(`EXPLAIN (FORMAT JSON) ${PARTNER_USAGE_SQL}`, [
+            "test",
+            bulk,
+            day,
+            new Date(Date.now() - 60_000),
+          ])
+        ).rows[0],
+      );
+      await client.query("ROLLBACK");
+      client.release();
+      expect(plan).toContain("messages_partner_recorded");
+      expect(
+        await new PgMessageRepository(api).partnerUsage("test", bulk, day, new Date(0)),
+      ).toMatchObject({ files: 100, bytes: 1000 });
+    });
+  });
+
   describe("PgDuplicateCheck", () => {
     it("names the original of the same content, partner and direction, and nothing else", async () => {
       const messages = new PgMessageRepository(api);
@@ -662,6 +812,31 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
         await owner.query("UPDATE api.endpoints SET enabled = true WHERE name = 'erp-despatch'");
       }
     });
+
+    it("gives the largest file an endpoint takes, when its settings say (#398)", async () => {
+      const endpoints = new PgEndpointDirectory(api);
+      await owner.query(
+        `UPDATE api.endpoints SET settings = '{"maxFileBytes": 2048}' WHERE name = 'partner-drop'`,
+      );
+      try {
+        expect(await endpoints.endpoint("test", "partner-drop")).toMatchObject({
+          partnerId: partner,
+          maxFileBytes: 2048,
+        });
+      } finally {
+        await owner.query(`UPDATE api.endpoints SET settings = '{}' WHERE name = 'partner-drop'`);
+      }
+      expect((await endpoints.endpoint("test", "partner-drop"))?.maxFileBytes).toBeUndefined();
+    });
+
+    it("says whether a partner is one of an environment (#480)", async () => {
+      const endpoints = new PgEndpointDirectory(api);
+      expect(await endpoints.partner("test", partner)).toBe(true);
+      expect(await endpoints.partner("production", partner)).toBe(false);
+      expect(await endpoints.partner("test", "9999999")).toBe(false);
+      expect(await endpoints.partner("test", "p1")).toBe(false);
+      expect(await endpoints.partner("test", "99999999999999999999")).toBe(false);
+    });
   });
 
   describe("PgIntakeUnitOfWork", () => {
@@ -719,6 +894,71 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
       });
       expect((await new PgMessageRepository(api).findById(copy.id))?.duplicateOf).toBe(original.id);
     });
+
+    it("lets one file in when files of one partner take its last place at once (#480)", async () => {
+      // A pool of its own: each intake holds a connection in its unit of work while it waits.
+      const pool = new pg.Pool({
+        connectionString: database.url,
+        max: 8,
+        options: "-c role=libredi_api",
+      });
+      try {
+        const busy = String(
+          (
+            await owner.query(
+              "INSERT INTO api.partners (environment_id, name) SELECT id, 'Busy Retail' FROM api.environments WHERE key = 'test' RETURNING id",
+            )
+          ).rows[0].id,
+        );
+        const intake = new IntakeService({
+          archive: new MemoryIntakeArchive(),
+          messages: new PgMessageRepository(pool),
+          duplicates: new PgDuplicateCheck(pool),
+          queue: new PgProcessingQueue(pool),
+          unitOfWork: new PgIntakeUnitOfWork(pool),
+          partnerLimits: { ...DEFAULT_PARTNER_LIMITS, filesPerMinute: 1 },
+        });
+        // All of them pass the early check, which reads no file yet; the lock lets one record.
+        const outcomes = await Promise.allSettled(
+          Array.from({ length: 4 }, (_, n) =>
+            intake.receive({
+              environment: "test",
+              partnerId: busy,
+              bytes: new TextEncoder().encode(`UNB+BUSY${n}'`),
+            }),
+          ),
+        );
+        expect(outcomes.filter((outcome) => outcome.status === "fulfilled")).toHaveLength(1);
+        for (const outcome of outcomes) {
+          if (outcome.status === "rejected") {
+            expect(outcome.reason).toBeInstanceOf(PartnerLimitReached);
+          }
+        }
+        const recorded = await owner.query("SELECT FROM api.messages WHERE partner_id = $1", [
+          busy,
+        ]);
+        expect(recorded.rowCount).toBe(1);
+      } finally {
+        await pool.end();
+      }
+    });
+
+    it("answers PartnerBusy to a file that waited too long for its partner's lock (#480)", async () => {
+      const holder = await owner.connect();
+      try {
+        await holder.query("BEGIN");
+        await holder.query("SELECT pg_advisory_xact_lock(7230480, hashtext('test:4242'))");
+        const started = Date.now();
+        const error = await new PgIntakeUnitOfWork(api)
+          .run((ports) => ports.messages.lockPartner?.("test", "4242") ?? Promise.resolve())
+          .catch((caught: unknown) => caught);
+        expect(error).toBeInstanceOf(PartnerBusy);
+        expect(Date.now() - started).toBeGreaterThanOrEqual(4_000);
+      } finally {
+        await holder.query("ROLLBACK");
+        holder.release();
+      }
+    }, 15_000);
   });
 
   describe("revoking the last admin token", () => {

@@ -130,6 +130,50 @@ each route that ran out of time (`"msg":"route timed out"`, with the route). A r
 time is not cancelled: a change it asked for may still complete, so check before retrying it. What
 is not limited yet: the number of connections at once from one address.
 
+## What a partner may send
+
+On `main` since #398. Every file of a partner (its SFTP account, a server or a mailbox polled for
+it, `POST /messages` with its id) ends at the api's intake, which refuses one that would go over
+what that partner may send. Each partner has the same limits; a file of the ERP is not limited
+here. Every inbound file has a partner: the endpoint it came through names it, or the caller does
+([who may send a file as a partner](development.md#who-may-send-a-file-as-a-partner)).
+
+| Setting in `.env` | Default | Limit |
+| --- | --- | --- |
+| `LIBREDI_PARTNER_MAX_FILE_BYTES` | 50 MiB | Size of one file; 413, for good |
+| `LIBREDI_PARTNER_FILES_PER_MINUTE` | 120 | Files of a partner in the last minute, duplicates included; 429 |
+| `LIBREDI_PARTNER_FILES_PER_DAY` | 20000 | Files of a partner in the day (UTC), duplicates included; 429 |
+| `LIBREDI_PARTNER_BYTES_PER_DAY` | 10 GiB | Bytes a partner archived in the day (UTC); 429 |
+
+- **An endpoint may take a different size**: `"maxFileBytes": 2097152` in its settings (the
+  console's endpoint form, or the api), smaller or larger than the partner's default, up to what
+  its transport carries: 50 MiB for `POST /messages` and the SFTP gateway's hook, 64 MiB for the
+  connectors' archive. For a remote server, set the endpoint's `maxSize` in the connectors'
+  configuration too: a larger file is then not even downloaded.
+- **429 is a wait, not a loss**: the answer says when to retry (`Retry-After`: a minute, or the
+  next day UTC). The connectors keep the file, on the partner's server, in the mailbox or in the
+  SFTP gateway's `in/` folder, and send it again later.
+- **413 is for good**: the connectors set the file aside, code `REFUSED`, until a person releases
+  it or it changes ([files that keep failing](connectors.md#files-that-keep-failing)); the SFTP
+  gateway's upload goes to `in/.rejected/`. Tell the partner, or raise the limit of the endpoint,
+  then have the file sent again. The bytes of a refused file may stay in the archive, referred to
+  by nothing.
+- **Where to see it**: the audit log (console, *Audit*; action `message.refused`, with the code and
+  the endpoint), and the api's log
+  (`docker compose logs api | grep "file refused: a limit of its partner"`), once per partner and
+  reason a minute, so that a partner at its limit does not fill them. The codes are
+  `FILE_TOO_LARGE`, `PARTNER_RATE_REACHED`, `PARTNER_DAILY_FILES_REACHED` and
+  `PARTNER_DAILY_BYTES_REACHED`.
+- The counts come from the messages recorded, by the time the database recorded them (migration
+  0027), whatever time a connector gives, on an index of the partner's own. On the day of the
+  upgrade to it, the files recorded before the upgrade are not counted. The files of one
+  partner are recorded one at a time (a lock per partner, in the transaction that records the
+  file), so files that arrive at the same moment cannot all take the last place. A file that
+  waits more than 5 seconds for the others gets 503 with `Retry-After: 1`, and is sent again. A
+  file already in the archive is checked against its size and its partner's limits before the
+  archive is read. Limits of one partner other than the default wait for a column of their own,
+  and an alert when a limit is reached for a kind of its own.
+
 ## Health of the services and their logs
 
 On `main`.

@@ -26,14 +26,20 @@ const IdempotencyHeaders = z.looseObject({
     .optional(),
 });
 
-/** More samples than a token may validate in a minute (HTTP 429). */
-class TooManySamples extends Error {
-  override readonly name = "TooManySamples";
+/** A token past its rate on a route that takes a worker (429). */
+class TooMany extends Error {
+  override readonly name = "TooMany";
   readonly statusCode = 429;
 }
 
 /** Samples one token may validate per minute. */
 export const SAMPLES_PER_MINUTE = 10;
+
+/**
+ * Mapping runs one token may ask for per minute (#469): each takes a worker of the pool that also
+ * runs the fixtures of promotions.
+ */
+export const RUNS_PER_MINUTE = 10;
 
 const RunParams = z.strictObject({
   environment: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/),
@@ -62,6 +68,11 @@ export function registerSampleRoutes(
     max: SAMPLES_PER_MINUTE,
     timeWindow: 60_000,
     keyGenerator: (request) => `samples:${request.token?.id ?? ""}`,
+  });
+  const runsPerToken = app.createRateLimit({
+    max: RUNS_PER_MINUTE,
+    timeWindow: 60_000,
+    keyGenerator: (request) => `runs:${request.token?.id ?? ""}`,
   });
   const testOnly = (environment: string) => !config.environment(environment).isProduction;
 
@@ -122,7 +133,7 @@ export function registerSampleRoutes(
           const limited = await perToken(request);
           if (!limited.isAllowed && limited.isExceeded) {
             reply.header("retry-after", String(limited.ttlInSeconds));
-            throw new TooManySamples(
+            throw new TooMany(
               `A token may validate ${SAMPLES_PER_MINUTE} samples a minute. Retry in ${limited.ttlInSeconds} seconds.`,
             );
           }
@@ -196,6 +207,14 @@ export function registerSampleRoutes(
         request.headers["idempotency-key"],
         { environment, id, version, body: request.body },
         async () => {
+          // A replay answers from the first result: it neither counts nor takes a worker.
+          const limited = await runsPerToken(request);
+          if (!limited.isAllowed && limited.isExceeded) {
+            reply.header("retry-after", String(limited.ttlInSeconds));
+            throw new TooMany(
+              `A token may run ${RUNS_PER_MINUTE} mappings a minute. Retry in ${limited.ttlInSeconds} seconds.`,
+            );
+          }
           const started = performance.now();
           const run = await config.runMapping(environment, id, Number(version), request.body.input);
           const durationMs = Math.round(performance.now() - started);
