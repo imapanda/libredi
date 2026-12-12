@@ -24,6 +24,7 @@ on:
       - "scripts/backup.sh"
       - "scripts/restore.sh"
       - "scripts/verify-backup.sh"
+      - "scripts/check-stack.sh"
   schedule:
     - cron: "17 2 * * *"
 
@@ -53,6 +54,8 @@ jobs:
       - name: Run the chain end to end, with fictitious data only
         env:
           E2E_MEASURE: ${{ inputs.measure }}
+          # Three connectors replicas take a burst of files, each once (e2e/replicas.sh, #109).
+          E2E_REPLICAS: "60"
           # Every night and on pull requests; by hand, unless unticked.
           E2E_DRILL: ${{ (github.event_name != 'workflow_dispatch' || inputs.drill) && '1' || '' }}
         run: |
@@ -65,6 +68,7 @@ jobs:
             echo "## End to end"
             echo
             if grep -q '^OK: #115' e2e.log; then echo "#114 and #115 pass."; else echo "**The run failed**: see the log below and the job's output."; fi
+            if grep -q '^OK: #109' e2e.log; then echo "Three connectors replicas took each file once (#109)."; fi
             if grep -q '^OK: restore drill' e2e.log; then echo "The restore drill passes."; fi
             echo
             echo '```text'
