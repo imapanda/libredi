@@ -3,6 +3,7 @@ package remote
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"path"
@@ -20,9 +21,12 @@ import (
 
 // stubServer is a remote folder in memory that counts the files opened.
 type stubServer struct {
-	mu     sync.Mutex
-	files  map[string]string // path -> content
-	opened []string
+	mu       sync.Mutex
+	files    map[string]string // path -> content
+	opened   []string
+	failOpen map[string]bool // names whose Open fails: a file the server cannot read
+	gone     map[string]bool // names Stat no longer finds: removed meanwhile
+	statErr  error           // what every Stat answers: a server that stopped answering
 }
 
 func newStub(files ...string) *stubServer {
@@ -51,8 +55,11 @@ func (s *stubServer) List(dir string) ([]Entry, error) {
 func (s *stubServer) Stat(p string) (Entry, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.statErr != nil {
+		return Entry{}, s.statErr
+	}
 	c, ok := s.files[p]
-	if !ok {
+	if !ok || s.gone[path.Base(p)] {
 		return Entry{}, fs.ErrNotExist
 	}
 	return Entry{Name: path.Base(p), Size: int64(len(c)), ModTime: time.Unix(1, 0)}, nil
@@ -62,6 +69,9 @@ func (s *stubServer) Open(p string) (io.ReadCloser, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.opened = append(s.opened, path.Base(p))
+	if s.failOpen[path.Base(p)] {
+		return nil, errors.New("permission denied")
+	}
 	return io.NopCloser(strings.NewReader(s.files[p])), nil
 }
 
@@ -113,12 +123,8 @@ func quarantinePoller(s *stubServer, deliver func(Received) error) (*Poller, *[]
 // folder, reported once, and never downloaded again; the others are taken meanwhile.
 func TestPollSetsAsideAFileThatKeepsFailing(t *testing.T) {
 	s := newStub("bad.edi", "good.edi")
-	p, set := quarantinePoller(s, func(r Received) error {
-		if path.Base(r.RemotePath) == "bad.edi" {
-			return errors.New("intake answered 503")
-		}
-		return nil
-	})
+	s.failOpen = map[string]bool{"bad.edi": true}
+	p, set := quarantinePoller(s, func(Received) error { return nil })
 	for poll := 1; poll <= 3; poll++ {
 		if _, err := p.PollOnce(t.Context()); err == nil || retry.IsPermanent(err) {
 			t.Fatalf("poll %d: %v; want the file's failure, which does not stop the poller", poll, err)
@@ -177,5 +183,66 @@ func TestPollStopsWhenTheIntakeAsksToWait(t *testing.T) {
 	}
 	if retry.Wait(err, time.Minute) != time.Hour {
 		t.Fatal("Run would poll again before the hour the intake asked for")
+	}
+}
+
+// The intake or the archive unavailable is not the files' failure: the poll stops at the first
+// file, and nothing is counted however long it lasts. Once they are back, every file is taken.
+func TestPollCountsNothingWhileTheIntakeOrTheArchiveIsDown(t *testing.T) {
+	for name, down := range map[string]func(*Poller){
+		"intake": func(p *Poller) {
+			p.Deliver = func(context.Context, Received) error { return retry.Later(errors.New("intake answered 503")) }
+		},
+		"archive": func(p *Poller) { p.Archive = &downArchive{} },
+	} {
+		s := newStub("a.edi", "b.edi")
+		p, set := quarantinePoller(s, func(Received) error { return nil })
+		deliver, store := p.Deliver, p.Archive
+		down(p)
+		for poll := 1; poll <= 6; poll++ {
+			if _, err := p.PollOnce(t.Context()); err == nil {
+				t.Fatalf("%s, poll %d: no error", name, poll)
+			}
+		}
+		if len(s.opened) != 6 || len(*set) != 0 {
+			t.Fatalf("%s: opened %v, set aside %v; want one download a poll, nothing set aside", name, s.opened, *set)
+		}
+		p.Deliver, p.Archive = deliver, store
+		if got, err := p.PollOnce(t.Context()); err != nil || len(got) != 2 {
+			t.Fatalf("%s back: got %v, %v", name, got, err)
+		}
+	}
+}
+
+// downArchive is an archive that cannot store anything.
+type downArchive struct{ archive.Memory }
+
+func (*downArchive) Put(context.Context, io.Reader) (archive.Ref, int64, error) {
+	return "", 0, fmt.Errorf("%w: disk full", archive.ErrUnavailable)
+}
+
+// A file gone between the listing and its download failed nothing; a server that stops
+// answering stops the poll, and fails no file either.
+func TestPollCountsNeitherAFileGoneNorAServerThatStopsAnswering(t *testing.T) {
+	s := newStub("a.edi", "b.edi")
+	s.failOpen = map[string]bool{"a.edi": true}
+	s.gone = map[string]bool{"a.edi": true}
+	p, set := quarantinePoller(s, func(Received) error { return nil })
+	for range 5 {
+		_, _ = p.PollOnce(t.Context())
+		s.files["/in/b.edi"] = "UNB+UNOA:3+b.edi'" // sent again
+	}
+	if len(*set) != 0 || len(s.in("/quarantine")) != 0 {
+		t.Fatalf("set aside %v: a file gone counted as failing", *set)
+	}
+	s.gone, s.statErr = nil, errors.New("connection lost")
+	opened := len(s.opened)
+	for range 5 {
+		if _, err := p.PollOnce(t.Context()); err == nil || !strings.Contains(err.Error(), "no longer answers") {
+			t.Fatalf("poll: %v; want the poll stopped", err)
+		}
+	}
+	if len(*set) != 0 || len(s.opened) != opened+5 {
+		t.Fatalf("set aside %v, opened %v: want one download a poll, nothing set aside", *set, s.opened[opened:])
 	}
 }

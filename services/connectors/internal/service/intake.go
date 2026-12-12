@@ -44,6 +44,12 @@ func receive(ctx context.Context, in *intake.Client, endpoint, partner, remoteNa
 	case errors.As(err, &refused) && refused.Permanent():
 		// Refused for good (413: over what the partner may send): the file is set aside.
 		return retry.Permanent(err)
+	case errors.As(err, &refused):
+		// The intake unavailable (5xx, 408): not the file's failure, and the next file would fail
+		// the same. The poll stops there; the next one tries again, after its Retry-After if any.
+		return retry.After(err, refused.RetryAfter)
+	case err != nil:
+		return retry.Later(err) // a timeout, the network: the same
 	}
-	return err
+	return nil
 }

@@ -3,6 +3,8 @@ package dropfolder
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -43,7 +45,7 @@ func TestDropFolderSetsAsideAFileRefusedOrFailingEveryScan(t *testing.T) {
 		if r.Name == "refused.csv" {
 			return retry.Permanent(errors.New("intake answered 413"))
 		}
-		return errors.New("intake answered 503")
+		return errors.New("unreadable") // a failure of this file
 	})
 	drop(t, dir, "refused.csv")
 	drop(t, dir, "failing.csv")
@@ -80,4 +82,30 @@ func TestDropFolderStopsWhenTheIntakeAsksToWait(t *testing.T) {
 	if wait, ok := retry.AfterOf(err); !ok || wait != time.Hour || offered != 1 {
 		t.Fatalf("scan: %v, %d offered; want one, and the wait", err, offered)
 	}
+}
+
+// The archive unavailable is not the files' failure: the scan stops at the first file, and
+// nothing is counted or moved however long it lasts.
+func TestDropFolderCountsNothingWhileTheArchiveIsDown(t *testing.T) {
+	w, dir, set := quarantineWatcher(t, func(Received) error { return nil })
+	w.Archive = &downArchive{}
+	drop(t, dir, "a.csv")
+	drop(t, dir, "b.csv")
+	for scan := 1; scan <= 5; scan++ {
+		if _, err := w.Scan(t.Context()); !errors.Is(err, archive.ErrUnavailable) {
+			t.Fatalf("scan %d: %v", scan, err)
+		}
+	}
+	if len(*set) != 0 {
+		t.Fatalf("set aside %v", *set)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "error")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("an error folder was made: %v", err)
+	}
+}
+
+type downArchive struct{ archive.Memory }
+
+func (*downArchive) Put(context.Context, io.Reader) (archive.Ref, int64, error) {
+	return "", 0, fmt.Errorf("%w: disk full", archive.ErrUnavailable)
 }

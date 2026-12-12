@@ -46,6 +46,10 @@ func TestReceiveRecordsTheFileAndClassifiesTheAnswer(t *testing.T) {
 			if err == nil || retry.IsPermanent(err) != permanent {
 				t.Errorf("status %d: got %v, permanent should be %v", status, err, permanent)
 			}
+			// Unavailable or asking to wait: not the file's failure, the poll stops at it.
+			if _, stops := retry.AfterOf(err); stops == permanent {
+				t.Errorf("status %d: got %v, stopping the poll should be %v", status, err, !permanent)
+			}
 		} else if err != nil {
 			t.Errorf("status %d: %v", status, err)
 		}
@@ -87,7 +91,8 @@ func TestReceiveWithoutPartnerSendsNone(t *testing.T) {
 }
 
 // #480's quotas: a 429 is a wait the source honours (its Retry-After, a minute without one), a
-// 413 a refusal for good, which sets the file aside (#275).
+// 413 a refusal for good, which sets the file aside (#275). The intake unavailable stops the poll
+// too, without counting against the file.
 func TestReceiveHonoursRetryAfterAndRefusesFor413(t *testing.T) {
 	ref := archive.Ref(strings.Repeat("cd", 32))
 	for _, c := range []struct {
@@ -100,7 +105,8 @@ func TestReceiveHonoursRetryAfterAndRefusesFor413(t *testing.T) {
 		{http.StatusTooManyRequests, "", time.Minute, true, false},
 		{http.StatusTooManyRequests, "999999999", 24 * time.Hour, true, false},
 		{http.StatusRequestEntityTooLarge, "", 0, false, true},
-		{http.StatusServiceUnavailable, "30", 0, false, false},
+		{http.StatusServiceUnavailable, "30", 30 * time.Second, true, false}, // unavailable: the poll stops
+		{http.StatusInternalServerError, "", 0, true, false},
 	} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			if c.header != "" {

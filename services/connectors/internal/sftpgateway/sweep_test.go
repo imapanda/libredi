@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
+	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
 
 // fakeSFTPGo serves the user APIs the sweeper calls, over files kept in memory per user.
@@ -130,6 +131,7 @@ type recordingIntake struct {
 	received []Upload
 	refuse   map[string]bool
 	down     bool
+	wait     time.Duration // asks to wait this long (429) when set
 }
 
 func (r *recordingIntake) Receive(_ context.Context, u Upload) (string, error) {
@@ -137,6 +139,9 @@ func (r *recordingIntake) Receive(_ context.Context, u Upload) (string, error) {
 	defer r.mu.Unlock()
 	if r.down {
 		return "", errors.New("api unavailable")
+	}
+	if r.wait > 0 {
+		return "", retry.After(errors.New("intake answered 429"), r.wait)
 	}
 	if r.refuse[u.FileName] {
 		return "", ErrRejected
@@ -315,7 +320,7 @@ func TestSweepGivesUpOnAFileThatCannotBeMoved(t *testing.T) {
 	if len(in.received) != 3 || in.received[0].IdempotencyKey != in.received[2].IdempotencyKey {
 		t.Fatalf("intake got %d calls; want 3 with one key", len(in.received))
 	}
-	if strings.Count(logs.String(), "keeps failing: left alone until a restart") != 1 {
+	if strings.Count(logs.String(), "cannot be moved out of it: left alone until a restart") != 1 {
 		t.Fatalf("want one line giving up:\n%s", logs)
 	}
 	if strings.Count(logs.String(), "its hook call having failed: sending it again") != 1 {
@@ -389,4 +394,58 @@ func TestSweepNamesAndLimits(t *testing.T) {
 func sha256Hex(s string) string {
 	sum := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(sum[:])
+}
+
+// #510: the intake down for more sweeps than MaxTries gives no file up: once it is back, the
+// next sweep records them.
+func TestSweepGivesNothingUpWhileTheIntakeIsDown(t *testing.T) {
+	fake, in, s, logs := sweepSetup(t)
+	in.down = true
+	for sweep := 1; sweep <= 5; sweep++ {
+		if report, err := s.Sweep(t.Context()); err == nil || report.Failed != 2 {
+			t.Fatalf("sweep %d: %+v, %v", sweep, report, err)
+		}
+	}
+	in.down = false
+	if report, err := s.Sweep(t.Context()); err != nil || report.Recorded != 1 || report.Rejected != 1 {
+		t.Fatalf("the intake back: %+v, %v", report, err)
+	}
+	if left := fake.in("retail", "/in"); len(left) != 2 { // the fresh upload and the hidden file
+		t.Fatalf("left in /in: %v", left)
+	}
+	if strings.Contains(logs.String(), "left alone") {
+		t.Fatalf("a file was given up:\n%s", logs)
+	}
+}
+
+// When the intake asks to wait (429: the partner's quota), the sweep of that user stops, and
+// its files are not downloaded again before the time the intake gave.
+func TestSweepWaitsAsTheIntakeAsks(t *testing.T) {
+	fake, in, s, _ := sweepSetup(t)
+	in.wait = time.Hour
+	if report, err := s.Sweep(t.Context()); report.Failed != 1 {
+		t.Fatalf("first sweep: %+v, %v; want the first file only", report, err)
+	} else if wait, ok := retry.AfterOf(err); !ok || wait != time.Hour {
+		t.Fatalf("first sweep: %v; want the wait", err)
+	}
+	downloads := func() int {
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		n := 0
+		for _, c := range fake.calls {
+			if strings.HasPrefix(c, "GET /api/v2/user/files ") {
+				n++
+			}
+		}
+		return n
+	}
+	before := downloads()
+	if report, err := s.Sweep(t.Context()); err != nil || report != (SweepReport{}) || downloads() != before {
+		t.Fatalf("a sweep within the hour: %+v, %v, %d downloads", report, err, downloads()-before)
+	}
+	in.wait = 0
+	s.Now = func() time.Time { return now.Add(2 * time.Hour) }
+	if report, err := s.Sweep(t.Context()); err != nil || report.Recorded != 2 || report.Rejected != 1 {
+		t.Fatalf("after the hour: %+v, %v; want both uploads recorded and the refusal set aside", report, err)
+	}
 }

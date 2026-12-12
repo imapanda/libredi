@@ -14,6 +14,10 @@ import (
 	"path/filepath"
 )
 
+// ErrUnavailable means the archive could not store a file (a disk full, a folder it cannot
+// write): a failure of the archive, not of the file.
+var ErrUnavailable = errors.New("archive: unavailable")
+
 // ErrCorrupted means the stored bytes no longer hash to their reference.
 var ErrCorrupted = errors.New("archive: stored file is corrupted")
 
@@ -41,19 +45,20 @@ func (f *Filesystem) pathOf(ref Ref) string {
 func (f *Filesystem) Put(ctx context.Context, r io.Reader) (Ref, int64, error) {
 	tmpDir := filepath.Join(f.Root, "tmp")
 	if err := os.MkdirAll(tmpDir, 0o750); err != nil {
-		return "", 0, err
+		return "", 0, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
 	nonce := make([]byte, 16)
 	_, _ = rand.Read(nonce)
 	temp := filepath.Join(tmpDir, hex.EncodeToString(nonce)+".part")
 	file, err := os.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o440)
 	if err != nil {
-		return "", 0, err
+		return "", 0, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
 	defer func() { _ = os.Remove(temp) }() // the object keeps its own link to the bytes
 
 	h := sha256.New()
-	src := io.Reader(contextReader{ctx, r})
+	read := &readErr{r: contextReader{ctx, r}}
+	src := io.Reader(read)
 	if f.MaxSize > 0 {
 		src = io.LimitReader(src, f.MaxSize+1)
 	}
@@ -64,8 +69,11 @@ func (f *Filesystem) Put(ctx context.Context, r io.Reader) (Ref, int64, error) {
 	if closeErr := file.Close(); err == nil {
 		err = closeErr
 	}
-	if err != nil {
-		return "", 0, fmt.Errorf("archive: write: %w", err)
+	switch {
+	case err != nil && read.err != nil:
+		return "", 0, fmt.Errorf("archive: read: %w", err) // the source's failure
+	case err != nil:
+		return "", 0, fmt.Errorf("%w: write: %w", ErrUnavailable, err)
 	}
 	if f.MaxSize > 0 && size > f.MaxSize {
 		return "", 0, fmt.Errorf("%w: over %d bytes", ErrTooLarge, f.MaxSize)
@@ -73,19 +81,19 @@ func (f *Filesystem) Put(ctx context.Context, r io.Reader) (Ref, int64, error) {
 	ref := Ref(hex.EncodeToString(h.Sum(nil)))
 	target := f.pathOf(ref)
 	if err := os.MkdirAll(filepath.Dir(target), 0o750); err != nil {
-		return "", 0, err
+		return "", 0, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
 	if err := os.Link(temp, target); err == nil {
 		syncDir(filepath.Dir(target))
 		return ref, size, nil
 	} else if !errors.Is(err, fs.ErrExist) {
-		return "", 0, fmt.Errorf("archive: publish: %w", err)
+		return "", 0, fmt.Errorf("%w: publish: %w", ErrUnavailable, err)
 	}
 	// Already there: the same bytes, unless the stored copy is damaged, in which case the
 	// good copy just written replaces it.
 	if existing, err := hashFile(target); err != nil || existing != string(ref) {
 		if err := os.Rename(temp, target); err != nil {
-			return "", 0, fmt.Errorf("archive: repair: %w", err)
+			return "", 0, fmt.Errorf("%w: repair: %w", ErrUnavailable, err)
 		}
 		syncDir(filepath.Dir(target))
 	}
@@ -159,4 +167,18 @@ func (f *Filesystem) Stat(_ context.Context, ref Ref) (int64, error) {
 		return 0, err
 	}
 	return info.Size(), nil
+}
+
+// readErr remembers the error of its reader, to tell the source's failures from the archive's.
+type readErr struct {
+	r   io.Reader
+	err error
+}
+
+func (r *readErr) Read(p []byte) (int, error) {
+	n, err := r.r.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) {
+		r.err = err
+	}
+	return n, err
 }

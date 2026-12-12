@@ -189,8 +189,13 @@ the sweeper did by `outcome`: `recorded`, `rejected`, or `failed` (left for the 
 
 - A sweep takes at most 100 files per user; the next one takes the others.
 - A file whose download is not the size listed is still being written, and is left.
-- A file that fails three sweeps in a row (for example one recorded that cannot be moved) is
-  left alone until the connectors restart, with a last `error` line: a person must look.
+- A file recorded (or refused for good) that cannot be moved out of `in/` after three sweeps is
+  left alone until the connectors restart, with a last `error` line: a person must look. Any
+  other failure (the intake, the archive or SFTPGo unavailable) leaves the file for the next
+  sweep, however many times (#510): after an outage of the api, the files are recorded.
+- When the intake is unavailable, or asks to wait (429: the partner's quota), the sweep of that
+  user stops at the file; after a 429, its files are not downloaded again before the time the
+  intake gave (a minute when it gave none, a day at most).
 - A long name is shortened in `in/.processed/` (its beginning and a hash), so that the move
   fits in 255 bytes. Names with control characters are not swept.
 

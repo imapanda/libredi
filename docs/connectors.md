@@ -170,10 +170,22 @@ releases it or it changes: a file is known by its name, size and modification ti
 taken forgets its failures. Before, a file refused for good stopped the polling of its whole
 endpoint.
 
-- **Not counted as failures:** a file delivered but not removed or moved after (the intake
-  knows it: taken again, it gives the same message), a poll cut short, a lease lost, and a
-  download longer than the size listed (most likely still being written: reported once, until
-  it changes).
+- **Only the file's own failures count:** a file the server cannot read while it answers for
+  the others, a download that ends short, a file that changes while it is read.
+- **Not counted, and the poll stops at the file:**
+  - the intake unavailable (5xx, 408, a timeout: after its `Retry-After` when it gives one, at
+    the next poll otherwise);
+  - the archive unable to store (a disk full);
+  - a server that no longer answers.
+
+  An outage of any length sets no file aside, and the files are taken once it is over.
+- **Not counted either:**
+  - a file gone between the listing and its download;
+  - a file delivered but not removed or moved after (the intake knows it: taken again, it gives
+    the same message);
+  - a poll cut short, a lease lost;
+  - a download longer than the size listed (most likely still being written: reported once,
+    until it changes).
 - **A mail:** the whole message goes to the error mailbox, with the attachments of it already
   delivered before the one refused: they stay delivered.
 - **Releasing a file left in place:** a person sets `released_at`; the file is taken at the next
@@ -185,10 +197,12 @@ endpoint.
   ```
 
   `endpoint` is the endpoint's name, and the folder for a drop folder without one. A file moved
-  aside is released by moving it back. A name PostgreSQL cannot hold (not UTF-8,
-  or over 1,024 characters) is kept as `sha256:<hex>` of the name.
+  aside is released by moving it back. A name PostgreSQL cannot hold (not UTF-8, or over 1,024
+  characters) is kept as `/sha256:<hex>` of the name: no file name holds a `/`.
 - **Retention:** the failures of a file not set aside go after 30 days without a new one, and a
-  file set aside is forgotten after 90 days: still at its source then, it is tried again.
+  file set aside is forgotten after 90 days: still at its source then, it is tried again. An
+  endpoint keeps 10,000 rows at most, the oldest go first. A poll reads the files set aside
+  once, whatever the number of files it lists.
 - **When the table cannot be read or written** (the database is down), the sources go on: a
   file is taken as if it had no failures, and a warning is logged.
 

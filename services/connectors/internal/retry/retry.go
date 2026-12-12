@@ -117,6 +117,11 @@ func After(err error, d time.Duration) error {
 	return laterError{err, max(d, 0)}
 }
 
+// Later marks err as a failure of what is behind a source rather than of the file at hand (the
+// intake or the archive unavailable): the pass stops there, and the next one tries again at its
+// interval. It is After with no wait, and does not count against the file.
+func Later(err error) error { return After(err, 0) }
+
 // AfterOf returns the wait err asked for, and whether it asked for one.
 func AfterOf(err error) (time.Duration, bool) {
 	var l laterError

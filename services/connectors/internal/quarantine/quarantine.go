@@ -31,6 +31,9 @@ type Key struct {
 type Store interface {
 	// Quarantined reports whether this version of the file is set aside and not released.
 	Quarantined(ctx context.Context, k Key) (bool, error)
+	// QuarantinedOf returns, in one read, whether each version of a file of the endpoint is set
+	// aside and not released: a poll asks once, however many files it lists.
+	QuarantinedOf(ctx context.Context, endpoint string) (func(Key) bool, error)
 	// Failed records one more failure in a row of the file, with the code of its cause, and
 	// returns how many in a row it has now. A file a person released starts again from one.
 	Failed(ctx context.Context, k Key, code string) (int, error)
@@ -78,6 +81,22 @@ func (m *Memory) Quarantined(_ context.Context, k Key) (bool, error) {
 	return e != nil && e.quarantined && !e.released, nil
 }
 
+// QuarantinedOf implements Store.
+func (m *Memory) QuarantinedOf(_ context.Context, endpoint string) (func(Key) bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	set := map[Key]bool{}
+	for k, e := range m.files {
+		if k.Endpoint == endpoint && e.quarantined && !e.released {
+			set[k] = true
+		}
+	}
+	return func(k Key) bool {
+		k.ModTime = k.ModTime.UTC().Round(0)
+		return set[k]
+	}, nil
+}
+
 // Failed implements Store.
 func (m *Memory) Failed(_ context.Context, k Key, code string) (int, error) {
 	m.mu.Lock()
@@ -97,6 +116,7 @@ func (m *Memory) Quarantine(_ context.Context, k Key, code, where string) error 
 	defer m.mu.Unlock()
 	e := m.get(k)
 	e.quarantined, e.released, e.code, e.where, e.last = true, false, code, where, time.Now()
+	e.failures = max(e.failures, 1) // as the table's row
 	return nil
 }
 
@@ -146,6 +166,26 @@ func (p *Policy) Skip(ctx context.Context, k Key) bool {
 	return err == nil && q
 }
 
+// Skipper reads once which files of the endpoint are set aside, for one poll: it reports
+// whether a file is. A store that cannot answer does not stop the source.
+func (p *Policy) Skipper(ctx context.Context, endpoint string) func(Key) bool {
+	none := func(Key) bool { return false }
+	if p == nil || p.Store == nil {
+		return none
+	}
+	skip, err := p.Store.QuarantinedOf(ctx, endpoint)
+	p.storeFailed(err)
+	if err != nil {
+		return none
+	}
+	return skip
+}
+
+// Remembers reports whether the policy keeps the failures and the files set aside: without a
+// store, a file refused for good is moved aside when its source can, and offered again
+// otherwise.
+func (p *Policy) Remembers() bool { return p != nil && p.Store != nil }
+
 // Failed records a failure of the file, and reports whether it is to be set aside now: refused
 // for good, or failed MaxFailures times in a row. A file refused for good is set aside even
 // without a store, or when the store fails: trying it again cannot help.
@@ -169,17 +209,20 @@ func (p *Policy) Failed(ctx context.Context, k Key, code string, forGood bool) b
 }
 
 // SetAside records the file as quarantined, where its source put it ("" when left in place).
+// Quarantined is told of it even when the store fails: the file may have moved all the same.
 func (p *Policy) SetAside(ctx context.Context, k Key, code, where string) error {
-	if p == nil || p.Store == nil {
+	if p == nil {
 		return nil
 	}
-	if err := p.Store.Quarantine(ctx, k, code, where); err != nil {
-		return err
+	var err error
+	if p.Store != nil {
+		err = p.Store.Quarantine(ctx, k, code, where)
+		p.storeFailed(err)
 	}
 	if p.Quarantined != nil {
 		p.Quarantined(k, code, where)
 	}
-	return nil
+	return err
 }
 
 // Taken forgets the failures of a file the source took.

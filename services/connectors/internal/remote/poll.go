@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"path"
 	"slices"
 	"strings"
@@ -127,6 +128,7 @@ func (p *Poller) poll(ctx context.Context, h *lease.Held) ([]Received, error) {
 	p.longer = make(map[string]Entry)
 	var received []Received
 	var errs []error
+	setAside := p.Quarantine.Skipper(ctx, p.Endpoint) // one read of the store per poll
 	for _, e := range entries {
 		if ctx.Err() != nil {
 			errs = append(errs, ctx.Err())
@@ -154,7 +156,7 @@ func (p *Poller) poll(ctx context.Context, h *lease.Held) ([]Received, error) {
 			continue
 		}
 		key := quarantine.Key{Endpoint: p.Endpoint, Name: e.Name, Size: e.Size, ModTime: e.ModTime}
-		if p.Quarantine.Skip(ctx, key) {
+		if setAside(key) {
 			continue // set aside: until released, or until it changes
 		}
 		if before, ok := longer[e.Name]; ok && sameFile(before, e) {
@@ -176,8 +178,9 @@ func (p *Poller) poll(ctx context.Context, h *lease.Held) ([]Received, error) {
 			errs = append(errs, err)
 			continue
 		}
-		if _, later := retry.AfterOf(err); later {
-			// The intake asked to wait (a partner's quota): no other file before it says.
+		if _, later := retry.AfterOf(err); later || errors.Is(err, archive.ErrUnavailable) {
+			// The intake asked to wait (a partner's quota), or it or the archive is unavailable:
+			// not the file's failure, and the next file would get the same. The poll stops here.
 			errs = append(errs, err)
 			break
 		}
@@ -186,6 +189,15 @@ func (p *Poller) poll(ctx context.Context, h *lease.Held) ([]Received, error) {
 			// same message), or the poll's problem: not a failure of the file.
 			errs = append(errs, err)
 			continue
+		}
+		// Whose failure? A file gone meanwhile failed nothing; a server that no longer answers
+		// fails the poll, not the file. Only a file still there, on a server that answers, counts.
+		if _, statErr := s.Stat(path.Join(p.Dir, e.Name)); errors.Is(statErr, fs.ErrNotExist) {
+			errs = append(errs, err)
+			continue
+		} else if statErr != nil {
+			errs = append(errs, err, fmt.Errorf("the server no longer answers: %w", statErr))
+			break
 		}
 		errs = append(errs, p.failed(ctx, s, key, e, err))
 	}
@@ -216,6 +228,10 @@ func (p *Poller) failed(ctx context.Context, s Session, key quarantine.Key, e En
 	// Left in place when there is no quarantine folder, or the move failed: skipped all the same.
 	if qErr := p.Quarantine.SetAside(ctx, key, code, where); qErr != nil {
 		return errors.Join(retry.NotPermanent(err), moveErr, qErr)
+	}
+	if where == "" && !p.Quarantine.Remembers() {
+		// Nowhere to put it and nothing to remember it: offered again at the next poll.
+		return errors.Join(fmt.Errorf("%s refused (%s), left in place: %w", path.Join(p.Dir, e.Name), code, retry.NotPermanent(err)), moveErr)
 	}
 	return errors.Join(fmt.Errorf("%s set aside (%s): %w", path.Join(p.Dir, e.Name), code, retry.NotPermanent(err)), moveErr)
 }

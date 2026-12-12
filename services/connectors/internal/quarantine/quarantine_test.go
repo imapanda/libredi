@@ -20,7 +20,8 @@ func checkPolicy(t *testing.T, store Store) {
 	t.Helper()
 	ctx := t.Context()
 	var set []string
-	p := &Policy{Store: store, MaxFailures: 3, Quarantined: func(k Key, code, where string) { set = append(set, code+" "+where) }}
+	p := &Policy{Store: store, MaxFailures: 3, Quarantined: func(k Key, code, where string) { set = append(set, code+" "+where) },
+		StoreFailed: func(err error) { t.Errorf("store: %v", err) }}
 	if p.Skip(ctx, key) {
 		t.Fatal("a file never seen is skipped")
 	}
@@ -37,6 +38,13 @@ func checkPolicy(t *testing.T, store Store) {
 	}
 	if !p.Skip(ctx, key) || len(set) != 1 {
 		t.Fatalf("skip %v, reported %v; want the file set aside and reported once", p.Skip(ctx, key), set)
+	}
+	// The snapshot of a poll says the same, for this endpoint only.
+	skip := p.Skipper(ctx, key.Endpoint)
+	elsewhere := key
+	elsewhere.Endpoint = "test/other"
+	if !skip(key) || skip(elsewhere) || p.Skipper(ctx, elsewhere.Endpoint)(elsewhere) {
+		t.Fatal("the snapshot of the files set aside is wrong")
 	}
 	changed := key
 	changed.Size = 43
@@ -105,6 +113,9 @@ func (failing) Quarantined(context.Context, Key) (bool, error)        { return f
 func (failing) Failed(context.Context, Key, string) (int, error)      { return 0, errDown }
 func (failing) Quarantine(context.Context, Key, string, string) error { return errDown }
 func (failing) Cleared(context.Context, Key) error                    { return errDown }
+func (failing) QuarantinedOf(context.Context, string) (func(Key) bool, error) {
+	return nil, errDown
+}
 
 // A store that fails is reported, and does not stop the source: files are taken, their failures
 // not counted, and a refusal for good still sets the file aside.
@@ -116,8 +127,11 @@ func TestPolicyGoesOnWithoutItsStore(t *testing.T) {
 		t.Fatal("a failing store changed what the source does")
 	}
 	p.Taken(ctx, key)
-	if reported != 4 {
-		t.Fatalf("%d store errors reported, want 4", reported)
+	if p.Skipper(ctx, key.Endpoint)(key) {
+		t.Fatal("a failing store's snapshot skips a file")
+	}
+	if reported != 5 {
+		t.Fatalf("%d store errors reported, want 5", reported)
 	}
 }
 
@@ -209,17 +223,42 @@ func TestPolicyOnPostgres(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	// Names PostgreSQL's text cannot hold, or longer than the column, are counted all the same.
-	for _, name := range []string{"orders\xff.edi", "orders\x00.edi", strings.Repeat("a", 2000)} {
-		k := key
-		k.Name = name
+	// Names PostgreSQL's text cannot hold, or longer than the column, an endpoint longer than
+	// its column and a size a server got wrong are counted all the same.
+	for _, k := range []Key{
+		{Endpoint: key.Endpoint, Name: "orders\xff.edi", Size: 1, ModTime: key.ModTime},
+		{Endpoint: key.Endpoint, Name: "orders\x00.edi", Size: 1, ModTime: key.ModTime},
+		{Endpoint: key.Endpoint, Name: strings.Repeat("a", 2000), Size: 1, ModTime: key.ModTime},
+		{Endpoint: "/" + strings.Repeat("d", 400), Name: "orders.edi", Size: 1, ModTime: key.ModTime},
+		{Endpoint: key.Endpoint, Name: "negative.edi", Size: -1 << 62, ModTime: key.ModTime},
+	} {
 		p := &Policy{Store: store, MaxFailures: 2}
 		if p.Failed(t.Context(), k, "FAILED", false) || !p.Failed(t.Context(), k, "FAILED", false) {
-			t.Fatalf("%.20q: not counted", name)
+			t.Fatalf("%.30q %d: not counted", k.Name, k.Size)
 		}
-		if err := p.SetAside(t.Context(), k, "FAILED", ""); err != nil || !p.Skip(t.Context(), k) {
-			t.Fatalf("%.20q: not set aside: %v", name, err)
+		if err := p.SetAside(t.Context(), k, "FAILED", ""); err != nil || !p.Skip(t.Context(), k) || !p.Skipper(t.Context(), k.Endpoint)(k) {
+			t.Fatalf("%.30q %d: not set aside: %v", k.Name, k.Size, err)
 		}
 	}
+	// A partner cannot name a file after the hash another name is kept as.
+	if storedText("orders\xff.edi", 1024)[0] != '/' {
+		t.Fatal("a hashed name does not start with a character no file name has")
+	}
 	checkPrune(t, store)
+	// An endpoint keeps MaxRows rows at most (the prune applies the bound to every endpoint).
+	capped := &Postgres{Pool: pool, Schema: schema, MaxRows: 2}
+	for i := range 4 {
+		k := key
+		k.Endpoint, k.Name = "test/capped", fmt.Sprintf("f%d.edi", i)
+		if _, err := capped.Failed(t.Context(), k, "FAILED"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := capped.Prune(t.Context(), time.Hour, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	var rows int
+	if err := pool.QueryRow(t.Context(), "SELECT count(*) FROM "+schema+".file_failures WHERE endpoint = 'test/capped'").Scan(&rows); err != nil || rows != 2 {
+		t.Fatalf("%d rows kept (%v), want 2", rows, err)
+	}
 }

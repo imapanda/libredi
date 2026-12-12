@@ -2,7 +2,9 @@
 -- each version of a file, shared by the replicas and kept across restarts, and the files set
 -- aside. A file is known by its endpoint (its name in its environment), its name, its size and
 -- its modification time: a file that changes is a new one. A row goes once the file is taken;
--- a quarantined file stays until a person releases it (released_at) and it is taken.
+-- a quarantined file stays until a person releases it (released_at) and it is taken. The
+-- connectors prune the rest: failures after 30 days without a new one, files set aside after
+-- 90 days, and the oldest rows of an endpoint beyond 10,000.
 --
 -- Only the connectors write it, through the default privileges of their schema (0001).
 CREATE TABLE connectors.file_failures (
