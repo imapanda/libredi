@@ -145,7 +145,9 @@ func (t *Tester) allowRef(r secret.Ref) (secret.Ref, error) {
 	if err != nil {
 		return secret.Ref{}, err
 	}
-	return secret.Ref{Env: r.Env, File: file}, nil
+	// A copy of the reference with its file replaced: a stored secret keeps what was opened.
+	r.File = file
+	return r, nil
 }
 
 // sftpConfig rebuilds c with its files allowed and resolved.
