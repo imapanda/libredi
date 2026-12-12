@@ -57,7 +57,16 @@ export const pipelineJobs = new JobTypes([
     payloadSchema: {
       type: "object",
       required: ["outputs"],
-      properties: { outputs: { type: "array", minItems: 1, items: sha256 } },
+      properties: {
+        outputs: { type: "array", minItems: 1, items: sha256 },
+        // The mapping versions that made the outputs (ids of api.mapping_versions), recorded with
+        // them (#452). A job sent before they were given has none.
+        mappingVersionIds: {
+          type: "array",
+          maxItems: 16,
+          items: { type: "string", pattern: "^[1-9][0-9]{0,18}$" },
+        },
+      },
       additionalProperties: false,
     },
   },

@@ -334,6 +334,18 @@ segment and what to do (#335); the codes and what to do are in
    only promoted mapping versions can be chosen. A request repeated with the same Idempotency-Key
    gives back the same replay.
 
+   **Which versions a replay runs** (#452): exactly those recorded on it when it was replayed
+   (`replay_mapping_version_ids`), whatever the flow chains by the time it runs, a retired version
+   included (a version is retired, not deleted, to be replayed); the move to
+   `mapped` and the output record them, and the console shows them. The rest of the flow (its ERP
+   format, envelope and endpoints) is the flow as it is when the replay runs. A message that is not
+   a replay runs the versions its flow chains when each step runs.
+
+A message failed with **`FLOW_NOT_CONFIGURED`** found its flow unable to run: no flow, a mapping
+version missing, no ERP format or destination endpoint, a draft in production. The message says
+which. Fix the flow (import it again in test, then promote it), then replay the message: retrying
+the job would find the same flow.
+
 ## Backups and restore
 
 On `main` (#270, encrypted and checked since #402). Full reference, with the cron lines:
