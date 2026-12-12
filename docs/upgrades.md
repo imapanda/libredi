@@ -82,9 +82,9 @@ What a pull request must do so that the upgrades above stay safe. A reviewer che
 
 ### Database migrations
 
-The migrations are plain SQL files applied in order by the runner of `@libredi/db`, in review in
-pull request 237: one transaction per file, an advisory lock so that only one replica applies
-them, the SHA-256 of each applied file recorded.
+The migrations are plain SQL files applied in order by the runner of `@libredi/db` (#237): one
+transaction per file, an advisory lock so that only one replica applies them, the SHA-256 of each
+applied file recorded.
 
 - **Never change a migration once merged**; fix forward with a new file. The runner refuses an
   applied file whose content changed.

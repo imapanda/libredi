@@ -3,7 +3,8 @@
 The web console of Libredi, page by page: what each page is for, who sees it, and how to do the
 usual things. It is in English and in French (the language menu), follows the light or dark theme
 of the system or the one you choose, and works with the keyboard and screen readers
-([accessibility](accessibility.md)). What is in review is marked with its pull request.
+([accessibility](accessibility.md)). It describes the console of the release candidate
+v1.0.0-rc.1.
 
 The console reaches the API with the token you sign in with: what you see and what you may change
 depend on its **role**.
@@ -48,8 +49,8 @@ Everyone sees it.
 - **Filters**: the environment (test or production), the state, the partner, a period, or a file
   name or message id; *Show* applies them, and *Show more* loads the next page.
 - **States**: *Received*, *Duplicate* (the same file was already received: recorded, never
-  processed), then, once the worker processes messages (#316, in review), *Parsed*, *Validated*,
-  *Mapped*, *Delivered*, *Acknowledged*, or *Failed*.
+  processed), then, as the worker takes it through its pipeline, *Parsed*, *Validated*, *Mapped*,
+  *Delivered*, *Acknowledged*, or *Failed*.
 - **Why a message failed**, under its state: a few words in the language of the console (the
   title of the catalogue of [validation errors](validation-errors.md), of a mapping failure, or of
   the worker's own codes such as `PROCESSING_STOPPED`), or the worker's sentence for a code the
@@ -168,9 +169,8 @@ Everyone sees them; an administrator creates them.
   lists which fields are set, to which sealing key and since when. The settings name it as
   `{"stored": "password"}`, and the connectors use it from their next restart
   ([the sealing keys of the secrets](operations.md#the-sealing-keys-of-the-secrets)).
-- **Test the connection**, in review: the connectors test an endpoint step by step (name, network,
-  TLS or SSH host key, sign-in, listing, writing) and say which step fails (#349); the button of
-  the console that calls it comes with #127.
+- **Test the connection**: the connectors test an endpoint step by step (name, network, TLS or
+  SSH host key, sign-in, listing, writing) and say which step fails (#349, #357).
 - The transports themselves: [connectors](connectors.md) and the [SFTP gateway](sftp-gateway.md).
 
 ## Flows
@@ -204,8 +204,8 @@ fixtures run as you change it. Everyone can open it: it works on a file of your 
 nothing on the server.
 
 - *Open a mapping file* (a `.mapping.yaml`) or *Open the example*, then *Download* when it is done.
-  Mappings are not stored by the API yet: a reviewed mapping is added to a flow by an
-  administrator.
+  The editor does not save to the api: the reviewed file is imported with its flow
+  (`libredi flow import`, [partner onboarding](partner-onboarding.md)).
 - **The fields**: each with its expression, its confidence (high, medium, low or not given), where
   the specification describes it, and a note. *Show only the fields with low confidence* lists
   those a person must review.
@@ -237,7 +237,7 @@ expiry dates, and whether they are revoked.
 
 ## Alerts
 
-In review (#336, on the alerts of #281). Administrators set, per environment, where alerts go
+Administrators set, per environment, where alerts go
 (email addresses, a webhook signed with a shared secret) and which kinds they receive, and send a
 test alert. An alert is sent once per incident: failed messages, stuck queues, acknowledgements
 overdue, certificates about to expire (#329).

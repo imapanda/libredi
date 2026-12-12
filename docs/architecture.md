@@ -1,6 +1,8 @@
 # Architecture
 
-> Status: **as built on 4 December 2026**, with what is in review marked by its pull request.
+> Status: **as built on 12 December 2026**, the state of the release candidate v1.0.0-rc.1
+> ([production readiness](production-readiness.md)); what is still in review is in the open pull
+> requests.
 > Decisions are recorded in [`docs/adr`](adr/); the decisions taken during the night of
 > 30 November are gathered in [ADR 12](adr/0012-message-flow-between-services.md), which this
 > page does not repeat.
@@ -38,10 +40,10 @@ stateDiagram-v2
     Acknowledged --> [*]
 ```
 
-The states are the `state` of a message in the API (`contracts/openapi/api.yaml`). On `main`,
-the intake records `received` or `duplicate`, and the state machine is types and data
-(`@libredi/lifecycle`, #248); the transitions after the intake are the worker's, in review (#316
-for the pipeline).
+The states are the `state` of a message in the API (`contracts/openapi/api.yaml`). The intake
+records `received` or `duplicate`; the transitions after it are the worker's pipeline (#316, #319),
+each with its time, component and configuration in the history of the message
+(`@libredi/lifecycle`, #248).
 
 ## Services
 
@@ -49,18 +51,18 @@ Each service is its own image, in one monorepo, written in TypeScript except `co
 ([ADR 4](adr/0004-language-per-service.md), [ADR 10](adr/0010-service-boundaries-and-communication.md)).
 Business rules live in the worker and in the mappings.
 
-| Service | Role | On `main` | In review |
-| --- | --- | --- | --- |
-| `api` | REST API: tokens and roles, configuration (partners, endpoints, mappings, flows, promotion), message intake, queries for the console and the MCP server. | Tokens and roles (#264); intake archive first and idempotent, by body or by archive reference (#273, #326, #331); configuration and promotion (#295); request limits | PostgreSQL storage (#327, #318), audit log (#344), alert settings (#336) |
-| `worker` | The state machine of messages: parse, validate, map (through the translator), render, deliver (through the connectors), acknowledgements, alerts, scheduled jobs. | A stub that answers health checks | The pipeline (#316) on PostgreSQL, the archive and the translator (#319); replay (#271); schedules (#263) |
-| `translator` | Runs mappings: `POST /v1/mappings/run` takes the input by archive reference and returns the output by reference, in a pool of sandboxed workers. | REST interface (#254), the mapping pool (#236, #330), workers in child processes on request (#247) | |
-| `connectors` | Every transport Libredi starts or polls: push to and poll remote SFTP/FTP servers, local drop folders, IMAP and SMTP, webhooks; the hook of the SFTP gateway; deliveries from the `connectors_deliver` queue. | SFTP and FTP under leases (#239), mail with DKIM or DMARC (#267, #308), the shared archive (#310), the SFTP gateway hook (#292), the delivery queue (#300), certificate and host key alerts (#329) | Connection test of an endpoint (#349), AS2 prototype (#342) |
-| `sftp-gateway` | SFTPGo, for partners and the ERP to drop and pick up files; an upload calls the hook of `connectors`. | In Compose with its own database (#289) | |
-| `as2-gateway` | AS2 send and receive, signatures, encryption, MDN. | Not yet | A Go prototype for the interop decision (#342) |
-| `web` | The console: sign-in, dashboard, messages and their detail, partners, endpoints, flows, tokens, the mapping editor. | #265, #295, #298, #307, the error panel of a message (#335), completion in the mapping editor (#337), differences before promotion (#333) | Audit log (#344) |
-| `mcp` | MCP server for AI assistants, through the `api` with the caller's token. | The local server `libredi-mcp` (#223); the service itself, with read-only tools over Streamable HTTP behind an API token (#334) | Calls in the audit log (#345) |
-| `postgres` | State, configuration, queues (pgmq). | With pgmq | The M3 schema (#237, #318), the outbox (#251) |
-| archive | Raw and rendered files, by SHA-256. | A shared folder, written by the api and the connectors (#310); the `@libredi/archive` package with filesystem and S3 backends (#229), and retention policies with a dry run (#241), which the worker applies every hour (#456) | |
+| Service | Role | On `main` |
+| --- | --- | --- |
+| `api` | REST API: tokens and roles, configuration (partners, endpoints, mappings, flows, promotion), message intake, queries for the console and the MCP server. | Tokens and roles limited to environments (#264, #361); intake archive first and idempotent (#273, #326, #331); configuration and promotion on PostgreSQL (#295, #380); replay (#370); audit log of every write (#344, #460); alert settings (#336); endpoint secrets sealed (#475); sample validation and mapping runs in test (#366); rate limits and timeouts (#432) |
+| `worker` | The state machine of messages: parse, validate, map (through the translator), render, deliver (through the connectors), acknowledgements, alerts, scheduled jobs. | The pipeline on PostgreSQL, the archive and the translator (#316, #319); replay (#271); CONTRL written and matched (#411, #447); the sender of an interchange checked against its partner (#485); schedules and alert sweeps (#263, #447) |
+| `translator` | Runs mappings: `POST /v1/mappings/run` takes the input by archive reference and returns the output by reference, in a pool of sandboxed workers. | REST interface (#254), the mapping pool (#236, #330), workers in child processes (#247, #381) |
+| `connectors` | Every transport Libredi starts or polls: push to and poll remote SFTP/FTP servers, local drop folders, IMAP and SMTP, webhooks; the hook of the SFTP gateway; deliveries from the `connectors_deliver` queue. | SFTP and FTP under leases (#239), mail with DKIM or DMARC (#267, #308), the shared archive (#310), the SFTP gateway hook and its sweeper (#292, #446), the delivery queue (#300), alerts (#360), certificate and host key alerts (#329), the connection test of an endpoint (#349), sealed secrets (#475), jobs checked against their schemas (#473) |
+| `sftp-gateway` | SFTPGo, for partners and the ERP to drop and pick up files; an upload calls the hook of `connectors`. | In Compose with its own database (#289), partners kept apart (#450) |
+| `as2-gateway` | AS2 send and receive, signatures, encryption, MDN. | Not in v1.0: OpenAS2 is the chosen gateway (ADR 13, #394), with an AS2 test partner (#342); it comes with milestone 8 |
+| `web` | The console: sign-in, dashboard, messages and their detail, partners, endpoints, flows, tokens, the mapping editor. | #265, #295, #298, #307; the detail of a message (#431), replay (#370), audit log (#344), alert settings (#336), the connection test (#357), completion in the mapping editor (#337), differences before promotion (#333) |
+| `mcp` | MCP server for AI assistants, through the `api` with the caller's token. | The local server `libredi-mcp` (#223, #343); the service, with read tools and tools that try things in test, over Streamable HTTP behind an API token (#334, #366, #372), every call in the audit log (#345) |
+| `postgres` | State, configuration, queues (pgmq). | The M3 schema (#237, #318) with login roles per service (#430), the outbox (#251), pgmq, watched (#443) |
+| archive | Raw and rendered files, by SHA-256. | A shared folder, written by the api and the connectors (#310); the `@libredi/archive` package with filesystem and S3 backends (#229), and retention policies with a dry run (#241), which the worker applies every hour (#456) |
 
 ## Communication
 
@@ -78,9 +80,9 @@ payloads in JSON Schema; files travel by archive reference; each service owns it
 
 Each queue has a dead-letter queue, where a job goes after its last attempt or when it cannot be
 read, with the reason and the attempts, for a person to inspect and redrive. Its name is
-`<queue>_dlq`, in the Go connectors (#300) and in `@libredi/queue` (#312); #319 (in review) creates
-`messages_dlq`, `worker_events_dlq` and `connectors_deliver_dlq` with the queues, granting each to
-its producer and its consumer.
+`<queue>_dlq`, in the Go connectors (#300) and in `@libredi/queue` (#312); `messages_dlq`,
+`worker_events_dlq` and `connectors_deliver_dlq` are created with the queues (#319), each granted
+to its producer and its consumer.
 
 Every job is an envelope of [`contracts/jobs`](../contracts/jobs) (type, version, message id,
 environment, trace context) around a payload checked against the schema of its type. Consumers
@@ -91,18 +93,18 @@ what it did.
 
 | Contract | What it fixes | State |
 | --- | --- | --- |
-| [`contracts/openapi`](../contracts/openapi) | `api.yaml` (the REST API of the console, the gateways and the MCP server) and `translator.yaml` (`POST /v1/mappings/run`); TypeScript and Go clients are generated from them, and the CI fails on drift | On `main`; `connectors.yaml` (the connection test) in review (#349) |
+| [`contracts/openapi`](../contracts/openapi) | `api.yaml` (the REST API of the console, the gateways and the MCP server) and `translator.yaml` (`POST /v1/mappings/run`); TypeScript and Go clients are generated from them, and the CI fails on drift | On `main`, with `connectors.yaml` (the connection test, #349) |
 | [`contracts/jobs`](../contracts/jobs) | The job envelope, `transport.deliver` and `transport.result` | On `main` |
 | [`contracts/erp-formats`](../contracts/erp-formats/README.md) | The CSV, fixed-width, JSON and XML files of an ERP, and how a canonical document is written to and read from them | On `main`, with the guard of CSV cells against spreadsheet formulas (#352) |
 | [`contracts/mapping`](../contracts/mapping/README.md), [`contracts/canonical`](../contracts/canonical/README.md) | Mappings, and the canonical documents they produce | On `main` |
 | [`contracts/registry`](../contracts/registry/README.md), [`contracts/overrides`](../contracts/overrides/README.md) | The EDIFACT definition registry built from the UN/ECE files, and the rules a partner changes | On `main` |
 | `contracts/flow` | A flow: its mappings, ERP format, envelope and fixtures, with its mapping chain checked at load | On `main` (#255) |
-| `contracts/alerts` | Alert rules and their channels (email, signed webhook) | On `main` (#281); the alert settings in review (#336) |
+| `contracts/alerts` | Alert rules and their channels (email, signed webhook) | On `main` (#281), with the alert settings (#336) |
 
 ## An inbound message
 
-A partner sends an ORDERS; the ERP receives its CSV. The steps after the intake are in review
-(#316, #319).
+A partner sends an ORDERS; the ERP receives its CSV (#316, #319; run end to end on the Compose
+stack every night, #348).
 
 ```mermaid
 sequenceDiagram
@@ -140,8 +142,8 @@ recorded once per idempotency key and per content, and a duplicate recorded but 
 
 ## An outbound message
 
-The ERP writes a despatch file; the partner receives a DESADV. In review (#316, #319, #342 for
-AS2).
+The ERP writes a despatch file; the partner receives a DESADV (#316, #319; AS2 waits for
+milestone 8).
 
 ```mermaid
 sequenceDiagram
@@ -177,19 +179,18 @@ sequenceDiagram
    2xx) only after the raw bytes are stored and a message recorded (#273, #292).
 2. **Content-addressed archive.** Files are stored once, by SHA-256, and never modified; every read
    checks the hash (#229: the `@libredi/archive` package, on `main`, which the translator uses).
-3. **Idempotency everywhere.** Duplicates by content hash and idempotency keys at the intake (on
-   `main`), by partner and interchange reference (#249: the `@libredi/duplicates` package, on
-   `main`, which no service calls yet); consumers fenced by the attempt they read (#312, in
-   `@libredi/queue`, on `main`).
+3. **Idempotency everywhere.** Duplicates by content hash and idempotency keys at the intake, by
+   partner and interchange reference (#249, `@libredi/duplicates`); consumers fenced by the
+   attempt they read (#312, `@libredi/queue`).
 4. **Jobs with the state change.** A job is sent in the transaction that records the change that
    triggers it, and removed in the transaction of what it did.
 5. **Retries with backoff, then a dead-letter queue and a person.**
 6. **Replay** from the raw bytes with the current or a chosen mapping version, as a new message
-   linked to the original (#271, in review).
+   linked to the original (#271, #370).
 7. **Numbering you can trust.** Control references allocated per partner and environment in a
-   transaction, without gaps (#237, in review).
-8. **Alerts** by email or signed webhook, once per incident (#281: the `@libredi/alerts` package,
-   on `main`; their delivery by the connectors, #360, and their settings, #336, are in review).
+   transaction, without gaps (#237).
+8. **Alerts** by email or signed webhook, once per incident (#281), delivered by the connectors
+   (#360), with their settings per environment (#336) and sweeps on a schedule (#447).
 9. **Tested mappings.** A flow reaches production by promotion only, and only when the fixtures of
    its mappings pass and no field of low confidence is left to review (#295).
 10. **Retention** per environment, with a dry run (#241, in `@libredi/archive`): the worker sweeps
@@ -202,7 +203,7 @@ sequenceDiagram
    any time.
 2. **Safe concurrency.** Uniqueness (duplicates, numbering) is enforced by constraints and
    transactions; endpoints are polled under leases; jobs are fenced by their attempt.
-3. **No leader.** Scheduled work is stored as dated jobs any replica can claim (#263, in review).
+3. **No leader.** Scheduled work is stored as dated jobs any replica can claim (#263).
 4. **Graceful shutdown.** On `SIGTERM` a replica stops taking work, finishes or releases its jobs,
    then exits (#284, in `@libredi/queue`); an abandoned lease expires.
 5. **Health and readiness endpoints** on every service.
@@ -218,4 +219,4 @@ sequenceDiagram
   (S3) and a managed PostgreSQL; not built yet.
 
 Performance objectives and how they are measured are in [Performance](performance.md); the
-security model is in the threat model (in review, #244).
+security model is in the [threat model](threat-model.md) (#244).

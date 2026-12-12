@@ -11,14 +11,16 @@ Libredi receives EDI messages from your trading partners, translates them into t
 formats your ERP understands (CSV, JSON, XML…), and sends your own documents back the
 other way. It is built as a set of Docker services that you can run yourself, for free.
 
-> **Status: early development, not ready for production.** The command line and the libraries
-> work, and the services of the stack run; processing messages end to end is in review. Follow
-> the [roadmap](https://github.com/imapanda/libredi/milestones) and the
+> **Status: release candidate v1.0.0-rc.1, for a shadow pilot.** Libredi processes messages end
+> to end on one machine; run it next to your current EDI provider until the
+> [pilot exit criteria](docs/pilot-exit-criteria.md) are met. What it covers and what waits is in
+> [production readiness](docs/production-readiness.md). Follow the
+> [roadmap](https://github.com/imapanda/libredi/milestones) and the
 > [discussions](https://github.com/imapanda/libredi/discussions) to see where we are going.
 
 ## What works today
 
-On `main`:
+In the release candidate:
 
 - **EDIFACT engine**: tokenizer, parser and validator against the UN/EDIFACT directories, with
   positioned errors in plain language ([validation errors](docs/validation-errors.md)). The
@@ -26,26 +28,34 @@ On `main`:
   ([registry generator](docs/registry-generator.md)); partner rules go in
   [overrides](docs/partner-overrides.md).
 - **Mappings**: declarative JSONata files, with fixtures as tests, run in a sandbox
-  ([mapping reference](docs/mapping-reference.md)).
+  ([mapping reference](docs/mapping-reference.md)), and
+  [reference flows](examples/README.md) for orders, order responses, despatch advices and
+  invoices, both ways.
 - **ERP formats**: CSV, fixed width, JSON and XML, described once and read and written by the
   same code ([`contracts/erp-formats`](contracts/erp-formats/README.md)).
+- **Processing end to end**: a received file is archived first and recorded once, then parsed,
+  validated, mapped and delivered by the worker; CONTRL is written and matched both ways; a
+  failed message is explained and can be replayed as a new linked message
+  ([architecture](docs/architecture.md)).
+- **Connectors**: SFTP and FTP servers, drop folders, mail (IMAP and SMTP, with a DKIM or DMARC
+  check of the sender) and signed webhooks, and an SFTP gateway for partners (SFTPGo)
+  ([connectors](docs/connectors.md)).
+- **API and console**: API tokens with roles and environments, partners, endpoints with sealed
+  secrets and a connection test, flows and their promotion from test to production, messages and
+  their detail, replay, alert settings, an audit log, and a mapping editor that runs the fixtures
+  in the browser ([console](docs/console.md)).
+- **Operations**: an install from the published images with HTTPS, encrypted and signed backups
+  with a restore drill, metrics, alerts and dashboards ([operations](docs/operations.md)).
 - **Command line**: `libredi inspect` checks a file, `libredi test` runs a mapping's fixtures,
   `libredi convert` turns an EDIFACT file into the files of an ERP and back through a flow, and
   `libredi compare` compares the ERP files of two tools ([CLI](packages/cli/README.md)).
-- **Connectors**: SFTP and FTP servers, drop folders, mail (IMAP and SMTP) and webhooks, and an
-  SFTP gateway for partners (SFTPGo) ([connectors](docs/connectors.md)).
-- **API and console**: API tokens and roles, the intake of files (archived first, recorded once),
-  partners, endpoints, flows and their promotion from test to production, messages, and a mapping
-  editor that runs the fixtures in the browser.
-- **Local MCP server**: an AI assistant can inspect and validate files, run a mapping's tests and
-  explain errors, on your machine ([local MCP server](docs/mcp-local.md)).
-- **Remote MCP server**: an AI assistant reads the messages, partners and flows of a running
-  instance, read-only, with an API token ([remote MCP server](docs/mcp-remote.md)).
+- **MCP servers**: an AI assistant inspects and validates files and runs a mapping's tests on your
+  machine ([local MCP server](docs/mcp-local.md)), or reads the messages, partners and flows of a
+  running instance and tries things in its test environment, with an API token
+  ([remote MCP server](docs/mcp-remote.md)).
 
-In review:
-
-- **Processing end to end on PostgreSQL**: the worker that takes a received message through
-  parsing, validation, mapping and delivery, its queues and its database schema.
+Not in v1.0: AS2, French e-invoicing through a *plateforme agréée* (Libredi is not one), and
+several machines with Kubernetes ([production readiness](docs/production-readiness.md)).
 
 Start with the [installation](docs/install.md), then read the [architecture](docs/architecture.md)
 and the rest of the [documentation](docs/README.md).

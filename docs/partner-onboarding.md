@@ -3,7 +3,6 @@
 How to go from a partner's specification to a flow in production, with the tools that exist today,
 by hand or with an AI assistant: check the samples, write the overrides and the mapping, review the
 mapping in the console, put it in test, promote it, and compare with the provider during the pilot.
-What is in review is marked with its pull request.
 
 You need the [command line](install.md#command-line), the console (an administrator
 token for steps 6 and 7) and, for the assistant, the [local MCP server](mcp-local.md).
@@ -19,7 +18,7 @@ simple one, one with many lines, and the unusual cases the guide mentions.
 - **Anonymize what you share.** Fixtures, issues and conversations with an assistant work as well
   with fictitious names, identifiers and amounts; keep the structure, which is what a mapping
   needs.
-- **Take them in privately**, in review (#343): with `--drafts`, the local MCP server's
+- **Take them in privately**: with `--drafts`, the local MCP server's
   `ingest_specification` turns a PDF into text page by page on your machine (nothing is sent
   anywhere, pages without text are named so that nobody guesses them), and `ingest_samples` copies
   the samples, each with its SHA-256, into a folder only you can read.
@@ -165,7 +164,8 @@ every partner whose mappings produce the same canonical document.
 Then run the whole chain on the samples: a flow file names the mappings, the ERP format and the
 envelope of outbound interchanges, and [`libredi convert`](../packages/cli/README.md#libredi-convert)
 turns a sample into the files of the ERP, or the files of the ERP into an interchange, checked by
-the validator on the EDIFACT side. The reference flows of `examples/flows` show three of them.
+the validator on the EDIFACT side. The reference flows of `examples/flows` show such chains, in
+both directions: orders, order responses, despatch advices and invoices.
 
 ## 7. Put it in test, and promote it
 
@@ -224,7 +224,7 @@ writing; the [pilot exit criteria](pilot-exit-criteria.md) say when the pilot en
 ## Next
 
 - **The partner's transport**: SFTP through the gateway, remote servers, mail and webhooks are in
-  the connectors; AS2 is a prototype for the interop decision (#342), and the connection test of an
-  endpoint is in review (#349).
+  the connectors, and the console tests the connection to an endpoint (#349, #357); AS2 comes with
+  milestone 8, through OpenAS2 ([ADR 13](adr/0013-as2-gateway.md)).
 - **Drafting from a specification inside Libredi**, with the onboarding tools of the `mcp` service,
   comes with milestone 6 ([roadmap](roadmap.md)).

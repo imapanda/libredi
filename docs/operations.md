@@ -1,16 +1,16 @@
 # Operations
 
 For the person who runs Libredi during the pilot: what to check every day, and what to do when
-something goes wrong, with the exact commands. Every section says what works on `main` today and
-what is in review, with its pull request. Commands run from the folder of the Compose stack (the
-clone, or the folder of `scripts/install.sh`). Who holds each key, when to change it, and what to
-do when a token, a credential or a key leaks: [security operations](security-operations.md).
+something goes wrong, with the exact commands, for the release candidate v1.0.0-rc.1
+([production readiness](production-readiness.md)). Commands run from the folder of the Compose
+stack (the clone, or the folder of `scripts/install.sh`). Who holds each key, when to change it,
+and what to do when a token, a credential or a key leaks:
+[security operations](security-operations.md).
 
-> **Where the stack stands on `main` (4 December 2026).** Files are received, archived and recorded
-> as messages (SFTP gateway, mailboxes, remote servers, `POST /messages`), and the console and the
-> command line work. **Processing is in review**: the worker's pipeline (#316, #319), the queues
-> and the database schema it runs on (#318, #237). Until they are merged, a message stays
-> `received`, and the sections on queues, dead letters and replay describe what comes with them.
+> **Where the stack stands (12 December 2026).** Files are received, archived and recorded as
+> messages (SFTP gateway, mailboxes, remote servers, `POST /messages`), then taken by the worker
+> through parsing, validation, mapping and delivery (#316, #319), on the database schema of the
+> release (#237, #318), with its queues, dead letters, replay and CONTRL.
 
 ## Every day
 
@@ -267,8 +267,8 @@ emails yet.
 
 ## A queue that does not drain
 
-In review with the pipeline (#319 creates the queues `messages`, `connectors_deliver` and
-`worker_events`; the [architecture](architecture.md) says who reads each).
+The queues are `messages`, `connectors_deliver` and `worker_events` (#319); the
+[architecture](architecture.md) says who reads each.
 
 ```bash
 docker compose exec postgres psql -U libredi -d libredi -c "SELECT queue_name, queue_length, oldest_msg_age_sec FROM pgmq.metrics_all();"
@@ -495,7 +495,7 @@ data is removed.
 | Archive files | As long as a message refers to them | The retention sweep, an hour after the last message that referred to them went |
 | Jobs of the queues (`pgmq.q_*`) | Until they are done: a job done is deleted, not archived (the `pgmq.a_*` tables stay empty) | The service that does the job |
 | Dead letters (`<queue>_dlq`) | Until a person sends them again or removes them | [A person](#the-dead-letter-queue) |
-| Alerts sent (`worker.alert_sends`) | 90 days after they were sent | The alert sweep of the worker |
+| Alerts sent (`worker.alert_sends`, #447) | 90 days after they were sent | The alert sweep of the worker |
 | Files left in the SFTP gateway (`in/.processed` of each partner) | For ever | Nothing: they are copies of what the archive holds; remove old ones by hand if needed |
 | Logs of the containers | 100 MB per container: 5 files of 20 MB (of 10 MB for the proxies) | Docker, the oldest file first (`logging` in `compose.yaml`) |
 | Backups | As your schedule keeps them | Your clean-up ([backup](backup.md#schedule)): a backup still holds what retention removed after it was made |
