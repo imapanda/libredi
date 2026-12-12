@@ -184,6 +184,8 @@ export async function loadAlertSettings(
 
 /** How many times an alert is tried (sent, or failed in the sweep) before it is given up. */
 export const ALERT_ATTEMPTS = 6;
+/** How long a failed alert waits before it is tried again. */
+export const ALERT_RETRY_MS = 5 * 60_000;
 
 /**
  * The record of the alerts sent (worker.alert_sends, 0016), in the transaction of a sweep job: each
@@ -405,8 +407,9 @@ export const SWEEP_INCIDENTS = 100;
  * The handler of `alerts.sweep`: the incidents of the job's environment, each sent once per channel
  * in the job's transaction. An environment without settings or channels sends nothing. One sweep
  * per environment at a time (an advisory lock of the transaction): a sweep that finds another still
- * running leaves it the work. The incidents already sent are left out before the batch is cut, so
- * that a long list of old ones never hides a new one.
+ * running leaves it the work. Before the batch is cut, the incidents left out are those that no
+ * channel can be sent now: sent, given up, or failed and not yet due for a retry. A long list of old
+ * ones never hides a new one (#605); a sweep that has more than it sends says so.
  */
 export function createAlertSweep(options: AlertSweepOptions) {
   // Whether each delivered message's interchange asked for a CONTRL, for the replica's lifetime.
@@ -446,25 +449,45 @@ export function createAlertSweep(options: AlertSweepOptions) {
     const found = findIncidents(messages, settings, now);
     const keys = (incident: Incident) =>
       settings.channels.map((channel) => `${incident.id}:${channelKey(channel)}`);
-    const { rows: done } = await client.query<{ key: string }>(
-      "SELECT key FROM worker.alert_sends WHERE key = ANY($1) AND status = 'sent'",
-      [found.flatMap(keys)],
-    );
-    const sent = new Set(done.map((row) => row.key));
-    const pending = found.filter((incident) => keys(incident).some((key) => !sent.has(key)));
+    // What each alert of these incidents became: the store claims a key never tried, or one that
+    // failed, has attempts left and is due for a retry (PgAlertStore.claim); nothing else.
+    const { rows: records } = await client.query<{
+      key: string;
+      status: string;
+      attempts: number;
+      at: Date;
+    }>("SELECT key, status, attempts, at FROM worker.alert_sends WHERE key = ANY($1)", [
+      found.flatMap(keys),
+    ]);
+    const recorded = new Map(records.map((row) => [row.key, row]));
+    const claimable = (key: string) => {
+      const row = recorded.get(key);
+      return (
+        row === undefined ||
+        (row.status === "failed" &&
+          row.attempts < ALERT_ATTEMPTS &&
+          now.getTime() - new Date(row.at).getTime() >= ALERT_RETRY_MS)
+      );
+    };
+    const pending = found.filter((incident) => keys(incident).some(claimable));
     const report = await sendAlerts(pending.slice(0, SWEEP_INCIDENTS), settings, {
       store: new PgAlertStore(client),
       senders: alertSenders({ client, archive: options.archive, environment, now: () => now }),
       now,
+      retryAfterMs: ALERT_RETRY_MS,
     });
-    if (report.sent > 0 || report.failed.length > 0) {
+    const waiting = Math.max(0, pending.length - SWEEP_INCIDENTS);
+    if (report.sent > 0 || report.failed.length > 0 || waiting > 0) {
       options.log({
-        level: report.failed.length > 0 ? "warn" : "info",
-        msg: "alerts sent",
+        level: report.failed.length > 0 || waiting > 0 ? "warn" : "info",
+        msg:
+          waiting > 0
+            ? `alerts sent; more incidents than a sweep sends (${SWEEP_INCIDENTS}): the others wait for the next sweeps`
+            : "alerts sent",
         environment,
         sent: report.sent,
         failed: report.failed,
-        ...(pending.length > SWEEP_INCIDENTS ? { waiting: pending.length - SWEEP_INCIDENTS } : {}),
+        ...(waiting > 0 ? { waiting } : {}),
       });
     }
     await client.query("DELETE FROM worker.alert_sends WHERE status = 'sent' AND at < $1", [

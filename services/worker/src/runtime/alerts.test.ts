@@ -1,7 +1,7 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type AlertSettings, incidentId } from "@libredi/alerts";
+import { type AlertSettings, type Channel, channelKey, incidentId } from "@libredi/alerts";
 import { ArchiveError } from "@libredi/archive";
 import { migrate } from "@libredi/db";
 import { freshDatabase, TEST_DATABASE_URL, type TestDatabase } from "@libredi/db/testing";
@@ -583,6 +583,44 @@ describe.skipIf(TEST_DATABASE_URL === "")("the alert sweep on PostgreSQL", () =>
       });
     expect(incidents.has(incident(asks))).toBe(true);
     expect(incidents.has(incident(silent))).toBe(false);
+  });
+
+  it("never lets alerts it cannot send hide a new incident, and says when a sweep is full (#605)", async () => {
+    // 101 messages failed an hour ago: two sweeps alert each on both channels.
+    const base = Date.now();
+    for (let i = 0; i < 101; i++) {
+      await message(new Date(base - 2 * 3_600_000), new Date(base - 3_600_000));
+    }
+    logs.length = 0;
+    await sweep(new Date(base));
+    expect(logs).toContainEqual(
+      expect.objectContaining({ level: "warn", waiting: expect.any(Number) }),
+    );
+    await sweep(new Date(base + 60_000));
+    // The webhook was down: each of its alerts failed until it was given up. The emails were sent.
+    const production = settings.get("production") as AlertSettings;
+    const hook = channelKey(
+      production.channels.find((channel) => channel.type === "webhook") as Channel,
+    );
+    await owner.query(
+      "UPDATE worker.alert_sends SET status = 'failed', attempts = 6 WHERE key LIKE '%:' || $1",
+      [hook],
+    );
+    // A new failure is alerted on both channels at the next sweep, whatever is behind it.
+    const failedAt = new Date(base + 90_000);
+    const fresh = await message(new Date(base + 80_000), failedAt);
+    await sweep(new Date(base + 120_000));
+    const id = incidentId("failed", {
+      id: fresh,
+      environment: "production",
+      state: "failed",
+      since: failedAt,
+    });
+    const { rows } = await owner.query<{ status: string }>(
+      "SELECT status FROM worker.alert_sends WHERE key LIKE $1 || ':%'",
+      [id],
+    );
+    expect(rows.map((row) => row.status)).toEqual(["sent", "sent"]);
   });
 
   it("gives every alert the delivery id that the connectors' result names", () => {
