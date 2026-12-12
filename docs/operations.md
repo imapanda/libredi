@@ -143,6 +143,8 @@ is yours to add. Without the overlay:
    machine with its textfile collector, and the scripts from cron with `--metrics`
    ([backup alerts](backup.md#alerts), [PostgreSQL](#postgresql)).
 
+Every alert has an entry in the [runbook](runbook.md), which its `runbook_url` links.
+
 | Alert | What it means | What to do |
 | --- | --- | --- |
 | `LibrediServiceDown` (critical) | No replica of a service has answered for 2 minutes, or none runs | `docker compose ps`, `docker compose logs <service>`; restart it with `docker compose up --detach <service>`. If it fails again at start, the reason is in the last log lines |

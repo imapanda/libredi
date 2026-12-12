@@ -108,6 +108,9 @@ The in-app alerts of `config/alerts/alerts.json` are sent by the worker through 
 name the message, but cannot report an outage of the worker, the connectors or PostgreSQL. The
 alerts of Prometheus cover those, and the heartbeat covers Prometheus.
 
+Each alert links its entry of the [runbook](runbook.md) (`runbook_url`), which the emails of
+Alertmanager show with the other annotations; the emails of the in-app alerts link theirs too.
+
 ## Testing the receivers
 
 Send a test alert through Alertmanager; it reaches the `operator` receiver within a minute:
