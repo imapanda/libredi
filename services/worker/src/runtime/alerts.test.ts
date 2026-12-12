@@ -1,6 +1,7 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { incidentId } from "@libredi/alerts";
 import { migrate } from "@libredi/db";
 import { freshDatabase, TEST_DATABASE_URL, type TestDatabase } from "@libredi/db/testing";
 import type { Job } from "@libredi/queue";
@@ -483,14 +484,19 @@ describe.skipIf(TEST_DATABASE_URL === "")("the alert sweep on PostgreSQL", () =>
     };
     const asks = await sent(true, "IC000201");
     const silent = await sent(false, "IC000202");
-    await clear();
     await sweep(T0);
-    const alerted = new Set(
-      (await deliveries())
-        .filter((job) => job.messageId === asks || job.messageId === silent)
-        .map((job) => job.messageId),
-    );
-    expect(alerted).toEqual(new Set([asks]));
+    // The incidents recorded, one key per channel: `<incident>:<channel>`.
+    const { rows } = await owner.query<{ key: string }>("SELECT key FROM worker.alert_sends");
+    const incidents = new Set(rows.map((row) => row.key.split(":")[0]));
+    const incident = (id: string) =>
+      incidentId("missing-acknowledgement", {
+        id,
+        environment: "production",
+        state: "delivered",
+        since: new Date(T0.getTime() - 36 * 3_600_000),
+      });
+    expect(incidents.has(incident(asks))).toBe(true);
+    expect(incidents.has(incident(silent))).toBe(false);
   });
 
   it("gives every alert the delivery id that the connectors' result names", () => {
