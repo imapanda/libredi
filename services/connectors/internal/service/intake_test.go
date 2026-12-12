@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/generated/api"
@@ -82,5 +83,41 @@ func TestReceiveWithoutPartnerSendsNone(t *testing.T) {
 	}
 	if strings.Contains(body, "partnerId") {
 		t.Errorf("partnerId sent: %s", body)
+	}
+}
+
+// #480's quotas: a 429 is a wait the source honours (its Retry-After, a minute without one), a
+// 413 a refusal for good, which sets the file aside (#275).
+func TestReceiveHonoursRetryAfterAndRefusesFor413(t *testing.T) {
+	ref := archive.Ref(strings.Repeat("cd", 32))
+	for _, c := range []struct {
+		status     int
+		header     string
+		wait       time.Duration
+		later, end bool
+	}{
+		{http.StatusTooManyRequests, "120", 2 * time.Minute, true, false},
+		{http.StatusTooManyRequests, "", time.Minute, true, false},
+		{http.StatusTooManyRequests, "999999999", 24 * time.Hour, true, false},
+		{http.StatusRequestEntityTooLarge, "", 0, false, true},
+		{http.StatusServiceUnavailable, "30", 0, false, false},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if c.header != "" {
+				w.Header().Set("Retry-After", c.header)
+			}
+			w.WriteHeader(c.status)
+		}))
+		in, err := newIntake(&IntakeConfig{URL: srv.URL, Token: secret.Ref{Env: "T"}, Environment: "test"},
+			func(string) string { return "tok" })
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = receive(t.Context(), in, "erp-out", "", "a.csv", ref, 1)
+		srv.Close()
+		wait, later := retry.AfterOf(err)
+		if later != c.later || wait != c.wait || retry.IsPermanent(err) != c.end {
+			t.Errorf("status %d, Retry-After %q: wait %v (%v), permanent %v", c.status, c.header, wait, later, retry.IsPermanent(err))
+		}
 	}
 }

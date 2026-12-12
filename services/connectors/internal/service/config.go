@@ -187,6 +187,11 @@ type PollConfig struct {
 	Dir      string   `json:"dir,omitempty"`     // remote directory (sftp, ftp)
 	Pattern  string   `json:"pattern,omitempty"` // remote file names (sftp, ftp)
 	MoveTo   string   `json:"moveTo,omitempty"`  // remote directory for delivered files (sftp, ftp)
+	// QuarantineDir is the remote directory a file that keeps failing moves to (sftp, ftp);
+	// left in place, and skipped, when empty. A drop folder uses its error folder (#275).
+	QuarantineDir string `json:"quarantineDir,omitempty"`
+	// MaxFailures is how many polls in a row a file may fail before it is set aside; 5 when zero.
+	MaxFailures int `json:"maxFailures,omitempty"`
 }
 
 // PushConfig makes an sftp or ftp endpoint a destination.
@@ -372,6 +377,14 @@ func (e *Endpoint) validate() error {
 	}
 	if e.MaxFileBytes < 0 || e.MaxFileBytes > maxFileBytesCeiling {
 		return fmt.Errorf("maxFileBytes must be from 1 to %d", maxFileBytesCeiling)
+	}
+	if p := e.Poll; p != nil {
+		if p.MaxFailures < 0 || p.MaxFailures > 1000 {
+			return errors.New("poll.maxFailures must be from 1 to 1000")
+		}
+		if p.QuarantineDir != "" && e.Kind != KindSFTP && e.Kind != KindFTP {
+			return errors.New("poll.quarantineDir is for sftp and ftp endpoints: a drop folder sets aside to its error folder")
+		}
 	}
 	if e.ID != "" && !endpointID.MatchString(e.ID) {
 		return errors.New("id must be the api's endpoint id: digits, without a leading zero")

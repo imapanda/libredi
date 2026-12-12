@@ -197,8 +197,12 @@ func (p *Poller) poll(ctx context.Context, h *lease.Held) ([]Received, error) {
 		}
 		r, err := p.process(ctx, client, h, uid)
 		got = append(got, r...)
+		if _, later := retry.AfterOf(err); later {
+			// The intake asked to wait (a partner's quota): no other message before it says.
+			return got, errors.Join(append(errs, fmt.Errorf("imap %s: message %d: %w", c.Host, uid, err))...)
+		}
 		if err != nil {
-			errs = append(errs, fmt.Errorf("imap %s: message %d: %w", c.Host, uid, err))
+			errs = append(errs, fmt.Errorf("imap %s: message %d: %w", c.Host, uid, retry.NotPermanent(err)))
 		}
 	}
 	return got, errors.Join(errs...)
@@ -330,6 +334,10 @@ func (p *Poller) parts(ctx context.Context, msg *imapclient.FetchMessageData, li
 		r := Received{Endpoint: p.Endpoint, MessageID: messageID, From: from, Subject: env.Subject,
 			Filename: safeName(name), Ref: ref, Size: size}
 		if err := p.Deliver(ctx, r); err != nil {
+			if retry.IsPermanent(err) {
+				// Refused for good (the intake's 413): to the error mailbox, not tried again.
+				return got, fail, fmt.Errorf("deliver %q: refused: %w", name, err)
+			}
 			return got, keep, fmt.Errorf("deliver %q: %w", name, err)
 		}
 		got = append(got, r)
@@ -402,8 +410,6 @@ func safeName(name string) string {
 // the lease are silent; other errors go to onError, which may be nil. A failed login stops
 // Run after reporting it.
 func (p *Poller) Run(ctx context.Context, interval time.Duration, onError func(error)) error {
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
 	for {
 		_, err := p.PollOnce(ctx)
 		if err != nil && !errors.Is(err, lease.ErrHeld) && ctx.Err() == nil {
@@ -414,10 +420,13 @@ func (p *Poller) Run(ctx context.Context, interval time.Duration, onError func(e
 				return err
 			}
 		}
+		// The interval, or the wait the intake asked for (Retry-After), whichever is longer.
+		timer := time.NewTimer(retry.Wait(err, interval))
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return nil
-		case <-ticker.C:
+		case <-timer.C:
 		}
 	}
 }

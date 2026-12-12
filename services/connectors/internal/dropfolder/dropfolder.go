@@ -8,6 +8,7 @@
 package dropfolder
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -26,6 +27,7 @@ import (
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/lease"
+	"github.com/imapanda/libredi/services/connectors/internal/quarantine"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
 
@@ -182,6 +184,11 @@ type Watcher struct {
 	// Leases, when set, lets replicas that share the folder scan it one at a time.
 	Leases lease.Leaser
 	Owner  string
+	// Name is the endpoint's identity, for Quarantine; the folder when empty.
+	Name string
+	// Quarantine, when set, counts the failures of each file and moves one that keeps failing,
+	// or that the intake refuses for good (#275), to the error folder, where a person sees it.
+	Quarantine *quarantine.Policy
 
 	mu   sync.Mutex
 	seen map[string]observation
@@ -269,17 +276,64 @@ func (w *Watcher) scan(ctx context.Context, h *lease.Held) ([]Received, error) {
 			errs = append(errs, ctx.Err())
 			break
 		}
+		key := quarantine.Key{Endpoint: cmp.Or(w.Name, c.Dir), Name: name, Size: info.Size(), ModTime: info.ModTime()}
+		if w.Quarantine.Skip(ctx, key) {
+			continue // set aside and left in place: until released, or until it changes
+		}
 		r, err := w.take(ctx, root, h, name, observation{info.Size(), info.ModTime()})
 		if r.Ref != "" {
 			got = append(got, r)
 			delete(seen, name)
 		}
-		if err != nil {
-			errs = append(errs, err)
+		if err == nil {
+			w.Quarantine.Taken(ctx, key)
+			continue
 		}
+		if _, later := retry.AfterOf(err); later {
+			errs = append(errs, err) // the intake asked to wait: no other file before it says
+			break
+		}
+		if ctx.Err() != nil || errors.Is(err, lease.ErrLost) {
+			errs = append(errs, err)
+			continue
+		}
+		errs = append(errs, w.failed(ctx, root, key, err))
 	}
 	w.seen = seen
 	return got, errors.Join(errs...)
+}
+
+// failed counts a failure of a file, and moves it to the error folder when it is refused for
+// good or keeps failing. Its error never stops the scans.
+func (w *Watcher) failed(ctx context.Context, root *os.Root, key quarantine.Key, err error) error {
+	c := w.Config
+	where := path.Join(c.ErrorDir, key.Name)
+	unmark := func() {
+		if c.Pickup == PickupMarker {
+			_ = root.Remove(key.Name + c.MarkerSuffix) // the marker of a file that is not there
+		}
+	}
+	if errors.Is(err, archive.ErrTooLarge) { // take has moved it already
+		unmark()
+		_ = w.Quarantine.SetAside(ctx, key, "TOO_LARGE", where)
+		return retry.NotPermanent(err)
+	}
+	code := "FAILED"
+	if retry.IsPermanent(err) {
+		code = "REFUSED"
+	}
+	if !w.Quarantine.Failed(ctx, key, code, retry.IsPermanent(err)) {
+		return retry.NotPermanent(err)
+	}
+	if moveErr := moveAside(root, key.Name, c.ErrorDir); moveErr != nil {
+		where = "" // left in place, and skipped
+	} else {
+		unmark()
+	}
+	if qErr := w.Quarantine.SetAside(ctx, key, code, where); qErr != nil {
+		return errors.Join(retry.NotPermanent(err), qErr)
+	}
+	return fmt.Errorf("%s set aside (%s): %w", key.Name, code, retry.NotPermanent(err))
 }
 
 func (w *Watcher) take(ctx context.Context, root *os.Root, h *lease.Held, name string, listed observation) (Received, error) {

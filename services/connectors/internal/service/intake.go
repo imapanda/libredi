@@ -3,6 +3,8 @@ package service
 import (
 	"context"
 	"errors"
+	"net/http"
+	"time"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/intake"
@@ -30,7 +32,17 @@ func receive(ctx context.Context, in *intake.Client, endpoint, partner, remoteNa
 		EndpointID: endpoint, RemoteName: remoteName, PartnerID: partner,
 	})
 	var refused *intake.StatusError
-	if errors.As(err, &refused) && refused.Permanent() {
+	switch {
+	case errors.As(err, &refused) && refused.StatusCode == http.StatusTooManyRequests:
+		// A quota of the partner (#480): nothing is taken from the endpoint before the api
+		// says, a minute when it does not.
+		wait := refused.RetryAfter
+		if wait == 0 {
+			wait = time.Minute
+		}
+		return retry.After(err, wait)
+	case errors.As(err, &refused) && refused.Permanent():
+		// Refused for good (413: over what the partner may send): the file is set aside.
 		return retry.Permanent(err)
 	}
 	return err

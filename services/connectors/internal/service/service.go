@@ -29,6 +29,7 @@ import (
 	"github.com/imapanda/libredi/services/connectors/internal/jobs"
 	"github.com/imapanda/libredi/services/connectors/internal/lease"
 	"github.com/imapanda/libredi/services/connectors/internal/obs"
+	"github.com/imapanda/libredi/services/connectors/internal/quarantine"
 	"github.com/imapanda/libredi/services/connectors/internal/remote"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 	"github.com/imapanda/libredi/services/connectors/internal/sealedstore"
@@ -52,6 +53,9 @@ type Service struct {
 	queue    jobs.Queue
 	queueNm  string
 	senders  map[string]sender
+	// failures keeps the failures of the files of the source endpoints, and their quarantine
+	// (#275): in the database, for every replica; in memory without one.
+	failures quarantine.Store
 	archive  archive.Archive
 	closers  []func()
 	now      func() time.Time
@@ -138,7 +142,7 @@ func openStored(ctx context.Context, e *Endpoint, opener SecretOpener) error {
 }
 
 type serviceMetrics struct {
-	received, delivered, pollErrors, depth, oldest, certDays, swept, tooLarge *obs.Metric
+	received, delivered, pollErrors, depth, oldest, certDays, swept, tooLarge, quarantined *obs.Metric
 }
 
 func newServiceMetrics(r *obs.Registry) *serviceMetrics {
@@ -147,20 +151,27 @@ func newServiceMetrics(r *obs.Registry) *serviceMetrics {
 	}
 	// The endpoint label is the name from the configuration, a bounded set.
 	return &serviceMetrics{
-		received:   r.Counter("libredi_connector_files_received_total", "Files received from an endpoint and recorded by the intake", "endpoint"),
-		delivered:  r.Counter("libredi_connector_files_delivered_total", "Files delivered to an endpoint", "endpoint"),
-		pollErrors: r.Counter("libredi_connector_poll_errors_total", "Polls or scans of an endpoint that failed", "endpoint"),
-		depth:      r.Gauge("libredi_queue_depth", "Messages waiting in a queue", "queue"),
-		oldest:     r.Gauge("libredi_queue_oldest_message_age_seconds", "Age of the oldest message waiting in a queue", "queue"),
-		certDays:   r.Gauge("libredi_connector_certificate_days_left", "Days before the TLS certificate of an endpoint expires", "endpoint"),
-		swept:      r.Counter("libredi_sftp_gateway_swept_total", "Files a failed hook call left in an in folder of the SFTP gateway, by what the sweeper did", "outcome"),
-		tooLarge:   r.Counter("libredi_connector_files_too_large_total", "Files over the maxFileBytes of their endpoint, left at their source", "endpoint"),
+		received:    r.Counter("libredi_connector_files_received_total", "Files received from an endpoint and recorded by the intake", "endpoint"),
+		delivered:   r.Counter("libredi_connector_files_delivered_total", "Files delivered to an endpoint", "endpoint"),
+		pollErrors:  r.Counter("libredi_connector_poll_errors_total", "Polls or scans of an endpoint that failed", "endpoint"),
+		depth:       r.Gauge("libredi_queue_depth", "Messages waiting in a queue", "queue"),
+		oldest:      r.Gauge("libredi_queue_oldest_message_age_seconds", "Age of the oldest message waiting in a queue", "queue"),
+		certDays:    r.Gauge("libredi_connector_certificate_days_left", "Days before the TLS certificate of an endpoint expires", "endpoint"),
+		swept:       r.Counter("libredi_sftp_gateway_swept_total", "Files a failed hook call left in an in folder of the SFTP gateway, by what the sweeper did", "outcome"),
+		tooLarge:    r.Counter("libredi_connector_files_too_large_total", "Files over the maxFileBytes of their endpoint, left at their source", "endpoint"),
+		quarantined: r.Counter("libredi_connector_files_quarantined_total", "Files of a source endpoint set aside: refused for good, or failed too many polls in a row", "endpoint", "code"),
 	}
 }
 
 func (m *serviceMetrics) inc(c func(*serviceMetrics) *obs.Metric, label string) {
 	if m != nil {
 		c(m).Inc(label)
+	}
+}
+
+func (m *serviceMetrics) incPair(c func(*serviceMetrics) *obs.Metric, a, b string) {
+	if m != nil {
+		c(m).Inc(a, b)
 	}
 }
 
@@ -196,12 +207,13 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 			return nil, fmt.Errorf("database: %w", err)
 		}
 		leaser = &lease.Postgres{Config: pgcfg}
+		pool, err := pgxpool.New(ctx, string(dsn))
+		if err != nil {
+			return nil, fmt.Errorf("database: %w", err)
+		}
+		s.closers = append(s.closers, pool.Close)
+		s.failures = &quarantine.Postgres{Pool: pool}
 		if queue == nil && cfg.Deliver != nil {
-			pool, err := pgxpool.New(ctx, string(dsn))
-			if err != nil {
-				return nil, fmt.Errorf("database: %w", err)
-			}
-			s.closers = append(s.closers, pool.Close)
 			queue = &jobs.Postgres{Pool: pool}
 		}
 	} else {
@@ -316,6 +328,22 @@ func (s *Service) addEndpoint(e Endpoint, getenv func(string) string, in *intake
 		log.Debug("file received", "remoteName", remoteName, "archiveSha256", string(ref))
 		return nil
 	}
+	// A file that keeps failing, or that the intake refuses for good, is set aside, logged once
+	// and counted (#275).
+	maxFailures := 0
+	if e.Poll != nil {
+		maxFailures = e.Poll.MaxFailures
+	}
+	if s.failures == nil {
+		s.failures = &quarantine.Memory{}
+	}
+	setAside := &quarantine.Policy{Store: s.failures, MaxFailures: maxFailures,
+		Quarantined: func(k quarantine.Key, code, where string) {
+			s.metrics.incPair(func(m *serviceMetrics) *obs.Metric { return m.quarantined }, e.Name, code)
+			s.log.Error("a file set aside: it is not taken again until a person releases it or it changes",
+				"endpoint", e.Name, "code", code, "size", k.Size, "movedAside", where != "")
+			s.log.Debug("a file set aside", "endpoint", e.Name, "remoteName", k.Name, "to", where)
+		}}
 	// A file over the endpoint's maximum stays at its source, reported once until it changes.
 	tooLarge := func(remotePath string, size int64) {
 		s.metrics.inc(func(m *serviceMetrics) *obs.Metric { return m.tooLarge }, e.Name)
@@ -343,6 +371,7 @@ func (s *Service) addEndpoint(e Endpoint, getenv func(string) string, in *intake
 		if p := e.Poll; p != nil {
 			poller := &remote.Poller{Endpoint: e.Name, Dial: dial, Dir: p.Dir, Pattern: p.Pattern, MoveTo: p.MoveTo,
 				Archive: archive.Limit(s.archive, e.MaxFile()), MaxSize: e.MaxFile(), TooLarge: tooLarge,
+				Quarantine: setAside, QuarantineDir: p.QuarantineDir,
 				Leases: leaser, Owner: owner,
 				Deliver: func(ctx context.Context, r remote.Received) error {
 					return received(ctx, r.RemotePath, r.Ref, r.Size)
@@ -365,6 +394,7 @@ func (s *Service) addEndpoint(e Endpoint, getenv func(string) string, in *intake
 		folder := *e.Folder
 		if p := e.Poll; p != nil {
 			w := &dropfolder.Watcher{Config: folder, Archive: archive.Limit(s.archive, e.MaxFile()), Leases: leaser, Owner: owner,
+				Name: e.Name, Quarantine: setAside,
 				Deliver: func(ctx context.Context, r dropfolder.Received) error {
 					return received(ctx, filepath.Join(r.Dir, r.Name), r.Ref, r.Size)
 				}}
@@ -427,17 +457,19 @@ func (s *Service) addEndpoint(e Endpoint, getenv func(string) string, in *intake
 
 // every runs scan every interval until ctx is done; a lease held elsewhere is silent.
 func (s *Service) every(ctx context.Context, interval time.Duration, name string, scan func(context.Context) ([]dropfolder.Received, error)) {
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
 	for {
-		if _, err := scan(ctx); err != nil && !errors.Is(err, lease.ErrHeld) && ctx.Err() == nil {
+		_, err := scan(ctx)
+		if err != nil && !errors.Is(err, lease.ErrHeld) && ctx.Err() == nil {
 			s.metrics.inc(func(m *serviceMetrics) *obs.Metric { return m.pollErrors }, name)
 			obs.LogError(ctx, s.log, "scan failed", err, "endpoint", name)
 		}
+		// The interval, or the wait the intake asked for (Retry-After), whichever is longer.
+		timer := time.NewTimer(retry.Wait(err, interval))
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return
-		case <-ticker.C:
+		case <-timer.C:
 		}
 	}
 }

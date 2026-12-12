@@ -1,0 +1,83 @@
+package dropfolder
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/imapanda/libredi/services/connectors/internal/archive"
+	"github.com/imapanda/libredi/services/connectors/internal/quarantine"
+	"github.com/imapanda/libredi/services/connectors/internal/retry"
+)
+
+func quarantineWatcher(t *testing.T, deliver func(Received) error) (*Watcher, string, *[]string) {
+	t.Helper()
+	dir := t.TempDir()
+	c := Config{Dir: dir, Pickup: PickupMarker}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	var set []string
+	return &Watcher{Config: c, Archive: &archive.Memory{}, Name: "test/erp-out",
+		Quarantine: &quarantine.Policy{Store: &quarantine.Memory{}, MaxFailures: 3,
+			Quarantined: func(k quarantine.Key, code, where string) { set = append(set, k.Name+" "+code) }},
+		Deliver: func(_ context.Context, r Received) error { return deliver(r) }}, dir, &set
+}
+
+func drop(t *testing.T, dir, name string) {
+	t.Helper()
+	for _, n := range []string{name, name + ".ok"} {
+		if err := os.WriteFile(filepath.Join(dir, n), []byte("a;b\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// #275: a file the intake refuses for good goes to the error folder at once, where a person sees
+// it; a file that fails every scan goes there after MaxFailures.
+func TestDropFolderSetsAsideAFileRefusedOrFailingEveryScan(t *testing.T) {
+	w, dir, set := quarantineWatcher(t, func(r Received) error {
+		if r.Name == "refused.csv" {
+			return retry.Permanent(errors.New("intake answered 413"))
+		}
+		return errors.New("intake answered 503")
+	})
+	drop(t, dir, "refused.csv")
+	drop(t, dir, "failing.csv")
+	for scan := 1; scan <= 3; scan++ {
+		if _, err := w.Scan(t.Context()); err == nil || retry.IsPermanent(err) {
+			t.Fatalf("scan %d: %v", scan, err)
+		}
+		if scan == 1 {
+			if _, err := os.Stat(filepath.Join(dir, "error", "refused.csv")); err != nil {
+				t.Fatalf("the refused file is not in the error folder after the first scan: %v", err)
+			}
+		}
+	}
+	for _, name := range []string{"refused.csv", "failing.csv"} {
+		if _, err := os.Stat(filepath.Join(dir, "error", name)); err != nil {
+			t.Errorf("%s is not in the error folder: %v", name, err)
+		}
+	}
+	if len(*set) != 2 {
+		t.Fatalf("reported %v, want each file once", *set)
+	}
+}
+
+// When the intake asks to wait, the scan stops at that file.
+func TestDropFolderStopsWhenTheIntakeAsksToWait(t *testing.T) {
+	var offered int
+	w, dir, _ := quarantineWatcher(t, func(Received) error {
+		offered++
+		return retry.After(errors.New("intake answered 429"), time.Hour)
+	})
+	drop(t, dir, "a.csv")
+	drop(t, dir, "b.csv")
+	_, err := w.Scan(t.Context())
+	if wait, ok := retry.AfterOf(err); !ok || wait != time.Hour || offered != 1 {
+		t.Fatalf("scan: %v, %d offered; want one, and the wait", err, offered)
+	}
+}

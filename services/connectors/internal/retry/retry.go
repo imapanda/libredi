@@ -87,3 +87,59 @@ func Backoff(p Policy, attempt int) time.Duration {
 	ceiling = min(ceiling, p.Max)
 	return rand.N(ceiling + 1)
 }
+
+// laterError is an error whose source asked to be tried again after a while: an api that
+// answered 429 with Retry-After, a daily quota reached.
+type laterError struct {
+	err   error
+	after time.Duration
+}
+
+func (l laterError) Error() string { return l.err.Error() }
+func (l laterError) Unwrap() error { return l.err }
+
+// After marks err as one whose source asked to wait d before anything is tried again.
+func After(err error, d time.Duration) error {
+	if err == nil {
+		return nil
+	}
+	return laterError{err, max(d, 0)}
+}
+
+// AfterOf returns the wait err asked for, and whether it asked for one.
+func AfterOf(err error) (time.Duration, bool) {
+	var l laterError
+	if errors.As(err, &l) {
+		return l.after, true
+	}
+	return 0, false
+}
+
+// Wait is how long to wait before the next poll of a source: its interval, or longer when the
+// last poll was told to wait.
+func Wait(err error, interval time.Duration) time.Duration {
+	if d, ok := AfterOf(err); ok && d > interval {
+		return d
+	}
+	return interval
+}
+
+// NotPermanent returns err without its permanent mark, for an error of one file or message that
+// must not stop its source: Run stops on a permanent error of the source itself (a refused
+// login), never on one of its files. Its text stays; errors.Is and errors.As find the error the
+// mark wrapped, and IsPermanent no longer reports it.
+func NotPermanent(err error) error {
+	var p permanent
+	if !errors.As(err, &p) {
+		return err
+	}
+	return unmarked{text: err.Error(), cause: p.err}
+}
+
+type unmarked struct {
+	text  string
+	cause error
+}
+
+func (u unmarked) Error() string { return u.text }
+func (u unmarked) Unwrap() error { return u.cause }

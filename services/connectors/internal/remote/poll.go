@@ -12,6 +12,7 @@ import (
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/lease"
+	"github.com/imapanda/libredi/services/connectors/internal/quarantine"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
 
@@ -58,6 +59,11 @@ type Poller struct {
 	// TooLarge, when set, is told of each file over MaxSize, once per size and time of the
 	// file: it is left in place, and reported again only once it changes.
 	TooLarge func(remotePath string, size int64)
+	// Quarantine, when set, counts the failures of each file and sets aside one that keeps
+	// failing, or that the intake refuses for good (#275): moved to QuarantineDir when there
+	// is one, left in place otherwise, and never taken again until released or changed.
+	Quarantine    *quarantine.Policy
+	QuarantineDir string
 
 	Leases      lease.Leaser
 	Owner       string        // this replica's identity, for the lease
@@ -145,16 +151,55 @@ func (p *Poller) poll(ctx context.Context, h *lease.Held) ([]Received, error) {
 			errs = append(errs, fmt.Errorf("%s: %d bytes, over the %d limit: left in place", path.Join(p.Dir, e.Name), e.Size, p.MaxSize))
 			continue
 		}
+		key := quarantine.Key{Endpoint: p.Endpoint, Name: e.Name, Size: e.Size, ModTime: e.ModTime}
+		if p.Quarantine.Skip(ctx, key) {
+			continue // set aside: until released, or until it changes
+		}
 		r, err := p.fetch(ctx, s, h, e)
 		if r.Ref != "" {
 			received = append(received, r)
 			delete(p.seen, e.Name)
 		}
-		if err != nil {
-			errs = append(errs, err)
+		if err == nil {
+			p.Quarantine.Taken(ctx, key)
+			continue
 		}
+		if _, later := retry.AfterOf(err); later {
+			// The intake asked to wait (a partner's quota): no other file before it says.
+			errs = append(errs, err)
+			break
+		}
+		if ctx.Err() != nil || errors.Is(err, lease.ErrLost) {
+			errs = append(errs, err) // the poll's problem, not the file's
+			continue
+		}
+		errs = append(errs, p.failed(ctx, s, key, e, err))
 	}
 	return received, errors.Join(errs...)
+}
+
+// failed counts a failure of a file, and sets it aside when it is refused for good or keeps
+// failing. Its error never stops the poller: Run stops on the endpoint's own permanent errors.
+func (p *Poller) failed(ctx context.Context, s Session, key quarantine.Key, e Entry, err error) error {
+	code := "FAILED"
+	if retry.IsPermanent(err) {
+		code = "REFUSED"
+	}
+	if !p.Quarantine.Failed(ctx, key, code, retry.IsPermanent(err)) {
+		return retry.NotPermanent(err)
+	}
+	where := ""
+	if p.QuarantineDir != "" {
+		from := path.Join(p.Dir, e.Name)
+		to := path.Join(p.QuarantineDir, time.Now().UTC().Format("20060102T150405.000000000Z")+"-"+e.Name)
+		if renameErr := s.Rename(from, to); renameErr == nil {
+			where = to
+		}
+	}
+	if qErr := p.Quarantine.SetAside(ctx, key, code, where); qErr != nil {
+		return errors.Join(retry.NotPermanent(err), qErr)
+	}
+	return fmt.Errorf("%s set aside (%s): %w", path.Join(p.Dir, e.Name), code, retry.NotPermanent(err))
 }
 
 func sameFile(a, b Entry) bool { return a.Size == b.Size && a.ModTime.Equal(b.ModTime) }
@@ -220,8 +265,6 @@ func checkUnchanged(s Session, remotePath string, listed Entry) error {
 // connection failure (wrong password, host key mismatch, missing folder) stops Run after
 // reporting it: polling again with a wrong password could lock the partner's account.
 func (p *Poller) Run(ctx context.Context, interval time.Duration, onError func(error)) error {
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
 	for {
 		_, err := p.PollOnce(ctx)
 		if err != nil && !errors.Is(err, lease.ErrHeld) && ctx.Err() == nil {
@@ -232,10 +275,13 @@ func (p *Poller) Run(ctx context.Context, interval time.Duration, onError func(e
 				return err
 			}
 		}
+		// The interval, or the wait the intake asked for (Retry-After), whichever is longer.
+		timer := time.NewTimer(retry.Wait(err, interval))
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return nil
-		case <-ticker.C:
+		case <-timer.C:
 		}
 	}
 }

@@ -7,12 +7,14 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/emersion/go-imap/v2"
 	gomail "github.com/emersion/go-message/mail"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/lease"
+	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
 
 func TestAuthenticated(t *testing.T) {
@@ -189,5 +191,40 @@ func TestIMAPMovesAMessageWithAnAttachmentOverTheMaximumToTheErrorMailbox(t *tes
 	}
 	if _, err := p.PollOnce(t.Context()); err != nil {
 		t.Fatalf("the next poll: %v; want nothing left to take", err)
+	}
+}
+
+// When the intake asks to wait (a partner's quota), the poll stops at that message; a delivery
+// refused for good sends its message to the error mailbox instead of stopping the poller.
+func TestIMAPWaitsWhenTheIntakeAsksAndSetsAsideARefusal(t *testing.T) {
+	cfg, user := startIMAP(t,
+		signedMessage(t, "orders@partner.test", "3@partner.test", nil, "UNH+1+ORDERS'"),
+		signedMessage(t, "orders@partner.test", "4@partner.test", nil, "UNH+2+ORDERS'"))
+	if err := user.Create("Errors", nil); err != nil {
+		t.Fatal(err)
+	}
+	cfg.ErrorMailbox = "Errors"
+	p, err := NewPoller("mailbox-1", cfg, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Archive, p.Leases, p.Owner = &archive.Memory{}, &lease.Memory{}, "r1"
+	offered := 0
+	p.Deliver = func(context.Context, Received) error {
+		offered++
+		return retry.After(errors.New("intake answered 429"), time.Hour)
+	}
+	if _, err := p.PollOnce(t.Context()); retry.Wait(err, time.Minute) != time.Hour || offered != 1 {
+		t.Fatalf("poll: %v, %d offered; want one, and the wait", err, offered)
+	}
+	p.Deliver = func(context.Context, Received) error {
+		return retry.Permanent(errors.New("intake answered 413"))
+	}
+	if _, err := p.PollOnce(t.Context()); err == nil || retry.IsPermanent(err) {
+		t.Fatalf("poll: %v; want the refusals, which do not stop the poller", err)
+	}
+	st, err := user.Status("Errors", &imap.StatusOptions{NumMessages: true})
+	if err != nil || *st.NumMessages != 2 {
+		t.Fatalf("Errors holds %v (%v), want both messages", st, err)
 	}
 }
