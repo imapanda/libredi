@@ -27,6 +27,7 @@ import {
   renderXml,
 } from "@libredi/erp-formats";
 import { type ErrorIssue, move, type State } from "@libredi/lifecycle";
+import { MAPPING_ENGINE } from "@libredi/mapping";
 import { type Delivery, type Job, PermanentError, type SqlClient, sendJob } from "@libredi/queue";
 import { refusal } from "./acknowledgements.ts";
 import { isAlertDelivery } from "./alerts.ts";
@@ -527,6 +528,8 @@ export function createPipeline(dependencies: PipelineDependencies) {
       configuration: {
         flowId: flow.id,
         mappingVersionIds: flow.mappings.map((m) => `${m.name}@${m.version}`),
+        // The translator runs the mappings; it is built from the same release, with this engine.
+        engine: MAPPING_ENGINE,
       },
     });
     await next(client, job, "message.render", { outputs });

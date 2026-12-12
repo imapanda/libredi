@@ -61,6 +61,8 @@ export interface Transition<From extends State = State, To extends State = State
   readonly configuration?: {
     readonly flowId: string;
     readonly mappingVersionIds: readonly string[];
+    /** The engine the mappings ran on, such as `jsonata 2.3.1`: the versions are frozen, it is not. */
+    readonly engine?: string;
   };
   /** Why, for a move to `failed`: the error in plain language, with its code. */
   readonly error?: {

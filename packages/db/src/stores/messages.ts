@@ -26,6 +26,7 @@ export interface TransitionRecord {
   readonly configuration?: {
     readonly flowId: string;
     readonly mappingVersionIds: readonly string[];
+    readonly engine?: string;
   };
   readonly error?: {
     readonly code: string;
@@ -97,6 +98,11 @@ function configuration(transition: TransitionRecord) {
     transition.error === undefined
       ? {}
       : { error: { code: transition.error.code, message: transition.error.message } };
+  // The engine the mappings ran on, kept in the history with the move (#409).
+  const engine =
+    transition.configuration?.engine === undefined
+      ? {}
+      : { engine: transition.configuration.engine };
   return {
     flowId:
       transition.configuration === undefined
@@ -105,8 +111,8 @@ function configuration(transition: TransitionRecord) {
     mappingVersionIds: transition.configuration === undefined || !numeric ? null : ids,
     detail:
       transition.configuration !== undefined && !numeric
-        ? { mappingVersions: ids, at: transition.at.toISOString(), ...error }
-        : { at: transition.at.toISOString(), ...error },
+        ? { mappingVersions: ids, at: transition.at.toISOString(), ...engine, ...error }
+        : { at: transition.at.toISOString(), ...engine, ...error },
   };
 }
 

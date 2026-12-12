@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import type { PGlite } from "@electric-sql/pglite";
 import { corpusRegistries } from "@libredi/edifact/testing/corpus-registry";
 import { loadCsvFormat } from "@libredi/erp-formats";
-import type { Mapping } from "@libredi/mapping";
+import { MAPPING_ENGINE, type Mapping } from "@libredi/mapping";
 import {
   createQueue,
   type Job,
@@ -166,7 +166,10 @@ describe("the pipeline of the worker", () => {
     expect(store.transitions.get(id)?.[2]?.configuration).toEqual({
       flowId: "orders-to-csv",
       mappingVersionIds: [`${flow.mappings[0]?.name}@${flow.mappings[0]?.version}`],
+      // The engine is recorded with the frozen versions it ran (#409).
+      engine: MAPPING_ENGINE,
     });
+    expect(MAPPING_ENGINE).toMatch(/^jsonata \d+\.\d+\.\d+$/);
   });
 
   it("records the EDIFACT tree of each document at validated and its canonical document at mapped", async () => {

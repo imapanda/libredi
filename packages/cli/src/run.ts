@@ -3,6 +3,7 @@ import { compare } from "./compare.ts";
 import { type CliContext, EXIT } from "./context.ts";
 import { convert } from "./convert.ts";
 import { inspect } from "./inspect.ts";
+import { recheck } from "./recheck.ts";
 import { testMapping } from "./test-mapping.ts";
 
 export { type CliContext, EXIT } from "./context.ts";
@@ -22,6 +23,9 @@ Commands:
   test <mapping>
     Run the fixtures of a mapping in the sandbox, and show how the output differs from what
     each fixture expects.
+  recheck --api <url>
+    Run the fixtures of every promoted mapping version of an instance on this release's engine,
+    before upgrading it.
   registry build
     Build the EDIFACT definition registry from the UN/ECE directories.
 
@@ -77,6 +81,8 @@ export async function run(argv: readonly string[], context: CliContext): Promise
       return compare(rest, context);
     case "test":
       return testMapping(rest, context);
+    case "recheck":
+      return recheck(rest, context);
     case "registry":
       return registryCommand(argv, context);
     case "-h":
