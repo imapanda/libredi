@@ -12,8 +12,11 @@ SET LOCAL ROLE libredi_owner;
 -- No row: the message claimed them all (or had claimed them already). At least one row: it claimed
 -- none, so that the new interchanges of a file that also repeats one stay free for their own
 -- original. Two copies claimed at the same moment wait for each other on the unique index: one is
--- the original. Each interchange is {"senderId", "senderQualifier", "recipientId",
--- "recipientQualifier", "reference"}, as written in the file.
+-- the original. They insert in the order of the keys, not of the files, so that two files holding
+-- the same interchanges in another order cannot deadlock. Each interchange is {"senderId",
+-- "senderQualifier", "recipientId", "recipientQualifier", "reference"}, as written in a file that
+-- validated (the CHECKs of 0003 refuse an empty or too long one). Call it in the transaction that
+-- moves the message on, at READ COMMITTED (the default), which sees the original it waited for.
 CREATE FUNCTION api.worker_claim_interchanges(p_message_id uuid, p_interchanges jsonb)
 RETURNS TABLE (repeated_position integer, original_message_id uuid)
 LANGUAGE plpgsql
@@ -22,47 +25,57 @@ SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
   message record;
-  item jsonb;
-  at integer := 0;
+  item record;
   claimed bigint;
   repeats integer := 0;
 BEGIN
   SELECT m.id, m.environment_id INTO message
-  FROM api.messages m WHERE m.id = p_message_id AND m.direction = 'inbound' FOR UPDATE;
+  FROM api.messages m WHERE m.id = p_message_id AND m.direction = 'inbound' FOR NO KEY UPDATE;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'no inbound message %', p_message_id USING ERRCODE = 'no_data_found';
   END IF;
   IF jsonb_typeof(p_interchanges) IS DISTINCT FROM 'array' THEN
     RAISE EXCEPTION 'the interchanges are a JSON array' USING ERRCODE = 'invalid_parameter_value';
   END IF;
-  -- Claimed by an earlier attempt that committed: the message is its own original.
+  -- Claimed by an earlier attempt that committed: the message is its own original. The worker is
+  -- the only writer of inbound interchanges (the intake checks the content only).
   IF EXISTS (SELECT 1 FROM api.interchanges i WHERE i.message_id = p_message_id) THEN
     RETURN;
   END IF;
-  FOR item IN SELECT value FROM jsonb_array_elements(p_interchanges) LOOP
-    at := at + 1;
+  FOR item IN
+    SELECT e.ordinality::integer AS pos, e.value ->> 'senderId' AS sender_id,
+      coalesce(e.value ->> 'senderQualifier', '') AS sender_qualifier,
+      e.value ->> 'recipientId' AS recipient_id,
+      coalesce(e.value ->> 'recipientQualifier', '') AS recipient_qualifier,
+      e.value ->> 'reference' AS control_reference
+    FROM jsonb_array_elements(p_interchanges) WITH ORDINALITY AS e
+    ORDER BY 2, 3, 4, 5, 6, 1
+  LOOP
     claimed := NULL;
     INSERT INTO api.interchanges (message_id, position, environment_id, direction, sender_id,
       sender_qualifier, recipient_id, recipient_qualifier, control_reference)
-    VALUES (message.id, at, message.environment_id, 'inbound', item ->> 'senderId',
-      coalesce(item ->> 'senderQualifier', ''), item ->> 'recipientId',
-      coalesce(item ->> 'recipientQualifier', ''), item ->> 'reference')
+    VALUES (message.id, item.pos, message.environment_id, 'inbound', item.sender_id,
+      item.sender_qualifier, item.recipient_id, item.recipient_qualifier, item.control_reference)
     ON CONFLICT (environment_id, direction, sender_id, sender_qualifier, recipient_id,
       recipient_qualifier, control_reference) WHERE duplicate_of IS NULL AND NOT replay
     DO NOTHING
     RETURNING id INTO claimed;
     IF claimed IS NULL THEN
       repeats := repeats + 1;
-      repeated_position := at;
+      repeated_position := item.pos;
       SELECT o.message_id INTO original_message_id
       FROM api.interchanges o
       WHERE o.environment_id = message.environment_id AND o.direction = 'inbound'
-        AND o.sender_id = item ->> 'senderId'
-        AND o.sender_qualifier = coalesce(item ->> 'senderQualifier', '')
-        AND o.recipient_id = item ->> 'recipientId'
-        AND o.recipient_qualifier = coalesce(item ->> 'recipientQualifier', '')
-        AND o.control_reference = item ->> 'reference'
+        AND o.sender_id = item.sender_id AND o.sender_qualifier = item.sender_qualifier
+        AND o.recipient_id = item.recipient_id AND o.recipient_qualifier = item.recipient_qualifier
+        AND o.control_reference = item.control_reference
         AND o.duplicate_of IS NULL AND NOT o.replay;
+      IF original_message_id IS NULL THEN
+        -- Committed after this transaction's snapshot (an isolation above READ COMMITTED): the
+        -- step is tried again.
+        RAISE EXCEPTION 'the original of interchange % is not visible', item.pos
+          USING ERRCODE = 'serialization_failure';
+      END IF;
       RETURN NEXT;
     END IF;
   END LOOP;

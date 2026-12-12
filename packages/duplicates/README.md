@@ -34,7 +34,7 @@ if (verdict.duplicate) {
 
 In the pipeline, the intake checks the content key when a file arrives, and the worker claims the
 interchange keys of an inbound file once it has validated it (migration 0031, #556): a file that
-fails is not an original, so that the partner can send it again, corrected.
+fails its checks is not an original, so that the partner can send it again, corrected.
 
 ## Stores
 

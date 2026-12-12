@@ -528,8 +528,10 @@ export function createPipeline(dependencies: PipelineDependencies) {
    * is a duplicate of the first original; one that repeats some of them, or one of its own, fails
    * whole and claims none, so that its new interchanges can come again in a file of their own.
    * Neither gets a CONTRL: the original had its own. True when the file is not processed. A file
-   * that will fail claims nothing (a message of another type than the flow reads, or an error),
-   * so that the partner can send the same interchange again, corrected.
+   * that fails its checks claims nothing (an error, a message of another type than the flow
+   * reads), so that the partner can send the same interchange again, corrected. One that fails
+   * later (a mapping, the ERP format) keeps its claim, as its CONTRL accepted it: once the flow is
+   * fixed, the message is replayed, and a copy from the partner is still a duplicate.
    */
   async function repeatsAnInterchange(
     client: SqlClient,
@@ -544,24 +546,32 @@ export function createPipeline(dependencies: PipelineDependencies) {
           id[0] === type && id[1] === version && id[2] === release && id[3] === agency,
       ),
     );
-    if (!read) return false;
-    const repeated = await store.claimInterchanges(
-      client,
-      message.id,
-      interchanges.map((interchange) => ({
-        sender: interchange.sender?.[0] ?? "",
-        senderQualifier: interchange.sender?.[1] ?? "",
-        recipient: interchange.recipient?.[0] ?? "",
-        recipientQualifier: interchange.recipient?.[1] ?? "",
-        reference: interchange.reference ?? "",
-      })),
+    const keys = interchanges.map((interchange) => ({
+      sender: interchange.sender?.[0] ?? "",
+      senderQualifier: interchange.sender?.[1] ?? "",
+      recipient: interchange.recipient?.[0] ?? "",
+      recipientQualifier: interchange.recipient?.[1] ?? "",
+      reference: interchange.reference ?? "",
+    }));
+    // A file that validated has a whole UNB, within the lengths of the syntax (an..35, an..14):
+    // a key that is not cannot be claimed, and the file goes on unclaimed.
+    const claimable = keys.every(
+      (key) =>
+        key.sender.length >= 1 &&
+        key.sender.length <= 35 &&
+        key.recipient.length >= 1 &&
+        key.recipient.length <= 35 &&
+        key.reference.length >= 1 &&
+        key.reference.length <= 14,
     );
+    if (!read || !claimable) return false;
+    const repeated = await store.claimInterchanges(client, message.id, keys);
     const [first] = repeated;
     if (first === undefined) return false;
-    const whole =
+    const duplicate =
       repeated.length === interchanges.length &&
       repeated.every((repeat) => repeat.originalMessageId !== message.id);
-    if (whole) {
+    if (duplicate) {
       await moved(client, message.id, "received", "duplicate", {
         component,
         duplicateOf: first.originalMessageId,

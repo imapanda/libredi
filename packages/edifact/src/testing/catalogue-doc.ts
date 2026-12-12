@@ -149,8 +149,9 @@ environment, whatever file it comes in. A valid file whose interchanges were all
 is not processed: it is recorded as a \`duplicate\` of the first, and the audit log records it
 (\`message.duplicate-interchange\`). A file is processed whole, so one that repeats some of its
 interchanges among new ones, or holds the same one twice, fails with this code and claims none of
-them. Neither gets an acknowledgement (CONTRL): the original had its own. A file that failed is
-not an original: the partner may send the same interchange again, corrected.
+them. Neither gets an acknowledgement (CONTRL): the original had its own. A file that failed its
+checks is not an original: the partner may send the same interchange again, corrected. One that
+failed later, at its mapping, is: once the flow is fixed, replay it.
 
 Message: Some interchanges of the file were received already (interchange 1 was received already,
 in message 0192e4a8-0000-7000-8000-000000000001): a file is processed whole, so it is not

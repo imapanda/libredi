@@ -26,6 +26,7 @@ import {
   type Flows,
   type InboundFlow,
   LocalTranslator,
+  MappingFailed,
   MESSAGES_QUEUE,
   MemoryArchive,
   MemoryFlows,
@@ -715,6 +716,21 @@ describe("an interchange received again (#556)", () => {
     await work(undefined, undefined, true);
     expect(states(wrong)?.at(-1)).toBe("failed");
     expect(states(corrected)).toEqual(["parsed", "validated", "mapped"]);
+  });
+
+  it("keeps the claim of a file whose mapping fails: it is replayed, and a copy is a duplicate", async () => {
+    const original = await text();
+    const failing: Translator = {
+      runMapping: async () => {
+        throw new MappingFailed("FIELD_FAILED", "lines", "The expression failed.");
+      },
+    };
+    const first = await receiveBytes(bytes(original));
+    await work(failing, undefined, true);
+    expect(states(first)?.at(-1)).toBe("failed");
+    const copy = await receiveBytes(bytes(original.replace("301015:0830", "301015:0835")));
+    await work(undefined, undefined, true);
+    expect(states(copy)).toEqual(["duplicate"]);
   });
 
   it("fails a file that repeats one interchange among new ones, which claims none of them", async () => {

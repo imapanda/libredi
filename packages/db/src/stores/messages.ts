@@ -282,7 +282,7 @@ export class PgMessageStore {
   ): Promise<RepeatedInterchange[]> {
     const rows = (
       await client.query<{ repeated_position: number; original_message_id: string }>(
-        "SELECT * FROM api.worker_claim_interchanges($1, $2::jsonb)",
+        "SELECT * FROM api.worker_claim_interchanges($1, $2::jsonb) ORDER BY repeated_position",
         [
           id,
           JSON.stringify(
