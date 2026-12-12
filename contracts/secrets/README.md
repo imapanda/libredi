@@ -61,6 +61,21 @@ Put the new key first in `LIBREDI_MASTER_KEYS` and keep the old ones after it. V
 before still open; `rewrap` seals each one again under the current key (a new data key and new
 nonces). Once no stored value names an old key id, remove that key.
 
+## Where Libredi stores them
+
+The secrets of the endpoints (#397) are in `api.endpoint_secrets`
+([its migration](../../packages/db/migrations/0018_endpoint_secrets.sql)), one row per endpoint and
+field, with the context `endpoint:<endpoint id>:<field>`, such as `endpoint:12:password`. A field
+is 1 to 32 characters: a lower case letter, then letters, digits and `-`.
+
+| Who | Does | Through |
+| --- | --- | --- |
+| api | Seals what an admin enters; knows which fields are set, the key id and the date | `api.put_endpoint_secret`; `SELECT` of every column but `sealed` |
+| connectors | Open a value when they start; rewrap the old ones after a rotation | `connectors.endpoint_secret`, `connectors.endpoint_secrets_to_rewrap`, `connectors.rewrap_endpoint_secret` |
+
+The endpoint's settings name a stored secret as `{"stored": "<field>"}`, a field of the same
+endpoint: a setting cannot point at another endpoint's secret.
+
 ## Test vectors
 
 [`vectors.json`](vectors.json) gives two fictitious master keys (never use them) and values sealed

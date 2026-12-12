@@ -14,11 +14,14 @@ type Entry = Components["schemas"]["AuditEntry"];
 export const AUDIT_ACTIONS: readonly Action[] = [
   "token.create",
   "token.revoke",
+  "token.rotate",
   "partner.create",
   "partner.update",
   "endpoint.create",
   "endpoint.update",
   "endpoint.test",
+  "endpoint-secret.set",
+  "endpoint-secret.delete",
   "mapping.create",
   "mapping.run",
   "mapping-version.create",
@@ -30,6 +33,7 @@ export const AUDIT_ACTIONS: readonly Action[] = [
   "sample.validate",
   "mcp.call",
   "message.replay",
+  "message.receive",
 ];
 const VIAS: readonly Via[] = ["console", "api", "mcp"];
 

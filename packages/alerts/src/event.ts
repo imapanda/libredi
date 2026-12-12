@@ -139,6 +139,10 @@ function endpointEvent(incident: EndpointIncident, settings: AlertSettings): End
   };
 }
 
+/** What an alert says of an error in place of its text, which stays in the console. */
+export const ERROR_IN_CONSOLE =
+  "The detail of the error, which can quote the file, is in the console: follow the link.";
+
 function messageEvent(incident: MessageIncident, settings: AlertSettings): MessageAlertEvent {
   const { message } = incident;
   return {
@@ -152,11 +156,13 @@ function messageEvent(incident: MessageIncident, settings: AlertSettings): Messa
     since: message.since.toISOString(),
     ...(message.partner === undefined ? {} : { partner: oneLine(message.partner, 200) }),
     ...(message.reference === undefined ? {} : { reference: oneLine(message.reference, 200) }),
+    // The code, never the text: an alert leaves Libredi (a mailbox, a webhook), and the text of
+    // an error can quote values of the file, a price or a GLN. The console has it (#400, ADR 14).
     ...(incident.kind === "failed" && message.error !== undefined
       ? {
           error: {
             code: oneLine(message.error.code, 100),
-            message: message.error.message.slice(0, 2000),
+            message: ERROR_IN_CONSOLE,
           },
         }
       : {}),

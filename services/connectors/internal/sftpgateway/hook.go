@@ -25,9 +25,16 @@ import (
 	"net/http"
 	"path"
 	"strings"
+	"time"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
 )
+
+// HookTimeout is how long the hook may read its request and write its answer: above the
+// 60 s SFTPGo waits (infra/sftpgo/upload-rule.json), and the 60 s of the intake client,
+// rather than the 10 s of the connectors' server, which would lose the answer of a slow
+// intake and make SFTPGo count a recorded upload as failed (#421).
+const HookTimeout = 75 * time.Second
 
 // Upload is one file received by the SFTP gateway.
 type Upload struct {
@@ -72,6 +79,9 @@ const (
 // for bad credentials, 400 for a malformed request, 413 for a file over MaxSize, 422 when
 // the intake rejects the upload, and 503 when it fails (SFTPGo keeps the file).
 func (h *Hook) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Now().Add(HookTimeout))
+	_ = rc.SetWriteDeadline(time.Now().Add(HookTimeout))
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
 		problem(w, http.StatusMethodNotAllowed)
@@ -165,10 +175,17 @@ func readUpload(body io.Reader, contentType string, limit int64) (Upload, int) {
 		return Upload{}, http.StatusBadRequest
 	}
 	u.FileName = path.Base(u.Path)
-	sum := sha256.Sum256(u.body)
-	key := sha256.Sum256([]byte(u.User + "\x00" + u.Path + "\x00" + hex.EncodeToString(sum[:])))
-	u.IdempotencyKey = "sftp:" + hex.EncodeToString(key[:])
+	u.IdempotencyKey = uploadKey(u.User, u.Path, u.body)
 	return u, 0
+}
+
+// uploadKey is the idempotency key of an upload: the user, the path and the content. The
+// hook and the sweeper use it both, so that a file the sweeper sends again after a failed
+// hook gives the message the hook may have recorded.
+func uploadKey(user, path string, body []byte) string {
+	sum := sha256.Sum256(body)
+	key := sha256.Sum256([]byte(user + "\x00" + path + "\x00" + hex.EncodeToString(sum[:])))
+	return "sftp:" + hex.EncodeToString(key[:])
 }
 
 func statusOf(err error) int {

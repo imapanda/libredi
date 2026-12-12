@@ -25,9 +25,20 @@ import type { Archive } from "./ports.ts";
  * result handler tells an alert's result from a message's by the version.
  */
 export function alertDeliveryId(eventId: string, channel: Channel): string {
-  const hex = createHash("sha256")
-    .update(`${eventId}\n${channelKey(channel)}`)
-    .digest("hex");
+  return uuidOf(`${eventId}\n${channelKey(channel)}`);
+}
+
+/**
+ * The same id, from the key `sendAlerts` claims the alert under (`<incident>:<channel key>`, the
+ * incident being the event id): what the store records, so that the connectors' result finds it.
+ */
+export function alertDeliveryIdOfKey(key: string): string {
+  const colon = key.indexOf(":");
+  return uuidOf(`${key.slice(0, colon)}\n${key.slice(colon + 1)}`);
+}
+
+function uuidOf(text: string): string {
+  const hex = createHash("sha256").update(text).digest("hex");
   const variant = ((Number.parseInt(hex[16] as string, 16) & 0x3) | 0x8).toString(16);
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-${variant}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
