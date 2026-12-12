@@ -143,6 +143,9 @@ services:
       context: .
       dockerfile: services/api/Dockerfile
     environment:
+      # Who may say the address of a client (X-Forwarded-For): the proxies, and the MCP server for
+      # its clients. Nothing else of the private networks chooses the address a client is limited by.
+      LIBREDI_TRUSTED_FORWARDERS: proxy,proxy-tls,mcp
       LIBREDI_DATABASE_URL: postgres://libredi_api_login:${LIBREDI_API_DB_PASSWORD:?Run scripts/init-env.sh}@postgres:5432/libredi
       LIBREDI_ARCHIVE_DIR: /var/lib/libredi/archive
       LIBREDI_ADMIN_TOKEN: ${LIBREDI_ADMIN_TOKEN:-}
@@ -237,6 +240,8 @@ services:
     environment:
       # The api, reached directly on the edge network; the token of each MCP client is passed on.
       LIBREDI_API_URL: http://api:8080
+      # Who may say the address of a client (X-Forwarded-For): the proxies only.
+      LIBREDI_TRUSTED_FORWARDERS: proxy,proxy-tls
     depends_on:
       api:
         condition: service_healthy

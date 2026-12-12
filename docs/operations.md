@@ -74,7 +74,7 @@ The limits, each set in `.env` (empty: the default). A refused request gets a pr
 | `LIBREDI_PROXY_WRITE_TIMEOUT` | `3m` | Answering, including a client that reads slowly |
 | `LIBREDI_PROXY_IDLE_TIMEOUT` | `2m` | An idle keep-alive connection |
 | `LIBREDI_PROXY_API_MAX_BODY` | `50MiB` | A body for `/api` (413 beyond); `/mcp` takes 1 MiB, the console 64 KiB |
-| `LIBREDI_API_REQUESTS_PER_MINUTE` | `1200` | Requests to the api per client address, failed ones included |
+| `LIBREDI_API_REQUESTS_PER_MINUTE` | `1200` | Requests to the api per client address, failed ones included. The address is the one the proxy or the MCP server forwards (`X-Forwarded-For`), believed only from them: `LIBREDI_TRUSTED_FORWARDERS` of the api, `proxy,proxy-tls,mcp` in `compose.yaml` |
 | `LIBREDI_API_REQUESTS_PER_MINUTE_PER_TOKEN` | `1200` | Requests per API token, whichever addresses they come from |
 | `LIBREDI_API_HEADERS_TIMEOUT_MS` | `10000` | Sending the headers to the api |
 | `LIBREDI_API_REQUEST_TIMEOUT_MS` | `30000` | Sending the whole request to the api: raise with the proxy's body timeout |
@@ -572,7 +572,7 @@ start the earlier version again.
 On `main` (#329): the connectors check the certificate of every TLS endpoint (FTPS, SMTPS, IMAPS,
 HTTPS webhooks) and the host key of every SFTP server, every 12 hours. They alert 30, 7 and 1 days
 before expiry, on expiry, on an untrusted certificate and on a host key that is not the pinned one;
-the gauge `libredi_connector_certificate_days_left{endpoint}` shows the days left.
+the gauge `libredi_connector_certificate_days_left{endpoint,environment}` shows the days left.
 
 - **A partner's certificate expires**: ask the partner for the new one, and its date of change.
   Nothing to change on our side for a certificate signed by a trusted authority.

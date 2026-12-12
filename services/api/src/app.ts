@@ -63,6 +63,12 @@ export class ShutdownSignal {
 export type RouteRegistration = (scope: FastifyInstance) => void;
 
 export interface AppOptions {
+  /**
+   * Whether a peer may say the address of its client in X-Forwarded-For: the reverse proxy and the
+   * MCP server (LIBREDI_TRUSTED_FORWARDERS, see server.ts). The private networks and this host by
+   * default.
+   */
+  readonly trustForwarder?: (address: string) => boolean;
   /** Dependency checks of /readyz, by name. */
   readonly readiness?: Readonly<Record<string, ReadinessCheck>>;
   /** Pino logger options; false in tests. */
@@ -127,16 +133,13 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
     bodyLimit: limits.bodyBytes,
     genReqId: requestIdOf,
     requestIdHeader: false,
-    // The client address is the one the reverse proxy forwards: only proxies on a private network
-    // or this host are believed, so a client cannot choose the address it is limited by.
-    trustProxy: [
-      "loopback",
-      "linklocal",
-      "uniquelocal",
-      "10.0.0.0/8",
-      "172.16.0.0/12",
-      "192.168.0.0/16",
-    ],
+    // The client address is the one the reverse proxy forwards: only the forwarders of the
+    // deployment are believed (by default the private networks and this host), so a client cannot
+    // choose the address it is limited by.
+    trustProxy:
+      options.trustForwarder === undefined
+        ? ["loopback", "linklocal", "uniquelocal", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
+        : (address: string) => (options.trustForwarder as (address: string) => boolean)(address),
     serverFactory: (handler) => {
       // Check timeouts every second instead of every 30 s.
       const server = createHttpServer({ connectionsCheckingInterval: 1_000 }, handler);
