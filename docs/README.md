@@ -23,6 +23,7 @@
 | [Upgrades and migrations](upgrades.md) | Policy: versions, supported upgrade paths, how to run an upgrade, and the rules changes follow (database migrations, contracts, configuration) |
 | [Backup and restore](backup.md) | Back up and restore the database of the stack and the archive, with the checks the scripts make |
 | [Development](development.md) | Build, test and run the repository: tooling, monorepo layout, images, Compose |
+| [Starting flows](starting-flows.md) | The messages a first production needs (orders in, order responses, despatch advices and invoices out, the supplier's side, CONTRL both ways) and the reference flow to start from for each |
 | [Onboarding a partner](partner-onboarding.md) | From a partner's specification to a mapping that passes its tests, by hand or with an AI assistant, with the tools of today |
 | [Release checklist](release-checklist.md) | What a maintainer checks before and after merging a release: CI, alerts, upgrade notes, fresh installs on amd64 and arm64 |
 | [Validation errors](validation-errors.md) | The error model of the EDIFACT validator: what an issue tells you, and the catalogue of codes with what each means and what to do |

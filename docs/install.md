@@ -325,7 +325,8 @@ post environments/test/endpoints '{"name":"erp-orders","kind":"local-folder"}' |
 ```
 
 Then import the folder of the flow (its `flow.yaml`, mappings and ERP format: `examples/flows`
-has three to start from) into test with the command line, on a workstation with Node.js and a
+has seven to start from, listed in [starting flows](starting-flows.md)) into test with the
+command line, on a workstation with Node.js and a
 checkout of Libredi, through a tunnel to the machine's proxy. It creates the mappings and their
 versions, and the flow of the partner, with the endpoint its files come through and the one it
 delivers to ([partner onboarding](partner-onboarding.md), step 7):
