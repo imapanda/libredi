@@ -173,8 +173,8 @@ fixtures run as you change it. Everyone can open it: it works on a file of your 
 nothing on the server.
 
 - *Open a mapping file* (a `.mapping.yaml`) or *Open the example*, then *Download* when it is done.
-  Mappings are not stored by the API yet: a reviewed mapping is added to a flow by an
-  administrator.
+  The editor does not save to the api: the reviewed file is imported with its flow
+  (`libredi flow import`, [partner onboarding](partner-onboarding.md)).
 - **The fields**: each with its expression, its confidence (high, medium, low or not given), where
   the specification describes it, and a note. *Show only the fields with low confidence* lists
   those a person must review.
