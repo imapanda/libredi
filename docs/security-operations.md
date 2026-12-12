@@ -16,7 +16,8 @@ in a ticket.
 | Secret | Where it lives | Who holds it | Copy apart | If it is lost |
 | --- | --- | --- | --- | --- |
 | `.env` (as a whole) | The server, mode 600, owned by the user that runs the stack | The operators | Password manager: it is not in the backups | Passwords can be set again; see the keys below |
-| Sealing key of the endpoints' secrets: `LIBREDI_MASTER_KEYS` | `.env`; the api and the connectors read it | The operators | Password manager and paper | Every stored endpoint secret must be entered again |
+| Private sealing keys of the endpoints' secrets: `LIBREDI_SEAL_PRIVATE_KEYS` | `.env`; only the connectors read them | The operators | Password manager and paper | Every stored endpoint secret must be entered again |
+| Public sealing key: `LIBREDI_SEAL_PUBLIC_KEY` | `.env`; the api seals with it, the connectors check it at start-up | Not a secret | | `connectors seal-public-key` prints it again |
 | Backup private key (`libredi-backup.key`, age) | **Never on the server** | Two operators | Password manager and paper | **No backup can be restored** |
 | Backup public keys (`backup-recipients.txt`) | The server, `/etc/libredi/` | Not a secret | | Copied again from the private key |
 | Backup signing key (`backup-signing.key`, SSH) | The server, `/etc/libredi/` | The server only | Its public part beside the backup private key | Make a new one; older backups keep the old public key |
@@ -35,18 +36,18 @@ What is **not** a key to keep: the signatures of the published images and releas
 without a long-lived key (cosign keyless, from the release workflow); you check them with the
 commands of the [release checklist](release-checklist.md) and [CI/CD](ci-cd.md).
 
-The sealing key and the backup private key are the two that matter most. With the sealing key and a
-copy of the database (a dump, a backup and its key), every stored endpoint secret opens. With the
-backup private key and a backup, the whole database and archive can be read. Keep them apart from
-each other and from the backups. (#509, in review, seals the endpoints' secrets to a public key:
-the api then holds no key that opens them, and only the connectors hold the private one.)
+The private sealing keys and the backup private key are the two that matter most. With the private
+sealing keys and a copy of the database (a dump, a backup and its key), every stored endpoint secret
+opens. With the backup private key and a backup, the whole database and archive can be read. Keep
+them apart from each other and from the backups. The api holds only the public sealing key: it
+cannot open what it stores (#509).
 
 ## When to change what
 
 | What | When | How |
 | --- | --- | --- |
 | API tokens | Before they expire (90 days by default); at once when a holder leaves or a secret may have leaked | Rotation with a grace period, or revocation ([API tokens](operations.md#api-tokens)) |
-| Sealing key | Once a year; at once when someone who had `.env` leaves, or it may have leaked | New key first, restart, `rewrap-secrets`, then remove the old key ([the master key of the secrets](operations.md#the-master-key-of-the-secrets)) |
+| Sealing keys | Once a year; at once when someone who had `.env` leaves, or the private key may have leaked | New private key first, the api's public key to match, restart, `rewrap-secrets`, then remove the old key ([the sealing keys of the secrets](operations.md#the-sealing-keys-of-the-secrets)) |
 | Backup private key | When a holder leaves; once a year | Add the new public key to `backup-recipients.txt`, keep the old private key while backups made with it are kept ([backup](backup.md#the-keys)) |
 | Backup signing key | When the server is rebuilt or may be compromised | Below |
 | `CONNECTORS_API_SECRET`, database passwords | When someone who had `.env` leaves | Below (the owner's and the gateway's in the database first) |
@@ -173,17 +174,21 @@ or mail server): ask the partner to change it at once, then store the new one (*
 the endpoint, or `PUT .../endpoints/<id>/secrets/password`), or change the file or variable that
 holds it, and restart the connectors. The partner checks its own server's logs for the window.
 
-### A leaked sealing key
+### A leaked private sealing key
 
-Alone, the sealing key opens nothing. With a copy of the database (a dump, or a backup and its
-private key), it opens **every stored endpoint secret**. If both may have leaked, treat every
+Alone, the private sealing key opens nothing. With a copy of the database (a dump, or a backup and
+its private key), it opens **every stored endpoint secret**. If both may have leaked, treat every
 partner credential stored in the console as leaked:
 
 1. Change each one with its partner (above), and store the new values.
-2. Rotate the sealing key
-   ([the master key of the secrets](operations.md#the-master-key-of-the-secrets)): new key first,
-   restart, `docker compose run --rm connectors rewrap-secrets`, then remove the old key and
-   destroy every copy of it.
+2. Rotate the sealing keys
+   ([the sealing keys of the secrets](operations.md#the-sealing-keys-of-the-secrets)): a new
+   private key first in `LIBREDI_SEAL_PRIVATE_KEYS`, `LIBREDI_SEAL_PUBLIC_KEY` set to what
+   `docker compose run --rm --no-deps connectors seal-public-key` prints, restart the api and the
+   connectors, `docker compose run --rm connectors rewrap-secrets`, then remove the old private key
+   and destroy every copy of it.
+
+The public key is not a secret: a leak of it needs nothing done.
 
 Rotating the key alone is not enough: a copy taken before still opens with the old key.
 
@@ -191,7 +196,7 @@ Rotating the key alone is not enough: a copy taken before still opens with the o
 
 **The age private key**: whoever has it and a backup reads the database (configuration, messages,
 token hashes, the gateway's users) and the archive (partner files). Stored endpoint secrets stay
-sealed unless the sealing key leaked too.
+sealed unless the private sealing key leaked too.
 
 1. Make a new key pair on another machine than the server, put the new public key in
    `backup-recipients.txt` and remove the old one ([backup](backup.md#the-keys)).
