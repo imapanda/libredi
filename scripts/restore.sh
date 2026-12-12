@@ -299,14 +299,25 @@ fi
 # secrets/ that were kept apart). Restored as root, everything is given to the folder's owner, so
 # that the services, which run as that user, can read it.
 if [ -n "$config_files" ]; then
+  # What the folder held, kept beside it (readable by the caller only: it holds the secrets too).
+  before=""
+  if [ -n "$(find "$config" -mindepth 1 -print -quit)" ]; then
+    before="$config.before-restore-$(date -u +%Y%m%dT%H%M%SZ).tar"
+    tar -C "$config" -cf "$before" . || echo "keeping the configuration as it was" >>"$work/failed"
+    check_failed "the databases are restored, the configuration is as it was"
+  fi
+  # The folder keeps its own owner and mode: copying the staging folder's "." would give it theirs.
+  root_owner=$(stat -c '%u:%g' "$config")
+  root_mode=$(stat -c '%a' "$config")
   # With the modes of the backup (a file of secrets/ stays 600, a flow 644).
   cp -R -p "$work/config/." "$config/" || echo "copying the configuration" >>"$work/failed"
   if [ "$(id -u)" = 0 ]; then
-    owner=$(stat -c '%u:%g' "$config")
+    chown "$root_owner" "$config" || echo "giving $config back to $root_owner" >>"$work/failed"
     (cd "$work/config" && find . -mindepth 1) | while read -r path; do
-      chown -h "$owner" "$config/$path" || echo "giving $path to $owner" >>"$work/failed"
+      chown -h "$root_owner" "$config/$path" || echo "giving $path to $root_owner" >>"$work/failed"
     done
   fi
+  chmod "$root_mode" "$config" || echo "giving $config back its mode" >>"$work/failed"
   check_failed "the databases are restored, the configuration may be incomplete: run again"
 fi
 
@@ -335,4 +346,14 @@ if [ -n "$archive" ]; then
   check_failed "the database is restored, the archive is not complete: fix the cause and run again"
 fi
 
+# The secret files that the endpoints name, which a backup does not hold by default: put them back.
+if [ -n "$config_files" ] && [ -f "$config/connectors/connectors.json" ]; then
+  missing=$(grep -o '"/etc/libredi/secrets/[^"]*"' "$config/connectors/connectors.json" | tr -d '"' |
+    sed 's|^/etc/libredi/secrets/||' | sort -u | while read -r name; do
+      [ -e "$config/secrets/$name" ] || printf '%s ' "$name"
+    done)
+  [ -z "$missing" ] ||
+    echo "restore: connectors.json names secret files that are not in $config/secrets: $missing- put them back from where you keep them, or the connectors will not start" >&2
+fi
+[ -z "${before:-}" ] || echo "The configuration as it was before is in $before"
 echo "Restored the database$([ -n "$sftpgo" ] && echo ", the SFTP gateway's $sftpgo")$([ -n "$config_files" ] && echo ", $config_files files of the configuration") and $restored archive objects from $backup"

@@ -67,18 +67,37 @@ duration() {
   fi
 }
 
+# Whether the receiver `heartbeat` of an alertmanager.yml has an integration: a `*_configs` key with
+# a list item under it, or a flow list that is not empty. A heuristic on the shapes of YAML that
+# the example and its edits take (quoted names, comments), not a YAML parser.
+heartbeat_configured() {
+  awk '
+    /^[[:space:]]*-[[:space:]]*name:[[:space:]]*["'"'"']?heartbeat["'"'"']?[[:space:]]*(#.*)?$/ { inside = 1; next }
+    inside && (/^[[:space:]]*-[[:space:]]*name:/ || /^[a-z]/) { inside = 0 }
+    inside && /^[[:space:]]*[a-z_]+_configs:[[:space:]]*\[[[:space:]]*[^][:space:]]/ { found = 1 }
+    inside && /^[[:space:]]*[a-z_]+_configs:[[:space:]]*(#.*)?$/ { pending = 1; next }
+    inside && pending && /^[[:space:]]*#/ { next }
+    inside && pending && /^[[:space:]]*-[[:space:]]/ { found = 1 }
+    inside && pending && /^[[:space:]]*[a-z_]+:/ && !/^[[:space:]]*-/ { pending = 0 }
+    END { exit !found }
+  ' "$1"
+}
+
 command -v docker >/dev/null 2>&1 || { echo "check-stack: docker is needed" >&2; exit 2; }
+# Every call to Docker or PostgreSQL has a time limit: a wedged database must not hang cron.
+limit=${CHECK_STACK_TIMEOUT:-20}
+compose() { timeout "$limit" docker compose "$@"; }
 
 # 1. The containers: each service of the stack runs and is healthy; the one-shot migrate exited 0.
 section "Services"
-services=$(docker compose config --services 2>/dev/null) || {
+services=$(compose config --services 2>/dev/null) || {
   problem "docker compose cannot read the stack of $repo (its .env, COMPOSE_FILE)"
   services=""
 }
 checked=$services
 [ -z "$only" ] || checked=$only
 # One line per container: service|state|health|exit code (health is empty without a health check).
-states=$(docker compose ps --all --format '{{.Service}}|{{.State}}|{{.Health}}|{{.ExitCode}}' 2>/dev/null || true)
+states=$(compose ps --all --format '{{.Service}}|{{.State}}|{{.Health}}|{{.ExitCode}}' 2>/dev/null || true)
 for service in $checked; do
   line=$(printf '%s\n' "$states" | awk -F'|' -v s="$service" '$1 == s' | head -n 1)
   replicas=$(printf '%s\n' "$states" | awk -F'|' -v s="$service" '$1 == s' | grep -c . || true)
@@ -107,12 +126,14 @@ done
 
 # 2. PostgreSQL, through the stack's own container, as its superuser.
 section "Database"
+# A query, on its argument or, without one, on its input (for \gexec).
 psql() {
-  docker compose exec -T postgres psql --username=libredi --dbname=libredi --set=ON_ERROR_STOP=1 \
-    --quiet --tuples-only --no-align --field-separator=' ' --command="$1" 2>/dev/null
+  if [ $# -gt 0 ]; then set -- --command="$1"; fi
+  compose exec -T postgres psql --username=libredi --dbname=libredi --set=ON_ERROR_STOP=1 \
+    --quiet --tuples-only --no-align --field-separator=' ' "$@" 2>/dev/null
 }
 database=""
-if docker compose exec -T postgres pg_isready --username=libredi --dbname=libredi >/dev/null 2>&1; then
+if compose exec -T postgres pg_isready --username=libredi --dbname=libredi >/dev/null 2>&1; then
   database=1
   migration=$(psql "SELECT coalesce(max(version)::text, 'none') FROM libredi_migrations.applied" || echo "")
   if [ -n "$migration" ] && [ "$migration" != none ]; then
@@ -121,15 +142,19 @@ if docker compose exec -T postgres pg_isready --username=libredi --dbname=libred
     problem "PostgreSQL answers, but no migration was applied: docker compose logs migrate"
   fi
 else
-  problem "PostgreSQL does not answer: docker compose logs postgres"
+  problem "PostgreSQL does not answer within ${limit} s: docker compose logs postgres"
 fi
 
 if [ -n "$database" ]; then
-  # 3. The queues: a job that waits more than 10 minutes, and dead letters, which wait for a person.
+  # 3. The queues: a job that can be taken and has waited more than 10 minutes (one that waits for
+  # its retry is not counted), and dead letters, which wait for a person.
   section "Queues"
-  if queues=$(psql "SELECT queue_name, queue_length, coalesce(oldest_msg_age_sec, 0) FROM pgmq.metrics_all() ORDER BY queue_name"); then
+  if queues=$(psql <<'SQL'
+SELECT format('SELECT %L, count(*), count(*) FILTER (WHERE vt <= clock_timestamp()), coalesce(extract(epoch FROM clock_timestamp() - min(enqueued_at) FILTER (WHERE vt <= clock_timestamp())), 0)::bigint FROM pgmq.%I', queue_name, 'q_' || queue_name) FROM pgmq.meta ORDER BY queue_name \gexec
+SQL
+  ); then
     stuck=0
-    while read -r queue length age; do
+    while read -r queue length ready age; do
       [ -n "$queue" ] || continue
       case "$queue" in
         *_dlq)
@@ -139,8 +164,8 @@ if [ -n "$database" ]; then
           fi
           ;;
         *)
-          if [ "$length" -gt 0 ] && [ "$age" -gt 600 ]; then
-            problem "$queue: $length jobs, the oldest waiting for $(duration "$age"): is its consumer running?"
+          if [ "$ready" -gt 0 ] && [ "$age" -gt 600 ]; then
+            problem "$queue: $ready jobs ready, the oldest waiting for $(duration "$age"): is its consumer running?"
             stuck=1
           fi
           ;;
@@ -150,7 +175,7 @@ $queues
 EOF
     [ "$stuck" = 1 ] || ok "every queue is drained, and no dead letter waits"
   else
-    problem "cannot read the queues (pgmq.metrics_all)"
+    problem "cannot read the queues (pgmq), or no answer within ${limit} s"
   fi
 
   # 4. The messages that need a person, by environment.
@@ -175,7 +200,7 @@ $figures
 EOF
     [ -n "$figures" ] || note "no environment yet"
   else
-    problem "cannot read the messages (api.messages)"
+    problem "cannot read the messages (api.messages), or no answer within ${limit} s"
   fi
 
   # 5. The scheduler of the worker, which sends the alert sweeps: a schedule long past due means
@@ -191,7 +216,7 @@ EOF
       ok "every schedule runs on time (the alert sweeps among them)"
     fi
   else
-    problem "cannot read the schedules (worker.schedules)"
+    problem "cannot read the schedules (worker.schedules), or no answer within ${limit} s"
   fi
 fi
 
@@ -204,17 +229,15 @@ if printf '%s\n' "$services" | grep -qx alertmanager; then
   if [ ! -r "$receivers" ]; then
     note "cannot read $receivers: its receivers are not checked"
   else
-    if grep -q 'example\.com' "$receivers"; then
+    # Not the comments: the example's own say example.com.
+    if grep -v '^[[:space:]]*#' "$receivers" | grep -q 'example\.com'; then
       problem "$receivers still sends to example.com: no alert reaches you (docs/monitoring.md#receivers)"
     fi
-    if ! awk '/^[[:space:]]*- name:[[:space:]]*heartbeat[[:space:]]*$/ { in_heartbeat = 1; next }
-        in_heartbeat && (/^[[:space:]]*- name:/ || /^[a-z]/) { in_heartbeat = 0 }
-        in_heartbeat && /^[[:space:]]*[a-z_]+_configs:/ { found = 1 }
-        END { exit !found }' "$receivers"; then
+    if ! heartbeat_configured "$receivers"; then
       problem "the heartbeat receiver of $receivers is empty: nothing outside notices when this machine stops"
     fi
   fi
-  if firing=$(docker compose exec -T alertmanager amtool alert query --alertmanager.url=http://127.0.0.1:9093 \
+  if firing=$(compose exec -T alertmanager amtool alert query --alertmanager.url=http://127.0.0.1:9093 \
     --output=simple 2>/dev/null); then
     firing=$(printf '%s\n' "$firing" | sed 1d | grep -v -e '^[[:space:]]*$' -e LibrediWatchdog || true)
     if [ -n "$firing" ]; then

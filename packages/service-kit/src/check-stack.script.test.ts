@@ -26,11 +26,12 @@ writeFileSync(
 case "$*" in
   "compose config --services") printf '%s\\n' $STUB_SERVICES ;;
   "compose ps --all --format"*) printf '%s\\n' "$STUB_PS" ;;
-  *"pg_isready"*) [ -z "\${STUB_DB_DOWN:-}" ] ;;
+  *"pg_isready"*) [ -z "\${STUB_HANG:-}" ] || sleep 5; [ -z "\${STUB_DB_DOWN:-}" ] ;;
   *"libredi_migrations.applied"*) echo "\${STUB_MIGRATION:-0017}" ;;
-  *"pgmq.metrics_all"*) printf '%s\\n' "$STUB_QUEUES" ;;
   *"api.environments"*) printf '%s\\n' "$STUB_MESSAGES" ;;
   *"worker.schedules"*) printf '%s' "\${STUB_LATE:-}" ;;
+  # The queues: the query comes on the input (\\gexec), not as --command.
+  *"psql"*) grep -q 'pgmq.meta' && printf '%s\\n' "$STUB_QUEUES" ;;
   *"amtool alert query"*) printf '%s\\n' "Alertname Starts At Summary" "\${STUB_FIRING:-}" ;;
   *) echo "unexpected: docker $*" >&2; exit 9 ;;
 esac
@@ -47,7 +48,8 @@ const HEALTHY: Record<string, string> = {
     "worker|running|healthy|0",
     "worker|running|healthy|0",
   ].join("\n"),
-  STUB_QUEUES: "messages 0 0\nmessages_dlq 0 0\nworker_events 2 3",
+  // queue, jobs, jobs ready, age of the oldest ready job
+  STUB_QUEUES: "messages 0 0 0\nmessages_dlq 0 0 0\nworker_events 2 2 3",
   STUB_MESSAGES: "production 0 0\ntest 0 0",
 };
 
@@ -93,7 +95,8 @@ describe("scripts/check-stack.sh", () => {
         "worker|running|healthy|0",
         "worker|restarting||1",
       ].join("\n"),
-      STUB_QUEUES: "messages 40 1200\nmessages_dlq 3 50000\nworker_events 0 0",
+      // worker_events: five jobs, none ready (they wait for their retry): not a problem.
+      STUB_QUEUES: "messages 40 40 1200\nmessages_dlq 3 3 50000\nworker_events 5 0 0",
       STUB_MESSAGES: "production 2 1\ntest 0 0",
       STUB_LATE: "alerts-production 900\n",
       BACKUP_AT: String(Math.floor(Date.now() / 1000) - 3 * 86400),
@@ -104,7 +107,7 @@ describe("scripts/check-stack.sh", () => {
       "  PROBLEM  migrate: exited (exit 1): docker compose logs migrate",
       "  PROBLEM  api: 1 of 1 replicas not healthy (running, unhealthy): docker compose logs api",
       "  PROBLEM  worker: 1 of 2 replicas not healthy (restarting): docker compose logs worker",
-      "  PROBLEM  messages: 40 jobs, the oldest waiting for 20 min: is its consumer running?",
+      "  PROBLEM  messages: 40 jobs ready, the oldest waiting for 20 min: is its consumer running?",
       "  PROBLEM  messages_dlq: 3 dead letters wait for a person (docs/operations.md#the-dead-letter-queue)",
       "  PROBLEM  production: 2 failed messages wait for a person (the console, Messages, failed)",
       "  PROBLEM  production: 1 messages stuck in a step for more than an hour",
@@ -124,7 +127,9 @@ describe("scripts/check-stack.sh", () => {
       "PROBLEM  postgres: 1 of 1 replicas not healthy (exited): docker compose logs postgres",
     );
     expect(run.out).toContain("PROBLEM  worker: not started: docker compose up --detach --wait");
-    expect(run.out).toContain("PROBLEM  PostgreSQL does not answer: docker compose logs postgres");
+    expect(run.out).toContain(
+      "PROBLEM  PostgreSQL does not answer within 20 s: docker compose logs postgres",
+    );
     expect(run.out).not.toContain("queue");
   });
 
@@ -192,6 +197,12 @@ describe("scripts/check-stack.sh", () => {
     // The worker is not checked; a backup time written as 1.7e+09 is not one.
     expect(run.out).not.toContain("worker");
     expect(run.out).toContain("PROBLEM  no backup is known");
+    expect(run.status).toBe(1);
+  });
+
+  it("gives up on a database that does not answer in time, instead of hanging", () => {
+    const run = check(["--quiet"], { STUB_HANG: "1", CHECK_STACK_TIMEOUT: "1" });
+    expect(run.out).toContain("PROBLEM  PostgreSQL does not answer within 1 s");
     expect(run.status).toBe(1);
   });
 

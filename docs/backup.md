@@ -157,8 +157,13 @@ docker compose up --wait
 5. **The configuration folder** gets back the files of the backup, with their modes, which
    replace those of the folder; the others (the `secrets/` you put back, a flow added since) are
    left. Restored as root, the files it wrote are given to the owner of the folder, `LIBREDI_UID`,
-   whom the services run as. A folder that holds symbolic links is refused, as are `/` and the
-   folder of Libredi. `--config` names another folder, `--no-config` leaves it as it is.
+   whom the services run as; the folder keeps its own owner and mode. What it held before is kept
+   beside it, in `config.before-restore-<date>.tar` (mode 600: it holds the secrets too; remove it
+   once the restore is checked). The script says which secret files `connectors.json` names that
+   are not in `secrets/`: put them back, or the connectors do not start. A folder that holds
+   symbolic links is refused, as are `/` and the folder of Libredi. `--config` names another
+   folder, `--no-config` leaves it as it is. Run as root, the age key (`--identity`) must be
+   readable by root: the container that decrypts has no capability to read another user's file.
 6. **The archive gets back the objects it lacks**, and the ones whose bytes no longer match their
    name, each written under a temporary name and then renamed. The others are left alone: an
    object never changes. If one cannot be written, the script says so and fails: run it again once
