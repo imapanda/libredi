@@ -640,19 +640,28 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
   });
 
   describe("PgEndpointDirectory", () => {
-    it("gives the partner of an endpoint by name or id, null for the ERP's, and nothing for an unknown or disabled one", async () => {
+    it("gives the partner and the kind of an endpoint by name or id, null for the ERP's partner, and nothing for an unknown or disabled one", async () => {
       const endpoints = new PgEndpointDirectory(api);
       const idOf = async (name: string) =>
         String(
           (await owner.query("SELECT id FROM api.endpoints WHERE name = $1", [name])).rows[0].id,
         );
       const id = await idOf("partner-drop");
-      expect(await endpoints.endpoint("test", "partner-drop")).toEqual({ id, partnerId: partner });
+      expect(await endpoints.endpoint("test", "partner-drop")).toEqual({
+        id,
+        partnerId: partner,
+        kind: "local-folder",
+      });
       expect(await endpoints.endpoint("test", "erp-despatch")).toEqual({
         id: await idOf("erp-despatch"),
         partnerId: null,
+        kind: "local-folder",
       });
-      expect(await endpoints.endpoint("test", id)).toEqual({ id, partnerId: partner });
+      expect(await endpoints.endpoint("test", id)).toEqual({
+        id,
+        partnerId: partner,
+        kind: "local-folder",
+      });
       expect(await endpoints.endpoint("test", "nowhere")).toBeUndefined();
       expect(await endpoints.endpoint("other", "partner-drop")).toBeUndefined();
       await owner.query("UPDATE api.endpoints SET enabled = false WHERE name = 'erp-despatch'");
