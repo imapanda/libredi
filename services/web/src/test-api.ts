@@ -104,6 +104,7 @@ export function fakeApi() {
       createdAt: "2026-11-01T10:00:00.000Z",
       expiresAt: null,
       revokedAt: null,
+      retiresAt: null,
     });
     return `libredi_${id}_${"s".repeat(43)}`;
   };

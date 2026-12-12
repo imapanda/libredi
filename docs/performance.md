@@ -16,7 +16,7 @@ at a time, and the whole chain on the Compose stack
 | Objective | Target | How it is measured | Threshold in the CI |
 | --- | --- | --- | --- |
 | Translator throughput | At least 500 typical orders per second per core. A typical order is the 100-line order (about 10 KB) on which [ADR 4](adr/0004-language-per-service.md) sized it; 20 lines, 80 lines and the 50 KB message of the rewrite trigger are reported too | CPU of one order, each on its own, with its 95th percentile: `bench/per-message.ts` for reading and validating, and the mapping runner's own benchmark (`packages/mapping/bench`, 90 % of the cost), added up as in [ADR 11](adr/0011-translator-language-checkpoint.md) | **Not met today: 345 orders of 100 lines per second per core** (1,430 for 20 lines), see [the mapping](#the-mapping-runner). **Enforced against regressions for the engine:** no fall of more than 20 % in the throughput of the tokenizer, splitter, parser, validator, validator with a registry and serializer against `main` (the gate below); there is no absolute check of the 500. **In the chain** the translator was not measured alone: the whole stack delivered at most 56 orders per second for 0.4 to 0.7 core of translator on average (5 to 6 % of a core since the cache of compiled mappings of #330), see [End to end](#end-to-end-on-the-compose-stack). **Not yet for the mapping:** the same 20 % against `main` on `packages/mapping/bench`, to be added to the gate when the `translator` calls the runner |
-| End-to-end latency | 95 % of messages delivered within 5 s of receipt at nominal load | Time between `received_at` of a message and its `delivered` transition, from the timestamps of the message lifecycle, by `e2e/measure.sh` on the Compose stack (by hand, with `E2E_MEASURE`, or in the manual run of the E2E workflow); a file waiting in the partner's folder for the next poll is not counted | **Met at a steady 20 orders per second, measured, not enforced:** 2.6 s at the 95th percentile with one worker, 2.1 s with three. A burst of 300 orders at once is not nominal load: 8.5 s with one worker, 3.8 s with three, 1.1 s with five. No job fails above 5 s yet; to add once the worker's design is settled |
+| End-to-end latency | 95 % of messages delivered within 5 s of receipt at nominal load | Time between `received_at` of a message and its `delivered` transition, from the timestamps of the message lifecycle, by `e2e/measure.sh` on the Compose stack (by hand, with `E2E_MEASURE`, or in the manual run of the E2E workflow); a file waiting in the partner's folder for the next poll is not counted | **Met at a steady 20 orders per second, measured, not enforced:** 0.65 s at the 95th percentile for 10 minutes and 12,000 orders with one worker on `main` (2026-12-11, [below](#a-day-of-production-on-one-machine-2026-12-11)); 2.6 s with one worker and 2.1 s with three on the integration branch of 2026-12-01. A burst of 300 orders at once is not nominal load: 8.5 s with one worker, 3.8 s with three, 1.1 s with five. No job fails above 5 s yet; to add once the worker's design is settled |
 | Memory per idle replica | 150 MiB for a TypeScript service, 50 MiB for a Go service | Resident memory of the container, read with `docker stats --no-stream` 30 s after it reports healthy, in `scripts/smoke-image.sh`; in the chain, `docker stats` at rest and every 2 s under load | **Met in the chain, not enforced:** api 87 to 101 MiB, worker 39 to 46, translator 47 at start and 109 after load since #330 (155 to 290 before it), connectors 9 to 13, SFTPGo 23 to 25 (see [Memory](#memory)). The smoke test checks health, user and shutdown, not memory; when added: fail above 150 MiB (TypeScript) or 50 MiB (Go) |
 | Cost per 1,000 messages | Tracked for the hosted offer | Cost of the machines of a load test, divided by the messages it handled (a figure of the load test, in the report of the milestone) | None: it is a figure to follow, not a limit. **Roughly 25 to 31 CPU-seconds per 1,000 orders** for the whole stack on the Compose stack, under one euro cent of compute at a typical price per vCPU-hour; storage, disk and network are not counted |
 | Memory on large interchanges | Bounded, whatever the size of the file (ADR 4) | Heap and buffers while parsing an interchange of 10 MB and of 100 MB: `bench/run.ts`, and `bench/gate.ts` for the exact bound | **Enforced:** the bytes the parser needs for one message (`parse.workingBytes`) and the memory of the whole tree (`parseInterchanges.retainedBytes`) may not grow by more than 25 % against `main` |
@@ -188,24 +188,89 @@ others ended `CONFLICT` (the fixed file name above) or, once, `OUT_OF_MEMORY` (#
 | Per-service benchmarks in CI with regression thresholds | the engine, in the gate above | **Partly**: not yet for the mapping runner, the translator, the api or the worker |
 | PostgreSQL and pgmq load test with the real number of writes per message | 29 rows, 13.6 transactions, 13 KiB of WAL per order | **Done** for one flow, in a burst and at a steady rate |
 
+### A day of production on one machine (2026-12-11)
+
+Measured again on `main` (`0b8ab2d`) for the production of v1.0, one Linux machine with Docker
+Compose, with the merged worker, which takes four jobs at a time (`LIBREDI_WORKER_CONCURRENCY`) and
+one queue job per order. Same shared development host (16 vCPU, 61 GiB), same flow and fictitious
+orders of 793 bytes, with `e2e/measure.sh`, which now also reports the growth of the database and
+of the archive, HOT updates, dead rows and autovacuum.
+
+**The volume.** ADR 10 sets no daily figure; this page reasons with 100,000 orders a day, 1.2 a
+second on average. A steady **20 orders a second for 10 minutes, 12,000 orders**, is seventeen times
+that average: the busiest hour of such a day, held. Then a burst of 3,000 orders at once, to find
+the ceiling.
+
+| | Steady 20/s, 10 min, 1 worker | Burst of 3,000, 1 worker | Burst of 3,000, 3 workers |
+| --- | --- | --- | --- |
+| Delivered | 12,000 of 12,000 | 3,000 of 3,000 | 3,000 of 3,000 |
+| Throughput | 20.0 orders/s, the pace of the arrivals | 29.3 orders/s | 21.1 orders/s |
+| Arrivals (first to last received) | 600.6 s | 101.3 s | 142.0 s |
+| Latency p50 / p95 / highest | 0.40 / **0.65** / 0.96 s | 0.89 / 1.46 / 1.80 s | 0.42 / 0.63 / 0.81 s |
+| Jobs waiting, at most: `messages`, `connectors_deliver` | 22, 37 | 94, 45 | 5, 35 |
+| Mean (highest) CPU: worker, PostgreSQL, translator, api | 28 (83), 19 (47), 10 (34), 4 (28) % | 34 (100), 23 (63), 13 (53), 8 (34) % | 11 to 13 each, 20 (77), 9 (33), 6 (30) % |
+| Highest memory: worker, translator, api, PostgreSQL | 109, 168, 139, 139 MiB | 62, 124, 122, 109 MiB | 47 to 93, 147, 145, 184 MiB |
+
+**PostgreSQL per order**, the same in the three runs: **27 rows, 11 to 13.5 transactions, 11 to
+12 KiB of WAL, and 3 to 4 KiB more database** (tables and indexes). The merged worker writes fewer
+rows than the integration branch measured above (29 rows, 13.6 transactions): one queue job per
+order instead of three. **98 % of the updates of `api.messages` are HOT** (92 to 96 % in the
+bursts), and those of `api.documents` and `api.output_files` 94 to 100 %: no index is touched when a
+state moves. Autovacuum keeps up: 2 to 10 runs per busy table during a run, the queue tables
+(`pgmq.q_*`) under about 2,000 dead rows each and under 600 kB, `api.messages` under 1,700 dead rows.
+
+**What sets the pace: the intake of the folder, as far as these runs show.** In both bursts the
+throughput follows the arrivals (29.3 orders a second for 29.6 received, 21.1 for 21.1): the
+orders are received one file after the other (read, archived, handed to the api's intake), and with
+three workers the `messages` queue never holds more than five jobs. That pace is not a fixed limit
+of the connectors, whose CPU stays at 3 to 6 %: it fell from 30 to 21 files a second when three
+workers took the jobs, which points to contention on the api and PostgreSQL (77 % of a core at its
+peak with three workers) behind a sequential intake. One worker, four jobs at a time, kept up with
+30 orders a second at 1.5 s p95, but at its limit: a full core at its peaks and 94 jobs waiting.
+To go further: an intake that hands several files over at once (or the endpoints split over
+several connectors), then more worker replicas, then PostgreSQL, measured again at each step.
+
+**What limits the machine: the files of the archive, before the disk.** Each order leaves 4
+archive objects (the file received, the tree of its message, the result of the mapping, and the
+CSV) of a few hundred bytes to a few KiB each, so each takes a block of 4 KiB and an inode, and its
+folders (`objects/<2 hex>/<2 hex>/`) one more of each until the 65,536 of them exist: the archive
+grew by **28 to 31 KiB per order** in the bursts, and about 16 KiB once its folders exist (4 blocks
+of 4 KiB: computed, not measured). At 100,000 orders a day:
+
+| | Per day | Per month |
+| --- | --- | --- |
+| Database (tables and indexes) | about 0.33 GiB | about 10 GiB |
+| WAL written (recycled, but it is what backups and a replica would carry) | about 1.1 GiB | |
+| Archive, space | about 1.5 GiB | about 46 GiB |
+| Archive, files (inodes) | about 400,000 | about 12 million |
+
+An ext4 file system keeps one inode per 16 KiB by default, 13 million on 200 GiB: **the archive
+runs out of files in about a month while three quarters of its space is free.** For small orders,
+make the archive's file system with more inodes (`mkfs.ext4 -i 4096`), use XFS (which allocates
+them as it goes), or keep the archive in S3 (`@libredi/archive`). `scripts/check-storage.sh`
+measures both, and `LibrediStorageOutOfFiles` alerts at 80 % of the files
+([operations](operations.md#storage)). Larger orders (a typical one is about 10 KB) take more space
+and the same number of files. Nothing is purged yet
+([#456](https://github.com/imapanda/libredi/issues/456)).
+
 ### What is not measured yet
 
-- A steady rate for minutes, and above 20 orders a second: the steady run lasts 30 seconds.
-- Several jobs at a time per worker, and a poller that hands several files over at once: the two
-  limits found.
+- A steady rate above 20 orders a second for minutes, and for hours (autovacuum of a large
+  `api.messages`).
+- A poller that hands several files over at once: the limit found on 2026-12-11.
 - The translator alone, per core, and several translator replicas.
 - Reception over SFTP under load (the load here goes through a polled folder), and the outbound flows.
-- HOT updates, autovacuum and `pg_stat_statements` (not loaded in the image of `infra/postgres`).
+- `pg_stat_statements` (not loaded in the image of `infra/postgres`).
 - The cost for the hosted offer beyond CPU: storage, disk and network.
-- The worker that was measured is that of the integration branch, not merged yet
-  ([#319](https://github.com/imapanda/libredi/pull/319)). Its design is still moving, which changes
-  the latency and the writes above: measure again once it is merged.
+- Orders of a typical size (about 10 KB, 100 lines): the fixture is 793 bytes, which sets the
+  space of the archive, not its number of files.
 
 To measure again:
 
 ```bash
 E2E_MEASURE=300 E2E_WORKERS="1 3 5" scripts/e2e-compose.sh                 # a burst of 300 orders
 E2E_MEASURE=600 E2E_RATE=20 E2E_WORKERS="1 3" scripts/e2e-compose.sh       # 20 orders a second
+E2E_MEASURE=12000 E2E_RATE=20 E2E_WORKERS=1 scripts/e2e-compose.sh         # the busiest hour, 10 min
 E2E_CHAOS=500 E2E_CHAOS_RUNS=2 scripts/e2e-compose.sh                      # replicas killed
 ```
 

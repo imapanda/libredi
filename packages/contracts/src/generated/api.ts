@@ -21,6 +21,7 @@ export type EndpointKind =
 export type AuditAction =
   | "token.create"
   | "token.revoke"
+  | "token.rotate"
   | "partner.create"
   | "partner.update"
   | "endpoint.create"
@@ -39,6 +40,7 @@ export type AuditAction =
   | "sample.validate"
   | "mcp.call"
   | "message.replay"
+  | "message.receive"
   | "alert.acknowledge";
 /**
  * How the action came: the console or the MCP server (which say so in a `Libredi-Client`
@@ -261,6 +263,8 @@ export interface Components {
     ApiToken: ApiToken;
     ApiTokenList: ApiTokenList;
     NewApiToken: NewApiToken;
+    TokenRotation: TokenRotation;
+    RotatedApiToken: RotatedApiToken;
     CreatedApiToken: CreatedApiToken;
     Environment: Environment;
     EnvironmentList: EnvironmentList;
@@ -374,7 +378,16 @@ export interface ApiToken {
    * When the token stops working. Tokens created through the API always have one.
    */
   expiresAt: string | null;
+  /**
+   * When the token was revoked; null while it works.
+   */
   revokedAt: string | null;
+  /**
+   * For a token replaced by a rotation, when it stops working (it works until then); null
+   * otherwise.
+   *
+   */
+  retiresAt: string | null;
 }
 export interface ApiTokenList {
   items: ApiToken[];
@@ -395,6 +408,24 @@ export interface NewApiToken {
    * @maxItems 2
    */
   environments?: ["test" | "production"] | ["test" | "production", "test" | "production"];
+}
+export interface TokenRotation {
+  /**
+   * How long the old token keeps working; 24 by default.
+   */
+  graceHours?: number;
+  /**
+   * The lifetime of the new token; 90 days by default.
+   */
+  expiresInDays?: number;
+}
+export interface RotatedApiToken {
+  token: ApiToken;
+  /**
+   * The full new token, to send as a bearer token. Shown once.
+   */
+  secret: string;
+  retiring: ApiToken;
 }
 export interface CreatedApiToken {
   token: ApiToken;

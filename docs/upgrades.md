@@ -112,6 +112,24 @@ by the version before and after it ([contracts](../contracts/README.md)):
   variable is missing; it is added to `.env.example`.
 - A removed or renamed setting is still read, with a warning, for one minor version.
 
+### Flows from files to the database (#452)
+
+Until v1.0.0-rc.1, the worker read flow folders (`LIBREDI_FLOWS_DIR`, `config/flows`, with
+`LIBREDI_FLOW_FOLDERS` naming each flow's folder). It now runs the flows the api stores, and
+ignores those variables with a warning at start. Before upgrading, import each folder into its
+test environment, with its endpoints, then promote it, as [partner onboarding](partner-onboarding.md)
+says:
+
+```bash
+LIBREDI_API_TOKEN=$ADMIN_TOKEN pnpm --filter @libredi/cli libredi flow import \
+  "$PWD/config/flows/orders-to-csv/flow.yaml" --api http://127.0.0.1:8080/api \
+  --partner 'Sample Retail' --destination erp-orders
+```
+
+The `endpoint` of a folder's `deliver.yaml` is `--destination`, and its
+`acknowledgements.endpoint` is `--acknowledgements`. Then remove the two variables from `.env` and
+the `flows` folder of the configuration.
+
 ### PostgreSQL itself
 
 A new major version of PostgreSQL in `infra/postgres` cannot read the data folder of the previous
