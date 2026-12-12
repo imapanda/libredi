@@ -39,7 +39,7 @@ claude mcp add --transport http libredi https://edi.example.com/mcp/ \
 | Tool | Arguments | Gives |
 | --- | --- | --- |
 | `list_messages` | `environment`, and optionally `state`, `partnerId`, `text` (in the file name or id), `limit` (1–100, 50 by default), `cursor` | The messages, newest first, a page at a time: id, direction, state, partner, endpoint, file name, size, reception time. The answer says the `cursor` of the next page. |
-| `get_message` | `id` | What the api records of one message, including the original it duplicates. The plain-language errors of the worker are not served by the api yet. |
+| `get_message` | `id` | What the api records of one message, including the original it duplicates or replays; why it failed (code, message, how many problems, without the issues, which quote the file); `processedWith`, the flow and the mapping versions that mapped it; `replayedWith`, the versions a replay was given; and its replays. |
 | `list_partners` | `environment` | The partners of the environment and their identifiers (GLN, SIRET, EDIFACT identifiers and qualifiers). Each environment has its own partners. |
 | `list_flows` | `environment` | The flows: partner, direction, message, endpoints, validation, acknowledgement and the mapping versions they run. |
 | `message_statistics` | `environment` | The most recent 1,000 messages counted by state, direction and partner, with the oldest and newest reception times. |

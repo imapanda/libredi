@@ -341,6 +341,9 @@ importers:
 
   packages/cli:
     dependencies:
+      '@libredi/api-client':
+        specifier: workspace:*
+        version: link:../api-client
       '@libredi/edifact':
         specifier: workspace:*
         version: link:../edifact

@@ -24,7 +24,9 @@ on:
       - ".github/workflows/images.yml"
       - ".github/scripts/build-image.sh"
       - ".github/scripts/image-tags.sh"
+      - ".github/scripts/publish-image.sh"
       - ".github/scripts/test-image-tags.sh"
+      - ".github/scripts/test-publish-image.sh"
       - ".dockerignore"
       - "infra/caddy/**"
       - "infra/postgres/**"
@@ -86,7 +88,7 @@ jobs:
         run: .github/scripts/build-image.sh "$IMAGE" test "$ARCH"
 
   tags:
-    name: Image tags
+    name: Image scripts
     if: github.event_name != 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -97,6 +99,7 @@ jobs:
         with:
           persist-credentials: false
       - run: .github/scripts/test-image-tags.sh
+      - run: .github/scripts/test-publish-image.sh
 
   # --- Publish: main and release tags --------------------------------------------------------------
 
