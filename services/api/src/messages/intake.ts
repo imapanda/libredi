@@ -24,6 +24,7 @@ import {
   type MessageRepository,
   ReplayRefused,
   type ReplayVersion,
+  type StateCount,
   type StoredMessage,
 } from "./repository.ts";
 
@@ -97,6 +98,14 @@ export interface ReplayPolicy {
   isProduction(environment: string): boolean;
   /** The version as the configuration has it, or undefined when there is none. */
   version(mappingId: string, version: number): Promise<ReplayVersion | undefined>;
+  /** The mapping versions a flow runs now, in order, or undefined when there is no such flow. */
+  flowMappings(environment: string, flowId: string): Promise<readonly FlowStep[] | undefined>;
+}
+
+/** A mapping version to run, as a replay names it. */
+export interface FlowStep {
+  readonly mappingId: string;
+  readonly version: number;
 }
 
 /** The same idempotency key was sent with other bytes: a caller bug, never silently accepted. */
@@ -377,6 +386,47 @@ export class IntakeService {
   }
 
   /**
+   * The replay an Idempotency-Key already made of this message, if any: a retry gets it back even
+   * when the versions it would resolve to have changed since.
+   */
+  async earlierReplay(
+    environment: string,
+    messageId: string,
+    idempotencyKey: string | undefined,
+  ): Promise<StoredMessage | undefined> {
+    if (idempotencyKey === undefined) return undefined;
+    const earlier = await this.#messages.findByIdempotencyKey(environment, idempotencyKey);
+    return earlier?.replayOf === messageId ? earlier : undefined;
+  }
+
+  /**
+   * The mapping versions the flow of a message runs now: what "send it back" replays with, when
+   * the person does not choose. Refuses (ReplayRefused) a message that is not there in this
+   * environment (404), or whose flow is unknown or runs no mapping (422).
+   */
+  async flowVersions(
+    environment: string,
+    messageId: string,
+    policy: ReplayPolicy,
+  ): Promise<readonly FlowStep[]> {
+    const message = await this.#messages.findById(messageId);
+    if (message === undefined || message.environment !== environment) {
+      throw new ReplayRefused(404, "There is no message with this id in this environment.");
+    }
+    const flowId = await this.#messages.flowOf(messageId);
+    const steps = flowId == null ? undefined : await policy.flowMappings(environment, flowId);
+    if (steps === undefined || steps.length === 0) {
+      throw new ReplayRefused(
+        422,
+        flowId == null
+          ? "The message has no flow: choose the mapping versions to replay it with."
+          : `The flow of the message (${flowId}) has no mapping in ${environment}: choose the mapping versions to replay it with.`,
+      );
+    }
+    return steps;
+  }
+
+  /**
    * Replays a message as a new one (#124, decided for #98 on 2026-12-04): the same archived file,
    * a new message linked to the original by `replayOf`, recorded with the mapping versions chosen,
    * and its `message.parse` job sent in the same unit of work. The original keeps its state and
@@ -446,6 +496,11 @@ export class IntakeService {
 
   get(id: string): Promise<StoredMessage | undefined> {
     return this.#messages.findById(id);
+  }
+
+  /** The messages of an environment received since a moment, per partner and state. */
+  counts(environment: string, since: Date): Promise<StateCount[]> {
+    return this.#messages.counts(environment, since);
   }
 
   /** What happened to a message since it was received (#122). */

@@ -77,14 +77,35 @@ digits, no leading zero), which an endpoint with a stored secret needs.
 
 | Kind | Brings files in with `poll` | Sends files out |
 | --- | --- | --- |
-| `sftp`, `ftp` | `poll`: `interval`, `dir`, `pattern`, `moveTo` | with `push`: `dir` |
-| `folder` | `poll`: `interval` (the folder's own `pattern`, pickup mode, done and error folders) | when it has no `poll` |
+| `sftp`, `ftp` | `poll`: `interval`, `dir`, `pattern`, `moveTo`, `quarantineDir`, `maxFailures` | with `push`: `dir` |
+| `folder` | `poll`: `interval`, `maxFailures` (the folder's own `pattern`, pickup mode, done and error folders) | when it has no `poll` |
 | `imap` | `poll`: `interval` (allowed senders, mailboxes) | no |
 | `smtp` | no | to `to`, with `subject`, as an attachment or as the body (`body`, below) |
 | `webhook` | no (inbound webhooks go through the api) | signed POST |
 
 Durations are strings such as `"30s"` or `"2m"`, the `timeout` of a transport section too (an
 integer is still read as nanoseconds, as earlier versions wrote it).
+
+An endpoint that polls takes no file over its `maxFileBytes` (50 MiB by default, the default of
+the api's intake). A larger file is left at its source, never downloaded, and reported once at
+the `error` level and in `libredi_connector_files_too_large_total`, until it changes. Whatever
+the limit, a download is stored only at the size the server listed: a server that sends more
+is cut there, and the file is reported once until it changes; a download that ends short is
+tried again at the next poll. Neither leaves anything in the archive. The archive itself takes
+no file over the largest `maxFileBytes` of the configuration.
+
+A mailbox reads a message at most `maxMessageSize` bytes, whatever size the server gives:
+a message over it is reported once and goes to the error mailbox. The connectors close the
+connection rather than read the rest, and move the message through a new one, in the same
+poll (at most 8 such cuts a poll). A message within the limit is held while it is read, and
+an attachment over the endpoint's `maxFileBytes` sends the message to the error mailbox,
+reported once.
+
+Deliveries stream the archived file too: to a drop folder, and to a webhook, which reads it
+once to sign it and once more to send it. `deliver.concurrency` is at most 16. A delivery to a
+drop folder that finds a file under its name compares the sizes, then the SHA-256: the same
+file counts as delivered; another one, or something that is not a regular file, fails for a
+person to look at.
 
 ## Stored secrets
 
@@ -170,6 +191,74 @@ shared `connectors_deliver` queue, and fail them. Names are unique within an env
   { "name": "erp-orders", "environment": "production", "kind": "folder", "folder": { "dir": "/srv/erp/in" } }
 ]
 ```
+
+### Files that keep failing
+
+A file a source endpoint cannot take is offered again at the next poll. So that a file that
+fails every time is not downloaded, archived and offered for ever (#275), the connectors count
+its failures in a row, for every replica and across restarts (the table
+`connectors.file_failures`), and set it aside:
+
+- at once when the intake refuses it for good (a 4xx that retrying cannot change, such as 413,
+  over what its partner may send), code `REFUSED`, or when a drop folder's file is over the
+  archive's limit, code `TOO_LARGE`;
+- after `poll.maxFailures` failures in a row (5 by default), code `FAILED`.
+
+A file set aside moves to `poll.quarantineDir` on an SFTP or FTP server (left in place when
+there is none, or when the move fails), to the `error` folder of a drop folder, and a mail to
+the error mailbox. It is logged once at the `error` level and counted in
+`libredi_connector_files_quarantined_total`, and it is never taken again until a person
+releases it or it changes: a file is known by its name, size and modification time. A file
+taken forgets its failures. Before, a file refused for good stopped the polling of its whole
+endpoint.
+
+- **Only the file's own failures count:** a file the server cannot read while it answers for
+  the others, a download that ends short, a file that changes while it is read.
+- **Not counted, and the poll stops at the file:**
+  - the intake unavailable (5xx, 408, a timeout: after its `Retry-After` when it gives one, at
+    the next poll otherwise);
+  - the archive unable to store (a disk full);
+  - a server that no longer answers.
+
+  An outage of any length sets no file aside, and the files are taken once it is over.
+- **Not counted either:**
+  - a file gone between the listing and its download;
+  - a file delivered but not removed or moved after (the intake knows it: taken again, it gives
+    the same message);
+  - a poll cut short, a lease lost;
+  - a download longer than the size listed (most likely still being written: reported once,
+    until it changes).
+- **A mail:** the whole message goes to the error mailbox, with the attachments of it already
+  delivered before the one refused: they stay delivered.
+- **Releasing a file left in place:** a person sets `released_at`; the file is taken at the next
+  poll and, failing again, counted from scratch:
+
+  ```sql
+  UPDATE connectors.file_failures SET released_at = now()
+  WHERE endpoint = '<endpoint>' AND name = '<file name>' AND quarantined_at IS NOT NULL;
+  ```
+
+  `endpoint` is the environment and the name of an SFTP, FTP or IMAP endpoint
+  (`production/acme-sftp`), the name of a drop folder's endpoint, or the folder of a drop folder
+  without a name. A file moved aside is released by moving it back. A name PostgreSQL cannot hold
+  (not UTF-8, or over 1,024 characters) is kept as `/sha256:<hex>` of the name: no file name holds a
+  `/`.
+- **Retention:** the failures of a file not set aside go after 30 days without a new one, and a
+  file set aside is forgotten after 90 days: still at its source then, it is tried again. An
+  endpoint keeps 10,000 rows at most, the oldest go first. A poll reads the files set aside
+  once, whatever the number of files it lists.
+- **When the table cannot be read or written** (the database is down), the sources go on: a
+  file is taken as if it had no failures, and a warning is logged.
+
+### When the intake asks to wait
+
+When the api's intake answers 429 (a partner's quota, per minute or per day), a source stops its
+poll at that file and polls again only after the `Retry-After` the api gave (a minute when it
+gave none, a day at most): no file is downloaded again meanwhile. The SFTP gateway's uploads are
+answered 503 and sent again by the sweeper.
+
+The wait is kept by the replica that got the answer, not shared: another replica that takes the
+endpoint's lease meanwhile polls it once, gets the same answer, and waits too.
 
 ## Files in
 
@@ -340,6 +429,8 @@ The connectors follow the conventions of the TypeScript services (`docs/observab
 | `libredi_connector_files_received_total` | counter | `endpoint` |
 | `libredi_connector_files_delivered_total` | counter | `endpoint` |
 | `libredi_connector_poll_errors_total` | counter | `endpoint` |
+| `libredi_connector_files_too_large_total` | counter | `endpoint` |
+| `libredi_connector_files_quarantined_total` | counter | `endpoint`, `code` (`FAILED`, `REFUSED`, `TOO_LARGE`) |
 | `libredi_sftp_gateway_swept_total` | counter | `outcome` (`recorded`, `rejected`, `failed`) |
 | `process_uptime_seconds`, `process_resident_memory_bytes`, `go_goroutines`, `go_heap_inuse_bytes` | gauge | |
 
