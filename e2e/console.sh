@@ -7,18 +7,16 @@
 #   E2E_CONSOLE=1 scripts/e2e-compose.sh
 #
 # It starts what serves the console (the web service, the MCP server the proxy waits for, and the
-# proxy), then prepares what the specs of services/web/e2e/console.e2e.ts need:
-#   - the mapping of examples/flows/orders-to-csv, as versions the api knows, set on the flow, so
-#     that a replay without versions (the versions its flow runs now) is accepted; the script
-#     made the flow by SQL, with no mappings;
-#   - a message that stopped: a replay of the delivered ORDERS (so that it may have the same file)
-#     with a job the worker cannot read, which it gives up at once: the message fails with
-#     PROCESSING_STOPPED (#439), and the console offers to send it back.
+# proxy), then prepares what the specs of services/web/e2e/console.e2e.ts need: the flows were
+# imported through the api with their mappings (#478), so a replay without versions runs those
+# of its flow; and a message that stopped: a replay of the delivered ORDERS (so that it may have
+# the same file) with a job the worker cannot read, which it gives up at once: the message fails
+# with PROCESSING_STOPPED (#439), and the console offers to send it back.
 # Then it runs the specs in the official Playwright image, whose browsers are those of the
 # @playwright/test version of the catalog (keep them equal), on the network of the stack, as the
 # caller, with the repository read-only (the CLI of the console's own node_modules: `npx` would
-# look for it at the root, and download another version). Traces of a failed spec stay in the run's folder, which the
-# cleanup removes. Fictitious data only.
+# look for it at the root, and download another version). Traces of a failed spec stay in the
+# run's folder, which the cleanup removes. Fictitious data only.
 
 playwright_image=mcr.microsoft.com/playwright:v1.65.2-noble@sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5
 
@@ -30,40 +28,6 @@ export LIBREDI_PORT
 LIBREDI_PORT=$(free_port)
 compose build --quiet web mcp proxy
 compose up --detach --wait proxy
-api_url="http://127.0.0.1:$LIBREDI_PORT/api"
-api() {
-  curl --silent --show-error --fail-with-body --header "Authorization: Bearer $LIBREDI_ADMIN_TOKEN" \
-    --header 'Content-Type: application/json' "$@"
-}
-# A field of the JSON on stdin; exits non-zero when the answer has no such field (an error body).
-json_field() {
-  node -e "let t = ''; process.stdin.on('data', (d) => (t += d)).on('end', () => {
-    const v = JSON.parse(t || 'null')?.$1;
-    if (v === undefined || v === null) { console.error('no $1 in: ' + t); process.exit(1); }
-    console.log(v);
-  })"
-}
-
-# Each answer is kept first, so that a refusal of the api stops the run here, with its body.
-printf '{"name":"orders-to-csv"}' | api --data-binary @- "$api_url/mappings" >"$work/mapping.json"
-mapping_id=$(json_field id <"$work/mapping.json")
-# The version is the mapping document of the reference flow, read from its YAML (the yaml package
-# of the console, which the repository installed).
-(cd "$repo/services/web" && node --input-type=module -e "
-  import { readFileSync } from 'node:fs';
-  import { parse } from 'yaml';
-  const file = '$repo/examples/flows/orders-to-csv/orders.mapping.yaml';
-  console.log(JSON.stringify({ document: parse(readFileSync(file, 'utf8')) }));
-") | api --data-binary @- "$api_url/mappings/$mapping_id/versions" >"$work/mapping-version.json"
-mapping_version=$(json_field version <"$work/mapping-version.json")
-flow_id=$(api "$api_url/environments/test/flows" | node -e "
-  process.stdin.on('data', (d) => {
-    const flows = JSON.parse(d).items.filter((f) => f.direction === 'inbound');
-    console.log(flows[0].id);
-  });")
-printf '{"mappings":[{"mappingId":"%s","version":%s}]}' "$mapping_id" "$mapping_version" |
-  api --request PATCH --data-binary @- "$api_url/environments/test/flows/$flow_id" >/dev/null
-echo "The inbound flow runs version $mapping_version of the mapping orders-to-csv."
 
 echo "The messages: $(query "SELECT string_agg(coalesce(file_name, '-') || ' ' || direction || ' ' || state, ', ') FROM api.messages")"
 query "
