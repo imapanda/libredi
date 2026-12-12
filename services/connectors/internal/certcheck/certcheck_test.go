@@ -16,6 +16,7 @@ import (
 	"math/big"
 	"net"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -30,6 +31,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/imapanda/libredi/services/connectors/internal/lease"
+	"github.com/imapanda/libredi/services/connectors/internal/obs"
 )
 
 var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -321,4 +323,38 @@ func caOf(t *testing.T, cfg *tls.Config) *x509.CertPool {
 	p := x509.NewCertPool()
 	p.AddCert(ca)
 	return p
+}
+
+// #437: two endpoints of one name in two environments each have their alert, which names its
+// environment, and their own gauge of the days left.
+func TestEndpointsOfOneNameInTwoEnvironmentsAlertApart(t *testing.T) {
+	cfg, pool := pki(t, time.Now().Add(-time.Hour), time.Now().Add(5*24*time.Hour+time.Hour))
+	addr := tlsServer(t, cfg)
+	now := time.Now()
+	rec := &recorder{}
+	c := checker([]Target{
+		{Endpoint: "erp-webhook", Protocol: ProtoTLS, Addr: addr, RootCAs: pool},
+		{Endpoint: "erp-webhook", Environment: "production", Protocol: ProtoTLS, Addr: addr, RootCAs: pool},
+	}, rec, func() time.Time { return now })
+	reg := obs.NewRegistry()
+	c.Expiry = reg.Gauge("libredi_connector_certificate_days_left", "days", "endpoint", "environment")
+	if err := c.CheckOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.events) != 2 || rec.events[0].ID == rec.events[1].ID {
+		t.Fatalf("events %+v, want one alert per environment", rec.events)
+	}
+	envs := map[string]string{}
+	for _, e := range rec.events {
+		envs[e.Environment] = e.Summary
+	}
+	if !strings.HasPrefix(envs["test"], "Test: ") || !strings.HasPrefix(envs["production"], "Production: ") {
+		t.Fatalf("summaries %v", envs)
+	}
+	text := reg.Render()
+	for _, env := range []string{"test", "production"} {
+		if !strings.Contains(text, `libredi_connector_certificate_days_left{endpoint="erp-webhook",environment="`+env+`"} 5`) {
+			t.Fatalf("no gauge for %s:\n%s", env, text)
+		}
+	}
 }

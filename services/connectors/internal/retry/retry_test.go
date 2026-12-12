@@ -3,6 +3,7 @@ package retry
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 )
@@ -51,5 +52,49 @@ func TestBackoffStaysUnderTheCeiling(t *testing.T) {
 	}
 	if (Policy{}).Validate() == nil {
 		t.Fatal("zero policy accepted")
+	}
+}
+
+func TestAfterIsAWaitTheSourceAskedFor(t *testing.T) {
+	err := After(errors.New("intake answered 429"), 90*time.Second)
+	if d, ok := AfterOf(fmt.Errorf("deliver a.edi: %w", err)); !ok || d != 90*time.Second {
+		t.Fatalf("AfterOf = %v, %v", d, ok)
+	}
+	if Wait(err, time.Minute) != 90*time.Second || Wait(err, 2*time.Minute) != 2*time.Minute ||
+		Wait(errors.New("other"), time.Minute) != time.Minute || Wait(nil, time.Minute) != time.Minute {
+		t.Fatal("Wait is not the longer of the interval and the wait asked for")
+	}
+	if After(nil, time.Second) != nil {
+		t.Fatal("After(nil) is not nil")
+	}
+}
+
+var errRefused = errors.New("intake answered 413")
+
+func TestNotPermanentKeepsTheCauseAndDropsTheMark(t *testing.T) {
+	err := fmt.Errorf("deliver a.edi: %w", Permanent(errRefused))
+	got := NotPermanent(err)
+	if IsPermanent(got) || !errors.Is(got, errRefused) || got.Error() != err.Error() {
+		t.Fatalf("NotPermanent = %v (permanent %v, is %v)", got, IsPermanent(got), errors.Is(got, errRefused))
+	}
+	other := errors.New("transient")
+	if NotPermanent(other) != other {
+		t.Fatal("an error without the mark is not returned as it is")
+	}
+}
+
+// Unmarking keeps every error err holds, and the wait it asked for; a mark beside it still counts.
+func TestNotPermanentKeepsEveryErrorItHolds(t *testing.T) {
+	sibling := errors.New("move to the error folder failed")
+	err := errors.Join(fmt.Errorf("deliver a.edi: %w", Permanent(errRefused)), After(sibling, time.Minute))
+	got := NotPermanent(err)
+	if IsPermanent(got) || !errors.Is(got, errRefused) || !errors.Is(got, sibling) || got.Error() != err.Error() {
+		t.Fatalf("NotPermanent = %v (permanent %v)", got, IsPermanent(got))
+	}
+	if d, ok := AfterOf(got); !ok || d != time.Minute {
+		t.Fatalf("the wait is lost: %v, %v", d, ok)
+	}
+	if !IsPermanent(errors.Join(got, Permanent(errors.New("login refused")))) {
+		t.Fatal("a permanent error beside an unmarked one is not reported")
 	}
 }
