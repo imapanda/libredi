@@ -98,6 +98,7 @@ func TestQueueContract(t *testing.T) {
 			t.Run("fencing after the lease runs out", func(t *testing.T) { contractFencing(t, h(t)) })
 			t.Run("a lease run out that nobody took", func(t *testing.T) { contractLateHolder(t, h(t)) })
 			t.Run("release and dead-letter", func(t *testing.T) { contractRelease(t, h(t)) })
+			t.Run("defer without counting the attempt", func(t *testing.T) { contractDefer(t, h(t)) })
 			t.Run("messages sent with the end of a job", func(t *testing.T) { contractOutgoing(t, h(t)) })
 		})
 	}
@@ -250,5 +251,30 @@ func TestPostgresCheckQueuesFindsMissingQueues(t *testing.T) {
 	err := p.CheckQueues(t.Context(), h.queue, "no_such_queue_here")
 	if !errors.Is(err, ErrMissingQueue) || !strings.Contains(err.Error(), "no_such_queue_here") || strings.Contains(err.Error(), "["+h.queue) {
 		t.Fatalf("got %v", err)
+	}
+}
+
+// A deferred job comes back with the attempt it had: a job waiting for a busy endpoint does not
+// run out of attempts.
+func contractDefer(t *testing.T, h harness) {
+	ctx := t.Context()
+	if _, err := h.q.Send(ctx, h.queue, json.RawMessage(`{"n":3}`), 0); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		j := claimOne(t, h)
+		if j.Attempt != 1 {
+			t.Fatalf("attempt after deferrals: %d", j.Attempt)
+		}
+		if ok, err := h.q.Defer(ctx, j.Claim, 0); !ok || err != nil {
+			t.Fatalf("defer: %v, %v", ok, err)
+		}
+		if ok, _ := h.q.Defer(ctx, j.Claim, 0); ok {
+			t.Fatal("a claim deferred twice")
+		}
+	}
+	j := claimOne(t, h)
+	if ok, err := h.q.Complete(ctx, j.Claim); !ok || err != nil || j.Attempt != 1 {
+		t.Fatalf("complete after deferrals: %v, %v, attempt %d", ok, err, j.Attempt)
 	}
 }

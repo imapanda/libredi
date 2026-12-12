@@ -24,7 +24,7 @@ only, `{"stored": "password"}` ([stored secrets](#stored-secrets)).
 | `intake` | `url`, `token` (an operator API token) and `environment` of the api, whose `POST /messages/archived` records received files. Required when an endpoint polls |
 | `certificateCheck` | `interval` (12 h by default) or `off`, and the `environment` (`test` or `production`) and `consoleUrl` every alert names: the checks of certificates and host keys, below |
 | `sftpGateway` | The hook SFTPGo's upload action calls, served at `/hooks/sftpgo/upload`: `username` and `password` (a secret reference) of the action's HTTP basic credentials, and `partners`, the partner id of each SFTPGo user; `sweep`, the sweeper that sends again the files a failed hook call left in `/in` ([files left in in](sftp-gateway.md#files-left-in-in)). Needs `intake` ([SFTP gateway](sftp-gateway.md)) |
-| `deliver` | Takes `transport.deliver` jobs from `queue` (`connectors_deliver` by default) with `concurrency` workers. Needs `database`. The queues (`connectors_deliver`, its `_dlq`, and `worker_events` for the results) are created by the database migrations; the service checks they exist at start-up and stops with their names if not |
+| `deliver` | Takes `transport.deliver` jobs from `queue` (`connectors_deliver` by default) with `concurrency` workers, at most `perEndpoint` (2) of them for one endpoint. Needs `database`. The queues (`connectors_deliver`, its `_dlq`, and `worker_events` for the results) are created by the database migrations; the service checks they exist at start-up and stops with their names if not |
 | `connectionTest` | `allowedDirs`: the folders the connection test may read files from (secrets, CA bundles, known hosts) and test as drop folders, `/run/secrets` only when absent; `allowedEnvPrefixes`: prefixes of the environment variables it may read besides those the endpoints use ([testing an endpoint](#testing-an-endpoint)) |
 | `egress` | `allow`: the internal destinations endpoints may reach, as CIDRs, addresses or host names ([outbound destinations](#outbound-destinations)) |
 | `endpoints` | The endpoints, below |
@@ -327,6 +327,55 @@ endpoint in the console) and the kinds
 the alerts of the platform take endpoint incidents. `libredi_connector_certificate_days_left`
 gives the days left per endpoint.
 
+A transfer refused for the host key or the certificate (a poll, a delivery) does not wait for
+the next check: the service checks that endpoint at once, at most once a minute, and alerts.
+`libredi_connector_endpoint_untrusted{endpoint}` is 1 while the endpoint is refused (an
+endpoint refused is checked again every 10 minutes, so it goes back to 0 soon after it is
+fixed), and the Prometheus rule `LibrediEndpointUntrusted` alerts on it
+([recovery](operations.md#a-certificate-or-a-host-key)):
+
+- **A host key that is not the pinned one:** the endpoint's polling stops (`polling stopped`
+  in the logs), and its deliveries fail at once and are dead-lettered. Nothing is retried, as a
+  key that changed without notice may be an attack.
+- **A certificate that is not trusted, or expired:** polls are tried again at every interval,
+  and deliveries with their retries. They go through again as soon as the server presents a
+  trusted certificate.
+
+## When a partner's server misbehaves
+
+- **A server that stops answering** (a network partition, a half-open connection, a firewall
+  that drops packets) ends what was under way within the endpoint's `timeout` (30 s by
+  default):
+  - the connection and the handshake, then every read and write;
+  - SFTP sessions send keepalives, so a healthy but idle session is not cut.
+
+  The file stays at its source, nothing is delivered or set aside, and the next poll connects
+  again. No goroutine stays stuck on the dead connection.
+- **A poll is bounded twice:**
+  - by `PollTimeout` (10 minutes);
+  - by 500 files at most (`remote.DefaultMaxFiles`). A folder of 10,000 files is taken over 20
+    polls, each short, a second apart rather than an interval. Each poll starts after the last
+    file the one before took, so names that sort first do not keep the others waiting. The
+    files after the 500th are still looked at, so they are found stable at the next poll.
+- **An FTP server with MLST** (RFC 3659): each file is checked with MLST, not by listing its
+  folder again. A poll of 500 files in a folder of 10,000 reads the folder once.
+- **A slow or silent partner server for deliveries:**
+  - holds at most `deliver.perEndpoint` workers of each replica (2 by default, 16 at most),
+    never all of them;
+  - a job beyond waits 5 to 10 seconds without its attempts running out (`deferred` in
+    `libredi_jobs_total`), and the workers go to the other endpoints;
+  - after 30 minutes of waiting, the endpoint is taken as stuck: the job fails as any other, its
+    attempts counted, and ends dead-lettered, where a person sees it.
+
+  One poll runs at a time per endpoint, under its lease.
+- **A delivery** is bounded by the job's timeout (5 minutes), its attempt by the endpoint's
+  `timeout` while idle.
+
+`services/connectors/internal/remote/resilience_test.go` cuts the network in front of the
+SFTP and FTPS test servers, before, during and after the connection, and in the middle of a
+download or an upload. `scripts/test-connectors-resilience.sh` does the same with real
+servers in containers.
+
 ## Observability
 
 The connectors follow the conventions of the TypeScript services (`docs/observability.md`):
@@ -344,7 +393,7 @@ The connectors follow the conventions of the TypeScript services (`docs/observab
 
 | Metric | Type | Labels |
 | --- | --- | --- |
-| `libredi_jobs_total` | counter | `queue`, `type`, `outcome` (`succeeded`, `retried`, `dead_lettered`) |
+| `libredi_jobs_total` | counter | `queue`, `type`, `outcome` (`succeeded`, `retried`, `deferred`, `dead_lettered`) |
 | `libredi_job_duration_seconds` | histogram | `queue`, `type` |
 | `libredi_job_wait_seconds` | histogram | `queue`, `type` |
 | `libredi_queue_depth` | gauge | `queue` (read every 15 s) |
@@ -354,6 +403,8 @@ The connectors follow the conventions of the TypeScript services (`docs/observab
 | `libredi_connector_poll_errors_total` | counter | `endpoint` |
 | `libredi_connector_files_too_large_total` | counter | `endpoint` |
 | `libredi_connector_files_quarantined_total` | counter | `endpoint`, `code` (`FAILED`, `REFUSED`, `TOO_LARGE`) |
+| `libredi_connector_certificate_days_left` | gauge | `endpoint` |
+| `libredi_connector_endpoint_untrusted` | gauge | `endpoint` (1 while its host key or certificate is refused) |
 | `libredi_sftp_gateway_swept_total` | counter | `outcome` (`recorded`, `rejected`, `failed`) |
 | `process_uptime_seconds`, `process_resident_memory_bytes`, `go_goroutines`, `go_heap_inuse_bytes` | gauge | |
 

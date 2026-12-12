@@ -160,6 +160,13 @@ func (d *ftpDriver) AuthUser(_ ftpserver.ClientContext, user, pass string) (ftps
 // certificate for 127.0.0.1 written as the CA file of the returned configuration.
 func startFTPS(t *testing.T) (FTPConfig, afero.Fs) {
 	t.Helper()
+	fs := afero.NewMemMapFs()
+	return startFTPSOn(t, fs), fs
+}
+
+// startFTPSOn is startFTPS over the files of fs.
+func startFTPSOn(t *testing.T, fs afero.Fs) FTPConfig {
+	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -178,7 +185,6 @@ func startFTPS(t *testing.T) (FTPConfig, afero.Fs) {
 	if err := os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	fs := afero.NewMemMapFs()
 	driver := &ftpDriver{fs: fs, tls: &tls.Config{
 		Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}, MinVersion: tls.VersionTLS12,
 	}}
@@ -193,5 +199,5 @@ func startFTPS(t *testing.T) (FTPConfig, afero.Fs) {
 	return FTPConfig{
 		Host: "127.0.0.1", Port: p, User: "edi", Password: secret.Ref{Env: "TEST_PASSWORD"}, CAFile: caFile,
 		Timeout: connconfig.Duration(5 * time.Second),
-	}, fs
+	}
 }

@@ -53,6 +53,16 @@ groups:
           summary: "Jobs of type {{ $labels.type }} in {{ $labels.queue }} failed on their last attempt"
           description: "They will not be retried: read the logs of the worker, fix the cause, and replay the messages."
 
+      # The connectors' check of the endpoints' certificates and host keys: every 12 hours, and at
+      # once when a transfer is refused for them.
+      - alert: LibrediEndpointUntrusted
+        expr: max by (endpoint) (libredi_connector_endpoint_untrusted) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "The server of endpoint {{ $labels.endpoint }} is refused: its host key or its certificate"
+          description: "Its transfers are refused until the partner or a person fixes it: a changed host key stops them for good. See docs/operations.md#a-certificate-or-a-host-key."
+
       - alert: LibrediAcknowledgementsOverdue
         expr: sum by (environment) (libredi_acknowledgements_overdue) > 0
         for: 15m

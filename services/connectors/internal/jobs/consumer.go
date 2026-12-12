@@ -286,9 +286,13 @@ func (c *Consumer) work(ctx context.Context, r *run) {
 		}
 		return
 	}
+	// The heartbeat stops before the job is completed, given back or deferred: no renewal of
+	// this claim may come after it (a deferred job's next claim has the same attempt).
+	stopHeartbeat := func() {}
 	if o.Heartbeat > 0 {
 		hbDone := make(chan struct{})
-		defer close(hbDone)
+		stopHeartbeat = sync.OnceFunc(func() { close(hbDone) })
+		defer stopHeartbeat()
 		go c.heartbeat(bg, r, hbDone, log)
 	}
 	started := time.Now()
@@ -320,6 +324,7 @@ func (c *Consumer) work(ctx context.Context, r *run) {
 	if abandoned {
 		return
 	}
+	stopHeartbeat()
 	if err == nil {
 		if ok, qerr := o.Queue.Complete(bg, job.Claim, c.result(job, nil)...); qerr != nil {
 			obs.LogError(bg, log, "could not complete the job: its lease will run out", qerr)
@@ -369,6 +374,14 @@ func (c *Consumer) result(job ClaimedJob, err error) []Outgoing {
 	return c.o.Result(job, err)
 }
 
+// ErrBusy is what a handler returns, wrapped, when it could not start the job yet (its
+// endpoint has all the deliveries it may take at once): the job is deferred, its attempt not
+// counted, for the wait in retry.After, or DefaultBusyDelay.
+var ErrBusy = errors.New("jobs: busy, the job waits")
+
+// DefaultBusyDelay is how long a job its handler was too busy for waits.
+const DefaultBusyDelay = 5 * time.Second
+
 // ErrPoison is the error given to Options.Result for a job claimed more than MaxAttempts
 // times without ever finishing: it keeps stopping its worker.
 var ErrPoison = errors.New("jobs: the job keeps stopping its worker")
@@ -378,6 +391,20 @@ var ErrPoison = errors.New("jobs: the job keeps stopping its worker")
 // a dead letter keeps the error's text; logs only say its kind (docs/observability.md).
 func (c *Consumer) fail(ctx context.Context, job ClaimedJob, kind string, log *slog.Logger, err error) {
 	o := c.o
+	if errors.Is(err, ErrBusy) {
+		delay, ok := retry.AfterOf(err)
+		if !ok || delay <= 0 {
+			delay = DefaultBusyDelay
+		}
+		switch ok, qerr := o.Queue.Defer(ctx, job.Claim, delay); {
+		case qerr != nil:
+			obs.LogError(ctx, log, "could not give the job back", qerr)
+		case ok:
+			c.count(job, kind, "deferred")
+			log.Debug("job deferred: its handler is busy", "delayMs", delay.Milliseconds())
+		}
+		return
+	}
 	if retry.IsPermanent(err) || job.Attempt >= o.MaxAttempts {
 		reason := err.Error()
 		if !retry.IsPermanent(err) {

@@ -1,6 +1,7 @@
 package remote
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -60,6 +61,12 @@ type Poller struct {
 	// TooLarge, when set, is told of each file over MaxSize, once per size and time of the
 	// file: it is left in place, and reported again only once it changes.
 	TooLarge func(remotePath string, size int64)
+	// MaxFiles bounds the files one poll downloads, DefaultMaxFiles when zero: a folder of
+	// 10,000 files is taken over several polls, each of bounded time, rather than in one poll
+	// that runs past its timeout. The files after are still looked at, for the stability check.
+	// The next poll starts after the last file taken, and comes within a second rather than
+	// after the interval: names that sort first do not keep the others waiting.
+	MaxFiles int
 	// Quarantine, when set, counts the failures of each file and sets aside one that keeps
 	// failing, or that the intake refuses for good (#275): moved to QuarantineDir when there
 	// is one, left in place otherwise, and never taken again until released or changed.
@@ -76,6 +83,7 @@ type Poller struct {
 	tooLarge map[string]Entry // files over MaxSize already reported
 	longer   map[string]Entry // files the server sent more of than it listed, already reported
 	broke    string           // the file the server stopped answering on, in the last poll
+	next     string           // the poll that took MaxFiles files stopped after this name
 }
 
 func cmpBool(a, b bool) int {
@@ -133,6 +141,14 @@ func (p *Poller) poll(ctx context.Context, h *lease.Held) ([]Received, error) {
 		return nil, fmt.Errorf("list %s: %w", p.Dir, err)
 	}
 	slices.SortFunc(entries, func(a, b Entry) int { return strings.Compare(a.Name, b.Name) })
+	if p.next != "" { // the last poll took MaxFiles files: this one goes on after them
+		i, _ := slices.BinarySearchFunc(entries, p.next, func(e Entry, name string) int { return strings.Compare(e.Name, name) })
+		for i < len(entries) && entries[i].Name <= p.next {
+			i++
+		}
+		entries = append(entries[i:len(entries):len(entries)], entries[:i]...)
+		p.next = ""
+	}
 	// A file the server stopped answering on, in the last poll, goes last: if it is what breaks
 	// the session, it no longer holds the others back.
 	if p.broke != "" {
@@ -149,6 +165,7 @@ func (p *Poller) poll(ctx context.Context, h *lease.Held) ([]Received, error) {
 	var received []Received
 	var errs []error
 	setAside := p.Quarantine.Skipper(ctx, p.Endpoint) // one read of the store per poll
+	maxFiles, fetched := cmp.Or(p.MaxFiles, DefaultMaxFiles), 0
 	for _, e := range entries {
 		if ctx.Err() != nil {
 			errs = append(errs, ctx.Err())
@@ -182,6 +199,13 @@ func (p *Poller) poll(ctx context.Context, h *lease.Held) ([]Received, error) {
 		if before, ok := longer[e.Name]; ok && sameFile(before, e) {
 			p.longer[e.Name] = e // the server sends more than it lists: reported once, until it changes
 			continue
+		}
+		if fetched == maxFiles {
+			continue // the next poll takes it
+		}
+		fetched++
+		if fetched == maxFiles {
+			p.next = e.Name
 		}
 		r, err := p.fetch(ctx, s, h, e)
 		if r.Ref != "" {
@@ -258,6 +282,9 @@ func (p *Poller) failed(ctx context.Context, s Session, key quarantine.Key, e En
 }
 
 func sameFile(a, b Entry) bool { return a.Size == b.Size && a.ModTime.Equal(b.ModTime) }
+
+// DefaultMaxFiles is how many files a poll downloads at most.
+const DefaultMaxFiles = 500
 
 // errLonger is a download the server sent more of than it listed: reported once, then left
 // until the file changes.
@@ -338,8 +365,15 @@ func (p *Poller) Run(ctx context.Context, interval time.Duration, onError func(e
 				return err
 			}
 		}
-		// The interval, or the wait the intake asked for (Retry-After), whichever is longer.
-		timer := time.NewTimer(retry.Wait(err, interval))
+		// The interval, or the wait the intake asked for (Retry-After), whichever is longer; a
+		// second when the poll took MaxFiles files and others wait.
+		wait := retry.Wait(err, interval)
+		p.mu.Lock()
+		if p.next != "" && err == nil {
+			wait = min(wait, time.Second)
+		}
+		p.mu.Unlock()
+		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
 			timer.Stop()

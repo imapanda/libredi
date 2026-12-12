@@ -16,7 +16,9 @@ import (
 	"math/big"
 	"net"
 	"path/filepath"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -30,6 +32,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/imapanda/libredi/services/connectors/internal/lease"
+	"github.com/imapanda/libredi/services/connectors/internal/obs"
 )
 
 var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -321,4 +324,54 @@ func caOf(t *testing.T, cfg *tls.Config) *x509.CertPool {
 	p := x509.NewCertPool()
 	p.AddCert(ca)
 	return p
+}
+
+// A transfer refused for its host key checks that endpoint at once, and alerts; the gauge says
+// it is refused, then fine once the pin is right. The same endpoint is not probed again within
+// OnDemandInterval.
+func TestARefusedTransferChecksItsEndpointAtOnce(t *testing.T) {
+	_, key, _ := ed25519.GenerateKey(rand.Reader)
+	signer, _ := ssh.NewSignerFromKey(key)
+	cfg := &ssh.ServerConfig{NoClientAuth: true}
+	cfg.AddHostKey(signer)
+	ln := listen(t)
+	var probes atomic.Int32
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			probes.Add(1)
+			go func() { _, _, _, _ = ssh.NewServerConn(c, cfg); _ = c.Close() }()
+		}
+	}()
+	rec := &recorder{}
+	now := time.Now()
+	c := checker([]Target{
+		{Endpoint: "rotated", Protocol: ProtoSSH, Addr: ln.Addr().String(), HostKeyFingerprint: "SHA256:previouskeypreviouskeypreviouskeypreviouske"},
+	}, rec, func() time.Time { return now })
+	r := obs.NewRegistry()
+	c.Untrusted = r.Gauge("libredi_connector_endpoint_untrusted", "refused", "endpoint")
+	if err := c.CheckEndpoint(t.Context(), "rotated"); err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.events) != 1 || rec.events[0].Kind != KindHostKeyChanged ||
+		!strings.Contains(r.Render(), `libredi_connector_endpoint_untrusted{endpoint="rotated"} 1`) {
+		t.Fatalf("events %+v\n%s", rec.events, r.Render())
+	}
+	if err := c.CheckEndpoint(t.Context(), "rotated"); err != nil || probes.Load() != 1 {
+		t.Fatalf("checked again within a minute: %v, %d probes", err, probes.Load())
+	}
+	if err := c.CheckEndpoint(t.Context(), "unknown"); err != nil || probes.Load() != 1 {
+		t.Fatalf("an unknown endpoint: %v, %d probes", err, probes.Load())
+	}
+	c.Targets[0].HostKeyFingerprint = ssh.FingerprintSHA256(signer.PublicKey()) // the pin updated
+	now = now.Add(OnDemandInterval)
+	if err := c.CheckEndpoint(t.Context(), "rotated"); err != nil || probes.Load() != 2 {
+		t.Fatalf("a minute later: %v, %d probes", err, probes.Load())
+	}
+	if !strings.Contains(r.Render(), `libredi_connector_endpoint_untrusted{endpoint="rotated"} 0`) {
+		t.Fatalf("the gauge after the fix:\n%s", r.Render())
+	}
 }

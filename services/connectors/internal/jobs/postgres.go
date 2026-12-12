@@ -122,6 +122,24 @@ func (p *Postgres) Extend(ctx context.Context, c Claim, lease time.Duration) (bo
 	return p.setVT(ctx, c, lease)
 }
 
+// Defer implements Queue: read_ct goes back to what it was before the claim.
+func (p *Postgres) Defer(ctx context.Context, c Claim, delay time.Duration) (bool, error) {
+	q, _, err := tables(c.Queue)
+	if err != nil {
+		return false, err
+	}
+	id, err := msgID(c)
+	if err != nil {
+		return false, err
+	}
+	tag, err := p.Pool.Exec(ctx, "update "+q+` set vt = clock_timestamp() + make_interval(secs => $3),
+		read_ct = read_ct - 1 where msg_id = $1 and read_ct = $2 and read_ct > 0`, id, c.Attempt, seconds(delay))
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
 // Release implements Queue.
 func (p *Postgres) Release(ctx context.Context, c Claim, delay time.Duration) (bool, error) {
 	return p.setVT(ctx, c, delay)

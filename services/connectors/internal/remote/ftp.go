@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"net"
 	"net/textproto"
 	"os"
@@ -191,14 +192,29 @@ func (s *ftpSession) List(dir string) ([]Entry, error) {
 			continue
 		}
 		entries = append(entries, Entry{
-			Name: path.Base(e.Name), Size: int64(e.Size), ModTime: e.Time, Dir: e.Type != ftp.EntryTypeFile,
+			Name: path.Base(e.Name), Size: size(e.Size), ModTime: e.Time, Dir: e.Type != ftp.EntryTypeFile,
 		})
 	}
 	return entries, nil
 }
 
-// Stat lists the parent directory: unlike MLST or SIZE, LIST works on every server.
+// Stat asks for the one file with MLST when the server has it (it then lists with MLSD, in the
+// same format, so the two agree to the second): a poll that checks each file of a folder of
+// 10,000 does not list the folder for each. Otherwise it lists the parent directory: LIST
+// works on every server.
 func (s *ftpSession) Stat(p string) (Entry, error) {
+	if s.c.IsTimePreciseInList() {
+		e, err := s.c.GetEntry(p)
+		if err == nil {
+			return Entry{Name: path.Base(p), Size: size(e.Size), ModTime: e.Time, Dir: e.Type != ftp.EntryTypeFile}, nil
+		}
+		var ftpErr *textproto.Error
+		if !errors.As(err, &ftpErr) || ftpErr.Code < 500 || ftpErr.Code > 550 || (ftpErr.Code > 504 && ftpErr.Code < 550) {
+			return Entry{}, err // the connection
+		}
+		// 500 to 504: the server does not take MLST after all. 550: no such file, or one it
+		// will not describe: the listing says which.
+	}
 	entries, err := s.List(path.Dir(p))
 	if err != nil {
 		return Entry{}, err
@@ -246,3 +262,12 @@ func (f *ftpWriter) Close() error {
 
 func (s *ftpSession) Rename(from, to string) error { return notExist(s.c.Rename(from, to)) }
 func (s *ftpSession) Remove(p string) error        { return notExist(s.c.Delete(p)) }
+
+// size is the size a server gave, kept within int64: a larger one is the largest, over every
+// limit, rather than a negative one under them.
+func size(n uint64) int64 {
+	if n > math.MaxInt64 {
+		return math.MaxInt64
+	}
+	return int64(n)
+}
