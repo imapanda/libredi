@@ -12,8 +12,12 @@
 -- count reads recorded_at only: on the day of the upgrade, the files recorded before it are not
 -- counted.
 --
--- The changes below lock api.messages until the migration commits, intake included: they wait 5
--- seconds at most for that lock, then the migration fails and can be run again.
+-- As the owner of the schema, as every migration.
+SET LOCAL ROLE libredi_owner;
+
+-- ADD COLUMN takes an ACCESS EXCLUSIVE lock on api.messages, kept until the migration commits, and
+-- the index below is built under it: the intake waits meanwhile. The changes wait 5 seconds at
+-- most for that lock, then the migration fails and can be run again.
 SET LOCAL lock_timeout = '5s';
 ALTER TABLE api.messages ADD COLUMN recorded_at timestamptz;
 ALTER TABLE api.messages ALTER COLUMN recorded_at SET DEFAULT now();
