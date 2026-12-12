@@ -6,6 +6,7 @@ import {
   MAPPING_ERROR_CODES,
   type MappingErrorCode,
 } from "./catalogue.ts";
+import { WORKER_TITLES_FR } from "./plain.fr.ts";
 
 /*
  * Why a message failed, in a few words of the console's language, for the lists that show many
@@ -33,25 +34,7 @@ const WORKER_TITLES: Record<Language, Readonly<Record<string, string>>> = {
     CONTRL_NO_PARTNER: "An acknowledgement (CONTRL) that came from no partner",
     CONTRL_SENDER_NOT_PARTNER: "The sender of the acknowledgement (CONTRL) is not its partner",
   },
-  fr: {
-    PROCESSING_STOPPED: "Traitement arrêté : le worker a abandonné après ses nouvelles tentatives",
-    ERP_FILE_NOT_WRITTEN: "Le fichier de l’ERP ne peut pas être écrit à partir de ce message",
-    ERP_FILE_INVALID: "Le fichier de l’ERP ne peut pas être lu",
-    ERP_FILE_EMPTY: "Le fichier de l’ERP ne contient aucun document",
-    UNEXPECTED_MESSAGE: "Le message n’est pas du type que le flux lit",
-    DELIVERY_FAILED: "La livraison a échoué",
-    CONTRL_REJECTED: "Le partenaire a refusé l’interchange (CONTRL)",
-    CONTRL_NOT_MATCHED: "Un accusé de réception qui ne correspond à rien d’envoyé",
-    NOT_A_CONTRL: "Pas un accusé de réception (CONTRL)",
-    EDIFACT_NOT_WRITTEN: "Le fichier EDIFACT ne peut pas être écrit",
-    DOCUMENT_NOT_EDIFACT: "Le mapping donne ce qui ne peut pas être un message EDIFACT",
-    INVALID: "Le fichier n’est pas valide",
-    FLOW_NOT_CONFIGURED: "Aucun flux n’est configuré pour ce message",
-    SENDER_NOT_PARTNER: "L’expéditeur du fichier n’est pas le partenaire d’où il vient",
-    CONTRL_NO_PARTNER: "Un accusé de réception (CONTRL) venu d’aucun partenaire",
-    CONTRL_SENDER_NOT_PARTNER:
-      "L’expéditeur de l’accusé de réception (CONTRL) n’est pas son partenaire",
-  },
+  fr: WORKER_TITLES_FR,
 };
 
 const isIssue = (code: string): code is IssueCode =>
