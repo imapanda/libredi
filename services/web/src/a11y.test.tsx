@@ -60,6 +60,22 @@ function seed() {
     latestVersion: 2,
     createdAt: stamp.createdAt,
   });
+  for (const environment of ["test", "production"]) {
+    api.config.incidents.push({
+      environment,
+      item: {
+        incident: "d".repeat(64),
+        kind: "failed",
+        messageId: "0195f000-0000-7000-8000-000000000001",
+        fileName: "orders.edi",
+        partner: "Retailer",
+        state: "failed",
+        since: "2026-12-12T08:00:00.000Z",
+        error: { code: "EDI-STRUCTURE-001", message: "The interchange is not closed." },
+        acknowledged: null,
+      },
+    });
+  }
   api.addMessage({ fileName: "orders.edi" });
   api.addMessage({ fileName: "again.edi", state: "duplicate" });
   return api;
@@ -77,6 +93,7 @@ const PAGES: {
   { path: "/partners", heading: (t) => t["nav.partners"], form: "partners.new" },
   { path: "/endpoints", heading: (t) => t["nav.endpoints"], form: "endpoints.new" },
   { path: "/flows", heading: (t) => t["nav.flows"], form: "flows.new" },
+  { path: "/alerts", heading: (t) => t["alerts.title"] },
   { path: "/tokens", heading: (t) => t["nav.tokens"] },
   { path: "/about", heading: (t) => t["nav.about"], loads: false },
 ];
