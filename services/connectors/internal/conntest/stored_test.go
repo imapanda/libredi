@@ -380,17 +380,20 @@ func TestAFileOfAnEndpointIsReadOnlyForItsOwnTest(t *testing.T) {
 func TestTheSecretsOfTheServiceAreNeverATestsSecrets(t *testing.T) {
 	p, fp := startSFTP(t)
 	dir := t.TempDir()
-	token := filepath.Join(dir, "intake_token")
 	apiSecret := filepath.Join(dir, "api_secret")
-	for _, f := range []string{token, apiSecret} {
+	sweepKey := filepath.Join(dir, "sftpgo_api_key")
+	for _, f := range []string{apiSecret, sweepKey} {
 		if err := os.WriteFile(f, []byte(password), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
+	// Every secret the configuration names outside its endpoints is the service's own.
 	cfg := &service.Config{
+		Database: secret.Ref{Env: "LIBREDI_CONNECTORS_DB"},
 		Intake: &service.IntakeConfig{URL: "http://api:3000/messages", Environment: "test",
-			Token: secret.Ref{File: token}},
-		SFTPGateway: &service.SFTPGatewayConfig{Username: "hook", Password: secret.Ref{Env: "LIBREDI_HOOK_PW"}},
+			Token: secret.Ref{Env: "LIBREDI_CONNECTORS_API_TOKEN"}},
+		SFTPGateway: &service.SFTPGatewayConfig{Username: "hook", Password: secret.Ref{Env: "LIBREDI_HOOK_PW"},
+			Sweep: &service.SweepConfig{URL: "http://sftp-gateway:8080", APIKey: secret.Ref{File: sweepKey}}},
 		// Prefixes and folders that cover them do not open them.
 		ConnectionTest: &service.ConnectionTestConfig{AllowedDirs: []string{dir},
 			AllowedEnvPrefixes: []string{"LIBREDI_"}},
@@ -410,11 +413,13 @@ func TestTheSecretsOfTheServiceAreNeverATestsSecrets(t *testing.T) {
 		return Request{Kind: "sftp-remote", Settings: settings(t, s), EndpointID: "12"}
 	}
 	for name, ref := range map[string]map[string]string{
-		"the intake token":   {"file": token},
-		"the service secret": {"file": apiSecret},
-		"the gateway's":      {"env": "LIBREDI_HOOK_PW"},
-		"the master keys":    {"env": "LIBREDI_MASTER_KEYS"},
-		"the database":       {"env": "LIBREDI_DATABASE_URL"},
+		"the intake token":      {"env": "LIBREDI_CONNECTORS_API_TOKEN"},
+		"the service secret":    {"file": apiSecret},
+		"the gateway's":         {"env": "LIBREDI_HOOK_PW"},
+		"the sweeper's API key": {"file": sweepKey},
+		"the database it names": {"env": "LIBREDI_CONNECTORS_DB"},
+		"the master keys":       {"env": "LIBREDI_MASTER_KEYS"},
+		"the database":          {"env": "LIBREDI_DATABASE_URL"},
 	} {
 		if _, err := tt.Run(t.Context(), request(ref)); !errors.Is(err, ErrBadRequest) {
 			t.Errorf("%s: %v, want a refusal", name, err)
