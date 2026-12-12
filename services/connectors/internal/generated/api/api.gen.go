@@ -973,7 +973,7 @@ type EndpointSecret struct {
 	// Field The setting the secret fills, such as `password`, `privateKey` or `secret`.
 	Field string `json:"field"`
 
-	// KeyId The master key that seals it; another than the current one until a rewrap.
+	// KeyId The sealing key it is sealed to; another than the current one until a rewrap.
 	KeyId     string    `json:"keyId"`
 	UpdatedAt time.Time `json:"updatedAt"`
 }

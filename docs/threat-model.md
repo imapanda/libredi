@@ -18,7 +18,7 @@ disclosure, D: denial of service, E: elevation of privilege.
 | Partner files (raw EDI, ERP exports) | Business data: prices, quantities, customers; sometimes personal data of contacts. Invoices are legal records |
 | Canonical documents and rendered files | The same data after translation; a wrong file imported by an ERP ships the wrong goods or pays the wrong amount |
 | Mappings, partner overrides and specifications | A partner's implementation guide is often under a confidentiality agreement; a mapping decides what the ERP receives |
-| Credentials | Partner SFTP and AS2 keys and certificates, mailbox passwords, API tokens, the master keys of sealed secrets, database passwords, model API keys |
+| Credentials | Partner SFTP and AS2 keys and certificates, mailbox passwords, API tokens, the private keys of sealed secrets, database passwords, model API keys |
 | Control references and the message history | Interchange numbering, duplicate detection, acknowledgements, the audit trail: proof of what was received and sent |
 | Availability | An order that is not delivered on time is a lost sale or a penalty |
 
@@ -30,7 +30,7 @@ disclosure, D: denial of service, E: elevation of privilege.
 | The ERP and its integrators | Authenticated, trusted for their own company only | Drop folders, `api` |
 | Console users | API tokens with a role: viewer, operator, admin (#264), limited to their environments (#361, in review) | `web`, `api` |
 | AI assistants | The token, and so the role and the environments, of the user who connected them; read tools only on the remote server (#334); write tools in test only (ADR 8) | `mcp`, then `api`; locally `libredi-mcp` |
-| Operators | Full access to the host, the database, the archive and the master keys | Everything |
+| Operators | Full access to the host, the database, the archive and the sealing keys | Everything |
 | Other tenants (hosted offer) | Must never see each other (#175) | Their own data only |
 | The supply chain | Dependencies, base images, GitHub Actions, contributors | The code and the images |
 
@@ -151,14 +151,19 @@ On `main`:
   untrusted-content markers.
 - **The local MCP server only reads**, only inside the folders it is given, and marks text taken
   from files as untrusted ([local MCP server](mcp-local.md)).
-- **Endpoint secrets sealed at rest** (#301, #397): envelope encryption (AES-256-GCM data key
-  wrapped by a master key), bound to its context (`endpoint:<id>:<field>`) so that a sealed value
-  copied to another row does not open; rotation with a rewrap; a `Secret` type that never prints.
-  The api seals what an admin enters and its database role cannot read a stored value back, sealed
-  or not; no answer, log or audit entry holds a value; the MCP server has no tool for them. Only
-  the connectors open them, and send a stored secret only where their own configuration sends that
-  endpoint, the connection test included. The master keys are in the environment, never in the
-  database or its backups.
+- **Endpoint secrets sealed at rest** (#301, #397): sealed to the public key of a sealing key
+  pair (X25519, HKDF-SHA256, AES-256-GCM), bound to its context
+  (`endpoint:<environment>:<id>:<field>`) so that a sealed value copied to another row, field or
+  environment does not open; rotation with a rewrap; a `Secret` type that never prints. The api
+  seals what an admin enters with the public key only: it can neither read a stored value back
+  nor open one. No answer, log or audit entry holds a value, and the settings of an endpoint
+  refuse one; the MCP server has no tool for them. Only the connectors hold the private keys, and
+  send a stored secret only where their own configuration sends that endpoint, the connection
+  test included. The private keys are in the connectors' environment, never in the database or
+  its backups. Sealing keeps a stored secret from being read, not from being replaced: the api,
+  which has the public key, can still store a value of its choice for any endpoint. Code running
+  in the api can replace a credential, and see those entered while it runs, but cannot open those
+  already stored.
 - **Backups** of the database and the archive, with a restore that is tested (#270).
 - **Logs, traces and metrics** follow a message across services; logs keep the name, code and
   position of an error, its text only at debug level (#277).
@@ -257,7 +262,7 @@ gap with the issue that tracks it. A row without a gap has none known today.
 | T | A file steers the assistant (prompt injection) | Text from files and users between untrusted-content markers that the text cannot close; read tools only (#334); write tools only in test, promotion is human (ADR 8) | Action tools come with #141, each reviewed against this row |
 | R | An assistant's action cannot be traced | Every call recorded under the caller's token (#345, #344, in review) | Durable storage (#237, in review) |
 | I | Partner data reaches the model provider | The user's own model and key; privacy notes ([local MCP server](mcp-local.md)); private ingestion on the machine (#343, in review) | |
-| D | An assistant floods the api | 300 MCP calls a minute per token (#344, in review) | |
+| D | An assistant floods the api | 300 MCP calls a minute per token (#344, in review); the api counts each client of the MCP server by its own address, and the server refuses again, without asking the api, a token the api refused | |
 | E | An assistant reads files outside its scope through the local server | Folders given at start, links resolved, registry folders checked file by file | |
 
 ### `web`
@@ -272,8 +277,8 @@ gap with the issue that tracks it. A row without a gap has none known today.
 | | Threat | Mitigation | Gap |
 | --- | --- | --- | --- |
 | T | A stored file is changed | Content addressing: every read checks the SHA-256 (#229); backups checksummed and signed by the server, and restored and checked every week by `verify-backup.sh` (#402) | |
-| I | A backup or a disk leaks | Endpoint secrets stored sealed, the master keys outside the database and its backups (#397); backups encrypted with age to public keys, the private key off the server, and signed by the server so that a restore refuses a forged one; the archive and the database on encrypted volumes or S3 default encryption, by decision ([backup](backup.md#the-archive-and-the-database-at-rest), #402) | |
-| I | A flaw of the api reads the database, or its answers and logs show a secret | The api's role cannot read a sealed value, only which fields are set (#397); values are never answered, logged or audited | An attacker running code in the api has the master keys: it still needs a dump or a backup for the values |
+| I | A backup or a disk leaks | Endpoint secrets stored sealed, the private keys outside the database and its backups (#397); backups encrypted with age to public keys, the private key off the server, and signed by the server so that a restore refuses a forged one; the archive and the database on encrypted volumes or S3 default encryption, by decision ([backup](backup.md#the-archive-and-the-database-at-rest), #402) | |
+| I | A flaw of the api reads the database, or its answers and logs show a secret | The api's role cannot read a sealed value, only which fields are set (#397); values are never answered, logged or audited | |
 | D | The database or the archive fills up | Container limits (#306), logs of every container capped at 100 MB, alerts on stuck queues and failing jobs, alerts before the database, the archive or the backups fill up, in space or in files (#402); retention of messages and files on a schedule (#456), once applied | |
 | E | A service uses another's tables | One schema and one role per service in the migrations (#237, in review) | |
 
