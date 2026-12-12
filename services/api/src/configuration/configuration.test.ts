@@ -139,6 +139,30 @@ export function describeConfigurationService(
       ).toBe("production");
     });
 
+    it("refuses an identifier an interchange of another partner could give as its sender", async () => {
+      const service = await makeService();
+      const value = "3012345678901";
+      await service.createPartner("test", {
+        name: "A",
+        identifiers: [{ scheme: "gln", qualifier: "14", value }],
+      });
+      // Another scheme, or no qualifier: UNB value:14 would still read as either partner's.
+      for (const identifier of [
+        { scheme: "other" as const, qualifier: "", value },
+        { scheme: "edifact" as const, qualifier: "14", value },
+      ]) {
+        await expect(
+          service.createPartner("test", { name: "B", identifiers: [identifier] }),
+        ).rejects.toMatchObject({ statusCode: 409 });
+      }
+      // Another qualifier names another sender.
+      const b = await service.createPartner("test", {
+        name: "B",
+        identifiers: [{ scheme: "edifact", qualifier: "ZZ", value }],
+      });
+      expect(b.identifiers).toEqual([{ scheme: "edifact", qualifier: "ZZ", value }]);
+    });
+
     it("refuses to create or change a flow in production", async () => {
       const service = await makeService();
       const { flow, partner } = await testFlow(service);
