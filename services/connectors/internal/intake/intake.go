@@ -18,6 +18,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
@@ -53,8 +55,12 @@ type File struct {
 // again is safe (the idempotency key), so it is not permanent.
 var ErrNoMessageID = errors.New("intake: answer without a message id")
 
-// StatusError is an answer of the api that is not a recorded message.
-type StatusError struct{ StatusCode int }
+// StatusError is an answer of the api that is not a recorded message. RetryAfter is the wait
+// its Retry-After header asked for (429: a partner's quota, #480), zero when it gave none.
+type StatusError struct {
+	StatusCode int
+	RetryAfter time.Duration
+}
 
 func (e *StatusError) Error() string { return fmt.Sprintf("intake answered %d", e.StatusCode) }
 
@@ -125,7 +131,7 @@ func (c *Client) Record(ctx context.Context, f File) (string, error) {
 	defer func() { _ = resp.Body.Close() }()
 	answer, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
-		return "", &StatusError{StatusCode: resp.StatusCode}
+		return "", &StatusError{StatusCode: resp.StatusCode, RetryAfter: retryAfter(resp.Header.Get("Retry-After"), c.now())}
 	}
 	var m api.Message
 	if json.Unmarshal(answer, &m) != nil || m.Id == "" {
@@ -148,4 +154,30 @@ func (b boundedAnswers) Do(req *http.Request) (*http.Response, error) {
 		io.Closer
 	}{io.LimitReader(resp.Body, maxAnswer), resp.Body}
 	return resp, nil
+}
+
+// maxRetryAfter bounds a wait the api asks for: a day, as its daily quotas end at midnight.
+const maxRetryAfter = 24 * time.Hour
+
+// retryAfter reads a Retry-After header: seconds, or an HTTP date. Zero when absent or not one.
+func retryAfter(v string, now time.Time) time.Duration {
+	if v == "" {
+		return 0
+	}
+	s, err := strconv.ParseInt(v, 10, 64)
+	switch {
+	case err == nil && s <= 0:
+		return 0
+	case err == nil:
+		return min(time.Duration(min(s, int64(maxRetryAfter/time.Second)))*time.Second, maxRetryAfter)
+	case errors.Is(err, strconv.ErrRange):
+		if strings.HasPrefix(v, "-") {
+			return 0
+		}
+		return maxRetryAfter // more seconds than an int64 holds: the longest wait
+	}
+	if at, err := http.ParseTime(v); err == nil && at.After(now) {
+		return min(at.Sub(now), maxRetryAfter)
+	}
+	return 0
 }

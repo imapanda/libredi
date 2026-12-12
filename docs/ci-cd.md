@@ -113,6 +113,12 @@ the whole chain with fictitious data, about twelve minutes, too long for each pu
 - **#452**: the two flows are created through the api; the flow of orders is promoted to
   production, which runs its promoted mapping version only while test runs a new draft, and the
   new version once it is promoted too (`e2e/promotion.sh`).
+- **Three connectors replicas** (`E2E_REPLICAS=60`, `e2e/replicas.sh`, #109): a burst of 60
+  orders dropped at once in the partner's folder, which three replicas of the connectors poll under
+  their leases. Each order must be one message and one CSV, and the replicas' own counters, added
+  up, must count each file received once and delivered once: a file two replicas polled would be
+  counted twice, though the api records it once. PostgreSQL's advisory locks are sampled meanwhile:
+  none held by two sessions, and the leases moved between replicas.
 - **The restore drill** (`E2E_DRILL`, on unless unticked by hand): an encrypted, signed backup,
   every volume destroyed, a restore, the same data row for row and the same archive byte for byte,
   then a new order and despatch through the restored stack ([backup](backup.md#the-restore-drill)).

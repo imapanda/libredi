@@ -27,6 +27,7 @@ import {
   type MessageState,
   type ReplayRecord,
   ReplayRefused,
+  type StateCount,
   type StoredIssue,
   type StoredMessage,
   type StoredOutput,
@@ -72,11 +73,14 @@ interface MessageRow {
   duplicate_of: string | null;
   replay_of: string | null;
   received_at: Date;
+  error_code: string | null;
+  error_message: string | null;
 }
 
 const SELECT = `SELECT m.id, e.key AS environment, m.direction, m.partner_id::text AS partner_id,
     m.endpoint_id::text AS endpoint_id, encode(m.file_sha256, 'hex') AS file_sha256, m.file_name,
-    coalesce(a.size, 0)::text AS size, m.state, m.duplicate_of, m.replay_of, m.received_at
+    coalesce(a.size, 0)::text AS size, m.state, m.duplicate_of, m.replay_of, m.received_at,
+    m.error->>'code' AS error_code, m.error->>'message' AS error_message
   FROM api.messages m JOIN api.environments e ON e.id = m.environment_id
   LEFT JOIN api.archive_objects a ON a.sha256 = m.file_sha256`;
 
@@ -93,6 +97,9 @@ const toMessage = (row: MessageRow): StoredMessage => ({
   duplicateOf: row.duplicate_of,
   replayOf: row.replay_of,
   receivedAt: new Date(row.received_at),
+  ...(row.error_code === null || row.error_message === null
+    ? {}
+    : { error: { code: row.error_code, message: row.error_message } }),
 });
 
 /** A LIKE pattern that matches `text` literally, anywhere. */
@@ -359,6 +366,34 @@ export class PgMessageRepository implements MessageRepository {
     const limit = parameter(filter.limit);
     const sql = `${SELECT} WHERE ${where.join(" AND ")} ORDER BY m.id DESC LIMIT ${limit}`;
     return (await this.#pool.query<MessageRow>(sql, values)).rows.map(toMessage);
+  }
+
+  /** On the index of the environment and the reception time: a period of days reads few pages. */
+  async counts(environment: string, since: Date): Promise<StateCount[]> {
+    const rows = (
+      await this.#pool.query<{ partner_id: string | null; state: MessageState; count: string }>(
+        `SELECT m.partner_id::text AS partner_id, m.state, count(*)::text AS count
+          FROM api.messages m JOIN api.environments e ON e.id = m.environment_id
+          WHERE e.key = $1 AND m.received_at >= $2
+          GROUP BY m.partner_id, m.state`,
+        [environment, since],
+      )
+    ).rows;
+    return rows.map((row) => ({
+      partnerId: row.partner_id,
+      state: row.state,
+      count: Number(row.count),
+    }));
+  }
+
+  async flowOf(id: string): Promise<string | null | undefined> {
+    const [row] = (
+      await this.#pool.query<{ flow_id: string | null }>(
+        "SELECT flow_id::text AS flow_id FROM api.messages WHERE id = $1",
+        [id],
+      )
+    ).rows;
+    return row === undefined ? undefined : row.flow_id;
   }
 
   /**
