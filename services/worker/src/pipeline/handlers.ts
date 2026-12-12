@@ -24,6 +24,7 @@ import {
   renderXml,
 } from "@libredi/erp-formats";
 import { type ErrorIssue, move, type State } from "@libredi/lifecycle";
+import { MAPPING_ENGINE } from "@libredi/mapping";
 import { type Delivery, type Job, PermanentError, type SqlClient, sendJob } from "@libredi/queue";
 import { refusal } from "./acknowledgements.ts";
 import { isAlertDelivery } from "./alerts.ts";
@@ -697,7 +698,13 @@ export function createPipeline(dependencies: PipelineDependencies) {
     const versions = versionsOf(flow);
     await moved(client, message.id, "validated", "mapped", {
       component,
-      configuration: { flowId: flow.id, mappingVersionIds: versions },
+      configuration: {
+        flowId: flow.id,
+        mappingVersionIds: versions,
+        // The engine of this worker's release: the translator that ran the mappings has the same
+        // one once every service runs that release (not during a rolling upgrade between two).
+        engine: MAPPING_ENGINE,
+      },
     });
     await next(client, job, "message.render", {
       outputs,

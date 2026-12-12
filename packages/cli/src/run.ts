@@ -4,6 +4,7 @@ import { type CliContext, EXIT } from "./context.ts";
 import { convert } from "./convert.ts";
 import { flowCommand } from "./flow-import.ts";
 import { inspect } from "./inspect.ts";
+import { recheck } from "./recheck.ts";
 import { testMapping } from "./test-mapping.ts";
 
 export { type CliContext, EXIT } from "./context.ts";
@@ -23,6 +24,9 @@ Commands:
   test <mapping>
     Run the fixtures of a mapping in the sandbox, and show how the output differs from what
     each fixture expects.
+  recheck --api <url>
+    Run the fixtures of every promoted mapping version of an instance on this release's engine,
+    before upgrading it.
   flow import <flow.yaml> --api <url> --partner <name> --destination <endpoint>
     Import a flow file, its mappings and its ERP format into a test environment through the
     api: the worker runs the flows the api stores.
@@ -81,6 +85,8 @@ export async function run(argv: readonly string[], context: CliContext): Promise
       return compare(rest, context);
     case "test":
       return testMapping(rest, context);
+    case "recheck":
+      return recheck(rest, context);
     case "flow":
       return flowCommand(rest, context);
     case "registry":

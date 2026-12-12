@@ -26,7 +26,7 @@ supported, how to run one, and the rules a change must follow to keep them safe.
 | Any patch of a minor version | Any later patch of it | Rolling: one service at a time, no downtime |
 | The last patch of a minor version | The next minor version | Rolling, if the release notes do not say otherwise |
 | An older minor version | A later one, skipping some | Stop the services, upgrade, start: the migrations of every skipped release run in order. No rolling upgrade across more than one minor version |
-| A later version | An earlier one (rollback) | Not by running migrations backwards: restore the backup taken before the upgrade, with the earlier version ([`scripts/restore.sh`](backup.md#restore)) |
+| A later version | An earlier one (rollback) | Not by running migrations backwards: restore the backup taken before the upgrade, with the earlier version ([`scripts/restore.sh`](backup.md#restore)). A mapping that uses what the earlier version's engine lacks does not run there: since jsonata 2.3 (#409), template strings such as `«Order {BGM.e2}»` are an example |
 
 A release can end a supported path only in a major version (or a minor one before 1.0), and its
 notes say which version to upgrade through first.
@@ -52,16 +52,24 @@ run. So:
    delete the backup before the new version has run for a while.
 3. **Upgrade the code**: `git fetch --tags && git checkout v<version>` (the images will come from
    the registry once releases publish them).
-4. **Check the data against the new version**, with the stack of the current version still
+4. **Check the promoted mappings against the new engine**, from the new version's checkout,
+   with an API token of the running instance: `LIBREDI_API_TOKEN=<token> pnpm --filter
+   @libredi/cli libredi recheck --api <url of its api>`. A promoted version is frozen but the
+   engine that runs it is not: the version of `jsonata` is in the release notes, and each mapped
+   message records the engine of the worker's release (`engine` in the `detail` of its move to
+   `mapped`, in `api.transitions`). Every version must pass: one that fails would map its
+   messages differently after the upgrade; fix it in test and promote it again first. A release
+   that changes the engine is best upgraded all at once, not one service at a time.
+5. **Check the data against the new version**, with the stack of the current version still
    running: `scripts/check-upgrade.sh`. It runs the [checks before an upgrade](#checks-before-an-upgrade)
    of the new version on the database, reading only, and lists what that version would refuse.
    Fix what it lists, run it again until it says there is nothing to fix, then go on. It exits
    with 1 while something is listed. It reaches the database through `docker compose`, so run it
    with the same `COMPOSE_PROJECT_NAME` as the running stack, if you set one.
-5. **Start**: `docker compose up --build --wait`. The migrations run before the services take
+6. **Start**: `docker compose up --build --wait`. The migrations run before the services take
    work ([database migrations](#database-migrations)); `--wait` returns once every service is
    healthy.
-6. **Check**: `docker compose ps`, the health routes, and a test message through a test flow.
+7. **Check**: `docker compose ps`, the health routes, and a test message through a test flow.
 
 If a step fails, stop the services, restore the backup, and start the earlier version again. A
 failed migration leaves nothing behind: each runs in one transaction.

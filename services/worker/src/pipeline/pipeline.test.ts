@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import type { PGlite } from "@electric-sql/pglite";
 import { corpusRegistries } from "@libredi/edifact/testing/corpus-registry";
 import { loadCsvFormat } from "@libredi/erp-formats";
-import type { Mapping } from "@libredi/mapping";
+import { MAPPING_ENGINE, type Mapping } from "@libredi/mapping";
 import {
   createQueue,
   type Job,
@@ -170,7 +170,10 @@ describe("the pipeline of the worker", () => {
     expect(store.transitions.get(id)?.[2]?.configuration).toEqual({
       flowId: "orders-to-csv",
       mappingVersionIds: [`${flow.mappings[0]?.name}@${flow.mappings[0]?.version}`],
+      // The engine is recorded with the frozen versions it ran (#409).
+      engine: MAPPING_ENGINE,
     });
+    expect(MAPPING_ENGINE).toMatch(/^jsonata \d+\.\d+\.\d+$/);
   });
 
   it("delivers an interchange followed by padding up to the end of the file (#544)", async () => {
@@ -672,7 +675,11 @@ describe("the flow of a message, as the api stores it (#452)", () => {
     await work(translator, new MemoryFlows([flow]), true);
     expect(translator.ran).toEqual(["41"]);
     const mapped = store.transitions.get(id)?.find((t) => t.to === "mapped");
-    expect(mapped?.configuration).toEqual({ flowId: "orders-to-csv", mappingVersionIds: ["41"] });
+    expect(mapped?.configuration).toEqual({
+      flowId: "orders-to-csv",
+      mappingVersionIds: ["41"],
+      engine: MAPPING_ENGINE,
+    });
     expect(store.outputVersions.get(id)).toEqual(["41"]);
   });
 
@@ -701,6 +708,7 @@ describe("the flow of a message, as the api stores it (#452)", () => {
     expect(store.transitions.get(id)?.find((t) => t.to === "mapped")?.configuration).toEqual({
       flowId: "orders-to-csv",
       mappingVersionIds: ["42"],
+      engine: MAPPING_ENGINE,
     });
     expect(store.outputVersions.get(id)).toEqual(["42"]);
     expect(await deliveries()).toHaveLength(1);
