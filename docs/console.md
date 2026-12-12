@@ -215,18 +215,30 @@ optional note; the row then reads "Acknowledged by" the token and the date, and 
 `alert.acknowledge`. Viewers see the list without the button. Acknowledging stops nothing: the
 worker's alerts go on, and the acknowledgement tells the team that someone is on it.
 
-**Where the alerts are set**: the page says it, and changes nothing. The worker sends the alerts,
+**Where the alerts are set**: the page says it. The worker sends the alerts,
 by email and by signed webhook, once per incident and channel, with each environment's settings:
 those saved through the API, which every sweep reads, or else those of `alerts/alerts.json` of the
-configuration folder, which it reads when it starts ([operations](operations.md#alerts)). Under
-**Saved for this environment**, the page shows the settings saved through the API, read-only:
-when, what alerts, and each channel with the endpoint of the connectors that sends it; or that
-none were saved, and the file is used. It alerts on a `failed` message, a message `stuck` in a
-step, and a `missing-acknowledgement`; certificates and host keys about to expire are in the logs
-of the connectors and their gauge ([operations](operations.md#a-certificate-or-a-host-key)), not
-in these alerts. The console offered a form before (#548), when the api kept the settings in
-memory and nothing used them; settings are now saved through the API, and a form can come back
-on top of it.
+configuration folder, which it reads when it starts ([operations](operations.md#alerts)). It
+alerts on a `failed` message, a message `stuck` in a step, and a `missing-acknowledgement`;
+certificates and host keys about to expire are in the logs of the connectors and their gauge
+([operations](operations.md#a-certificate-or-a-host-key)), not in these alerts.
+
+**Saved for this environment** shows the settings saved through the API: when, what alerts, and
+each channel with the endpoint of the connectors that sends it; or that none were saved, and the
+file is used. Administrators change them there (#548):
+
+- **When to alert**: a failed message, a message that stays in a step for so many minutes, a
+  delivered message with no acknowledgement after so many minutes (empty for never), and the
+  address of the console the alerts link to.
+- **Where alerts go**: up to 10 channels, an email (addresses, one per line) or a webhook (its
+  URL), each with the **endpoint of the connectors that sends it** (an `smtp` endpoint, a
+  `webhook` endpoint), which holds the server, its credentials and the webhook's signing secret:
+  the console asks for no secret. Saved with no channel, the environment's alerts are off.
+- **Save**: the worker uses them from its next sweep, within a minute, instead of its file; the
+  audit log has `alert-settings.save`.
+- **Send a test alert**: the next sweep sends an alert of kind `test` to each saved channel,
+  through the connectors, like any alert (`alert-settings.test` in the audit log). Save first: it
+  goes to the saved channels.
 
 ## Audit log
 

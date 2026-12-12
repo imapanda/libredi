@@ -1,22 +1,26 @@
 import type { Components } from "@libredi/contracts/api";
 import { useQuery } from "@tanstack/react-query";
-import { useId } from "react";
+import { useId, useState } from "react";
 import type { EnvironmentKey } from "../../EnvironmentSelect.tsx";
 import { useI18n } from "../../i18n/i18n.tsx";
 import { ProblemMessage } from "../../ProblemMessage.tsx";
-import { useSession } from "../../session.tsx";
+import { roleAllows, useMe, useSession } from "../../session.tsx";
+import { AlertSettingsForm } from "./AlertSettingsForm.tsx";
 
 type Settings = Components["schemas"]["AlertSettingsView"];
 
 /**
- * The alert settings saved through the api for an environment, read-only (#548): the worker's
- * sweeps use them, instead of the environment's entry of its file, from the next minute. Without
- * saved settings, the page says that the file is what the worker uses.
+ * The alert settings saved through the api for an environment (#548): the worker's sweeps use
+ * them, instead of the environment's entry of its file, from the next minute. Without saved
+ * settings, the page says that the file is what the worker uses. Everyone reads them; an
+ * administrator changes them and sends a test alert.
  */
 export function SavedSettings({ environment }: { environment: EnvironmentKey }) {
   const { t, language } = useI18n();
   const { api } = useSession();
+  const admin = roleAllows(useMe().role, "admin");
   const id = useId();
+  const [saved, setSaved] = useState<EnvironmentKey | undefined>(undefined);
   const settings = useQuery({
     queryKey: ["alert-settings", environment],
     queryFn: () => api.getAlertSettings({ params: { environment } }),
@@ -35,6 +39,18 @@ export function SavedSettings({ environment }: { environment: EnvironmentKey }) 
       ) : (
         <Saved settings={settings.data} savedAt={dates.format(new Date(settings.data.savedAt))} />
       )}
+      {admin && settings.data !== undefined && (
+        // A new key when the environment or the saved settings change: the form starts over.
+        <AlertSettingsForm
+          key={`${environment}-${settings.data.savedAt ?? "none"}`}
+          environment={environment}
+          settings={settings.data}
+          onSaved={(done) => setSaved(done ? environment : undefined)}
+        />
+      )}
+      <div aria-live="polite">
+        {saved === environment && <p role="status">{t("alerts.saved")}</p>}
+      </div>
     </section>
   );
 }

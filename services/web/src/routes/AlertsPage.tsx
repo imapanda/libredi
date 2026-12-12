@@ -15,9 +15,9 @@ export const ALERTS_GUIDE =
 
 /**
  * What waits for a person in an environment, and where the alerts are set: the settings saved
- * through the api, which the worker's sweeps read (shown read-only), or else the worker's file,
- * `alerts/alerts.json` of the configuration folder, which the console neither reads nor writes
- * (#548).
+ * through the api, which the worker's sweeps read and administrators change here, or else the
+ * worker's file, `alerts/alerts.json` of the configuration folder, which the console neither
+ * reads nor writes (#548).
  */
 export function AlertsPage() {
   const { t } = useI18n();

@@ -333,7 +333,7 @@ export const fr: Messages = {
   "alerts.where.apply":
     "Les réglages enregistrés par l’API s’appliquent au balayage suivant, dans la minute. Après une modification du fichier, redémarrez le worker\u00A0: docker compose up --detach worker.",
   "alerts.where.notHere":
-    "Cette page ne modifie pas les alertes. La liste ci-dessus applique les réglages enregistrés par l’API, ou sinon les seuils par défaut (échec, ou 60\u00A0minutes dans une étape\u00A0; pas de contrôle d’accusé de réception), qui peuvent différer de ceux du fichier.",
+    "La liste ci-dessus applique les réglages enregistrés pour cet environnement, ou sinon les seuils par défaut (échec, ou 60\u00A0minutes dans une étape\u00A0; pas de contrôle d’accusé de réception), qui peuvent différer de ceux du fichier. La console ne lit ni n’écrit jamais le fichier.",
   "alerts.where.guide": "Mettre en place les alertes (guide d’exploitation, dans un nouvel onglet)",
   "alerts.saved.title": "Enregistrés pour cet environnement",
   "alerts.saved.loading": "Chargement des réglages enregistrés…",
@@ -353,6 +353,38 @@ export const fr: Messages = {
   "alerts.saved.noChannel": "Aucun\u00A0: personne n’est prévenu.",
   "alerts.saved.email": "E-mail à {to}, par le point d’échange {endpoint}",
   "alerts.saved.webhook": "Webhook {url}, par le point d’échange {endpoint}",
+  "alerts.form.title": "Modifier les réglages de cet environnement",
+  "alerts.form.hint":
+    "Enregistrés ici, ce sont eux que le worker applique dès son prochain balayage, dans la minute, à la place de son fichier.",
+  "alerts.when": "Quand alerter",
+  "alerts.failed": "Un message est en échec",
+  "alerts.stuck": "Un message reste bloqué à une étape pendant (minutes)",
+  "alerts.acknowledgement": "Un message livré n’a pas d’accusé de réception après (minutes)",
+  "alerts.neverHint":
+    "Laissez une durée vide pour ne jamais alerter. 10\u00A0080\u00A0minutes au plus (une semaine).",
+  "alerts.consoleUrl": "Adresse de la console, vers laquelle pointent les alertes",
+  "alerts.channels": "Où partent les alertes",
+  "alerts.endpointHint":
+    "Chaque canal nomme le point d’échange sortant des connecteurs qui l’envoie\u00A0: un point d’échange smtp pour un e-mail, un point d’échange webhook pour un webhook. Le point d’échange porte le serveur, ses identifiants et le secret de signature du webhook.",
+  "alerts.noChannel":
+    "Aucun canal\u00A0: enregistrées ainsi, les alertes ne partent nulle part dans cet environnement.",
+  "alerts.email": "Canal e-mail {number}",
+  "alerts.webhook": "Canal webhook {number}",
+  "alerts.addresses": "Adresses, une par ligne",
+  "alerts.url": "URL du webhook",
+  "alerts.endpoint": "Point d’échange des connecteurs qui l’envoie",
+  "alerts.remove": "Retirer le canal {number}",
+  "alerts.addEmail": "Ajouter un canal e-mail",
+  "alerts.addWebhook": "Ajouter un webhook",
+  "alerts.saved":
+    "Les réglages d’alerte sont enregistrés\u00A0: le worker les applique dès son prochain balayage.",
+  "alerts.saveError": "Les réglages d’alerte n’ont pas pu être enregistrés.",
+  "alerts.test": "Envoyer une alerte de test",
+  "alerts.testHint":
+    "L’alerte de test part vers les canaux enregistrés, au prochain balayage du worker\u00A0: enregistrez d’abord vos modifications.",
+  "alerts.testSent":
+    "Une alerte de test est demandée pour {channels} canaux\u00A0: le worker l’envoie dans la minute.",
+  "alerts.testError": "L’alerte de test n’a pas pu être demandée.",
   "alerts.waiting.title": "Ce qui attend quelqu’un",
   "alerts.waiting.hint":
     "Les messages en échec, bloqués trop longtemps dans une étape, ou livrés sans accusé de réception à temps. Acquitter dit à l’équipe que vous vous en occupez\u00A0; les alertes continuent.",

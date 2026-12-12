@@ -609,7 +609,7 @@ describe("alerts", () => {
     const where = screen.getByRole("region", { name: "Where the alerts are set" });
     expect(where.textContent).toContain("alerts/alerts.json");
     expect(where.textContent).toContain("docker compose up --detach worker");
-    expect(where.textContent).toContain("This page does not change the alerts.");
+    expect(where.textContent).toContain("The console never reads or writes the file.");
     expect(
       within(where).getByRole("link", {
         name: "How to set up the alerts (operations guide, opens in a new tab)",
@@ -625,13 +625,85 @@ describe("alerts", () => {
         /^No settings were saved through the API for this environment/,
       ),
     ).toBeTruthy();
-    // Not even for an administrator: no field, no save, no test alert, and only reads.
-    expect(screen.queryByRole("checkbox")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Send a test alert" })).toBeNull();
+    // Nothing saved: a test alert has no channel to go to yet.
+    expect(
+      (screen.getByRole("button", { name: "Send a test alert" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
     expect(api.calls.filter((call) => call.includes("/alert-settings"))).toEqual([
       "GET /api/environments/production/alert-settings",
     ]);
+  });
+
+  it("lets an administrator save the settings with the endpoints, then ask a test alert", async () => {
+    const api = fakeApi();
+    renderApp(api, "/alerts");
+    const user = await signIn(api.add("root", "admin"));
+    const form = await screen.findByRole("form", {
+      name: "Change the settings of this environment",
+    });
+    await user.click(within(form).getByLabelText("A message failed"));
+    await user.clear(within(form).getByLabelText("A message stays in a step for (minutes)"));
+    await user.type(within(form).getByLabelText("A message stays in a step for (minutes)"), "30");
+    await user.clear(within(form).getByLabelText("Address of the console, which alerts link to"));
+    await user.type(
+      within(form).getByLabelText("Address of the console, which alerts link to"),
+      "https://edi.example.org",
+    );
+    await user.click(within(form).getByRole("button", { name: "Add an email channel" }));
+    await user.type(
+      within(form).getByLabelText("Addresses, one per line"),
+      "edi-team@example.org, night-desk@example.org",
+    );
+    await user.click(within(form).getByRole("button", { name: "Add a webhook" }));
+    await user.type(within(form).getByLabelText("Webhook URL"), "https://hooks.example.org/edi");
+    const endpoints = within(form).getAllByLabelText("Endpoint of the connectors that sends it");
+    await user.type(endpoints[0] as HTMLElement, "alerts-mail");
+    await user.type(endpoints[1] as HTMLElement, "alerts-hook");
+    await user.click(within(form).getByRole("button", { name: "Save" }));
+
+    expect(
+      await screen.findByText(
+        "The alert settings are saved: the worker uses them from its next sweep.",
+      ),
+    ).toBeTruthy();
+    expect(api.config.alertUpdates).toEqual([
+      {
+        failed: false,
+        stuckAfterMinutes: 30,
+        acknowledgementWithinMinutes: null,
+        consoleUrl: "https://edi.example.org",
+        channels: [
+          {
+            type: "email",
+            to: ["edi-team@example.org", "night-desk@example.org"],
+            endpoint: "alerts-mail",
+          },
+          { type: "webhook", url: "https://hooks.example.org/edi", endpoint: "alerts-hook" },
+        ],
+      },
+    ]);
+    // No secret is asked: the endpoint of the connectors holds it.
+    expect(screen.queryByLabelText(/secret/i)).toBeNull();
+    const saved = screen.getByRole("region", { name: "Saved for this environment" });
+    expect(await within(saved).findByText(/^Saved through the API on /)).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "Send a test alert" }));
+    expect(
+      await screen.findByText(
+        "A test alert is asked for 2 channels: the worker sends it within a minute.",
+      ),
+    ).toBeTruthy();
+    expect(api.config.alertTests).toEqual(["production"]);
+  });
+
+  it("offers no form to a viewer", async () => {
+    const api = fakeApi();
+    renderApp(api, "/alerts");
+    await signIn(api.add("reader", "viewer"));
+    await screen.findByText(/^No settings were saved through the API for this environment/);
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Send a test alert" })).toBeNull();
   });
 
   it("shows the settings saved through the api, which the worker uses, in each environment", async () => {

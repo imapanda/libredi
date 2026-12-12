@@ -174,12 +174,12 @@ tells no one; without a file it says so at start (`no alert settings` in
 **Set them up** per environment, in either place:
 
 - **Through the API** (#548): an administrator saves an environment's settings, the same entry as
-  in the file below, with `PUT /api/environments/{environment}/alert-settings`; `GET` reads them
-  back with `savedAt`, and the console's *Alerts* page shows them. They are kept in the database
-  (`api.alert_settings`, migration 0030), and **every sweep reads them**: a change applies within
-  a minute, without a restart, and they take the place of the file's entry for that environment:
-  saved with no channel, they turn its alerts off, whatever the file says. Saving is in the audit
-  log (`alert-settings.save`).
+  in the file below, on the console's *Alerts* page or with
+  `PUT /api/environments/{environment}/alert-settings`; `GET` reads them back with `savedAt`.
+  They are kept in the database (`api.alert_settings`, migration 0030), and **every sweep reads
+  them**: a change applies within a minute, without a restart, and they take the place of the
+  file's entry for that environment: saved with no channel, they turn its alerts off, whatever
+  the file says. Saving is in the audit log (`alert-settings.save`).
 - **In the file** `alerts/alerts.json` of the configuration folder (`./config` by default), from
   [`alerts.example.json`](../services/worker/alerts.example.json), then restart the worker
   (`docker compose up --detach worker`). An environment with settings saved through the API does
@@ -243,8 +243,16 @@ The console's *Alerts* page lists the incidents that wait now (found as the swee
 the thresholds saved through the API, or else the defaults: failed, or in a step for 60 minutes,
 no acknowledgement check) and their acknowledgements (`api.alert_acknowledgements`).
 Acknowledging does not stop the worker's alerts: it tells the team that someone is on it. The page
-shows the settings saved through the API, read-only, and says where the alerts are set; it does
-not read or write the file. *Send a test alert* (`POST …/alert-settings/test`) sends nothing yet.
+shows and changes the settings saved through the API, and says where the alerts are set; it does
+not read or write the file.
+
+**A test alert** (*Send a test alert*, or
+`POST /api/environments/{environment}/alert-settings/test`) goes to each channel saved through the
+API: the request is recorded (`api.alert_tests`), and the
+next sweep of the environment takes it, once, and sends an alert of kind `test` through the
+connectors, like any alert. The worker logs `test alert sent`; a delivery that fails is logged as
+`an alert was not delivered (a test alert is not sent again)`. Without saved settings with a
+channel, the API answers 409: it cannot tell the channels of the file.
 The certificate and host key alerts of the connectors (#329) are in their logs and their
 gauge `libredi_connector_certificate_days_left` ([below](#a-certificate-or-a-host-key)), not in
 these emails yet.
