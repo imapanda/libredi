@@ -297,6 +297,8 @@ LIBREDI_PROBE_URL="http://127.0.0.1:$E2E_API_PORT" LIBREDI_PROBE_TOKEN="$LIBREDI
   scripts/probe.sh --partner 1 --timeout 120 --metrics "$work/metrics"
 grep -q '^libredi_probe_success 1$' "$work/metrics/libredi_probe.prom" ||
   { echo "The probe wrote no success for node_exporter" >&2; exit 1; }
+# Its CSV leaves the ERP's folder, where the measurements and the chaos test count theirs.
+as_root sh -c 'grep -l "PRB-" /w/erp/in/*.csv | xargs -r rm -f'
 echo "OK: the synthetic probe was delivered, and its figures are written."
 
 if [ "${E2E_MEASURE:-}" != "" ]; then

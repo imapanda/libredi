@@ -73,7 +73,7 @@ command -v curl >/dev/null 2>&1 || fail "curl is needed"
 
 token=${LIBREDI_PROBE_TOKEN:-}
 if [ -z "$token" ] && [ -n "${LIBREDI_PROBE_TOKEN_FILE:-}" ]; then
-  token=$(cat "$LIBREDI_PROBE_TOKEN_FILE") || fail "cannot read LIBREDI_PROBE_TOKEN_FILE"
+  token=$(tr -d '\r\n' <"$LIBREDI_PROBE_TOKEN_FILE") || fail "cannot read LIBREDI_PROBE_TOKEN_FILE"
 fi
 [ -n "$token" ] || fail "set LIBREDI_PROBE_TOKEN or LIBREDI_PROBE_TOKEN_FILE: an api token of the role operator, for the environment $environment"
 port=$(sed -n 's/^LIBREDI_PORT=//p' "$repo/.env" 2>/dev/null | tail -n 1)
@@ -101,12 +101,16 @@ now() { date +%s; }
 # A string field of a JSON answer: its first match, which is the message's own for the keys read
 # here (id comes first in a Message, contracts/openapi/api.yaml).
 field() { grep -o "\"$1\": *\"[^\"]*\"" "$2" | head -n 1 | sed 's/.*: *"\(.*\)"/\1/'; }
-# Writes the figures for node_exporter. The time of the last success is kept from the previous
-# run when this one fails.
+# Writes the figures for node_exporter. The time of the last success, and of the first run, are
+# kept from the previous runs.
+kept() {
+  sed -n "s/^$1 \([0-9][0-9]*\)\$/\1/p" "$metrics/libredi_probe.prom" 2>/dev/null | head -n 1
+}
 write_metrics() {
   [ -n "$metrics" ] || return 0
-  last_success=$(sed -n 's/^libredi_probe_last_success_timestamp_seconds \([0-9][0-9]*\)$/\1/p' \
-    "$metrics/libredi_probe.prom" 2>/dev/null | head -n 1)
+  last_success=$(kept libredi_probe_last_success_timestamp_seconds)
+  first_run=$(kept libredi_probe_first_run_timestamp_seconds)
+  first_run=${first_run:-$started}
   duration=""
   if [ "$1" = 1 ]; then
     last_success=$(now)
@@ -117,6 +121,9 @@ write_metrics() {
     echo "# HELP libredi_probe_last_run_timestamp_seconds When scripts/probe.sh last ran."
     echo "# TYPE libredi_probe_last_run_timestamp_seconds gauge"
     echo "libredi_probe_last_run_timestamp_seconds $(now)"
+    echo "# HELP libredi_probe_first_run_timestamp_seconds When scripts/probe.sh first ran with this folder."
+    echo "# TYPE libredi_probe_first_run_timestamp_seconds gauge"
+    echo "libredi_probe_first_run_timestamp_seconds $first_run"
     echo "# HELP libredi_probe_success 1 when the last probe was delivered in time, 0 otherwise."
     echo "# TYPE libredi_probe_success gauge"
     echo "libredi_probe_success $1"
@@ -163,8 +170,7 @@ while :; do
   case "$state" in
     delivered | acknowledged) break ;;
     failed | duplicate)
-      code=$(field code "$work/message" | tr -cd 'A-Z0-9_')
-      failed "message $id is $state${code:+ ($code)}: the console shows why"
+      failed "message $id is $state: its explanation is in the console, with its code and position"
       ;;
   esac
   [ $(($(now) - started)) -lt "$timeout" ] ||

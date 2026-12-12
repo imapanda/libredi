@@ -154,7 +154,8 @@ groups:
         expr: >-
           time() - max(libredi_probe_last_success_timestamp_seconds) > 1800
           and on () (time() - max(libredi_probe_last_run_timestamp_seconds) < 1800)
-          or (max(libredi_probe_success) == 0 and on () absent(libredi_probe_last_success_timestamp_seconds))
+          or (max(libredi_probe_success) == 0 and on () absent(libredi_probe_last_success_timestamp_seconds)
+            and on () (time() - max(libredi_probe_first_run_timestamp_seconds) > 1800))
         for: 5m
         labels:
           severity: critical

@@ -110,19 +110,22 @@ describe("scripts/probe.sh", () => {
     expect(figures()).toMatch(/^libredi_probe_success 1$/m);
     expect(figures()).toMatch(/^libredi_probe_last_success_timestamp_seconds \d+$/m);
     expect(figures()).toMatch(/^libredi_probe_duration_seconds \d+$/m);
+    expect(figures()).toMatch(/^libredi_probe_first_run_timestamp_seconds \d+$/m);
   });
 
   it("says where the message stopped, exits 1, and keeps the time of the last success", () => {
     const before = figures().match(/^libredi_probe_last_success_timestamp_seconds (\d+)$/m)?.[1];
+    const first = figures().match(/^libredi_probe_first_run_timestamp_seconds (\d+)$/m)?.[1];
     const run = probe(["--partner", "7", "--metrics", metrics, "--quiet"], {
       STUB_STATES: "parsed failed",
-      STUB_CODE: "MAPPING_FAILED",
     });
     expect(run.status).toBe(1);
     expect(run.out).toBe("");
-    expect(run.err).toMatch(new RegExp(`message ${ID} is failed \\(MAPPING_FAILED\\)`));
+    expect(run.err).toContain(`message ${ID} is failed: its explanation is in the console`);
     expect(figures()).toMatch(/^libredi_probe_success 0$/m);
     expect(figures()).toContain(`libredi_probe_last_success_timestamp_seconds ${before}`);
+    // The first run is the first one's, whatever comes after.
+    expect(figures()).toContain(`libredi_probe_first_run_timestamp_seconds ${first}`);
     expect(figures()).not.toContain("libredi_probe_duration_seconds");
   });
 
