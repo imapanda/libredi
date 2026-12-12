@@ -450,8 +450,9 @@ export function createPipeline(dependencies: PipelineDependencies) {
     // Whatever the check found, the partner gets the CONTRL its interchange asks for, in the same
     // transaction: it exists if and only if the step committed. A file is processed whole or not
     // at all, so a file that failed is rejected whole, its good messages too (#540): an accepted
-    // message must reach the ERP.
-    await answer(job, client, message, flow, bytes, checked === "failed");
+    // message must reach the ERP. Interchanges received already are rejected as duplicates (#556).
+    const repeated = typeof checked === "object" ? checked.repeated : undefined;
+    await answer(job, client, message, flow, bytes, checked !== "validated", repeated);
   }
 
   /**
@@ -500,6 +501,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
     flow: InboundFlow,
     bytes: Uint8Array,
     rejected: boolean,
+    repeated?: ReadonlySet<number>,
   ) {
     if (flow.acknowledgements === undefined) return;
     const validation = { registries: [...flow.registries] };
@@ -507,12 +509,16 @@ export function createPipeline(dependencies: PipelineDependencies) {
     const { type, version, release, agency } = flow.message;
     const refusedMessage = ({ identifier: id }: { identifier: readonly string[] }) =>
       id[0] === type && id[1] === version && id[2] === release && id[3] === agency ? null : "17";
+    // An interchange received already is refused with 26, duplicate detected.
+    const refusedInterchange = (interchange: InterchangeSummary) =>
+      repeated?.has(interchange.index + 1) === true ? "26" : null;
     // First without numbers: only the interchanges that will be answered take one.
     const asked = acknowledge(bytes, {
       reference: "PROVISIONAL",
       validate: validation,
       rejected,
       refusedMessage,
+      refusedInterchange,
     }).interchanges.filter((interchange) => interchange.contrl !== null);
     if (asked.length === 0) return;
     if (dependencies.references === undefined)
@@ -528,6 +534,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
       now: dependencies.now?.() ?? new Date(),
       rejected,
       refusedMessage,
+      refusedInterchange,
     });
     let sent = 0;
     for (const interchange of answered.interchanges) {
@@ -548,7 +555,9 @@ export function createPipeline(dependencies: PipelineDependencies) {
    * processed once, whatever file it comes in. A file whose interchanges were all received already
    * is a duplicate of the first original; one that repeats some of them, or one of its own, fails
    * whole and claims none, so that its new interchanges can come again in a file of their own.
-   * Neither gets a CONTRL: the original had its own. True when the file is not processed. A file
+   * Their CONTRL rejects the interchanges received already with 26 (duplicate detected), so that
+   * the partner knows, and the others with the file. The positions of those (from 1) when the
+   * file is not processed, null when it goes on. A file
    * that fails its checks claims nothing (an error, a message of another type than the flow
    * reads), so that the partner can send the same interchange again, corrected. One that fails
    * later (a mapping, the ERP format) keeps its claim, as its CONTRL accepted it: once the flow is
@@ -559,7 +568,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
     message: StoredMessage,
     flow: InboundFlow,
     interchanges: readonly InterchangeSummary[],
-  ): Promise<boolean> {
+  ): Promise<ReadonlySet<number> | null> {
     const { type, version, release, agency } = flow.message;
     const read = interchanges.every((interchange) =>
       interchange.messages.every(
@@ -585,10 +594,11 @@ export function createPipeline(dependencies: PipelineDependencies) {
         key.reference.length >= 1 &&
         key.reference.length <= 14,
     );
-    if (!read || !claimable) return false;
+    if (!read || !claimable) return null;
     const repeated = await store.claimInterchanges(client, message.id, keys);
     const [first] = repeated;
-    if (first === undefined) return false;
+    if (first === undefined) return null;
+    const positions = new Set(repeated.map((repeat) => repeat.position));
     const duplicate =
       repeated.length === interchanges.length &&
       repeated.every((repeat) => repeat.originalMessageId !== message.id);
@@ -597,7 +607,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
         component,
         duplicateOf: first.originalMessageId,
       });
-      return true;
+      return positions;
     }
     const where = repeated
       .map((repeat) =>
@@ -611,13 +621,13 @@ export function createPipeline(dependencies: PipelineDependencies) {
       error: {
         code: "INTERCHANGE_RECEIVED_ALREADY",
         message:
-          `Some interchanges of the file were received already (${where}): a file is processed whole, so it is not processed, and gets no acknowledgement. Ask the partner to send its new interchanges again, in a file of their own.`.slice(
+          `Some interchanges of the file were received already (${where}): a file is processed whole, so it is not processed, and its acknowledgement rejects them all, those received already as duplicates. Ask the partner to send its new interchanges again, in a file of their own.`.slice(
             0,
             2000,
           ),
       },
     });
-    return true;
+    return positions;
   }
 
   async function checkEdifact(
@@ -626,7 +636,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
     message: StoredMessage,
     flow: InboundFlow,
     bytes: Uint8Array,
-  ): Promise<"refused" | "failed" | "validated"> {
+  ): Promise<"refused" | "failed" | "validated" | { readonly repeated: ReadonlySet<number> }> {
     // A file of too many messages is not validated, which keeps a record of each: its senders are
     // checked message by message, then it fails, without an acknowledgement.
     if (countMessages(bytes, mostMessages + 1) > mostMessages) {
@@ -666,8 +676,9 @@ export function createPipeline(dependencies: PipelineDependencies) {
       return "failed";
     }
     const expected = `${flow.message.type} ${flow.message.version}.${flow.message.release} (${flow.message.agency})`;
-    if (report.valid && (await repeatsAnInterchange(client, message, flow, report.interchanges))) {
-      return "refused";
+    if (report.valid) {
+      const repeated = await repeatsAnInterchange(client, message, flow, report.interchanges);
+      if (repeated !== null) return { repeated };
     }
     await moved(client, message.id, "received", "parsed", { component });
     if (!report.valid) {
