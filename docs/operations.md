@@ -3,7 +3,8 @@
 For the person who runs Libredi during the pilot: what to check every day, and what to do when
 something goes wrong, with the exact commands. Every section says what works on `main` today and
 what is in review, with its pull request. Commands run from the folder of the Compose stack (the
-clone, or the folder of `scripts/install.sh`).
+clone, or the folder of `scripts/install.sh`). Who holds each key, when to change it, and what to
+do when a token, a credential or a key leaks: [security operations](security-operations.md).
 
 > **Where the stack stands on `main` (4 December 2026).** Files are received, archived and recorded
 > as messages (SFTP gateway, mailboxes, remote servers, `POST /messages`), and the console and the
@@ -13,6 +14,8 @@ clone, or the folder of `scripts/install.sh`).
 
 ## Every day
 
+`scripts/check-stack.sh` answers most of the list below at once ([below](#is-my-install-healthy)).
+
 1. **The services are up**: `docker compose ps` shows every service `healthy` (below).
 2. **No message waits for a person**: in the console, *Messages*, filter on the state `failed`.
 3. **No alert is open**: the emails and webhooks of the worker ([below](#alerts)), and the
@@ -21,6 +24,42 @@ clone, or the folder of `scripts/install.sh`).
 5. **The backup of the night** is there, and the one of the week was checked by
    `verify-backup.sh` ([below](#backups-and-restore)); no volume is filling up
    ([storage](#storage)).
+
+## Is my install healthy?
+
+```bash
+scripts/check-stack.sh --backups /backups
+```
+
+One command, which changes nothing, for what needs a person now. For each part, a line `ok`,
+`note` or `PROBLEM` with what to look at:
+
+| Part | A problem when |
+| --- | --- |
+| Services | A service of the stack is not started, or a replica is not running and healthy; `migrate` did not exit 0 |
+| Database | PostgreSQL does not answer, or no migration was applied |
+| Queues | A job that can be taken has waited more than 10 minutes (one that waits for its retry does not count), or a dead letter waits |
+| Messages | A message is `failed` and was not replayed, or has been in a step for more than an hour, by environment |
+| Scheduler | A schedule of the worker (the alert sweeps) is 5 minutes late: no in-app alert goes out |
+| Alerts | With `compose.monitoring.yaml` (`docs/monitoring.md`): an alert of Prometheus fires (the watchdog apart) |
+| Backups | No backup in 26 hours, or no check of one in 8 days, from the figures that `backup.sh` and `verify-backup.sh` write with `--metrics` (`LIBREDI_METRICS_PATH`, `./data/metrics` by default), or the newest folder of `--backups` |
+
+`--services "api worker ..."` checks only those, for a stack that runs some of them on purpose.
+Each call to Docker or PostgreSQL gives up after 20 seconds (`CHECK_STACK_TIMEOUT`), so that a
+wedged database is reported instead of hanging cron. It exits 1 when something needs a person.
+With `--quiet` it prints only the problems, and nothing when all is well, so that cron mails only
+what matters:
+
+```cron
+MAILTO=ops@example.org
+*/15 * * * * cd /srv/libredi && scripts/check-stack.sh --quiet --backups /backups
+```
+
+That needs a mail transfer agent on the machine, and tells you nothing when the machine itself is
+down: the monitoring overlay (`compose.monitoring.yaml`, `docs/monitoring.md`) does both, with a
+heartbeat seen from outside. It works on the stack of its own folder,
+with its `.env` (`COMPOSE_FILE` included), and prints counts and names of queues, never a document
+value.
 
 ## Before exposing the stack
 
@@ -73,8 +112,8 @@ The limits, each set in `.env` (empty: the default). A refused request gets a pr
 | `LIBREDI_PROXY_BODY_TIMEOUT` | `30s` | Sending the whole request: 50 MiB needs about 14 Mbit/s |
 | `LIBREDI_PROXY_WRITE_TIMEOUT` | `3m` | Answering, including a client that reads slowly |
 | `LIBREDI_PROXY_IDLE_TIMEOUT` | `2m` | An idle keep-alive connection |
-| `LIBREDI_PROXY_API_MAX_BODY` | `50MiB` | A body for `/api` (413 beyond); `/mcp` takes 1 MiB, the console 64 KiB |
-| `LIBREDI_API_REQUESTS_PER_MINUTE` | `1200` | Requests to the api per client address, failed ones included |
+| `LIBREDI_PROXY_API_MAX_BODY` | `50MiB` | A body for `/api` (413 beyond); `/mcp` takes 1.5 MiB (a sample of 1 MiB as base64), the console 64 KiB |
+| `LIBREDI_API_REQUESTS_PER_MINUTE` | `1200` | Requests to the api per client address, failed ones included. The address is the one the proxy or the MCP server forwards (`X-Forwarded-For`), believed only from them: `LIBREDI_TRUSTED_FORWARDERS` of the api, `proxy,proxy-tls,mcp` in `compose.yaml` |
 | `LIBREDI_API_REQUESTS_PER_MINUTE_PER_TOKEN` | `1200` | Requests per API token, whichever addresses they come from |
 | `LIBREDI_API_HEADERS_TIMEOUT_MS` | `10000` | Sending the headers to the api |
 | `LIBREDI_API_REQUEST_TIMEOUT_MS` | `30000` | Sending the whole request to the api: raise with the proxy's body timeout |
@@ -129,7 +168,9 @@ docker compose logs -f worker connectors            # follow several
 ## Dashboards and alerts
 
 On `main`: metrics (#277) and the dashboards, alert rules and Prometheus configuration (#276), in
-`infra/observability`. Compose does not run Prometheus or Grafana: you add them.
+`infra/observability`. `compose.monitoring.yaml` runs Prometheus, Alertmanager (email, webhook)
+and a heartbeat for a dead man's switch on the same machine: [monitoring](monitoring.md). Grafana
+is yours to add. Without the overlay:
 
 1. Set `METRICS_PORT=9464` on the services (an override file of `compose.yaml`); the port stays on
    the internal network.
@@ -143,13 +184,16 @@ On `main`: metrics (#277) and the dashboards, alert rules and Prometheus configu
 
 | Alert | What it means | What to do |
 | --- | --- | --- |
-| `LibrediServiceDown` (critical) | No replica of a service has answered for 2 minutes | `docker compose ps`, `docker compose logs <service>`; restart it with `docker compose up --detach <service>`. If it fails again at start, the reason is in the last log lines |
+| `LibrediServiceDown` (critical) | No replica of a service has answered for 2 minutes, or none runs | `docker compose ps`, `docker compose logs <service>`; restart it with `docker compose up --detach <service>`. If it fails again at start, the reason is in the last log lines |
 | `LibrediQueueStuck` (critical) | The oldest job of a queue has waited more than 10 minutes | [A queue that does not drain](#a-queue-that-does-not-drain) |
 | `LibrediMessagesFailed` | Messages are `failed` and wait for a person | [A failed message](#a-failed-message-and-replay) |
 | `LibrediJobsFailing` | More than 10 % of the jobs of a queue are retried or dead-lettered | The worker's logs, by message id: a partner server down (retries will pass), or a bug (they will not) |
 | `LibrediJobsDeadLettered` | Jobs failed on their last attempt | [The dead-letter queue](#the-dead-letter-queue) |
 | `LibrediAcknowledgementsOverdue` | A partner did not acknowledge an interchange in time (CONTRL, APERAK, MDN) | Check with the partner that it received the file; resend if needed. The message stays `delivered` |
 | `LibrediServerErrors` | A service answers more than 5 % of its requests with an error | Its logs, by request id |
+| `LibrediAlertSweepStopped` | The worker has not looked for messages that need a person for 10 minutes: no in-app alert goes | The worker's logs (scheduler, queue `worker_schedules`) |
+| `LibrediAlertsNotDelivered` | In-app alerts were refused by their mail relay or webhook, or not handed to the connectors | The logs of the worker and the connectors; the endpoint of the channel |
+| `LibrediWatchdog` (none) | Always firing: the heartbeat of the [dead man's switch](monitoring.md#the-dead-mans-switch) | Nothing: route it to the heartbeat, never to a person |
 
 The storage and backups have alerts of their own (`LibrediStorageFilling`,
 `LibrediBackupMissing`...), fed by the scripts through node_exporter: [storage](#storage) and
@@ -168,7 +212,7 @@ tells no one, and says so at start (`no alert settings` in `docker compose logs 
 | --- | --- |
 | `failed` | A message is `failed` |
 | `stuck` | A message has stayed in `received`, `parsed`, `validated` or `mapped` for `stuckAfterMinutes` |
-| `missing-acknowledgement` | A message has been `delivered` for `acknowledgementWithinMinutes` and no CONTRL or MDN acknowledged it |
+| `missing-acknowledgement` | An outbound message has been `delivered` to its partner for `acknowledgementWithinMinutes` and no CONTRL or MDN acknowledged it (an inbound message, delivered to the ERP, waits for none) |
 
 **Set them up** in `alerts/alerts.json` of the configuration folder (`./config` by default), from
 [`alerts.example.json`](../services/worker/alerts.example.json), then restart the worker
@@ -295,8 +339,7 @@ docker compose exec postgres psql -U libredi -d libredi -c "SELECT m.id, m.state
 
 **Send it again** (redrive), only for a message still `mapped`: `redrive` of `@libredi/queue`
 moves letters back to their queue as new jobs, with their attempts counted from 1, one transaction
-each, so a letter is either back or still dead. The operator's command,
-`libredi-worker redrive <queue>`, comes with the worker (#319); until then, for a letter of the
+each, so a letter is either back or still dead. No command wraps it yet; for a letter of the
 connectors, the same in SQL, in one transaction:
 
 ```bash
@@ -311,6 +354,38 @@ What a delivery sent twice does depends on the endpoint:
 - **A drop folder or an SFTP server**: there is no key. The connector compares by SHA-256: a file
   already there with the same content counts as delivered, and a different file under the same
   name is refused (`CONFLICT`) rather than overwritten.
+
+### A letter of the worker's pipeline (`messages_dlq`)
+
+A pipeline job (reading, mapping, writing the ERP files) is tried again for about 50 minutes
+(16 attempts, the delay doubling from 5 s up to 5 minutes), so an outage of the translator, the
+archive's disk or the database that ends within that time needs nobody (#439). When the worker
+gives a job up:
+
+- **Its message is `failed`, at once**, with the code `PROCESSING_STOPPED` and a sentence that
+  names the step, the attempts and the reason. It is moved in the same transaction as the letter,
+  so the two never disagree. It shows in *Messages* with the state `failed`, in the alert on failed
+  messages, and on its page, which says what to do. Only while the message is still at the job's
+  step: a stray or duplicate job of a message already further on (mapped, delivered) leaves it as
+  it is, with a `warn` line, so that a send-back never delivers a file twice.
+- **Error log lines** say so: the job's line (`"msg":"job"`, `"result":"dead"`) and
+  `"msg":"message processing stopped"`, with the message id, the type of the job and the kind of
+  the error (never its text, ADR 14). A retry or a lost lease is a `warn` line.
+- **Given up at once**, without the 50 minutes: a request the translator refuses (a 4xx but 408 and
+  429), and a step that finds its message moved on by another attempt.
+- **The letter keeps the whole error**, to read as above with `pgmq.q_messages_dlq`.
+
+**Send such a message back by replaying it**, once the cause is fixed: from its page, or many at
+once from *Messages* (state `failed`, select, *Replay*), with **the versions its flow runs now**,
+which the console proposes by default; or `POST /environments/{environment}/messages/{id}/replay`
+with no `mappings` and an `Idempotency-Key` (required: a client that retries gets the same
+replay back). Do not move its letter back to `messages`: the message is `failed` now, and a
+step starts only from the state it expects, so the job would do nothing. Its letters stay as a
+record; empty the queue once read: `SELECT pgmq.purge_queue('messages_dlq');`.
+
+An ERP file that the ERP format cannot write from what the mappings gave (a value it requires is
+missing from the partner's document) fails the message with `ERP_FILE_NOT_WRITTEN` and the
+reason, rather than leaving it `mapped` with a letter.
 
 ## A failed message, and replay
 
@@ -327,8 +402,9 @@ segment and what to do (#335); the codes and what to do are in
 
 2. **Fix the cause**: the partner sends a corrected file (it arrives as a new message), or the
    mapping or the partner overrides are changed, tested (`libredi test`) and promoted.
-3. **Replay** the message with the current or a chosen mapping version (#271; from the console,
-   #370). A replay is a **new message**, linked to the original, which keeps its state and history;
+3. **Replay** the message with the versions its flow runs now (the default, #439) or a chosen
+   mapping version (#271; from the console, #370; many at once from *Messages*, #124). A replay
+   is a **new message**, linked to the original, which keeps its state and history;
    it is recorded in the audit log and delivered on purpose, with its own idempotency key. A failed,
    delivered or acknowledged message can be replayed, not one still in progress. In production,
    only promoted mapping versions can be chosen. A request repeated with the same Idempotency-Key
@@ -363,7 +439,7 @@ scripts/verify-backup.sh /backups/libredi-2030-10-15 --signer ~/backup-signing.k
   keys of the recipients file (**the private key is not on the server**), and signed with the
   server's SSH key, which a restore checks. Copy the folder off the
   machine and keep several generations. `.env` is not in it: keep a copy apart (it holds the
-  database password and the master keys of the secrets).
+  database password and the private sealing keys of the secrets).
 - **Every week, check the latest backup** with `verify-backup.sh`, where the private key is: it
   restores the backup into a throwaway database and checks every archive object against it.
   `LibrediBackupNotVerified` reminds you after 8 days.
@@ -395,8 +471,8 @@ docker system df
 
 | The volume | Likely cause | What to do |
 | --- | --- | --- |
-| `database` | Messages and the audit log grow with traffic, and nothing purges them yet ([what is kept](#what-is-kept-and-for-how-long)); a queue that does not drain; dead tuples after a large purge | Drain or [redrive](#the-dead-letter-queue) the queues; `VACUUM (ANALYZE)` the largest tables; grow the volume |
-| `archive` | Every file received or sent is kept: no service runs the retention policy yet ([#456](https://github.com/imapanda/libredi/issues/456)) | Grow the volume, or move the archive to S3. Never delete objects by hand: the database refers to them |
+| `database` | Messages and the audit log grow with traffic, and messages go only once [retention](#retention) is applied; a queue that does not drain; dead tuples after a large purge | Check what retention reports, and apply it; drain or [redrive](#the-dead-letter-queue) the queues; `VACUUM (ANALYZE)` the largest tables; grow the volume |
+| `archive` | Every file received or sent is kept as long as a message refers to it, so until [retention](#retention), once applied, removes the message | Check what retention reports, and apply it; grow the volume, or move the archive to S3. Never delete objects by hand: the database refers to them |
 | `backups` | Old generations are kept | Remove the oldest once they are copied off the machine; grow the target |
 | any, out of files | The archive is one file per object, small files | Move the archive to a file system made with more inodes (`mkfs.ext4 -N`), or to S3 |
 | any, filling fast | A partner sends far more than usual, or a loop | The messages of the last hour by partner in the console; [limits per partner](https://github.com/imapanda/libredi/issues/398) |
@@ -408,26 +484,96 @@ are capped at 100 MB (below).
 
 ## What is kept, and for how long
 
-What Libredi keeps today, and what removes it. No business data is purged on a schedule yet: the
-retention policy exists, and running it is [#456](https://github.com/imapanda/libredi/issues/456).
+What Libredi keeps, and what removes it. Messages and their files go with
+[retention](#retention), which is a dry run until you apply it: until then, nothing of the business
+data is removed.
 
 | What | Kept | What removes it |
 | --- | --- | --- |
-| Messages, their transitions, documents and outputs (`api.*`) | For ever | Nothing yet: what the database keeps is to decide (#456) |
-| The audit log (`api.audit_log`) | For ever | Nothing, by design: no service may change or remove an entry |
-| Archive files | For ever, today | The [retention policy](../contracts/retention/README.md) (by environment and document type; production: 6 years, 10 for invoices), applied by `@libredi/archive`, which no service or command runs yet (#456). It removes a file only when every message that refers to it is past its retention |
+| Messages, their transitions, interchanges, documents and outputs (`api.*`) | Their retention, from when they were received: production 6 years, 10 for invoices; test 90 days ([policy](../contracts/retention/README.md)). Longer while on legal hold, or while a later duplicate of them stays | The [retention](#retention) sweep of the worker, every hour, once `LIBREDI_RETENTION_APPLY=on`; until then it only reports them |
+| The audit log (`api.audit_log`) | For ever | Nothing, by design: no service may change or remove an entry. It says what each retention sweep removed |
+| Archive files | As long as a message refers to them | The retention sweep, an hour after the last message that referred to them went |
 | Jobs of the queues (`pgmq.q_*`) | Until they are done: a job done is deleted, not archived (the `pgmq.a_*` tables stay empty) | The service that does the job |
 | Dead letters (`<queue>_dlq`) | Until a person sends them again or removes them | [A person](#the-dead-letter-queue) |
-| Alerts sent (`worker.alert_sends`, once [#447](https://github.com/imapanda/libredi/pull/447) is merged) | 90 days after they were sent | The alert sweep of the worker |
+| Alerts sent (`worker.alert_sends`) | 90 days after they were sent | The alert sweep of the worker |
 | Files left in the SFTP gateway (`in/.processed` of each partner) | For ever | Nothing: they are copies of what the archive holds; remove old ones by hand if needed |
 | Logs of the containers | 100 MB per container: 5 files of 20 MB (of 10 MB for the proxies) | Docker, the oldest file first (`logging` in `compose.yaml`) |
-| Backups | As your schedule keeps them | Your clean-up ([backup](backup.md#schedule)) |
+| Backups | As your schedule keeps them | Your clean-up ([backup](backup.md#schedule)): a backup still holds what retention removed after it was made |
 | API tokens | Expired and revoked ones stay listed | Nothing: they no longer open anything |
 
-The database and the archive therefore grow with the traffic, for now: watch them with
-`scripts/check-storage.sh` ([above](#storage)) and plan the size of the disk for a year of traffic.
-At 100,000 orders a day, the database grows by a few GiB a month
+Until retention is applied, the database and the archive grow with the traffic: watch them with
+`scripts/check-storage.sh` ([above](#storage)) and plan the size of the disk for the retention of
+production. At 100,000 orders a day, the database grows by a few GiB a month
 ([performance](performance.md#end-to-end-on-the-compose-stack)).
+
+## Retention
+
+Every hour, the worker sweeps each environment (`retention-test` and `retention-production` in
+`worker.schedules`, on a queue of their own, `worker_retention`, so that no alert waits behind
+them) with the [retention policy](../contracts/retention/README.md) of
+`config/retention/retention.json`, or Libredi's defaults without that file. It is a **dry run** by
+default: it only logs what is past its retention.
+
+```bash
+docker compose logs worker | grep '"msg":"retention'
+```
+
+`retention is a dry run` gives, for an environment, how many messages are past their retention
+(`pastRetention`, counted up to 100,000), the oldest (`oldest`), and how many more would be without
+their legal hold (`onLegalHold`).
+
+> **Applying retention deletes business data for good**, from the database and from the archive:
+> messages, their history and their files. Only a backup made before brings them back. Before you
+> apply it, read the dry run, check the policy with whoever is in charge of your legal
+> obligations, and check that last night's backup is there and was verified
+> ([backups](#backups-and-restore)).
+
+Then apply it: `LIBREDI_RETENTION_APPLY=on` in `.env`, and `docker compose up --wait worker`. The
+worker says at start which policy it uses and whether it applies it, and warns of a retention below
+the defaults.
+
+What a sweep that applies does:
+
+- It removes the messages past their retention, oldest first, with their transitions,
+  interchanges, documents and outputs: 1,000 a job, each job its own transaction, and a follow-up
+  job right after while more is due (up to 100 an hour per environment). A message's retention
+  counts from when it was received, on the database's clock, by the type of its messages (its
+  flow's and its documents'), and the longest when it has several. `retention applied` in the log
+  says how many went, and `more: true` when a follow-up takes the rest.
+- **Only what is done with goes.** A message still in progress (`received`, `parsed`,
+  `validated`, `mapped`) never goes: it needs a person or the worker, and the alerts say so. A
+  `failed` message that nobody handled, or a `delivered` one whose acknowledgement may still come,
+  goes 30 days after its retention; an `acknowledged` one or a `duplicate` at its retention.
+- **The database refuses** a retention under a day, and under a year in an environment marked as
+  production (`is_production`), whatever the policy file says.
+- It writes one entry in the audit log (`retention.apply`, by the `worker`): how many messages
+  and files, received from when to when, and the policy.
+- An archived file goes once no message refers to it: from the database at once, from the archive
+  at the first sweep an hour later, unless something refers to it again by then. When a service
+  records the same bytes again, its row cancels the removal; while the worker is removing that
+  file, the row is refused at once, and the intake answers 503 with `Retry-After`, so that the
+  service's retry stores the bytes again. Each record also checks, in its transaction, that its
+  file is there: the worker and the api store again the bytes they hold, and a file of the
+  connectors that went makes the intake answer 503, for the connectors to write it again. A file
+  that cannot be removed (a permission, a disk error) is tried again an hour later.
+- An original that a partner sent again stays as long as the duplicate that refers to it, and goes
+  with it (`keptForDuplicates`).
+- A message on **legal hold** stays, with its files, whatever its age. Setting or lifting a hold
+  writes an entry in the audit log (`message.legal-hold`, `message.legal-hold-lifted`), with the
+  database role that did it. Hold one, or every message of a partner, until the hold is lifted:
+
+  ```bash
+  docker compose exec postgres psql -U libredi -d libredi -c "UPDATE api.messages SET legal_hold = true WHERE partner_id = (SELECT id FROM api.partners WHERE name = 'Sample Retail');"
+  ```
+
+What it does not do:
+
+- **It cannot be undone**, except from a backup made before it. A backup restored later brings
+  back what was removed since: the next sweep removes it again.
+- A dead letter of a removed message can no longer be sent again: it fails as the message is not
+  known.
+- It does not touch the audit log, the SFTP gateway's copies, or an environment that is not in
+  `worker.schedules` (only `test` and `production` are).
 
 ## What loses data
 
@@ -483,9 +629,10 @@ PostgreSQL does not answer or a query fails. Deadlocks and the disks of the mach
 
 [Upgrades and migrations](upgrades.md) has the policy and the steps. Read the release notes of
 every version in between first. An installation made by `install.sh` upgrades with it, from the
-folder where `install.sh` is: it runs the checks of the new version on the data, backs up, replaces
-the files, pulls the signed images and starts the stack; it changes nothing when a check lists
-something to fix first.
+folder where `install.sh` is: it puts the files of the new version in place, runs its checks on
+the data (and stops there, the old version running, when one lists something to fix), pulls the
+signed images, stops the services that take files, backs up, checks the backup and starts the
+stack ([the steps](install.md#upgrades)).
 
 ```bash
 sh install.sh --upgrade --version v<version> --dir ~/libredi \
@@ -503,7 +650,7 @@ earlier version again ([rolling back](upgrades.md#rolling-back)).
 On `main` (#329): the connectors check the certificate of every TLS endpoint (FTPS, SMTPS, IMAPS,
 HTTPS webhooks) and the host key of every SFTP server, every 12 hours. They alert 30, 7 and 1 days
 before expiry, on expiry, on an untrusted certificate and on a host key that is not the pinned one;
-the gauge `libredi_connector_certificate_days_left{endpoint}` shows the days left.
+the gauge `libredi_connector_certificate_days_left{endpoint,environment}` shows the days left.
 
 - **A partner's certificate expires**: ask the partner for the new one, and its date of change.
   Nothing to change on our side for a certificate signed by a trusted authority.
@@ -553,18 +700,22 @@ docker compose up --detach api
 grep LIBREDI_ADMIN_TOKEN .env
 ```
 
-## The master key of the secrets
+## The sealing keys of the secrets
 
-On `main` (#301, #397): endpoint passwords, private keys and webhook secrets are stored sealed,
-with envelope encryption under the master keys of `LIBREDI_MASTER_KEYS` (`id:base64key` pairs
-separated by commas, the first one current), which the api and the connectors read.
-`scripts/init-env.sh` puts a first key in `.env`. The api seals what an admin stores and cannot
-read it back; only the connectors open a value, when they start.
+On `main` (#301, #397): endpoint passwords, private keys and webhook secrets are stored sealed to
+the public key of a sealing key pair (X25519). The connectors hold the private keys, in
+`LIBREDI_SEAL_PRIVATE_KEYS` (`id:base64key` pairs separated by commas, the first one current);
+the api holds only the current public key, in `LIBREDI_SEAL_PUBLIC_KEY` (`id:base64key`). The
+api seals what an admin stores and can neither read it back nor open it: a flaw of the api, a
+dump or a backup opens no stored value. Only the connectors open a value, when they start.
+`scripts/init-env.sh` puts a first key pair in `.env` (the public key with `openssl`; without it,
+the command below prints it).
 
 - **Store a secret**: on the console's *Endpoints* page (*Secrets*), or with the api (the value is
   in this request only; no answer, log or audit entry shows it). The endpoint's settings, and its
   entry in the connectors' configuration (with the endpoint's `id`), name it as
-  `{"stored": "password"}`. Restart the connectors to use a new value:
+  `{"stored": "password"}`; a setting such as `password` never holds the value itself (400).
+  Restart the connectors to use a new value:
 
   ```bash
   curl -s -X PUT -H "Authorization: Bearer $ADMIN_TOKEN" -H 'content-type: application/json' \
@@ -573,29 +724,52 @@ read it back; only the connectors open a value, when they start.
   docker compose restart connectors
   ```
 
-- **A new key**: `head -c 32 /dev/urandom | base64` (or `openssl rand -base64 32`), with an id
-  that says when, such as `2030-12`.
+- **A new key pair**: a private key is 32 random bytes, `head -c 32 /dev/urandom | base64`, with
+  an id that says when, such as `2030-12`. Its public key, for the api, is what the connectors
+  print once the private key is first in their list:
+  `docker compose run --rm --no-deps connectors seal-public-key`.
 - **Rotation**:
-  1. Put the new key first and keep the old ones after it:
-     `LIBREDI_MASTER_KEYS=2030-12:<new>,2030-06:<old>`. Values sealed before still open.
+  1. Put the new private key first and keep the old ones after it:
+     `LIBREDI_SEAL_PRIVATE_KEYS=2030-12:<new>,2030-06:<old>`, and set
+     `LIBREDI_SEAL_PUBLIC_KEY` to what `connectors seal-public-key` prints. Values sealed before
+     still open.
   2. Restart the services that use them: `docker compose up --detach api connectors`.
-  3. Seal every stored value again under the new key, with the connectors' own configuration
-     (`compose.yaml` gives the service its `CONNECTORS_CONFIG`, with its `database`):
-     `docker compose run --rm connectors rewrap-secrets`. It says how many it
+  3. Seal every stored value again to the new key, with the connectors' own configuration
+     (the `CONNECTORS_CONFIG` and its file that your Compose override gives the service, for its
+     `database`): `docker compose run --rm connectors rewrap-secrets`. It says how many it
      rewrapped, and names any that does not open (exit code 1); a value an admin changed
-     meanwhile is kept, already under the new key. Run it again until it rewraps nothing.
+     meanwhile is kept, already sealed to the new key. Run it again until it rewraps nothing.
   4. Check that no value names the old key: the *Secrets* panel (or
-     `GET .../endpoints/<id>/secrets`) gives the key of each. Then remove the old key from
-     `LIBREDI_MASTER_KEYS` and restart again.
-- **The keys are in `.env`, not in the backups**: a backup without its keys cannot open its
-  secrets. Keep them apart from the backups, as safely. A lost key means storing every secret
-  again.
+     `GET .../endpoints/<id>/secrets`) gives the key of each. Then remove the old private key from
+     `LIBREDI_SEAL_PRIVATE_KEYS` and restart the connectors.
+- **The private keys are in `.env`, not in the backups**: a backup without its keys cannot open
+  its secrets. Keep them apart from the backups, as safely. A lost key means storing every secret
+  again. The public key is not a secret.
+- **Values sealed before** the public sealing keys (`lsec1.`, under the former
+  `LIBREDI_MASTER_KEYS`, which nothing reads any more) no longer open: the connectors stop at
+  start-up on one an endpoint names, saying to store it again. With the old master key and a
+  dump, though, they still open: after an upgrade from a version that had them,
+  1. list them, with the environment, id and name of each endpoint:
+     `docker compose exec postgres psql -U libredi -d libredi -c "SELECT v.key, e.id, e.name,
+     s.field FROM api.endpoint_secrets s JOIN api.endpoints e ON e.id = s.endpoint_id JOIN
+     api.environments v ON v.id = e.environment_id WHERE s.sealed LIKE 'lsec1.%';"`;
+  2. store each again (a value stored replaces the old one), or remove it
+     (`DELETE /api/environments/<key>/endpoints/<id>/secrets/<field>`) if no endpoint needs it
+     any more, until the list is empty;
+  3. remove `LIBREDI_MASTER_KEYS` from `.env` (`scripts/init-env.sh` warns while it is there) and
+     destroy every copy of the old key, those kept apart from the backups included.
+- **The pair is checked**: the connectors get `LIBREDI_SEAL_PUBLIC_KEY` too, and stop at start-up
+  when it is not the public key of the first of their private keys, rather than leave the api
+  sealing values they cannot open.
 - **Without keys** the api answers 503 to storing a secret, and the connectors stop at start-up
   if an endpoint names a stored secret. So do they when an endpoint of their configuration names a
   secret that was never stored or was removed: store it before naming it, and remove a secret
   only once the configuration no longer names it.
 
 ## Comparing with the provider during the pilot
+
+The whole set-up of the pilot, and the comparison of each morning, are in the
+[shadow pilot](pilot.md) kit.
 
 On `main` (#302): `libredi compare`; the criteria and what is done with a difference are in the
 [pilot exit criteria](pilot-exit-criteria.md), decided on 2026-12-04 (#415).

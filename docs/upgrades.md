@@ -31,6 +31,19 @@ supported, how to run one, and the rules a change must follow to keep them safe.
 A release can end a supported path only in a major version (or a minor one before 1.0), and its
 notes say which version to upgrade through first.
 
+**Migration 0022** (the endpoints' secrets sealed to a public key) is not expand-then-contract:
+it recreates `connectors.endpoint_secret` with another shape and stores only values of the new
+format (`lsec2`). An api or connectors image from before it fails on stored secrets once it has
+run. So:
+
+- **Upgrading across it** is not rolling: stop the api and the connectors, run the upgrade, and
+  start both together with the new version.
+- **Going back** to a version before it restores the database from the backup taken before the
+  upgrade (the row above); running the earlier images on the upgraded database does not work.
+- **Its check of the stored values is `NOT VALID`**: values of the former format (`lsec1`) stay
+  until they are stored again ([operations](operations.md#the-sealing-keys-of-the-secrets)).
+  Never `VALIDATE` that constraint while any is left: it would fail.
+
 ## Running an upgrade
 
 Read the release notes of every version between yours and the new one first. Then follow the
@@ -39,29 +52,23 @@ path of your installation.
 ### An installation made by install.sh
 
 An installation of `scripts/install.sh` is the files of a release (no `.git`) and runs its signed,
-published images ([install](install.md)). `install.sh --upgrade` moves it to another version, in
-this order, and stops with nothing changed at the first step that fails:
+published images ([install](install.md)). `install.sh --upgrade` moves it to another version:
 
 ```bash
 sh install.sh --upgrade --version v<version> --dir ~/libredi \
   --backup-recipients /etc/libredi/backup-recipients.txt --backup-sign-key /etc/libredi/backup-signing.key
 ```
 
-1. It gets the files of the new version and checks them (their checksums, and with `cosign`
-   their signature).
-2. It runs the [checks before an upgrade](#checks-before-an-upgrade) of the new version
-   (`scripts/check-upgrade.sh`) on the database of the running stack, reading only. When one
-   lists something, it stops there, with what to fix: fix it, then run the same command again.
-3. It backs up the running stack with the scripts of the installed version, encrypted to
-   `--backup-recipients` and signed with `--backup-sign-key`, into `backups/` of the folder.
-4. It replaces the files, keeping `.env`, `config/`, `data/` and `compose.override.yaml`; runs
-   `scripts/init-env.sh`, which adds to `.env` the settings the new version needs; pulls the
-   images of the new version; and starts the stack. The one-shot `migrate` service runs first
-   (below), and the services start once it has succeeded.
+It gets and checks the files of the new version and puts them in place, keeping `.env`,
+`config/`, `data/` and `compose.override.yaml`. Then it runs the
+[checks before an upgrade](#checks-before-an-upgrade) of the new version on the running stack:
+when one lists something, it stops there and the old version keeps running; fix it, then run the
+same command again. Then it pulls the new images while the old version runs, stops the services
+that take files, backs up and checks the backup, and starts the new version, whose `migrate` runs
+first ([the steps, in install](install.md#upgrades)).
 
 Then check: `docker compose ps`, `docker compose logs migrate`, the health routes, and a test
-message through a test flow. The backup is taken while the stack runs: what is received between
-the backup and the start is in the new version, not in the backup.
+message through a test flow.
 
 ### A git checkout
 
