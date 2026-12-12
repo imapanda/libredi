@@ -202,6 +202,63 @@ describe("compileMapping", () => {
     });
   });
 
+  // jsonata 2.3 changed how dates, numbers, predicates and prototypes are evaluated (#409): what
+  // the mapping reference promises, and what the sandbox refuses, still hold.
+  describe("on the jsonata of the catalog", () => {
+    const value = async (expression: string, input: unknown = {}) =>
+      (await compileMapping({ fields: { v: { expression } } }).run(input))["v"];
+
+    it("gives the dates, padding and joins of the cheat sheet of docs/mapping-reference.md", async () => {
+      expect(
+        await value('$fromMillis($toMillis(d, "[Y0001][M01][D01]"), "[Y0001]-[M01]-[D01]")', {
+          d: "20301015",
+        }),
+      ).toBe("2030-10-15");
+      expect(await value('$pad("12", -6, "0")')).toBe("000012");
+      expect(await value('$join(["BY", "SU"], ",")')).toBe("BY,SU");
+      expect(await value('$trim("  A  B ")')).toBe("A B");
+      // A timestamp without an offset is read as UTC (our $toMillis), whatever the host's zone.
+      expect(await value('$toMillis("2030-10-15T08:30:00")')).toBe(Date.UTC(2030, 9, 15, 8, 30));
+    });
+
+    it("never reaches the prototype of the input", async () => {
+      for (const path of [
+        "constructor",
+        "__proto__",
+        "prototype",
+        "x.constructor",
+        "$.__proto__",
+      ]) {
+        expect(await value(`$exists(${path})`, { x: {} })).toBe(false);
+      }
+    });
+
+    it("cannot change the prototype through a transform", async () => {
+      for (const expression of [
+        '{"a": 1} ~> |__proto__|{"polluted": true}|',
+        '{"a": {}} ~> |a.constructor.prototype|{"polluted": true}|',
+      ]) {
+        await value(expression).catch(() => undefined);
+        expect(({} as Record<string, unknown>)["polluted"]).toBeUndefined();
+      }
+    });
+
+    it("applies a predicate after a filter to what the filter kept", async () => {
+      // The first buyer, as mappings pick a party by its role: 2.3 changed chained predicates.
+      const SG2 = [
+        { NAD: { e1: "SU", e2: "S" } },
+        { NAD: { e1: "BY", e2: "A" } },
+        { NAD: { e1: "BY", e2: "B" } },
+      ];
+      expect(await value('SG2[NAD.e1 = "BY"][0].NAD.e2', { SG2 })).toBe("A");
+      expect(await value('SG2[NAD.e1 = "BY"][-1].NAD.e2', { SG2 })).toBe("B");
+    });
+
+    it("evaluates template strings, which a mapping may use, as the cheat sheet shows", async () => {
+      expect(await value("«Order {BGM.e2}»", { BGM: { e2: "PO-0001" } })).toBe("Order PO-0001");
+    });
+  });
+
   it("keeps a field named __proto__ as a field", async () => {
     const output = await compileMapping({ fields: { ["__proto__"]: { expression: '"x"' } } }).run(
       {},

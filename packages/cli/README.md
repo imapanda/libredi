@@ -270,7 +270,7 @@ environment, is the numbering of M3.
 ```text
 libredi compare <ours> <theirs> (--flow <flow> | --format <format>) [--file <name>]
                 [--sort <record>=<column>,...]... [--ignore <column>]... [--pair-by <how>]
-                [--json] [--limit <n>]
+                [--allow-empty] [--json] [--limit <n>]
 ```
 
 Compares the files of a CSV or fixed-width ERP format that two tools wrote for the same messages:
@@ -280,8 +280,12 @@ normalized before it is compared, so that only what changes a value is a differe
 
 - the byte order mark and the line endings (CRLF or LF) are not part of a value;
 - a fixed-width value is taken out of its padding, and implied decimals are read;
-- a decimal or integer column is compared as a number: `12,50`, `12.5` and `0012.500` are equal;
-  a text column is compared as written;
+- a decimal or integer column is compared as a number: `12,50`, `12.5` and `0012,500` are equal;
+  a text column is compared as written. The decimal mark of the column is read as one; the other
+  mark too, except where it may be a thousands separator (one to three digits, then exactly
+  three): in a format with a decimal comma, `1.500` is fifteen hundred to some tools and one and a
+  half to others, so it is not read as a number, and `1.500` against `1,500` is a difference whose
+  reason says so (#536);
 - `--sort line=GTIN` sorts, on both sides, the records of type `line` that follow each other, by
   the columns given, for records whose order carries no meaning; records of other types stay
   where they are;
@@ -296,8 +300,13 @@ its values. Above 2,000 edits, the files are compared line by line, and the repo
 
 Two folders are compared file by file: by name, or with `--pair-by header.ORDER_NO` by the value
 of that column in the first record of that type of each file, for a provider that names its files
-its own way. The report ends with how many pairs are identical, different, in one folder only, or
-not readable (a file that does not follow the format, has no reference or the reference of another).
+its own way. A link to a file is compared as the file. What is not compared is listed, with why:
+a subfolder (its files are not read), a hidden entry, a link to a folder or to nothing. The report
+ends with how many pairs are identical, different, in one folder only, or not readable (a file
+that does not follow the format, has no reference or the reference of another), and how many
+entries were not compared. Two folders without a single file to compare are not identical:
+nothing was compared, and the status is 1, unless `--allow-empty` says that a day without files
+is expected (#535).
 With a format of several files, each file is the file of the format whose name ends its name, or
 the one `--file` names.
 
@@ -315,16 +324,18 @@ PO-3 (po-3.orders.csv): only in ours
 Identical: 1, different: 1, only in ours: 1, only in theirs: 0, not readable: 0.
 ```
 
-The JSON has `result` (`identical` or `different`), `summary` (the counts) and `files`: for each,
-its `result` (`identical`, `different`, `onlyOurs`, `onlyTheirs` or `unreadable`), the paths, the
-reference when pairing by one, `records` (how many on each side) and `differences`, each with a
-`kind` (`field`, `onlyOurs` or `onlyTheirs`), as `compareFiles` of `@libredi/erp-formats` gives
-them. The text shows 50 differences per file (`--limit`); the JSON has all of them.
+The JSON has `result` (`identical`, `different`, or `empty` when nothing was compared), `summary`
+(the counts, `skipped` included), `skipped` (each entry not compared: its `side`, `path` and
+`reason`) and `files`: for each, its `result` (`identical`, `different`, `onlyOurs`, `onlyTheirs`
+or `unreadable`), the paths, the reference when pairing by one, `records` (how many on each side)
+and `differences`, each with a `kind` (`field`, `onlyOurs` or `onlyTheirs`), and for a field the
+`reason` when it was not read as a number, as `compareFiles` of `@libredi/erp-formats` gives them.
+The text shows 50 differences per file (`--limit`); the JSON has all of them.
 
 | Status | Meaning |
 | --- | --- |
 | 0 | The files, or every pair of files, are the same once normalized |
-| 1 | They differ: a value, a record or a file one side only has, or a file that does not follow the format |
+| 1 | They differ: a value, a record or a file one side only has, or a file that does not follow the format; or two folders hold no file to compare (without `--allow-empty`) |
 | 2 | The command line is wrong, or `--sort`, `--ignore`, `--pair-by` or `--file` name what the format does not have |
 | 3 | A file, a folder, the flow or the format cannot be read or is not valid, or the format is JSON or XML |
 | 4 | Something else went wrong |
