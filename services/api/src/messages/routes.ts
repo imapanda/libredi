@@ -4,12 +4,26 @@ import { z } from "zod";
 import { type AuditLog, audit } from "../audit/log.ts";
 import { roleAllows } from "../auth/roles.ts";
 import { sendProblem } from "../problem.ts";
-import { ArchivedFile, Message, MessageHistory, MessageList, MessageReplay } from "../schemas.ts";
+import {
+  ArchivedFile,
+  Message,
+  MessageHistory,
+  MessageList,
+  type MessageProcessing,
+  MessageReplay,
+  type MessageTransition,
+} from "../schemas.ts";
 import { traceparentOf } from "../tracing.ts";
 import type { ZodTypeProvider } from "../zod.ts";
 import type { IntakeService, ReplayPolicy } from "./intake.ts";
 import { PartnerBusy, PartnerLimitReached } from "./partner-limits.ts";
-import { type MessageHistory as History, ReplayRefused, type StoredMessage } from "./repository.ts";
+import {
+  type MessageHistory as History,
+  type Processing,
+  processingOf,
+  ReplayRefused,
+  type StoredMessage,
+} from "./repository.ts";
 
 /** The id of a message: a UUID. Another id names none, and is answered without a query (#469). */
 const MESSAGE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -39,16 +53,24 @@ export function historyView(history: History): z.input<typeof MessageHistory> {
       history.error === null
         ? null
         : { ...history.error, issues: history.error.issues.map((issue) => ({ ...issue })) },
-    transitions: history.transitions.map((transition) => ({
-      ...transition,
-      at: transition.at.toISOString(),
-      mappingVersions: [...transition.mappingVersions],
-    })),
+    transitions: history.transitions.map(
+      (transition): z.input<typeof MessageTransition> => ({
+        from: transition.from,
+        to: transition.to,
+        at: transition.at.toISOString(),
+        component: transition.component,
+        flowId: transition.flowId,
+        mappingVersions: [...transition.mappingVersions],
+        mappings: (transition.mappings ?? []).map((ref) => ({ ...ref })),
+        error: transition.error === null ? null : { ...transition.error },
+      }),
+    ),
     transitionsTruncated: history.transitionsTruncated,
     documents: history.documents.map((document) => ({ ...document })),
     outputs: history.outputs.map((output) => ({
       version: output.version,
       createdAt: output.createdAt.toISOString(),
+      mappings: (output.mappings ?? []).map((ref) => ({ ...ref })),
       files: output.files.map((file) => ({
         ...file,
         deliveredAt: file.deliveredAt?.toISOString() ?? null,
@@ -58,6 +80,21 @@ export function historyView(history: History): z.input<typeof MessageHistory> {
       ...replay,
       receivedAt: replay.receivedAt.toISOString(),
     })),
+    processedWith: processedView(
+      history.processedWith !== undefined
+        ? history.processedWith
+        : processingOf(history.transitions),
+    ),
+    replayedWith: history.replayedWith?.map((ref) => ({ ...ref })) ?? null,
+  };
+}
+
+function processedView(processing: Processing | null): z.input<typeof MessageProcessing> | null {
+  if (processing === null) return null;
+  return {
+    flow: processing.flow === null ? null : { ...processing.flow },
+    mappings: processing.mappings.map((ref) => ({ ...ref })),
+    at: processing.at.toISOString(),
   };
 }
 

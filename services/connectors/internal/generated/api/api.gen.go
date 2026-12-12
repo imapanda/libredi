@@ -1198,6 +1198,14 @@ type MappingVersionList struct {
 	Items []MappingVersion `json:"items"`
 }
 
+// MappingVersionRef A version of a mapping: its id in the configuration, the mapping it is a version of, the name of that mapping and the number of the version, as GET /mappings/{id}/versions/{version} reads it.
+type MappingVersionRef struct {
+	MappingId string `json:"mappingId"`
+	Name      string `json:"name"`
+	Version   int    `json:"version"`
+	VersionId string `json:"versionId"`
+}
+
 // Message defines model for Message.
 type Message struct {
 	Direction MessageDirection `json:"direction"`
@@ -1296,6 +1304,24 @@ type MessageHistory struct {
 	// Outputs Oldest first.
 	Outputs []MessageOutput `json:"outputs"`
 
+	// ProcessedWith The flow and the mapping versions that mapped the message, from its last move to `mapped` (#452), even when that move is past the transitions given; null until it is mapped.
+	ProcessedWith *struct {
+		// At When the message was mapped.
+		At time.Time `json:"at"`
+
+		// Flow The flow of the message; its name is null once the flow is gone.
+		Flow *struct {
+			Id   string  `json:"id"`
+			Name *string `json:"name"`
+		} `json:"flow"`
+
+		// Mappings The mapping versions, in the order they ran.
+		Mappings []MappingVersionRef `json:"mappings"`
+	} `json:"processedWith"`
+
+	// ReplayedWith For a replay, the mapping versions it was given when it was replayed, which it runs instead of those of its flow (empty when it was given none); null for a message that is not a replay.
+	ReplayedWith *[]MappingVersionRef `json:"replayedWith"`
+
 	// Replays The messages that replay this one, newest first, at most 100.
 	Replays []MessageReplayLink `json:"replays"`
 
@@ -1318,7 +1344,10 @@ type MessageList struct {
 type MessageOutput struct {
 	CreatedAt time.Time           `json:"createdAt"`
 	Files     []MessageOutputFile `json:"files"`
-	Version   int                 `json:"version"`
+
+	// Mappings The mapping versions that made these files, in the order they ran.
+	Mappings []MappingVersionRef `json:"mappings"`
+	Version  int                 `json:"version"`
 }
 
 // MessageOutputFile defines model for MessageOutputFile.
@@ -1364,9 +1393,12 @@ type MessageTransition struct {
 	FlowId *string               `json:"flowId"`
 	From   MessageTransitionFrom `json:"from"`
 
-	// MappingVersions The mapping versions the move ran with.
-	MappingVersions []string            `json:"mappingVersions"`
-	To              MessageTransitionTo `json:"to"`
+	// MappingVersions The mapping versions the move ran with, as recorded: ids of the configuration, or names such as `orders-in@3` for a flow that is not stored.
+	MappingVersions []string `json:"mappingVersions"`
+
+	// Mappings Those versions that are versions of the configuration, named, in order. A name such as `orders-in@3` of a flow that was not stored stays in `mappingVersions` only.
+	Mappings []MappingVersionRef `json:"mappings"`
+	To       MessageTransitionTo `json:"to"`
 }
 
 // MessageTransitionFrom defines model for MessageTransition.From.

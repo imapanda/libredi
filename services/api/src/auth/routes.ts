@@ -151,7 +151,12 @@ export function registerAuthRoutes(
         environment: null,
         targetType: "token",
         targetId: revoked.id,
-        details: { name: revoked.name, role: revoked.role },
+        details: {
+          name: revoked.name,
+          role: revoked.role,
+          // Who may read this entry: an admin whose token has these environments (#149).
+          environments: [...revoked.environments],
+        },
       });
       return reply.code(204).send(null);
     },
