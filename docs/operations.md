@@ -16,6 +16,9 @@ clone, or the folder of `scripts/install.sh`).
 ## Every day
 
 Five minutes, in this order. Each step links to what to do when it is not clean.
+`scripts/check-stack.sh --backups /backups` answers most of it at once, and says what needs a
+person ([is my install healthy](#is-my-install-healthy)); from cron every 15 minutes, it mails
+only the problems.
 
 1. **No alert is open.** The emails and webhooks of the worker: failed, stuck, unacknowledged
    messages ([alerts](#alerts)). With Prometheus, its alerts too: services, queues, dead letters,
@@ -67,6 +70,42 @@ tokens ([tokens](#api-tokens)); read the release notes, and [upgrade](#upgrades)
 | The database or the archive is lost or damaged | Stop the services that take files | [Backups and restore](#backups-and-restore) |
 | The machine is lost | Get a new one | [Disaster recovery](disaster-recovery.md) |
 | A secret, a token or a key leaked | Rotate it at once | [API tokens](#api-tokens), [the master key](#the-master-key-of-the-secrets), [backup keys](backup.md#the-keys) |
+
+## Is my install healthy?
+
+```bash
+scripts/check-stack.sh --backups /backups
+```
+
+One command, which changes nothing, for what needs a person now. For each part, a line `ok`,
+`note` or `PROBLEM` with what to look at:
+
+| Part | A problem when |
+| --- | --- |
+| Services | A service of the stack is not started, or a replica is not running and healthy; `migrate` did not exit 0 |
+| Database | PostgreSQL does not answer, or no migration was applied |
+| Queues | A job that can be taken has waited more than 10 minutes (one that waits for its retry does not count), or a dead letter waits |
+| Messages | A message is `failed`, or has been in a step for more than an hour, by environment |
+| Scheduler | A schedule of the worker (the alert sweeps) is 5 minutes late: no in-app alert goes out |
+| Alerts | With `compose.monitoring.yaml` (`docs/monitoring.md`): an alert of Prometheus fires (the watchdog apart) |
+| Backups | No backup in 26 hours, or no check of one in 8 days, from the figures that `backup.sh` and `verify-backup.sh` write with `--metrics` (`LIBREDI_METRICS_PATH`, `./data/metrics` by default), or the newest folder of `--backups` |
+
+`--services "api worker ..."` checks only those, for a stack that runs some of them on purpose.
+Each call to Docker or PostgreSQL gives up after 20 seconds (`CHECK_STACK_TIMEOUT`), so that a
+wedged database is reported instead of hanging cron. It exits 1 when something needs a person.
+With `--quiet` it prints only the problems, and nothing when all is well, so that cron mails only
+what matters:
+
+```cron
+MAILTO=ops@example.org
+*/15 * * * * cd /srv/libredi && scripts/check-stack.sh --quiet --backups /backups
+```
+
+That needs a mail transfer agent on the machine, and tells you nothing when the machine itself is
+down: the monitoring overlay (`compose.monitoring.yaml`, `docs/monitoring.md`) does both, with a
+heartbeat seen from outside. It works on the stack of its own folder,
+with its `.env` (`COMPOSE_FILE` included), and prints counts and names of queues, never a document
+value.
 
 ## Before exposing the stack
 
@@ -384,8 +423,9 @@ scripts/verify-backup.sh /backups/libredi-2030-10-15 --signer ~/backup-signing.k
 - Every night, from cron, with the stack running. The backup is encrypted with age to the public
   keys of the recipients file (**the private key is not on the server**), and signed with the
   server's SSH key, which a restore checks. Copy the folder off the
-  machine and keep several generations. `.env` and `config/` are not in it: keep a copy apart,
-  encrypted to the same keys (they hold the passwords and the master keys of the secrets;
+  machine and keep several generations. `.env` and the `secrets/` (and `alertmanager/`) of the
+  configuration folder are not in it by default: keep a copy apart, encrypted to the same keys
+  (they hold the passwords and the master keys of the secrets;
   [what to keep](disaster-recovery.md#what-to-keep-off-the-machine)).
 - **Every week, check the latest backup** with `verify-backup.sh`, where the private key is: it
   restores the backup into a throwaway database and checks every archive object against it.
@@ -418,14 +458,56 @@ docker system df
 
 | The volume | Likely cause | What to do |
 | --- | --- | --- |
-| `database` | Messages and the audit log grow with traffic; a queue that does not drain; dead tuples after a large purge | Check that retention runs for each environment; drain or [redrive](#the-dead-letter-queue) the queues; `VACUUM (ANALYZE)` the largest tables; grow the volume |
-| `archive` | Every file received or sent is kept until retention removes it | Check the retention of each environment; grow the volume. Never delete objects by hand: the database refers to them |
+| `database` | Messages and the audit log grow with traffic, and nothing purges them yet ([what is kept](#what-is-kept-and-for-how-long)); a queue that does not drain; dead tuples after a large purge | Drain or [redrive](#the-dead-letter-queue) the queues; `VACUUM (ANALYZE)` the largest tables; grow the volume |
+| `archive` | Every file received or sent is kept: no service runs the retention policy yet ([#456](https://github.com/imapanda/libredi/issues/456)) | Grow the volume, or move the archive to S3. Never delete objects by hand: the database refers to them |
 | `backups` | Old generations are kept | Remove the oldest once they are copied off the machine; grow the target |
 | any, out of files | The archive is one file per object, small files | Move the archive to a file system made with more inodes (`mkfs.ext4 -N`), or to S3 |
 | any, filling fast | A partner sends far more than usual, or a loop | The messages of the last hour by partner in the console; [limits per partner](https://github.com/imapanda/libredi/issues/398) |
 
 Docker's own files (images, build cache, logs of the containers) share the disk on one machine:
-`docker system df` shows them, `docker image prune` and `docker builder prune` free them.
+`docker system df` shows them, `docker image prune` and `docker builder prune` free them. After an
+upgrade, the images of the earlier version stay until you prune them. The logs of each container
+are capped at 100 MB (below).
+
+## What is kept, and for how long
+
+What Libredi keeps today, and what removes it. No business data is purged on a schedule yet: the
+retention policy exists, and running it is [#456](https://github.com/imapanda/libredi/issues/456).
+
+| What | Kept | What removes it |
+| --- | --- | --- |
+| Messages, their transitions, documents and outputs (`api.*`) | For ever | Nothing yet: what the database keeps is to decide (#456) |
+| The audit log (`api.audit_log`) | For ever | Nothing, by design: no service may change or remove an entry |
+| Archive files | For ever, today | The [retention policy](../contracts/retention/README.md) (by environment and document type; production: 6 years, 10 for invoices), applied by `@libredi/archive`, which no service or command runs yet (#456). It removes a file only when every message that refers to it is past its retention |
+| Jobs of the queues (`pgmq.q_*`) | Until they are done: a job done is deleted, not archived (the `pgmq.a_*` tables stay empty) | The service that does the job |
+| Dead letters (`<queue>_dlq`) | Until a person sends them again or removes them | [A person](#the-dead-letter-queue) |
+| Alerts sent (`worker.alert_sends`, once [#447](https://github.com/imapanda/libredi/pull/447) is merged) | 90 days after they were sent | The alert sweep of the worker |
+| Files left in the SFTP gateway (`in/.processed` of each partner) | For ever | Nothing: they are copies of what the archive holds; remove old ones by hand if needed |
+| Logs of the containers | 100 MB per container: 5 files of 20 MB (of 10 MB for the proxies) | Docker, the oldest file first (`logging` in `compose.yaml`) |
+| Backups | As your schedule keeps them | Your clean-up ([backup](backup.md#schedule)) |
+| API tokens | Expired and revoked ones stay listed | Nothing: they no longer open anything |
+
+The database and the archive therefore grow with the traffic, for now: watch them with
+`scripts/check-storage.sh` ([above](#storage)) and plan the size of the disk for a year of traffic.
+At 100,000 orders a day, the database grows by a few GiB a month
+([performance](performance.md#end-to-end-on-the-compose-stack)).
+
+## What loses data
+
+The drills of the backups and the upgrades destroy data on purpose; these commands do it by
+accident. None is needed to run Libredi.
+
+| Command | What it destroys |
+| --- | --- |
+| `docker compose down --volumes`, `docker volume rm`, `docker system prune --volumes` | The database, and the SFTP gateway's host keys and folders: partners refuse a server whose host key changed, and cannot log in without their folder. Restore them from a backup ([backup](backup.md#restore)) |
+| Deleting files under `./data/archive` | Files the database refers to: messages that can no longer be read, replayed or delivered again |
+| `scripts/restore.sh` while the services run | The writes of the services during the restore, and their jobs: stop `api worker connectors sftp-gateway` first |
+| Restoring over an upgraded database to roll back | Nothing at once, but the tables of the newer migrations stay and the next upgrade fails: roll back into a fresh database ([upgrades](upgrades.md)) |
+| Two stacks on one database or one archive folder | Each takes the other's jobs: one stack per database |
+
+A partner that sends the same file again (the same bytes) gets a message in the state `duplicate`,
+recorded and not processed: replay the original if it must go through again
+([replay](#a-failed-message-and-replay)).
 
 ## PostgreSQL
 

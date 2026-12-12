@@ -10,8 +10,9 @@
 # the run, as the partner's and the ERP's servers), an order through it, a counter of interchange
 # references, an endpoint whose password the api stores sealed, and <n> fictitious messages (20,000 by default), each with its file in the archive and
 # two transitions; then the backup of every night, encrypted and signed with keys of the run. What
-# the operator keeps off the machine is copied aside: the backup, .env, the configuration folder,
-# compose.override.yaml and the admin token. Then the old installation is destroyed, volumes and
+# the operator keeps off the machine is copied aside: the backup (which holds the configuration
+# folder but its secrets/), .env, config/secrets/, compose.override.yaml and the admin token. Then
+# the old installation is destroyed, volumes and
 # folder. The new one is installed by install.sh into a folder of only the kept files, which starts
 # PostgreSQL only; the backup is restored with --advance-numbering, then the stack starts. Checked:
 # the database row for row, the archive byte for byte, the SFTP gateway's host key, the admin token
@@ -277,10 +278,12 @@ cat "$work/backup.log"
 
 # Kept off the machine, apart from the backup (docs/disaster-recovery.md).
 cp "$old/.env" "$kept/env"
-cp -R "$old/config" "$kept/config"
+# The configuration folder is in the backup, but its secrets/ (scripts/backup.sh): those are kept.
+mkdir -p "$kept/config"
+cp -R "$old/config/secrets" "$kept/config/secrets"
 cp "$old/compose.override.yaml" "$kept/compose.override.yaml"
 cp "$old/first-admin-token" "$kept/first-admin-token"
-echo "Kept off the machine: the backup ($(du -sh "$kept/backup" | cut -f1)), .env, config/, compose.override.yaml, the admin token."
+echo "Kept off the machine: the backup ($(du -sh "$kept/backup" | cut -f1)), .env, config/secrets/, compose.override.yaml, the admin token."
 
 # --- The loss -----------------------------------------------------------------------------------------
 in_dir "$old" docker compose down --volumes --remove-orphans --rmi local >/dev/null 2>&1

@@ -17,7 +17,7 @@ as the backups, since they hold passwords and keys.
 | --- | --- | --- |
 | The backup of the night ([backup](backup.md)), several generations | The database, the archive, the SFTP gateway's database, host keys and folders, and the configuration folder but its `secrets/` | Every night, off the machine |
 | `.env` | The passwords, the connectors' service secret, and the master keys of the endpoints' secrets (`LIBREDI_MASTER_KEYS`): without them, the secrets stored sealed cannot be opened, and every endpoint with one must be given it again | After every change: install, upgrade, a new master key |
-| `config/secrets/` | The files of the secrets that the endpoints name, which the backup leaves out | After every change |
+| `config/secrets/` and `config/alertmanager/` | The files of the secrets that the endpoints name, and those of Alertmanager's receivers, which the backup leaves out unless `backup.sh --config-secrets` puts them in it | After every change |
 | `compose.override.yaml`, `tls-extra.caddy` | The changes of this installation, if you made some | After every change |
 | The age private key of the backups | It opens them; it is never on the server | Kept where it is, with a second copy |
 | The public key of the backups' signing key (`backup-signing.key.pub`) | It proves where a backup comes from | Once |
@@ -34,7 +34,7 @@ crontab line itself, `%` must be written `\%`):
 
 ```bash
 cd ~/libredi && umask 077 && settings=/backups/settings-$(date +%F).tar.age
-tar -czf - .env $(ls -d config/secrets compose.override.yaml tls-extra.caddy 2>/dev/null) |
+tar -czf - .env $(ls -d config/secrets config/alertmanager compose.override.yaml tls-extra.caddy 2>/dev/null) |
   docker run --rm -i --network none \
   --volume /etc/libredi/backup-recipients.txt:/recipients.txt:ro --entrypoint age \
   "$(docker compose config --images postgres)" -R /recipients.txt >"$settings"
@@ -153,11 +153,12 @@ flock /home/ubuntu/.cache/libredi/heavy.lock e2e/disaster-drill.sh --messages 20
    servers), and a counter of interchange references at `IC000901`. An order goes through it.
 3. It is given fictitious messages (20,000 by default), each with its file in the archive and two
    transitions, then backed up as every night, encrypted and signed with keys of the run. The
-   backup, `.env`, `config/`, `compose.override.yaml` and the admin token are copied aside.
+   backup (with the configuration folder, but its `secrets/`), `.env`, `config/secrets/`,
+   `compose.override.yaml` and the admin token are copied aside.
 4. The old machine is destroyed: its volumes, its images and its folder.
 5. `install.sh` installs the new machine into a folder of only the kept files, and only
-   PostgreSQL may run then; `restore.sh` restores the backup with `--advance-numbering 100`, and
-   the stack starts.
+   PostgreSQL may run then; `restore.sh` restores the backup, the configuration folder with it,
+   with `--advance-numbering 100`, and the stack starts.
 6. The database must be the same row for row (messages, transitions, audit log, archive objects,
    tokens, migrations), the archive byte for byte, the SFTP gateway's host key the same, the admin
    token of before must open the API, the counter must be at `IC001001`, and a new order must go
