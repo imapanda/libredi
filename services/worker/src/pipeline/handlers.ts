@@ -3,6 +3,7 @@ import {
   buildInterchange,
   correlate,
   DocumentError,
+  type InterchangeSummary,
   ParseError,
   parseMessages,
   readContrl,
@@ -520,6 +521,74 @@ export function createPipeline(dependencies: PipelineDependencies) {
     }
   }
 
+  /**
+   * Claims the interchanges of a valid inbound file before it is processed (#556): the same
+   * interchange (sender, recipient and control reference of its UNB, in the environment) is
+   * processed once, whatever file it comes in. A file whose interchanges were all received already
+   * is a duplicate of the first original; one that repeats some of them, or one of its own, fails
+   * whole and claims none, so that its new interchanges can come again in a file of their own.
+   * Neither gets a CONTRL: the original had its own. True when the file is not processed. A file
+   * that will fail claims nothing (a message of another type than the flow reads, or an error),
+   * so that the partner can send the same interchange again, corrected.
+   */
+  async function repeatsAnInterchange(
+    client: SqlClient,
+    message: StoredMessage,
+    flow: InboundFlow,
+    interchanges: readonly InterchangeSummary[],
+  ): Promise<boolean> {
+    const { type, version, release, agency } = flow.message;
+    const read = interchanges.every((interchange) =>
+      interchange.messages.every(
+        ({ identifier: id }) =>
+          id[0] === type && id[1] === version && id[2] === release && id[3] === agency,
+      ),
+    );
+    if (!read) return false;
+    const repeated = await store.claimInterchanges(
+      client,
+      message.id,
+      interchanges.map((interchange) => ({
+        sender: interchange.sender?.[0] ?? "",
+        senderQualifier: interchange.sender?.[1] ?? "",
+        recipient: interchange.recipient?.[0] ?? "",
+        recipientQualifier: interchange.recipient?.[1] ?? "",
+        reference: interchange.reference ?? "",
+      })),
+    );
+    const [first] = repeated;
+    if (first === undefined) return false;
+    const whole =
+      repeated.length === interchanges.length &&
+      repeated.every((repeat) => repeat.originalMessageId !== message.id);
+    if (whole) {
+      await moved(client, message.id, "received", "duplicate", {
+        component,
+        duplicateOf: first.originalMessageId,
+      });
+      return true;
+    }
+    const where = repeated
+      .map((repeat) =>
+        repeat.originalMessageId === message.id
+          ? `interchange ${repeat.position} is repeated in the file`
+          : `interchange ${repeat.position} was received already, in message ${repeat.originalMessageId}`,
+      )
+      .join("; ");
+    await moved(client, message.id, "received", "failed", {
+      component,
+      error: {
+        code: "INTERCHANGE_RECEIVED_ALREADY",
+        message:
+          `Some interchanges of the file were received already (${where}): a file is processed whole, so it is not processed, and gets no acknowledgement. Ask the partner to send its new interchanges again, in a file of their own.`.slice(
+            0,
+            2000,
+          ),
+      },
+    });
+    return true;
+  }
+
   async function checkEdifact(
     job: Job,
     client: SqlClient,
@@ -565,6 +634,10 @@ export function createPipeline(dependencies: PipelineDependencies) {
       });
       return "failed";
     }
+    const expected = `${flow.message.type} ${flow.message.version}.${flow.message.release} (${flow.message.agency})`;
+    if (report.valid && (await repeatsAnInterchange(client, message, flow, report.interchanges))) {
+      return "refused";
+    }
     await moved(client, message.id, "received", "parsed", { component });
     if (!report.valid) {
       await moved(client, message.id, "parsed", "failed", {
@@ -573,7 +646,6 @@ export function createPipeline(dependencies: PipelineDependencies) {
       });
       return "failed";
     }
-    const expected = `${flow.message.type} ${flow.message.version}.${flow.message.release} (${flow.message.agency})`;
     const documents: string[] = [];
     const records: DocumentRecord[] = [];
     // Message by message, as the validation read it: the memory of one message at a time.
