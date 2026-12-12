@@ -14,7 +14,9 @@ import {
   outcomeOf,
   readContrl,
   type SentInterchange,
+  SYNTAX_ERROR_WORDS,
   sentFrom,
+  syntaxErrorWords,
   validate,
 } from "./index.ts";
 import { readSample } from "./testing/corpus.ts";
@@ -128,8 +130,9 @@ describe("a CONTRL written from what a validation found", () => {
       }).interchanges;
       expect(textOf(answer?.contrl ?? new Uint8Array())).toContain(`+4+${ending}'`);
     };
-    rejectedBy("UNH+1+ORDERS:D:96A:UN'UNT+2+1'UNZ+2+R1'", "29+UNZ+1");
-    rejectedBy("UNH+1+ORDERS:D:96A:UN'UNT+2+1'UNZ+1+R2'", "28+UNZ+2");
+    // The data element position of S011 counts the tag as 1: the count of UNZ is 2, its reference 3.
+    rejectedBy("UNH+1+ORDERS:D:96A:UN'UNT+2+1'UNZ+2+R1'", "29+UNZ+2");
+    rejectedBy("UNH+1+ORDERS:D:96A:UN'UNT+2+1'UNZ+1+R2'", "28+UNZ+3");
     // A segment that is missing is named by its tag, and has no position.
     rejectedBy("UNH+1+ORDERS:D:96A:UN'UNT+2+1'", "13+UNZ");
   });
@@ -149,7 +152,8 @@ describe("a CONTRL written from what a validation found", () => {
     // An error in the body is told by a UCS (the third segment of the message) and a UCD.
     expect(lines).toContain("UCM+1+ORDERS:D:96A:UN+4'");
     expect(lines).toContain("UCS+3'");
-    expect(lines).toContain("UCD+13+1:1'");
+    // DTM's first element, counted from the tag (2), and its first component.
+    expect(lines).toContain("UCD+13+2:1'");
   });
 
   it("has an error code for every issue that can reject, or the default", () => {
@@ -428,7 +432,7 @@ describe("what the mutants showed", () => {
     ).interchanges;
     const lines = textOf(answer?.contrl ?? new Uint8Array()).split("\n");
     expect(lines.filter((line) => line.startsWith("UCM"))).toEqual([]);
-    expect(lines).toContain("UCI+R1+A:1+B:1+4+28+UNZ+2'");
+    expect(lines).toContain("UCI+R1+A:1+B:1+4+28+UNZ+3'");
     expect(lines.at(-3)).toBe("UNT+3+1'");
   });
 
@@ -599,10 +603,11 @@ describe("what the review of the CONTRL found", () => {
     const noBgm = `${ASKING}UNH+1+ORDERS:D:96A:UN'DTM+137:20301015:102'UNS+S'UNT+4+1'UNZ+1+R1'`;
     const [one] = answer(noBgm, { validate: { registries: [registry] } }).interchanges;
     expect(lines(one?.contrl ?? null)).toEqual(
-      expect.arrayContaining(["UCM+1+ORDERS:D:96A:UN+4'", "UCS+2+13'"]),
+      // BGM is missing right after UNH: the last segment processed before its place is UNH, 1.
+      expect.arrayContaining(["UCM+1+ORDERS:D:96A:UN+4'", "UCS+1+13'"]),
     );
     const [read] = readContrl(one?.contrl ?? new Uint8Array()).acknowledgements;
-    expect(read?.messages[0]?.segmentErrors).toEqual([{ position: 2, code: "13", elements: [] }]);
+    expect(read?.messages[0]?.segmentErrors).toEqual([{ position: 1, code: "13", elements: [] }]);
 
     const badElement = `${ASKING}UNH+1+ORDERS:D:96A:UN'BGM+220'DTM+:20301015:102'UNS+S'UNT+5+1'UNZ+1+R1'`;
     const [two] = answer(badElement, { validate: { registries: [registry] } }).interchanges;
@@ -616,7 +621,7 @@ describe("what the review of the CONTRL found", () => {
   it("tells an error in a simple data element of a service segment without a component", () => {
     const text = `${ASKING}${MSG}UNZ+1+r1'`;
     const [one] = answer(text).interchanges;
-    expect(lines(one?.contrl ?? null)).toContain("UCI+R1+A:1+B:1+4+21+UNZ+2'");
+    expect(lines(one?.contrl ?? null)).toContain("UCI+R1+A:1+B:1+4+21+UNZ+3'");
   });
 
   it("is told about the first error of the file, whoever found it first", () => {
@@ -640,19 +645,19 @@ describe("what the review of the CONTRL found", () => {
       MISSING_MANDATORY_ELEMENT: "13",
       MISSING_MANDATORY_SEGMENT: "13",
       MISSING_ENVELOPE_SEGMENT: "13",
-      INVALID_DATA_TYPE: "12",
-      VALUE_TOO_LONG: "12",
-      VALUE_TOO_SHORT: "12",
+      INVALID_DATA_TYPE: "37",
+      VALUE_TOO_LONG: "39",
+      VALUE_TOO_SHORT: "40",
       INVALID_CHARACTER: "21",
       UNKNOWN_CODE: "14",
       SEGMENT_OUT_OF_ORDER: "15",
       UNKNOWN_SEGMENT: "15",
       UNEXPECTED_SEGMENT: "15",
+      REPETITION_NOT_ALLOWED: "15",
       UNEXPECTED_ELEMENT: "16",
       UNEXPECTED_COMPONENT: "16",
-      TOO_MANY_REPETITIONS: "16",
-      ELEMENT_REPEATED_TOO_OFTEN: "16",
-      REPETITION_NOT_ALLOWED: "15",
+      TOO_MANY_REPETITIONS: "35",
+      ELEMENT_REPEATED_TOO_OFTEN: "35",
     });
     expect(DEFAULT_CONTRL_ERROR_CODE).toBe("12");
   });
@@ -802,15 +807,17 @@ describe("what the mutants of the second round showed", () => {
   it("reads the element and the component of a UCD in the order they are written", () => {
     const text =
       "UNB+UNOA:3+B:1+A:1+301015:0830+C1'UNH+1+CONTRL:D:3:UN'UCI+R1+A:1+B:1+7'" +
-      "UCM+1+ORDERS:D:96A:UN+4'UCS+3'UCD+12+4:2'UCD+13+5'UNT+7+1'UNZ+1+C1'";
+      "UCM+1+ORDERS:D:96A:UN+4'UCS+3'UCD+12+4:2'UCD+13+5'UCD+12+1'UNT+8+1'UNZ+1+C1'";
     const [one] = readContrl(bytesOf(text)).acknowledgements;
+    // Positions counted from the tag (1), read in Libredi's numbering: one less, the tag being 0.
     expect(one?.messages[0]?.segmentErrors).toEqual([
       {
         position: 3,
         code: null,
         elements: [
-          { code: "12", element: 4, component: 2 },
-          { code: "13", element: 5, component: null },
+          { code: "12", element: 3, component: 2 },
+          { code: "13", element: 4, component: null },
+          { code: "12", element: 0, component: null },
         ],
       },
     ]);
@@ -871,5 +878,100 @@ describe("what the fuzzing found", () => {
       ).toEqual([]);
       expect(readContrl(one?.contrl ?? new Uint8Array()).complete).toBe(true);
     }
+  });
+});
+
+describe("the counting of positions in a CONTRL (#541)", () => {
+  const registry = corpusRegistries[0] as NonNullable<(typeof corpusRegistries)[number]>;
+  const ASKING_UNB = "UNB+UNOA:3+A:1+B:1+301015:0830+IC1++++1'";
+  const written = (body: string): string[] => {
+    const [answer] = acknowledge(bytesOf(ASKING_UNB + body), {
+      reference: "C1",
+      now: NOW,
+      validate: { registries: [registry] },
+    }).interchanges;
+    return textOf(answer?.contrl ?? new Uint8Array()).split("\n");
+  };
+
+  it("counts a data element from the segment tag, which is 1", () => {
+    // BGM's second data element (the document number) too long: position 3, code 39.
+    const lines = written(
+      `UNH+1+ORDERS:D:96A:UN'BGM+220+${"9".repeat(40)}+9'DTM+137:20301015:102'UNS+S'UNT+5+1'UNZ+1+IC1'`,
+    );
+    expect(lines).toContain("UCS+2'");
+    expect(lines).toContain("UCD+39+3'");
+  });
+
+  it("places a missing segment at the last segment processed before it", () => {
+    const lines = written("UNH+1+ORDERS:D:96A:UN'DTM+137:20301015:102'UNS+S'UNT+4+1'UNZ+1+IC1'");
+    expect(lines).toContain("UCS+1+13'");
+    expect(lines.filter((line) => line.startsWith("UCS"))).toEqual(["UCS+1+13'"]);
+  });
+
+  it("counts the elements of a service segment from its tag too", () => {
+    const lines = written("UNH+1+ORDERS:D:96A:UN'UNT+2+1'UNZ+2+IC1'");
+    expect(lines).toContain("UCI+IC1+A:1+B:1+4+29+UNZ+2'");
+  });
+
+  it("places a segment missing at the end of a message at its last segment, before UNT", () => {
+    // UNS is mandatory: missing before UNT, it is placed at DTM, the third segment.
+    const lines = written(
+      "UNH+1+ORDERS:D:96A:UN'BGM+220+PO1+9'DTM+137:20301015:102'UNT+4+1'UNZ+1+IC1'",
+    );
+    expect(lines.filter((line) => line.startsWith("UCS"))).toEqual(["UCS+3+13'"]);
+  });
+
+  it("counts the elements of a group's UNE from its tag as well", () => {
+    // The UNE gives 2 messages, the group has 1: its count, the first data element, is position 2.
+    const grouped =
+      "UNG+ORDERS+A:1+B:1+301015:0830+G1+UN+D:96A'UNH+1+ORDERS:D:96A:UN'UNT+2+1'UNE+2+G1'UNZ+1+IC1'";
+    expect(written(grouped)).toContain("UCI+IC1+A:1+B:1+4+29+UNE+2'");
+  });
+
+  it("reads back what it wrote in the numbering of the issues", () => {
+    const bytes = bytesOf(
+      `${ASKING_UNB}UNH+1+ORDERS:D:96A:UN'BGM+220+${"9".repeat(40)}+9'DTM+137:20301015:102'UNS+S'UNT+5+1'UNZ+1+IC1'`,
+    );
+    const [answer] = acknowledge(bytes, {
+      reference: "C1",
+      now: NOW,
+      validate: { registries: [registry] },
+    }).interchanges;
+    const issue = answer?.summary.messages[0]?.firstError;
+    const [read] = readContrl(answer?.contrl ?? new Uint8Array()).acknowledgements;
+    const element = read?.messages[0]?.segmentErrors[0]?.elements[0];
+    expect(issue?.element).toBe(2);
+    expect(element).toEqual({ code: "39", element: 2, component: null });
+  });
+
+  it("has words for every code it writes, so that it describes its own CONTRL", () => {
+    for (const [issue, code] of Object.entries(CONTRL_ERROR_CODES)) {
+      expect(SYNTAX_ERROR_WORDS[code as string], `${issue} → ${code}`).toBeDefined();
+    }
+    expect(SYNTAX_ERROR_WORDS[DEFAULT_CONTRL_ERROR_CODE]).toBeDefined();
+    expect(syntaxErrorWords("39")).toBe("a data element is too long (code 39)");
+    expect(syntaxErrorWords(null)).toBe("no reason given");
+  });
+});
+
+describe("padding after the last UNZ (#544)", () => {
+  // The minimal order of the corpus, asking for an acknowledgement.
+  const asking = (): string =>
+    textOf(readSample("valid", "orders-d96a-s3-unoa-minimal")).replace(/(UNB\+[^']*)'/, "$1++++1'");
+
+  it.each([
+    ["three spaces", "   "],
+    ["0x1A", "\x1a"],
+    ["four NUL bytes", "\0\0\0\0"],
+    ["a tab and a line feed", "\t\n"],
+  ])("is skipped: the file validates whole, and its CONTRL accepts it (%s)", (_name, tail) => {
+    const bytes = bytesOf(`${asking()}${tail}`);
+    const report = validate(bytes);
+    expect(report.complete).toBe(true);
+    expect(report.issues).toEqual([]);
+    const [answer, ...more] = acknowledge(bytes, { reference: "C1", now: NOW }).interchanges;
+    expect(more).toEqual([]);
+    expect(answer?.outcome).toBe("accepted");
+    expect(textOf(answer?.contrl ?? new Uint8Array())).toMatch(/UCI\+[^']*\+7'/);
   });
 });

@@ -30,6 +30,7 @@ import { type ErrorIssue, move, type State } from "@libredi/lifecycle";
 import { type Delivery, type Job, PermanentError, type SqlClient, sendJob } from "@libredi/queue";
 import { refusal } from "./acknowledgements.ts";
 import { isAlertDelivery } from "./alerts.ts";
+import { guardArchive } from "./archive-guard.ts";
 import { DELIVER_QUEUE, deliverJobs, MESSAGES_QUEUE, pipelineJobs } from "./jobs.ts";
 import {
   type Archive,
@@ -209,7 +210,10 @@ export function validationError(issues: readonly ValidationIssue[], count: numbe
 }
 
 export function createPipeline(dependencies: PipelineDependencies) {
-  const { store, archive, translator, flows } = dependencies;
+  const { store, translator, flows } = dependencies;
+  // Each job's files are stored again before it commits if retention removed them meanwhile.
+  const guard = guardArchive(dependencies.archive);
+  const archive = guard.archive;
   const component = dependencies.component ?? "worker";
 
   const chainSteps = dependencies.chainSteps ?? true;
@@ -302,7 +306,9 @@ export function createPipeline(dependencies: PipelineDependencies) {
   ) {
     const transition = move(from as never, to as never, details);
     if (!(await store.record(client, id, transition))) {
-      throw new Error(`message ${id} is no longer ${from}: another attempt moved it`);
+      // Another attempt moved it: a retry would find the same, so the job is given up at once (its
+      // dead letter leaves the message as the other attempt left it, #439).
+      throw new PermanentError(`message ${id} is no longer ${from}: another attempt moved it`);
     }
   }
 
@@ -711,9 +717,17 @@ export function createPipeline(dependencies: PipelineDependencies) {
               : [{ name: flow.outputName, bytes: renderXml(format, documents) }];
     } catch (error) {
       if (!(error instanceof FormatError)) throw error;
-      // The ERP format refuses what the mapping gave: a fault of the configuration, not of the
-      // partner. The message stays mapped; the job goes to the dead-letter queue to be redriven.
-      throw new PermanentError(`The ERP file cannot be written: ${error.message}`);
+      // The ERP format refuses what the mapping gave. The cause is usually the partner's document
+      // (a value the format requires is missing), and sending the job again would fail the same
+      // way: the message fails, with the reason, instead of waiting in the dead-letter queue.
+      await moved(client, message.id, "mapped", "failed", {
+        component,
+        error: {
+          code: "ERP_FILE_NOT_WRITTEN",
+          message: `The ERP file cannot be written: ${error.message}`.slice(0, 2000),
+        },
+      });
+      return;
     }
     const outputs: OutputFile[] = [];
     for (const file of files)
@@ -855,7 +869,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
   return async (job: Job, client: SqlClient, _delivery: Delivery): Promise<void> => {
     const step = steps[job.type];
     if (step === undefined) throw new PermanentError(`the worker has no step for ${job.type}`);
-    await step(job, client);
+    await guard.run(() => step(job, client));
   };
 }
 

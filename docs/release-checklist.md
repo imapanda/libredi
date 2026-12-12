@@ -18,11 +18,12 @@ the tag cannot be moved or deleted afterwards, so the checks come first.
       (`docs/upgrades.md`, #272).
 - [ ] **Migrations** follow the rules of that page: none changed once merged, expand before
       contract, no long lock.
-- [ ] **Upgrade from the previous release**, on a scratch machine: install the previous version
-      (`scripts/install.sh --version vX.Y.Z`), put some data in, then upgrade it to the release
-      candidate (`--source <checkout of main> --build --upgrade --backup-plaintext`, which backs up
-      first), check that the data is there and the stack healthy. (Manual until an upgrade test
-      runs in CI.)
+- [ ] **Upgrade from the previous release** to the images of the candidate: run
+      [`install.yml`](../.github/workflows/install.yml) by hand with `upgrade_from` the previous
+      release (`vX.Y.Z`, downloaded as a user would) and `images` the last `sha-<commit>` of
+      `main`, on amd64 and arm64: it installs the previous release, adds a partner, upgrades,
+      and checks the partner, a backup restored as a check, and the upgrade. The upgrade drill
+      ([upgrades](upgrades.md)) covers more data.
 - [ ] **Fresh install of `main`**: the last run of
       [`install.yml`](../.github/workflows/install.yml) passed on **amd64** and **arm64** (a fresh
       machine, the install run twice, the first admin token, no secret printed). Run it by hand
@@ -64,6 +65,8 @@ Releases are immutable once published, so their files are made before:
 - [ ] **Fresh install of the release**: run [`install.yml`](../.github/workflows/install.yml) by
       hand with the version `vX.Y.Z`: it downloads the release and pulls its published images, on
       amd64 and arm64, as a user would (`scripts/install.sh --version vX.Y.Z`).
+- [ ] **Upgrade between releases**: run it again with `upgrade_from` the previous release and
+      `version` this one: the upgrade a user makes, release to release.
 - [ ] The run of `images.yml` for the tag is green: the eight images are on GitHub Container
       Registry under `X.Y.Z` for amd64 and arm64, and
       `gh attestation verify oci://ghcr.io/imapanda/libredi-api:X.Y.Z --repo imapanda/libredi`

@@ -1,9 +1,11 @@
 // Package sealedstore reads the endpoints' sealed secrets from the database, through the
-// functions of the connectors schema (migration endpoint_secrets), and opens them with the master keys of
-// LIBREDI_MASTER_KEYS. It is the only place where the connectors open a stored secret.
+// functions of the connectors schema (migrations endpoint_secrets and sealed_to_public_keys),
+// and opens them with the private sealing keys of LIBREDI_SEAL_PRIVATE_KEYS. It is the only place
+// where a stored secret is opened: the api, which seals them, has only the public key.
 //
-// The connectors role reads one value at a time (connectors.endpoint_secret) and the values
-// under an old master key (connectors.endpoint_secrets_to_rewrap); it cannot read the table.
+// The connectors role reads one value at a time, with its endpoint's environment
+// (connectors.endpoint_secret), and the values sealed to an old key
+// (connectors.endpoint_secrets_to_rewrap); it cannot read the table.
 package sealedstore
 
 import (
@@ -52,8 +54,12 @@ type Store struct {
 	Keyring *secret.Keyring
 }
 
-// Context is the place a value is sealed for: `endpoint:<endpoint id>:<field>`.
-func Context(endpointID, field string) string { return "endpoint:" + endpointID + ":" + field }
+// Context is the place a value is sealed for: `endpoint:<environment>:<endpoint id>:<field>`.
+// The environment is the endpoint's, as the database has it: a value sealed for an endpoint of
+// one environment does not open for another.
+func Context(environment, endpointID, field string) string {
+	return "endpoint:" + environment + ":" + endpointID + ":" + field
+}
 
 // target checks an endpoint id and a field, and returns the id as the database wants it.
 func target(id, field string) (int64, error) {
@@ -80,14 +86,15 @@ func (s *Store) Open(ctx context.Context, endpointID, field string) ([]byte, err
 	if err != nil {
 		return nil, err
 	}
-	var sealed *string
-	if err := s.DB.QueryRow(ctx, `SELECT connectors.endpoint_secret($1::bigint, $2)`, n, field).Scan(&sealed); err != nil {
-		return nil, dbError(err)
-	}
-	if sealed == nil {
+	var sealed, environment string
+	err = s.DB.QueryRow(ctx, `SELECT sealed, environment FROM connectors.endpoint_secret($1::bigint, $2)`, n, field).Scan(&sealed, &environment)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, &Error{CodeNotStored, fmt.Sprintf("no secret is stored for field %s of endpoint %s", field, endpointID)}
 	}
-	return s.Keyring.Open(Context(endpointID, field), *sealed)
+	if err != nil {
+		return nil, dbError(err)
+	}
+	return s.Keyring.Open(Context(environment, endpointID, field), sealed)
 }
 
 // Failure is a stored value that could not be rewrapped.
@@ -104,24 +111,25 @@ type RewrapReport struct {
 	Failed           []Failure `json:"failed,omitempty"`
 }
 
-// RewrapAll seals again, under the current master key, every value sealed under another one,
-// for a rotation: opened with its old key, sealed with a new data key and new nonces, and
+// RewrapAll seals again, to the current sealing key, every value sealed to another one, for a
+// rotation: opened with its old private key, sealed with a new ephemeral key and nonce, and
 // written only if the stored value is still the one that was read (an admin who set a new
 // secret meanwhile keeps it). A value that does not open is reported and left as it is.
 func (s *Store) RewrapAll(ctx context.Context) (RewrapReport, error) {
 	type row struct {
-		id     int64
-		field  string
-		sealed string
+		id          int64
+		field       string
+		sealed      string
+		environment string
 	}
 	var rows []row
-	r, err := s.DB.Query(ctx, `SELECT endpoint_id, field, sealed FROM connectors.endpoint_secrets_to_rewrap($1)`, s.Keyring.Current())
+	r, err := s.DB.Query(ctx, `SELECT endpoint_id, field, sealed, environment FROM connectors.endpoint_secrets_to_rewrap($1)`, s.Keyring.Current())
 	if err != nil {
 		return RewrapReport{}, dbError(err)
 	}
 	for r.Next() {
 		var x row
-		if err := r.Scan(&x.id, &x.field, &x.sealed); err != nil {
+		if err := r.Scan(&x.id, &x.field, &x.sealed, &x.environment); err != nil {
 			r.Close()
 			return RewrapReport{}, dbError(err)
 		}
@@ -135,7 +143,7 @@ func (s *Store) RewrapAll(ctx context.Context) (RewrapReport, error) {
 	var report RewrapReport
 	for _, x := range rows {
 		id := strconv.FormatInt(x.id, 10)
-		renewed, err := s.Keyring.Rewrap(Context(id, x.field), x.sealed)
+		renewed, err := s.Keyring.Rewrap(Context(x.environment, id, x.field), x.sealed)
 		if err != nil {
 			report.Failed = append(report.Failed, Failure{EndpointID: id, Field: x.field, Code: secret.CodeOf(err)})
 			continue

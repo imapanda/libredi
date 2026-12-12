@@ -104,7 +104,7 @@ E2E_API_PORT=$(free_port)
 # reads.
 config="$work/config"
 mkdir -p "$config/connectors" "$config/secrets" "$config/registries" "$config/alerts" \
-  "$work/partner/out" "$work/partner/in" "$work/erp/in" "$work/erp/out" "$work/archive"
+  "$config/retention" "$work/partner/out" "$work/partner/in" "$work/erp/in" "$work/erp/out" "$work/archive"
 cp e2e/connectors.json "$config/connectors/connectors.json"
 node --input-type=module -e "
   import { writeFileSync } from 'node:fs';

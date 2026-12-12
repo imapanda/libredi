@@ -4,12 +4,15 @@
 # - .env, from .env.example, with random passwords for PostgreSQL and for the login roles of the
 #   api, the worker and the connectors, a first admin API token (libredi_<16 hex>_<43 base64url>, the
 #   format services/api/src/auth/tokens.ts reads), a random secret shared by the api and the
-#   connectors, a first master key of the endpoints' secrets, and the user and group the services
-#   run as;
+#   connectors, a first sealing key pair of the endpoints' secrets, and the user and group the
+#   services run as;
 # - in a .env made by an earlier version, the required settings it lacks, generated the same way
 #   (a setting it has is left as it is);
 # - the archive folder and the configuration folder, with a configuration of the connectors that
-#   has no endpoint yet (services/connectors/connectors.compose.json).
+#   has no endpoint yet (services/connectors/connectors.compose.json);
+# - for compose.monitoring.yaml (docs/monitoring.md): the configuration of Alertmanager, from
+#   infra/observability/alertmanager/alertmanager.example.yml, its data folder, and the folder that
+#   node_exporter reads the scripts' figures from.
 #
 # Run it again after an upgrade: it only adds what is missing.
 set -eu
@@ -29,25 +32,61 @@ fi
 
 umask 077
 trap 'rm -f .env.new' EXIT
-# A master key of the endpoints' secrets: 32 random bytes in standard base64, named after the month
-# (docs/operations.md, the master key of the secrets).
-master_key() { printf '%s:%s' "$(date +%Y-%m)" "$(head -c 32 /dev/urandom | base64 | tr -d '\n')"; }
+trap 'rm -f .env.new; exit 130' INT TERM
+# A private sealing key of the endpoints' secrets, for the connectors: an X25519 private key, 32
+# random bytes in standard base64, named after the month (docs/operations.md, the sealing keys).
+seal_private_key() { printf '%s:%s' "$(date +%Y-%m)" "$(head -c 32 /dev/urandom | base64 | tr -d '\n')"; }
+# Its public key, which the api seals to (id:base64, the first key of the list), with openssl:
+# the raw key in a PKCS#8 header, the public key the last 32 bytes of its DER form. Empty without
+# openssl: `docker compose run --rm --no-deps connectors seal-public-key` prints it.
+seal_public_key() {
+  command -v openssl >/dev/null 2>&1 || return 0
+  first=${1%%,*}
+  public=$({
+    printf '\060\056\002\001\000\060\005\006\003\053\145\156\004\042\004\040'
+    printf '%s' "${first#*:}" | base64 -d
+  } | openssl pkey -inform DER -pubout -outform DER 2>/dev/null | tail -c 32 | base64 | tr -d '\n')
+  [ -z "$public" ] || printf '%s:%s' "${first%%:*}" "$public"
+}
+
+# Sets the line NAME= of .env to a value, or adds it: `put NAME VALUE`. The value reaches awk
+# through its environment (ENVIRON), never on a command line, which ps shows to every user;
+# printf is a builtin of the shell.
+put() {
+  if grep -q "^$1=" .env; then
+    NAME=$1 VALUE=$2 awk 'index($0, ENVIRON["NAME"] "=") == 1 {
+      print ENVIRON["NAME"] "=" ENVIRON["VALUE"]
+      next
+    }
+    { print }' .env >.env.new
+    # Renamed, never copied over: a full disk or a stop halfway leaves .env whole.
+    mv .env.new .env
+  else
+    # A .env edited by hand may not end with a new line: the setting must not join the last one.
+    [ -z "$(tail -c 1 .env)" ] || echo >>.env
+    printf '%s=%s\n' "$1" "$2" >>.env
+  fi
+}
 
 if [ ! -e .env ]; then
+  seal_private=$(seal_private_key)
+  seal_public=$(seal_public_key "$seal_private")
   token_id=$(hex 8)
   # 33 random bytes give 44 base64 characters without padding; the token keeps 43 (256 bits).
   token_secret=$(head -c 33 /dev/urandom | base64 | tr -d '\n' | tr '+/' '-_' | cut -c 1-43)
-  sed -e "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$(hex 24)/" \
-    -e "s/^LIBREDI_API_DB_PASSWORD=.*/LIBREDI_API_DB_PASSWORD=$(hex 24)/" \
-    -e "s/^LIBREDI_WORKER_DB_PASSWORD=.*/LIBREDI_WORKER_DB_PASSWORD=$(hex 24)/" \
-    -e "s/^LIBREDI_CONNECTORS_DB_PASSWORD=.*/LIBREDI_CONNECTORS_DB_PASSWORD=$(hex 24)/" \
-    -e "s/^LIBREDI_UID=.*/LIBREDI_UID=$uid/" \
-    -e "s/^LIBREDI_GID=.*/LIBREDI_GID=$gid/" \
-    -e "s/^LIBREDI_ADMIN_TOKEN=.*/LIBREDI_ADMIN_TOKEN=libredi_${token_id}_${token_secret}/" \
-    -e "s/^CONNECTORS_API_SECRET=.*/CONNECTORS_API_SECRET=$(hex 32)/" \
-    -e "s|^LIBREDI_MASTER_KEYS=.*|LIBREDI_MASTER_KEYS=$(master_key)|" \
-    .env.example >.env
-  echo "Created .env with random passwords (PostgreSQL and the services' login roles), a first admin API token (LIBREDI_ADMIN_TOKEN), the connectors' service secret (CONNECTORS_API_SECRET), a master key of the endpoints' secrets (LIBREDI_MASTER_KEYS: keep a copy apart from the backups), and LIBREDI_UID=$uid, LIBREDI_GID=$gid."
+  cp .env.example .env
+  put POSTGRES_PASSWORD "$(hex 24)"
+  put LIBREDI_API_DB_PASSWORD "$(hex 24)"
+  put LIBREDI_WORKER_DB_PASSWORD "$(hex 24)"
+  put LIBREDI_CONNECTORS_DB_PASSWORD "$(hex 24)"
+  put LIBREDI_UID "$uid"
+  put LIBREDI_GID "$gid"
+  put LIBREDI_ADMIN_TOKEN "libredi_${token_id}_${token_secret}"
+  put CONNECTORS_API_SECRET "$(hex 32)"
+  put LIBREDI_SEAL_PRIVATE_KEYS "$seal_private"
+  put LIBREDI_SEAL_PUBLIC_KEY "$seal_public"
+  echo "Created .env with random passwords (PostgreSQL and the services' login roles), a first admin API token (LIBREDI_ADMIN_TOKEN), the connectors' service secret (CONNECTORS_API_SECRET), a sealing key pair of the endpoints' secrets (LIBREDI_SEAL_PRIVATE_KEYS: keep a copy apart from the backups; LIBREDI_SEAL_PUBLIC_KEY), and LIBREDI_UID=$uid, LIBREDI_GID=$gid."
+  [ -n "$seal_public" ] || echo "Without openssl, LIBREDI_SEAL_PUBLIC_KEY is empty: set it to what 'docker compose run --rm --no-deps connectors seal-public-key' prints."
 else
   # A .env of an earlier version: give the required settings it lacks a value, as a new one would
   # have. A setting with a value is never changed; one present but empty is filled in place.
@@ -55,16 +94,7 @@ else
     if grep -q "^$1=..*" .env; then
       return 0
     fi
-    if grep -q "^$1=\$" .env; then
-      # | as the delimiter: a value may hold a / (a master key is base64).
-      sed "s|^$1=\$|$1=$2|" .env >.env.new
-      cat .env.new >.env
-      rm -f .env.new
-    else
-      # A .env edited by hand may not end with a new line: the setting must not join the last one.
-      [ -z "$(tail -c 1 .env)" ] || echo >>.env
-      printf '%s=%s\n' "$1" "$2" >>.env
-    fi
+    put "$1" "$2"
     echo "Added $1 to .env."
   }
   add LIBREDI_API_DB_PASSWORD "$(hex 24)"
@@ -72,7 +102,14 @@ else
   add LIBREDI_CONNECTORS_DB_PASSWORD "$(hex 24)"
   add LIBREDI_UID "$uid"
   add LIBREDI_GID "$gid"
-  add LIBREDI_MASTER_KEYS "$(master_key)"
+  add LIBREDI_SEAL_PRIVATE_KEYS "$(seal_private_key)"
+  seal_public=$(seal_public_key "$(sed -n 's/^LIBREDI_SEAL_PRIVATE_KEYS=//p' .env)")
+  [ -z "$seal_public" ] || add LIBREDI_SEAL_PUBLIC_KEY "$seal_public"
+  # The master keys of an earlier version: nothing reads them, but with a dump they still open
+  # the secrets sealed with them.
+  if grep -q '^LIBREDI_MASTER_KEYS=..*' .env; then
+    echo "Warning: LIBREDI_MASTER_KEYS in .env is no longer read: the secrets of the endpoints are sealed to LIBREDI_SEAL_PUBLIC_KEY now. Store again each secret stored before, then remove that line and destroy every copy of the old key (docs/operations.md, the sealing keys)." >&2
+  fi
   echo ".env already exists: kept, with the settings it had."
 fi
 # It holds the passwords: only its owner reads it, whatever an earlier version or a copy left.
@@ -103,7 +140,7 @@ config=${config:-./config}
 owner="$(setting LIBREDI_UID):$(setting LIBREDI_GID)"
 
 mkdir -p "$archive" "$config/connectors" "$config/secrets" "$config/registries" \
-  "$config/alerts"
+  "$config/alerts" "$config/retention"
 if [ ! -e "$config/connectors/connectors.json" ]; then
   cp services/connectors/connectors.compose.json "$config/connectors/connectors.json"
   echo "Created $config/connectors/connectors.json, without endpoints: see docs/connectors.md."
@@ -112,5 +149,21 @@ if [ "$(id -u)" = 0 ]; then
   # The archive keeps its content's owners: only its folder is given.
   chown "$owner" "$archive"
   chown -R "$owner" "$config"
+fi
+
+# For compose.monitoring.yaml. Its data is the user's, like the archive.
+alertmanager_data=$(setting LIBREDI_ALERTMANAGER_DATA_PATH)
+alertmanager_data=${alertmanager_data:-./data/alertmanager}
+metrics=$(setting LIBREDI_METRICS_PATH)
+metrics=${metrics:-./data/metrics}
+mkdir -p "$config/alertmanager" "$alertmanager_data" "$metrics"
+if [ ! -e "$config/alertmanager/alertmanager.yml" ]; then
+  cp infra/observability/alertmanager/alertmanager.example.yml "$config/alertmanager/alertmanager.yml"
+  echo "Created $config/alertmanager/alertmanager.yml: set its receivers to use compose.monitoring.yaml (docs/monitoring.md)."
+fi
+# Its secrets, beside it, stay the user's: the folder is closed to the others.
+chmod 700 "$config/alertmanager"
+if [ "$(id -u)" = 0 ]; then
+  chown -R "$owner" "$alertmanager_data" "$config/alertmanager" "$metrics"
 fi
 echo "The archive is in $archive and the configuration in $config."
