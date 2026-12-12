@@ -584,6 +584,25 @@ func (s *Service) handle(ctx context.Context, job jobs.ClaimedJob, _ jobs.JobCon
 // and waits for the pollers to return.
 func (s *Service) Run(ctx context.Context, grace time.Duration) {
 	var wg sync.WaitGroup
+	if pruner, ok := s.failures.(interface {
+		Prune(context.Context, time.Duration) (int64, error)
+	}); ok && len(s.pollers) > 0 {
+		// The failures of files that went from their source are forgotten after a while.
+		wg.Go(func() {
+			ticker := time.NewTicker(time.Hour)
+			defer ticker.Stop()
+			for {
+				if _, err := pruner.Prune(ctx, quarantine.PruneAge); err != nil && ctx.Err() == nil {
+					obs.LogWarn(ctx, s.log, "could not prune the failures of files", err)
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+				}
+			}
+		})
+	}
 	for _, poll := range s.pollers {
 		wg.Go(func() { poll(ctx) })
 	}

@@ -69,3 +69,12 @@ func (p *Postgres) Cleared(ctx context.Context, k Key) error {
 		WHERE endpoint = $1 AND name = $2 AND size = $3 AND modified_at = $4`, args(k)...)
 	return err
 }
+
+// Prune forgets the failures of files not seen failing for olderThan and never set aside: a
+// file that failed, then went from its source, leaves no row for ever. Files set aside stay
+// until a person releases them.
+func (p *Postgres) Prune(ctx context.Context, olderThan time.Duration) (int64, error) {
+	tag, err := p.Pool.Exec(ctx, `DELETE FROM `+p.table()+`
+		WHERE quarantined_at IS NULL AND last_failed_at < now() - make_interval(secs => $1)`, olderThan.Seconds())
+	return tag.RowsAffected(), err
+}

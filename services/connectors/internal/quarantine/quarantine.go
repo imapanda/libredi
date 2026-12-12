@@ -53,6 +53,7 @@ type entry struct {
 	code, where string
 	quarantined bool
 	released    bool
+	last        time.Time // of the last failure
 }
 
 func (m *Memory) get(k Key) *entry {
@@ -83,7 +84,7 @@ func (m *Memory) Failed(_ context.Context, k Key, code string) (int, error) {
 	defer m.mu.Unlock()
 	e := m.get(k)
 	e.failures++
-	e.code = code
+	e.code, e.last = code, time.Now()
 	return e.failures, nil
 }
 
@@ -172,3 +173,20 @@ func (p *Policy) Taken(ctx context.Context, k Key) {
 		_ = p.Store.Cleared(ctx, k)
 	}
 }
+
+// Prune forgets the failures of files not seen failing for olderThan and never set aside.
+func (m *Memory) Prune(_ context.Context, olderThan time.Duration) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var n int64
+	for k, e := range m.files {
+		if !e.quarantined && time.Since(e.last) > olderThan {
+			delete(m.files, k)
+			n++
+		}
+	}
+	return n, nil
+}
+
+// PruneAge is how long the failures of a file not set aside are kept without a new one.
+const PruneAge = 30 * 24 * time.Hour
