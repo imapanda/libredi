@@ -388,3 +388,45 @@ func TestAValueOfTheFormerFormatIsNeverRewrapped(t *testing.T) {
 		t.Errorf("the value changed: %v", err)
 	}
 }
+
+func TestAnEndpointOpensOnlyTheSecretOfAnEndpointOfItsEnvironment(t *testing.T) {
+	_, dbURL := testDatabase(t)
+	put := asAPI(t, dbURL)
+	ring := keyring(t, randomKey(t, "k1"))
+	// 12 is an endpoint of test in the api, 14 one of production.
+	for id, env := range map[int64]string{12: "test", 14: "production"} {
+		sealed, err := ring.Seal(Context(env, strconv.FormatInt(id, 10), "password"), []byte("s3cr3t-"+env))
+		if err != nil {
+			t.Fatal(err)
+		}
+		put(id, "password", sealed)
+	}
+	// The configuration: a test endpoint copied from the production one, its id included.
+	store := &Store{DB: connectorsPool(t, dbURL), Keyring: ring, Environments: map[string]string{"12": "test", "14": "test"}}
+	if got, err := store.Open(t.Context(), "12", "password"); err != nil || string(got) != "s3cr3t-test" {
+		t.Fatalf("its own environment: %q, %v", got, err)
+	}
+	got, err := store.Open(t.Context(), "14", "password")
+	if got != nil || secret.CodeOf(err) != CodeOtherEnvironment {
+		t.Fatalf("another environment: %q, %v", got, err)
+	}
+	for _, want := range []string{"14", "production", "test"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the refusal does not name %s: %v", want, err)
+		}
+	}
+	if strings.Contains(err.Error(), "s3cr3t") {
+		t.Errorf("the refusal shows the secret: %v", err)
+	}
+	// An id the configuration does not give is refused too, even with a secret stored for it.
+	sealed, _ := ring.Seal(Context("test", "13", "password"), []byte("s3cr3t-13"))
+	put(13, "password", sealed)
+	if _, err := store.Open(t.Context(), "13", "password"); secret.CodeOf(err) != CodeOtherEnvironment {
+		t.Errorf("an id not configured: %v", err)
+	}
+	// Without environments (the store alone), nothing is checked.
+	unchecked := &Store{DB: store.DB, Keyring: ring}
+	if got, err := unchecked.Open(t.Context(), "14", "password"); err != nil || string(got) != "s3cr3t-production" {
+		t.Errorf("without environments: %q, %v", got, err)
+	}
+}

@@ -26,6 +26,9 @@ const (
 	CodeNotStored = "NOT_STORED"
 	CodeBadTarget = "BAD_TARGET"
 	CodeDatabase  = "DATABASE"
+	// CodeOtherEnvironment: the endpoint of the api behind the id serves another environment than
+	// the endpoint of the configuration that names it (#578).
+	CodeOtherEnvironment = "OTHER_ENVIRONMENT"
 )
 
 var endpointID = regexp.MustCompile(`^[1-9][0-9]{0,18}$`)
@@ -52,6 +55,11 @@ type Querier interface {
 type Store struct {
 	DB      Querier
 	Keyring *secret.Keyring
+	// Environments gives, for each endpoint id of the configuration, the environment the endpoint
+	// that names it serves: a secret is opened only for an endpoint of the same environment in the
+	// api, so that a test endpoint copied from a production one, id included, never gets
+	// production's credential (#578). Nil checks nothing (the tests of the store alone).
+	Environments map[string]string
 }
 
 // Context is the place a value is sealed for: `endpoint:<environment>:<endpoint id>:<field>`.
@@ -93,6 +101,15 @@ func (s *Store) Open(ctx context.Context, endpointID, field string) ([]byte, err
 	}
 	if err != nil {
 		return nil, dbError(err)
+	}
+	if want, known := s.Environments[endpointID]; s.Environments != nil && (!known || want != environment) {
+		configured := want
+		if !known || want == "" {
+			configured = "no environment"
+		}
+		return nil, &Error{CodeOtherEnvironment, fmt.Sprintf(
+			"endpoint %s of the api serves %s, and the configuration names it for %s: its stored secret is not opened",
+			endpointID, environment, configured)}
 	}
 	return s.Keyring.Open(Context(environment, endpointID, field), sealed)
 }

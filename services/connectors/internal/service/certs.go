@@ -56,7 +56,12 @@ func certTargets(cfg *Config) ([]certcheck.Target, error) {
 		switch {
 		case e.SFTP != nil:
 			t.Protocol, t.Addr = certcheck.ProtoSSH, hostPort(e.SFTP.Host, e.SFTP.Port, 22)
-			t.HostKeyFingerprint, t.KnownHostsFile = e.SFTP.HostKeyFingerprint, e.SFTP.KnownHostsFile
+			// The pin as the transfers read it, so the check asks the server for the same key type.
+			pin, err := e.SFTP.HostKeyPin()
+			if err != nil {
+				return nil, fmt.Errorf("endpoint %s: %w", e.Name, err)
+			}
+			t.HostKeyFingerprint, t.KnownHostsFile, t.HostKeyAlgorithms = pin.Fingerprint, e.SFTP.KnownHostsFile, pin.Algorithms
 		case e.FTP != nil:
 			switch e.FTP.TLS {
 			case remote.FTPPlaintext:

@@ -13,6 +13,7 @@ import {
   sendAlerts,
 } from "@libredi/alerts";
 import type { Job, SqlClient } from "@libredi/queue";
+import { defaultRegistry, type Registry } from "@libredi/service-kit";
 import { alertDeliveryIdOfKey, alertSenders } from "../pipeline/alerts.ts";
 import type { AlertResult } from "../pipeline/handlers.ts";
 import type { Archive } from "../pipeline/ports.ts";
@@ -292,6 +293,39 @@ export interface AlertSweepOptions {
   readonly archive: Archive;
   readonly log: Log;
   readonly now?: () => Date;
+  readonly registry?: Registry;
+}
+
+/**
+ * What Prometheus is told of the in-app alerts (#457): when each environment was last swept, and
+ * the alerts sent or not. The rules LibrediAlertSweepStopped and LibrediAlertsNotDelivered of
+ * infra/observability read them, so that a sweep that stopped, or alerts that do not leave, reach
+ * the operator through Alertmanager.
+ */
+function alertMetrics(registry: Registry = defaultRegistry) {
+  const metrics = {
+    swept: registry.gauge(
+      "libredi_alert_sweep_timestamp_seconds",
+      "When the worker last swept an environment for messages that need a person.",
+      ["environment"],
+    ),
+    alerts: registry.counter(
+      "libredi_alerts_total",
+      "In-app alerts handed to the connectors (sent) or that could not be (failed), by environment.",
+      ["environment", "outcome"],
+    ),
+    undelivered: registry.counter(
+      "libredi_alert_deliveries_failed_total",
+      "In-app alerts that the connectors could not deliver (their endpoint, mail relay or webhook refused them).",
+    ),
+  };
+  // At 0 from the start: a counter that appears at 1 hides its first failure from increase().
+  metrics.undelivered.inc(undefined, 0);
+  for (const environment of ["test", "production"]) {
+    metrics.alerts.inc({ environment, outcome: "sent" }, 0);
+    metrics.alerts.inc({ environment, outcome: "failed" }, 0);
+  }
+  return metrics;
 }
 
 /** The incidents a sweep sends at most; the others wait for the next minute. */
@@ -305,10 +339,16 @@ export const SWEEP_INCIDENTS = 100;
  * that a long list of old ones never hides a new one.
  */
 export function createAlertSweep(options: AlertSweepOptions) {
+  const metrics = alertMetrics(options.registry);
   return async (job: Job, client: SqlClient): Promise<void> => {
     const environment = job.environment as Environment;
     const settings = options.settings.get(environment);
-    if (settings === undefined || settings.channels.length === 0) return;
+    // The environment is one of the envelope's two: a bounded label.
+    const swept = () => metrics.swept.set({ environment }, Math.floor(Date.now() / 1000));
+    if (settings === undefined || settings.channels.length === 0) {
+      swept();
+      return;
+    }
     const { rows: lock } = await client.query<{ locked: boolean }>(
       "SELECT pg_try_advisory_xact_lock(hashtext($1)) AS locked",
       [`libredi.alerts.sweep.${environment}`],
@@ -329,6 +369,10 @@ export function createAlertSweep(options: AlertSweepOptions) {
       senders: alertSenders({ client, archive: options.archive, environment, now: () => now }),
       now,
     });
+    if (report.sent > 0) metrics.alerts.inc({ environment, outcome: "sent" }, report.sent);
+    if (report.failed.length > 0) {
+      metrics.alerts.inc({ environment, outcome: "failed" }, report.failed.length);
+    }
     if (report.sent > 0 || report.failed.length > 0) {
       options.log({
         level: report.failed.length > 0 ? "warn" : "info",
@@ -342,6 +386,9 @@ export function createAlertSweep(options: AlertSweepOptions) {
     await client.query("DELETE FROM worker.alert_sends WHERE status = 'sent' AND at < $1", [
       new Date(now.getTime() - FORGET_MS),
     ]);
+    // Before the job's transaction commits: a commit that fails leaves a sweep counted that the
+    // next minute does again, which is rare and harmless for an alert on sweeps that stop.
+    swept();
   };
 }
 
@@ -349,12 +396,14 @@ export function createAlertSweep(options: AlertSweepOptions) {
  * What the connectors say of the delivery of an alert: a failure makes it `failed`, and the next
  * sweep that still finds its incident sends it again, after the retry delay.
  */
-export function alertResult(log: Log): AlertResult {
+export function alertResult(log: Log, registry?: Registry): AlertResult {
+  const { undelivered } = alertMetrics(registry);
   return async (deliveryId, outcome, error, client) => {
     if (outcome === "delivered") {
       log({ level: "debug", msg: "alert delivered", deliveryId });
       return;
     }
+    undelivered.inc();
     const reason = `${error?.code ?? "DELIVERY_FAILED"}: ${error?.message ?? "the connectors could not deliver it"}`;
     const { rows } = await client.query<{ attempts: number }>(
       "UPDATE worker.alert_sends SET status = 'failed', at = now(), reason = $2 WHERE delivery_id = $1 AND status = 'sent' RETURNING attempts",

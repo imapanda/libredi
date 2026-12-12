@@ -91,6 +91,86 @@ tests:
             exp_annotations:
               summary: "Jobs of type message.map in messages failed on their last attempt"
               description: "They will not be retried: read the logs of the worker, fix the cause, and replay the messages."
+  - name: a service with no replica left is down, and the watchdog always fires
+    interval: 1m
+    input_series:
+      - series: 'up{job="libredi",service="api",instance="10.0.0.2:9464"}'
+        values: '1x20'
+      - series: 'up{job="libredi",service="worker",instance="10.0.0.3:9464"}'
+        values: '1x4 0x15'
+      - series: 'up{job="libredi",service="translator",instance="10.0.0.4:9464"}'
+        values: '1x20'
+      - series: 'up{job="libredi",service="mcp",instance="10.0.0.5:9464"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LibrediServiceDown
+        exp_alerts:
+          # Its replica fails its scrapes.
+          - exp_labels: { severity: critical, service: worker }
+            exp_annotations:
+              summary: "No replica of worker answers"
+              description: "Prometheus has not reached any replica of worker for 2 minutes, or none runs."
+          # Stopped: Compose's DNS gives no replica, so no target at all.
+          - exp_labels: { severity: critical, service: connectors }
+            exp_annotations:
+              summary: "No replica of connectors answers"
+              description: "Prometheus has not reached any replica of connectors for 2 minutes, or none runs."
+      - eval_time: 1m
+        alertname: LibrediWatchdog
+        exp_alerts:
+          - exp_labels: { severity: none }
+            exp_annotations:
+              summary: "Prometheus and Alertmanager of Libredi work"
+              description: "This alert always fires. When its heartbeat stops, the machine, Docker, Prometheus or Alertmanager is down (docs/monitoring.md)."
+
+  - name: the in-app alerts say when their sweep stops or they cannot be delivered
+    interval: 1m
+    input_series:
+      - series: 'up{job="libredi",service="worker",instance="10.0.0.3:9464"}'
+        values: '1x60'
+      - series: 'libredi_alert_sweep_timestamp_seconds{environment="production",instance="10.0.0.3:9464"}'
+        values: '0+60x10 600x50'
+      - series: 'libredi_alert_deliveries_failed_total{instance="10.0.0.3:9464"}'
+        values: '0x20 1x40'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: LibrediAlertSweepStopped
+        exp_alerts: []
+      - eval_time: 35m
+        alertname: LibrediAlertSweepStopped
+        exp_alerts:
+          - exp_labels: { severity: warning, environment: production }
+            exp_annotations:
+              summary: "The worker has not looked for messages that need a person for more than 10 minutes"
+              description: "Nobody is told in the app of failed, stuck or unacknowledged messages meanwhile; these alerts still are. Read the worker's logs (the scheduler, the queue worker_schedules)."
+      - eval_time: 10m
+        alertname: LibrediAlertsNotDelivered
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: LibrediAlertsNotDelivered
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: "In-app alerts could not be sent"
+              description: "The connectors could not deliver them (the endpoint of a channel, the mail relay or the webhook refused them), or the worker could not hand them over: their logs say why. They are tried again."
+
+  - name: a worker that never swept is noticed
+    interval: 1m
+    input_series:
+      - series: 'up{job="libredi",service="worker",instance="10.0.0.3:9464"}'
+        values: '1x30'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: LibrediAlertSweepStopped
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: LibrediAlertSweepStopped
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: "The worker has not looked for messages that need a person for more than 10 minutes"
+              description: "Nobody is told in the app of failed, stuck or unacknowledged messages meanwhile; these alerts still are. Read the worker's logs (the scheduler, the queue worker_schedules)."
 
   - name: a volume past 80 % warns, past 90 % is critical, and one out of files warns
     interval: 1m

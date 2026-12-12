@@ -7,13 +7,17 @@ Grafana dashboards and Prometheus alerts for a running Libredi, on the metrics t
 | File | Shows |
 | --- | --- |
 | [`prometheus.yml`](../infra/observability/prometheus/prometheus.yml) | A scrape configuration for the Compose stack: every replica of each service, labelled `service`; and node_exporter on the machine (job `libredi-host`) |
-| [`alerts.yml`](../infra/observability/prometheus/alerts.yml) | A service down, a queue not drained, failing jobs, dead-lettered jobs, more than 5 % server errors, failed messages, a message stuck in a step for an hour, an acknowledgement awaited for more than a day, message figures no longer counted. Storage filling up and backups missing or not checked ([backup alerts](backup.md#alerts)) |
-| [`alerts.test.yml`](../infra/observability/prometheus/alerts.test.yml) | Unit tests of the alerts on messages, jobs, storage and backups (`promtool test rules`) |
+| [`alerts.yml`](../infra/observability/prometheus/alerts.yml) | A service down, a queue not drained, failing jobs, dead-lettered jobs, more than 5 % server errors, failed messages, a message stuck in a step for an hour, an acknowledgement awaited for more than a day, message figures no longer counted, a stopped service, in-app alerts that stopped or failed, and the watchdog of the dead man's switch. Storage filling up and backups missing or not checked ([backup alerts](backup.md#alerts)) |
+| [`alertmanager.example.yml`](../infra/observability/alertmanager/alertmanager.example.yml) | The receivers of Alertmanager, copied to the configuration folder by `scripts/init-env.sh` ([monitoring](monitoring.md)) |
+| [`alerts.test.yml`](../infra/observability/prometheus/alerts.test.yml) | Unit tests of the alerts on services, messages, jobs, in-app alerts, storage and backups (`promtool test rules`) |
 | [`libredi-services.json`](../infra/observability/grafana/libredi-services.json) | Replicas up, requests per second, server errors, latency, requests in flight, CPU, memory, heap, event loop lag and spans, by service |
 | [`libredi-messages.json`](../infra/observability/grafana/libredi-messages.json) | Queues (depth, oldest job, wait, outcome and duration of jobs) and, once exposed, messages, translation and transports |
 | [`libredi-host.json`](../infra/observability/grafana/libredi-host.json) | Storage (volumes, files, disks of the machine), backups (age of the last one and of its check), PostgreSQL (connections, longest transaction, transaction ids, WAL, replication slots, sizes, deadlocks) and the jobs of every pgmq queue |
 
 ## Use
+
+On the machine of the stack, `compose.monitoring.yaml` does the first two steps for you and adds
+Alertmanager and the dead man's switch: [monitoring](monitoring.md). Elsewhere:
 
 1. Set `METRICS_PORT=9464` on the services (in `compose.yaml` or an override file). The port is
    reached on the internal network only; Compose publishes nothing.

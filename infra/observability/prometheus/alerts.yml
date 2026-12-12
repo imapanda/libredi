@@ -3,14 +3,25 @@
 groups:
   - name: libredi
     rules:
+      # A stopped service has no replica for the DNS of Compose, so no target and no `up`: absent()
+      # finds it, for each service that prometheus.yml scrapes. By service only, so that a service
+      # that goes from failing its scrapes to stopped stays one alert.
       - alert: LibrediServiceDown
-        expr: sum by (service) (up{job="libredi"}) == 0
+        expr: >-
+          max by (service) (
+            sum by (service) (up{job="libredi"}) == 0
+            or absent(up{job="libredi", service="api"})
+            or absent(up{job="libredi", service="worker"})
+            or absent(up{job="libredi", service="translator"})
+            or absent(up{job="libredi", service="mcp"})
+            or absent(up{job="libredi", service="connectors"})
+          )
         for: 2m
         labels:
           severity: critical
         annotations:
           summary: "No replica of {{ $labels.service }} answers"
-          description: "Prometheus has not reached any replica of {{ $labels.service }} for 2 minutes."
+          description: "Prometheus has not reached any replica of {{ $labels.service }} for 2 minutes, or none runs."
 
       # The api counts the messages in the database every minute (services/api/src/metrics.ts);
       # each of its replicas tells the same figures: their max, never their sum.
@@ -98,6 +109,44 @@ groups:
   # Storage and backups, from the files that scripts/check-storage.sh, backup.sh and
   # verify-backup.sh write for the textfile collector of node_exporter (--metrics), scraped by the
   # job libredi-host of prometheus.yml. See docs/backup.md#alerts.
+  # The in-app alerts of @libredi/alerts, which the worker sweeps and the connectors send: when they
+  # stop, these reach the operator through Alertmanager instead (docs/monitoring.md).
+  - name: libredi-in-app-alerts
+    rules:
+      - alert: LibrediAlertSweepStopped
+        expr: >-
+          time() - max by (environment) (libredi_alert_sweep_timestamp_seconds) > 600
+          or (absent(libredi_alert_sweep_timestamp_seconds)
+            and on () (count(up{job="libredi", service="worker"} == 1) > 0))
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The worker has not looked for messages that need a person for more than 10 minutes"
+          description: "Nobody is told in the app of failed, stuck or unacknowledged messages meanwhile; these alerts still are. Read the worker's logs (the scheduler, the queue worker_schedules)."
+
+      - alert: LibrediAlertsNotDelivered
+        expr: >-
+          sum(increase(libredi_alert_deliveries_failed_total[30m])) > 0
+          or sum by (environment) (increase(libredi_alerts_total{outcome="failed"}[30m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "In-app alerts could not be sent"
+          description: "The connectors could not deliver them (the endpoint of a channel, the mail relay or the webhook refused them), or the worker could not hand them over: their logs say why. They are tried again."
+
+  # The dead man's switch: always firing while Prometheus evaluates the rules and Alertmanager runs.
+  # Alertmanager sends it every minute to a heartbeat URL outside the machine, never to a person.
+  - name: libredi-watchdog
+    rules:
+      - alert: LibrediWatchdog
+        expr: vector(1)
+        labels:
+          severity: none
+        annotations:
+          summary: "Prometheus and Alertmanager of Libredi work"
+          description: "This alert always fires. When its heartbeat stops, the machine, Docker, Prometheus or Alertmanager is down (docs/monitoring.md)."
+
   - name: libredi-storage-and-backups
     rules:
       - alert: LibrediStorageFilling
