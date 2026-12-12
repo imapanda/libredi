@@ -49,7 +49,9 @@ Every file Libredi received, newest first: when, the file, the partner, the stat
 Everyone sees it.
 
 - **Filters**: the environment (test or production), the state, the partner, a period, or a file
-  name or message id; *Show* applies them, and *Show more* loads the next page.
+  name or message id; *Show* applies them, and *Show more* loads the next page. The days of the
+  period are those of your browser's time zone: *Received from* starts at your midnight, and
+  *Received before* stops at the midnight that starts its day.
 - **States**: *Received*, *Duplicate* (the same file was already received: recorded, never
   processed), then, once the worker processes messages (#316, in review), *Parsed*, *Validated*,
   *Mapped*, *Delivered*, *Acknowledged*, or *Failed*.

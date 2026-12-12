@@ -8,6 +8,15 @@ import { roleAllows, useMe, useSession } from "../session.tsx";
 
 type Endpoint = Components["schemas"]["Endpoint"];
 
+/** Whether settings name the stored secret `field` (`{"stored": "<field>"}`), at any depth. */
+export function namesSecret(settings: unknown, field: string): boolean {
+  if (Array.isArray(settings)) return settings.some((item) => namesSecret(item, field));
+  if (typeof settings !== "object" || settings === null) return false;
+  const value = settings as Record<string, unknown>;
+  if (value["stored"] === field && Object.keys(value).length === 1) return true;
+  return Object.values(value).some((item) => namesSecret(item, field));
+}
+
 /** Must match the api: a letter, then letters, digits and dashes, 32 characters at most. */
 const FIELD_PATTERN = "[a-z][a-zA-Z0-9\\-]{0,31}";
 
@@ -129,6 +138,19 @@ export function EndpointSecrets({
                       aria-label={t("endpointSecrets.removeLabel", { field: secret.field })}
                       disabled={remove.isPending}
                       onClick={() => {
+                        // A sealed secret cannot be recovered (#584): say what, where, and what
+                        // stops without it, and remove nothing unless the administrator agrees.
+                        const question = t(
+                          namesSecret(endpoint.settings, secret.field)
+                            ? "endpointSecrets.removeConfirmNamed"
+                            : "endpointSecrets.removeConfirm",
+                          {
+                            field: secret.field,
+                            name: endpoint.name,
+                            environment: t(`environment.${environment}`),
+                          },
+                        );
+                        if (!globalThis.confirm(question)) return;
                         setDone(undefined);
                         save.reset();
                         remove.mutate(secret.field);

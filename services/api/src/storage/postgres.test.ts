@@ -256,6 +256,41 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
         "SELECT action, entity_id FROM api.audit_log WHERE action = 'message.replay'",
       );
       expect(audit.rows).toEqual([{ action: "message.replay", entity_id: original.id }]);
+      // Two requests with the same key at once (#583): one replay, which the other gives back, so
+      // one job and one audit entry, never two. The key's lock is held meanwhile, so that both are
+      // past their first lookup, and in their transactions, before either goes on.
+      const holder = await owner.connect();
+      let pending: Promise<{ message: StoredMessage; replayed: boolean }[]>;
+      try {
+        await holder.query("BEGIN");
+        await holder.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
+          "libredi.replay.test.replay-together",
+        ]);
+        pending = Promise.all([
+          messages.replay(record({ idempotencyKey: "replay-together" })),
+          messages.replay(record({ idempotencyKey: "replay-together" })),
+        ]);
+        for (let tries = 0; tries < 250; tries++) {
+          const waiting = await owner.query(
+            "SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted",
+          );
+          if (waiting.rows[0].n === 2) break;
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+        await holder.query("COMMIT");
+      } finally {
+        holder.release();
+      }
+      const together = await pending;
+      expect(together.map((result) => result.replayed).sort()).toEqual([false, true]);
+      expect(together[0]?.message.id).toBe(together[1]?.message.id);
+      expect(
+        (
+          await owner.query(
+            "SELECT count(*)::int AS n FROM api.audit_log WHERE action = 'message.replay'",
+          )
+        ).rows[0].n,
+      ).toBe(2);
       // A new copy of the same file is a duplicate of the original, never of its replay, which has
       // the same content and is no duplicate either: the replay is not a candidate at all.
       expect(
