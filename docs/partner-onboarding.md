@@ -155,6 +155,20 @@ The worker runs the flows the api stores, in each environment, never files (#452
    ([contracts/flow](../contracts/flow/README.md#in-the-database)). The console does not edit them
    yet: a flow made with *New flow* alone fails its messages with `FLOW_NOT_CONFIGURED` until the
    file is imported.
+
+   A changed mapping needs no command line, nor Node.js: an administrator sends the mapping file
+   as it is, in YAML, as a new version, from any machine that reaches the api. The api checks it
+   as it checks the JSON of the command line (the mapping contract, then its expressions), and
+   answers with the version, a draft:
+
+   ```bash
+   curl -s -H "Authorization: Bearer $ADMIN_TOKEN" -H 'content-type: application/yaml' \
+     --data-binary @mappings/retailer-orders.mapping.yaml \
+     http://127.0.0.1:8080/api/mappings/<id>/versions      # the id: GET /api/mappings
+   ```
+
+   Then the flow runs it once its chain names it: `PATCH /api/environments/test/flows/<id>` with
+   its `mappings` (`[{"mappingId": "<id>", "version": <n>}]`).
 4. **Flows**, in the console: run test files through the flow. A test flow runs its current
    versions, drafts included; a new version runs from the next message, without a restart.
 5. **Promote**: *Review and promote* shows the differences with production, field by field, and
