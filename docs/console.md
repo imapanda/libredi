@@ -3,7 +3,8 @@
 The web console of Libredi, page by page: what each page is for, who sees it, and how to do the
 usual things. It is in English and in French (the language menu), follows the light or dark theme
 of the system or the one you choose, and works with the keyboard and screen readers
-([accessibility](accessibility.md)). What is in review is marked with its pull request.
+([accessibility](accessibility.md)). It describes the console of the release candidate
+v1.0.0-rc.1.
 
 The console reaches the API with the token you sign in with: what you see and what you may change
 depend on its **role**.
@@ -43,8 +44,8 @@ Everyone sees it.
 - **Filters**: the environment (test or production), the state, the partner, a period, or a file
   name or message id; *Show* applies them, and *Show more* loads the next page.
 - **States**: *Received*, *Duplicate* (the same file was already received: recorded, never
-  processed), then, once the worker processes messages (#316, in review), *Parsed*, *Validated*,
-  *Mapped*, *Delivered*, *Acknowledged*, or *Failed*.
+  processed), then, as the worker takes it through its pipeline, *Parsed*, *Validated*, *Mapped*,
+  *Delivered*, *Acknowledged*, or *Failed*.
 - Open a message by its file name.
 
 ### The detail of a message
@@ -126,9 +127,8 @@ Everyone sees them; an administrator creates them.
   lists which fields are set, under which master key and since when. The settings name it as
   `{"stored": "password"}`, and the connectors use it from their next restart
   ([the master key of the secrets](operations.md#the-master-key-of-the-secrets)).
-- **Test the connection**, in review: the connectors test an endpoint step by step (name, network,
-  TLS or SSH host key, sign-in, listing, writing) and say which step fails (#349); the button of
-  the console that calls it comes with #127.
+- **Test the connection**: the connectors test an endpoint step by step (name, network, TLS or
+  SSH host key, sign-in, listing, writing) and say which step fails (#349, #357).
 - The transports themselves: [connectors](connectors.md) and the [SFTP gateway](sftp-gateway.md).
 
 ## Flows
@@ -195,14 +195,14 @@ expiry dates, and whether they are revoked.
 
 ## Alerts
 
-In review (#336, on the alerts of #281). Administrators set, per environment, where alerts go
+Administrators set, per environment, where alerts go
 (email addresses, a webhook signed with a shared secret) and which kinds they receive, and send a
 test alert. An alert is sent once per incident: failed messages, stuck queues, acknowledgements
 overdue, certificates about to expire (#329).
 
 ## Audit log
 
-In review (#344, #345). Administrators see who did what and when: tokens created and revoked,
+Administrators see who did what and when: tokens created and revoked,
 partners, endpoints, mappings and flows changed, promotions (refused ones too), alert settings,
 and every call of an AI assistant through the remote MCP server. Filter by action, environment,
 token or channel (console, API, MCP); refused actions are marked. Nothing secret is kept: no

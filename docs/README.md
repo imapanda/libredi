@@ -5,6 +5,7 @@
 | [Vision](vision.md) | Problem, principles, non-goals, first target user |
 | [Architecture](architecture.md) | As built: services, queues and contracts, an inbound and an outbound message, what is on `main` and what is in review |
 | [Roadmap](roadmap.md) | Milestones in order, with their epics |
+| [Production readiness](production-readiness.md) | What the release candidate v1.0.0-rc.1 covers for a shadow pilot and a first production on one machine, what waits (AS2, e-invoicing, several machines), and what to read before relying on it |
 | [Code of conduct](../CODE_OF_CONDUCT.md) | Contributor Covenant 3.0: how we behave with each other, how to report a problem privately on GitHub, what the maintainers do about it |
 | [Tutorial: a first flow](tutorial-first-flow.md) | From a clean machine to an EDIFACT order converted to the CSV of an ERP with `libredi convert`, then reading and testing the mapping |
 | [Pilot exit criteria](pilot-exit-criteria.md) | When the shadow pilot with the current EDI provider ends (decided on 2026-12-04), how `libredi compare` checks it, and what is done with a difference |
@@ -20,6 +21,9 @@
 | [Upgrades and migrations](upgrades.md) | Policy: versions, supported upgrade paths, how to run an upgrade, and the rules changes follow (database migrations, contracts, configuration) |
 | [Backup and restore](backup.md) | Back up and restore the database of the stack and the archive, with the checks the scripts make |
 | [Development](development.md) | Build, test and run the repository: tooling, monorepo layout, images, Compose |
+| [CI/CD](ci-cd.md) | What the CI checks on every pull request, the required checks, how images and releases are published, and the protection of `main` |
+| [Partner overrides](partner-overrides.md) | The rules a partner changes in a directory (segments, elements, codes), and how the validator applies them |
+| [Performance](performance.md) | The objectives of ADR 10, how they are measured, and what one machine carries |
 | [Onboarding a partner](partner-onboarding.md) | From a partner's specification to a mapping that passes its tests, by hand or with an AI assistant, with the tools of today |
 | [Release checklist](release-checklist.md) | What a maintainer checks before and after merging a release: CI, alerts, upgrade notes, fresh installs on amd64 and arm64 |
 | [Validation errors](validation-errors.md) | The error model of the EDIFACT validator: what an issue tells you, and the catalogue of codes with what each means and what to do |
