@@ -191,6 +191,13 @@ version, and a tag whose commit is not on `main`, before anything is built.
    and pushed to the registry. Only then do the tags that move (`edge`; `X.Y`, `X`, `latest`) point
    to the index, so they never name an image that is not signed and attested.
 
+GitHub Container Registry does not always serve a manifest right after it was pushed
+([#463](https://github.com/imapanda/libredi/issues/463)), so `publish-image.sh` tries every call to
+the registry again, six times over 45 seconds (each call at most 2 minutes), before the job fails,
+and waits for a tag it moved to point to the new index. Before it is signed, the index read back
+must hold, for each architecture, the very image that the build job pushed. `test-publish-image.sh`
+checks all of it with a stand-in for `docker`.
+
 The tags come from [`image-tags.sh`](../.github/scripts/image-tags.sh), tested by
 `test-image-tags.sh` in the same workflow:
 
