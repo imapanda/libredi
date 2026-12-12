@@ -30,6 +30,7 @@ import (
 	"github.com/emersion/go-smtp"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
+	"github.com/imapanda/libredi/services/connectors/internal/config"
 	"github.com/imapanda/libredi/services/connectors/internal/lease"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 	"github.com/imapanda/libredi/services/connectors/internal/secret"
@@ -143,7 +144,7 @@ func startIMAP(t *testing.T, messages ...[]byte) (IMAPConfig, *imapmemserver.Use
 	go func() { _ = srv.Serve(ln) }()
 	return IMAPConfig{
 		Server: Server{Host: "127.0.0.1", Port: port, User: "edi", Password: secret.Ref{Env: "MAIL_PASSWORD"},
-			CAFile: caFile, Timeout: 5 * time.Second},
+			CAFile: caFile, Timeout: config.Duration(5 * time.Second)},
 		AllowedSenders: []string{"@partner.test"},
 	}, user
 }
@@ -290,7 +291,7 @@ func startSMTP(t *testing.T) (SMTPConfig, *smtpBackend) {
 	go func() { _ = srv.Serve(ln) }()
 	return SMTPConfig{
 		Server: Server{Host: "127.0.0.1", Port: port, User: "edi", Password: secret.Ref{Env: "MAIL_PASSWORD"},
-			TLS: TLSStartTLS, CAFile: caFile, Timeout: 5 * time.Second},
+			TLS: TLSStartTLS, CAFile: caFile, Timeout: config.Duration(5 * time.Second)},
 		From: "Libredi <edi@libredi.test>",
 	}, be
 }

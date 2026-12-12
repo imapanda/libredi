@@ -88,6 +88,33 @@ export function registerMessageRoutes(
   replayPolicy: ReplayPolicy = NO_REPLAY,
   log?: AuditLog,
 ): void {
+  /**
+   * Who sent a file, under which token (#149): the message store keeps the file and what happened
+   * to it, the audit log who brought it in. Never the file: its hash and size.
+   */
+  const recordReceived = async (
+    request: FastifyRequest,
+    result: { readonly message: StoredMessage; readonly replayed: boolean },
+    via: "upload" | "archive",
+  ) => {
+    // A replay of the same request adds nothing: the first one is recorded, and replays cannot push
+    // out who sent a file.
+    if (log === undefined || result.replayed) return;
+    await audit(log, request, {
+      action: "message.receive",
+      environment: result.message.environment,
+      targetType: "message",
+      targetId: result.message.id,
+      details: {
+        via: via,
+        sha256: result.message.fileSha256,
+        size: result.message.size,
+        state: result.message.state,
+        replayed: result.replayed,
+      },
+    });
+  };
+
   // Its own scope: the body of an intake is the file, whatever its content type, read as bytes.
   // Loaded with the application (app.ready or the first request), like any Fastify plugin.
   void app.register((scope, _options, done) => {
@@ -134,6 +161,7 @@ export function registerMessageRoutes(
           },
           "message received",
         );
+        await recordReceived(request, result, "upload");
         reply.code(result.replayed ? 200 : 201).header("location", `messages/${result.message.id}`);
         return messageView(result.message);
       },
@@ -164,6 +192,7 @@ export function registerMessageRoutes(
         { messageId: result.message.id, state: result.message.state, replayed: result.replayed },
         "archived message recorded",
       );
+      await recordReceived(request, result, "archive");
       reply.code(result.replayed ? 200 : 201).header("location", `messages/${result.message.id}`);
       return messageView(result.message);
     },
