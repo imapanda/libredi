@@ -473,6 +473,34 @@ describe("the size of a sample (#529)", () => {
     });
     expect(response.status).toBe(413);
   });
+
+  it("refuses a request that says it is over 1.5 MiB without reading it", async () => {
+    const { request } = await import("node:http");
+    const url = new URL(`${bases[0]}/`);
+    const status = await new Promise<number>((resolve, reject) => {
+      const sent = request(
+        {
+          host: url.hostname,
+          port: url.port,
+          path: "/",
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${VIEWER}`,
+            "content-type": "application/json",
+            "content-length": String(64 * 1024 * 1024),
+          },
+        },
+        (response) => {
+          response.resume();
+          resolve(response.statusCode ?? 0);
+        },
+      );
+      sent.on("error", reject);
+      // Only a few bytes of the 64 MiB announced: the answer comes before the rest.
+      sent.write("{}");
+    });
+    expect(status).toBe(413);
+  });
 });
 
 describe("dry runs and idempotency keys (#141)", () => {

@@ -67,6 +67,9 @@ const problem = (status: number, title: string, detail: string) => ({
 });
 
 async function readBody(request: IncomingMessage): Promise<Buffer | undefined> {
+  // A request that says it is over the limit is refused before a byte of it is held.
+  const declared = Number(request.headers["content-length"]);
+  if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) return undefined;
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of request) {
@@ -194,7 +197,10 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
       new Request(`http://mcp${request.url ?? "/"}`, {
         method: request.method ?? "GET",
         headers,
-        ...(body === undefined || body.byteLength === 0 ? {} : { body: new Uint8Array(body) }),
+        // A view of the body read, not a second copy of it.
+        ...(body === undefined || body.byteLength === 0
+          ? {}
+          : { body: new Uint8Array(body.buffer, body.byteOffset, body.byteLength) }),
       }),
       { authInfo: { token, clientId: "libredi-api-token", scopes: [] } },
     );

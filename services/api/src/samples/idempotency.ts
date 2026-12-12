@@ -17,8 +17,17 @@ interface Entry {
   bytes: number;
 }
 
-/** The size of a result as the api sends it: its JSON, in UTF-8. */
-const sizeOf = (value: unknown): number => Buffer.byteLength(JSON.stringify(value) ?? "", "utf8");
+/**
+ * The size of a result as the api sends it: its JSON, in UTF-8. Infinity for one that JSON cannot
+ * write (it is then answered, never kept).
+ */
+function sizeOf(value: unknown): number {
+  try {
+    return Buffer.byteLength(JSON.stringify(value) ?? "", "utf8");
+  } catch {
+    return Number.POSITIVE_INFINITY;
+  }
+}
 
 /** What identifies a request for its key: its parameters and its body, in a stable order. */
 export function fingerprintOf(value: unknown): string {
@@ -41,7 +50,8 @@ export function fingerprintOf(value: unknown): string {
  * Results of the operations that try things in test (#141), by Idempotency-Key: a request repeated
  * with the same key, by the same token, answers the first result without doing the work again, even
  * while the first is still running. A key is kept 24 hours, the most recent 1 000 at most, and the
- * results kept are bounded in bytes (#531): 64 MiB in all, the oldest dropped first, and a result
+ * results kept are bounded in bytes (#531): 32 MiB of JSON in all (several times that in the heap,
+ * of an api limited to 512 MiB), the oldest dropped first, and a result
  * over 512 KiB is answered but not kept (a mapping run gives back its whole output). An error is
  * not kept either. A retry whose result was not kept does the work again, as does one that reaches
  * another replica (they are in memory, per replica), which these operations allow (they change
@@ -67,7 +77,7 @@ export class IdempotentResults {
   ) {
     this.#ttlMs = options.ttlMs ?? 24 * 60 * 60 * 1000;
     this.#max = options.max ?? 1000;
-    this.#maxBytes = options.maxBytes ?? 64 * 1024 * 1024;
+    this.#maxBytes = options.maxBytes ?? 32 * 1024 * 1024;
     this.#maxEntryBytes = options.maxEntryBytes ?? 512 * 1024;
     this.#now = options.now ?? Date.now;
   }

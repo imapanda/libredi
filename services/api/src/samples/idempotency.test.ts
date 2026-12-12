@@ -58,6 +58,15 @@ describe("IdempotentResults", () => {
     expect(results.size).toBe(0);
   });
 
+  it("answers a result that JSON cannot write, and does not keep it", async () => {
+    const results = new IdempotentResults();
+    const circular: Record<string, unknown> = {};
+    circular["self"] = circular;
+    expect((await results.run("t", "odd", {}, async () => circular)).result).toBe(circular);
+    expect(results.size).toBe(0);
+    expect(results.bytes).toBe(0);
+  });
+
   it("does not keep an error, and counts nothing for it", async () => {
     const results = new IdempotentResults();
     await expect(
