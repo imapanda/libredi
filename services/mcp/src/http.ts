@@ -254,8 +254,12 @@ class Refusals {
 /** The methods of Streamable HTTP; any other is 405, before anything reads the request. */
 const METHODS = new Set(["GET", "POST", "DELETE"]);
 
-/** Largest JSON-RPC request accepted, in bytes: tool arguments are small. */
-const MAX_BODY_BYTES = 1024 * 1024;
+/**
+ * Largest JSON-RPC request accepted, in bytes: the base64 of a sample of 1 MiB for validate_sample
+ * (1.33 MiB), with the escaping of JSON and the envelope (#529). The proxy has the same limit
+ * (infra/caddy/routes.caddy).
+ */
+export const MAX_BODY_BYTES = 1536 * 1024;
 const BEARER = /^Bearer +(\S+)$/i;
 
 function sendJson(
@@ -282,6 +286,9 @@ const problem = (status: number, title: string, detail: string) => ({
 });
 
 async function readBody(request: IncomingMessage): Promise<Buffer | undefined> {
+  // A request that says it is over the limit is refused before a byte of it is held.
+  const declared = Number(request.headers["content-length"]);
+  if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) return undefined;
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of request) {
@@ -514,9 +521,18 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
 
     const body = request.method === "POST" ? await readBody(request) : undefined;
     if (request.method === "POST" && body === undefined) {
-      sendJson(response, 413, problem(413, "Payload Too Large", "A request is at most 1 MiB."), {
-        "content-type": "application/problem+json",
-      });
+      sendJson(
+        response,
+        413,
+        problem(
+          413,
+          "Payload Too Large",
+          "A request is at most 1.5 MiB: a sample of 1 MiB, as base64.",
+        ),
+        {
+          "content-type": "application/problem+json",
+        },
+      );
       return;
     }
     const headers = new Headers();
@@ -530,7 +546,10 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
         method: request.method ?? "GET",
         headers,
         signal: left.signal,
-        ...(body === undefined || body.byteLength === 0 ? {} : { body: new Uint8Array(body) }),
+        // A view of the body read, not a second copy of it.
+        ...(body === undefined || body.byteLength === 0
+          ? {}
+          : { body: new Uint8Array(body.buffer, body.byteOffset, body.byteLength) }),
       }),
       {
         authInfo: {

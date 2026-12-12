@@ -290,6 +290,8 @@ export const fr: Messages = {
   "promotion.confidence.unset": "non indiquée",
   "promotion.checkTitle": "Vérifications",
   "promotion.checking": "Exécution des jeux d’essai…",
+  "promotion.promoting":
+    "Promotion en cours\u00A0: les jeux d’essai sont rejoués, ce qui peut prendre jusqu’à deux minutes…",
   "promotion.checkError": "Les vérifications n’ont pas pu être lancées.",
   "promotion.checkPassed":
     "Tous les jeux d’essai passent et aucun champ n’est de faible confiance\u00A0: le flux peut être promu.",
@@ -300,6 +302,7 @@ export const fr: Messages = {
   "tokens.empty": "Aucun jeton pour l’instant.",
   "tokens.loading": "Chargement des jetons…",
   "tokens.error": "Les jetons n’ont pas pu être chargés.",
+  "tokens.revokeError": "Le jeton n’a pas pu être révoqué.",
   "tokens.column.name": "Nom",
   "tokens.column.role": "Rôle",
   "tokens.column.created": "Création",

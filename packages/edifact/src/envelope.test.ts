@@ -253,6 +253,27 @@ describe("a missing envelope segment", () => {
     expect(issue.position).toMatchObject({ segment: 5, tag: null });
   });
 
+  it("an interchange or a group without a message is a lower level that is empty (#573)", () => {
+    const empty = only(file(UNB, "UNZ+0+REF1"));
+    expect(empty).toMatchObject({
+      code: "EMPTY_INTERCHANGE",
+      severity: "error",
+      layer: "envelope",
+    });
+    expect(empty.position).toMatchObject({ segment: 2, tag: "UNZ" });
+    // An interchange of groups that are all empty: each group is, not the interchange.
+    const ung = "UNG+ORDERS+A:14+B:14+301015:0830+G1+UN+D:96A";
+    const groups = validate(
+      bytesOf(file(UNB, ung, "UNE+0+G1", ung.replace("G1", "G2"), "UNE+0+G2", "UNZ+2+REF1")),
+    ).issues;
+    expect(groups.map((i) => [i.code, i.position.segment, i.position.tag])).toEqual([
+      ["EMPTY_GROUP", 3, "UNE"],
+      ["EMPTY_GROUP", 5, "UNE"],
+    ]);
+    // Cut off before its UNZ: the missing UNZ is what is said.
+    expect(only(file(UNB)).code).toBe("MISSING_ENVELOPE_SEGMENT");
+  });
+
   it("UNE: a group closed by UNZ, or by the next UNG", () => {
     const ung = "UNG+ORDERS+A:14+B:14+301015:0830+G1+UN+D:96A";
     const closedByUnz = validate(bytesOf(file(UNB, ung, UNH, BGM, "UNT+3+1", "UNZ+1+REF1"))).issues;
@@ -264,8 +285,10 @@ describe("a missing envelope segment", () => {
         file(UNB, ung, UNH, BGM, "UNT+3+1", ung.replace("G1", "G2"), "UNE+0+G2", "UNZ+2+REF1"),
       ),
     ).issues;
+    // The second group holds nothing: a lower level that is empty, at its UNE.
     expect(closedByUng.map((i) => [i.code, i.position.segment, i.expected])).toEqual([
       ["MISSING_ENVELOPE_SEGMENT", 6, "UNE"],
+      ["EMPTY_GROUP", 7, null],
     ]);
   });
 
