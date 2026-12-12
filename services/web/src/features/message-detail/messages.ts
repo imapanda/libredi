@@ -20,6 +20,12 @@ export const detailEn = {
   "detail.failure.where": "See where in the file",
   "detail.failure.stopped":
     "The worker gave up on this message after its retries: a service it needs, or the disk, was most likely unavailable. Once the cause is fixed, replay it with the versions of its flow: it runs again from its file, as a new message.",
+  "detail.failure.fixThenReplay":
+    "Fix the cause in Libredi (the partner, its identifiers, the flow or its mapping), then replay this message: the same file sent again is recorded as a duplicate of this one, and does not run. A file the partner corrects is a new message.",
+  "detail.failure.senders": "The file names as its sender (UNB): {senders}.",
+  "detail.failure.party": "{id} (qualifier {qualifier})",
+  "detail.failure.sendersHint":
+    "If this identifier is the partner's, add it to the partner's identifiers on Partners, then replay this message. If it is not, the file came through the endpoint of another partner.",
   "detail.replays": "Replayed as",
   "detail.processedWith": "Processed with",
   "detail.processed.flow": "the flow “{name}”",

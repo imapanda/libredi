@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
 import { lazy, Suspense, useEffect, useId, useMemo, useState } from "react";
 import { saveBytes } from "../download.ts";
-import { checkFile } from "../features/errors/check.ts";
+import { checkFile, type UnbParty } from "../features/errors/check.ts";
 import { plainError } from "../features/errors/plain.ts";
 import { ProblemMark, rowsWithProblems, segmentRowId } from "../features/errors/rows.tsx";
 import { DocumentsPanel } from "../features/message-detail/DocumentsPanel.tsx";
@@ -32,18 +32,34 @@ const ErrorPanel = lazy(() =>
 /** Segments shown at most: a larger file is downloaded rather than displayed. */
 const SHOWN = 2000;
 
-/** Why the message failed, as the worker said it, above everything else. */
+/**
+ * Why the message failed, as the worker said it, above everything else, and what to do: fix, then
+ * replay, as the same file sent again is only a duplicate. A file refused for its sender also
+ * shows the sender its interchanges name, read from the file in this browser: the worker's
+ * sentence does not give it.
+ */
 function Failure({
   error,
+  senders,
   onWhere,
 }: {
   error: NonNullable<History["error"]>;
+  senders: readonly UnbParty[] | undefined;
   onWhere: () => void;
 }) {
   const dt = useDetailText();
   const { language } = useI18n();
   const id = useId();
   const plain = plainError(error, language);
+  const named = [
+    ...new Set(
+      (senders ?? []).map((sender) =>
+        sender.qualifier === null
+          ? sender.id
+          : dt("detail.failure.party", { id: sender.id, qualifier: sender.qualifier }),
+      ),
+    ),
+  ];
   return (
     <section aria-labelledby={`${id}-title`} className="failure">
       <h2 id={`${id}-title`}>{dt("detail.failure.title")}</h2>
@@ -56,9 +72,17 @@ function Failure({
       <p>
         {dt("detail.failure.code")} <code>{error.code}</code>
       </p>
-      {error.code === "PROCESSING_STOPPED" && (
-        <p className="hint">{dt("detail.failure.stopped")}</p>
+      {error.code === "SENDER_NOT_PARTNER" && named.length > 0 && (
+        <>
+          <p>{dt("detail.failure.senders", { senders: named.join(", ") })}</p>
+          <p className="hint">{dt("detail.failure.sendersHint")}</p>
+        </>
       )}
+      <p className="hint">
+        {error.code === "PROCESSING_STOPPED"
+          ? dt("detail.failure.stopped")
+          : dt("detail.failure.fixThenReplay")}
+      </p>
       {error.issues.length > 0 && (
         <p>
           <button type="button" onClick={onWhere}>
@@ -326,6 +350,7 @@ function MessageDetail({ id }: { id: string }) {
       {history.data !== undefined && history.data.error !== null && (
         <Failure
           error={history.data.error}
+          senders={check.data?.ok === true ? check.data.senders : undefined}
           onWhere={() => {
             setTab("raw");
             setFocusFile(true);

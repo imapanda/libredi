@@ -291,6 +291,55 @@ describe("the detail page of a message", () => {
     expect(await audit()).toEqual([]);
   });
 
+  it.each([
+    [
+      "en",
+      "Why it failed",
+      "The sender of the file is not the partner it came from",
+      "The file names as its sender (UNB): SENDER (qualifier 14).",
+      /^Fix the cause in Libredi .* recorded as a duplicate of this one/,
+    ],
+    [
+      "fr",
+      "Pourquoi il a échoué",
+      "L’expéditeur du fichier n’est pas le partenaire d’où il vient",
+      "Le fichier donne comme expéditeur (UNB) : SENDER (qualifiant 14).",
+      /^Corrigez la cause dans Libredi .* enregistré comme un doublon de celui-ci/,
+    ],
+  ] as const)(
+    "shows the sender a refused file names, and to fix then replay (%s)",
+    async (language, title, plain, sender, fix) => {
+      const api = fakeApi();
+      const id = api.addMessage({ fileName: "po-0100.edi", state: "failed" }, VALID);
+      api.histories.set(id, {
+        error: {
+          code: "SENDER_NOT_PARTNER",
+          message:
+            "The sender of interchange 1 of the file (UNB) is not one of the identifiers of the partner it came from: the file is not processed, and gets no acknowledgement.",
+          issues: [],
+          issueCount: null,
+        },
+      });
+      const history = createMemoryHistory({ initialEntries: [`/messages/${id}`] });
+      render(<App baseUrl="/api" fetch={api.fetch} history={history} language={language} />);
+      const user = userEvent.setup();
+      await user.type(
+        screen.getByLabelText(language === "en" ? "API token" : "Jeton d’API"),
+        api.add("ops", "operator"),
+      );
+      await user.click(
+        screen.getByRole("button", { name: language === "en" ? "Sign in" : "Se connecter" }),
+      );
+      const failure = await screen.findByRole("region", { name: title });
+      expect(within(failure).getByText(plain)).toBeTruthy();
+      // Read from the bytes of the file in this browser: the worker's sentence does not name it. (The
+    // matcher compares with the text whose spaces, non-breaking ones too, are made plain.)
+      expect(await within(failure).findByText(sender)).toBeTruthy();
+      expect(within(failure).getByText(fix)).toBeTruthy();
+      expect(await audit()).toEqual([]);
+    },
+  );
+
   it("names the flow and the mapping versions that processed it, and those of a replay", async () => {
     const api = fakeApi();
     const original = api.addMessage({ fileName: "orders.edi", state: "delivered" }, VALID);

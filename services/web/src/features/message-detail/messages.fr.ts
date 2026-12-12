@@ -13,6 +13,12 @@ export const detailFr: DetailMessages = {
   "detail.failure.where": "Voir où dans le fichier",
   "detail.failure.stopped":
     "Le worker a abandonné ce message après ses nouvelles tentatives : un service dont il a besoin, ou le disque, était sans doute indisponible. Une fois la cause corrigée, rejouez-le avec les versions de son flux : il repart de son fichier, comme un nouveau message.",
+  "detail.failure.fixThenReplay":
+    "Corrigez la cause dans Libredi (le partenaire, ses identifiants, le flux ou son mapping), puis rejouez ce message\u00A0: le même fichier envoyé à nouveau est enregistré comme un doublon de celui-ci, et rien ne s’exécute. Un fichier corrigé par le partenaire est un nouveau message.",
+  "detail.failure.senders": "Le fichier donne comme expéditeur (UNB)\u00A0: {senders}.",
+  "detail.failure.party": "{id} (qualifiant {qualifier})",
+  "detail.failure.sendersHint":
+    "Si cet identifiant est celui du partenaire, ajoutez-le à ses identifiants dans Partenaires, puis rejouez ce message. Sinon, le fichier est arrivé par le point d’échange d’un autre partenaire.",
   "detail.replays": "Rejoué comme",
   "detail.processedWith": "Traité avec",
   "detail.processed.flow": "le flux « {name} »",
