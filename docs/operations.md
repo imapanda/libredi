@@ -99,7 +99,7 @@ fails in CI for one that does not:
 | | What | Why |
 | --- | --- | --- |
 | User | Not root: your `LIBREDI_UID` for the services that share the archive, `node`, `postgres`, `sftpgo`, 65532 for the proxy | A flaw of a service does not hold root in its container |
-| File system | Read-only, with `/tmp` (and PostgreSQL's socket folder, the proxy's state) in memory; data only in named volumes and the archive | Nothing a flaw writes outside the data volumes and the archive survives a restart, and no binary can be replaced |
+| File system | Read-only, with `/tmp` (and PostgreSQL's socket folder, the proxy's state) in memory, mounted `noexec,nosuid,nodev`; data only in named volumes and the archive | Nothing a flaw writes outside the data volumes and the archive survives a restart, and no binary can be replaced |
 | Capabilities | None (`cap_drop: [ALL]`), and `no-new-privileges` | The proxies open ports 80 and 443 through `net.ipv4.ip_unprivileged_port_start`, a setting of their own network namespace only |
 | System calls | Docker's default seccomp and AppArmor profiles; no host namespace | |
 | Limits | Memory (and as much swap), CPU, processes | One service cannot take the machine |

@@ -48,7 +48,8 @@ x-service: &service
   restart: unless-stopped
   init: true
   read_only: true
-  tmpfs: [/tmp]
+  # In memory, and nothing in it runs: no program, no set-user-ID, no device.
+  tmpfs: ["/tmp:noexec,nosuid,nodev"]
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
   # Longer than the 10 s the services wait for requests in flight, so they exit by themselves.
@@ -92,7 +93,7 @@ services:
     # and needs no capability. Its data is in the volume, its socket and lock in tmpfs.
     user: postgres
     read_only: true
-    tmpfs: [/tmp, /var/run/postgresql]
+    tmpfs: ["/tmp:noexec,nosuid,nodev", "/var/run/postgresql:noexec,nosuid,nodev"]
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     # Shared buffers (128 MiB), one process per connection, and the queue: the busiest container.
@@ -352,7 +353,7 @@ services:
     sysctls:
       net.ipv4.ip_unprivileged_port_start: 0
     read_only: true
-    tmpfs: [/data, /config]
+    tmpfs: ["/data:noexec,nosuid,nodev", "/config:noexec,nosuid,nodev"]
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     # The counters of the rate limit take about 2.5 KiB per client address for 10 s: room for
@@ -418,7 +419,7 @@ services:
     sysctls:
       net.ipv4.ip_unprivileged_port_start: 0
     read_only: true
-    tmpfs: [/config]
+    tmpfs: ["/config:noexec,nosuid,nodev"]
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     # The counters of the rate limit take about 2.5 KiB per client address for 10 s: room for

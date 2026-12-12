@@ -24,6 +24,7 @@ interface Service {
   sysctls?: Record<string, unknown>;
   volumes?: (string | { type?: string; source?: string; read_only?: boolean })[];
   read_only?: boolean;
+  tmpfs?: string[];
   cap_drop?: string[];
   cap_add?: string[];
   security_opt?: string[];
@@ -148,6 +149,16 @@ describe("compose.yaml hardens every container", () => {
   it.each(services)("%s has a read-only root file system", (_name, service) => {
     expect(service.read_only).toBe(true);
   });
+
+  it.each(services)(
+    "%s runs nothing from the folders it may write in memory (noexec, nosuid, nodev)",
+    (_name, service) => {
+      for (const mount of service.tmpfs ?? []) {
+        const options = (mount.split(":")[1] ?? "").split(",");
+        expect(options, mount).toEqual(expect.arrayContaining(["noexec", "nosuid", "nodev"]));
+      }
+    },
+  );
 
   it.each(services)(
     "%s drops every capability, adds back only what it needs, and cannot gain one",
