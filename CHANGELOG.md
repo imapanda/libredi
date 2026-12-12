@@ -57,6 +57,17 @@ anything.
   `scripts/init-env.sh`, which `install.sh` runs, adds one. Keep a copy of it apart from the
   backups: without it, the stored secrets cannot be opened
   ([operations](https://github.com/imapanda/libredi/blob/v1.0.0-rc.1/docs/operations.md#the-master-key-of-the-secrets)).
+- **Name the mail server's authserv-id on each mailbox endpoint.** Mailbox endpoints
+  (`"kind": "imap"`) now take mail only with the DMARC pass of your receiving mail server by
+  default (#489). Before upgrading, add `"authServId": "<the authserv-id your mail server writes at
+  the start of its Authentication-Results headers>"` to each imap endpoint of `connectors.json` (or
+  `"requireAuthentication": "dkim"` for an aligned DKIM pass, or `"none"` to keep taking the From
+  header as written). An imap endpoint without `authServId` is left off at start: its other
+  endpoints run, the connectors log `endpoint disabled` with `SENDER_CHECK_NOT_CONFIGURED`, and
+  the alert `LibrediEndpointDisabled` fires until it is fixed and the connectors restarted. The
+  receiving server must add its Authentication-Results header to every mail and remove incoming
+  ones with its id
+  ([connectors, files in](https://github.com/imapanda/libredi/blob/v1.0.0-rc.1/docs/connectors.md#files-in)).
 
 ### Known limitations
 
@@ -231,5 +242,5 @@ Every change since the beginning of the project, by milestone of the [roadmap](h
 
 ### Also in this release
 
-29 documentation, 17 tests, 7 continuous integration, 2 features without a milestone, 2 refactoring, 2 build, and 16 dependency updates.
+29 documentation, 18 tests, 7 continuous integration, 2 features without a milestone, 2 refactoring, 2 build, and 17 dependency updates.
 
