@@ -124,18 +124,18 @@ describe("the sealed secrets of an endpoint", () => {
     expect(api.calls.some((call) => call.startsWith("DELETE"))).toBe(false);
   });
 
-  it("says why when the api has no master keys, and keeps no value", async () => {
+  it("says why when the api has no public sealing key, and keeps no value", async () => {
     const { api, token } = setup("admin");
     api.config.secretsUnavailable = true;
     const { user, panel } = await openPanel(token);
     // The list is retried twice (with a delay) before its error is shown.
     expect((await within(panel).findByRole("alert", {}, { timeout: 6000 })).textContent).toContain(
-      "LIBREDI_MASTER_KEYS",
+      "LIBREDI_SEAL_PUBLIC_KEY",
     );
     await user.type(within(panel).getByLabelText("Secret value"), SECRET);
     await user.click(within(panel).getByRole("button", { name: "Seal and save" }));
     const alerts = await within(panel).findAllByText(/The secret could not be saved\./);
-    expect(alerts[0]?.textContent).toContain("LIBREDI_MASTER_KEYS");
+    expect(alerts[0]?.textContent).toContain("LIBREDI_SEAL_PUBLIC_KEY");
     expect((within(panel).getByLabelText("Secret value") as HTMLInputElement).value).toBe("");
     expect(document.documentElement.textContent).not.toContain(SECRET);
   }, 15000);
