@@ -43,10 +43,11 @@ One command, which changes nothing, for what needs a person now. For each part, 
 | Alerts | With `compose.monitoring.yaml` (`docs/monitoring.md`): an alert of Prometheus fires (the watchdog apart) |
 | Backups | No backup in 26 hours, or no check of one in 8 days, from the figures that `backup.sh` and `verify-backup.sh` write with `--metrics` (`LIBREDI_METRICS_PATH`, `./data/metrics` by default), or the newest folder of `--backups` |
 
-`--services "api worker ..."` checks only those, for a stack that runs some of them on purpose. Each
-call to Docker or PostgreSQL gives up after 20 seconds (`CHECK_STACK_TIMEOUT`), so that a wedged
-database is reported instead of hanging cron. It exits 1 when something needs a person. With `--quiet` it prints only the problems, and nothing
-when all is well, so that cron mails only what matters:
+`--services "api worker ..."` checks only those, for a stack that runs some of them on purpose.
+Each call to Docker or PostgreSQL gives up after 20 seconds (`CHECK_STACK_TIMEOUT`), so that a
+wedged database is reported instead of hanging cron. It exits 1 when something needs a person.
+With `--quiet` it prints only the problems, and nothing when all is well, so that cron mails only
+what matters:
 
 ```cron
 MAILTO=ops@example.org
