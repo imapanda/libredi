@@ -1,8 +1,17 @@
 import { readFile } from "node:fs/promises";
-import { describe, expect, it } from "vitest";
+import { migrate } from "@libredi/db";
+import { freshDatabase, TEST_DATABASE_URL, type TestDatabase } from "@libredi/db/testing";
+import pg from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { FlowNotConfigured } from "../pipeline/ports.ts";
-import { type FlowRecord, flowOfRecord, StoredFlows, type StoredVersion } from "./flows.ts";
+import {
+  type FlowRecord,
+  flowOfRecord,
+  readFlow,
+  StoredFlows,
+  type StoredVersion,
+} from "./flows.ts";
 
 /*
  * The flows the api stores, as api.worker_flow gives them, into what the pipeline runs (#452): the
@@ -318,5 +327,89 @@ describe("the stored flows of a worker", () => {
   it("is read on the connection of a job only", async () => {
     const { flows } = await counting();
     await expect(flows.get("7")).rejects.toThrow("connection of a job");
+  });
+});
+
+describe.skipIf(TEST_DATABASE_URL === "")("a stored flow read from PostgreSQL", () => {
+  let database: TestDatabase;
+  let owner: pg.Pool;
+  let worker: pg.Pool;
+
+  beforeAll(async () => {
+    database = await freshDatabase();
+    await migrate({ connection: database.url });
+    owner = new pg.Pool({ connectionString: database.url, max: 2 });
+    worker = new pg.Pool({
+      connectionString: database.url,
+      max: 2,
+      options: "-c role=libredi_worker",
+    });
+  }, 30_000);
+  afterAll(async () => {
+    await worker?.end();
+    await owner?.end();
+    await database?.drop();
+  });
+
+  it("runs its mappings with their fields in the order written, not jsonb's (#533)", async () => {
+    const record = await example("orders-to-csv");
+    const id = async (sql: string, values: unknown[] = []) =>
+      String((await owner.query(`${sql} RETURNING id`, values)).rows[0].id);
+    const environment = await id(
+      "INSERT INTO api.environments (key, name, is_production) VALUES ('test', 'Test', false)",
+    );
+    const partner = await id(
+      "INSERT INTO api.partners (environment_id, name) VALUES ($1, 'Sample Retail')",
+      [environment],
+    );
+    const flow = await id(
+      `INSERT INTO api.flows (environment_id, partner_id, name, direction, message_type, message_version, settings)
+        VALUES ($1, $2, 'Orders', $3, $4, $5, $6::jsonb)`,
+      [
+        environment,
+        partner,
+        record.direction,
+        record.messageType,
+        record.messageVersion,
+        JSON.stringify(record.settings),
+      ],
+    );
+    for (const [i, stored] of record.mappings.entries()) {
+      const mapping = await id("INSERT INTO api.mappings (name) VALUES ($1)", [stored.name]);
+      // As the api writes a version (services/api/src/storage/configuration.ts).
+      const version = await id(
+        `INSERT INTO api.mapping_versions
+            (mapping_id, version, document, written_document, sha256, status, promoted_at)
+          VALUES ($1, 1, $2::text::jsonb, $2::text::json, sha256(convert_to($2::text, 'UTF8')),
+            'promoted', now())`,
+        [mapping, JSON.stringify(stored.document)],
+      );
+      await owner.query(
+        "INSERT INTO api.flow_mappings (flow_id, position, mapping_version_id) VALUES ($1, $2, $3)",
+        [flow, i + 1, version],
+      );
+    }
+
+    const client = await worker.connect();
+    let read: FlowRecord | undefined;
+    try {
+      read = await readFlow(client, flow);
+    } finally {
+      client.release();
+    }
+    if (read === undefined) throw new Error("the flow was not read");
+    const fields = (document: Readonly<Record<string, unknown>>) =>
+      Object.keys(document["fields"] as Record<string, unknown>);
+    const ran = flowOfRecord({ ...read, destinationEndpoint: "erp-orders" }, []);
+    for (const [i, stored] of record.mappings.entries()) {
+      expect(fields(ran.mappings[i] as unknown as Record<string, unknown>)).toEqual(
+        fields(stored.document),
+      );
+    }
+    // jsonb alone would have given the worker another order.
+    const { rows } = await owner.query(
+      "SELECT document FROM api.mapping_versions ORDER BY id LIMIT 1",
+    );
+    expect(fields(rows[0].document)).not.toEqual(fields(record.mappings[0]?.document ?? {}));
   });
 });

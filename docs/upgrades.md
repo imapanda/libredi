@@ -130,6 +130,19 @@ The `endpoint` of a folder's `deliver.yaml` is `--destination`, and its
 `acknowledgements.endpoint` is `--acknowledgements`. Then remove the two variables from `.env` and
 the `flows` folder of the configuration.
 
+### Mapping documents as written (migration 0033)
+
+From migration 0033, the api keeps each mapping version as written, and the worker, the promotion
+gate and the console read it so: the order of the fields of a mapping is the order of its output
+(#533). The versions stored before it lost their order, as PostgreSQL's jsonb keeps the keys of an
+object its own way (shortest first), and they keep running in that order. Their files, imported
+again with `libredi flow import`, give each mapping a new version in the order written, to promote
+as any other. An api of the earlier version, still running during a rolling upgrade, stores its
+new versions, and the drafts it changes, in jsonb's order: import them again once the upgrade is
+over. The migration waits 5 seconds at most for the lock of `api.mapping_versions`, which the
+workers read at every step: if it times out, it has changed nothing, and the upgrade can be run
+again.
+
 ### PostgreSQL itself
 
 A new major version of PostgreSQL in `infra/postgres` cannot read the data folder of the previous
