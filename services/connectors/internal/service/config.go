@@ -382,6 +382,10 @@ func (c *Config) Validate() error {
 	return errors.Join(errs...)
 }
 
+// MaxForeignWait is how long a delivery job of an environment no destination here serves is
+// given back, for the deployment that serves it, before it fails here.
+const MaxForeignWait = 30 * time.Minute
+
 // Environments a configuration names: those of the api's environments table (#274).
 func validEnvironment(env string) bool { return env == "test" || env == "production" }
 

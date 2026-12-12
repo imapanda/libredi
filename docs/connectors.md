@@ -152,11 +152,19 @@ the connectors keep them apart (#437):
   metrics and the logs name an endpoint by its name only: two endpoints sharing a name share
   their series. One folder cannot be polled by two endpoints.
 - Without `intake`, every endpoint must name its `environment`: a configuration of
-  destinations only that names none no longer loads.
+  destinations only that names none no longer loads. With `intake`, an endpoint that names
+  none serves `intake.environment`, and the service says so at start, once per endpoint (a
+  warning): a production endpoint written without its environment would serve test.
 
-One connectors deployment (with as many replicas as needed) serves every environment of a
-database: two deployments with different endpoints would take each other's jobs from the
-shared `connectors_deliver` queue, and fail them. Names are unique within an environment.
+One connectors deployment (with as many replicas as needed) may serve every environment of a
+database, or one deployment per environment may share it, for instance production on a machine
+of its own. They share the `connectors_deliver` queue: a deployment that has no destination of a
+job's environment gives the job back, its attempt not counted (`deferred` in
+`libredi_jobs_total`), and the deployment that serves that environment takes it. A job that no
+deployment takes for 30 minutes fails where it is, as above (`WRONG_ENVIRONMENT`, or
+`UNKNOWN_ENDPOINT`). Two deployments serving the same environment with different endpoints would
+still fail each other's jobs. The log line `connectors running` names the environments a
+deployment serves. Names are unique within an environment.
 
 ```json
 "endpoints": [
