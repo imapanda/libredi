@@ -140,9 +140,13 @@ docker compose up --wait
    the same way; its host keys replace those of its volume, and its folders are made again. Its
    volumes must exist (start the gateway once on a new machine) and not be in use.
 5. **The archive gets back the objects it lacks**, and the ones whose bytes no longer match their
-   name, each written under a temporary name and then renamed. The others are left alone: an
-   object never changes. If one cannot be written, the script says so and fails: run it again once
-   the cause is fixed.
+   name. The objects it has are checked in one pass; the others are hard-linked into place from a
+   staging folder beside the archive, in one pass too: a link appears whole, so no service reads
+   half an object, and 20,000 objects take seconds rather than minutes. A damaged one is linked
+   under a temporary name and renamed over it; where `objects/` is a file system of its own, which
+   a link cannot cross, each is copied under a temporary name and renamed. The others are left
+   alone: an object never changes. If one cannot be written, the script says so and fails: run it
+   again once the cause is fixed.
 
 To restore on a new machine: install Libredi, put back `.env`, start the stack once
 (`docker compose up --wait`), then restore. Backups made before the roles were saved (no
