@@ -3,7 +3,6 @@
 How to go from a partner's specification to a flow in production, with the tools that exist today,
 by hand or with an AI assistant: check the samples, write the overrides and the mapping, review the
 mapping in the console, put it in test, promote it, and compare with the provider during the pilot.
-What is in review is marked with its pull request.
 
 You need the [command line](install.md#command-line), the console (an administrator
 token for steps 6 and 7) and, for the assistant, the [local MCP server](mcp-local.md).
@@ -176,7 +175,7 @@ writing; the [pilot exit criteria](pilot-exit-criteria.md) say when the pilot en
 ## Next
 
 - **The partner's transport**: SFTP through the gateway, remote servers, mail and webhooks are in
-  the connectors; AS2 is a prototype for the interop decision (#342), and the connection test of an
-  endpoint is in review (#349).
+  the connectors, and the console tests the connection to an endpoint (#349, #357); AS2 comes with
+  milestone 8, through OpenAS2 ([ADR 13](adr/0013-as2-gateway.md)).
 - **Drafting from a specification inside Libredi**, with the onboarding tools of the `mcp` service,
   comes with milestone 6 ([roadmap](roadmap.md)).

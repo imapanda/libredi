@@ -3,7 +3,7 @@
 | Document | Content |
 | --- | --- |
 | [Vision](vision.md) | Problem, principles, non-goals, first target user |
-| [Architecture](architecture.md) | As built: services, queues and contracts, an inbound and an outbound message, what is on `main` and what is in review |
+| [Architecture](architecture.md) | As built for the release candidate: services, queues and contracts, an inbound and an outbound message |
 | [Roadmap](roadmap.md) | Milestones in order, with their epics |
 | [Production readiness](production-readiness.md) | What the release candidate v1.0.0-rc.1 covers for a shadow pilot and a first production on one machine, what waits (AS2, e-invoicing, several machines), and what to read before relying on it |
 | [Code of conduct](../CODE_OF_CONDUCT.md) | Contributor Covenant 3.0: how we behave with each other, how to report a problem privately on GitHub, what the maintainers do about it |
