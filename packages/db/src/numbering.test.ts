@@ -45,7 +45,8 @@ describe.skipIf(TEST_DATABASE_URL === "")("api.allocate_reference", () => {
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
-      await client.query("SET LOCAL ROLE libredi_worker");
+      // No service calls it (#558): the worker numbers through api.allocate_flow_reference.
+      await client.query("SET LOCAL ROLE libredi_owner");
       const { rows } = await client.query<{ reference: string }>(
         "SELECT api.allocate_reference($1::smallint, $2, $3) AS reference",
         [environment, partner, kind],

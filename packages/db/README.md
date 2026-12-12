@@ -51,12 +51,16 @@ another. [`0001`](migrations/0001_roles_and_schemas.sql) creates:
 | --- | --- | --- |
 | `libredi_owner` | owns `api`, `worker`, `connectors` | Everything: migrations run as it. Not a service |
 | `libredi_api` | `api` | Read and write configuration and messages, set up counters, add to the audit log |
-| `libredi_worker` | `worker` | Its own tables; in `api`, only `record_transition` and `allocate_reference` |
+| `libredi_worker` | `worker` | Its own tables; in `api`, only the `worker_*` functions, `try_transition` and `allocate_flow_reference`, which run as their owner (#558) |
 | `libredi_connectors` | `connectors` | Its own tables (cursors, files seen on remote servers, to come) |
 
-Queues are created by migrations, as the owner, and each is granted (`api.grant_queue`) only to
-the services that send to it or read it: pgmq functions run with the rights of their caller, so a
-service cannot read or delete the jobs of a queue it was not given.
+Queues are created by migrations, as the owner. pgmq functions run with the rights of their caller,
+so a service has only the queues it was given: the service that consumes a queue gets its tables
+and its dead-letter queue (`api.grant_queue`), and a service that only sends to it can insert a job
+and get its id, nothing more (`api.grant_send`,
+[`0032`](migrations/0032_least_privilege.sql), #558): the api sends to `messages`, the connectors to
+`worker_events`, the worker to `connectors_deliver`. The trigger that wakes a consumer updates
+`last_notified_at` of `pgmq.notify_insert_throttle` with the sender's rights, and that column only.
 
 - **Group roles without a login.** A deployment creates the login roles and makes each a member
   of its group, so that no password is in a migration and a password can be changed without one:
