@@ -90,8 +90,9 @@ const READY: Record<string, string> = {
     published("sftp-gateway", "0.0.0.0", 2022, 2022),
     JSON.stringify({ Service: "api", Publishers: [] }),
   ].join("\n"),
-  // user | password | keys | max_sessions | allowed addresses | the sweeper may act as it
-  STUB_SFTP_USERS: "retail|0|1|2|1|1\nwholesale|0|2|4|0|1\n",
+  // user | password | keys | max_sessions | allowed addresses | the sweeper may act as it |
+  // password denied (the sweeper's key too) | what the sweeper lacks on /in
+  STUB_SFTP_USERS: "retail|0|1|2|1|1|0|\nwholesale|0|2|4|0|1|0|\n",
 };
 // An age private key of the right shape, made here so that no file of the repository holds one.
 const AGE_KEY = `AGE-SECRET-${"KEY-1"}${"Q".repeat(58)}`;
@@ -384,7 +385,7 @@ describe("scripts/check-go-live.sh", () => {
     });
     const run = check(
       {
-        STUB_SFTP_USERS: "retail|0|1|2|1|1\nwholesale|1|0|0|0|1\nnobody|0|0|1|0|0\n",
+        STUB_SFTP_USERS: "retail|0|1|2|1|1|0|\nwholesale|1|0|0|0|1|0|\nnobody|0|0|1|0|0|0|\n",
         STUB_ADMIN_PORT: "0.0.0.0:8090",
       },
       [],
@@ -446,7 +447,7 @@ describe("scripts/check-go-live.sh", () => {
 
     writeFileSync(join(install, "config/connectors/connectors.json"), JSON.stringify(CONNECTORS));
     rmSync(join(install, "config/secrets/sftpgo-api-key"));
-    const run = check({ STUB_SFTP_USERS: "retail|0|1|2|1|1\nwholesale|0|1|2|1|0\n" });
+    const run = check({ STUB_SFTP_USERS: "retail|0|1|2|1|1|0|\nwholesale|0|1|2|1|0|0|\n" });
     expect(problems(run.out)).toEqual([
       "the sweeper's API key /etc/libredi/secrets/sftpgo-api-key is not in ./config/secrets: create it (docs/sftp-gateway.md#files-left-in-in)",
       "wholesale does not let the sweeper act as it (filters.allow_api_key_auth): its files left in in/ are never sent again",
@@ -455,7 +456,16 @@ describe("scripts/check-go-live.sh", () => {
       "ok       the sweeper sends again what a failed hook left in in/, for 1 users",
     );
 
-    const gone = check({ STUB_SFTP_USERS: "retail|0|1|2|1|1\n" });
+    writeFileSync(join(install, "config/secrets/sftpgo-api-key"), "key-of-the-test\n");
+    const denied = check({
+      STUB_SFTP_USERS: "retail|0|1|2|1|1|1|\nwholesale|0|1|2|1|1|0|download,rename\n",
+    });
+    expect(problems(denied.out)).toEqual([
+      "retail denies the login method password, which SFTPGo applies to the sweeper's API key too: deny password-over-SSH instead (docs/sftp-gateway.md#files-left-in-in)",
+      "wholesale lacks download,rename on /in, which the sweeper needs to send a file left there again (docs/sftp-gateway.md#files-left-in-in)",
+    ]);
+
+    const gone = check({ STUB_SFTP_USERS: "retail|0|1|2|1|1|0|\n" });
     expect(gone.out).toContain(
       "note     the sweeper looks at wholesale, which is no active user of the gateway",
     );

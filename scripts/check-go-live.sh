@@ -366,13 +366,17 @@ elif [ -z "$database" ]; then
   note "PostgreSQL does not answer (section 1): the gateway's users are not checked"
 elif users=$(query sftpgo <<'SQL'
 SELECT username,
-  (coalesce(password, '') <> '' AND NOT coalesce(f -> 'denied_login_methods' ? 'password', false))::int,
+  (coalesce(password, '') <> '' AND NOT coalesce(f -> 'denied_login_methods' ?| ARRAY['password', 'password-over-SSH'], false))::int,
   CASE WHEN jsonb_typeof(k) = 'array' THEN jsonb_array_length(k) ELSE 0 END,
   coalesce(max_sessions, 0),
   CASE WHEN jsonb_typeof(f -> 'allowed_ip') = 'array' THEN jsonb_array_length(f -> 'allowed_ip') ELSE 0 END,
-  (coalesce(f -> 'allow_api_key_auth', 'false'::jsonb) = 'true'::jsonb)::int
+  (coalesce(f -> 'allow_api_key_auth', 'false'::jsonb) = 'true'::jsonb)::int,
+  coalesce(f -> 'denied_login_methods' ? 'password', false)::int,
+  array_to_string(ARRAY(SELECT need FROM unnest(ARRAY['list', 'download', 'rename', 'create_dirs']) AS need
+    WHERE NOT (coalesce(p -> '/in', p -> '/', '[]'::jsonb) ?| ARRAY[need, '*'])), ',')
 FROM (SELECT username, password, max_sessions, nullif(public_keys::text, '')::jsonb AS k,
-  nullif(filters::text, '')::jsonb AS f FROM users WHERE status = 1) AS u
+  nullif(filters::text, '')::jsonb AS f, nullif(permissions::text, '')::jsonb AS p
+  FROM users WHERE status = 1) AS u
 ORDER BY username
 SQL
 ); then
@@ -423,6 +427,10 @@ SQL
         note "the sweeper looks at $user, which is no active user of the gateway"
       elif [ "$(printf '%s' "$row" | cut -d'|' -f6)" != 1 ]; then
         problem "$user does not let the sweeper act as it (filters.allow_api_key_auth): its files left in in/ are never sent again"
+      elif [ "$(printf '%s' "$row" | cut -d'|' -f7)" = 1 ]; then
+        problem "$user denies the login method password, which SFTPGo applies to the sweeper's API key too: deny password-over-SSH instead (docs/sftp-gateway.md#files-left-in-in)"
+      elif [ -n "$(printf '%s' "$row" | cut -d'|' -f8)" ]; then
+        problem "$user lacks $(printf '%s' "$row" | cut -d'|' -f8) on /in, which the sweeper needs to send a file left there again (docs/sftp-gateway.md#files-left-in-in)"
       else
         swept=$((swept + 1))
       fi

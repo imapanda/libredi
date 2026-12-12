@@ -80,11 +80,16 @@ What it does, in `~/libredi` unless `--dir` says otherwise:
 2. **Gets the files** of the release (`compose.yaml`, the Caddy files, the scripts) from GitHub.
 3. **Creates `.env`** with `scripts/init-env.sh`: random passwords for PostgreSQL, for the login
    role of each service and for the SFTP gateway, a secret shared by the api and the connectors,
-   a bootstrap admin token, and the user the services run as (yours). It also creates the
-   configuration folder `config/` and the archive `data/archive/`. **Nothing secret is printed**,
-   and `.env` is readable by you only.
-4. **Sets** the published images of the release (`COMPOSE_FILE=compose.yaml:compose.images.yaml`,
-   `LIBREDI_VERSION`), and what its options ask for: HTTPS for `--domain`, the address for Let's
+   a bootstrap admin token, the key of the endpoints' stored secrets (`LIBREDI_MASTER_KEYS`), and
+   the user the services run as (yours). It also creates the configuration folder `config/` and
+   the archive `data/archive/`. **Nothing secret is printed**, and `.env` is readable by you only.
+   **Keep a copy of that key apart from the machine and from its backups** (a password manager):
+   without it, the passwords and keys stored for the endpoints cannot be opened
+   ([master key](operations.md#the-master-key-of-the-secrets)).
+4. **Sets** the published images of the release
+   (`COMPOSE_FILE=compose.yaml:compose.images.yaml:compose.override.yaml`, or
+   `compose.yaml:compose.override.yaml` with `--build`; `LIBREDI_VERSION`), and what its options
+   ask for: HTTPS for `--domain`, the address for Let's
    Encrypt with `--email`, the SFTP gateway with `--sftp`, the port of the local proxy with `--port`.
 5. **Pulls** the images from `ghcr.io/imapanda` and **starts** the stack, waiting until every service
    is healthy; the one-shot `migrate` runs the database migrations first.
@@ -282,7 +287,8 @@ The intake token expires in a year: note the date, and rotate it before
 
 `partners` maps the SFTPGo user (`retail`) to the id of the partner: replace `1` with the id that
 step 3 printed (`echo $partner`). The sweeper looks at the `in/` folder of each of those users
-every 5 minutes, and sends again a file left there for 10 (`interval`, `after`). `erp-orders` is
+every 5 minutes, and sends again a file left there for 10 (`interval`, `after`); until step 5
+creates the user, the connectors log `scan failed` for `sftp-gateway`. `erp-orders` is
 the ERP's folder: mount it for the connectors, so that `compose.override.yaml` reads, whole:
 
 ```yaml
@@ -313,8 +319,9 @@ lasts 20 minutes: run step 4's `token` and `printf` lines again if it has expire
 
 ```bash
 jq -n --arg key "$(cat retail.pub)" '{username: "retail", status: 1, home_dir: "/srv/sftpgo/retail",
-  public_keys: [$key], max_sessions: 2, permissions: {"/": ["list", "upload", "create_dirs"]},
-  filters: {denied_login_methods: ["password", "keyboard-interactive"], allow_api_key_auth: true}}' |
+  public_keys: [$key], max_sessions: 2,
+  permissions: {"/": ["list"], "/in": ["list", "upload", "overwrite", "create_dirs", "rename", "download"]},
+  filters: {denied_login_methods: ["password-over-SSH", "keyboard-interactive"], allow_api_key_auth: true}}' |
   call users
 jq -c --rawfile pw config/secrets/sftpgo-hook-password \
   '.event_actions[0].options.http_config.password.payload = $pw | .event_actions[]' \
@@ -324,17 +331,23 @@ jq -c '.event_rules[0]' infra/sftpgo/upload-rule.json | call eventrules
 
 `retail.pub` is the partner's public SSH key, which it sends you (for this walk-through, make one:
 `ssh-keygen -t ed25519 -N '' -f retail`). The partner logs in as `retail` with its key only
-(`denied_login_methods`), creates `in/` once, and uploads into it; it may list and upload, nothing
-else, with two sessions at once at most (`max_sessions`); and the sweeper may act as it
-(`allow_api_key_auth`). To limit it further, SFTPGo's user has `filters.allowed_ip` (the
-partner's addresses). Before real traffic, the [go-live checklist](go-live-checklist.md) checks
-every user: keys only, a session limit, and the sweeper's access.
+(`denied_login_methods`: `password-over-SSH`, not `password`, which SFTPGo applies to the
+sweeper's API key too), creates `in/` once, and uploads into it, with two sessions at once at most
+(`max_sessions`). It may do nothing outside `in/`; inside, the sweeper acts as it
+(`allow_api_key_auth`), and reads (`download`) and moves (`rename`) a file left there. To limit
+it further, SFTPGo's user has `filters.allowed_ip` (the partner's addresses). Before real
+traffic, the [go-live checklist](go-live-checklist.md) checks every user: keys only, a session
+limit, and the sweeper's access.
 
 Then close the administrator's door until you need it again: `rm .sftpgo-auth`, remove the
 `sftp-gateway` part of `compose.override.yaml` and the line `SFTPGO_ADMIN_PASSWORD` of `.env` (keep
 the password in your password manager), both together, and
-`docker compose up --detach --wait sftp-gateway`. The admin stays in SFTPGo's database; to add a
-partner, put both back.
+`docker compose up --detach --wait sftp-gateway`. The admin stays in SFTPGo's database. **One
+partner per environment** goes through the gateway for now: every upload is recorded through the
+one endpoint `sftp-gateway`, which belongs to one partner, so a second partner's uploads would be
+refused and stay in its `in/` folder ([#546](https://github.com/imapanda/libredi/issues/546)).
+Other partners send through their own server (an `sftp` endpoint that Libredi polls), FTP or
+email ([connectors](connectors.md)).
 
 **6. The flow.** The worker runs the flows the api stores, in each environment. First the ERP's
 endpoint, where the worker delivers the results: the connectors' endpoint of the same name, here
