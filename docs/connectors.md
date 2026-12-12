@@ -89,8 +89,9 @@ integer is still read as nanoseconds, as earlier versions wrote it).
 ## Stored secrets
 
 An admin can enter an endpoint's password, private key or webhook secret in the console: the
-api seals it and keeps it in the database (`api.endpoint_secrets`), and the connectors are
-the only service that opens it ([format](../contracts/secrets/README.md)). In the
+api seals it to the public sealing key and keeps it in the database (`api.endpoint_secrets`),
+and the connectors, which alone hold the private keys, are the only service that can open it
+([format](../contracts/secrets/README.md)). In the
 configuration, the endpoint names it with `{"stored": "<field>"}` where it would put `env` or
 `file`, and gives its `id`:
 
@@ -106,13 +107,16 @@ configuration, the endpoint names it with `{"stored": "<field>"}` where it would
 ```
 
 - The field (`password`, `privateKey`, `secret`) is the one the console stored, and the
-  secret is the one sealed for this endpoint id: a value copied to another endpoint does not open.
+  secret is the one sealed for this endpoint id in its environment: a value copied to another
+  endpoint, field or environment does not open.
   Any stored field of the endpoint may fill any of its secret settings: what binds a secret is
   its endpoint, and so its destination.
 - Only endpoints may have one. `database`, `intake.token` and `sftpGateway.password` stay `env` or
   `file`: they are what opens the stored ones. The configuration also needs `database`, and
-  the service `LIBREDI_MASTER_KEYS` (`id:base64key` pairs, the first one current), the same
-  value as the api.
+  the service `LIBREDI_SEAL_PRIVATE_KEYS` (`id:base64key` pairs of X25519 private keys, the first
+  one current), whose current public key the api has in `LIBREDI_SEAL_PUBLIC_KEY`
+  (`connectors seal-public-key` prints that line). Given that variable too, the service stops at
+  start-up when it is not the public key of its current private key.
 - The secrets are read once, at start-up, like the others: a missing keyring, a field never
   stored, a value that does not open (`UNKNOWN_KEY`, `TAMPERED`, `MALFORMED`) stops the
   start-up with exit code 2, naming the endpoint, the field and the code, never the value.
@@ -120,16 +124,18 @@ configuration, the endpoint names it with `{"stored": "<field>"}` where it would
 - The connectors' database role reads one value at a time, through functions of its own
   (migration `endpoint_secrets`), and cannot read the table.
 
-**Rotating the master keys**: put the new key first in `LIBREDI_MASTER_KEYS`, keep the old
-ones after it, restart the api and the connectors, then run
+**Rotating the sealing keys**: put a new private key first in `LIBREDI_SEAL_PRIVATE_KEYS`,
+keep the old ones after it, set the api's `LIBREDI_SEAL_PUBLIC_KEY` to what
+`connectors seal-public-key` prints, restart the api and the connectors, then run
 
 ```sh
 docker compose run --rm connectors rewrap-secrets
 ```
 
-It needs the same `CONNECTORS_CONFIG` (for its `database`) and `LIBREDI_MASTER_KEYS` as
-the service, listens on no port, and seals again every value under an old key, with a new data
-key. A value an admin sets at the same moment is left alone (counted as `changedMeanwhile`).
+It needs the same `CONNECTORS_CONFIG` (for its `database`) and `LIBREDI_SEAL_PRIVATE_KEYS` as
+the service, listens on no port, and seals again every value sealed to an old key, with a new
+ephemeral key. A value an admin sets at the same moment is left alone (counted as
+`changedMeanwhile`).
 It logs one line with the counts and, for a value that does not open, its endpoint id, field and
 code; the exit code is 0 when nothing failed, 1 when a value or the database failed, 2 for a bad
 configuration. Remove an old key once a run reports nothing left.
@@ -386,7 +392,7 @@ and for SFTP the same pinned host key settings (for a webhook, the same scheme t
 request cannot turn TLS off or pin another key. Anything else is a 400 with the same generic
 text, so a caller cannot send a stored password to a server of its choice, nor learn which
 endpoints and fields exist. A secret that is not stored for that field, or does not open, is the
-step `authentication` failing with `SECRET_UNAVAILABLE`. Without `LIBREDI_MASTER_KEYS` and
+step `authentication` failing with `SECRET_UNAVAILABLE`. Without `LIBREDI_SEAL_PRIVATE_KEYS` and
 `database`, every request with a stored secret is refused.
 
 ## Stopping
