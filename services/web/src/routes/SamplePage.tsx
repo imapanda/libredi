@@ -9,7 +9,7 @@ import { useI18n } from "../i18n/i18n.tsx";
 import { PageHeading } from "../PageHeading.tsx";
 import { ProblemMessage } from "../ProblemMessage.tsx";
 import { useSession } from "../session.tsx";
-import { SLOW_CALL } from "../slow-calls.ts";
+import { SAMPLE_CALL } from "../slow-calls.ts";
 
 type Validation = Components["schemas"]["SampleValidationResult"];
 
@@ -77,7 +77,7 @@ export function SamplePage() {
             ...(overrides === "" ? {} : { overrides: [overrides] }),
           },
         },
-        SLOW_CALL,
+        SAMPLE_CALL,
       );
     },
   });

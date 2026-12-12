@@ -56,7 +56,13 @@ function TokensAdmin() {
       {created !== undefined && (
         <CreatedSecret secret={created.secret} onDismiss={() => setCreated(undefined)} />
       )}
-      <CreateTokenForm onCreated={setCreated} />
+      <CreateTokenForm
+        onCreated={(token) => {
+          // A new token makes an earlier refusal to revoke stale.
+          revoke.reset();
+          setCreated(token);
+        }}
+      />
       {tokens.isPending ? (
         <p role="status">{t("tokens.loading")}</p>
       ) : tokens.isError ? (
