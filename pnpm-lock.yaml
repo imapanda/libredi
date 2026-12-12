@@ -719,9 +719,21 @@ importers:
       '@libredi/api-client':
         specifier: workspace:*
         version: link:../../packages/api-client
+      '@libredi/cli':
+        specifier: workspace:*
+        version: link:../../packages/cli
+      '@libredi/mcp-local':
+        specifier: workspace:*
+        version: link:../../packages/mcp-local
       '@libredi/translator':
         specifier: workspace:*
         version: link:../translator
+      '@modelcontextprotocol/client':
+        specifier: 'catalog:'
+        version: 2.4.0
+      '@modelcontextprotocol/server':
+        specifier: 'catalog:'
+        version: 2.4.0
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.11

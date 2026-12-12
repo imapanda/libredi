@@ -15,8 +15,9 @@ The service speaks MCP over Streamable HTTP at `/mcp/` behind the reverse proxy,
 Authorization: Bearer libredi_<id>_<secret>
 ```
 
-Create a token for the assistant with the least role it needs (`viewer` is enough for every tool),
-and an expiry (`POST /api/tokens`, see [Development](development.md)). Revoke it when the assistant
+Create a token for the assistant with the least role it needs (`viewer` for the tools that read,
+`operator` of the test environment for `validate_sample` and `run_mapping`, whose dry runs say so
+too), and an expiry (`POST /api/tokens`, see [Development](development.md)). Revoke it when the assistant
 no longer needs it.
 
 - A request without a token, or with one the api does not know, gets HTTP 401 with
@@ -46,7 +47,7 @@ claude mcp add --transport http libredi https://edi.example.com/mcp/ \
 | `list_partners` | `environment` | The partners of the environment and their identifiers (GLN, SIRET, EDIFACT identifiers and qualifiers). Each environment has its own partners. |
 | `list_flows` | `environment` | The flows: partner, direction, message, endpoints, validation, acknowledgement and the mapping versions they run. |
 | `message_statistics` | `environment` | The most recent 1,000 messages counted by state, direction and partner, with the oldest and newest reception times. |
-| `validate_sample` | `content` (the file as text, or base64 with `encoding: "base64"`, 1 MiB at most), optionally `overrides` (names of partner overrides) and `environment` (`test` by default) | The verdict, the counts and the first 100 issues of the validator, with code, line, column, segment, expected, found and how to fix. Needs the operator role; production is refused. |
+| `validate_sample` | `content` (the file as text, or base64 with `encoding: "base64"`, 1 MiB at most: a request of the MCP server, and of the proxy before it, is 1.5 MiB at most, which the base64 of 1 MiB fits in; a text full of characters that JSON escapes may not), optionally `overrides` (names of partner overrides) and `environment` (`test` by default) | The verdict, the counts and the first 100 issues of the validator, with code, line, column, segment, expected, found and how to fix. Needs the operator role; production is refused. |
 | `run_mapping` | `mappingId`, `version`, `input`, optionally `environment` (`test` by default) | The output of that mapping version on the input, or the code, field and message of what stopped it (a `TIMEOUT` for an expression that never ends). Needs the operator role; production is refused. |
 
 `validate_sample` and `run_mapping` also take `dry_run` (say what would be done, and what would
