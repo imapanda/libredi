@@ -533,6 +533,21 @@ export function fakeApi() {
     }
     const revoke = /^\/tokens\/(\w+)$/.exec(path);
     if (revoke !== null && method === "DELETE") {
+      // As the api: the last active admin token is never revoked (409, with what to do). The api
+      // also refuses the last admin of one environment, and counts retiring tokens apart: not
+      // modelled here.
+      const activeAdmins = [...tokens.values()].filter(
+        (token) => token.role === "admin" && token.revokedAt == null,
+      );
+      if (activeAdmins.length === 1 && activeAdmins[0]?.id === revoke[1]) {
+        return json(409, {
+          type: "about:blank",
+          title: "Conflict",
+          status: 409,
+          detail:
+            "This is the last active admin token: revoking it would lock every administrator out. Create another admin token first.",
+        });
+      }
       for (const [secret, token] of tokens) {
         if (token.id === revoke[1])
           tokens.set(secret, { ...token, revokedAt: "2026-11-02T00:00:00.000Z" });
