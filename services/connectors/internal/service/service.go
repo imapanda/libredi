@@ -116,7 +116,8 @@ func NewSecretStore(ctx context.Context, cfg *Config, getenv func(string) string
 	if err != nil {
 		return nil, nil, err
 	}
-	pool, err := pgxpool.New(ctx, string(dsn))
+	// The stored secrets are read at start and when an endpoint changes: two connections are plenty.
+	pool, err := newPool(ctx, string(dsn), sealedStoreConnections)
 	if err != nil {
 		return nil, nil, fmt.Errorf("database: %w", err)
 	}
@@ -228,7 +229,12 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 			return nil, fmt.Errorf("database: %w", err)
 		}
 		leaser = &lease.Postgres{Config: pgcfg}
-		pool, err := pgxpool.New(ctx, string(dsn))
+		// One pool for the files set aside (short statements) and, with deliveries, the deliver queue.
+		size := int32(quarantineConnections)
+		if cfg.Deliver != nil {
+			size += deliverConnections(cfg.Deliver.Concurrency)
+		}
+		pool, err := newPool(ctx, string(dsn), size)
 		if err != nil {
 			return nil, fmt.Errorf("database: %w", err)
 		}
@@ -834,4 +840,31 @@ func (s *Service) Handler(base http.Handler) http.Handler {
 	mux.Handle(HookPath, s.hook)
 	mux.Handle("/", base)
 	return mux
+}
+
+// sealedStoreConnections is the size of the pool of the stored secrets.
+const sealedStoreConnections = 2
+
+// quarantineConnections is what the files set aside after failures take of the service's pool.
+const quarantineConnections = 2
+
+// deliverConnections is the size of the pool of the deliver queue: a claim, a heartbeat or the
+// completion of each of the concurrency deliveries at a time, short statements, and room for the
+// statistics. Without it, pgx would take the larger of 4 and the host's CPUs, not the container's.
+func deliverConnections(concurrency int) int32 {
+	if concurrency <= 0 {
+		concurrency = 4 // the default of jobs.Consumer
+	}
+	return int32(min(concurrency, 64) + 2)
+}
+
+// newPool opens a pool of at most size connections: every one counts against PostgreSQL's
+// max_connections, with those of the other services and replicas (docs/operations.md#connections).
+func newPool(ctx context.Context, dsn string, size int32) (*pgxpool.Pool, error) {
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		return nil, err
+	}
+	cfg.MaxConns = size
+	return pgxpool.NewWithConfig(ctx, cfg)
 }
