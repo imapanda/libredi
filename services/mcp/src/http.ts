@@ -39,6 +39,17 @@ export function parseAllowedOrigins(value: string | undefined): string[] {
 const MAX_BODY_BYTES = 1024 * 1024;
 const BEARER = /^Bearer +(\S+)$/i;
 
+/**
+ * Every answer is data, partner data included: never run, read as another type, framed, read by
+ * another site or kept by a cache, whatever proxy is in front (as the api's answers).
+ */
+const DATA_HEADERS: Readonly<Record<string, string>> = {
+  "x-content-type-options": "nosniff",
+  "content-security-policy": "default-src 'none'; frame-ancestors 'none'; sandbox",
+  "cross-origin-resource-policy": "same-origin",
+  "cache-control": "no-store",
+};
+
 function sendJson(
   response: ServerResponse,
   status: number,
@@ -106,6 +117,7 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
   const allowedOrigins = [...(options.allowedOrigins ?? [])];
 
   const server = createServer({ connectionsCheckingInterval: 1_000 }, async (request, response) => {
+    for (const [name, value] of Object.entries(DATA_HEADERS)) response.setHeader(name, value);
     const path = (request.url ?? "/").split("?", 1)[0];
     if (path === "/healthz") {
       sendJson(response, 200, health);

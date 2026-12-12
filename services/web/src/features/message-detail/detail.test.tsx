@@ -279,3 +279,40 @@ describe("the detail page of a message", () => {
     expect(screen.getByText(/^Pas encore de sortie/)).toBeTruthy();
   });
 });
+
+describe("what a partner sent, on the detail page", () => {
+  it("is shown as text, never as markup: a name or a file cannot add an element to the page", async () => {
+    const api = fakeApi();
+    const hostile = '<img src=x onerror="alert(1)"><script>alert(2)</script>.edi';
+    const id = api.addMessage({ fileName: hostile, state: "delivered" }, VALID);
+    const output = api.addFile('<svg onload="alert(3)"></svg><iframe src="javascript:alert(4)">');
+    api.histories.set(id, {
+      error: null,
+      transitions: [],
+      transitionsTruncated: false,
+      documents: [],
+      outputs: [
+        {
+          version: 1,
+          createdAt: "2030-10-15T08:00:03.000Z",
+          files: [
+            { fileName: '<b onmouseover="alert(5)">out</b>.csv', ...output, deliveredAt: null },
+          ],
+        },
+      ],
+      replays: [],
+    } as never);
+    const history = createMemoryHistory({ initialEntries: [`/messages/${id}`] });
+    render(<App baseUrl="/api" fetch={api.fetch} history={history} language="en" />);
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("API token"), api.add("reader", "viewer"));
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+    await screen.findByRole("heading", { level: 1, name: hostile });
+    await user.click(screen.getByRole("tab", { name: "Outputs" }));
+    await user.click(screen.getByRole("button", { name: /^Show <b onmouseover/ }));
+    expect((await screen.findByText(/<svg onload/)).tagName).toBe("PRE");
+    // Every hostile name and byte is text: none of it became an element or an attribute.
+    expect(document.querySelectorAll("img, script, svg, iframe, b")).toHaveLength(0);
+    expect(document.querySelectorAll("[onerror], [onload], [onmouseover]")).toHaveLength(0);
+  });
+});

@@ -22,5 +22,7 @@ describe("the name a file is saved under", () => {
     expect(safeFileName("aux.txt")).toBe("_aux.txt");
     expect(safeFileName("com1.edi")).toBe("_com1.edi");
     expect(safeFileName("console.edi")).toBe("console.edi");
+    expect(safeFileName("CON .txt")).toBe("_CON .txt");
+    expect(safeFileName("nul.tar.gz")).toBe("_nul.tar.gz");
   });
 });

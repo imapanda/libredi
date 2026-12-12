@@ -13,7 +13,8 @@ export function safeFileName(name: string): string {
     .replace(/^[.\s]+|[.\s]+$/g, "");
   const bounded = [...clean].slice(0, 200).join("");
   // A name Windows keeps for a device is not a file of the folder.
-  return /^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$/i.test(bounded)
+  // Windows also reads "CON .txt" as the device: spaces before the extension are ignored.
+  return /^(con|prn|aux|nul|com\d|lpt\d)\s*(\..*)?$/i.test(bounded)
     ? `_${bounded}`
     : bounded || "file";
 }
