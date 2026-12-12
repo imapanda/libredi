@@ -439,8 +439,16 @@ What a sweep that applies does:
   `validated`, `mapped`) never goes: it needs a person or the worker, and the alerts say so. A
   `failed` message that nobody handled, or a `delivered` one whose acknowledgement may still come,
   goes 30 days after its retention; an `acknowledged` one or a `duplicate` at its retention.
-- **The database refuses** a retention under a day, and under a year in an environment marked as
-  production (`is_production`), whatever the policy file says.
+- **The database refuses** a retention under the floor of its environment, whatever the policy
+  file says: the worker that applies it cannot go below what the database's owner set. Without a
+  floor, 6 years in an environment marked as production (`is_production`), a day elsewhere. To
+  keep production shorter, which the law of your country may allow, the owner sets the floor; the
+  worker says `the retention policy is shorter than the floor` and removes nothing until then:
+
+  ```bash
+  docker compose exec postgres psql -U libredi -d libredi -c "INSERT INTO api.retention_floors (environment_id, floor) SELECT id, interval '3 years' FROM api.environments WHERE key = 'production' ON CONFLICT (environment_id) DO UPDATE SET floor = EXCLUDED.floor, set_at = now(), set_by = session_user;"
+  ```
+
 - It writes one entry in the audit log (`retention.apply`, by the `worker`): how many messages
   and files, received from when to when, and the policy.
 - An archived file goes once no message refers to it: from the database at once, from the archive
@@ -454,8 +462,9 @@ What a sweep that applies does:
 - An original that a partner sent again stays as long as the duplicate that refers to it, and goes
   with it (`keptForDuplicates`).
 - A message on **legal hold** stays, with its files, whatever its age. Setting or lifting a hold
-  writes an entry in the audit log (`message.legal-hold`, `message.legal-hold-lifted`), with the
-  database role that did it. Hold one, or every message of a partner, until the hold is lifted:
+  writes an entry in the audit log (`message.legal-hold`, `message.legal-hold-lifted`): the person,
+  when the api sets it (`api.set_legal_hold`), or the database role of an operator's `UPDATE`.
+  Hold one, or every message of a partner, until the hold is lifted:
 
   ```bash
   docker compose exec postgres psql -U libredi -d libredi -c "UPDATE api.messages SET legal_hold = true WHERE partner_id = (SELECT id FROM api.partners WHERE name = 'Sample Retail');"

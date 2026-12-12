@@ -296,8 +296,8 @@ environment (#456, [operations](../../docs/operations.md#retention)); these func
   retention now (a dry run); `api.worker_retention_apply(...)` removes up to `limit` of them (1,000
   at most), oldest first, with what cascades from them, and keeps an original while a duplicate of
   it stays (of the message, or of one of its interchanges). The policy comes as a default and
-  message types, each with an ISO 8601 duration of a day at least, a year in an environment where
-  `is_production`: the clock is the database's, so the worker cannot reach a younger message. A
+  message types, each with an ISO 8601 duration at least the floor of the environment (`0029`): the
+  clock is the database's, so the worker cannot reach a younger message. A
   message's retention counts from `received_at`, in UTC, the longest of its types (its flow's and
   its documents'), the default otherwise, plus the grace of its state (`api.retention_grace`):
   none for `acknowledged` and `duplicate`, 30 days for `failed` and `delivered`, and a message in
@@ -314,6 +314,19 @@ environment (#456, [operations](../../docs/operations.md#retention)); these func
 - Each run that removes something writes one entry in the audit log (`retention.apply`).
 - Retention deletes rows in batches, as a pilot needs. Partitioning (question 2 below) would make
   it a `DROP` at a larger scale.
+
+### The floor of retention ([`0029`](migrations/0029_retention_floors.sql))
+
+From the production review of `0021`:
+
+- `api.retention_floors`: the shortest retention of an environment, which only the database
+  owner sets. Without a row, 6 years where `is_production`, a day elsewhere.
+  `api.worker_retention_apply` refuses a policy under it, whatever the worker passes, and
+  `api.worker_retention_floor_check` lets the worker say so before a sweep.
+- `api.set_legal_hold(environment, message, hold, actor kind, actor)` sets or lifts a hold for the
+  api, which may not update the column itself; the audit entry names that person. An operator's
+  `UPDATE` is still audited, under its database role.
+- A policy without a default is compared on the types it names only.
 
 ## What the load test of PR #201 changed
 

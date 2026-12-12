@@ -401,13 +401,13 @@ describe.skipIf(TEST_DATABASE_URL === "")("the retention sweep on PostgreSQL", (
         worker.query("SELECT * FROM api.worker_retention_apply('test', $1, '{}', '{}', 10)", [
           retention,
         ]),
-      ).rejects.toThrow(/a day at least/);
+      ).rejects.toThrow(/at least the floor/);
       await expect(
         worker.query(
           "SELECT * FROM api.worker_retention_apply('test', 'P1Y', '{INVOIC}', ARRAY[$1], 10)",
           [retention],
         ),
-      ).rejects.toThrow(/a day at least/);
+      ).rejects.toThrow(/at least the floor/);
     }
     // Nor can the worker add a file to remove: only the database plans them.
     await expect(
@@ -651,23 +651,108 @@ describe.skipIf(TEST_DATABASE_URL === "")("the retention sweep on PostgreSQL", (
     expect((await owner.query("SELECT 1 FROM pgmq.q_worker_retention")).rowCount).toBe(0);
   });
 
-  it("refuses a retention under a year in a production environment", async () => {
+  it("keeps to the floor of the environment, which only the database owner sets", async () => {
     await owner.query(
       "INSERT INTO api.environments (key, name, is_production) VALUES ('production', 'Production', true)",
     );
-    await expect(
-      worker.query(
-        "SELECT * FROM api.worker_retention_apply('production', 'P90D', '{}', '{}', 10)",
-      ),
-    ).rejects.toThrow(/a year in production/);
-    // 360 days are less than a year on the calendar, whatever an interval comparison says.
-    await expect(
-      worker.query(
-        "SELECT * FROM api.worker_retention_apply('production', 'P360D', '{}', '{}', 10)",
-      ),
-    ).rejects.toThrow(/a year in production/);
-    await worker.query(
-      "SELECT * FROM api.worker_retention_apply('production', 'P1Y', '{}', '{}', 10)",
+    const apply = (retention: string) =>
+      worker.query("SELECT * FROM api.worker_retention_apply('production', $1, '{}', '{}', 10)", [
+        retention,
+      ]);
+    // Production without a floor of the owner: 6 years, the default of the policy.
+    for (const retention of ["P90D", "P1Y", "P5Y"]) {
+      await expect(apply(retention), retention).rejects.toThrow(/at least the floor/);
+    }
+    await apply("P6Y");
+    // The owner lowers it to a year, on the calendar: 360 days stay under it.
+    await owner.query(
+      "INSERT INTO api.retention_floors (environment_id, floor) SELECT id, interval '1 year' FROM api.environments WHERE key = 'production'",
     );
+    await apply("P1Y");
+    await expect(apply("P360D")).rejects.toThrow(/at least the floor/);
+    // Neither the worker nor the api may change it.
+    await expect(
+      worker.query("UPDATE api.retention_floors SET floor = interval '1 day'"),
+    ).rejects.toThrow(/permission denied/);
+    // A policy with no default, and no type it names, has nothing to compare.
+    await worker.query(
+      "SELECT * FROM api.worker_retention_apply('production', NULL, '{}', '{}', 10)",
+    );
+
+    // The worker says once a sweep that its policy is under the floor, and removes nothing.
+    await owner.query("DELETE FROM api.retention_floors");
+    const short = loadRetentionPolicy({
+      schemaVersion: 1,
+      environments: { production: { default: "P2Y" } },
+    });
+    const said: Record<string, unknown>[] = [];
+    const handler = createRetentionSweep({
+      policy: short,
+      apply: true,
+      archive,
+      log: (entry) => said.push(entry),
+    });
+    const client = await worker.connect();
+    try {
+      await client.query("BEGIN");
+      await handler(
+        {
+          type: "retention.sweep",
+          version: 1,
+          environment: "production",
+          enqueuedAt: new Date().toISOString(),
+          payload: {},
+        },
+        client,
+      );
+      await client.query("COMMIT");
+    } finally {
+      client.release();
+    }
+    expect(said).toEqual([
+      expect.objectContaining({
+        level: "error",
+        msg: expect.stringContaining("floor"),
+        floor: "6 years",
+      }),
+    ]);
+  });
+
+  it("sets a legal hold for the api, in the name of the person who asks", async () => {
+    await owner.query(
+      "CREATE ROLE libredi_test_retention_api LOGIN PASSWORD 'test-only-password' IN ROLE libredi_api",
+    );
+    const url = new URL(database.url);
+    url.username = "libredi_test_retention_api";
+    url.password = "test-only-password";
+    const api = new pg.Pool({ connectionString: url.toString(), max: 1 });
+    try {
+      const held = await message(10);
+      const set = async (hold: boolean, id = held) =>
+        (
+          await api.query(
+            "SELECT api.set_legal_hold('test', $1, $2, 'token', 'compliance-officer') AS done",
+            [id, hold],
+          )
+        ).rows[0].done as boolean | null;
+      expect(await set(true)).toBe(true);
+      expect(await set(true)).toBe(false);
+      expect(await set(false)).toBe(true);
+      expect(await set(true, "01900000-0000-7000-8000-000000000999")).toBeNull();
+      const { rows } = await owner.query(
+        "SELECT action, actor_kind, actor FROM api.audit_log WHERE entity_type = 'message' AND entity_id = $1 ORDER BY id",
+        [held],
+      );
+      expect(rows).toEqual([
+        { action: "message.legal-hold", actor_kind: "token", actor: "compliance-officer" },
+        { action: "message.legal-hold-lifted", actor_kind: "token", actor: "compliance-officer" },
+      ]);
+      // The api may not set the column itself, only through the function.
+      await expect(
+        api.query("UPDATE api.messages SET legal_hold = true WHERE id = $1", [held]),
+      ).rejects.toThrow(/permission denied/);
+    } finally {
+      await api.end();
+    }
   });
 });
