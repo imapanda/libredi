@@ -128,7 +128,8 @@ compose exec -T postgres psql --quiet --username=libredi --dbname=libredi --set 
 -- The migrate service created the environments, test first (id 1), then production (#419).
 -- A partner belongs to one environment.
 INSERT INTO api.partners (environment_id, name) VALUES (1, 'Sample Retail');
--- Its GLN: the recipient of the despatches, and the sender of its CONTRL.
+-- Its GLN: the sender of its interchanges and of its CONTRL (the worker refuses an inbound file
+-- from anyone else), and the recipient of the despatches.
 INSERT INTO api.partner_identifiers (environment_id, partner_id, scheme, qualifier, value)
   VALUES (1, 1, 'gln', '14', '9520000000011');
 INSERT INTO api.endpoints (environment_id, partner_id, name, kind) VALUES
