@@ -216,6 +216,11 @@ tells no one, and says so at start (`no alert settings` in `docker compose logs 
   docker compose exec postgres psql -U libredi -d libredi -c "SELECT status, count(*), max(at) FROM worker.alert_sends GROUP BY status;"
   ```
 
+The console lists the incidents that wait now (found as the sweeps find them, but with the
+thresholds of the console's own alert settings, which the worker does not read yet) and their
+acknowledgements (`api.alert_acknowledgements`). Acknowledging does not
+stop the worker's alerts: it tells the team that someone is on it.
+
 The console's alert screen does not save to this file yet: the file is what the worker uses. The
 certificate and host key alerts of the connectors (#329) are in their logs and their gauge
 `libredi_connector_certificate_days_left` ([below](#a-certificate-or-a-host-key)), not in these

@@ -6,6 +6,7 @@ import {
   EnvironmentSelect,
   useStartEnvironment,
 } from "../EnvironmentSelect.tsx";
+import { WaitingIncidents } from "../features/alerts/WaitingIncidents.tsx";
 import { useI18n } from "../i18n/i18n.tsx";
 import { PageHeading } from "../PageHeading.tsx";
 import { ProblemMessage } from "../ProblemMessage.tsx";
@@ -85,6 +86,7 @@ export function AlertsPage() {
           setEnvironment(value);
         }}
       />
+      <WaitingIncidents environment={environment} />
       <p className="hint">{t("alerts.hint")}</p>
       {settings.isPending ? (
         <p role="status">{t("alerts.loading")}</p>

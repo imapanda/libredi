@@ -26,6 +26,9 @@ export function fakeApi() {
     alerts: new Map<string, Schemas["AlertSettingsView"]>(),
     /** Bodies of the PUTs of alert settings, as sent (secrets included). */
     alertUpdates: [] as Schemas["AlertSettingsUpdate"][],
+    /** The incidents the alerts list answers, by environment, and the acknowledgements asked. */
+    incidents: [] as { environment: string; item: Schemas["AlertIncident"] }[],
+    acknowledgements: [] as { environment: string; incident: string; body: unknown }[],
     /** Newest last, as the api appends them. */
     audit: [] as Schemas["AuditEntry"][],
     /** What the connection test answers, and the queries it was called with. */
@@ -233,6 +236,38 @@ export function fakeApi() {
         return json(200, { items: config.flows.filter((f) => f.environment === environment) });
       }
       if (path.endsWith("/alert-settings")) return json(200, alertsOf(environment ?? ""));
+      if (path.endsWith("/alerts")) {
+        const limit = Number(url.searchParams.get("limit") ?? "100");
+        return json(200, {
+          items: config.incidents
+            .filter((entry) => entry.environment === environment)
+            .map((entry) => entry.item)
+            .slice(0, limit),
+        });
+      }
+    }
+    const acknowledge = /^\/environments\/(\w+)\/alerts\/(\w+)\/acknowledge$/.exec(path);
+    if (acknowledge !== null && method === "POST") {
+      const [, forEnvironment = "", incident = ""] = acknowledge;
+      if (me.role === "viewer" || (forEnvironment === "production" && me.role !== "admin")) {
+        return problem(403, "Forbidden");
+      }
+      const found = config.incidents.find(
+        (entry) => entry.environment === forEnvironment && entry.item.incident === incident,
+      );
+      if (found === undefined) return problem(404, "Not Found");
+      const asked = JSON.parse(String(init?.body ?? "{}")) as { note?: string };
+      config.acknowledgements.push({ environment: forEnvironment, incident, body: asked });
+      const first = found.item.acknowledged === null;
+      found.item = {
+        ...found.item,
+        acknowledged: found.item.acknowledged ?? {
+          at: "2026-12-12T09:30:00.000Z",
+          tokenId: me.id,
+          note: asked.note ?? null,
+        },
+      };
+      return json(first ? 201 : 200, found.item);
     }
     if (path === "/environments/test/samples/library" && method === "GET") {
       if (me.role === "viewer") return problem(403, "Forbidden");

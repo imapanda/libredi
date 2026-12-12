@@ -8,6 +8,7 @@ import Fastify, {
   type RouteOptions,
 } from "fastify";
 import { z } from "zod";
+import { AlertIncidentService } from "./alerts/incidents.ts";
 import { registerAlertRoutes } from "./alerts/routes.ts";
 import { AlertSettingsService } from "./alerts/service.ts";
 import { type AuditLog, MemoryAuditLog } from "./audit/log.ts";
@@ -78,6 +79,8 @@ export interface AppOptions {
   readonly audit?: AuditLog;
   /** Alert settings; in memory by default. */
   readonly alerts?: AlertSettingsService;
+  /** The incidents the console lists and acknowledges; none, in memory, by default. */
+  readonly incidents?: AlertIncidentService;
   /** Called for each route as it is declared; the contract test lists the routes with it. */
   readonly onRoute?: (route: RouteOptions) => void;
   readonly shutdown?: ShutdownSignal;
@@ -162,6 +165,7 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
   const configuration = options.configuration ?? new ConfigurationService();
   const endpointSecrets = options.endpointSecrets ?? new EndpointSecretService({ configuration });
   const alerts = options.alerts ?? new AlertSettingsService();
+  const incidents = options.incidents ?? new AlertIncidentService(alerts);
   const audit = options.audit ?? new MemoryAuditLog();
   // The direction of a file comes from the endpoint it came through, in the configuration.
   const usage = options.usage ?? new MemoryUsageMeter();
@@ -175,7 +179,7 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
       registerUsageRoutes(scope, usage);
       registerConfigurationRoutes(scope, configuration, audit);
       registerEndpointSecretRoutes(scope, endpointSecrets, audit);
-      registerAlertRoutes(scope, alerts, audit);
+      registerAlertRoutes(scope, alerts, audit, incidents);
       registerAuditRoutes(scope, audit);
       registerSampleRoutes(scope, configuration, samples, audit);
       registerEndpointTestRoutes(
