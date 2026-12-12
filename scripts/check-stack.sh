@@ -1,0 +1,259 @@
+#!/bin/sh
+# Says whether a Libredi installation is healthy, in one command: the containers of the stack and
+# their health, PostgreSQL and the migrations, the queues (a job that waits, dead letters), the
+# messages that need a person (failed, or stuck in a step for an hour), the scheduler of the alert
+# sweeps, the alerts that fire (with compose.monitoring.yaml), and the last backup and its check.
+# Run it from anywhere; it works on the stack of the folder it belongs to, with that folder's .env
+# (its COMPOSE_FILE included). See docs/operations.md#is-my-install-healthy.
+#
+#   scripts/check-stack.sh [--quiet] [--metrics <folder>] [--backups <folder>] [--services <list>]
+#
+# --quiet    print only what needs a person, and nothing when all is well: for cron, which mails
+#            what a job prints (*/10 * * * * cd /srv/libredi && scripts/check-stack.sh --quiet).
+# --metrics  the folder the scripts write their figures to (backup.sh --metrics); default
+#            LIBREDI_METRICS_PATH of .env, or ./data/metrics, when it exists. The last backup and
+#            its last check are read there.
+# --backups  a folder of backups of scripts/backup.sh: the newest one's date is read there too.
+# --services the services to check, separated by spaces; default every service of the stack (its
+#            profiles included). For a stack that runs only some of them on purpose.
+#
+# Exits 0 when nothing needs a person, 1 otherwise, 2 on a wrong option. It changes nothing, and
+# prints counts, states and names of queues: never a document value.
+set -eu
+
+repo=$(cd "$(dirname "$0")/.." && pwd)
+quiet=""
+metrics=""
+backups=""
+only=""
+
+usage() {
+  echo "Usage: scripts/check-stack.sh [--quiet] [--metrics <folder>] [--backups <folder>] [--services <list>]" >&2
+  exit 2
+}
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --quiet) quiet=1; shift ;;
+    --metrics) [ $# -ge 2 ] || usage; metrics=$2; shift 2 ;;
+    --backups) [ $# -ge 2 ] || usage; backups=$2; shift 2 ;;
+    --services) [ $# -ge 2 ] || usage; only=$2; shift 2 ;;
+    -h | --help) usage ;;
+    *) echo "check-stack: unknown argument $1" >&2; usage ;;
+  esac
+done
+
+cd "$repo"
+problems=0
+section() { [ -n "$quiet" ] || printf '%s\n' "$*"; }
+ok() { [ -n "$quiet" ] || printf '  ok       %s\n' "$*"; }
+note() { [ -n "$quiet" ] || printf '  note     %s\n' "$*"; }
+problem() {
+  problems=$((problems + 1))
+  printf '  PROBLEM  %s\n' "$*"
+}
+# A setting of .env: the last line that sets it, without quotes.
+setting() {
+  sed -n "s/^$1=//p" .env 2>/dev/null | tail -n 1 | sed -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'\$/\\1/"
+}
+now=$(date +%s)
+# "3 h 12 min" from seconds.
+duration() {
+  if [ "$1" -ge 86400 ]; then
+    echo "$(($1 / 86400)) d $(($1 % 86400 / 3600)) h"
+  elif [ "$1" -ge 3600 ]; then
+    echo "$(($1 / 3600)) h $(($1 % 3600 / 60)) min"
+  else
+    echo "$(($1 / 60)) min"
+  fi
+}
+
+command -v docker >/dev/null 2>&1 || { echo "check-stack: docker is needed" >&2; exit 2; }
+
+# 1. The containers: each service of the stack runs and is healthy; the one-shot migrate exited 0.
+section "Services"
+services=$(docker compose config --services 2>/dev/null) || {
+  problem "docker compose cannot read the stack of $repo (its .env, COMPOSE_FILE)"
+  services=""
+}
+checked=$services
+[ -z "$only" ] || checked=$only
+# One line per container: service|state|health|exit code (health is empty without a health check).
+states=$(docker compose ps --all --format '{{.Service}}|{{.State}}|{{.Health}}|{{.ExitCode}}' 2>/dev/null || true)
+for service in $checked; do
+  line=$(printf '%s\n' "$states" | awk -F'|' -v s="$service" '$1 == s' | head -n 1)
+  replicas=$(printf '%s\n' "$states" | awk -F'|' -v s="$service" '$1 == s' | grep -c . || true)
+  state=$(printf '%s\n' "$line" | cut -d'|' -f2)
+  health=$(printf '%s\n' "$line" | cut -d'|' -f3)
+  code=$(printf '%s\n' "$line" | cut -d'|' -f4)
+  if [ "$service" = migrate ]; then
+    if [ "$state" = exited ] && [ "$code" = 0 ]; then ok "migrate: the migrations ran"; else
+      problem "migrate: ${state:-never ran}${code:+ (exit $code)}: docker compose logs migrate"
+    fi
+    continue
+  fi
+  # The replicas that are not running and healthy, and the state of the first of them.
+  unwell=$(printf '%s\n' "$states" |
+    awk -F'|' -v s="$service" '$1 == s && !($2 == "running" && ($3 == "healthy" || $3 == ""))')
+  bad=$(printf '%s\n' "$unwell" | grep -c . || true)
+  first=$(printf '%s\n' "$unwell" | head -n 1 | cut -d'|' -f2,3 | sed -e 's/|$//' -e 's/|/, /')
+  if [ "$replicas" -eq 0 ]; then
+    problem "$service: not started: docker compose up --detach --wait"
+  elif [ "$bad" -gt 0 ]; then
+    problem "$service: $bad of $replicas replicas not healthy ($first): docker compose logs $service"
+  else
+    ok "$service: $replicas running${health:+, $health}"
+  fi
+done
+
+# 2. PostgreSQL, through the stack's own container, as its superuser.
+section "Database"
+psql() {
+  docker compose exec -T postgres psql --username=libredi --dbname=libredi --set=ON_ERROR_STOP=1 \
+    --quiet --tuples-only --no-align --field-separator=' ' --command="$1" 2>/dev/null
+}
+database=""
+if docker compose exec -T postgres pg_isready --username=libredi --dbname=libredi >/dev/null 2>&1; then
+  database=1
+  migration=$(psql "SELECT coalesce(max(version)::text, 'none') FROM libredi_migrations.applied" || echo "")
+  if [ -n "$migration" ] && [ "$migration" != none ]; then
+    ok "PostgreSQL answers; latest migration $migration"
+  else
+    problem "PostgreSQL answers, but no migration was applied: docker compose logs migrate"
+  fi
+else
+  problem "PostgreSQL does not answer: docker compose logs postgres"
+fi
+
+if [ -n "$database" ]; then
+  # 3. The queues: a job that waits more than 10 minutes, and dead letters, which wait for a person.
+  section "Queues"
+  if queues=$(psql "SELECT queue_name, queue_length, coalesce(oldest_msg_age_sec, 0) FROM pgmq.metrics_all() ORDER BY queue_name"); then
+    stuck=0
+    while read -r queue length age; do
+      [ -n "$queue" ] || continue
+      case "$queue" in
+        *_dlq)
+          if [ "$length" -gt 0 ]; then
+            problem "$queue: $length dead letters wait for a person (docs/operations.md#the-dead-letter-queue)"
+            stuck=1
+          fi
+          ;;
+        *)
+          if [ "$length" -gt 0 ] && [ "$age" -gt 600 ]; then
+            problem "$queue: $length jobs, the oldest waiting for $(duration "$age"): is its consumer running?"
+            stuck=1
+          fi
+          ;;
+      esac
+    done <<EOF
+$queues
+EOF
+    [ "$stuck" = 1 ] || ok "every queue is drained, and no dead letter waits"
+  else
+    problem "cannot read the queues (pgmq.metrics_all)"
+  fi
+
+  # 4. The messages that need a person, by environment.
+  section "Messages"
+  if figures=$(psql "SELECT e.key,
+      count(m.id) FILTER (WHERE m.state = 'failed'),
+      count(m.id) FILTER (WHERE m.state IN ('received', 'parsed', 'validated', 'mapped')
+        AND m.updated_at < now() - interval '1 hour')
+    FROM api.environments e LEFT JOIN api.messages m ON m.environment_id = e.id
+    GROUP BY e.key ORDER BY e.key"); then
+    while read -r environment failed stuck; do
+      [ -n "$environment" ] || continue
+      if [ "$failed" -gt 0 ]; then
+        problem "$environment: $failed failed messages wait for a person (the console, Messages, failed)"
+      fi
+      if [ "$stuck" -gt 0 ]; then
+        problem "$environment: $stuck messages stuck in a step for more than an hour"
+      fi
+      [ "$failed" -gt 0 ] || [ "$stuck" -gt 0 ] || ok "$environment: no failed or stuck message"
+    done <<EOF
+$figures
+EOF
+    [ -n "$figures" ] || note "no environment yet"
+  else
+    problem "cannot read the messages (api.messages)"
+  fi
+
+  # 5. The scheduler of the worker, which sends the alert sweeps: a schedule long past due means
+  # that no worker runs it, and that nobody is told in the app of a failed message.
+  section "Scheduler"
+  if late=$(psql "SELECT name, round(extract(epoch FROM now() - next_run_at))::bigint FROM worker.schedules WHERE enabled AND next_run_at < now() - interval '5 minutes' ORDER BY name"); then
+    if [ -n "$late" ]; then
+      printf '%s\n' "$late" | while read -r name late_by; do
+        printf '  PROBLEM  %s\n' "schedule $name is $(duration "$late_by") late: is a worker running? docker compose logs worker"
+      done
+      problems=$((problems + $(printf '%s\n' "$late" | grep -c .)))
+    else
+      ok "every schedule runs on time (the alert sweeps among them)"
+    fi
+  else
+    problem "cannot read the schedules (worker.schedules)"
+  fi
+fi
+
+# 6. The alerts that fire, when the stack runs compose.monitoring.yaml.
+section "Alerts"
+if printf '%s\n' "$services" | grep -qx alertmanager; then
+  if firing=$(docker compose exec -T alertmanager amtool alert query --alertmanager.url=http://127.0.0.1:9093 \
+    --output=simple 2>/dev/null); then
+    firing=$(printf '%s\n' "$firing" | sed 1d | grep -v -e '^[[:space:]]*$' -e LibrediWatchdog || true)
+    if [ -n "$firing" ]; then
+      printf '%s\n' "$firing" | while read -r alert rest; do
+        printf '  PROBLEM  %s\n' "alert $alert fires since ${rest%% *}"
+      done
+      problems=$((problems + $(printf '%s\n' "$firing" | grep -c .)))
+    else
+      ok "no alert fires"
+    fi
+  else
+    problem "Alertmanager does not answer: docker compose logs alertmanager"
+  fi
+else
+  note "no compose.monitoring.yaml: nothing tells you of an outage (docs/monitoring.md)"
+fi
+
+# 7. The backups: the time the scripts wrote with --metrics, and the newest folder of --backups.
+section "Backups"
+if [ -z "$metrics" ]; then
+  metrics=$(setting LIBREDI_METRICS_PATH)
+  metrics=${metrics:-./data/metrics}
+  [ -d "$metrics" ] || metrics=""
+fi
+figure() {
+  [ -n "$metrics" ] || return 0
+  # A time in seconds, written as an integer or with decimals: never in exponent form.
+  cat "$metrics"/*.prom 2>/dev/null | sed -n "s/^$1 \([0-9][0-9]*\)\(\.[0-9]*\)\{0,1\}\$/\1/p" | head -n 1
+}
+last=$(figure libredi_backup_last_success_timestamp_seconds)
+if [ -n "$backups" ]; then
+  newest=$(find "$backups" -mindepth 2 -maxdepth 2 -name backup.txt 2>/dev/null | while read -r file; do
+    date -d "$(sed -n 's/^created: //p' "$file")" +%s 2>/dev/null || true
+  done | sort -n | tail -n 1)
+  if [ -n "$newest" ] && { [ -z "$last" ] || [ "$newest" -gt "$last" ]; }; then last=$newest; fi
+fi
+if [ -z "$last" ]; then
+  problem "no backup is known: schedule scripts/backup.sh with --metrics, or give --backups (docs/backup.md#schedule)"
+elif [ $((now - last)) -gt $((26 * 3600)) ]; then
+  problem "the last backup is $(duration $((now - last))) old (docs/backup.md)"
+else
+  ok "the last backup is $(duration $((now - last))) old"
+fi
+verified=$(figure libredi_backup_last_verified_timestamp_seconds)
+if [ -z "$verified" ]; then
+  note "no check of a backup is known (scripts/verify-backup.sh --metrics, docs/backup.md#verify)"
+elif [ $((now - verified)) -gt $((8 * 24 * 3600)) ]; then
+  problem "the last check of a backup is $(duration $((now - verified))) old: run scripts/verify-backup.sh"
+else
+  ok "a backup was restored and checked $(duration $((now - verified))) ago"
+fi
+
+if [ "$problems" -gt 0 ]; then
+  [ -n "$quiet" ] || echo
+  echo "$problems problems need a person"
+  exit 1
+fi
+[ -n "$quiet" ] || { echo; echo "OK: nothing needs a person"; }
