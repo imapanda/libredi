@@ -1,11 +1,96 @@
-# Unit tests of the alerts on storage and backups (promtool test rules, run by
-# scripts/check-observability.sh). Time starts at 0: time() is the number of seconds since then.
+# Unit tests of the alerts (promtool test rules, run by scripts/check-observability.sh). Time starts
+# at 0: time() is the number of seconds since then.
 rule_files:
   - alerts.yml
 
 evaluation_interval: 1m
 
 tests:
+  - name: failed messages and late acknowledgements alert once, whatever the number of api replicas
+    interval: 1m
+    input_series:
+      - series: 'libredi_messages_in_state{environment="production",state="failed",instance="api-1"}'
+        values: '0x5 2x30'
+      - series: 'libredi_messages_in_state{environment="production",state="failed",instance="api-2"}'
+        values: '0x5 2x30'
+      - series: 'libredi_messages_in_state{environment="test",state="failed",instance="api-1"}'
+        values: '0x35'
+      - series: 'libredi_acknowledgement_oldest_wait_seconds{environment="production",instance="api-1"}'
+        values: '86000+60x40'
+      - series: 'libredi_acknowledgement_oldest_wait_seconds{environment="test",instance="api-1"}'
+        values: '0x40'
+      - series: 'libredi_message_oldest_in_progress_seconds{environment="test",instance="api-1"}'
+        values: '3000+60x40'
+      - series: 'libredi_message_oldest_in_progress_seconds{environment="production",instance="api-1"}'
+        values: '0x40'
+      - series: 'libredi_message_figures_timestamp_seconds{instance="api-1"}'
+        values: '0+60x10 600x30'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: LibrediMessagesFailed
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: LibrediMessagesFailed
+        exp_alerts:
+          - exp_labels: { severity: warning, environment: production }
+            exp_annotations:
+              summary: "2 failed messages in production"
+              description: "Failed messages wait for a person: read their explanation in the console, fix, and replay."
+      - eval_time: 10m
+        alertname: LibrediAcknowledgementsOverdue
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: LibrediAcknowledgementsOverdue
+        exp_alerts:
+          - exp_labels: { severity: warning, environment: production }
+            exp_annotations:
+              summary: "An interchange sent in production has waited more than a day for its acknowledgement"
+              description: "A partner did not send the CONTRL of an interchange delivered to them. The console lists the messages still delivered: ask the partner, or send again."
+      - eval_time: 10m
+        alertname: LibrediMessagesStuck
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: LibrediMessagesStuck
+        exp_alerts:
+          - exp_labels: { severity: warning, environment: test }
+            exp_annotations:
+              summary: "A message of test has been in a step of processing for more than an hour"
+              description: "Nothing moves it on: LibrediServiceDown or LibrediQueueStuck say which service, and its history in the console shows the step."
+      - eval_time: 14m
+        alertname: LibrediMessageFiguresStale
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: LibrediMessageFiguresStale
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: "The api has not counted the messages for more than 10 minutes"
+              description: "The alerts on failed messages and acknowledgements are blind meanwhile. Read the logs of the api (cannot count the messages for the metrics) and its readiness."
+
+  - name: jobs that fail or are dead-lettered alert, by queue
+    interval: 1m
+    input_series:
+      - series: 'libredi_jobs_total{service="worker",queue="messages",type="message.parse",outcome="succeeded"}'
+        values: '0+10x40'
+      - series: 'libredi_jobs_total{service="worker",queue="messages",type="message.parse",outcome="retried"}'
+        values: '0+5x40'
+      - series: 'libredi_jobs_total{service="worker",queue="messages",type="message.map",outcome="dead_lettered"}'
+        values: '0x10 1x30'
+    alert_rule_test:
+      - eval_time: 35m
+        alertname: LibrediJobsFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, queue: messages }
+            exp_annotations:
+              summary: "More than 10 % of the jobs of messages fail"
+              description: "Read the logs of the worker: each failed job is logged with its message id."
+      - eval_time: 15m
+        alertname: LibrediJobsDeadLettered
+        exp_alerts:
+          - exp_labels: { severity: warning, queue: messages, type: message.map }
+            exp_annotations:
+              summary: "Jobs of type message.map in messages failed on their last attempt"
+              description: "They will not be retried: read the logs of the worker, fix the cause, and replay the messages."
   - name: a service with no replica left is down, and the watchdog always fires
     interval: 1m
     input_series:
