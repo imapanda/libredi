@@ -539,6 +539,31 @@ describe("configuration screens", () => {
     expect(api.config.endpoints).toHaveLength(1);
   });
 
+  it("closes the new-endpoint form when the environment changes (#586)", async () => {
+    const api = fakeApi();
+    api.config.partners.push({
+      id: "7",
+      environment: "test",
+      name: "Retailer (test)",
+      active: true,
+      identifiers: [],
+      createdAt: "2026-11-01T10:00:00.000Z",
+      updatedAt: "2026-11-01T10:00:00.000Z",
+    });
+    renderApp(api, "/endpoints");
+    const user = await signIn(api.add("root", "admin"));
+    await user.selectOptions(await screen.findByLabelText("Environment"), "test");
+    await user.click(await screen.findByRole("button", { name: "New endpoint" }));
+    await user.type(screen.getByLabelText("Name"), "retailer sftp");
+    await user.selectOptions(await screen.findByLabelText("Partner"), "Retailer (test)");
+    // Partners are per environment: the form begun in test does not follow into production.
+    await user.selectOptions(screen.getByLabelText("Environment"), "production");
+    expect(screen.queryByLabelText("Name")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "New endpoint" }));
+    expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe("");
+    expect(api.calls.filter((call) => call.startsWith("POST"))).toEqual([]);
+  });
+
   it("creates a flow in test, and shows why a promotion is refused", async () => {
     const api = fakeApi();
     api.config.partners.push({

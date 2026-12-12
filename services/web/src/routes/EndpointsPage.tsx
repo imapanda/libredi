@@ -67,6 +67,9 @@ export function EndpointsPage() {
         onChange={(value) => {
           setTesting(undefined);
           setSealing(undefined);
+          // Partners and endpoints are per environment (#586): a form begun in one never creates
+          // in the other, with a partner the new environment does not have.
+          setCreating(false);
           setEnvironment(value);
         }}
       />
@@ -77,7 +80,11 @@ export function EndpointsPage() {
         </button>
       )}
       {admin && creating && (
-        <EndpointForm environment={environment} onDone={() => setCreating(false)} />
+        <EndpointForm
+          key={environment}
+          environment={environment}
+          onDone={() => setCreating(false)}
+        />
       )}
       {endpoints.isPending ? (
         <p role="status">{t("endpoints.loading")}</p>
