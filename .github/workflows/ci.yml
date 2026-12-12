@@ -328,11 +328,15 @@ jobs:
               - '.nvmrc'
               - 'packages/edifact/**'
               - 'scripts/bench-gate.sh'
-            # The Prometheus files of the health dashboards, checked with promtool.
+            # The Prometheus and Alertmanager files of the health dashboards and compose.monitoring.yaml,
+            # checked with promtool, amtool and docker compose.
             observability:
               - '.github/workflows/ci.yml'
               - 'infra/observability/**'
               - 'scripts/check-observability.sh'
+              - 'compose.yaml'
+              - 'compose.monitoring.yaml'
+              - 'scripts/init-env.sh'
             compose:
               - *ts-shared
               - '.env.example'
@@ -734,9 +738,10 @@ jobs:
           PROXY_IMAGE: libredi/proxy:scan
 
   # The alert rules and the scrape configuration of infra/observability, with promtool at a pinned
-  # version: no Prometheus is started. See docs/health-dashboards.md.
+  # version, the example configuration of Alertmanager with amtool, and compose.monitoring.yaml with
+  # compose.yaml: nothing is started. See docs/health-dashboards.md and docs/monitoring.md.
   observability:
-    name: Observability (promtool)
+    name: Observability (promtool, amtool, compose)
     needs: changes
     if: needs.changes.outputs.observability == 'true'
     runs-on: ubuntu-latest
@@ -748,6 +753,11 @@ jobs:
         with:
           persist-credentials: false
       - run: scripts/check-observability.sh
+      # The overlay with compose.yaml, on the .env and folders that scripts/init-env.sh prepares.
+      - name: Check compose.monitoring.yaml
+        run: |
+          scripts/init-env.sh
+          docker compose -f compose.yaml -f compose.monitoring.yaml config --quiet
 
   ci-result:
     name: CI result
