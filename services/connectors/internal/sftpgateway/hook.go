@@ -19,6 +19,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -59,8 +60,15 @@ type Intake interface {
 // ErrRejected marks an upload the intake refuses for good (bad request, unknown partner).
 var ErrRejected = errors.New("sftpgateway: upload rejected")
 
+// ErrUnnamedUser is an upload of an SFTPGo user sftpGateway.endpoints does not name, refused
+// (it wraps ErrRejected): its file stays in its in/, which the sweeper does not look at, until
+// the user is named.
+var ErrUnnamedUser = fmt.Errorf("%w: the SFTPGo user has no endpoint in sftpGateway.endpoints", ErrRejected)
+
 // Hook is the http.Handler SFTPGo's upload action calls.
 type Hook struct {
+	// Refused, when set, is told of each upload the intake refuses for good, with its user.
+	Refused func(user string, err error)
 	Intake  Intake
 	Archive archive.Archive // the shared archive the api reads
 	// Username and Password are the HTTP basic credentials of SFTPGo's HTTP action
@@ -138,6 +146,9 @@ func (h *Hook) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	id, err := h.Intake.Receive(r.Context(), u)
 	switch {
 	case errors.Is(err, ErrRejected):
+		if h.Refused != nil {
+			h.Refused(u.User, err)
+		}
 		problem(w, http.StatusUnprocessableEntity)
 		return
 	case err != nil:

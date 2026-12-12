@@ -741,17 +741,19 @@ export class PgEndpointDirectory implements EndpointDirectory {
   async endpoint(
     environment: string,
     endpointId: string,
-  ): Promise<{ id: string; partnerId: string | null } | undefined> {
+  ): Promise<{ id: string; partnerId: string | null; kind: string } | undefined> {
     const [row] = (
-      await this.#pool.query<{ id: string; partner_id: string | null }>(
-        `SELECT en.id::text AS id, en.partner_id::text AS partner_id
+      await this.#pool.query<{ id: string; partner_id: string | null; kind: string }>(
+        `SELECT en.id::text AS id, en.partner_id::text AS partner_id, en.kind
           FROM api.endpoints en JOIN api.environments e ON e.id = en.environment_id
           WHERE e.key = $1 AND (en.name = $2 OR en.id::text = $2) AND en.enabled
           ORDER BY en.name = $2 DESC LIMIT 1`,
         [environment, endpointId],
       )
     ).rows;
-    return row === undefined ? undefined : { id: row.id, partnerId: row.partner_id };
+    return row === undefined
+      ? undefined
+      : { id: row.id, partnerId: row.partner_id, kind: row.kind };
   }
 }
 
