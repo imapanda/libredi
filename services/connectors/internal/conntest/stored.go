@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -144,25 +146,172 @@ func webhookDestination(raw string) (Destination, bool) {
 func DestinationsFrom(cfg *service.Config) map[string]Destination {
 	out := map[string]Destination{}
 	for _, e := range cfg.Endpoints {
-		if e.ID == "" {
-			continue
-		}
-		switch {
-		case e.SFTP != nil:
-			out[e.ID] = sftpDestination(*e.SFTP)
-		case e.FTP != nil:
-			out[e.ID] = ftpDestination(*e.FTP)
-		case e.IMAP != nil:
-			out[e.ID] = imapDestination(e.IMAP.Server)
-		case e.SMTP != nil:
-			out[e.ID] = smtpDestination(e.SMTP.Server)
-		case e.Webhook != nil:
-			if d, ok := webhookDestination(e.Webhook.URL); ok {
-				out[e.ID] = d
-			}
+		if d, ok := destinationOf(e); ok && e.ID != "" {
+			out[e.ID] = d
 		}
 	}
 	return out
+}
+
+// destinationOf is where, and how, the configuration has an endpoint connect; false for an
+// endpoint that connects nowhere (a drop folder).
+func destinationOf(e service.Endpoint) (Destination, bool) {
+	switch {
+	case e.SFTP != nil:
+		return sftpDestination(*e.SFTP), true
+	case e.FTP != nil:
+		return ftpDestination(*e.FTP), true
+	case e.IMAP != nil:
+		return imapDestination(e.IMAP.Server), true
+	case e.SMTP != nil:
+		return smtpDestination(e.SMTP.Server), true
+	case e.Webhook != nil:
+		return webhookDestination(e.Webhook.URL)
+	}
+	return Destination{}, false
+}
+
+// Pin is where a secret of an endpoint of the configuration may be used by a connection test:
+// for a test of that endpoint (its id, the api's), connecting where, and as, it does.
+type Pin struct {
+	ID   string
+	Dest Destination
+}
+
+// Pins are the secrets the configuration names, by environment variable and by file (as the
+// configuration writes it), each with the endpoints that use it, and the drop folders of its
+// endpoints. The configuration holds the endpoints of every environment, and an endpoint's id
+// belongs to one: a test of an endpoint uses that endpoint's secrets and folder only, never
+// those of another endpoint, of its environment or another. The secrets of the service itself
+// (its intake token, its database, the SFTP gateway's) are pinned to nothing.
+type Pins struct {
+	Envs  map[string][]Pin
+	Files map[string][]Pin
+	// Dirs are the drop folders, for a test of their endpoint (Dest is not compared).
+	Dirs map[string][]Pin
+}
+
+// PinsFrom gives the pins of the configuration. An endpoint without an id, or that connects
+// nowhere, pins its secrets to nothing: no test may use them.
+func PinsFrom(cfg *service.Config) Pins {
+	pins := Pins{Envs: map[string][]Pin{}, Files: map[string][]Pin{}, Dirs: map[string][]Pin{}}
+	for _, e := range cfg.Endpoints {
+		d, ok := destinationOf(e)
+		pin := Pin{ID: e.ID, Dest: d}
+		if !ok {
+			pin = Pin{}
+		}
+		for _, name := range secret.EnvNames(e) {
+			pins.Envs[name] = append(pins.Envs[name], pin)
+		}
+		for _, file := range secret.FileNames(e) {
+			pins.Files[file] = append(pins.Files[file], pin)
+		}
+		if e.Folder != nil && e.Folder.Dir != "" {
+			pins.Dirs[e.Folder.Dir] = append(pins.Dirs[e.Folder.Dir], Pin{ID: e.ID})
+		}
+	}
+	// The other secrets of the configuration are the service's: no test may use them.
+	for _, name := range secret.EnvNames(cfg) {
+		if _, named := pins.Envs[name]; !named {
+			pins.Envs[name] = []Pin{{}}
+		}
+	}
+	for _, file := range secret.FileNames(cfg) {
+		if _, named := pins.Files[file]; !named {
+			pins.Files[file] = []Pin{{}}
+		}
+	}
+	return pins
+}
+
+// RefuseFile pins a secret file of the service, such as the file of its service secret, to
+// nothing: no test may read it.
+func (t *Tester) RefuseFile(file string) {
+	if file == "" {
+		return
+	}
+	if t.Pins.Files == nil {
+		t.Pins.Files = map[string][]Pin{}
+	}
+	t.Pins.Files[file] = append(t.Pins.Files[file], Pin{})
+}
+
+// pinsOf are the pins of the file or folder a test reads (resolved: its links followed),
+// whatever name the test or the configuration gives it: another spelling, a link, a hard link
+// or a mount of the same file is the same file. Compared when the test runs, so that a file
+// mounted after the start-up, or a link changed since, is known too. False when the
+// configuration does not name it.
+func pinsOf(m map[string][]Pin, resolved string) ([]Pin, bool) {
+	var pins []Pin
+	named := false
+	for file, those := range m {
+		if sameFile(file, resolved) {
+			pins, named = append(pins, those...), true
+		}
+	}
+	return pins, named
+}
+
+// ownedBy reports whether one of the pins is the endpoint endpointID's.
+func ownedBy(pins []Pin, endpointID string) bool {
+	if !endpointIDPattern.MatchString(endpointID) {
+		return false
+	}
+	for _, p := range pins {
+		if p.ID == endpointID {
+			return true
+		}
+	}
+	return false
+}
+
+// sameFile reports whether the file of the configuration and the resolved file of a test are
+// one: by name, once both are absolute with their links resolved, or by identity (os.SameFile).
+func sameFile(configured, resolved string) bool {
+	path, err := filepath.Abs(configured)
+	if err != nil {
+		return false
+	}
+	if path == resolved {
+		return true
+	}
+	if real, err := filepath.EvalSymlinks(path); err == nil && real == resolved {
+		return true
+	}
+	a, errA := os.Stat(path)
+	b, errB := os.Stat(resolved)
+	return errA == nil && errB == nil && os.SameFile(a, b)
+}
+
+// allows reports whether a test of the endpoint endpointID that connects to dest may use a
+// secret pinned to pins.
+func allows(pins []Pin, endpointID string, dest Destination) bool {
+	if !endpointIDPattern.MatchString(endpointID) {
+		return false
+	}
+	for _, p := range pins {
+		if p.ID == endpointID && p.Dest.same(dest) {
+			return true
+		}
+	}
+	return false
+}
+
+// Configure sets, from the connectors' configuration, the secrets, files and folders a test may
+// read: those of the endpoints for a test of their own endpoint only (Pins), and the prefixes
+// and folders of connectionTest for the others. The stored secrets (Opener, Endpoints) are set
+// apart, with the store.
+func (t *Tester) Configure(cfg *service.Config) {
+	refused := t.Pins.Files
+	t.Pins = PinsFrom(cfg)
+	for file, pins := range refused {
+		t.Pins.Files[file] = append(t.Pins.Files[file], pins...)
+	}
+	if cfg.ConnectionTest != nil {
+		t.AllowedDirs = cfg.ConnectionTest.AllowedDirs
+		t.AllowedEnvPrefixes = cfg.ConnectionTest.AllowedEnvPrefixes
+	}
 }
 
 var endpointIDPattern = regexp.MustCompile(`^[1-9][0-9]{0,18}$`)

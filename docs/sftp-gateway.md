@@ -170,6 +170,10 @@ comes first ([architecture](architecture.md), "Archive first"):
    creating a second one: an upload produces one message, even with retries. The sweeper of
    the connectors sends again the files left in `in/` ([below](#files-left-in-in)).
 
+The hook writes the uploaded file to the archive as it reads it, never holding it whole, and
+handles 8 uploads at once; the others wait for their turn as long as SFTPGo waits for them. A file
+over 50 MiB is refused (413) as soon as it passes the limit, and the archive keeps nothing of it.
+
 The hook may take up to 75 seconds to read the upload and answer, more than the 60 seconds
 SFTPGo waits: a slow api makes SFTPGo count a failure, and the sweeper finds the file, rather
 than the connectors losing an answer SFTPGo was still waiting for.
@@ -190,8 +194,13 @@ the sweeper did by `outcome`: `recorded`, `rejected`, or `failed` (left for the 
 
 - A sweep takes at most 100 files per user; the next one takes the others.
 - A file whose download is not the size listed is still being written, and is left.
-- A file that fails three sweeps in a row (for example one recorded that cannot be moved) is
-  left alone until the connectors restart, with a last `error` line: a person must look.
+- A file recorded (or refused for good) that cannot be moved out of `in/` after three sweeps is
+  left alone until the connectors restart, with a last `error` line: a person must look. Any
+  other failure (the intake, the archive or SFTPGo unavailable) leaves the file for the next
+  sweep, however many times (#510): after an outage of the api, the files are recorded.
+- When the intake is unavailable, or asks to wait (429: the partner's quota), the sweep of that
+  user stops at the file; after a 429, its files are not downloaded again before the time the
+  intake gave (a minute when it gave none, a day at most).
 - A long name is shortened in `in/.processed/` (its beginning and a hash), so that the move
   fits in 255 bytes. Names with control characters are not swept.
 

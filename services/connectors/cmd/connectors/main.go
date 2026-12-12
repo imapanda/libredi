@@ -128,6 +128,8 @@ func run(args []string, getenv func(string) string, stdout io.Writer) int {
 	egress.SetDefault(egress.Policy{})
 	mux := http.NewServeMux()
 	tester := &conntest.Tester{Getenv: getenv}
+	// The file of the service secret is never a secret of a test.
+	tester.RefuseFile(getenv("CONNECTORS_API_SECRET_FILE"))
 	mux.Handle("/v1/endpoints/test", &conntest.Handler{Tester: tester, Secret: serviceSecret, Log: logger})
 
 	var svc *service.Service
@@ -138,10 +140,9 @@ func run(args []string, getenv func(string) string, stdout io.Writer) int {
 			logger.Error("invalid configuration", "error", err)
 			return 2
 		}
-		// Every outbound connection of the endpoints goes through the destination guard:
-		// no loopback, private, link-local or metadata address unless the configuration
-		// allows it (validated by Load).
-		tester.AllowedEnvs = cfg.EndpointEnvs()
+		// The endpoints' variables and files, each for a test of its own endpoints only, and
+		// the prefixes and folders of connectionTest.
+		tester.Configure(cfg)
 		// The endpoints' sealed secrets: opened at start-up, and by the connection test for
 		// the endpoints the configuration names, and only for their own destination.
 		store, closeStore, err := service.NewSecretStore(ctx, cfg, getenv)
@@ -156,10 +157,9 @@ func run(args []string, getenv func(string) string, stdout io.Writer) int {
 			tester.Opener, tester.Endpoints = store, conntest.DestinationsFrom(cfg)
 			opts.Secrets = store
 		}
-		if cfg.ConnectionTest != nil {
-			tester.AllowedDirs = cfg.ConnectionTest.AllowedDirs
-			tester.AllowedEnvPrefixes = cfg.ConnectionTest.AllowedEnvPrefixes
-		}
+		// Every outbound connection of the endpoints goes through the destination guard:
+		// no loopback, private, link-local or metadata address unless the configuration
+		// allows it (validated by Load).
 		policy, _ := cfg.EgressPolicy()
 		egress.SetDefault(policy)
 		if svc, err = service.New(ctx, cfg, getenv, logger, opts); err != nil {
