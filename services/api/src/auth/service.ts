@@ -63,9 +63,12 @@ export class TokenNotRotatable extends Error {
 export const MAX_GRACE_HOURS = 168;
 
 /**
- * An explicit revocation is dated this much before the request: a replica whose clock is behind
- * refuses the token at once all the same. Only a rotation's grace period counts on the clocks
- * (keep them in time with NTP).
+ * An explicit revocation is dated this much before the request, but never before the token's
+ * creation (the repositories clamp it, as the database requires): a replica whose clock is behind
+ * refuses the token at once all the same. A token younger than the margin is revoked from its
+ * creation, so a replica whose clock is behind the creator's may accept it until its own clock
+ * passes that moment. Only a rotation's grace period counts on the clocks otherwise (keep them in
+ * time with NTP).
  */
 export const REVOCATION_MARGIN_MS = 5 * 60 * 1000;
 

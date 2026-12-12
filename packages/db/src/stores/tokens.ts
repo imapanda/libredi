@@ -89,7 +89,9 @@ export class PgTokenRepository {
   async revoke(id: string, at: Date): Promise<TokenRecord | undefined> {
     const [row] = (
       await this.#client.query<Row>(
-        "UPDATE api.tokens SET revoked_at = least(revoked_at, $2) WHERE id = $1 RETURNING *",
+        // Never before its creation (the CHECK of migration 0009): a token revoked within the
+        // margin of the api is revoked from the moment it was created.
+        "UPDATE api.tokens SET revoked_at = least(revoked_at, greatest($2::timestamptz, created_at)) WHERE id = $1 RETURNING *",
         [id, at],
       )
     ).rows;
