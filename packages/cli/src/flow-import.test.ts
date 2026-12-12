@@ -1,3 +1,6 @@
+import { appendFile, cp, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ApiError, type LibrediApi } from "@libredi/api-client";
 import { describe, expect, it } from "vitest";
@@ -109,6 +112,34 @@ describe("a flow file as the api stores it", () => {
     });
     expect(flow.mappings.map((m) => m.name)).toHaveLength(2);
     expect(flow.mappings[0]?.document).toHaveProperty("fields");
+  });
+});
+
+describe("the expected parties of a flow file", () => {
+  it("go into the settings of the flow, by environment, once the file is checked", async () => {
+    const folder = await mkdtemp(join(tmpdir(), "libredi-parties-"));
+    try {
+      await cp(
+        fileURLToPath(new URL("../../../examples/flows/orders-to-csv/", import.meta.url)),
+        folder,
+        {
+          recursive: true,
+        },
+      );
+      await appendFile(
+        join(folder, "flow.yaml"),
+        "parties:\n  test:\n    - { function: BY, identifiers: ['9520000000011'], agency: '9' }\n",
+      );
+      const flow = await readFlowImport(join(folder, "flow.yaml"));
+      expect(flow.settings["parties"]).toEqual({
+        test: [{ function: "BY", identifiers: ["9520000000011"], agency: "9" }],
+      });
+      // A list the contract does not allow is refused with the file.
+      await appendFile(join(folder, "flow.yaml"), "  production: []\n");
+      await expect(readFlowImport(join(folder, "flow.yaml"))).rejects.toThrow(/parties/);
+    } finally {
+      await rm(folder, { recursive: true, force: true });
+    }
   });
 });
 

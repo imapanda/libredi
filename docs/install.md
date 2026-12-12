@@ -380,11 +380,14 @@ LIBREDI_API_TOKEN="$(cat ~/libredi-admin-token)" pnpm --filter @libredi/cli libr
 
 `~/libredi-admin-token` is a copy of `first-admin-token`, readable by you only. A flow changed
 later is imported again: a new version of each changed mapping, which the worker runs from the
-next message, without a restart. Last, put the [registries](#the-edifact-registry) of your
-EDIFACT directories in `config/registries/`, and restart the worker, which reads them when it
-starts. The registries are built with the command line too (`libredi registry build --out
-<folder>`): copy the `.json` files it writes into `config/registries/`, then
-`docker compose restart worker`.
+next message, without a restart. A mapping alone can also be sent from the machine itself, with
+`curl` and no Node.js: its YAML file as a new version (`content-type: application/yaml`,
+[partner onboarding](partner-onboarding.md), step 7).
+
+Last, put the [registries](#the-edifact-registry) of your EDIFACT directories in
+`config/registries/`, and restart the worker, which reads them when it starts. The registries are
+built with the command line too (`libredi registry build --out <folder>`): copy the `.json` files
+it writes into `config/registries/`, then `docker compose restart worker`.
 
 **7. A test file.** The partner, or you with its private key (`retail` below), creates `in/` and
 uploads a file into it; the first connection asks to accept the host key, to compare with the
@@ -555,7 +558,7 @@ To run it from a clone instead, for development: `scripts/init-env.sh`, then
 
 ## Command line
 
-Requirements: Git, [Node.js 26.13.1](https://nodejs.org/) and pnpm 12.15.0
+Requirements: Git, [Node.js 26.14.0](https://nodejs.org/) and pnpm 12.15.0
 (`npm install --global pnpm@12.15.0`), on Linux, macOS or Windows. The versions are pinned:
 pnpm refuses another major version of Node.js.
 
