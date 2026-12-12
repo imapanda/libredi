@@ -78,6 +78,9 @@ func (t *Tester) sftp(r *run, req Request) error {
 	if err := s.Validate(); err != nil {
 		return fmt.Errorf("%w: %v", ErrBadRequest, err)
 	}
+	if ok, err := t.openStored(r, req, &s, sftpDestination(s.SFTPConfig)); err != nil || !ok {
+		return err
+	}
 	checked, err := t.sftpConfig(s.SFTPConfig)
 	if err != nil {
 		return err
@@ -87,10 +90,7 @@ func (t *Tester) sftp(r *run, req Request) error {
 		r.secretStep(err)
 		return nil
 	}
-	port := s.Port
-	if port == 0 {
-		port = 22
-	}
+	port := sftpPort(s.Port)
 	conn := r.network(s.Host, port)
 	if conn == nil {
 		return nil
@@ -192,6 +192,9 @@ func (t *Tester) ftp(r *run, req Request) error {
 	if err := s.Validate(); err != nil {
 		return fmt.Errorf("%w: %v", ErrBadRequest, err)
 	}
+	if ok, err := t.openStored(r, req, &s, ftpDestination(s.FTPConfig)); err != nil || !ok {
+		return err
+	}
 	cfg, err := t.ftpConfig(s.FTPConfig)
 	if err != nil {
 		return err
@@ -204,13 +207,7 @@ func (t *Tester) ftp(r *run, req Request) error {
 		r.secretStep(err)
 		return nil
 	}
-	port := s.Port
-	if port == 0 {
-		port = 21
-		if s.TLS == remote.FTPImplicitTLS {
-			port = 990
-		}
-	}
+	port := ftpPort(s.Port, s.TLS)
 	conn := r.network(s.Host, port)
 	if conn == nil {
 		return nil
@@ -319,6 +316,9 @@ func (t *Tester) mailbox(r *run, req Request) error {
 	if s.Host == "" || s.User == "" || s.Password.Validate() != nil {
 		return fmt.Errorf("%w: mailbox needs host, user and password", ErrBadRequest)
 	}
+	if ok, err := t.openStored(r, req, &s, imapDestination(s.Server)); err != nil || !ok {
+		return err
+	}
 	ref, err := t.allowRef(s.Password)
 	if err != nil {
 		return err
@@ -332,10 +332,7 @@ func (t *Tester) mailbox(r *run, req Request) error {
 		r.secretStep(err)
 		return nil
 	}
-	port := s.Port
-	if port == 0 {
-		port = map[string]int{"": 993, email.TLSImplicit: 993, email.TLSStartTLS: 143, email.TLSNone: 143}[s.TLS]
-	}
+	port := imapPort(s.Port, s.TLS)
 	addr := net.JoinHostPort(s.Host, strconv.Itoa(port))
 	conn := r.network(s.Host, port)
 	if conn == nil {

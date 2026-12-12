@@ -4,6 +4,7 @@ import { PgTokenRepository } from "@libredi/db";
 import pg from "pg";
 import type { StoredToken, TokenRepository } from "../auth/repository.ts";
 import type { ConfigurationRepository } from "../configuration/repository.ts";
+import type { EndpointSecretRepository } from "../configuration/secrets.ts";
 import type {
   DuplicateCheck,
   DuplicateIntake,
@@ -30,6 +31,7 @@ import {
   type StoredOutput,
 } from "../messages/repository.ts";
 import { PgConfigurationRepository, wroteRow } from "./configuration.ts";
+import { PgEndpointSecretRepository } from "./endpoint-secrets.ts";
 
 /*
  * The api's ports on PostgreSQL (the schema of packages/db) and on the shared archive folder,
@@ -762,6 +764,7 @@ export interface PostgresStorage {
   readonly endpoints: EndpointDirectory;
   readonly unitOfWork: IntakeUnitOfWork;
   readonly configuration: ConfigurationRepository;
+  readonly endpointSecrets: EndpointSecretRepository;
   close(): Promise<void>;
 }
 
@@ -810,6 +813,7 @@ export async function postgresStorage(
     endpoints: new PgEndpointDirectory(pool),
     unitOfWork: new PgIntakeUnitOfWork(pool),
     configuration: new PgConfigurationRepository(pool),
+    endpointSecrets: new PgEndpointSecretRepository(pool),
     archive: await FilesystemArchive.open(archiveDir),
     close: () => pool.end(),
   };
