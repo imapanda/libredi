@@ -304,6 +304,9 @@ services:
       SFTPGO_DATA_PROVIDER__SSLMODE: "0" # internal network only
       SFTPGO_DATA_PROVIDER__CREATE_DEFAULT_ADMIN: "false"
       SFTPGO_HTTPD__BINDINGS__0__ENABLE_WEB_CLIENT: "false"
+      # SFTPGo logs at debug by default, every connection opened and closed (#454). Set debug in an
+      # override file while you diagnose a partner's connection.
+      SFTPGO_LOG_LEVEL: info
     volumes:
       # Host keys, generated on first start: partners pin them, so they must survive restarts.
       - sftpgo-keys:/var/lib/sftpgo
