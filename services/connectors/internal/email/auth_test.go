@@ -227,34 +227,36 @@ func TestIMAPMovesEveryMessageOverItsLimitInOnePoll(t *testing.T) {
 	}
 }
 
-// A cut message whose move fails stays to be moved: it is not read again, nor reported again.
+// A message whose reading was cut (a server that sent more than it said, which the test server
+// cannot do: the cut is set by hand) is moved to the error mailbox without being read again;
+// while the move fails, it stays to be moved.
 func TestIMAPKeepsACutMessageUntilItIsMoved(t *testing.T) {
-	cfg, user := startIMAP(t, signedMessage(t, "orders@partner.test", "1@partner.test", nil, strings.Repeat("x", 4096)))
+	cfg, user := startIMAP(t, signedMessage(t, "orders@partner.test", "1@partner.test", nil, "UNH+1+ORDERS'"))
 	cfg.ErrorMailbox = "Errors" // not created yet: the move fails
 	p, err := NewPoller("mailbox-1", cfg, env)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var reported int
-	p.Archive, p.Leases, p.Owner = archive.Limit(&archive.Memory{}, 1024), &lease.Memory{}, "r1"
-	p.TooLarge = func(string, int64) { reported++ }
-	p.Deliver = func(context.Context, Received) error { t.Error("delivered"); return nil }
+	var delivered int
+	p.Archive, p.Leases, p.Owner = &archive.Memory{}, &lease.Memory{}, "r1"
+	p.Deliver = func(context.Context, Received) error { delivered++; return errors.New("intake down") }
+	if _, err := p.PollOnce(t.Context()); err == nil || delivered != 1 {
+		t.Fatalf("first poll: %v, %d delivered; want the message left", err, delivered)
+	}
+	p.cut = []imap.UID{1} // its next reading was cut
 	for poll := range 2 {
-		if _, err := p.PollOnce(t.Context()); err == nil {
-			t.Fatalf("poll %d: the move to a missing mailbox did not fail", poll)
-		}
-		if reported != 1 || len(p.cut) != 1 {
-			t.Fatalf("poll %d: reported %d times, %v to move", poll, reported, p.cut)
+		if _, err := p.PollOnce(t.Context()); err == nil || len(p.cut) != 1 || delivered != 1 {
+			t.Fatalf("poll %d: %v, %v to move, %d delivered; want the move failed, nothing read", poll, err, p.cut, delivered)
 		}
 	}
 	if err := user.Create("Errors", nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.PollOnce(t.Context()); err != nil || len(p.cut) != 0 {
+	if _, err := p.PollOnce(t.Context()); err != nil || len(p.cut) != 0 || delivered != 1 {
 		t.Fatalf("once the mailbox exists: %v, %v to move", err, p.cut)
 	}
 	st, err := user.Status("Errors", &imap.StatusOptions{NumMessages: true})
-	if err != nil || *st.NumMessages != 1 || reported != 1 {
-		t.Fatalf("Errors holds %v (%v), reported %d", st, err, reported)
+	if err != nil || *st.NumMessages != 1 {
+		t.Fatalf("Errors holds %v (%v)", st, err)
 	}
 }

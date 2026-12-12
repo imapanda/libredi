@@ -227,7 +227,11 @@ func (s *Sender) submit(ctx context.Context, to []string, msg []byte) error {
 	if err := client.SendMail(from.Address, addresses(to), bytes.NewReader(msg)); err != nil {
 		return err
 	}
-	return client.Quit()
+	// The server accepted the mail when it answered the end of DATA. An error from now on (a
+	// connection reset or closed by the relay, a TLS close error) must not send it again: QUIT
+	// is a courtesy.
+	_ = client.Quit()
+	return nil
 }
 
 func addresses(list []string) []string {

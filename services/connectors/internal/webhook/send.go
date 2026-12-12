@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/imapanda/libredi/services/connectors/internal/config"
 	"github.com/imapanda/libredi/services/connectors/internal/egress"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 	"github.com/imapanda/libredi/services/connectors/internal/secret"
@@ -22,10 +23,10 @@ import (
 
 // Config describes an outbound webhook.
 type Config struct {
-	URL       string        `json:"url"`
-	Secret    secret.Ref    `json:"secret"`
-	AllowHTTP bool          `json:"allowHttp,omitempty"` // plain http, for a receiver on a private network
-	Timeout   time.Duration `json:"timeout,omitempty"`   // per attempt, 30 s when zero
+	URL       string          `json:"url"`
+	Secret    secret.Ref      `json:"secret"`
+	AllowHTTP bool            `json:"allowHttp,omitempty"` // plain http, for a receiver on a private network
+	Timeout   config.Duration `json:"timeout,omitempty"`   // per attempt, 30 s when zero
 }
 
 // Validate checks the configuration without reading the secret.
@@ -61,7 +62,7 @@ func NewSender(c Config, getenv func(string) string, client *http.Client) (*Send
 	if err != nil {
 		return nil, err
 	}
-	timeout := c.Timeout
+	timeout := time.Duration(c.Timeout)
 	if timeout == 0 {
 		timeout = 30 * time.Second
 	}
