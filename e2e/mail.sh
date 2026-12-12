@@ -72,6 +72,7 @@ SQL
     config.egress = { allow: [...(config.egress?.allow ?? []), ...mail.egress.allow] };
     writeFileSync(file, JSON.stringify(config, null, 2));
   "
+  compose pull --quiet mail
   compose up --detach mail webhook-sink
 }
 
@@ -81,24 +82,32 @@ mail_check() {
   echo "The partner mails a fictitious ORDERS that asks for an acknowledgement..."
   # The reference order with UNB 0031 = 1: acknowledgement requested.
   sed "/^UNB+/s/'\$/++++1'/" examples/flows/orders-to-csv/fixtures/po-0100.edi >"$work/mail/order.edi"
-  {
-    printf 'Authentication-Results: mail.e2e.test; dmarc=pass header.from=retail.test\r\n'
-    printf 'From: Sample Mail Retail <orders@retail.test>\r\nTo: edi@libredi.test\r\n'
-    printf 'Subject: Order PO-0100\r\nMessage-ID: <po-0100.%s@retail.test>\r\n' "$(random)"
-    printf 'MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary="e2e"\r\n\r\n'
-    printf -- '--e2e\r\nContent-Type: text/plain; charset=us-ascii\r\n\r\nOur order, attached.\r\n'
-    printf -- '--e2e\r\nContent-Type: application/EDIFACT\r\n'
-    printf 'Content-Disposition: attachment; filename="po-0100.edi"\r\n'
-    printf 'Content-Transfer-Encoding: base64\r\n\r\n'
-    base64 -w 76 "$work/mail/order.edi" | sed 's/$/\r/'
-    printf -- '--e2e--\r\n'
-  } >"$work/mail/order.eml"
-  tries=0
-  until curl --silent --show-error --url "smtp://127.0.0.1:$E2E_SMTP_PORT" \
-    --mail-from orders@retail.test --mail-rcpt edi@libredi.test --upload-file "$work/mail/order.eml"; do
-    tries=$((tries + 1))
-    [ "$tries" -lt 60 ] || { echo "The mail server did not take the order" >&2; exit 1; }
-    sleep 1
+  # order_mail <file> <trace header or empty>: the order as the partner's mail server delivers it.
+  order_mail() {
+    {
+      [ -z "$2" ] || printf '%s\r\n' "$2"
+      printf 'From: Sample Mail Retail <orders@retail.test>\r\nTo: edi@libredi.test\r\n'
+      printf 'Subject: Order PO-0100\r\nMessage-ID: <po-0100.%s@retail.test>\r\n' "$(random)"
+      printf 'MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary="e2e"\r\n\r\n'
+      printf -- '--e2e\r\nContent-Type: text/plain; charset=us-ascii\r\n\r\nOur order, attached.\r\n'
+      printf -- '--e2e\r\nContent-Type: application/EDIFACT\r\n'
+      printf 'Content-Disposition: attachment; filename="po-0100.edi"\r\n'
+      printf 'Content-Transfer-Encoding: base64\r\n\r\n'
+      base64 -w 76 "$work/mail/order.edi" | sed 's/$/\r/'
+      printf -- '--e2e--\r\n'
+    } >"$1"
+  }
+  # First the same order without the verdict of the receiving server: it must not be taken.
+  order_mail "$work/mail/unchecked.eml" ""
+  order_mail "$work/mail/order.eml" 'Authentication-Results: mail.e2e.test; dmarc=pass header.from=retail.test'
+  for eml in unchecked order; do
+    tries=0
+    until curl --silent --show-error --url "smtp://127.0.0.1:$E2E_SMTP_PORT" --mail-from orders@retail.test \
+      --mail-rcpt edi@libredi.test --upload-file "$work/mail/$eml.eml"; do
+      tries=$((tries + 1))
+      [ "$tries" -lt 60 ] || { echo "The mail server did not take the order" >&2; exit 1; }
+      sleep 1
+    done
   done
 
   tries=0
@@ -131,6 +140,10 @@ mail_check() {
     [ "$tries" -lt 30 ] || { echo "The order by mail did not reach delivered" >&2; mail_query "SELECT direction, state, error FROM api.messages"; exit 1; }
     sleep 1
   done
+  taken=$(mail_query "SELECT count(*) FROM api.messages m JOIN api.endpoints e ON e.id = m.endpoint_id WHERE e.name = 'partner-mail'")
+  [ "$taken" = 1 ] || { echo "$taken messages by mail: the order without the server's verdict was taken" >&2; exit 1; }
+  [ ! -e "$work/webhook/2.json" ] || { echo "The ERP received the CSV twice" >&2; exit 1; }
+  echo "The order without the receiving server's verdict was not taken, and the CSV was posted once."
 
   # The CONTRL, in the partner's mailbox: the first mail there, read over IMAP.
   tries=0
@@ -149,9 +162,11 @@ mail_check() {
     const [headers, ...rest] = part.split(/\r?\n\r?\n/);
     let body = rest.join('\n\n');
     if (/content-transfer-encoding:\s*base64/i.test(headers)) body = Buffer.from(body, 'base64').toString('latin1');
-    if (!body.includes('UNH+') || !body.includes('CONTRL') || !body.includes('UCI+IC000101+'))
-      throw new Error('the attachment is not the CONTRL of IC000101: ' + body.slice(0, 200));
+    // UCI names the order's interchange; the CONTRL's own is numbered by the partner's counter.
+    if (!body.includes('UNH+') || !body.includes('CONTRL') || !body.includes('UCI+IC000101+') ||
+        !/UNB\+[^']*\+MC000001[+']/.test(body))
+      throw new Error('the attachment is not the CONTRL MC000001 of IC000101: ' + body.slice(0, 200));
   "
-  echo "The partner's mailbox has the CONTRL of interchange IC000101."
+  echo "The partner's mailbox has the CONTRL MC000001 of interchange IC000101."
   echo "OK: an ORDERS mailed by a partner is taken over IMAP, posted to the ERP as a signed webhook, and acknowledged by mail."
 }
