@@ -303,6 +303,9 @@ async function compareFlow(
         ...flow.sort.map((rule) => `--sort=${rule.value}`),
         ...flow.ignore.map((rule) => `--ignore=${rule.value}`),
         "--json",
+        // A day without files on either side is said as such by its counts, and left out of the
+        // clean days (cleanStreak): for compare alone it is a failure (#535).
+        "--allow-empty",
       ],
       {
         ...context,

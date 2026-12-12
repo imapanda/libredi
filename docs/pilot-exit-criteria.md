@@ -96,7 +96,8 @@ Each morning, cron compares the day before:
 - **The files of a day** are those of `<folder>/<date>/` when the folder has one, else the files of
   the folder last modified that day, in the time zone of the pilot file. They are copied into
   `reports/<date>/<flow>/ours/` and `theirs/`, as they were compared, and compared with
-  `libredi compare` and the rules of the flow.
+  `libredi compare --allow-empty` and the rules of the flow (a day without files is dealt with
+  below).
 - **The reports of the day**: `reports/<date>/<flow>.json` (the report of `libredi compare --json`,
   the evidence of criteria 4 and 5), and `summary.json` and `summary.md`: for each flow, the
   counts, the rules and their reasons, and **the working days in a row without a difference**,
