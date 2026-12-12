@@ -12,6 +12,12 @@ export {
   traceFields,
 } from "./context.ts";
 export { describeError, type ErrorInfo, errorSummary, isLoggableToken } from "./error-info.ts";
+export {
+  FORWARDERS_REFRESH_MS,
+  FORWARDERS_VARIABLE,
+  type Forwarders,
+  trustedForwarders,
+} from "./forwarders.ts";
 export { createHealthServer, type HealthServerOptions } from "./health.ts";
 export {
   createJobTracker,

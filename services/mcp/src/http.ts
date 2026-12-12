@@ -1,6 +1,9 @@
 import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { BlockList, isIP } from "node:net";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { ApiError, createApiClient } from "@libredi/api-client";
 import { createMcpHandler, validateOriginHeader } from "@modelcontextprotocol/server";
 import { createReadTools } from "./tools.ts";
@@ -17,6 +20,11 @@ export interface McpHttpOptions {
    * is not a browser) passes. The MCP specification asks for this check against DNS rebinding.
    */
   readonly allowedOrigins?: readonly string[];
+  /**
+   * Whether a peer may say the address of its client in X-Forwarded-For: the reverse proxy
+   * (LIBREDI_TRUSTED_FORWARDERS, see server.ts). The private networks and this host by default.
+   */
+  readonly trustForwarder?: (address: string) => boolean;
   /** The clock, in milliseconds; the tests set it. */
   readonly now?: () => number;
   /**
@@ -61,12 +69,21 @@ PRIVATE.addSubnet("fe80::", 10, "ipv6");
 
 const plain = (address: string) => address.replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/, "");
 
+/** A peer on a private network or this host: who forwards when the deployment names nobody. */
+function privatePeer(address: string): boolean {
+  const kind = isIP(address);
+  return kind !== 0 && PRIVATE.check(address, kind === 4 ? "ipv4" : "ipv6");
+}
+
 /**
  * The address of the client of a request. The reverse proxy, on the private network, gives it alone
  * in X-Forwarded-For (infra/caddy/routes.caddy); a request from any other peer is counted by its own
  * address, so that nobody outside chooses the address it is limited by.
  */
-export function clientAddress(request: IncomingMessage): string {
+export function clientAddress(
+  request: IncomingMessage,
+  trusts: (address: string) => boolean = privatePeer,
+): string {
   const peer = plain(request.socket.remoteAddress ?? "");
   const kind = isIP(peer);
   const forwarded = request.headers["x-forwarded-for"];
@@ -75,7 +92,7 @@ export function clientAddress(request: IncomingMessage): string {
     .map((entry) => plain(entry.trim()))
     .filter((entry) => entry !== "");
   const last = chain.at(-1);
-  if (kind !== 0 && PRIVATE.check(peer, kind === 4 ? "ipv4" : "ipv6") && last !== undefined) {
+  if (kind !== 0 && trusts(peer) && last !== undefined) {
     if (isIP(last) !== 0) return last;
   }
   return peer;
@@ -114,6 +131,12 @@ export function addressKey(address: string): string {
  * which the api counts by: one client at its limit never stops the others.
  */
 export const REFUSED_TOKEN_MS = 30_000;
+/**
+ * How long a token the api accepted is known to be valid: it passes an address that is limited for
+ * the refused tokens of others behind it (one office, one NAT). The api still checks it on every
+ * call, so a token revoked meanwhile gets nothing from it.
+ */
+export const VALID_TOKEN_MS = 10 * 60_000;
 export const REFUSALS_PER_MINUTE = 20;
 const MINUTE_MS = 60_000;
 /**
@@ -136,9 +159,50 @@ export function bound<V>(table: Map<string, V>, expired: (value: V) => boolean):
 class Refusals {
   readonly #tokens = new Map<string, number>();
   readonly #addresses = new Map<string, { count: number; since: number }>();
+  /** Checks of tokens not known to be valid, waiting for the api, per address. */
+  readonly #pending = new Map<string, number>();
+  /** Tokens the api accepted lately, until when they are known: they pass a limited address. */
+  readonly #valid = new Map<string, number>();
 
   #fingerprint(token: string): string {
     return createHash("sha256").update(token).digest("hex");
+  }
+
+  /** Whether the api accepted this token lately. */
+  known(token: string, now: number): boolean {
+    const until = this.#valid.get(this.#fingerprint(token));
+    return until !== undefined && until > now;
+  }
+
+  /** Records that the api accepted a token: it is known for VALID_TOKEN_MS. */
+  accepted(token: string, now: number): void {
+    const fingerprint = this.#fingerprint(token);
+    bound(this.#valid, (until) => until <= now);
+    this.#valid.delete(fingerprint);
+    this.#valid.set(fingerprint, now + VALID_TOKEN_MS);
+  }
+
+  /**
+   * Starts the check of a token not known to be valid from an address, unless the tokens refused in
+   * its minute and the checks still waiting for the api make as many as it may have refused: then
+   * false, and nothing is started. So no more than REFUSALS_PER_MINUTE unknown tokens of an address
+   * reach the api in a minute, however many are sent at once. Each started check is ended by `end`.
+   */
+  begin(address: string, now: number): boolean {
+    const key = addressKey(address);
+    const pending = this.#pending.get(key) ?? 0;
+    const seen = this.#addresses.get(key);
+    const refused = seen !== undefined && now - seen.since < MINUTE_MS ? seen.count : 0;
+    if (refused + pending >= REFUSALS_PER_MINUTE) return false;
+    this.#pending.set(key, pending + 1);
+    return true;
+  }
+
+  end(address: string): void {
+    const key = addressKey(address);
+    const pending = (this.#pending.get(key) ?? 1) - 1;
+    if (pending <= 0) this.#pending.delete(key);
+    else this.#pending.set(key, pending);
   }
 
   /** Whether the api refused this token a moment ago. */
@@ -157,6 +221,8 @@ class Refusals {
   /** Records that the api refused a token sent from an address. */
   note(token: string, address: string, now: number): void {
     const fingerprint = this.#fingerprint(token);
+    // Revoked or expired: no longer known to be valid.
+    this.#valid.delete(fingerprint);
     bound(this.#tokens, (until) => until <= now);
     this.#tokens.delete(fingerprint);
     this.#tokens.set(fingerprint, now + REFUSED_TOKEN_MS);
@@ -260,7 +326,10 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
   const failed = (response: ServerResponse, error: unknown) => {
     // Neither the report nor the answer may fail in turn: the server goes on whoever embeds it.
     try {
-      options.onError?.(error);
+      // A client that left before its answer ended is no failure of the server.
+      const left =
+        response.destroyed && (error as { code?: unknown }).code === "ERR_STREAM_PREMATURE_CLOSE";
+      if (!left) options.onError?.(error);
     } catch {
       // A log that cannot be written loses this line only.
     }
@@ -336,7 +405,7 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
       );
       return;
     }
-    const address = clientAddress(request);
+    const address = clientAddress(request, options.trustForwarder);
     // A connection already closed has no address: nothing to answer, and nothing to count it by.
     if (address === "") {
       response.destroy();
@@ -352,23 +421,29 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
           "www-authenticate": 'Bearer error="invalid_token"',
         },
       );
-    const wait = refusals.wait(address, now());
-    if (wait > 0) {
+    const limited = (seconds: number, why: string) =>
       sendJson(
         response,
         429,
-        problem(
-          429,
-          "Too Many Requests",
-          `Too many refused tokens from this address. Retry in ${wait} seconds.`,
-        ),
-        { "content-type": "application/problem+json", "retry-after": String(wait) },
+        problem(429, "Too Many Requests", `${why} Retry in ${seconds} seconds.`),
+        { "content-type": "application/problem+json", "retry-after": String(seconds) },
       );
+    // A token the api accepted lately passes, whatever others sent from the same address.
+    const known = refusals.known(token, now());
+    const wait = known ? 0 : refusals.wait(address, now());
+    if (wait > 0) {
+      limited(wait, "Too many refused tokens from this address.");
       return;
     }
     // Refused a moment ago: refused again, without asking the api, and not counted again.
     if (refusals.refused(token, now())) {
       unauthorized();
+      return;
+    }
+    // Checks of unknown tokens from one address wait for the api a few at a time: a burst sent at
+    // once cannot all pass before the first refusal is counted.
+    if (!known && !refusals.begin(address, now())) {
+      limited(1, "Too many tokens from this address are being checked.");
       return;
     }
     // The answer's Retry-After, when the api limits this client: passed on with the 429.
@@ -383,6 +458,7 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
           return answer;
         },
       }).getCurrentToken();
+      refusals.accepted(token, now());
     } catch (error) {
       const status = error instanceof ApiError ? error.status : 0;
       if (status === 401) {
@@ -407,6 +483,8 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
         );
       }
       return;
+    } finally {
+      if (!known) refusals.end(address);
     }
 
     const body = request.method === "POST" ? await readBody(request) : undefined;
@@ -421,10 +499,14 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
       if (typeof value === "string") headers.set(name, value);
       else if (Array.isArray(value)) headers.set(name, value.join(", "));
     }
+    // A client that leaves stops the work done for it, and the relay of its answer.
+    const left = new AbortController();
+    response.once("close", () => left.abort());
     const answer = await handler.fetch(
       new Request(`http://mcp${request.url ?? "/"}`, {
         method: request.method ?? "GET",
         headers,
+        signal: left.signal,
         ...(body === undefined || body.byteLength === 0 ? {} : { body: new Uint8Array(body) }),
       }),
       {
@@ -441,8 +523,8 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
       response.end();
       return;
     }
-    for await (const chunk of answer.body) response.write(chunk);
-    response.end();
+    // At the pace the client reads it; a client that leaves ends it (and the error is the catch's).
+    await pipeline(Readable.fromWeb(answer.body as NodeReadableStream<Uint8Array>), response);
   }
   server.requestTimeout = 60_000;
   server.headersTimeout = 10_000;

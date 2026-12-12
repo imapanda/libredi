@@ -74,10 +74,16 @@ Administrators see them on the console's Audit log page, or with `GET /api/audit
   api's explanation, and a request the api limits before the tools gets 429 with the api's
   `Retry-After`.
 - The service remembers for 30 seconds a token the api refused, and refuses it again without asking
-  the api; a client that retries a revoked token is checked once every 30 seconds. An address
-  whose tokens the api refused 20 times in a minute gets 429 until the minute is over, whatever
-  token it sends. The service counts an IPv6 address by its /56, as the reverse proxy does, so
-  clients behind one IPv4 address or one IPv6 /56 share that count.
+  the api; a client that retries a revoked token is checked once every 30 seconds. At most 20
+  tokens it does not know of one address reach the api in a minute, however many come at once;
+  beyond, and once the api refused 20 of them, the address gets 429 until the minute is over. A
+  token the api accepted in the last 10 minutes still passes (the api checks it on every call), so
+  the users of an office are not stopped by made-up tokens from the same address. The service
+  counts an IPv6 address by its /56, as the reverse proxy does.
+- It believes the address of a client (`X-Forwarded-For`) only from the forwarders named in
+  `LIBREDI_TRUSTED_FORWARDERS` (in `compose.yaml`, the proxies), and the api only from the proxies
+  and the MCP server: no other service of the private networks chooses the address a client is
+  counted by.
 
 ## Data from partners is not instructions
 
@@ -92,4 +98,5 @@ assistant should treat what is inside as data. A file named
 | --- | --- | --- |
 | `LIBREDI_API_URL` | `http://api:8080` | Where the service reaches the api, inside the deployment. |
 | `MCP_ALLOWED_ORIGINS` | empty | Hostnames (or origins) a browser page may call the server from, separated by commas. A request whose `Origin` is not listed gets 403, against DNS rebinding as the MCP specification asks; a request without `Origin`, as assistants and other non-browser clients send, passes. |
+| `LIBREDI_TRUSTED_FORWARDERS` | empty: the private networks and this host | Who may say the address of a client in `X-Forwarded-For`: host names (resolved every 15 seconds, all their addresses), addresses or networks, separated by commas. `compose.yaml` sets `proxy,proxy-tls`. |
 | `PORT` | `8080` | The port of the service, as for every service. |

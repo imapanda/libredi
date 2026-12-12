@@ -83,6 +83,13 @@ describe("the address of a client", () => {
     expect(clientAddress(request("172.20.0.5", "nonsense"))).toBe("172.20.0.5");
   });
 
+  it("is the one a named forwarder gives, and any other peer's own (LIBREDI_TRUSTED_FORWARDERS)", () => {
+    const proxyOnly = (address: string) => address === "172.20.0.5";
+    expect(clientAddress(request("172.20.0.5", "203.0.113.7"), proxyOnly)).toBe("203.0.113.7");
+    // Another service of the same private network cannot choose the address it is counted by.
+    expect(clientAddress(request("172.20.0.9", "203.0.113.7"), proxyOnly)).toBe("172.20.0.9");
+  });
+
   it("is counted whole for IPv4, and by its /56 for IPv6, as the proxy counts it", () => {
     expect(addressKey("203.0.113.7")).toBe("203.0.113.7");
     expect(addressKey("2001:db8:aa:bb12::5")).toBe("2001:db8:aa:bb00::/56");
@@ -237,6 +244,88 @@ describe("clients that send tokens the api refuses", () => {
       const limited = await post(GOOD, "203.0.113.7");
       expect(limited.status).toBe(429);
       expect(limited.headers.get("retry-after")).toBe("17");
+    } finally {
+      await close();
+    }
+  });
+});
+
+describe("a burst of tokens from one address", () => {
+  it("checks a few at a time: a burst sent at once cannot all reach the api", async () => {
+    // The api takes 50 ms to refuse: the whole burst arrives before the first refusal.
+    const base = fakeApi();
+    const slow = (async (input: string | URL | Request, init?: RequestInit) => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      return base.fetch(input, init);
+    }) as typeof globalThis.fetch;
+    const { post, close } = await serve(slow);
+    try {
+      const statuses = await Promise.all(
+        Array.from({ length: 3 * REFUSALS_PER_MINUTE }, (_, n) => post(bad(n + 1), "203.0.113.7")),
+      );
+      expect(base.calls.length).toBeLessThanOrEqual(REFUSALS_PER_MINUTE);
+      const counts = statuses.reduce<Record<number, number>>((all, answer) => {
+        all[answer.status] = (all[answer.status] ?? 0) + 1;
+        return all;
+      }, {});
+      expect(counts).toEqual({ 401: REFUSALS_PER_MINUTE, 429: 2 * REFUSALS_PER_MINUTE });
+    } finally {
+      await close();
+    }
+  });
+
+  it("lets a token the api accepted lately through an address limited for the tokens of others", async () => {
+    const OTHER = `libredi_0000000000000002_${"w".repeat(43)}`;
+    const api = fakeApi((token) =>
+      token === OTHER ? Response.json({ id: "2", name: "colleague", role: "viewer" }) : undefined,
+    );
+    const { post, close } = await serve(api.fetch);
+    try {
+      // A user of the office, then someone of the same office with made-up tokens.
+      expect((await post(GOOD, "203.0.113.7")).status).toBe(200);
+      for (let n = 1; n <= REFUSALS_PER_MINUTE; n++) {
+        expect((await post(bad(n), "203.0.113.7")).status).toBe(401);
+      }
+      // The user goes on; a valid token the server has not seen yet waits for the minute.
+      expect((await post(GOOD, "203.0.113.7")).status).toBe(200);
+      expect((await post(OTHER, "203.0.113.7")).status).toBe(429);
+      // Known, the token is still checked by the api on every request.
+      expect(api.calls.filter((call) => call.token === GOOD)).toHaveLength(2);
+    } finally {
+      await close();
+    }
+  });
+});
+
+describe("a client that leaves during its answer", () => {
+  it("stops the work done for it, and the server goes on", async () => {
+    const api = fakeApi();
+    const slow = (async (input: string | URL | Request, init?: RequestInit) => {
+      if (!String(input).includes("/auth/me")) {
+        await new Promise((resolve) => setTimeout(resolve, 300));
+      }
+      return api.fetch(input, init);
+    }) as typeof globalThis.fetch;
+    const { base, post, close } = await serve(slow);
+    try {
+      const client = new Client({ name: "test", version: "1.0.0" });
+      await client.connect(
+        new StreamableHTTPClientTransport(new URL(`${base}/`), {
+          requestInit: { headers: { authorization: `Bearer ${GOOD}` } },
+        }),
+      );
+      const leaving = new AbortController();
+      setTimeout(() => leaving.abort(), 100);
+      await expect(
+        client.callTool(
+          { name: "list_partners", arguments: { environment: "test" } },
+          { signal: leaving.signal },
+        ),
+      ).rejects.toThrow();
+      await client.close().catch(() => {});
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      expect((await post(GOOD, "198.51.100.4")).status).toBe(200);
+      expect((await fetch(`${base}/healthz`)).status).toBe(200);
     } finally {
       await close();
     }
