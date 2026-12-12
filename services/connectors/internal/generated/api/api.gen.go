@@ -71,6 +71,7 @@ const (
 	AuditActionMappingRun           AuditAction = "mapping.run"
 	AuditActionMappingVersionCreate AuditAction = "mapping-version.create"
 	AuditActionMcpCall              AuditAction = "mcp.call"
+	AuditActionMessageBulkReplay    AuditAction = "message.bulk-replay"
 	AuditActionMessageReceive       AuditAction = "message.receive"
 	AuditActionMessageReplay        AuditAction = "message.replay"
 	AuditActionPartnerCreate        AuditAction = "partner.create"
@@ -113,6 +114,8 @@ func (e AuditAction) Valid() bool {
 	case AuditActionMappingVersionCreate:
 		return true
 	case AuditActionMcpCall:
+		return true
+	case AuditActionMessageBulkReplay:
 		return true
 	case AuditActionMessageReceive:
 		return true
@@ -456,6 +459,63 @@ func (e MessageState) Valid() bool {
 	case MessageStateReceived:
 		return true
 	case MessageStateValidated:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for MessageBulkReplayItemOutcome.
+const (
+	MessageBulkReplayItemOutcomeAlreadyReplayed MessageBulkReplayItemOutcome = "already-replayed"
+	MessageBulkReplayItemOutcomeRefused         MessageBulkReplayItemOutcome = "refused"
+	MessageBulkReplayItemOutcomeReplayed        MessageBulkReplayItemOutcome = "replayed"
+)
+
+// Valid indicates whether the value is a known member of the MessageBulkReplayItemOutcome enum.
+func (e MessageBulkReplayItemOutcome) Valid() bool {
+	switch e {
+	case MessageBulkReplayItemOutcomeAlreadyReplayed:
+		return true
+	case MessageBulkReplayItemOutcomeRefused:
+		return true
+	case MessageBulkReplayItemOutcomeReplayed:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for MessageCountsRowsState.
+const (
+	MessageCountsRowsStateAcknowledged MessageCountsRowsState = "acknowledged"
+	MessageCountsRowsStateDelivered    MessageCountsRowsState = "delivered"
+	MessageCountsRowsStateDuplicate    MessageCountsRowsState = "duplicate"
+	MessageCountsRowsStateFailed       MessageCountsRowsState = "failed"
+	MessageCountsRowsStateMapped       MessageCountsRowsState = "mapped"
+	MessageCountsRowsStateParsed       MessageCountsRowsState = "parsed"
+	MessageCountsRowsStateReceived     MessageCountsRowsState = "received"
+	MessageCountsRowsStateValidated    MessageCountsRowsState = "validated"
+)
+
+// Valid indicates whether the value is a known member of the MessageCountsRowsState enum.
+func (e MessageCountsRowsState) Valid() bool {
+	switch e {
+	case MessageCountsRowsStateAcknowledged:
+		return true
+	case MessageCountsRowsStateDelivered:
+		return true
+	case MessageCountsRowsStateDuplicate:
+		return true
+	case MessageCountsRowsStateFailed:
+		return true
+	case MessageCountsRowsStateMapped:
+		return true
+	case MessageCountsRowsStateParsed:
+		return true
+	case MessageCountsRowsStateReceived:
+		return true
+	case MessageCountsRowsStateValidated:
 		return true
 	default:
 		return false
@@ -1049,7 +1109,7 @@ type EndpointSecret struct {
 	// Field The setting the secret fills, such as `password`, `privateKey` or `secret`.
 	Field string `json:"field"`
 
-	// KeyId The master key that seals it; another than the current one until a rewrap.
+	// KeyId The sealing key it is sealed to; another than the current one until a rewrap.
 	KeyId     string    `json:"keyId"`
 	UpdatedAt time.Time `json:"updatedAt"`
 }
@@ -1269,6 +1329,14 @@ type MappingVersionList struct {
 	Items []MappingVersion `json:"items"`
 }
 
+// MappingVersionRef A version of a mapping: its id in the configuration, the mapping it is a version of, the name of that mapping and the number of the version, as GET /mappings/{id}/versions/{version} reads it.
+type MappingVersionRef struct {
+	MappingId string `json:"mappingId"`
+	Name      string `json:"name"`
+	Version   int    `json:"version"`
+	VersionId string `json:"versionId"`
+}
+
 // Message defines model for Message.
 type Message struct {
 	Direction MessageDirection `json:"direction"`
@@ -1279,7 +1347,15 @@ type Message struct {
 	// EndpointId The endpoint the file came through, when a connector received it.
 	EndpointId  *string `json:"endpointId"`
 	Environment string  `json:"environment"`
-	FileName    *string `json:"fileName"`
+
+	// Error Why it failed, while it is `failed`: the code and the sentence the worker recorded. The
+	// history (GET /messages/{id}/history) has the positions in the file and every earlier
+	// error.
+	Error *struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	} `json:"error"`
+	FileName *string `json:"fileName"`
 
 	// FileSha256 Address of the bytes in the archive.
 	FileSha256 string `json:"fileSha256"`
@@ -1302,6 +1378,58 @@ type MessageDirection string
 
 // MessageState Where the message is in its processing (docs/architecture.md). The intake records `received` or `duplicate`.
 type MessageState string
+
+// MessageBulkReplay Several messages to replay with the same mapping versions, and why.
+type MessageBulkReplay struct {
+	// Mappings The mapping versions to run, in the order they run; each must exist. Left out, each
+	// message runs the versions its own flow runs now.
+	Mappings   *[]FlowMapping `json:"mappings,omitempty"`
+	MessageIds []string       `json:"messageIds"`
+
+	// Reason Why they are replayed, for the people who read their history.
+	Reason *string `json:"reason,omitempty"`
+}
+
+// MessageBulkReplayItem What became of one message of a bulk replay.
+type MessageBulkReplayItem struct {
+	// Detail For a refusal, why.
+	Detail    *string                      `json:"detail"`
+	MessageId string                       `json:"messageId"`
+	Outcome   MessageBulkReplayItemOutcome `json:"outcome"`
+
+	// ReplayId The new message, when it was replayed now or by an earlier send.
+	ReplayId *string `json:"replayId"`
+
+	// Status For a refusal, the status a single replay would have had (404, 409, 422).
+	Status *int `json:"status"`
+}
+
+// MessageBulkReplayItemOutcome defines model for MessageBulkReplayItem.Outcome.
+type MessageBulkReplayItemOutcome string
+
+// MessageBulkReplayResult defines model for MessageBulkReplayResult.
+type MessageBulkReplayResult struct {
+	AlreadyReplayed int                     `json:"alreadyReplayed"`
+	Items           []MessageBulkReplayItem `json:"items"`
+	Refused         int                     `json:"refused"`
+	Replayed        int                     `json:"replayed"`
+}
+
+// MessageCounts How many messages of an environment, per partner and state, since a moment.
+type MessageCounts struct {
+	Environment string `json:"environment"`
+	Rows        []struct {
+		Count int `json:"count"`
+
+		// PartnerId Null for the messages without a partner (from the ERP).
+		PartnerId *string                `json:"partnerId"`
+		State     MessageCountsRowsState `json:"state"`
+	} `json:"rows"`
+	Since time.Time `json:"since"`
+}
+
+// MessageCountsRowsState defines model for MessageCounts.Rows.State.
+type MessageCountsRowsState string
 
 // MessageDocument A document of a message, in its two forms. Inbound, the EDIFACT message read from the file
 // and the canonical document the mappings gave; outbound, the canonical document read from
@@ -1367,6 +1495,24 @@ type MessageHistory struct {
 	// Outputs Oldest first.
 	Outputs []MessageOutput `json:"outputs"`
 
+	// ProcessedWith The flow and the mapping versions that mapped the message, from its last move to `mapped` (#452), even when that move is past the transitions given; null until it is mapped.
+	ProcessedWith *struct {
+		// At When the message was mapped.
+		At time.Time `json:"at"`
+
+		// Flow The flow of the message; its name is null once the flow is gone.
+		Flow *struct {
+			Id   string  `json:"id"`
+			Name *string `json:"name"`
+		} `json:"flow"`
+
+		// Mappings The mapping versions, in the order they ran.
+		Mappings []MappingVersionRef `json:"mappings"`
+	} `json:"processedWith"`
+
+	// ReplayedWith For a replay, the mapping versions it was given when it was replayed, which it runs instead of those of its flow (empty when it was given none); null for a message that is not a replay.
+	ReplayedWith *[]MappingVersionRef `json:"replayedWith"`
+
 	// Replays The messages that replay this one, newest first, at most 100.
 	Replays []MessageReplayLink `json:"replays"`
 
@@ -1389,7 +1535,10 @@ type MessageList struct {
 type MessageOutput struct {
 	CreatedAt time.Time           `json:"createdAt"`
 	Files     []MessageOutputFile `json:"files"`
-	Version   int                 `json:"version"`
+
+	// Mappings The mapping versions that made these files, in the order they ran.
+	Mappings []MappingVersionRef `json:"mappings"`
+	Version  int                 `json:"version"`
 }
 
 // MessageOutputFile defines model for MessageOutputFile.
@@ -1403,8 +1552,10 @@ type MessageOutputFile struct {
 
 // MessageReplay How a message is replayed.
 type MessageReplay struct {
-	// Mappings The mapping versions to run, in the order they run; each must exist.
-	Mappings []FlowMapping `json:"mappings"`
+	// Mappings The mapping versions to run, in the order they run; each must exist. Left out, the
+	// versions the message's flow runs now: what sends back a message whose processing
+	// stopped (#439).
+	Mappings *[]FlowMapping `json:"mappings,omitempty"`
 
 	// Reason Why it is replayed, for the people who read its history.
 	Reason *string `json:"reason,omitempty"`
@@ -1435,9 +1586,12 @@ type MessageTransition struct {
 	FlowId *string               `json:"flowId"`
 	From   MessageTransitionFrom `json:"from"`
 
-	// MappingVersions The mapping versions the move ran with.
-	MappingVersions []string            `json:"mappingVersions"`
-	To              MessageTransitionTo `json:"to"`
+	// MappingVersions The mapping versions the move ran with, as recorded: ids of the configuration, or names such as `orders-in@3` for a flow that is not stored.
+	MappingVersions []string `json:"mappingVersions"`
+
+	// Mappings Those versions that are versions of the configuration, named, in order. A name such as `orders-in@3` of a flow that was not stored stays in `mappingVersions` only.
+	Mappings []MappingVersionRef `json:"mappings"`
+	To       MessageTransitionTo `json:"to"`
 }
 
 // MessageTransitionFrom defines model for MessageTransition.From.
