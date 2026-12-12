@@ -16,6 +16,12 @@ export interface MailTransport {
   send(message: EmailMessage, channel?: Extract<Channel, { type: "email" }>): Promise<void>;
 }
 
+/** The runbook of the operator: one entry per kind of alert, `#in-app-<kind>` (docs/runbook.md). */
+export const RUNBOOK_URL = "https://github.com/imapanda/libredi/blob/main/docs/runbook.md";
+
+/** The entry of the runbook that says what to do about an alert of this kind. */
+export const runbookUrl = (kind: AlertEvent["kind"]): string => `${RUNBOOK_URL}#in-app-${kind}`;
+
 const KIND: Record<AlertEvent["kind"], string> = {
   failed: "Failed",
   stuck: "Stuck",
@@ -63,6 +69,7 @@ export function alertEmail(event: AlertEvent, to: readonly string[]): EmailMessa
     ...subjectLines(event),
     "",
     `Open it in Libredi: ${event.link}`,
+    `What to do:        ${runbookUrl(event.kind)}`,
     "",
     "--",
     "Sent once for this incident by Libredi. Change what alerts in the console, Settings > Alerts.",

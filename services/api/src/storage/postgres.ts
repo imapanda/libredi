@@ -32,6 +32,7 @@ import {
   type StoredMessage,
   type StoredOutput,
 } from "../messages/repository.ts";
+import type { MessageFigures, MessageFiguresSource } from "../metrics.ts";
 import { PgAuditLog } from "./audit.ts";
 import { PgConfigurationRepository, wroteRow } from "./configuration.ts";
 import { PgEndpointSecretRepository } from "./endpoint-secrets.ts";
@@ -725,6 +726,90 @@ export class PgDuplicateCheck implements DuplicateCheck {
 }
 
 /**
+ * The figures of the messages for the gauges of metrics.ts (#453): how many messages of each
+ * environment are in each state, how long the oldest in a step of processing has been there, and
+ * the delivered outbound messages that wait for a CONTRL, as
+ * api.worker_awaiting_acknowledgement finds them, with how long the oldest has waited. No index has
+ * `state` (0003_messages.sql): each count reads the table once, every minute.
+ */
+export class PgMessageFigures implements MessageFiguresSource {
+  readonly #pool: pg.Pool;
+
+  constructor(pool: pg.Pool) {
+    this.#pool = pool;
+  }
+
+  async read(): Promise<MessageFigures> {
+    const states = await this.#pool.query<{ environment: string; state: string; count: string }>(
+      `SELECT e.key AS environment, s.state, count(m.id) AS count
+        FROM api.environments e
+        CROSS JOIN api.message_states s
+        LEFT JOIN api.messages m ON m.environment_id = e.id AND m.state = s.state
+        GROUP BY e.key, s.state`,
+    );
+    // A failed message that was replayed waits for nobody: its replay carries it on.
+    const failedUnhandled = await this.#pool.query<{ environment: string; count: string }>(
+      `SELECT e.key AS environment, count(m.id) AS count
+        FROM api.environments e
+        LEFT JOIN api.messages m ON m.environment_id = e.id AND m.state = 'failed'
+          AND NOT EXISTS (SELECT FROM api.messages r WHERE r.replay_of = m.id)
+        GROUP BY e.key`,
+    );
+    // `since`: when the message entered its state, its last transition or its receipt.
+    const inProgress = await this.#pool.query<{ environment: string; oldest_seconds: number }>(
+      `SELECT e.key AS environment,
+          coalesce(extract(epoch FROM now() - min(w.since)), 0)::float8 AS oldest_seconds
+        FROM api.environments e
+        LEFT JOIN LATERAL (
+          SELECT coalesce((SELECT max(t.at) FROM api.transitions t WHERE t.message_id = m.id),
+              m.received_at) AS since
+          FROM api.messages m
+          WHERE m.environment_id = e.id AND m.state IN ('received', 'parsed', 'validated', 'mapped')
+        ) w ON true
+        GROUP BY e.key`,
+    );
+    const acknowledgements = await this.#pool.query<{
+      environment: string;
+      awaited: string;
+      oldest_seconds: number;
+    }>(
+      `SELECT e.key AS environment, count(w.id) AS awaited,
+          coalesce(extract(epoch FROM now() - min(w.since)), 0)::float8 AS oldest_seconds
+        FROM api.environments e
+        LEFT JOIN LATERAL (
+          SELECT m.id,
+            coalesce((SELECT max(t.at) FROM api.transitions t WHERE t.message_id = m.id),
+              m.received_at) AS since
+          FROM api.messages m
+          WHERE m.environment_id = e.id AND m.direction = 'outbound' AND m.state = 'delivered'
+            AND EXISTS (SELECT FROM api.interchanges i WHERE i.message_id = m.id)
+        ) w ON true
+        GROUP BY e.key`,
+    );
+    return {
+      states: states.rows.map((row) => ({
+        environment: row.environment,
+        state: row.state,
+        count: Number(row.count),
+      })),
+      failedUnhandled: failedUnhandled.rows.map((row) => ({
+        environment: row.environment,
+        count: Number(row.count),
+      })),
+      inProgress: inProgress.rows.map((row) => ({
+        environment: row.environment,
+        oldestSeconds: Math.max(0, Number(row.oldest_seconds)),
+      })),
+      acknowledgements: acknowledgements.rows.map((row) => ({
+        environment: row.environment,
+        awaited: Number(row.awaited),
+        oldestSeconds: Math.max(0, Number(row.oldest_seconds)),
+      })),
+    };
+  }
+}
+
+/**
  * The endpoints of api.endpoints, for the intake to take a file's direction and partner from the
  * endpoint it came through (#326): named as the connectors name them, or by id. A disabled endpoint
  * is unknown: a file from it is refused (422) rather than guessed.
@@ -878,6 +963,7 @@ export interface PostgresStorage {
   /** The audit log, in the database: shared by the replicas, kept across restarts (#468). */
   readonly audit: AuditLog;
   readonly endpointSecrets: EndpointSecretRepository;
+  readonly figures: MessageFiguresSource;
   close(): Promise<void>;
 }
 
@@ -928,6 +1014,7 @@ export async function postgresStorage(
     configuration: new PgConfigurationRepository(pool),
     audit: new PgAuditLog(pool),
     endpointSecrets: new PgEndpointSecretRepository(pool),
+    figures: new PgMessageFigures(pool),
     archive: await FilesystemArchive.open(archiveDir),
     close: () => pool.end(),
   };

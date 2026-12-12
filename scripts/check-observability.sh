@@ -1,8 +1,8 @@
 #!/bin/sh
 # Checks the Prometheus files of infra/observability with promtool: the alert rules (syntax, PromQL,
 # templates of the annotations), their unit tests (alerts.test.yml), and the scrape configuration,
-# with the rule files it loads; and the example configuration of Alertmanager with amtool. Nothing is
-# started and nothing is reached: the DNS names of the scrape configuration are not resolved.
+# with the rule files it loads; and the example configuration of Alertmanager and its routes with
+# amtool. Nothing is started and nothing is reached: the DNS names of the scrape configuration are not resolved.
 # Used by CI when infra/observability changes (.github/workflows/ci.yml), and by developers:
 #
 #   scripts/check-observability.sh
@@ -98,7 +98,44 @@ else
 fi
 
 "$promtool" check rules "$rules"
+# The queries of the Grafana dashboards, as recording rules of a file of their own: promtool checks
+# their PromQL as it checks the rules. The variable $environment of the dashboards becomes `.+`,
+# and Grafana's intervals ($__rate_interval, $__interval) 5m. A query must be on one line.
+dashboards=$(mktemp)
+trap 'rm -f "$dashboards"' EXIT
+# shellcheck disable=SC2016 # $environment is the variable of the dashboards, not of the shell
+{
+  echo "groups:"
+  echo "  - name: dashboards"
+  echo "    rules:"
+  n=0
+  sed -n 's/^[[:space:]]*"expr": "\(.*\)",\{0,1\}$/\1/p' "$root"/infra/observability/grafana/*.json |
+    sed -e 's/\\"/"/g' -e 's/\\\\/\\/g' -e 's/\$environment/.+/g' \
+      -e 's/\$__rate_interval/5m/g' -e 's/\$__interval/5m/g' |
+    while IFS= read -r query; do
+      n=$((n + 1))
+      echo "      - record: libredi_dashboard_query_$n"
+      echo "        expr: |-"
+      printf '          %s\n' "$query"
+    done
+} >"$dashboards"
+grep -q 'libredi_dashboard_query_1$' "$dashboards" || { echo "check-observability: no query found in the dashboards" >&2; exit 1; }
+echo "The queries of the dashboards:"
+"$promtool" check rules "$dashboards"
 "$promtool" test rules "$tests"
 # Also loads and checks the rule files that the configuration names.
 "$promtool" check config "$config"
 "$amtool" check-config "$alertmanager"
+# Its routes: the watchdog goes to the heartbeat only, and every other alert of alerts.yml to the
+# operator. A route that sends an alert nowhere, or the watchdog to a person, fails here.
+"$amtool" config routes test --config.file="$alertmanager" --verify.receivers=heartbeat \
+  alertname=LibrediWatchdog severity=none >/dev/null
+routed=$(sed -n 's/^[[:space:]]*- alert:[[:space:]]*\([A-Za-z0-9]*\).*/\1/p' "$rules" | grep -c .)
+[ "$routed" -gt 10 ] || { echo "check-observability: found $routed alerts in $rules" >&2; exit 1; }
+sed -n 's/^[[:space:]]*- alert:[[:space:]]*\([A-Za-z0-9]*\).*/\1/p' "$rules" | grep -v '^LibrediWatchdog$' |
+  while read -r alert; do
+    "$amtool" config routes test --config.file="$alertmanager" --verify.receivers=operator \
+      alertname="$alert" severity=warning service=api >/dev/null ||
+      { echo "check-observability: $alert does not go to the operator" >&2; exit 1; }
+  done
+echo "Routes of $alertmanager: the watchdog to the heartbeat, every other alert to the operator"

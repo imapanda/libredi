@@ -85,6 +85,11 @@ are added through SFTPGo's REST API from the private network, and later from the
 `scripts/smoke-compose.sh` starts the profile, and checks the health of SFTPGo, its SSH
 handshake on 127.0.0.1 and its tables in the `sftpgo` database.
 
+SFTPGo logs at `info` (`SFTPGO_LOG_LEVEL` in `compose.yaml`): at its default, `debug`, it logs every
+connection opened and closed, which fills the logs of a busy gateway (#454). To diagnose a
+partner's connection, set `SFTPGO_LOG_LEVEL: debug` for the `sftp-gateway` service in
+`compose.override.yaml` for a while.
+
 ## Users, folders and storage
 
 - **One SFTPGo user per partner endpoint, and one for the ERP**, each with an `in/` folder

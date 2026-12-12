@@ -25,6 +25,7 @@ on:
       - "scripts/restore.sh"
       - "scripts/verify-backup.sh"
       - "scripts/check-stack.sh"
+      - "scripts/probe.sh"
   schedule:
     - cron: "17 2 * * *"
 

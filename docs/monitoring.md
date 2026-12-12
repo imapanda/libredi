@@ -57,7 +57,14 @@ connectors: the api then counts the messages every minute for its gauges
 ## Receivers
 
 `config/alertmanager/alertmanager.yml` is yours: an upgrade never replaces it. The `operator`
-receiver gets every alert of the rules; the `heartbeat` receiver gets the watchdog only.
+receiver gets every alert of the rules; the `heartbeat` receiver gets the watchdog only
+(`scripts/check-observability.sh` tests those routes on the example with `amtool`).
+
+As shipped, the copy fails open: it sends to `example.com` and its heartbeat goes nowhere.
+`scripts/init-env.sh` says so at each run while `COMPOSE_FILE` names `compose.monitoring.yaml`, and
+`LibrediAlertmanagerNotifyFailing` fires when a receiver cannot send (a wrong address, relay,
+password or URL). Prometheus scrapes Alertmanager for that; the alert goes out through the other
+receivers if one works, and `docker compose logs alertmanager` says why.
 
 - **Email**: the relay, the sender and the login in `global`, the password in the file
   `smtp_auth_password_file` names, the address in `to`. Use the relay of the `smtp` endpoint of
@@ -85,20 +92,55 @@ name.
 The same outside service can also fetch `https://<your domain>/api/healthz` every few minutes:
 that sees a proxy or an api down even when Alertmanager is fine.
 
+## The synthetic probe
+
+Services that answer do not prove that messages go through. `scripts/probe.sh` sends a fictitious
+order to the intake of the api, in the **test** environment, as a partner kept for it, then follows
+the message until it is delivered: parsed, validated, mapped by the translator, delivered by the
+connectors. From cron every 15 minutes, with `--metrics`, it feeds `LibrediProbeFailing` (no probe
+through for 30 minutes) and `LibrediProbeNotRunning`.
+
+Set it up once:
+
+1. **A partner of the test environment** for the probe, with the GLN of the sample
+   (`9520000000011`, fictitious), and **one inbound flow** of its own: the reference flow
+   `examples/flows/orders-to-csv`, imported with `libredi flow import --partner <it>
+   --destination <its endpoint>` ([install](install.md#first-partner-over-sftp)), delivering to
+   an endpoint of its own, a folder on this machine such as `./data/probe` mounted into the
+   connectors. The intake finds the flow from the partner, since it has only one.
+2. **An api token** of the role `operator`, for the test environment only, in a file readable by
+   you only: `LIBREDI_PROBE_TOKEN_FILE`.
+3. **The cron line**, from the folder of the stack:
+
+   ```cron
+   */15 * * * * cd /srv/libredi && LIBREDI_PROBE_TOKEN_FILE=/etc/libredi/probe-token scripts/probe.sh --partner 7 --sink ./data/probe --metrics ./data/metrics --quiet
+   ```
+
+Each run makes its file unique (its interchange reference and order number), so that the intake
+records a new message rather than a duplicate; `--sink` removes what the probe delivered more than
+an hour ago. The probe's messages stay in the test environment, under the retention of its
+settings: about a hundred a day. The E2E test of the stack runs the probe once
+(`scripts/e2e-compose.sh`).
+
 ## What tells you what
 
 | Problem | Told by |
 | --- | --- |
 | The machine, Docker, Prometheus or Alertmanager down | The heartbeat stops: your outside service |
 | A service stopped or not answering (api, worker, translator, mcp, connectors) | `LibrediServiceDown`, within 3 minutes |
+| Messages received but not processed or delivered, every service up | `LibrediProbeFailing`, with the [synthetic probe](#the-synthetic-probe) |
 | PostgreSQL down, a queue not drained, dead letters | `LibrediPostgresDown`, `LibrediQueueStuck`, `LibrediDeadLetters` (with `check-postgres.sh`) |
 | Messages failed, stuck in a step, or not acknowledged | `LibrediMessagesFailed`, `LibrediMessagesStuck`, `LibrediAcknowledgementsOverdue`, and the in-app alerts per message |
 | The in-app alerts silent: the sweep stopped, or their mails and webhooks refused | `LibrediAlertSweepStopped`, `LibrediAlertsNotDelivered` |
+| A receiver of Alertmanager that cannot send | `LibrediAlertmanagerNotifyFailing`, through the other receivers |
 | Storage filling, backups missing or not verified | The storage and backup alerts (with the cron jobs of [backup](backup.md#alerts)) |
 
 The in-app alerts of `config/alerts/alerts.json` are sent by the worker through the connectors: they
 name the message, but cannot report an outage of the worker, the connectors or PostgreSQL. The
 alerts of Prometheus cover those, and the heartbeat covers Prometheus.
+
+Each alert links its entry of the [runbook](runbook.md) (`runbook_url`), which the emails of
+Alertmanager show with the other annotations; the emails of the in-app alerts link theirs too.
 
 ## Testing the receivers
 

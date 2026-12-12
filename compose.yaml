@@ -320,6 +320,9 @@ services:
       # in place, so the sweeper of the connectors (#421) could take a stalled or broken upload
       # for a whole file and record it cut short.
       SFTPGO_COMMON__UPLOAD_MODE: "1"
+      # SFTPGo logs at debug by default, every connection opened and closed (#454). Set debug in an
+      # override file while you diagnose a partner's connection.
+      SFTPGO_LOG_LEVEL: info
     volumes:
       # Host keys, generated on first start: partners pin them, so they must survive restarts.
       - sftpgo-keys:/var/lib/sftpgo

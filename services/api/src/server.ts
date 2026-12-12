@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import type { Server } from "node:http";
 import { fileURLToPath } from "node:url";
-import { FORWARDERS_VARIABLE, trustedForwarders } from "@libredi/service-kit";
+import { FORWARDERS_VARIABLE, readMetricsPort, trustedForwarders } from "@libredi/service-kit";
 import type { FastifyServerOptions } from "fastify";
 import { buildApp, ShutdownSignal } from "./app.ts";
 import { InMemoryTokenRepository } from "./auth/repository.ts";
@@ -13,6 +13,7 @@ import { directoryArchive, TranslatorFixtureRunner } from "./configuration/trans
 import { endpointTesterFromEnv } from "./connectors/endpoint-test.ts";
 import { idleInTransactionTimeoutMs, limitsFromEnv } from "./limits.ts";
 import { IntakeService } from "./messages/intake.ts";
+import { type MessageMetrics, startMessageMetrics } from "./metrics.ts";
 import { databaseCheck } from "./readiness.ts";
 import { loadSampleLibrary } from "./samples/library.ts";
 import { SampleValidator } from "./samples/validator.ts";
@@ -154,10 +155,20 @@ export async function createApiServer(
   if (!(await tokens.hasActiveAdmin())) {
     app.log.warn("no admin API token: set LIBREDI_ADMIN_TOKEN (scripts/init-env.sh generates one)");
   }
+  // The gauges of the messages (#453), counted in the database only when the metrics are served.
+  const figures: MessageMetrics | undefined =
+    storage === undefined || readMetricsPort(env) === undefined
+      ? undefined
+      : startMessageMetrics({
+          source: storage.figures,
+          onError: (error) =>
+            app.log.warn({ err: error }, "cannot count the messages for the metrics"),
+        });
   return {
     server: app.server,
     beginShutdown: () => shutdown.begin(),
     close: async () => {
+      figures?.stop();
       await app.close();
       await storage?.close();
     },

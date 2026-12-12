@@ -301,6 +301,20 @@ compose logs --no-color connectors | grep -q 'an upload was left in the in folde
   { echo "The connectors did not report the upload left in in/" >&2; exit 1; }
 echo "OK: #421, an upload whose hook call failed is recorded by the sweeper, moved to in/.processed, and reported."
 
+# The synthetic probe (#457), as cron runs it on an installation: an order of its own through the
+# intake of the api, the worker, the translator and the connectors, followed until it is
+# delivered, and its figures for node_exporter.
+echo
+echo "The synthetic probe: an order through intake, mapping and delivery (scripts/probe.sh)..."
+mkdir -p "$work/metrics"
+LIBREDI_PROBE_URL="http://127.0.0.1:$E2E_API_PORT" LIBREDI_PROBE_TOKEN="$LIBREDI_ADMIN_TOKEN" \
+  scripts/probe.sh --partner 1 --timeout 120 --metrics "$work/metrics"
+grep -q '^libredi_probe_success 1$' "$work/metrics/libredi_probe.prom" ||
+  { echo "The probe wrote no success for node_exporter" >&2; exit 1; }
+# Its CSV leaves the ERP's folder, where the measurements and the chaos test count theirs.
+as_root sh -c 'grep -l "PRB-" /w/erp/in/*.csv | xargs -r rm -f'
+echo "OK: the synthetic probe was delivered, and its figures are written."
+
 if [ "${E2E_MEASURE:-}" != "" ]; then
   echo
   echo "Measuring with $E2E_MEASURE orders per run (e2e/measure.sh)..."

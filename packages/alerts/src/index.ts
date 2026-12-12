@@ -1,4 +1,10 @@
-export { alertEmail, type EmailMessage, type MailTransport } from "./email.ts";
+export {
+  alertEmail,
+  type EmailMessage,
+  type MailTransport,
+  RUNBOOK_URL,
+  runbookUrl,
+} from "./email.ts";
 export {
   type AlertEvent,
   alertEvent,

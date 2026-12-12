@@ -64,6 +64,10 @@ describe("the alert event", () => {
     }
     expect(email.text).toContain("INVALID_PRICE");
     expect(email.text).toContain(`Open it in Libredi: ${settings.consoleUrl}/messages/`);
+    // What to do, in the operator's runbook (docs/runbook.md#in-app-<kind>).
+    expect(email.text).toContain(
+      "What to do:        https://github.com/imapanda/libredi/blob/main/docs/runbook.md#in-app-",
+    );
   });
 
   it("links to the console under its path, with or without a trailing slash", () => {

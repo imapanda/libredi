@@ -1,0 +1,364 @@
+# Runbook
+
+One entry per alert: the rules of Prometheus
+([`alerts.yml`](../infra/observability/prometheus/alerts.yml), sent by Alertmanager with
+[monitoring](monitoring.md)) and the in-app alerts that the worker sends by email and webhook
+([operations](operations.md#alerts)). Each rule links its entry in its `runbook_url` annotation,
+and each in-app email in its text; `packages/contracts/src/runbook.test.ts` checks that every rule
+has one and that the entry exists.
+
+Each entry says what the alert **means**, how to **confirm** it, what to **do**, and when it is
+**resolved**. Commands run from the folder of the stack; `scripts/check-stack.sh` gives the state
+of everything at once (operations, "Is my install healthy?"). Severities: `critical`
+needs someone now, even at night; `warning` the same day.
+
+## Services and queues
+
+### LibrediServiceDown
+
+- **Means**: no replica of a service (api, worker, translator, mcp, connectors) has answered
+  Prometheus for 2 minutes, or none runs. What that service does has stopped.
+- **Confirm**: `docker compose ps`; `docker compose logs --tail 50 <service>`.
+- **Do**: `docker compose up --detach --wait <service>`. If it fails again at start, the last log
+  lines say why: a wrong setting of `.env`, a configuration file it refuses (connectors, flows,
+  alerts), PostgreSQL down ([LibrediPostgresDown](#libredipostgresdown)), a full disk
+  ([LibrediStorageAlmostFull](#libredistoragealmostfull)), its memory limit (`OOMKilled` in
+  `docker inspect`).
+- **Resolved when**: the service is `healthy` and Prometheus scrapes it again.
+
+### LibrediQueueStuck
+
+- **Means**: the oldest job of a queue has waited more than 10 minutes: no consumer reads it, or
+  the consumers cannot keep up.
+- **Confirm**: `docker compose exec postgres psql -U libredi -d libredi -c "SELECT queue_name,
+  queue_length, oldest_msg_age_sec FROM pgmq.metrics_all();"`
+- **Do**: [a queue that does not drain](operations.md#a-queue-that-does-not-drain): the consumer
+  of that queue runs and is healthy (`messages`, `worker_events`, `worker_schedules`: the worker;
+  `connectors_deliver`: the connectors); more replicas if they keep up but slowly.
+- **Resolved when**: the oldest job is younger than 10 minutes.
+
+### LibrediJobsFailing
+
+- **Means**: more than 10 % of the jobs of a queue are retried or dead-lettered over 15 minutes.
+- **Confirm**: `docker compose logs --since 30m worker | grep '"job"'` (or `connectors`): the
+  error code of each failure, with its message id.
+- **Do**: a partner server or the ERP down (the retries will pass once it is back: check it); a
+  configuration error (an endpoint, a flow); a bug (the same error on every job: report it with
+  the code and the message id).
+- **Resolved when**: the rate falls under 10 %.
+
+### LibrediJobsDeadLettered
+
+- **Means**: jobs failed on their last attempt and went to the dead-letter queue: they will not be
+  tried again.
+- **Confirm**: [the dead-letter queue](operations.md#the-dead-letter-queue): the reason of each
+  letter.
+- **Do**: fix the cause first, then send the letters again or replay their messages, as that
+  section says.
+- **Resolved when**: no job is dead-lettered for 15 minutes; empty the letters as
+  [LibrediDeadLetters](#libredideadletters) says.
+
+### LibrediDeadLetters
+
+- **Means**: jobs wait in a dead-letter queue (`<queue>_dlq`), from `check-postgres.sh`.
+- **Confirm**: the query of [the dead-letter queue](operations.md#the-dead-letter-queue).
+- **Do**: as [LibrediJobsDeadLettered](#libredijobsdeadlettered).
+- **Resolved when**: the dead-letter queue is empty.
+
+### LibrediServerErrors
+
+- **Means**: a service answers more than 5 % of its requests with a 5xx for 10 minutes.
+- **Confirm**: `docker compose logs --since 15m <service> | grep '"statusCode":5'`; each line has
+  its request id.
+- **Do**: PostgreSQL slow or down (the api's `/readyz`), a full disk, a bug (the same route every
+  time: report it with the request id).
+- **Resolved when**: errors fall under 5 %.
+
+## Messages
+
+### LibrediMessagesFailed
+
+- **Means**: messages are `failed`, were not replayed, and wait for a person (counted by the api
+  every minute).
+- **Confirm**: the console, *Messages*, state `failed`: each with its error in plain language.
+- **Do**: [a failed message, and replay](operations.md#a-failed-message-and-replay): fix the cause
+  (the partner's file, a mapping, an endpoint), then replay; or close it with the partner.
+- **Resolved when**: no message of the environment is `failed`.
+
+### LibrediMessagesStuck
+
+- **Means**: a message has been in one step (received, parsed, validated, mapped) for an hour:
+  nothing moves it on.
+- **Confirm**: the console, *Messages*, filtered on those states; its history shows the step.
+- **Do**: the service of that step is down or its queue does not drain:
+  [LibrediServiceDown](#librediservicedown), [LibrediQueueStuck](#librediqueuestuck). Once it runs
+  again, the message goes on by itself.
+- **Resolved when**: no message stays in a step for an hour.
+
+### LibrediAcknowledgementsOverdue
+
+- **Means**: an interchange delivered to a partner has waited more than a day for its CONTRL.
+- **Confirm**: the console, *Messages*, outbound, state `delivered`, oldest first.
+- **Do**: ask the partner whether they received the file; send it again if they did not. A
+  partner that never sends a CONTRL keeps this alert on: raise the delay in `alerts.yml`, or
+  silence it for that environment in Alertmanager.
+- **Resolved when**: the CONTRL arrives (the message becomes `acknowledged`) or no interchange
+  waits more than a day.
+
+### LibrediMessageFiguresStale
+
+- **Means**: the api has not counted the messages for 15 minutes (10 without a count, then 5 more
+  before it fires): the three alerts above are blind.
+- **Confirm**: `docker compose logs --since 15m api | grep 'cannot count the messages'`.
+- **Do**: PostgreSQL down or slow (the count reads `api.messages`), or no replica of the api with
+  `METRICS_PORT`.
+- **Resolved when**: the api counts again (`libredi_message_figures_timestamp_seconds` moves).
+
+### LibrediProbeFailing
+
+- **Means**: no probe of `scripts/probe.sh` has gone through the whole chain (intake, worker,
+  translator, connectors, delivery) for 30 minutes, while the probe runs: messages are received
+  but not processed or not delivered, even if every service answers.
+- **Confirm**: the mail of its cron job, or `scripts/probe.sh --partner <id>` by hand: it says
+  where the message stopped (its state, the code of its error) and its id; the console shows its
+  history.
+- **Do**: as the step says: [LibrediServiceDown](#librediservicedown) or
+  [LibrediQueueStuck](#librediqueuestuck) for a step that does not move; a `failed` probe with a
+  code of mapping or delivery, when the configuration of the probe's flow or endpoint changed
+  ([monitoring](monitoring.md#the-synthetic-probe)).
+- **Resolved when**: a probe is delivered again.
+
+### LibrediProbeNotRunning
+
+- **Means**: `scripts/probe.sh` has not run for 30 minutes: the chain is not proved meanwhile.
+- **Confirm**: its cron line; `ls -l` of the metrics folder (`libredi_probe.prom`).
+- **Do**: run it by hand with `--metrics`; fix its cron line, its token
+  (`LIBREDI_PROBE_TOKEN_FILE`) or the folder it writes in.
+- **Resolved when**: it runs again every 15 minutes.
+
+## In-app alerts
+
+### LibrediAlertSweepStopped
+
+- **Means**: the worker has not swept an environment for 20 minutes (10 without a sweep, then 10
+  more before it fires): no in-app alert of a failed, stuck or unacknowledged message goes out.
+  The alerts of Prometheus still do.
+- **Confirm**: `docker compose logs --since 15m worker | grep -E 'schedules|alerts'`;
+  `scripts/check-stack.sh` (section Scheduler).
+- **Do**: no worker runs ([LibrediServiceDown](#librediservicedown)), or the queue
+  `worker_schedules` does not drain ([LibrediQueueStuck](#librediqueuestuck)).
+- **Resolved when**: each environment is swept again every minute.
+
+### LibrediAlertsNotDelivered
+
+- **Means**: in-app alerts were refused by their mail relay or webhook, or the worker could not
+  hand them to the connectors. They are tried again 6 times while the incident lasts.
+- **Confirm**: `docker compose logs --since 1h worker | grep 'not delivered'`;
+  `docker compose logs --since 1h connectors`: the answer of the relay or the webhook.
+- **Do**: fix the endpoint of the channel in `connectors/connectors.json` (server, password,
+  URL), then `docker compose restart connectors`.
+- **Resolved when**: no alert fails for 30 minutes.
+
+### In-app failed
+
+- **Means**: the email or webhook of the worker for one message that is `failed`.
+- **Do**: open the link of the alert; [a failed message, and replay](operations.md#a-failed-message-and-replay).
+- **Resolved when**: the message is replayed or closed. The alert is sent once per incident.
+
+### In-app stuck
+
+- **Means**: one message has stayed in a step for `stuckAfterMinutes` (alert settings).
+- **Do**: as [LibrediMessagesStuck](#libredimessagesstuck).
+- **Resolved when**: the message moves on.
+
+### In-app missing-acknowledgement
+
+- **Means**: one message has been `delivered` for `acknowledgementWithinMinutes` without a CONTRL.
+- **Do**: as [LibrediAcknowledgementsOverdue](#librediacknowledgementsoverdue).
+- **Resolved when**: the CONTRL arrives.
+
+### In-app certificate-expiring
+
+- **Means**: the TLS certificate of an endpoint expires soon.
+- **Do**: ask the partner for the renewed certificate, or renew yours;
+  [a certificate or a host key](operations.md#a-certificate-or-a-host-key).
+- **Resolved when**: the endpoint presents a certificate valid long enough.
+
+### In-app certificate-expired
+
+- **Means**: the TLS certificate of an endpoint has expired: transfers with it fail.
+- **Do**: as [In-app certificate-expiring](#in-app-certificate-expiring), now.
+- **Resolved when**: transfers with the endpoint pass again.
+
+### In-app certificate-untrusted
+
+- **Means**: an endpoint presents a certificate that its trust settings do not accept.
+- **Do**: check with the partner that the certificate is theirs before trusting it;
+  [a certificate or a host key](operations.md#a-certificate-or-a-host-key).
+- **Resolved when**: the certificate is trusted, or replaced by one that is.
+
+### In-app host-key-changed
+
+- **Means**: the SFTP server of a partner presents another host key: Libredi does not connect
+  until a person checks it (it could be someone else's server).
+- **Do**: check the new fingerprint with the partner by another channel, then update the endpoint;
+  [a certificate or a host key](operations.md#a-certificate-or-a-host-key).
+- **Resolved when**: the endpoint knows the new key and transfers pass.
+
+## Monitoring
+
+### LibrediWatchdog
+
+- **Means**: always firing while Prometheus and Alertmanager work: the heartbeat of the
+  [dead man's switch](monitoring.md#the-dead-mans-switch). It must go to the heartbeat receiver,
+  never to a person.
+- **Do**: nothing. If a person receives it, fix the routes of `config/alertmanager/alertmanager.yml`.
+  When your outside service says the heartbeat stopped: the machine, Docker, Prometheus or
+  Alertmanager is down; reach the machine and `docker compose ps`.
+
+### LibrediAlertmanagerNotifyFailing
+
+- **Means**: Alertmanager cannot send by a kind of receiver (email, webhook): alerts do not reach
+  you that way.
+- **Confirm**: `docker compose logs --since 30m alertmanager | grep -i 'notify'`: the answer of the
+  relay or the webhook.
+- **Do**: fix the receivers of `config/alertmanager/alertmanager.yml` (address left at
+  `example.com`, relay, password file, URL), then `docker compose restart alertmanager`; test
+  with `docker compose exec alertmanager amtool alert add ...`
+  ([monitoring](monitoring.md#testing-the-receivers)).
+- **Resolved when**: no send fails for 10 minutes.
+
+### LibrediHostMetricsDown
+
+- **Means**: Prometheus cannot reach node_exporter: storage, backups and PostgreSQL are not watched.
+- **Confirm**: `docker compose ps node-exporter` (or your own node_exporter).
+- **Do**: `docker compose up --detach --wait node-exporter`; its folder must exist
+  (`LIBREDI_METRICS_PATH`).
+- **Resolved when**: node_exporter answers.
+
+## Storage and backups
+
+### LibrediStorageFilling
+
+- **Means**: a volume (database, archive, backups) is more than 80 % full.
+- **Confirm**: `scripts/check-storage.sh --archive ./data/archive --backups /backups`.
+- **Do**: [storage](operations.md#storage): grow the volume, move old backups off the machine,
+  check the retention.
+- **Resolved when**: under 80 %.
+
+### LibrediStorageAlmostFull
+
+- **Means**: a volume is more than 90 % full: it will be full soon, and a full database stops
+  every flow.
+- **Confirm** and **do**: as [LibrediStorageFilling](#libredistoragefilling), now.
+- **Resolved when**: under 90 %.
+
+### LibrediStorageOutOfFiles
+
+- **Means**: a volume has used more than 80 % of its files (inodes): the archive is one file per
+  object, and a file system out of inodes refuses new files while it still has space.
+- **Confirm**: `df -i` on the volume.
+- **Do**: [storage](operations.md#storage): a larger file system, or one made with more inodes.
+- **Resolved when**: under 80 %.
+
+### LibrediStorageFillsWithinThreeDays
+
+- **Means**: at the pace of the last six hours, a volume is full within three days.
+- **Confirm**: the dashboard `libredi-host.json`, or `check-storage.sh` an hour apart.
+- **Do**: find what grows: a partner sending much more, retention not purging, a loop of
+  duplicates. Then as [LibrediStorageFilling](#libredistoragefilling).
+- **Resolved when**: the free space no longer falls that fast.
+
+### LibrediStorageNotChecked
+
+- **Means**: `scripts/check-storage.sh` has not measured every volume for 30 minutes: storage is
+  not watched.
+- **Confirm**: its cron job, and its mail; `ls -l` of the metrics folder.
+- **Do**: run it by hand with `--metrics`, fix what it says (a volume it cannot measure, a folder
+  it cannot write in), and its cron line ([backup](backup.md#schedule)).
+- **Resolved when**: it writes its figures every 10 minutes.
+
+### LibrediHostDiskFilling
+
+- **Means**: a disk of the machine is more than 85 % full (Docker's own files count too).
+- **Confirm**: `df -h`; `docker system df`.
+- **Do**: [storage](operations.md#storage); remove unused images (`docker image prune`), never
+  volumes: they hold the database and the SFTP gateway's keys.
+- **Resolved when**: under 85 %.
+
+### LibrediBackupMissing
+
+- **Means**: no backup has succeeded for more than 26 hours.
+- **Confirm**: the mail of the cron job of `scripts/backup.sh`; `ls -lt /backups | head`.
+- **Do**: run the backup by hand ([backup](backup.md#back-up)); fix what it says (the stack down,
+  the recipients file, a full backup volume, a configuration folder it cannot read).
+- **Resolved when**: a backup succeeds (its `--metrics` file is written).
+
+### LibrediBackupNotVerified
+
+- **Means**: no backup has been restored and checked for more than 8 days.
+- **Do**: `scripts/verify-backup.sh` on the latest backup, where the private key is
+  ([verify](backup.md#verify)).
+- **Resolved when**: a check succeeds with `--metrics`.
+
+## PostgreSQL
+
+The section [PostgreSQL](operations.md#postgresql) of operations has the queries.
+
+### LibrediPostgresDown
+
+- **Means**: PostgreSQL does not answer: every service that uses it stops working.
+- **Confirm**: `docker compose ps postgres`; `docker compose logs --tail 50 postgres`.
+- **Do**: a full disk ([LibrediStorageAlmostFull](#libredistoragealmostfull)), memory, a crash;
+  `docker compose up --detach --wait postgres`.
+- **Resolved when**: it answers, and the services are healthy again.
+
+### LibrediPostgresNotChecked
+
+- **Means**: `scripts/check-postgres.sh` has not run for 5 minutes: PostgreSQL and the queues are
+  not watched.
+- **Do**: its cron line ([PostgreSQL](operations.md#postgresql)); run it by hand.
+- **Resolved when**: it writes its figures every minute.
+
+### LibrediPostgresConnectionsHigh
+
+- **Means**: more than 80 % of the connections are used: the next replicas cannot connect.
+- **Confirm**: `scripts/check-postgres.sh --verbose`.
+- **Do**: fewer replicas, or a larger `max_connections` ([PostgreSQL](operations.md#postgresql)).
+- **Resolved when**: under 80 %.
+
+### LibrediPostgresLongTransaction
+
+- **Means**: a transaction has run for more than 15 minutes: it holds locks and stops vacuum.
+- **Confirm**: the query of `pg_stat_activity` of [PostgreSQL](operations.md#postgresql).
+- **Do**: a job that hangs, a person's `psql` left open: `pg_cancel_backend`, then
+  `pg_terminate_backend`.
+- **Resolved when**: no transaction runs that long.
+
+### LibrediPostgresIdleInTransaction
+
+- **Means**: a session has been idle in a transaction for 5 minutes.
+- **Confirm** and **do**: as [LibrediPostgresLongTransaction](#libredipostgreslongtransaction).
+- **Resolved when**: the session ends.
+
+### LibrediPostgresWraparound
+
+- **Means**: transaction ids are more than a billion old: PostgreSQL will stop writing to avoid a
+  wraparound if vacuum does not catch up.
+- **Do**: `VACUUM (FREEZE, VERBOSE)` the largest tables, and remove what stops vacuum (a long
+  transaction, a replication slot); [PostgreSQL](operations.md#postgresql).
+- **Resolved when**: the age falls under a billion.
+
+### LibrediPostgresReplicationSlotInactive
+
+- **Means**: a replication slot that no replica uses keeps every WAL file: the disk fills.
+- **Do**: Libredi uses none; check with whoever added it, then drop it
+  ([PostgreSQL](operations.md#postgresql)).
+- **Resolved when**: no inactive slot remains.
+
+### LibrediPostgresDeadlocks
+
+- **Means**: PostgreSQL broke deadlocks in the last hour; each job is tried again.
+- **Confirm**: `docker compose logs postgres | grep -i deadlock`: the statements.
+- **Do**: a few are harmless; many are a bug: report them with the statements.
+- **Resolved when**: an hour passes without one.

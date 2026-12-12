@@ -20,17 +20,31 @@ groups:
         labels:
           severity: critical
         annotations:
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediservicedown"
           summary: "No replica of {{ $labels.service }} answers"
           description: "Prometheus has not reached any replica of {{ $labels.service }} for 2 minutes, or none runs."
 
+      # The api counts the messages in the database every minute (services/api/src/metrics.ts);
+      # each of its replicas tells the same figures: their max, never their sum.
       - alert: LibrediMessagesFailed
-        expr: sum by (environment) (libredi_messages_in_state{state="failed"}) > 0
+        expr: max by (environment) (libredi_messages_failed_unhandled) > 0
         for: 5m
         labels:
           severity: warning
         annotations:
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredimessagesfailed"
           summary: "{{ $value }} failed messages in {{ $labels.environment }}"
           description: "Failed messages wait for a person: read their explanation in the console, fix, and replay."
+
+      - alert: LibrediMessagesStuck
+        expr: max by (environment) (libredi_message_oldest_in_progress_seconds) > 3600
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredimessagesstuck"
+          summary: "A message of {{ $labels.environment }} has been in a step of processing for more than an hour"
+          description: "Nothing moves it on: LibrediServiceDown or LibrediQueueStuck say which service, and its history in the console shows the step."
 
       # The services' gauges, and scripts/check-postgres.sh for every queue (dead letters apart:
       # they wait for a person, LibrediDeadLetters below).
@@ -42,6 +56,7 @@ groups:
         labels:
           severity: critical
         annotations:
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediqueuestuck"
           summary: "Queue {{ $labels.queue }} is not drained"
           description: "Its oldest job has waited more than 10 minutes: no worker reads it, or the workers cannot keep up."
 
@@ -53,6 +68,7 @@ groups:
         labels:
           severity: warning
         annotations:
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredijobsfailing"
           summary: "More than 10 % of the jobs of {{ $labels.queue }} fail"
           description: "Read the logs of the worker: each failed job is logged with its message id."
 
@@ -61,17 +77,31 @@ groups:
         labels:
           severity: warning
         annotations:
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredijobsdeadlettered"
           summary: "Jobs of type {{ $labels.type }} in {{ $labels.queue }} failed on their last attempt"
           description: "They will not be retried: read the logs of the worker, fix the cause, and replay the messages."
 
+      # A day by default: set the delay that your partners agreed to. A partner that never sends a
+      # CONTRL leaves its messages `delivered`: silence this alert for it (docs/operations.md).
       - alert: LibrediAcknowledgementsOverdue
-        expr: sum by (environment) (libredi_acknowledgements_overdue) > 0
+        expr: max by (environment) (libredi_acknowledgement_oldest_wait_seconds) > 24 * 3600
         for: 15m
         labels:
           severity: warning
         annotations:
-          summary: "Acknowledgements overdue in {{ $labels.environment }}"
-          description: "A partner did not acknowledge an interchange in time (CONTRL, APERAK or MDN)."
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediacknowledgementsoverdue"
+          summary: "An interchange sent in {{ $labels.environment }} has waited more than a day for its acknowledgement"
+          description: "A partner did not send the CONTRL of an interchange delivered to them. The console lists the messages still delivered: ask the partner, or send again."
+
+      - alert: LibrediMessageFiguresStale
+        expr: time() - max(libredi_message_figures_timestamp_seconds) > 600
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredimessagefiguresstale"
+          summary: "The api has not counted the messages for more than 10 minutes"
+          description: "The alerts on failed messages and acknowledgements are blind meanwhile. Read the logs of the api (cannot count the messages for the metrics) and its readiness."
 
       - alert: LibrediServerErrors
         expr: >-
@@ -81,6 +111,7 @@ groups:
         labels:
           severity: warning
         annotations:
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediservererrors"
           summary: "{{ $labels.service }} answers more than 5 % of requests with an error"
           description: "Read the logs of the service: every request carries its request id."
 
@@ -100,6 +131,7 @@ groups:
         labels:
           severity: warning
         annotations:
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredialertsweepstopped"
           summary: "The worker has not looked for messages that need a person for more than 10 minutes"
           description: "Nobody is told in the app of failed, stuck or unacknowledged messages meanwhile; these alerts still are. Read the worker's logs (the scheduler, the queue worker_schedules)."
 
@@ -110,18 +142,61 @@ groups:
         labels:
           severity: warning
         annotations:
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredialertsnotdelivered"
           summary: "In-app alerts could not be sent"
           description: "The connectors could not deliver them (the endpoint of a channel, the mail relay or the webhook refused them), or the worker could not hand them over: their logs say why. They are tried again."
+
+  # The synthetic probe (scripts/probe.sh, from cron with --metrics): an order of its own through
+  # the whole chain, in the test environment. Silent while it has never run (it is opt-in).
+  - name: libredi-probe
+    rules:
+      - alert: LibrediProbeFailing
+        expr: >-
+          time() - max(libredi_probe_last_success_timestamp_seconds) > 1800
+          and on () (time() - max(libredi_probe_last_run_timestamp_seconds) < 1800)
+          or (max(libredi_probe_success) == 0 and on () absent(libredi_probe_last_success_timestamp_seconds)
+            and on () (time() - max(libredi_probe_first_run_timestamp_seconds) > 1800))
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediprobefailing"
+          summary: "No probe has gone through the whole chain for 30 minutes"
+          description: "Messages are received but not processed or delivered: scripts/probe.sh says where its last message stopped (cron mails it), and its history in the console shows the step."
+
+      - alert: LibrediProbeNotRunning
+        expr: time() - max(libredi_probe_last_run_timestamp_seconds) > 1800
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediprobenotrunning"
+          summary: "scripts/probe.sh has not run for 30 minutes"
+          description: "Its cron job stopped, or it cannot write in the folder of the textfile collector: the chain is not proved meanwhile."
 
   # The dead man's switch: always firing while Prometheus evaluates the rules and Alertmanager runs.
   # Alertmanager sends it every minute to a heartbeat URL outside the machine, never to a person.
   - name: libredi-watchdog
     rules:
+      # A receiver that cannot send: an address left at example.com, a wrong relay or password, a
+      # webhook that refuses. Sent through the other receivers, if any works; scripts/check-stack.sh
+      # shows it too.
+      - alert: LibrediAlertmanagerNotifyFailing
+        expr: sum by (integration) (rate(alertmanager_notifications_failed_total{job="alertmanager"}[10m])) > 0
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredialertmanagernotifyfailing"
+          summary: "Alertmanager cannot send alerts by {{ $labels.integration }}"
+          description: "Fix the receivers of config/alertmanager/alertmanager.yml (address, relay, password file, URL), then docker compose restart alertmanager; docker compose logs alertmanager says why. Until then, no alert reaches you that way."
+
       - alert: LibrediWatchdog
         expr: vector(1)
         labels:
           severity: none
         annotations:
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediwatchdog"
           summary: "Prometheus and Alertmanager of Libredi work"
           description: "This alert always fires. When its heartbeat stops, the machine, Docker, Prometheus or Alertmanager is down (docs/monitoring.md)."
 
@@ -135,6 +210,7 @@ groups:
         labels:
           severity: warning
         annotations:
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredistoragefilling"
           summary: "The {{ $labels.volume }} volume is {{ $value | humanizePercentage }} full"
           description: "Make room or grow the volume before it is full: a full database stops every flow, a full archive stops intake, a full backup target stops backups. See docs/operations.md#storage."
 
@@ -146,6 +222,7 @@ groups:
         labels:
           severity: critical
         annotations:
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredistoragealmostfull"
           summary: "The {{ $labels.volume }} volume is {{ $value | humanizePercentage }} full"
           description: "It will be full soon: act now. See docs/operations.md#storage."
 
@@ -157,6 +234,7 @@ groups:
         labels:
           severity: warning
         annotations:
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredistorageoutoffiles"
           summary: "The {{ $labels.volume }} volume has used {{ $value | humanizePercentage }} of its files"
           description: "The archive is one file per object: a file system out of inodes refuses new files while it still has space. See docs/operations.md#storage."
 
@@ -168,6 +246,7 @@ groups:
         labels:
           severity: warning
         annotations:
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredistoragefillswithinthreedays"
           summary: "The {{ $labels.volume }} volume will be full within three days at this pace"
           description: "Free space has fallen steadily for six hours. Find what grows (a partner sending more, retention not purging) before it is full. See docs/operations.md#storage."
 
@@ -179,6 +258,7 @@ groups:
         labels:
           severity: warning
         annotations:
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredistoragenotchecked"
           summary: "scripts/check-storage.sh has not measured every volume for more than 30 minutes"
           description: "Its cron job stopped, a volume cannot be measured (cron mails why), or it cannot write in the folder of the textfile collector: storage is not watched."
 
@@ -190,6 +270,7 @@ groups:
         labels:
           severity: critical
         annotations:
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredibackupmissing"
           summary: "No backup has succeeded for more than a day"
           description: "Read the output of the cron job of scripts/backup.sh (cron mails it), and run it by hand. See docs/backup.md."
 
@@ -201,6 +282,7 @@ groups:
         labels:
           severity: warning
         annotations:
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredibackupnotverified"
           summary: "No backup has been restored and checked for more than a week"
           description: "Run scripts/verify-backup.sh on the latest backup. A backup that was never restored is a hope. See docs/backup.md#verify."
 
@@ -210,6 +292,7 @@ groups:
         labels:
           severity: warning
         annotations:
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredihostmetricsdown"
           summary: "Prometheus cannot reach node_exporter on {{ $labels.instance }}"
           description: "Storage and backups are not watched while it is down."
 
@@ -224,6 +307,7 @@ groups:
         labels:
           severity: critical
         annotations:
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredipostgresdown"
           summary: "PostgreSQL does not answer"
           description: "scripts/check-postgres.sh cannot query it: every service stops working. docker compose ps postgres, then its logs."
 
@@ -235,6 +319,7 @@ groups:
         labels:
           severity: warning
         annotations:
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredipostgresnotchecked"
           summary: "scripts/check-postgres.sh has not run for more than 5 minutes"
           description: "Its cron job stopped, or it cannot write in the folder of the textfile collector: PostgreSQL and the queues are not watched."
 
@@ -244,6 +329,7 @@ groups:
         labels:
           severity: warning
         annotations:
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredipostgresconnectionshigh"
           summary: "PostgreSQL has used {{ $value | humanizePercentage }} of its connections"
           description: "New connections will be refused: too many replicas, or connections that are not given back. See docs/operations.md#postgresql."
 
@@ -253,6 +339,7 @@ groups:
         labels:
           severity: warning
         annotations:
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredipostgreslongtransaction"
           summary: "A transaction has run for {{ $value | humanizeDuration }}"
           description: "It holds its locks and stops vacuum from cleaning: find it in pg_stat_activity. See docs/operations.md#postgresql."
 
@@ -262,6 +349,7 @@ groups:
         labels:
           severity: warning
         annotations:
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredipostgresidleintransaction"
           summary: "A session has been idle in a transaction for {{ $value | humanizeDuration }}"
           description: "A client opened a transaction and stopped: it holds its locks. See docs/operations.md#postgresql."
 
@@ -271,6 +359,7 @@ groups:
         labels:
           severity: critical
         annotations:
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredipostgreswraparound"
           summary: "Transaction ids are {{ $value | humanize }} old"
           description: "Past half of the way to wraparound, where PostgreSQL stops taking writes: vacuum is not keeping up. See docs/operations.md#postgresql."
 
@@ -280,6 +369,7 @@ groups:
         labels:
           severity: warning
         annotations:
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredipostgresreplicationslotinactive"
           summary: "{{ $value }} inactive replication slots keep every WAL file"
           description: "Libredi uses no replication: drop the slots no replica uses before the WAL fills the disk. See docs/operations.md#postgresql."
 
@@ -288,6 +378,7 @@ groups:
         labels:
           severity: warning
         annotations:
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredipostgresdeadlocks"
           summary: "PostgreSQL broke {{ $value | humanize }} deadlocks in the last hour"
           description: "Each rolled a transaction back (its job is tried again). Read the PostgreSQL log for the statements. See docs/operations.md#postgresql."
 
@@ -297,6 +388,7 @@ groups:
         labels:
           severity: warning
         annotations:
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredideadletters"
           summary: "{{ $value }} jobs wait in the dead-letter queue {{ $labels.queue }}"
           description: "They failed on their last attempt and wait for a person. See docs/operations.md#the-dead-letter-queue."
 
@@ -308,5 +400,6 @@ groups:
         labels:
           severity: warning
         annotations:
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredihostdiskfilling"
           summary: "{{ $labels.mountpoint }} on {{ $labels.instance }} is {{ $value | humanizePercentage }} full"
           description: "Docker's images, build cache and container logs share the disk with the volumes: docker system df, docker image prune. See docs/operations.md#storage."
