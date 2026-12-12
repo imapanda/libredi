@@ -380,6 +380,139 @@ describe.skipIf(TEST_DATABASE_URL === "")("the alert sweep on PostgreSQL", () =>
     );
   });
 
+  it("uses the settings saved through the api over the file's, at the next sweep (#548)", async () => {
+    // The shape the api saves (services/api/src/storage/postgres.test.ts reads it back through
+    // api.worker_alert_settings): an entry of the file, without the environment or any secret.
+    const saved = {
+      failed: true,
+      stuckAfterMinutes: null,
+      acknowledgementWithinMinutes: 1440,
+      consoleUrl: "https://edi.example.org",
+      channels: [
+        { type: "email", to: ["night-desk@example.org"], endpoint: "saved-mail" },
+        { type: "webhook", url: "https://hooks.example.org/night", endpoint: "saved-hook" },
+      ],
+    };
+    const save = (value: unknown) =>
+      owner.query(
+        `INSERT INTO api.alert_settings (environment_id, settings) VALUES ($1, $2::jsonb)
+          ON CONFLICT (environment_id) DO UPDATE SET settings = EXCLUDED.settings`,
+        [environment, JSON.stringify(value)],
+      );
+    try {
+      await clear();
+      const now = Date.now() + 3 * 3_600_000;
+      await message(new Date(now - 3_600_000), new Date(now - 60_000));
+      await save(saved);
+      // No restart: the same handler, the file's settings in its options, reads the saved ones.
+      await sweep(new Date(now));
+      const sent = await deliveries();
+      expect(sent.length).toBeGreaterThan(0);
+      expect(new Set(sent.map((job) => job.payload["endpoint"]))).toEqual(
+        new Set(["saved-mail", "saved-hook"]),
+      );
+
+      // Settings this worker cannot use are logged, and the sweep falls back on the file's.
+      await clear();
+      await message(new Date(now - 3_600_000), new Date(now - 30_000));
+      await save({ ...saved, failed: "yes" });
+      await sweep(new Date(now + 60_000));
+      expect(new Set((await deliveries()).map((job) => job.payload["endpoint"]))).toEqual(
+        new Set(["alerts-mail", "alerts-hook"]),
+      );
+      expect(logs).toContainEqual(
+        expect.objectContaining({
+          level: "error",
+          environment: "production",
+          msg: expect.stringMatching(/saved through the api cannot be used/),
+          error: expect.stringMatching(/failed is true or false/),
+        }),
+      );
+    } finally {
+      await owner.query("DELETE FROM api.alert_settings");
+    }
+  });
+
+  it("sends a test alert asked through the api to each saved channel, once (#548)", async () => {
+    await clear();
+    const id = "7e".repeat(32);
+    await owner.query("INSERT INTO api.alert_tests (id, environment_id) VALUES ($1, $2)", [
+      id,
+      environment,
+    ]);
+    const now = new Date(Date.now() + 6 * 3_600_000);
+    // While the file's settings are used, the request waits: the api counted the saved channels.
+    await sweep(now);
+    expect(
+      (await owner.query("SELECT taken_at FROM api.alert_tests WHERE id = $1", [id])).rows[0]
+        .taken_at,
+    ).toBeNull();
+    // Saved through the api: the next sweep takes it.
+    await owner.query(
+      "INSERT INTO api.alert_settings (environment_id, settings) VALUES ($1, $2::jsonb)",
+      [
+        environment,
+        JSON.stringify({ ...example.environments.production, consoleUrl: example.consoleUrl }),
+      ],
+    );
+    try {
+      await sweep(new Date(now.getTime() + 60_000));
+    } finally {
+      await owner.query("DELETE FROM api.alert_settings");
+    }
+    const channels = settings.get("production")?.channels ?? [];
+    const tests = (await deliveries()).filter((job) =>
+      channels.some((channel) => job.messageId === alertDeliveryId(id, channel)),
+    );
+    // Through the connectors like any alert: one job per channel, to its endpoint.
+    expect(tests.map((job) => job.payload["endpoint"]).sort()).toEqual([
+      "alerts-hook",
+      "alerts-mail",
+    ]);
+    const email = tests.find((job) => job.payload["endpoint"] === "alerts-mail");
+    const text = new TextDecoder().decode(
+      await archive.get(email?.payload["archiveSha256"] as string),
+    );
+    expect(text).toMatch(/Production: a test alert\./);
+    expect(text).toMatch(/Nothing needs a person/);
+    const hook = tests.find((job) => job.payload["endpoint"] === "alerts-hook");
+    const event = JSON.parse(
+      new TextDecoder().decode(await archive.get(hook?.payload["archiveSha256"] as string)),
+    );
+    expect(event).toMatchObject({
+      type: "libredi.alert",
+      id,
+      kind: "test",
+      environment: "production",
+    });
+    expect(logs).toContainEqual(
+      expect.objectContaining({ msg: "test alert sent", alertId: id, channels: 2 }),
+    );
+    // Taken once: the next sweep sends it no more.
+    expect(
+      (await owner.query("SELECT taken_at FROM api.alert_tests WHERE id = $1", [id])).rows[0]
+        .taken_at,
+    ).not.toBeNull();
+    await clear();
+    await sweep(new Date(now.getTime() + 120_000));
+    expect(
+      (await deliveries()).filter((job) =>
+        channels.some((channel) => job.messageId === alertDeliveryId(id, channel)),
+      ),
+    ).toEqual([]);
+  });
+
+  it("lets the worker read the saved settings only through api.worker_alert_settings", async () => {
+    await expect(worker.query("SELECT settings FROM api.alert_settings")).rejects.toMatchObject({
+      code: "42501",
+    });
+    await expect(worker.query("SELECT id FROM api.alert_tests")).rejects.toMatchObject({
+      code: "42501",
+    });
+    const { rows } = await worker.query("SELECT api.worker_alert_settings('production') AS s");
+    expect(rows[0].s).toBeNull();
+  });
+
   it("sends nothing for an environment without channels, and the schedules sweep each environment every minute", async () => {
     await clear();
     const handler = createAlertSweep({ settings: new Map(), archive, log: () => {} });
@@ -463,8 +596,12 @@ describe("the metrics of the in-app alerts", () => {
       enqueuedAt: new Date().toISOString(),
       payload: {},
     };
-    // Without settings the sweep reads nothing: no client is needed.
-    await handler(job, {} as SqlClient);
+    // Without settings, saved through the api (#548) or in the file, the sweep reads only that
+    // nothing was saved.
+    const nothingSaved = {
+      query: async () => ({ rows: [{ settings: null }] }),
+    } as unknown as SqlClient;
+    await handler(job, nothingSaved);
     expect(registry.render()).toMatch(
       /libredi_alert_sweep_timestamp_seconds\{environment="test"\} \d+/,
     );

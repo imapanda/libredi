@@ -134,8 +134,9 @@ export async function createApiServer(
   const shutdown = new ShutdownSignal();
   // Who may say the address of a client (the proxy, the MCP server): LIBREDI_TRUSTED_FORWARDERS.
   const forwarders = trustedForwarders(env[FORWARDERS_VARIABLE]);
-  // The incidents are read from the database when there is one, with the thresholds of the settings.
-  const alerts = new AlertSettingsService();
+  // The settings and the incidents are in the database when there is one: the worker's sweeps
+  // read the same settings (migration 0030).
+  const alerts = new AlertSettingsService(storage?.alertSettings, storage?.alertTests);
   const app = buildApp({
     trustForwarder: (address) => forwarders.trusts(address),
     alerts,

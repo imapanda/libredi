@@ -326,16 +326,65 @@ export const en = {
   "alerts.title": "Alerts",
   "alerts.where.title": "Where the alerts are set",
   "alerts.where.file":
-    "The worker sends the alerts, by email and by webhook, from the file alerts/alerts.json of the configuration folder (./config by default). It reads the file when it starts, each environment apart.",
+    "The worker sends the alerts, by email and by webhook, with the settings of each environment: those saved through the API (its alert-settings route), read at every sweep, or else those of the file alerts/alerts.json of the configuration folder (./config by default), read when the worker starts.",
   "alerts.where.kinds":
     "It alerts on a failed message, a message that stays in a step too long, and a delivered message with no acknowledgement in time. Certificates and host keys about to expire are in the logs of the connectors.",
   "alerts.where.channels":
     "Each channel names an outbound endpoint of the connectors, which holds the mail server, or the address and secret of the webhook.",
   "alerts.where.apply":
-    "After a change to the file, restart the worker: docker compose up --detach worker.",
+    "Settings saved through the API apply at the next sweep, within a minute. After a change to the file, restart the worker: docker compose up --detach worker.",
   "alerts.where.notHere":
-    "This page does not change the alerts. The list above uses the default thresholds (failed, or in a step for 60 minutes; no acknowledgement check), which may differ from those of the file.",
+    "The list above uses the settings saved for this environment, or else the default thresholds (failed, or in a step for 60 minutes; no acknowledgement check), which may differ from those of the file. The console never reads or writes the file.",
   "alerts.where.guide": "How to set up the alerts (operations guide, opens in a new tab)",
+  "alerts.saved.title": "Saved for this environment",
+  "alerts.saved.loading": "Loading the saved settings…",
+  "alerts.saved.error": "The saved settings could not be loaded.",
+  "alerts.saved.none":
+    "No settings were saved through the API for this environment: the worker uses those of its file, if it has any.",
+  "alerts.saved.at":
+    "Saved through the API on {date}: the worker uses these, not the file's, for this environment.",
+  "alerts.saved.failed": "A failed message",
+  "alerts.saved.stuck": "A message in a step for",
+  "alerts.saved.acknowledgement": "No acknowledgement after",
+  "alerts.saved.minutes": "{minutes} minutes",
+  "alerts.saved.never": "Never",
+  "alerts.saved.yes": "Alerts",
+  "alerts.saved.no": "Does not alert",
+  "alerts.saved.channels": "Channels",
+  "alerts.saved.noChannel": "None: nobody is told.",
+  "alerts.saved.email": "Email to {to}, through the endpoint {endpoint}",
+  "alerts.saved.webhook": "Webhook {url}, through the endpoint {endpoint}",
+  "alerts.form.title": "Change the settings of this environment",
+  "alerts.form.hint":
+    "Saved here, they are what the worker uses from its next sweep, within a minute, instead of its file.",
+  "alerts.when": "When to alert",
+  "alerts.failed": "A message failed",
+  "alerts.stuck": "A message stays in a step for (minutes)",
+  "alerts.acknowledgement": "A delivered message has no acknowledgement after (minutes)",
+  "alerts.neverHint": "Leave a duration empty for never. At most 10080 minutes (one week).",
+  "alerts.consoleUrl": "Address of the console, which alerts link to",
+  "alerts.channels": "Where alerts go",
+  "alerts.endpointHint":
+    "Each channel names the outbound endpoint of the connectors that sends it: an smtp endpoint for an email, a webhook endpoint for a webhook. The endpoint holds the server, its credentials and the webhook's signing secret. Its name: lowercase letters, digits, dots, dashes and underscores.",
+  "alerts.noChannel": "No channel: saved like this, alerts go nowhere in this environment.",
+  "alerts.email": "Email channel {number}",
+  "alerts.webhook": "Webhook channel {number}",
+  "alerts.addresses": "Addresses, one per line",
+  "alerts.url": "Webhook URL",
+  "alerts.endpoint": "Endpoint of the connectors that sends it",
+  "alerts.remove": "Remove channel {number}",
+  "alerts.addEmail": "Add an email channel",
+  "alerts.addWebhook": "Add a webhook",
+  "alerts.saved": "The alert settings are saved: the worker uses them from its next sweep.",
+  "alerts.saveError": "The alert settings could not be saved.",
+  "alerts.test": "Send a test alert",
+  "alerts.testHint":
+    "The test alert goes to the saved channels, at the worker's next sweep: save your changes first.",
+  "alerts.testSent":
+    "Test alert asked (channels: {channels}): the worker sends it within a minute.",
+  "alerts.testNeedsSaved":
+    "A test alert goes to the channels saved here: save settings with a channel first.",
+  "alerts.testError": "The test alert could not be asked.",
   "alerts.waiting.title": "What waits for a person",
   "alerts.waiting.hint":
     "Messages that failed, stay in a step too long, or were delivered and not acknowledged in time. Acknowledging tells the team you are on it; the alerts go on.",

@@ -14,12 +14,12 @@
       "const": 1
     },
     "id": {
-      "description": "The incident, the same in every attempt to send it: a receiver that gets it twice (a retry after a timeout) shows it once.",
+      "description": "The incident (or the test alert), the same in every attempt to send it: a receiver that gets it twice (a retry after a timeout) shows it once.",
       "type": "string",
       "pattern": "^[0-9a-f]{64}$"
     },
     "kind": {
-      "description": "What happened; it says which subject the event has. For a message: failed (it moved to failed), stuck (it has stayed in a step of processing for longer than the environment allows), missing-acknowledgement (it was delivered and no acknowledgement, CONTRL or MDN, came back in time). For an endpoint: certificate-expiring (its certificate expires in 30, 7 or 1 days), certificate-expired, certificate-untrusted (its certificate is not trusted: unknown authority, wrong name, revoked), host-key-changed (the SFTP server presented a host key other than the one pinned).",
+      "description": "What happened; it says which subject the event has. For a message: failed (it moved to failed), stuck (it has stayed in a step of processing for longer than the environment allows), missing-acknowledgement (it was delivered and no acknowledgement, CONTRL or MDN, came back in time). For an endpoint: certificate-expiring (its certificate expires in 30, 7 or 1 days), certificate-expired, certificate-untrusted (its certificate is not trusted: unknown authority, wrong name, revoked), host-key-changed (the SFTP server presented a host key other than the one pinned). test: an administrator asked for a test alert; nothing needs a person.",
       "enum": [
         "failed",
         "stuck",
@@ -27,7 +27,8 @@
         "certificate-expiring",
         "certificate-expired",
         "certificate-untrusted",
-        "host-key-changed"
+        "host-key-changed",
+        "test"
       ]
     },
     "environment": {
@@ -39,7 +40,7 @@
       "format": "date-time"
     },
     "link": {
-      "description": "The message or the endpoint in the console.",
+      "description": "The message or the endpoint in the console; for a test alert, the alerts page.",
       "type": "string",
       "format": "uri",
       "pattern": "^https?://"
@@ -130,6 +131,17 @@
           "description": "The SHA-256 fingerprint of the host key the server presented, for host-key-changed, as OpenSSH prints it.",
           "type": "string",
           "pattern": "^SHA256:[A-Za-z0-9+/]{43}$"
+        }
+      }
+    },
+    {
+      "title": "TestAlertEvent",
+      "description": "A test alert an administrator asked for, to check that a channel reaches someone: no message, no endpoint. since is when it was asked.",
+      "type": "object",
+      "required": ["kind"],
+      "properties": {
+        "kind": {
+          "const": "test"
         }
       }
     }

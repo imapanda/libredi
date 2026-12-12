@@ -198,7 +198,7 @@ describe("the audit log covers every write (#149)", () => {
       stuckAfterMinutes: 60,
       acknowledgementWithinMinutes: null,
       consoleUrl: "https://libredi.example.com",
-      channels: [{ type: "email", to: ["edi-team@example.com"] }],
+      channels: [{ type: "email", to: ["edi-team@example.com"], endpoint: "alerts-mail" }],
     });
 
     for (const action of AUDIT_ACTIONS) {

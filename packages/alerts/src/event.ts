@@ -41,7 +41,15 @@ export interface EndpointAlertEvent extends Envelope {
  * The event of an incident, as `contracts/alerts/alert-event.schema.json` describes it: a common
  * envelope, and a message or an endpoint as its subject (`"messageId" in event` tells which).
  */
-export type AlertEvent = MessageAlertEvent | EndpointAlertEvent;
+/**
+ * A test alert an administrator asked for (#548): nothing needs a person; it shows that a channel
+ * reaches someone, through the same path as the alerts of incidents.
+ */
+export interface TestAlertEvent extends Envelope {
+  readonly kind: "test";
+}
+
+export type AlertEvent = MessageAlertEvent | EndpointAlertEvent | TestAlertEvent;
 
 const ENVIRONMENT: Record<Environment, string> = { test: "Test", production: "Production" };
 
@@ -104,6 +112,29 @@ function endpointSummaryOf(incident: EndpointIncident): string {
     case "host-key-changed":
       return `${what} SFTP server of endpoint ${name} presented another host key.`;
   }
+}
+
+/** The link to the alerts of the console. */
+export function alertsLink(consoleUrl: string): string {
+  const base = consoleUrl.endsWith("/") ? consoleUrl : `${consoleUrl}/`;
+  return new URL("alerts", base).href;
+}
+
+/** The event of a test alert, asked at `requestedAt`, under the settings of its environment. */
+export function testAlertEvent(
+  test: { readonly id: string; readonly requestedAt: Date },
+  settings: AlertSettings,
+): TestAlertEvent {
+  return {
+    type: "libredi.alert",
+    version: 1,
+    id: test.id,
+    kind: "test",
+    environment: settings.environment,
+    since: test.requestedAt.toISOString(),
+    link: alertsLink(settings.consoleUrl),
+    summary: `${ENVIRONMENT[settings.environment]}: a test alert. If you read this, the alerts of this environment reach you.`,
+  };
 }
 
 /** The link to an endpoint in the console. */

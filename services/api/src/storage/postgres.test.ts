@@ -17,7 +17,12 @@ import {
   type StoredMessage,
 } from "../messages/repository.ts";
 import { uuidv7 } from "../messages/uuid.ts";
-import { PgAcknowledgementStore, PgAlertMessageSource } from "./alerts.ts";
+import {
+  PgAcknowledgementStore,
+  PgAlertMessageSource,
+  PgAlertOutbox,
+  PgAlertSettingsRepository,
+} from "./alerts.ts";
 import { EnvironmentMissing } from "./configuration.ts";
 import {
   PgDuplicateCheck,
@@ -670,6 +675,81 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
           }
         })(),
       ).rejects.toThrow(/permission denied/);
+    });
+
+    it("keeps the alert settings of each environment, which the worker reads (#548)", async () => {
+      const settings = new AlertSettingsService(
+        new PgAlertSettingsRepository(api),
+        new PgAlertOutbox(api),
+      );
+      expect(await settings.view("test")).toEqual({
+        settings: expect.objectContaining({ environment: "test", channels: [] }),
+        savedAt: null,
+      });
+      const input = {
+        failed: true,
+        stuckAfterMinutes: 45,
+        acknowledgementWithinMinutes: 1440,
+        consoleUrl: "https://edi.example.org",
+        channels: [
+          { type: "email" as const, to: ["edi-team@example.org"], endpoint: "alerts-mail" },
+          {
+            type: "webhook" as const,
+            url: "https://hooks.example.org/edi",
+            endpoint: "alerts-hook",
+          },
+        ],
+      };
+      const first = await settings.save("test", input);
+      const read = await settings.view("test");
+      expect(read.savedAt).toEqual(first.savedAt);
+      expect(read.settings).toEqual({
+        ...input,
+        environment: "test",
+        channels: [input.channels[0], { ...input.channels[1], secret: "" }],
+      });
+      // Saved again: replaced, and the other environment untouched.
+      await settings.save("test", { ...input, stuckAfterMinutes: null, channels: [] });
+      expect((await settings.get("test")).stuckAfterMinutes).toBeNull();
+      expect((await settings.view("production")).savedAt).toBeNull();
+      // The incidents of the console use the saved thresholds, as the worker's sweeps do.
+      expect((await settings.get("test")).acknowledgementWithinMinutes).toBe(1440);
+
+      // The row is an entry of the worker's file, without the environment and without a secret.
+      const reader = new pg.Pool({
+        connectionString: database.url,
+        max: 1,
+        options: "-c role=libredi_worker",
+      });
+      try {
+        await settings.save("test", input);
+        const { rows } = await reader.query("SELECT api.worker_alert_settings('test') AS s");
+        expect(rows[0].s).toEqual({
+          failed: true,
+          stuckAfterMinutes: 45,
+          acknowledgementWithinMinutes: 1440,
+          consoleUrl: "https://edi.example.org",
+          channels: input.channels,
+        });
+        await expect(reader.query("SELECT 1 FROM api.alert_settings")).rejects.toThrow(
+          /permission denied/,
+        );
+
+        // A test alert is a request the worker's next sweep takes, once.
+        const asked = await settings.sendTest("test");
+        expect(asked).toEqual({ id: expect.stringMatching(/^[0-9a-f]{64}$/), channels: 2 });
+        // One request at most waits per environment.
+        await expect(settings.sendTest("test")).rejects.toThrow(/already waits/);
+        const taken = await reader.query("SELECT id FROM api.worker_take_alert_tests('test')");
+        expect(taken.rows).toEqual([{ id: asked.id }]);
+        expect(
+          (await reader.query("SELECT id FROM api.worker_take_alert_tests('test')")).rows,
+        ).toEqual([]);
+        // Taken: another may be asked.
+        expect((await settings.sendTest("test")).id).not.toBe(asked.id);
+      } finally {
+        await reader.end();
+      }
     });
   });
 

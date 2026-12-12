@@ -248,22 +248,39 @@ Everyone sees it; it shows the environment chosen (production first, when the to
 stuck in a step, or delivered and not acknowledged in time, oldest first, with the message (a link
 to it), the partner, since when, why (the error's code and sentence) and whether someone is on
 it. The list is read again every minute; it reads the messages of the last 9 days, 5,000 at most,
-and says when there are more than it shows. It uses the default thresholds (failed, or in a step
-for 60 minutes; no acknowledgement check), which may differ from those of the worker's file.
+and says when there are more than it shows. It uses the thresholds saved through the API, or else
+the default ones (failed, or in a step for 60 minutes; no acknowledgement check), which may differ
+from those of the worker's file.
 
 Operators in test, and admins of production in production, press **Acknowledge** on a row, with an
 optional note; the row then reads "Acknowledged by" the token and the date, and the audit log has
 `alert.acknowledge`. Viewers see the list without the button. Acknowledging stops nothing: the
 worker's alerts go on, and the acknowledgement tells the team that someone is on it.
 
-**Where the alerts are set**: the page says it, and changes nothing. The worker sends the alerts,
-by email and by signed webhook, once per incident and channel, from `alerts/alerts.json` of the
+**Where the alerts are set**: the page says it. The worker sends the alerts,
+by email and by signed webhook, once per incident and channel, with each environment's settings:
+those saved through the API, which every sweep reads, or else those of `alerts/alerts.json` of the
 configuration folder, which it reads when it starts ([operations](operations.md#alerts)). It
 alerts on a `failed` message, a message `stuck` in a step, and a `missing-acknowledgement`;
 certificates and host keys about to expire are in the logs of the connectors and their gauge
-([operations](operations.md#a-certificate-or-a-host-key)), not in these alerts. The console
-offered settings and a test alert before (#548): the api kept them in memory and nothing used
-them, so the page no longer offers them.
+([operations](operations.md#a-certificate-or-a-host-key)), not in these alerts.
+
+**Saved for this environment** shows the settings saved through the API: when, what alerts, and
+each channel with the endpoint of the connectors that sends it; or that none were saved, and the
+file is used. Administrators change them there (#548):
+
+- **When to alert**: a failed message, a message that stays in a step for so many minutes, a
+  delivered message with no acknowledgement after so many minutes (empty for never), and the
+  address of the console the alerts link to.
+- **Where alerts go**: up to 10 channels, an email (addresses, one per line) or a webhook (its
+  URL), each with the **endpoint of the connectors that sends it** (an `smtp` endpoint, a
+  `webhook` endpoint), which holds the server, its credentials and the webhook's signing secret:
+  the console asks for no secret. Saved with no channel, the environment's alerts are off.
+- **Save**: the worker uses them from its next sweep, within a minute, instead of its file; the
+  audit log has `alert-settings.save`.
+- **Send a test alert**: the next sweep sends an alert of kind `test` to each saved channel,
+  through the connectors, like any alert (`alert-settings.test` in the audit log). Save first: it
+  goes to the saved channels.
 
 ## Audit log
 

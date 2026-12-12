@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { type AlertSettings, type Channel, checkSettings, type Environment } from "@libredi/alerts";
 
 /** Settings the alerts package refuses, with every problem, in plain language (HTTP 400). */
@@ -7,58 +7,84 @@ export class InvalidAlertSettings extends Error {
   readonly statusCode = 400;
 }
 
+/** A test alert asked while another waits for the environment's next sweep (HTTP 409). */
+export class TestAlertWaiting extends Error {
+  override readonly name = "TestAlertWaiting";
+  readonly statusCode = 409;
+}
+
 /** A test alert asked without a channel to send it to (HTTP 409). */
 export class NoAlertChannel extends Error {
   override readonly name = "NoAlertChannel";
   readonly statusCode = 409;
 }
 
-/** A webhook as the console sends it: without `secret`, the saved one is kept. */
+/**
+ * A channel as the api takes it: it names the outbound endpoint of the connectors that sends it,
+ * which holds the server, its credentials and the webhook's signing secret. No secret here.
+ */
 export type ChannelInput =
-  | { readonly type: "email"; readonly to: readonly string[] }
-  | { readonly type: "webhook"; readonly url: string; readonly secret?: string | undefined };
+  | { readonly type: "email"; readonly to: readonly string[]; readonly endpoint: string }
+  | { readonly type: "webhook"; readonly url: string; readonly endpoint: string };
 
 export type SettingsInput = Omit<AlertSettings, "environment" | "channels"> & {
   readonly channels: readonly ChannelInput[];
 };
 
-/** A test alert, as it leaves for one channel. */
+/** Settings as saved, and when. */
+export interface SavedAlertSettings {
+  readonly settings: AlertSettings;
+  readonly savedAt: Date;
+}
+
+/** checkSettings asks a webhook for a secret; the endpoint of the connectors holds it. */
+const SIGNED_BY_THE_ENDPOINT = "x".repeat(32);
+
+/** A test alert asked for an environment: `id` is the event id its receivers see (64 hex). */
 export interface TestAlert {
   readonly id: string;
   readonly environment: Environment;
-  readonly consoleUrl: string;
-  readonly channel: Channel;
 }
 
 /**
- * How alerts leave the api: as jobs of the connectors, the only service that reaches the Internet
- * (ADR 10), which sign the webhooks and speak SMTP. In memory until that queue is wired; the test
- * alerts are then kept here.
+ * Where a test alert is asked: api.alert_tests (migration 0030), which the next sweep of the
+ * environment takes, once, to send it to each channel through the connectors, the only service
+ * that reaches the Internet (ADR 10), like any alert. In memory for the tests.
  */
 export interface AlertOutbox {
-  send(alert: TestAlert): Promise<void>;
+  /** Records the request: false when one already waits for the environment's next sweep. */
+  request(alert: TestAlert): Promise<boolean>;
 }
 
+/** In memory, with no sweep to take them: every request after the first of an environment waits. */
 export class MemoryAlertOutbox implements AlertOutbox {
-  readonly sent: TestAlert[] = [];
-  async send(alert: TestAlert): Promise<void> {
-    this.sent.push(alert);
+  readonly requested: TestAlert[] = [];
+  async request(alert: TestAlert): Promise<boolean> {
+    if (this.requested.some((waiting) => waiting.environment === alert.environment)) return false;
+    this.requested.push(alert);
+    return true;
   }
 }
 
-/** Where settings are kept: in memory until the M3 schema has a table for them. */
+/**
+ * Where settings are kept: api.alert_settings (migration 0030) when the api has a database, which
+ * the worker's sweeps read; in memory for the tests and a database-less api.
+ */
 export interface AlertSettingsRepository {
-  get(environment: Environment): Promise<AlertSettings | undefined>;
-  save(settings: AlertSettings): Promise<void>;
+  get(environment: Environment): Promise<SavedAlertSettings | undefined>;
+  /** Saves them, and answers when. */
+  save(settings: AlertSettings): Promise<Date>;
 }
 
 export class MemoryAlertSettingsRepository implements AlertSettingsRepository {
-  readonly #settings = new Map<Environment, AlertSettings>();
+  readonly #settings = new Map<Environment, SavedAlertSettings>();
   async get(environment: Environment) {
     return this.#settings.get(environment);
   }
   async save(settings: AlertSettings) {
-    this.#settings.set(settings.environment, settings);
+    const savedAt = new Date();
+    this.#settings.set(settings.environment, { settings, savedAt });
+    return savedAt;
   }
 }
 
@@ -87,47 +113,62 @@ export class AlertSettingsService {
   }
 
   async get(environment: Environment): Promise<AlertSettings> {
-    return (await this.#repository.get(environment)) ?? defaultSettings(environment);
+    return (await this.#repository.get(environment))?.settings ?? defaultSettings(environment);
   }
 
-  /** Replaces the settings, keeping the secret of a webhook sent without one. */
-  async save(environment: Environment, input: SettingsInput): Promise<AlertSettings> {
-    const saved = await this.get(environment);
-    const problems: string[] = [];
-    const channels = input.channels.map((channel, index): Channel => {
-      if (channel.type === "email") return { type: "email", to: [...channel.to] };
-      const kept = saved.channels.find(
-        (old): old is Extract<Channel, { type: "webhook" }> =>
-          old.type === "webhook" && old.url === channel.url,
-      );
-      const secret = channel.secret ?? kept?.secret;
-      if (secret === undefined) {
-        problems.push(`channels[${index}]: a new webhook needs a secret`);
-        return { type: "webhook", url: channel.url, secret: "" };
-      }
-      return { type: "webhook", url: channel.url, secret };
+  /** The settings and when they were saved: null when never, and the defaults are answered. */
+  async view(environment: Environment): Promise<{ settings: AlertSettings; savedAt: Date | null }> {
+    const saved = await this.#repository.get(environment);
+    return saved ?? { settings: defaultSettings(environment), savedAt: null };
+  }
+
+  /**
+   * Replaces the settings, checked as the worker checks its file: each channel names its endpoint,
+   * and a webhook's secret is the endpoint's.
+   */
+  async save(
+    environment: Environment,
+    input: SettingsInput,
+  ): Promise<{ settings: AlertSettings; savedAt: Date }> {
+    const channels = input.channels.map(
+      (channel): Channel =>
+        channel.type === "email"
+          ? { type: "email", to: [...channel.to], endpoint: channel.endpoint }
+          : { type: "webhook", url: channel.url, secret: "", endpoint: channel.endpoint },
+    );
+    const settings: AlertSettings = { ...input, environment, channels };
+    const problems = checkSettings({
+      ...settings,
+      channels: channels.map((channel) =>
+        channel.type === "webhook" ? { ...channel, secret: SIGNED_BY_THE_ENDPOINT } : channel,
+      ),
     });
-    if (problems.length === 0) {
-      problems.push(...checkSettings({ ...input, environment, channels }));
-    }
     if (problems.length > 0) {
       throw new InvalidAlertSettings(`The settings cannot be saved: ${problems.join("; ")}.`);
     }
-    const settings: AlertSettings = { ...input, environment, channels };
-    await this.#repository.save(settings);
-    return settings;
+    return { settings, savedAt: await this.#repository.save(settings) };
   }
 
   /** Hands a test alert to the outbox for every channel of the saved settings. */
+  /**
+   * Asks for a test alert to every channel of the settings saved through the api: the next sweep
+   * of the environment sends it, within a minute. Without saved settings with a channel, 409:
+   * the api cannot tell the channels of the worker's file.
+   */
   async sendTest(environment: Environment): Promise<{ id: string; channels: number }> {
-    const settings = await this.get(environment);
-    if (settings.channels.length === 0) {
-      throw new NoAlertChannel("There is no channel to send a test alert to: add one first.");
+    const saved = await this.#repository.get(environment);
+    const channels = saved?.settings.channels.length ?? 0;
+    if (channels === 0) {
+      throw new NoAlertChannel(
+        "There is no saved channel to send a test alert to: save settings with a channel first.",
+      );
     }
-    const id = `test-${randomUUID()}`;
-    for (const channel of settings.channels) {
-      await this.#outbox.send({ id, environment, consoleUrl: settings.consoleUrl, channel });
+    const id = randomBytes(32).toString("hex");
+    if (!(await this.#outbox.request({ id, environment }))) {
+      throw new TestAlertWaiting(
+        "A test alert already waits for the next sweep of this environment, within a minute.",
+      );
     }
-    return { id, channels: settings.channels.length };
+    return { id, channels };
   }
 }

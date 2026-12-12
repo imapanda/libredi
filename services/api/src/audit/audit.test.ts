@@ -5,8 +5,6 @@ import { TokenService } from "../auth/service.ts";
 import { MemoryAuditLog } from "./log.ts";
 import { MCP_CALLS_PER_MINUTE } from "./mcp.ts";
 
-const SECRET = "w".repeat(32);
-
 async function setup() {
   const tokens = new TokenService(new InMemoryTokenRepository());
   const admin = (
@@ -95,7 +93,7 @@ describe("the audit log", () => {
     });
   });
 
-  it("records alert settings and test alerts without addresses or secrets", async () => {
+  it("records alert settings and test alerts without addresses", async () => {
     const { call, entries } = await setup();
     await call(
       "PUT",
@@ -106,8 +104,8 @@ describe("the audit log", () => {
         acknowledgementWithinMinutes: null,
         consoleUrl: "https://libredi.example.com",
         channels: [
-          { type: "email", to: ["ops@example.com"] },
-          { type: "webhook", url: "https://hooks.example.com/x", secret: SECRET },
+          { type: "email", to: ["ops@example.com"], endpoint: "alerts-mail" },
+          { type: "webhook", url: "https://hooks.example.com/x", endpoint: "alerts-hook" },
         ],
       },
       undefined,
@@ -116,7 +114,6 @@ describe("the audit log", () => {
     await call("POST", "/environments/production/alert-settings/test");
     const page = await entries();
     const text = JSON.stringify(page);
-    expect(text).not.toContain(SECRET);
     expect(text).not.toContain("example.com");
     expect(page.items[1]).toMatchObject({
       action: "alert-settings.save",

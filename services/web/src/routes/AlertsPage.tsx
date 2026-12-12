@@ -4,6 +4,7 @@ import {
   EnvironmentSelect,
   useStartEnvironment,
 } from "../EnvironmentSelect.tsx";
+import { SavedSettings } from "../features/alerts/SavedSettings.tsx";
 import { WaitingIncidents } from "../features/alerts/WaitingIncidents.tsx";
 import { useI18n } from "../i18n/i18n.tsx";
 import { PageHeading } from "../PageHeading.tsx";
@@ -13,9 +14,10 @@ export const ALERTS_GUIDE =
   "https://github.com/imapanda/libredi/blob/main/docs/operations.md#alerts";
 
 /**
- * What waits for a person in an environment, and where the alerts are set. The worker alerts from
- * `alerts/alerts.json` of the configuration folder, which the console neither reads nor writes,
- * so the page says so instead of offering settings that nothing would use (#548).
+ * What waits for a person in an environment, and where the alerts are set: the settings saved
+ * through the api, which the worker's sweeps read and administrators change here, or else the
+ * worker's file, `alerts/alerts.json` of the configuration folder, which the console neither
+ * reads nor writes (#548).
  */
 export function AlertsPage() {
   const { t } = useI18n();
@@ -37,6 +39,7 @@ export function AlertsPage() {
           <li>{t("alerts.where.apply")}</li>
         </ul>
         <p className="hint">{t("alerts.where.notHere")}</p>
+        <SavedSettings key={environment} environment={environment} />
         <p>
           {/* A new tab: a token kept only in memory would be lost by leaving the console. */}
           <a href={ALERTS_GUIDE} rel="noreferrer noopener" target="_blank">

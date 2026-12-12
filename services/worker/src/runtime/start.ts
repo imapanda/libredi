@@ -76,12 +76,13 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
   if (alertSettings === undefined) {
     log({
       level: "warn",
-      msg: "no alert settings: nobody is told of a failed, stuck or unacknowledged message (docs/operations.md#alerts)",
+      msg: "no alert settings file: only the environments whose alert settings were saved through the api tell anyone of a failed, stuck or unacknowledged message (docs/operations.md#alerts)",
       file: config.alertsFile,
     });
   } else {
     log({
       level: "info",
+      // Settings saved through the api take the place of the file's, environment by environment.
       msg: "alert settings loaded",
       channels: Object.fromEntries(
         [...alertSettings].map(([environment, settings]) => [
