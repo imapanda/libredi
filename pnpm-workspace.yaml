@@ -32,7 +32,7 @@ catalog:
   fastify: 5.12.8
   jsdom: 31.0.1
   json-schema-to-typescript: 16.0.0
-  jsonata: 2.2.2
+  jsonata: 2.3.1
   pdfjs-dist: 6.5.438
   pg: 8.23.1
   react: 19.3.1
