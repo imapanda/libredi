@@ -55,6 +55,7 @@ const GUIDE_ORDER = [
   "console",
   "operations",
   "runbook",
+  "security-operations",
   "troubleshooting",
   "observability",
   "health-dashboards",

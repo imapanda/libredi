@@ -45,9 +45,6 @@ type StatusError struct {
 
 func (e *StatusError) Error() string { return fmt.Sprintf("sftpgo: %s: HTTP %d", e.Op, e.Status) }
 
-// ErrTooLarge means a file is larger than the limit given to Download.
-var ErrTooLarge = errors.New("sftpgo: file too large")
-
 func (a *API) client() *http.Client {
 	if a.Client != nil {
 		return a.Client
@@ -96,21 +93,13 @@ func (a *API) List(ctx context.Context, user, dir string) ([]Entry, error) {
 	return entries, nil
 }
 
-// Download returns the content of a file of user, of at most limit bytes (ErrTooLarge).
-func (a *API) Download(ctx context.Context, user, file string, limit int64) ([]byte, error) {
+// Open returns the content of a file of user, to read as it comes and close.
+func (a *API) Open(ctx context.Context, user, file string) (io.ReadCloser, error) {
 	resp, err := a.call(ctx, "download", user, http.MethodGet, "files", url.Values{"path": {file}})
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	if err != nil {
-		return nil, fmt.Errorf("sftpgo: download: %w", err)
-	}
-	if int64(len(body)) > limit {
-		return nil, ErrTooLarge
-	}
-	return body, nil
+	return resp.Body, nil
 }
 
 // maxListing bounds the JSON of one listing: about 100 000 files.

@@ -36,6 +36,11 @@ first one is the bootstrap token in the `.env` file of the installation
 Who you are signed in as (the name and role of the token), and whether the API is ready: when it
 is not, the dashboard says which check fails (the database, for example). Everyone sees it.
 
+**Messages of the last 7 days** (#120), per partner and state, in the environment chosen (test
+first): one row per partner by name, and one for the messages from the ERP; a column per state
+that has messages, and the total. Failures are marked. It refreshes every minute
+(`GET /messages/counts`).
+
 ## Messages
 
 Every file Libredi received, newest first: when, the file, the partner, the state and the size.
@@ -46,7 +51,30 @@ Everyone sees it.
 - **States**: *Received*, *Duplicate* (the same file was already received: recorded, never
   processed), then, as the worker takes it through its pipeline, *Parsed*, *Validated*, *Mapped*,
   *Delivered*, *Acknowledged*, or *Failed*.
+- **Why a message failed**, under its state: a few words in the language of the console (the
+  title of the catalogue of [validation errors](validation-errors.md), of a mapping failure, or of
+  the worker's own codes such as `PROCESSING_STOPPED`), or the worker's sentence for a code the
+  console does not know.
 - Open a message by its file name.
+- **Replay several messages** (#124): those who may replay in the environment of the list
+  (operators in test; admins of production there) get a box on each failed, delivered or
+  acknowledged message, and one to select every such message shown.
+  - **Limit**: one action takes 100 messages at most; selecting all keeps the newest 100, and
+    says so.
+  - **Choice**: the versions each message's flow runs now (the default), or one mapping version
+    for all; and a reason. When a delivered message is
+    selected, a box confirms that its files will be delivered again.
+  - **Confirmation**: *Review the replay* sends nothing. It shows where and how many, with the
+    mapping and version; only *Replay now* sends.
+  - **Outcome**: each message is replayed as a new message linked to its original, or refused
+    with the reason of the api (a message that moved on meanwhile, a draft in production). The
+    others go on. The page lists each outcome, with a link to each new message.
+  - **Retries**: the action has its own key, so sending it again gives back the replays it made
+    instead of making new ones.
+  - **Audit log**: each replay, and the action with its messages and replays
+    (*Messages replayed together*).
+  - **Api**: `POST /environments/{environment}/messages/replays`, 30 actions a minute per token
+    at most.
 
 ### The detail of a message
 
@@ -58,7 +86,10 @@ Everyone sees it; a token sees only the messages of its environments (#122).
 - **Why it failed**: the error the worker recorded, in plain language, with its code. When the
   file failed validation, *See where in the file* opens the file at its problems.
 - **Replay** (#370): a failed, delivered or acknowledged message is replayed as a new message
-  from the same file, linked to it, with the mapping version chosen and a reason. Operators replay
+  from the same file, linked to it, with a reason, and with the mapping versions its flow runs now
+  (the default, #439) or a mapping version chosen. A message whose processing stopped
+  (`PROCESSING_STOPPED`: the worker gave up after its retries) says so, and is sent back this way
+  once the cause is fixed. Operators replay
   in test; in production, admins of production, with promoted versions only. Replaying a
   delivered message delivers its file again, which the panel asks to confirm. The original keeps
   its state and history, and the replay is in the audit log.
@@ -135,9 +166,9 @@ Everyone sees them; an administrator creates them.
   such settings are shown *(hidden)*.
 - **Secrets** (#397): an administrator stores a password, a private key or a webhook secret of an
   endpoint in its *Secrets* panel. It is sealed at once and never shown again, to anyone; the panel
-  lists which fields are set, under which master key and since when. The settings name it as
+  lists which fields are set, to which sealing key and since when. The settings name it as
   `{"stored": "password"}`, and the connectors use it from their next restart
-  ([the master key of the secrets](operations.md#the-master-key-of-the-secrets)).
+  ([the sealing keys of the secrets](operations.md#the-sealing-keys-of-the-secrets)).
 - **Test the connection**: the connectors test an endpoint step by step (name, network, TLS or
   SSH host key, sign-in, listing, writing) and say which step fails (#349, #357).
 - The transports themselves: [connectors](connectors.md) and the [SFTP gateway](sftp-gateway.md).

@@ -175,6 +175,20 @@ describe("API tokens page", () => {
     await waitFor(() => expect(row?.textContent).toContain("Revoked"));
   });
 
+  it("says why a revoke is refused, with the api's reason (#585)", async () => {
+    const api = fakeApi();
+    renderApp(api, "/tokens");
+    const user = await signIn(api.add("root", "admin"));
+    await screen.findByRole("table");
+    vi.spyOn(globalThis, "confirm").mockReturnValue(true);
+    await user.click(screen.getByRole("button", { name: "Revoke the token “root”" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("The token could not be revoked.");
+    expect(alert.textContent).toContain("This is the last active admin token");
+    const row = within(screen.getByRole("table")).getByRole("rowheader", { name: "root" });
+    expect(row.closest("tr")?.textContent).toContain("Active");
+  });
+
   it("shows the environments of each token and gives test only unless production is ticked (#274)", async () => {
     const api = fakeApi();
     renderApp(api, "/tokens");
@@ -814,13 +828,14 @@ describe("message detail", () => {
     ).toBeTruthy();
     await user.click(screen.getByRole("tab", { name: "File as received" }));
     const table = await screen.findByRole("table", { name: "File as received" });
-    // The UNB of this file lacks its mandatory elements: the error panel marks its row.
+    // The UNB of this file lacks its mandatory elements, and its interchange holds no message
+    // (at its UNZ): the error panel marks both rows.
     await screen.findByText(/^Errors: /);
     expect(
       within(table)
         .getAllByRole("row")
         .map((row) => row.textContent),
-    ).toEqual(["SegmentByteText", "1⚠Has a problem0UNB+UNOC:3+A+B'", "215UNZ+0+1'"]);
+    ).toEqual(["SegmentByteText", "1⚠Has a problem0UNB+UNOC:3+A+B'", "2⚠Has a problem15UNZ+0+1'"]);
 
     await user.click(screen.getByRole("link", { name: original }));
     expect(await screen.findByRole("heading", { name: "first.edi", level: 1 })).toBeTruthy();
@@ -994,6 +1009,8 @@ describe("promotion screen", () => {
         buyer: { expression: "buyer" },
       },
     });
+    // The check and the promotion wait as long as the api allows them (#590), not 10 seconds.
+    const timeouts = vi.spyOn(AbortSignal, "timeout");
     renderApp(api, "/flows/10/promotion");
     const user = await signIn(api.add("root", "admin"));
     expect(await screen.findByRole("heading", { name: "Promote “Orders”", level: 1 })).toBeTruthy();
@@ -1021,6 +1038,11 @@ describe("promotion screen", () => {
     await user.click(screen.getByRole("button", { name: "Promote to production" }));
     expect(await screen.findByText("Promoted: production now uses this flow.")).toBeTruthy();
     expect(api.calls).toContain("POST /api/environments/test/flows/10/promotion");
+    // Two slow calls (the check and the promotion) at 125 s; the others at the client's 10 s.
+    const limits = timeouts.mock.calls.map(([ms]) => ms);
+    expect(limits.filter((ms) => ms === 125_000)).toHaveLength(2);
+    expect(limits.filter((ms) => ms !== 125_000 && ms !== 10_000)).toEqual([]);
+    timeouts.mockRestore();
   });
 
   it("lets a viewer see the differences, without the promote button", async () => {

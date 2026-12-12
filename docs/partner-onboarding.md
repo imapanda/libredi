@@ -82,6 +82,7 @@ server started with `--drafts <folder>` (#314) also lets it draft the mapping it
 | `read_specification` | Reads the specification as text, page by page, marked as untrusted data |
 | `draft_mapping` | Saves the draft with its fixtures as `<drafts>/<name>/mapping.yaml`, and a `REVIEW.md`. It refuses a draft where a field that reads the input has no `confidence`, or a `specRef` that does not cite a page of the specification |
 | `run_draft_fixtures` | Runs the draft's fixtures and records the results in `REVIEW.md` |
+| `draft_flow` | Saves the flow around the draft: `flow.yaml`, chaining the draft mapping to the ERP format you name, with a copy of that format. It checks the flow as `libredi convert` does and converts the samples through it, keeping the ERP files they give in `converted/` |
 
 No tool promotes or publishes: `REVIEW.md` lists the fields of low confidence first, each with the
 page it cites, then the fixtures, for the person who reviews it (next step). A way to work:
@@ -99,6 +100,43 @@ page it cites, then the fixtures, for the person who reviews it (next step). A w
 The assistant reads only what the server's folders hold, and everything taken from a file reaches
 it marked as data, not instructions. What it reads still goes to its model provider: read the
 [privacy notes](mcp-local.md#privacy-and-partner-data) before giving it real files.
+
+### From a specification to a flow in test: a walkthrough
+
+[`examples/onboarding/fictitious-grocer`](../examples/onboarding/fictitious-grocer) has an invented
+partner: a three-page guide for its ORDERS (`specification.txt`) and two sample orders. One has a
+requested delivery date; the other has none, and a line sold by weight. `draft/mapping.yaml` is
+what an assistant drafts from them. `services/api/src/onboarding.test.ts` runs the whole way in CI,
+through the tools of the local MCP server and a running api, and checks that the flow ends ready
+for a person to promote.
+
+1. **Take the guide and the samples in**, privately: `ingest_specification` (path, and the name
+   `fictitious-grocer`) and `ingest_samples` (both samples, the same name). The guide is now
+   `<drafts>/sources/fictitious-grocer/fictitious-grocer.txt`: cite it as `fictitious-grocer.txt`.
+2. **Read and check**: `read_specification` page by page, and `validate_edifact` on each sample
+   taken in, with the registry of D.96A: both are valid.
+3. **Draft the mapping**: `draft_mapping` with the name `fictitious-grocer`, the guide, and the YAML
+   the assistant wrote. Every field that reads the input has a confidence and the page it comes
+   from (`page 2, section 3, DTM qualifier 2`), and a fixture follows each sample.
+   `run_draft_fixtures` says `2 fixtures pass`.
+4. **Draft the flow**: `draft_flow` with the title, the ERP format already in use
+   (`examples/flows/orders-to-csv/orders.csv.yaml` here), the samples and the registry. It writes
+   `flow.yaml` and converts both samples: the CSV of each is in `converted/`, to compare with what
+   the ERP expects.
+5. **Review**: a person reads `REVIEW.md`. It lists each field with its confidence and page, the
+   flow and its converted samples, and the fixtures.
+6. **Import it into test**, with the partner and its endpoints created there first (step 7):
+
+   ```bash
+   LIBREDI_API_TOKEN=$ADMIN_TOKEN pnpm --filter @libredi/cli libredi flow import \
+     ~/libredi-drafts/fictitious-grocer/flow.yaml --api http://127.0.0.1:8080/api \
+     --partner 'Fictitious Grocer' --source grocer-sftp --destination erp-orders
+   ```
+
+7. **Check, then promote**: *Review and promote* in the console (or
+   `POST /environments/test/flows/{id}/promotion/check`) shows that the fixtures pass, no field has
+   low confidence and production has the endpoints. The promotion itself is a person's decision,
+   step 7 below; no tool takes it.
 
 ## 5. Review the mapping in the console
 
@@ -154,7 +192,12 @@ The worker runs the flows the api stores, in each environment, never files (#452
    The ERP format and the envelope go into the flow's settings
    ([contracts/flow](../contracts/flow/README.md#in-the-database)). The console does not edit them
    yet: a flow made with *New flow* alone fails its messages with `FLOW_NOT_CONFIGURED` until the
-   file is imported.
+   file is imported. Tell the partner that a file is taken whole or not at all: when one message of
+   an interchange is wrong, the CONTRL rejects the whole interchange (`UCI` action 4) and names the
+   message at fault, and the partner sends the interchange again, corrected
+   ([worker](../services/worker/README.md#acknowledgements-contrl)). A file holds at most 10,000
+   interchanges, groups and messages together
+   ([`TOO_MANY_MESSAGES`](validation-errors.md#too_many_messages)).
 4. **Flows**, in the console: run test files through the flow. A test flow runs its current
    versions, drafts included; a new version runs from the next message, without a restart.
 5. **Promote**: *Review and promote* shows the differences with production, field by field, and
