@@ -751,6 +751,11 @@ export interface PostgresStorageOptions {
    * transaction open while the fixtures run. None by default.
    */
   readonly idleInTransactionTimeoutMs?: number;
+  /**
+   * Connections of the pool, at most: each counts against PostgreSQL's max_connections, with
+   * those of the other replicas and services (docs/operations.md#connections). Default 10.
+   */
+  readonly maxConnections?: number;
 }
 
 /** Everything the api keeps, on PostgreSQL and on the archive folder shared with the services. */
@@ -761,7 +766,7 @@ export async function postgresStorage(
 ): Promise<PostgresStorage> {
   const pool = new pg.Pool({
     connectionString: databaseUrl,
-    max: 10,
+    max: options.maxConnections ?? 10,
     ...(options.statementTimeoutMs === undefined
       ? {}
       : { statement_timeout: options.statementTimeoutMs }),

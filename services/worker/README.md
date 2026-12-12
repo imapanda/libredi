@@ -12,7 +12,7 @@ check and stops cleanly; with a database (below) it runs the pipeline of `src/pi
 | `LIBREDI_TRANSLATOR_URL` | none | The translator service (#254). Without it, mappings run in the worker's process (`LocalTranslator`), with a warning |
 | `LIBREDI_ARCHIVE_DIR` | `/var/lib/libredi/archive` | The archive folder shared with the api and the connectors (the layout of #229 and of the Go connectors) |
 | `LIBREDI_REGISTRIES_DIR` | none | The registries (JSON) of the EDIFACT directories the flows read and write |
-| `LIBREDI_WORKER_CONCURRENCY` | 4 | Jobs of the pipeline handled at the same time (ADR 12): as many consumers of `messages`, each with its own connection and heartbeat connection |
+| `LIBREDI_WORKER_CONCURRENCY` | 4 | Jobs of the pipeline handled at the same time (ADR 12): as many consumers of `messages`, each with its own connection. A replica holds this + 7 PostgreSQL connections ([operations](../../docs/operations.md#connections)) |
 | `LIBREDI_WORKER_BATCH` | 1 | Jobs each consumer reads at once; more than one leases jobs that wait behind the one in hand |
 | `LIBREDI_ALERTS_FILE` | `/etc/libredi/alerts/alerts.json` | Who is told of a failed, stuck or unacknowledged message, per environment ([`alerts.example.json`](alerts.example.json), [operations](../../docs/operations.md#alerts)). Without it nobody is, and the worker says so; a file it cannot use stops it at start |
 | `LIBREDI_WORKER_SCHEDULER_SECONDS` | 30 | How often each replica looks for the due jobs of `worker.schedules` |
@@ -20,7 +20,7 @@ check and stops cleanly; with a database (below) it runs the pipeline of `src/pi
 With a database, it consumes `messages` (the pipeline, with `LIBREDI_WORKER_CONCURRENCY`
 consumers), `worker_events` (results of deliveries, one consumer) and `worker_schedules` (the
 scheduled jobs: the alert sweep of each environment, every minute, #420), each consumer on its own
-connection with a heartbeat connection for the leases, with the
+connection, the heartbeats of the leases and the scheduler on a shared pool of two (#557), with the
 stores of `packages/db` (#318), whose functions are all the worker may call. On SIGTERM each
 consumer finishes the job in hand and hands the others back; a consumer whose database goes away
 stops the process, to be restarted. The queues are created by the migration `0011_queues.sql`.

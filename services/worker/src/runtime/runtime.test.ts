@@ -9,7 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { folderArchive } from "./archive.ts";
 import { readConfig } from "./config.ts";
-import { type RunningWorker, startWorker } from "./start.ts";
+import { connectionsOf, type RunningWorker, startWorker } from "./start.ts";
 
 /*
  * The worker as it runs in production, on PostgreSQL: its login role is a member of
@@ -229,6 +229,28 @@ describe.skipIf(TEST_DATABASE_URL === "")("the worker on PostgreSQL", () => {
     await owner?.end();
     await database?.drop();
     if (scratch) await rm(scratch, { recursive: true, force: true });
+  });
+
+  it("holds the connections it says, a shared pool for its heartbeats and scheduler (#557)", async () => {
+    // Defaults: 4 consumers of the pipeline, the events and the schedules, a pool of 2, and the
+    // three LISTEN connections: 11, against 16 with a heartbeat connection per consumer.
+    expect(connectionsOf({ concurrency: 4, notify: true })).toBe(11);
+    expect(connectionsOf({ concurrency: 4, notify: false })).toBe(9);
+    expect(logs).toContainEqual(
+      expect.objectContaining({ level: "info", msg: "PostgreSQL connections", replica: 11 }),
+    );
+    const held = async () =>
+      Number(
+        (
+          await owner.query<{ held: string }>(
+            "SELECT count(*) AS held FROM pg_stat_activity WHERE usename = 'libredi_test_worker'",
+          )
+        ).rows[0]?.held,
+      );
+    // Each consumer, listener and the scheduler connect at start: wait until they all have.
+    for (let i = 0; i < 50 && (await held()) < 9; i++) await new Promise((r) => setTimeout(r, 100));
+    expect(await held()).toBeGreaterThanOrEqual(9);
+    expect(await held()).toBeLessThanOrEqual(11);
   });
 
   it("takes an ORDERS from its intake to delivered, through the flow the api stores", async () => {

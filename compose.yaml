@@ -4,6 +4,9 @@
 #   docker compose up --build --wait          starts everything and waits until healthy
 #   docker compose up --scale worker=5 --wait add replicas, for example 5 workers
 #
+# Each replica holds PostgreSQL connections, all from LIBREDI_POSTGRES_MAX_CONNECTIONS (200): a
+# worker 11 with the defaults, the api 10 (docs/operations.md#connections).
+#
 # No service publishes a port: they are reached through the proxy, so any number of
 # replicas can run. Only the proxy listens on the host, on 127.0.0.1.
 #
@@ -90,6 +93,8 @@ services:
     restart: unless-stopped
     security_opt: ["no-new-privileges:true"]
     # Shared buffers (128 MiB), one process per connection, and the queue: the busiest container.
+    # The image's 100 connections, 97 for the services, are too few for a few replicas (#557).
+    command: ["postgres", "-c", "max_connections=${LIBREDI_POSTGRES_MAX_CONNECTIONS:-200}"]
     mem_limit: 1g
     memswap_limit: 1g
     cpus: 2
@@ -157,6 +162,8 @@ services:
       LIBREDI_API_REQUEST_TIMEOUT_MS: ${LIBREDI_API_REQUEST_TIMEOUT_MS:-}
       LIBREDI_API_KEEP_ALIVE_TIMEOUT_MS: ${LIBREDI_API_KEEP_ALIVE_TIMEOUT_MS:-}
       LIBREDI_API_ROUTE_TIMEOUT_MS: ${LIBREDI_API_ROUTE_TIMEOUT_MS:-}
+      # The api's pool of PostgreSQL connections, per replica; empty: 10.
+      LIBREDI_API_DATABASE_CONNECTIONS: ${LIBREDI_API_DATABASE_CONNECTIONS:-}
     volumes:
       - *archive
     depends_on:
@@ -293,6 +300,8 @@ services:
       SFTPGO_DATA_PROVIDER__USERNAME: sftpgo
       SFTPGO_DATA_PROVIDER__PASSWORD: ${SFTPGO_DB_PASSWORD:-}
       SFTPGO_DATA_PROVIDER__SSLMODE: "0" # internal network only
+      # Its connections count against max_connections with the services' (unlimited otherwise).
+      SFTPGO_DATA_PROVIDER__POOL_SIZE: "5"
       SFTPGO_DATA_PROVIDER__CREATE_DEFAULT_ADMIN: "false"
       SFTPGO_HTTPD__BINDINGS__0__ENABLE_WEB_CLIENT: "false"
     volumes:

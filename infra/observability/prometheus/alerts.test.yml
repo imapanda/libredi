@@ -223,3 +223,32 @@ tests:
             exp_annotations:
               summary: "/ on host:9100 is 90% full"
               description: "Docker's images, build cache and container logs share the disk with the volumes: docker system df, docker image prune. See docs/operations.md#storage."
+
+  - name: connections past 80 % warn, past 95 % are critical (#557)
+    interval: 1m
+    input_series:
+      - series: 'libredi_postgres_connections_used'
+        values: '100x5 170x15 192x15'
+      - series: 'libredi_postgres_connections_max'
+        values: '197x35'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: LibrediPostgresConnectionsHigh
+        exp_alerts: []
+      - eval_time: 18m
+        alertname: LibrediPostgresConnectionsNearLimit
+        exp_alerts: []
+      - eval_time: 18m
+        alertname: LibrediPostgresConnectionsHigh
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: "PostgreSQL has used 86.29% of its connections"
+              description: "New connections will be refused: too many replicas, or connections that are not given back. See docs/operations.md#connections."
+      - eval_time: 25m
+        alertname: LibrediPostgresConnectionsNearLimit
+        exp_alerts:
+          - exp_labels: { severity: critical }
+            exp_annotations:
+              summary: "PostgreSQL has used 97.46% of its connections"
+              description: "The next sessions are refused (53300): a worker replica that starts restarts in a loop, the api's pool cannot grow (500s at intake), a connector cannot poll. See docs/operations.md#connections."
