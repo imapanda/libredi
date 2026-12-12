@@ -86,13 +86,14 @@ type SecretOpener interface {
 }
 
 // NewSecretStore builds the store of the endpoints' sealed secrets: the database of the
-// configuration and the keyring of LIBREDI_MASTER_KEYS. It returns nil, with no error, when
+// configuration and the private sealing keys of LIBREDI_SEAL_PRIVATE_KEYS. It returns nil, with
+// no error, when
 // the configuration has no database or no stored secret and the keyring is not set; a keyring
 // that is set but bad is an error, and so is a stored secret without a keyring. The close
 // function releases the connections.
 func NewSecretStore(ctx context.Context, cfg *Config, getenv func(string) string) (*sealedstore.Store, func(), error) {
 	needed := cfg.HasStoredSecrets()
-	value := getenv("LIBREDI_MASTER_KEYS")
+	value := getenv(secret.KeysVariable)
 	if cfg.Database.IsZero() || (!needed && strings.TrimSpace(value) == "") {
 		return nil, func() {}, nil
 	}
@@ -119,7 +120,7 @@ func openStored(ctx context.Context, e *Endpoint, opener SecretOpener) error {
 		return nil
 	}
 	if opener == nil {
-		return errors.New("stored secrets need a database and LIBREDI_MASTER_KEYS")
+		return errors.New("stored secrets need a database and " + secret.KeysVariable)
 	}
 	var errs []error
 	opened := map[string][]byte{}

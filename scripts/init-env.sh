@@ -29,11 +29,25 @@ fi
 
 umask 077
 trap 'rm -f .env.new' EXIT
-# A master key of the endpoints' secrets: 32 random bytes in standard base64, named after the month
-# (docs/operations.md, the master key of the secrets).
-master_key() { printf '%s:%s' "$(date +%Y-%m)" "$(head -c 32 /dev/urandom | base64 | tr -d '\n')"; }
+# A private sealing key of the endpoints' secrets, for the connectors: an X25519 private key, 32
+# random bytes in standard base64, named after the month (docs/operations.md, the sealing keys).
+seal_private_key() { printf '%s:%s' "$(date +%Y-%m)" "$(head -c 32 /dev/urandom | base64 | tr -d '\n')"; }
+# Its public key, which the api seals to (id:base64, the first key of the list), with openssl:
+# the raw key in a PKCS#8 header, the public key the last 32 bytes of its DER form. Empty without
+# openssl: `docker compose run --rm --no-deps connectors seal-public-key` prints it.
+seal_public_key() {
+  command -v openssl >/dev/null 2>&1 || return 0
+  first=${1%%,*}
+  public=$({
+    printf '\060\056\002\001\000\060\005\006\003\053\145\156\004\042\004\040'
+    printf '%s' "${first#*:}" | base64 -d
+  } | openssl pkey -inform DER -pubout -outform DER 2>/dev/null | tail -c 32 | base64 | tr -d '\n')
+  [ -z "$public" ] || printf '%s:%s' "${first%%:*}" "$public"
+}
 
 if [ ! -e .env ]; then
+  seal_private=$(seal_private_key)
+  seal_public=$(seal_public_key "$seal_private")
   token_id=$(hex 8)
   # 33 random bytes give 44 base64 characters without padding; the token keeps 43 (256 bits).
   token_secret=$(head -c 33 /dev/urandom | base64 | tr -d '\n' | tr '+/' '-_' | cut -c 1-43)
@@ -45,9 +59,11 @@ if [ ! -e .env ]; then
     -e "s/^LIBREDI_GID=.*/LIBREDI_GID=$gid/" \
     -e "s/^LIBREDI_ADMIN_TOKEN=.*/LIBREDI_ADMIN_TOKEN=libredi_${token_id}_${token_secret}/" \
     -e "s/^CONNECTORS_API_SECRET=.*/CONNECTORS_API_SECRET=$(hex 32)/" \
-    -e "s|^LIBREDI_MASTER_KEYS=.*|LIBREDI_MASTER_KEYS=$(master_key)|" \
+    -e "s|^LIBREDI_SEAL_PRIVATE_KEYS=.*|LIBREDI_SEAL_PRIVATE_KEYS=$seal_private|" \
+    -e "s|^LIBREDI_SEAL_PUBLIC_KEY=.*|LIBREDI_SEAL_PUBLIC_KEY=$seal_public|" \
     .env.example >.env
-  echo "Created .env with random passwords (PostgreSQL and the services' login roles), a first admin API token (LIBREDI_ADMIN_TOKEN), the connectors' service secret (CONNECTORS_API_SECRET), a master key of the endpoints' secrets (LIBREDI_MASTER_KEYS: keep a copy apart from the backups), and LIBREDI_UID=$uid, LIBREDI_GID=$gid."
+  echo "Created .env with random passwords (PostgreSQL and the services' login roles), a first admin API token (LIBREDI_ADMIN_TOKEN), the connectors' service secret (CONNECTORS_API_SECRET), a sealing key pair of the endpoints' secrets (LIBREDI_SEAL_PRIVATE_KEYS: keep a copy apart from the backups; LIBREDI_SEAL_PUBLIC_KEY), and LIBREDI_UID=$uid, LIBREDI_GID=$gid."
+  [ -n "$seal_public" ] || echo "Without openssl, LIBREDI_SEAL_PUBLIC_KEY is empty: set it to what 'docker compose run --rm --no-deps connectors seal-public-key' prints."
 else
   # A .env of an earlier version: give the required settings it lacks a value, as a new one would
   # have. A setting with a value is never changed; one present but empty is filled in place.
@@ -56,7 +72,7 @@ else
       return 0
     fi
     if grep -q "^$1=\$" .env; then
-      # | as the delimiter: a value may hold a / (a master key is base64).
+      # | as the delimiter: a value may hold a / (a sealing key is base64).
       sed "s|^$1=\$|$1=$2|" .env >.env.new
       cat .env.new >.env
       rm -f .env.new
@@ -72,7 +88,9 @@ else
   add LIBREDI_CONNECTORS_DB_PASSWORD "$(hex 24)"
   add LIBREDI_UID "$uid"
   add LIBREDI_GID "$gid"
-  add LIBREDI_MASTER_KEYS "$(master_key)"
+  add LIBREDI_SEAL_PRIVATE_KEYS "$(seal_private_key)"
+  seal_public=$(seal_public_key "$(sed -n 's/^LIBREDI_SEAL_PRIVATE_KEYS=//p' .env)")
+  [ -z "$seal_public" ] || add LIBREDI_SEAL_PUBLIC_KEY "$seal_public"
   echo ".env already exists: kept, with the settings it had."
 fi
 # It holds the passwords: only its owner reads it, whatever an earlier version or a copy left.

@@ -1,4 +1,4 @@
-import { type Keyring, keyringFrom, open } from "@libredi/secrets";
+import { keyringFrom, open, type SealKey, sealKeyOf } from "@libredi/secrets";
 import { describe, expect, it } from "vitest";
 import { buildApp } from "../app.ts";
 import { MemoryAuditLog } from "../audit/log.ts";
@@ -8,7 +8,7 @@ import {
   type EndpointSecretRepository,
   EndpointSecretService,
   InMemoryEndpointSecretRepository,
-  keyringFromEnv,
+  sealKeyFromEnv,
   secretContext,
 } from "./secrets.ts";
 import { ConfigurationService } from "./service.ts";
@@ -16,7 +16,9 @@ import { ConfigurationService } from "./service.ts";
 // Fictitious master keys, for tests only.
 const K1 = Buffer.from(Array.from({ length: 32 }, (_, i) => i + 1)).toString("base64");
 const K2 = Buffer.from(Array.from({ length: 32 }, (_, i) => 200 - i)).toString("base64");
+/** The connectors' private key, to check what the api sealed; the api has only SEAL_KEY. */
 const KEYRING = keyringFrom(`test-1:${K1}`);
+const SEAL_KEY = sealKeyOf(KEYRING);
 
 /** A password no answer, audit entry or log line may contain, whole or in part. */
 const PASSWORD = "Fict1tious-SFTP-p4ssword";
@@ -39,8 +41,8 @@ export function describeEndpointSecrets(
   fixture: (options?: { now?: () => Date }) => Promise<SecretsFixture>,
 ): void {
   describe(`the secrets of the endpoints, ${name}`, () => {
-    /** `null`: the api has no master keys. */
-    async function setup(keyring: Keyring | null = KEYRING) {
+    /** `null`: the api has no public sealing key. */
+    async function setup(sealKey: SealKey | null = SEAL_KEY) {
       const { configuration, repository, sealedValue } = await fixture();
       const tokens = new TokenService(new InMemoryTokenRepository());
       const admin = (await tokens.create({ name: "root", role: "admin" })).secret;
@@ -62,7 +64,7 @@ export function describeEndpointSecrets(
         endpointSecrets: new EndpointSecretService({
           configuration,
           repository,
-          keyring: keyring ?? undefined,
+          sealKey: sealKey ?? undefined,
         }),
         logger: { level: "trace", stream: { write: (line: string) => lines.push(line) } },
       });
@@ -120,18 +122,22 @@ export function describeEndpointSecrets(
       expect(response.body).not.toContain(PASSWORD);
 
       const sealed = await sealedValue(sftp.id, "password");
-      expect(sealed).toMatch(/^lsec1\.test-1\./);
+      expect(sealed).toMatch(/^lsec2\.test-1\./);
       expect(sealed).not.toContain(PASSWORD);
       // What the connectors open, for this endpoint's password and nowhere else.
-      expect(open(KEYRING, secretContext(sftp.id, "password"), sealed as string).reveal()).toBe(
-        PASSWORD,
-      );
-      expect(() => open(KEYRING, secretContext("999", "password"), sealed as string)).toThrow(
-        /does not open/,
-      );
-      expect(() => open(KEYRING, secretContext(sftp.id, "privateKey"), sealed as string)).toThrow(
-        /does not open/,
-      );
+      expect(
+        open(KEYRING, secretContext("test", sftp.id, "password"), sealed as string).reveal(),
+      ).toBe(PASSWORD);
+      // Another endpoint, another field, another environment: it does not open there.
+      for (const elsewhere of [
+        secretContext("test", "999", "password"),
+        secretContext("test", sftp.id, "privateKey"),
+        secretContext("production", sftp.id, "password"),
+      ]) {
+        expect(() => open(KEYRING, elsewhere, sealed as string), elsewhere).toThrow(
+          /does not open/,
+        );
+      }
 
       const [entry] = (await audit.list({ limit: 10 })).items;
       expect(entry).toMatchObject({
@@ -165,12 +171,12 @@ export function describeEndpointSecrets(
       // Nor the endpoint itself: its settings name the secret, they do not hold it.
       const endpoints = await call("GET", "/environments/test/endpoints", viewer);
       expect(endpoints.body).not.toContain(PASSWORD);
-      expect(endpoints.body).not.toContain("lsec1");
+      expect(endpoints.body).not.toContain("lsec2");
     });
 
-    it("replaces a secret, and seals it under the current master key", async () => {
+    it("replaces a secret, and seals it to the current public key", async () => {
       const { call, secretsOf, sftp, admin, sealedValue } = await setup(
-        keyringFrom(`test-2:${K2},test-1:${K1}`),
+        sealKeyOf(keyringFrom(`test-2:${K2},test-1:${K1}`)),
       );
       await call("PUT", `${secretsOf(sftp.id)}/password`, admin, { value: "first" });
       const second = await call("PUT", `${secretsOf(sftp.id)}/password`, admin, {
@@ -181,7 +187,11 @@ export function describeEndpointSecrets(
       expect(listed.json().items).toHaveLength(1);
       const sealed = (await sealedValue(sftp.id, "password")) as string;
       expect(
-        open(keyringFrom(`test-2:${K2}`), secretContext(sftp.id, "password"), sealed).reveal(),
+        open(
+          keyringFrom(`test-2:${K2}`),
+          secretContext("test", sftp.id, "password"),
+          sealed,
+        ).reveal(),
       ).toBe(PASSWORD);
     });
 
@@ -262,16 +272,18 @@ export function describeEndpointSecrets(
       });
       expect(stored.statusCode).toBe(200);
       const sealed = (await sealedValue(sftp.id, "privateKey")) as string;
-      expect(open(KEYRING, secretContext(sftp.id, "privateKey"), sealed).reveal()).toBe(largest);
+      expect(open(KEYRING, secretContext("test", sftp.id, "privateKey"), sealed).reveal()).toBe(
+        largest,
+      );
     });
 
-    it("answers 503 and stores nothing without master keys", async () => {
+    it("answers 503 and stores nothing without a public sealing key", async () => {
       const { call, secretsOf, sftp, admin, sealedValue, lines } = await setup(null);
       const response = await call("PUT", `${secretsOf(sftp.id)}/password`, admin, {
         value: PASSWORD,
       });
       expect(response.statusCode).toBe(503);
-      expect(response.json().detail).toMatch(/LIBREDI_MASTER_KEYS/);
+      expect(response.json().detail).toMatch(/LIBREDI_SEAL_PUBLIC_KEY/);
       expect(response.body).not.toContain(PASSWORD);
       expect(lines.join("\n")).not.toContain(PASSWORD);
       expect(await sealedValue(sftp.id, "password")).toBeUndefined();
@@ -304,19 +316,83 @@ describeEndpointSecrets("in memory", async () => {
   };
 });
 
-describe("the master keys of the api", () => {
-  it("are optional, and refused when malformed, without quoting them", () => {
-    expect(keyringFromEnv({})).toBeUndefined();
-    expect(keyringFromEnv({ LIBREDI_MASTER_KEYS: " " })).toBeUndefined();
-    expect(keyringFromEnv({ LIBREDI_MASTER_KEYS: `test-1:${K1}` })?.current).toBe("test-1");
+describe("the public sealing key of the api", () => {
+  it("is optional, and refused when malformed, without quoting it", () => {
+    const line = `test-1:${Buffer.from(SEAL_KEY.publicKey).toString("base64")}`;
+    expect(sealKeyFromEnv({})).toBeUndefined();
+    expect(sealKeyFromEnv({ LIBREDI_SEAL_PUBLIC_KEY: " " })).toBeUndefined();
+    expect(sealKeyFromEnv({ LIBREDI_SEAL_PUBLIC_KEY: line })).toEqual(SEAL_KEY);
     const short = Buffer.alloc(16, 7).toString("base64");
-    expect(() => keyringFromEnv({ LIBREDI_MASTER_KEYS: `test-1:${short}` })).toThrow(
+    expect(() => sealKeyFromEnv({ LIBREDI_SEAL_PUBLIC_KEY: `test-1:${short}` })).toThrow(
       /not 32 bytes/,
     );
     try {
-      keyringFromEnv({ LIBREDI_MASTER_KEYS: `test-1:${short}` });
+      sealKeyFromEnv({ LIBREDI_SEAL_PUBLIC_KEY: `test-1:${short}` });
     } catch (error) {
       expect((error as Error).message).not.toContain(short);
     }
+  });
+
+  it("is never what the api reads the private keys from", () => {
+    // The connectors' variable is not the api's: an api given only private keys seals nothing.
+    expect(sealKeyFromEnv({ LIBREDI_SEAL_PRIVATE_KEYS: `test-1:${K1}` })).toBeUndefined();
+  });
+});
+
+describe("the settings of an endpoint", () => {
+  const VALUE = "Fict1tious-value";
+  const refused = [
+    { password: VALUE },
+    { imap: { password: VALUE } },
+    { servers: [{ apiKey: VALUE }] },
+    { webhookSecret: 12 },
+    { privateKey: { stored: "privateKey", env: "PW" } },
+    { token: { value: VALUE } },
+  ];
+  const accepted = [
+    { password: { stored: "password" } },
+    { password: { env: "LIBREDI_ENDPOINT_PW" } },
+    { privateKey: { file: "/run/secrets/key" } },
+    { password: null },
+    { host: "sftp.example.com", user: "edi", hostKeyFingerprint: "SHA256:fictitious" },
+  ];
+
+  it("never hold a secret's value, at any depth: viewers read them", async () => {
+    const configuration = new ConfigurationService();
+    for (const settings of refused) {
+      const created = configuration.createEndpoint("test", {
+        name: "refused",
+        kind: "sftp-remote",
+        settings,
+      });
+      await expect(created, JSON.stringify(settings)).rejects.toMatchObject({ statusCode: 400 });
+      await created.catch((error: Error) => {
+        expect(error.message).toMatch(/holds a secret: name it by reference/);
+        expect(error.message).not.toContain(VALUE);
+      });
+    }
+    expect(await configuration.listEndpoints("test")).toEqual([]);
+    for (const [index, settings] of accepted.entries()) {
+      await configuration.createEndpoint("test", {
+        name: `ok ${index}`,
+        kind: "sftp-remote",
+        settings,
+      });
+    }
+  });
+
+  it("are checked on an update too", async () => {
+    const configuration = new ConfigurationService();
+    const endpoint = await configuration.createEndpoint("test", {
+      name: "sftp",
+      kind: "sftp-remote",
+      settings: { password: { stored: "password" } },
+    });
+    await expect(
+      configuration.updateEndpoint("test", endpoint.id, { settings: { password: VALUE } }),
+    ).rejects.toMatchObject({ statusCode: 400 });
+    expect((await configuration.getEndpoint("test", endpoint.id)).settings).toEqual({
+      password: { stored: "password" },
+    });
   });
 });

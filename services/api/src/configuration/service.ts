@@ -57,6 +57,48 @@ export class PromotionRefused extends Error {
 
 const notFound = (what: string) => new ConfigurationError(404, `There is no ${what} with this id.`);
 
+/** A setting whose name says it holds a secret: `password`, `privateKey`, `webhookSecret`… */
+const SECRET_SETTING = /(?:password|passphrase|secret|token|apikey|privatekey|credentials?)$/i;
+const SECRET_SOURCES = ["env", "file", "stored"] as const;
+
+/** Whether a value is a reference to a secret: exactly one of env, file or stored, a name. */
+function isSecretReference(value: unknown): boolean {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const entries = Object.entries(value);
+  return (
+    entries.length === 1 &&
+    SECRET_SOURCES.some((source) => source === entries[0]?.[0]) &&
+    typeof entries[0]?.[1] === "string" &&
+    entries[0][1].length > 0
+  );
+}
+
+/**
+ * Refuses settings that hold a secret's value: the settings are answered to every reader of the
+ * endpoint, a viewer included, so a secret is named by reference only (`{"stored": "password"}`,
+ * `{"env": …}` or `{"file": …}`), at any depth. The message names the setting, never its value.
+ */
+export function checkSettings(settings: Readonly<Record<string, unknown>>, path = ""): void {
+  for (const [name, value] of Object.entries(settings)) {
+    const at = path === "" ? name : `${path}.${name}`;
+    if (SECRET_SETTING.test(name) && value !== null && !isSecretReference(value)) {
+      throw new ConfigurationError(
+        400,
+        `The setting "${at}" holds a secret: name it by reference, {"stored": "<field>"} (set with PUT .../secrets/<field>), {"env": "NAME"} or {"file": "/run/secrets/name"}, never its value.`,
+      );
+    }
+    if (Array.isArray(value)) {
+      value.forEach((item, index) => {
+        if (typeof item === "object" && item !== null && !Array.isArray(item)) {
+          checkSettings(item as Record<string, unknown>, `${at}[${index}]`);
+        }
+      });
+    } else if (typeof value === "object" && value !== null && !isSecretReference(value)) {
+      checkSettings(value as Record<string, unknown>, at);
+    }
+  }
+}
+
 export interface NewFlowInput {
   readonly partnerId: string;
   readonly name: string;
@@ -276,6 +318,7 @@ export class ConfigurationService {
     },
   ) {
     const key = this.environment(environment).key;
+    checkSettings(input.settings ?? {});
     return this.#repository.transaction(async () => {
       const partnerId = input.partnerId ?? null;
       if (partnerId !== null && (await this.#repository.getPartner(key, partnerId)) === undefined) {
@@ -316,6 +359,7 @@ export class ConfigurationService {
     },
   ) {
     const key = this.environment(environment).key;
+    if (input.settings !== undefined) checkSettings(input.settings);
     return this.#repository.transaction(async () => {
       const endpoint = await this.#repository.getEndpoint(key, id);
       if (endpoint === undefined) throw notFound("endpoint");

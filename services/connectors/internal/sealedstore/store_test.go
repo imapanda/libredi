@@ -48,8 +48,8 @@ func TestOpenRefusesAnInvalidTargetBeforeTheDatabase(t *testing.T) {
 	}
 }
 
-// testDatabase creates a database with the stub of what the endpoint_secrets migration needs, runs the real
-// file, and returns a connection as the superuser, the connection URL of the database and
+// testDatabase creates a database with the stub of what the endpoint secrets migrations need, runs
+// the real files in order, and returns a connection as the superuser, the connection URL of the database and
 // the sealed values' helpers. LIBREDI_TEST_DATABASE_URL is a superuser on the maintenance
 // database; roles are cluster-wide, so they are created if missing and never dropped.
 func testDatabase(t *testing.T) (admin *pgx.Conn, dbURL string) {
@@ -96,23 +96,27 @@ func testDatabase(t *testing.T) (admin *pgx.Conn, dbURL string) {
 		GRANT USAGE ON SCHEMA api TO libredi_api;
 		GRANT USAGE ON SCHEMA connectors TO libredi_connectors;
 		SET ROLE libredi_owner;
-		CREATE TABLE api.endpoints (id bigint PRIMARY KEY);
+		CREATE TABLE api.environments (id smallint PRIMARY KEY, key text NOT NULL UNIQUE);
+		CREATE TABLE api.endpoints (id bigint PRIMARY KEY, environment_id smallint NOT NULL REFERENCES api.environments);
 		RESET ROLE;
-		INSERT INTO api.endpoints VALUES (12), (13), (14);`)
+		INSERT INTO api.environments VALUES (1, 'test'), (2, 'production');
+		INSERT INTO api.endpoints VALUES (12, 1), (13, 1), (14, 2);`)
 	if _, err := admin.Exec(ctx, stub.String()); err != nil {
 		t.Fatal(err)
 	}
-	// Found by its name, whatever its number.
-	files, err := filepath.Glob("../../../../packages/db/migrations/*_endpoint_secrets.sql")
-	if err != nil || len(files) != 1 {
-		t.Fatalf("the endpoint_secrets migration: %v, %v", files, err)
-	}
-	migration, err := os.ReadFile(files[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := admin.Exec(ctx, "BEGIN;\n"+string(migration)+"\nCOMMIT;"); err != nil {
-		t.Fatalf("migration %s: %v", files[0], err)
+	// Found by their names, whatever their numbers, and run in order.
+	for _, name := range []string{"endpoint_secrets", "sealed_to_public_keys"} {
+		files, err := filepath.Glob("../../../../packages/db/migrations/*_" + name + ".sql")
+		if err != nil || len(files) != 1 {
+			t.Fatalf("the %s migration: %v, %v", name, files, err)
+		}
+		migration, err := os.ReadFile(files[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := admin.Exec(ctx, "BEGIN;\n"+string(migration)+"\nCOMMIT;"); err != nil {
+			t.Fatalf("migration %s: %v", files[0], err)
+		}
 	}
 	return admin, dbURL
 }
@@ -166,13 +170,13 @@ func keyIDOf(t *testing.T, admin *pgx.Conn, id int64, field string) string {
 }
 
 func TestStoreOpensWhatTheAPISealed(t *testing.T) {
-	_, dbURL := testDatabase(t)
+	admin, dbURL := testDatabase(t)
 	put := asAPI(t, dbURL)
 	ring := keyring(t, randomKey(t, "k1"))
 	store := &Store{DB: connectorsPool(t, dbURL), Keyring: ring}
 	ctx := t.Context()
 
-	sealed, err := ring.Seal("endpoint:12:password", []byte("s3cr3t"))
+	sealed, err := ring.Seal(Context("test", "12", "password"), []byte("s3cr3t"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,10 +190,25 @@ func TestStoreOpensWhatTheAPISealed(t *testing.T) {
 	if _, err := store.Open(ctx, "13", "password"); secret.CodeOf(err) != CodeNotStored {
 		t.Errorf("an endpoint without secrets: %v", err)
 	}
-	// The same value copied to another endpoint does not open there.
+	// The same value copied to another endpoint, to another field, or to an endpoint of another
+	// environment does not open there.
 	put(13, "password", sealed)
-	if _, err := store.Open(ctx, "13", "password"); secret.CodeOf(err) != secret.CodeTampered {
-		t.Errorf("a copied value: %v", err)
+	put(12, "privateKey", sealed)
+	put(14, "password", sealed)
+	for _, at := range [][2]string{{"13", "password"}, {"12", "privateKey"}, {"14", "password"}} {
+		if _, err := store.Open(ctx, at[0], at[1]); secret.CodeOf(err) != secret.CodeTampered {
+			t.Errorf("a value copied to %v: %v", at, err)
+		}
+	}
+	// Nor once its endpoint is moved to another environment.
+	if _, err := admin.Exec(ctx, `UPDATE api.endpoints SET environment_id = 2 WHERE id = 12`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Open(ctx, "12", "password"); secret.CodeOf(err) != secret.CodeTampered {
+		t.Errorf("an endpoint moved to production: %v", err)
+	}
+	if _, err := admin.Exec(ctx, `UPDATE api.endpoints SET environment_id = 1 WHERE id = 12`); err != nil {
+		t.Fatal(err)
 	}
 	// Nor under another key than the one that sealed it.
 	other := &Store{DB: store.DB, Keyring: keyring(t, randomKey(t, "k9"))}
@@ -231,16 +250,16 @@ func TestRewrapAllAfterARotation(t *testing.T) {
 	k1, k2, k3 := randomKey(t, "k1"), randomKey(t, "k2"), randomKey(t, "k3")
 	oldRing := keyring(t, k1)
 	for id, field := range map[int64]string{12: "password", 13: "privateKey"} {
-		sealed, err := oldRing.Seal("endpoint:"+strconv.FormatInt(id, 10)+":"+field, []byte("value-"+field))
+		sealed, err := oldRing.Seal(Context("test", strconv.FormatInt(id, 10), field), []byte("value-"+field))
 		if err != nil {
 			t.Fatal(err)
 		}
 		put(id, field, sealed)
 	}
 	// A value under a key nobody has any more, and one already under the new key.
-	lost, _ := keyring(t, k3).Seal("endpoint:14:password", []byte("lost"))
+	lost, _ := keyring(t, k3).Seal(Context("production", "14", "password"), []byte("lost"))
 	put(14, "password", lost)
-	current, _ := keyring(t, k2).Seal("endpoint:14:secret", []byte("current"))
+	current, _ := keyring(t, k2).Seal(Context("production", "14", "secret"), []byte("current"))
 	put(14, "secret", current)
 
 	newRing := keyring(t, k2, k1)
@@ -291,11 +310,11 @@ func TestARewrapNeverOverwritesAValueSetMeanwhile(t *testing.T) {
 	admin, dbURL := testDatabase(t)
 	put := asAPI(t, dbURL)
 	k1, k2 := randomKey(t, "k1"), randomKey(t, "k2")
-	sealed, _ := keyring(t, k1).Seal("endpoint:12:password", []byte("old"))
+	sealed, _ := keyring(t, k1).Seal(Context("test", "12", "password"), []byte("old"))
 	put(12, "password", sealed)
 
 	ring := keyring(t, k2, k1)
-	changed, _ := ring.Seal("endpoint:12:password", []byte("typed by the admin"))
+	changed, _ := ring.Seal(Context("test", "12", "password"), []byte("typed by the admin"))
 	store := &Store{DB: racer{Querier: connectorsPool(t, dbURL), before: func() { put(12, "password", changed) }}, Keyring: ring}
 	report, err := store.RewrapAll(t.Context())
 	if err != nil || report.Rewrapped != 0 || report.ChangedMeanwhile != 1 || len(report.Failed) != 0 {
@@ -307,5 +326,31 @@ func TestARewrapNeverOverwritesAValueSetMeanwhile(t *testing.T) {
 	}
 	if got, err := (&Store{DB: store.DB.(racer).Querier, Keyring: ring}).Open(t.Context(), "12", "password"); err != nil || string(got) != "typed by the admin" {
 		t.Errorf("%q, %v", got, err)
+	}
+}
+
+func TestOnlyValuesSealedToAPublicKeyAreStored(t *testing.T) {
+	admin, dbURL := testDatabase(t)
+	conn, err := pgx.Connect(t.Context(), dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	if _, err := conn.Exec(t.Context(), `SET ROLE libredi_api`); err != nil {
+		t.Fatal(err)
+	}
+	// A value of the former format, under a master key, is refused.
+	old := "lsec1.k1." + strings.Repeat("A", 80) + "." + strings.Repeat("A", 40)
+	_, err = conn.Exec(t.Context(), `SELECT * FROM api.put_endpoint_secret(12, 'password', $1)`, old)
+	var pg *pgconn.PgError
+	if !errors.As(err, &pg) || pg.Code != "23514" {
+		t.Errorf("an lsec1 value: %v", err)
+	}
+	sealed, _ := keyring(t, randomKey(t, "k1")).Seal(Context("test", "12", "password"), []byte("x"))
+	if _, err := conn.Exec(t.Context(), `SELECT * FROM api.put_endpoint_secret(12, 'password', $1)`, sealed); err != nil {
+		t.Errorf("an lsec2 value: %v", err)
+	}
+	if got := keyIDOf(t, admin, 12, "password"); got != "k1" {
+		t.Errorf("key_id = %s", got)
 	}
 }

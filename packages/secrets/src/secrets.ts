@@ -1,29 +1,42 @@
-import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
+import {
+  createCipheriv,
+  createDecipheriv,
+  createPrivateKey,
+  createPublicKey,
+  diffieHellman,
+  generateKeyPairSync,
+  hkdfSync,
+  type KeyObject,
+  randomBytes,
+} from "node:crypto";
 
 /*
- * Envelope encryption of secrets at rest (contracts/secrets/README.md describes the format, for
+ * Secrets at rest, sealed to a public key (contracts/secrets/README.md describes the format, for
  * the Go connectors too):
  *
- *   sealed = "lsec1." keyId "." base64url(wrapIv ‖ wrappedKey ‖ wrapTag) "." base64url(iv ‖ ciphertext ‖ tag)
+ *   sealed = "lsec2." keyId "." base64url(ephemeral public key) "." base64url(iv ‖ ciphertext ‖ tag)
  *
- * - Each secret has its own data key (32 random bytes), which encrypts it with AES-256-GCM.
- * - The data key is encrypted (wrapped) with a master key of the keyring, also AES-256-GCM. The
- *   master keys never touch the database: they come from the environment.
- * - Both encryptions authenticate the context, such as `endpoint:<id>:password`, and the key id:
- *   a sealed value copied to another row or field does not open there.
- * - Rotation: `rewrap` seals a value again under the current master key; once every stored
- *   value is rewrapped, the old master key can leave the keyring.
+ * - The api seals with the PUBLIC key of a sealing key pair (`LIBREDI_SEAL_PUBLIC_KEY`): it cannot
+ *   open what it seals. Only the holder of the private key, the connectors, opens.
+ * - Each value has its own ephemeral X25519 key; the shared secret, through HKDF-SHA256, gives the
+ *   AES-256-GCM key that encrypts it.
+ * - The encryption authenticates the context, such as `endpoint:<environment>:<id>:password`, and
+ *   the key id: a sealed value copied to another row or field does not open there.
+ * - Rotation: the connectors seal every value again to the new public key (`rewrap-secrets`).
  */
 
-const PREFIX = "lsec1";
+const PREFIX = "lsec2";
 const KEY_BYTES = 32;
 const IV_BYTES = 12;
 const TAG_BYTES = 16;
 const KEY_ID = /^[a-z0-9][a-z0-9-]{0,31}$/;
+/** DER headers of a raw X25519 key: PKCS#8 for a private key, SPKI for a public one. */
+const PKCS8_X25519 = Buffer.from("302e020100300506032b656e04220420", "hex");
+const SPKI_X25519 = Buffer.from("302a300506032b656e032100", "hex");
 
 export type SecretErrorCode = "MALFORMED" | "UNKNOWN_KEY" | "TAMPERED" | "BAD_KEYRING";
 
-/** A secret that cannot be opened. The message never contains the secret or a key. */
+/** A secret that cannot be sealed or opened. The message never contains the secret or a key. */
 export class SecretError extends Error {
   override readonly name = "SecretError";
   readonly code: SecretErrorCode;
@@ -34,58 +47,95 @@ export class SecretError extends Error {
   }
 }
 
-/** Master keys by id; `current` seals, all of them open. */
+/** The public key the api seals to: not a secret. */
+export interface SealKey {
+  readonly id: string;
+  readonly publicKey: Uint8Array;
+}
+
+/** Private sealing keys by id, as the connectors hold them; `current` is the one sealed to. */
 export interface Keyring {
   readonly current: string;
   readonly keys: ReadonlyMap<string, Uint8Array>;
 }
 
+const canonicalBase64 = (text: string) => {
+  let end = text.length;
+  while (end > 0 && text[end - 1] === "=") end--;
+  return text.slice(0, end);
+};
+
+/** One `id:base64key` entry: a 32-byte key that is not all the same byte. */
+function keyEntry(entry: string, variable: string, what: string): [string, Buffer] {
+  const at = entry.indexOf(":");
+  const id = entry.slice(0, at).trim();
+  const encoded = entry.slice(at + 1).trim();
+  if (at < 1 || !KEY_ID.test(id)) {
+    throw new SecretError(
+      "BAD_KEYRING",
+      `${variable} must be id:base64key${what === "private" ? " pairs separated by commas" : ""}; an id is lower case letters, digits and -`,
+    );
+  }
+  const key = Buffer.from(encoded, "base64");
+  if (
+    key.length !== KEY_BYTES ||
+    canonicalBase64(key.toString("base64")) !== canonicalBase64(encoded)
+  ) {
+    throw new SecretError("BAD_KEYRING", `The ${what} sealing key ${id} is not 32 bytes in base64`);
+  }
+  if (key.every((byte) => byte === key[0])) {
+    throw new SecretError(
+      "BAD_KEYRING",
+      `The ${what} sealing key ${id} is not a key: all its bytes are the same`,
+    );
+  }
+  return [id, key];
+}
+
 /**
- * The keyring from `LIBREDI_MASTER_KEYS`: `id:base64key` pairs separated by commas, the first
- * being the current key, such as `2026-12:...,2026-06:...`. Each key is 32 bytes (`openssl rand
- * -base64 32`). Refuses a malformed list, a key of another length, an id given twice, the same key
- * under two ids, and a key whose bytes are all the same.
+ * The key the api seals to, from `LIBREDI_SEAL_PUBLIC_KEY`: `id:base64key`, the public key of the
+ * current sealing key pair, 32 bytes. The connectors print it (`connectors seal-public-key`).
+ */
+export function sealKeyFrom(value: string | undefined): SealKey {
+  if (value === undefined || value.trim() === "") {
+    throw new SecretError(
+      "BAD_KEYRING",
+      "LIBREDI_SEAL_PUBLIC_KEY is not set: secrets cannot be sealed",
+    );
+  }
+  if (value.includes(",")) {
+    throw new SecretError(
+      "BAD_KEYRING",
+      "LIBREDI_SEAL_PUBLIC_KEY is one id:base64key, the public key of the current sealing key",
+    );
+  }
+  const [id, publicKey] = keyEntry(value, "LIBREDI_SEAL_PUBLIC_KEY", "public");
+  return { id, publicKey: new Uint8Array(publicKey) };
+}
+
+/**
+ * Private sealing keys, as `LIBREDI_SEAL_PRIVATE_KEYS` holds them for the connectors: `id:base64key`
+ * pairs separated by commas, the first being the current key. The api never has one; this is for
+ * tests and for checking the format's vectors. Refuses malformed lists, keys that are not 32 bytes
+ * or not random, ids given twice and the same key under two ids.
  */
 export function keyringFrom(value: string | undefined): Keyring {
   if (value === undefined || value.trim() === "") {
     throw new SecretError(
       "BAD_KEYRING",
-      "LIBREDI_MASTER_KEYS is not set: secrets cannot be sealed or opened",
+      "LIBREDI_SEAL_PRIVATE_KEYS is not set: secrets cannot be opened",
     );
   }
   const keys = new Map<string, Uint8Array>();
   const seen = new Set<string>();
   let current: string | undefined;
   for (const entry of value.split(",")) {
-    const at = entry.indexOf(":");
-    const id = entry.slice(0, at).trim();
-    const encoded = entry.slice(at + 1).trim();
-    if (at < 1 || !KEY_ID.test(id)) {
-      throw new SecretError(
-        "BAD_KEYRING",
-        "LIBREDI_MASTER_KEYS must be id:base64key pairs separated by commas; an id is lower case letters, digits and -",
-      );
-    }
-    const key = Buffer.from(encoded, "base64");
-    const canonical = (text: string) => {
-      let end = text.length;
-      while (end > 0 && text[end - 1] === "=") end--;
-      return text.slice(0, end);
-    };
-    if (key.length !== KEY_BYTES || canonical(key.toString("base64")) !== canonical(encoded)) {
-      throw new SecretError("BAD_KEYRING", `The master key ${id} is not 32 bytes in base64`);
-    }
-    if (key.every((byte) => byte === key[0])) {
-      throw new SecretError(
-        "BAD_KEYRING",
-        `The master key ${id} is not random: all its bytes are the same`,
-      );
-    }
+    const [id, key] = keyEntry(entry, "LIBREDI_SEAL_PRIVATE_KEYS", "private");
     if (keys.has(id))
-      throw new SecretError("BAD_KEYRING", `The master key id ${id} is given twice`);
+      throw new SecretError("BAD_KEYRING", `The sealing key id ${id} is given twice`);
     const fingerprint = key.toString("hex");
     if (seen.has(fingerprint)) {
-      throw new SecretError("BAD_KEYRING", `The master key ${id} is the same key as another id`);
+      throw new SecretError("BAD_KEYRING", `The sealing key ${id} is the same key as another id`);
     }
     seen.add(fingerprint);
     keys.set(id, new Uint8Array(key));
@@ -94,120 +144,164 @@ export function keyringFrom(value: string | undefined): Keyring {
   return { current: current as string, keys };
 }
 
+const privateKeyObject = (raw: Uint8Array): KeyObject =>
+  createPrivateKey({ key: Buffer.concat([PKCS8_X25519, raw]), format: "der", type: "pkcs8" });
+const publicKeyObject = (raw: Uint8Array): KeyObject =>
+  createPublicKey({ key: Buffer.concat([SPKI_X25519, raw]), format: "der", type: "spki" });
+const rawPublic = (key: KeyObject): Buffer =>
+  key.export({ format: "der", type: "spki" }).subarray(SPKI_X25519.length);
+
+/** The sealing key of the current private key: what the api's LIBREDI_SEAL_PUBLIC_KEY holds. */
+export function sealKeyOf(keyring: Keyring): SealKey {
+  const raw = keyring.keys.get(keyring.current) as Uint8Array;
+  return {
+    id: keyring.current,
+    publicKey: new Uint8Array(rawPublic(createPublicKey(privateKeyObject(raw)))),
+  };
+}
+
 const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64url");
 
-function gcm(key: Uint8Array, aad: string, plaintext: Uint8Array): Uint8Array {
-  const iv = randomBytes(IV_BYTES);
-  const cipher = createCipheriv("aes-256-gcm", key, iv);
-  cipher.setAAD(Buffer.from(aad, "utf8"));
-  const body = Buffer.concat([cipher.update(plaintext), cipher.final()]);
-  return Buffer.concat([iv, body, cipher.getAuthTag()]);
-}
-
-function ungcm(key: Uint8Array, aad: string, sealed: Uint8Array): Uint8Array {
-  if (sealed.length < IV_BYTES + TAG_BYTES)
-    throw new SecretError("MALFORMED", "The sealed value is too short");
-  const iv = sealed.subarray(0, IV_BYTES);
-  const tag = sealed.subarray(sealed.length - TAG_BYTES);
-  const decipher = createDecipheriv("aes-256-gcm", key, iv);
-  decipher.setAAD(Buffer.from(aad, "utf8"));
-  decipher.setAuthTag(tag);
-  try {
-    return Buffer.concat([
-      decipher.update(sealed.subarray(IV_BYTES, sealed.length - TAG_BYTES)),
-      decipher.final(),
-    ]);
-  } catch {
-    throw new SecretError(
-      "TAMPERED",
-      "The sealed value does not open: it was changed, or belongs to another place than this context",
-    );
+/** The key of one sealed value: HKDF-SHA256 of the shared secret, bound to both public keys. */
+function dataKey(shared: Buffer, ephemeral: Uint8Array, recipient: Uint8Array, keyId: string) {
+  if (shared.every((byte) => byte === 0)) {
+    throw new SecretError("TAMPERED", "The sealed value does not open");
   }
+  const salt = Buffer.concat([ephemeral, recipient]);
+  return Buffer.from(hkdfSync("sha256", shared, salt, `${PREFIX}\nkey\n${keyId}`, KEY_BYTES));
 }
 
-/** The associated data of each layer: the format, the key id and the context. */
-const wrapAad = (keyId: string, context: string) => `${PREFIX}\nwrap\n${keyId}\n${context}`;
+/** The associated data: the format, the key id and the context. */
 const dataAad = (keyId: string, context: string) => `${PREFIX}\ndata\n${keyId}\n${context}`;
 
 function checkContext(context: string): void {
   if (context.length === 0 || context.length > 512) {
     throw new RangeError(
-      "The context names where the secret is stored, such as endpoint:<id>:password",
+      "The context names where the secret is stored, such as endpoint:<environment>:<id>:password",
     );
   }
 }
 
 interface Parsed {
   readonly keyId: string;
-  readonly wrapped: Uint8Array;
+  readonly ephemeral: Uint8Array;
   readonly data: Uint8Array;
 }
 
 function parse(sealed: string): Parsed {
   const parts = sealed.split(".");
-  const [prefix, keyId, wrapped, data] = parts;
+  const [prefix, keyId, ephemeral, data] = parts;
   if (parts.length !== 4 || prefix !== PREFIX || keyId === undefined || !KEY_ID.test(keyId)) {
     throw new SecretError(
       "MALFORMED",
-      "This is not a sealed secret of Libredi (lsec1.<key>.<key data>.<data>)",
+      "This is not a sealed secret of Libredi (lsec2.<key>.<ephemeral key>.<data>)",
     );
   }
   const base64url = /^[A-Za-z0-9_-]+$/;
-  if (!base64url.test(wrapped as string) || !base64url.test(data as string)) {
+  if (!base64url.test(ephemeral as string) || !base64url.test(data as string)) {
     throw new SecretError("MALFORMED", "A part of the sealed secret is not base64url");
   }
   // Only the canonical encoding is accepted: the last character of base64url can carry bits that
   // decoding ignores, so two texts would open the same secret, and a changed character could go
   // unnoticed.
   const canonical = (part: string) => Buffer.from(part, "base64url").toString("base64url") === part;
-  if (!canonical(wrapped as string) || !canonical(data as string)) {
+  if (!canonical(ephemeral as string) || !canonical(data as string)) {
     throw new SecretError("MALFORMED", "A part of the sealed secret is not canonical base64url");
   }
-  const wrappedBytes = Buffer.from(wrapped as string, "base64url");
-  if (wrappedBytes.length !== IV_BYTES + KEY_BYTES + TAG_BYTES) {
+  const ephemeralBytes = Buffer.from(ephemeral as string, "base64url");
+  if (ephemeralBytes.length !== KEY_BYTES) {
     throw new SecretError(
       "MALFORMED",
-      "The wrapped data key of the sealed secret has the wrong length",
+      "The ephemeral key of the sealed secret has the wrong length",
     );
   }
-  return { keyId, wrapped: wrappedBytes, data: Buffer.from(data as string, "base64url") };
-}
-
-function masterKey(keyring: Keyring, keyId: string): Uint8Array {
-  const key = keyring.keys.get(keyId);
-  if (key === undefined) {
-    throw new SecretError(
-      "UNKNOWN_KEY",
-      `The secret was sealed with master key ${keyId}, which is not in LIBREDI_MASTER_KEYS`,
-    );
+  const dataBytes = Buffer.from(data as string, "base64url");
+  if (dataBytes.length < IV_BYTES + TAG_BYTES) {
+    throw new SecretError("MALFORMED", "The sealed value is too short");
   }
-  return key;
+  return { keyId, ephemeral: ephemeralBytes, data: dataBytes };
 }
 
-/** Seals a secret for the place `context` names, under the current master key. */
-export function seal(keyring: Keyring, context: string, secret: string | Uint8Array): string {
+/** Seals a secret for the place `context` names, to the public sealing key. */
+export function seal(key: SealKey, context: string, secret: string | Uint8Array): string {
   checkContext(context);
+  if (!KEY_ID.test(key.id) || key.publicKey.length !== KEY_BYTES) {
+    throw new SecretError("BAD_KEYRING", "A sealing key is an id and 32 bytes");
+  }
   const plaintext = typeof secret === "string" ? Buffer.from(secret, "utf8") : secret;
-  const dataKey = randomBytes(KEY_BYTES);
+  const ephemeral = generateKeyPairSync("x25519");
+  const ephemeralPublic = rawPublic(ephemeral.publicKey);
+  let shared: Buffer;
   try {
-    const keyId = keyring.current;
-    const data = gcm(dataKey, dataAad(keyId, context), plaintext);
-    const wrapped = gcm(masterKey(keyring, keyId), wrapAad(keyId, context), dataKey);
-    return `${PREFIX}.${keyId}.${b64(wrapped)}.${b64(data)}`;
+    shared = diffieHellman({
+      privateKey: ephemeral.privateKey,
+      publicKey: publicKeyObject(key.publicKey),
+    });
+  } catch {
+    throw new SecretError("BAD_KEYRING", `The public sealing key ${key.id} cannot be sealed to`);
+  }
+  let aesKey: Buffer | undefined;
+  try {
+    aesKey = dataKey(shared, ephemeralPublic, key.publicKey, key.id);
+    const iv = randomBytes(IV_BYTES);
+    const cipher = createCipheriv("aes-256-gcm", aesKey, iv);
+    cipher.setAAD(Buffer.from(dataAad(key.id, context), "utf8"));
+    const body = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+    const data = Buffer.concat([iv, body, cipher.getAuthTag()]);
+    return `${PREFIX}.${key.id}.${b64(ephemeralPublic)}.${b64(data)}`;
+  } catch (error) {
+    if (error instanceof SecretError) {
+      throw new SecretError("BAD_KEYRING", `The public sealing key ${key.id} cannot be sealed to`);
+    }
+    throw error;
   } finally {
-    dataKey.fill(0);
+    shared.fill(0);
+    aesKey?.fill(0);
   }
 }
 
-/** Opens a sealed secret, as bytes. Fails if it was changed or sealed for another context. */
+const tampered = () =>
+  new SecretError(
+    "TAMPERED",
+    "The sealed value does not open: it was changed, or belongs to another place than this context",
+  );
+
+/**
+ * Opens a sealed secret, as bytes, with the private sealing keys: what the connectors do (in Go),
+ * here for tests. Fails if it was changed or sealed for another context.
+ */
 export function openBytes(keyring: Keyring, context: string, sealed: string): Uint8Array {
   checkContext(context);
-  const { keyId, wrapped, data } = parse(sealed);
-  const dataKey = ungcm(masterKey(keyring, keyId), wrapAad(keyId, context), wrapped);
+  const { keyId, ephemeral, data } = parse(sealed);
+  const raw = keyring.keys.get(keyId);
+  if (raw === undefined) {
+    throw new SecretError(
+      "UNKNOWN_KEY",
+      `The secret was sealed to sealing key ${keyId}, which is not in LIBREDI_SEAL_PRIVATE_KEYS`,
+    );
+  }
+  const privateKey = privateKeyObject(raw);
+  let shared: Buffer;
   try {
-    return ungcm(dataKey, dataAad(keyId, context), data);
+    shared = diffieHellman({ privateKey, publicKey: publicKeyObject(ephemeral) });
+  } catch {
+    throw tampered();
+  }
+  let aesKey: Buffer | undefined;
+  try {
+    aesKey = dataKey(shared, ephemeral, rawPublic(createPublicKey(privateKey)), keyId);
+    const decipher = createDecipheriv("aes-256-gcm", aesKey, data.subarray(0, IV_BYTES));
+    decipher.setAAD(Buffer.from(dataAad(keyId, context), "utf8"));
+    decipher.setAuthTag(data.subarray(data.length - TAG_BYTES));
+    return Buffer.concat([
+      decipher.update(data.subarray(IV_BYTES, data.length - TAG_BYTES)),
+      decipher.final(),
+    ]);
+  } catch {
+    throw tampered();
   } finally {
-    dataKey.fill(0);
+    shared.fill(0);
+    aesKey?.fill(0);
   }
 }
 
@@ -216,24 +310,9 @@ export function open(keyring: Keyring, context: string, sealed: string): Secret 
   return new Secret(Buffer.from(openBytes(keyring, context, sealed)).toString("utf8"));
 }
 
-/** Whether a sealed value is under another master key than the current one. */
-export function needsRewrap(keyring: Keyring, sealed: string): boolean {
-  return parse(sealed).keyId !== keyring.current;
-}
-
-/**
- * The same secret sealed under the current master key, for rotation: opened with its old master
- * key and sealed again (a new data key, a new nonce). A value already under the current key comes
- * back unchanged. Once every stored value is rewrapped, the old key can leave the keyring.
- */
-export function rewrap(keyring: Keyring, context: string, sealed: string): string {
-  if (!needsRewrap(keyring, sealed)) return sealed;
-  const secret = openBytes(keyring, context, sealed);
-  try {
-    return seal(keyring, context, secret);
-  } finally {
-    secret.fill(0);
-  }
+/** The id of the sealing key a value is sealed to. */
+export function keyIdOf(sealed: string): string {
+  return parse(sealed).keyId;
 }
 
 const HIDDEN = "[secret]";

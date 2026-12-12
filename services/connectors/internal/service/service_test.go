@@ -587,7 +587,7 @@ func TestNewSecretStore(t *testing.T) {
 	noDB, _ := loadConfig(t, `{"archiveDir":"/a","endpoints":[]}`)
 	env := func(keys string) func(string) string {
 		return func(k string) string {
-			return map[string]string{"DB": "postgres://u@127.0.0.1:1/x", "LIBREDI_MASTER_KEYS": keys}[k]
+			return map[string]string{"DB": "postgres://u@127.0.0.1:1/x", "LIBREDI_SEAL_PRIVATE_KEYS": keys}[k]
 		}
 	}
 	// No keyring, nothing stored: no store, and no error.

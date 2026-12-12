@@ -6,7 +6,7 @@ import { buildApp, ShutdownSignal } from "./app.ts";
 import { InMemoryTokenRepository } from "./auth/repository.ts";
 import { TokenService } from "./auth/service.ts";
 import { type FixtureRunner, PooledFixtureRunner } from "./configuration/mappings.ts";
-import { EndpointSecretService, keyringFromEnv } from "./configuration/secrets.ts";
+import { EndpointSecretService, sealKeyFromEnv } from "./configuration/secrets.ts";
 import { ConfigurationService } from "./configuration/service.ts";
 import { directoryArchive, TranslatorFixtureRunner } from "./configuration/translator.ts";
 import { endpointTesterFromEnv } from "./connectors/endpoint-test.ts";
@@ -102,7 +102,7 @@ export async function createApiServer(
   const endpointSecrets = new EndpointSecretService({
     configuration,
     repository: storage?.endpointSecrets,
-    keyring: keyringFromEnv(env),
+    sealKey: sealKeyFromEnv(env),
   });
   const tokens = new TokenService(storage?.tokens ?? new InMemoryTokenRepository());
   const intake =

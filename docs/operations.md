@@ -334,7 +334,7 @@ scripts/verify-backup.sh /backups/libredi-2030-10-15 --signer ~/backup-signing.k
   keys of the recipients file (**the private key is not on the server**), and signed with the
   server's SSH key, which a restore checks. Copy the folder off the
   machine and keep several generations. `.env` is not in it: keep a copy apart (it holds the
-  database password and the master keys of the secrets).
+  database password and the private sealing keys of the secrets).
 - **Every week, check the latest backup** with `verify-backup.sh`, where the private key is: it
   restores the backup into a throwaway database and checks every archive object against it.
   `LibrediBackupNotVerified` reminds you after 8 days.
@@ -468,18 +468,22 @@ docker compose up --detach api
 grep LIBREDI_ADMIN_TOKEN .env
 ```
 
-## The master key of the secrets
+## The sealing keys of the secrets
 
-On `main` (#301, #397): endpoint passwords, private keys and webhook secrets are stored sealed,
-with envelope encryption under the master keys of `LIBREDI_MASTER_KEYS` (`id:base64key` pairs
-separated by commas, the first one current), which the api and the connectors read.
-`scripts/init-env.sh` puts a first key in `.env`. The api seals what an admin stores and cannot
-read it back; only the connectors open a value, when they start.
+On `main` (#301, #397): endpoint passwords, private keys and webhook secrets are stored sealed to
+the public key of a sealing key pair (X25519). The connectors hold the private keys, in
+`LIBREDI_SEAL_PRIVATE_KEYS` (`id:base64key` pairs separated by commas, the first one current);
+the api holds only the current public key, in `LIBREDI_SEAL_PUBLIC_KEY` (`id:base64key`). The
+api seals what an admin stores and can neither read it back nor open it: a flaw of the api, a
+dump or a backup opens no stored value. Only the connectors open a value, when they start.
+`scripts/init-env.sh` puts a first key pair in `.env` (the public key with `openssl`; without it,
+the command below prints it).
 
 - **Store a secret**: on the console's *Endpoints* page (*Secrets*), or with the api (the value is
   in this request only; no answer, log or audit entry shows it). The endpoint's settings, and its
   entry in the connectors' configuration (with the endpoint's `id`), name it as
-  `{"stored": "password"}`. Restart the connectors to use a new value:
+  `{"stored": "password"}`; a setting such as `password` never holds the value itself (400).
+  Restart the connectors to use a new value:
 
   ```bash
   curl -s -X PUT -H "Authorization: Bearer $ADMIN_TOKEN" -H 'content-type: application/json' \
@@ -488,23 +492,29 @@ read it back; only the connectors open a value, when they start.
   docker compose restart connectors
   ```
 
-- **A new key**: `head -c 32 /dev/urandom | base64` (or `openssl rand -base64 32`), with an id
-  that says when, such as `2030-12`.
+- **A new key pair**: a private key is 32 random bytes, `head -c 32 /dev/urandom | base64`, with
+  an id that says when, such as `2030-12`. Its public key, for the api, is what the connectors
+  print once the private key is first in their list:
+  `docker compose run --rm --no-deps connectors seal-public-key`.
 - **Rotation**:
-  1. Put the new key first and keep the old ones after it:
-     `LIBREDI_MASTER_KEYS=2030-12:<new>,2030-06:<old>`. Values sealed before still open.
+  1. Put the new private key first and keep the old ones after it:
+     `LIBREDI_SEAL_PRIVATE_KEYS=2030-12:<new>,2030-06:<old>`, and set
+     `LIBREDI_SEAL_PUBLIC_KEY` to what `connectors seal-public-key` prints. Values sealed before
+     still open.
   2. Restart the services that use them: `docker compose up --detach api connectors`.
-  3. Seal every stored value again under the new key, with the connectors' own configuration
+  3. Seal every stored value again to the new key, with the connectors' own configuration
      (the `CONNECTORS_CONFIG` and its file that your Compose override gives the service, for its
      `database`): `docker compose run --rm connectors rewrap-secrets`. It says how many it
      rewrapped, and names any that does not open (exit code 1); a value an admin changed
-     meanwhile is kept, already under the new key. Run it again until it rewraps nothing.
+     meanwhile is kept, already sealed to the new key. Run it again until it rewraps nothing.
   4. Check that no value names the old key: the *Secrets* panel (or
-     `GET .../endpoints/<id>/secrets`) gives the key of each. Then remove the old key from
-     `LIBREDI_MASTER_KEYS` and restart again.
-- **The keys are in `.env`, not in the backups**: a backup without its keys cannot open its
-  secrets. Keep them apart from the backups, as safely. A lost key means storing every secret
-  again.
+     `GET .../endpoints/<id>/secrets`) gives the key of each. Then remove the old private key from
+     `LIBREDI_SEAL_PRIVATE_KEYS` and restart the connectors.
+- **The private keys are in `.env`, not in the backups**: a backup without its keys cannot open
+  its secrets. Keep them apart from the backups, as safely. A lost key means storing every secret
+  again. The public key is not a secret.
+- **Values sealed before** the public sealing keys (`lsec1.`, under the former
+  `LIBREDI_MASTER_KEYS`, which nothing reads any more) no longer open: store them again.
 - **Without keys** the api answers 503 to storing a secret, and the connectors stop at start-up
   if an endpoint names a stored secret. So do they when an endpoint of their configuration names a
   secret that was never stored or was removed: store it before naming it, and remove a secret
