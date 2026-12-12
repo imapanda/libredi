@@ -597,7 +597,7 @@ describe("configuration over HTTP", () => {
         `anchor: &a [x, x]\nlots: [${Array.from({ length: 101 }, () => "*a").join(", ")}]\n`,
         /too many aliases/,
       ],
-      ["extra: !!binary aGVsbG8=\n", /values that JSON cannot/],
+      ["extra: !!binary AAAA\n", /values that JSON cannot/],
       ["extra: .inf\n", /values that JSON cannot/],
       ["extra: !unknown tag\n", /TAG_RESOLVE_FAILED/],
     ] as const) {
