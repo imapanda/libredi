@@ -234,7 +234,30 @@ if [ -f "$marker" ]; then
     fail "Libredi $installed ($installed_from) is installed in $dir: to replace it with the $origin, run again with --upgrade (docs/upgrades.md)"
   fi
 elif [ -e "$dir" ] && [ -n "$(ls -A "$dir" 2>/dev/null)" ]; then
-  fail "$dir exists and is not a Libredi installation: choose another --dir"
+  # What an installation keeps apart to start again on another machine (docs/disaster-recovery.md):
+  # its .env, its configuration folder and its own changes. A folder of only those is installed
+  # with them, to restore a backup into; anything else is not an installation.
+  for entry in "$dir"/* "$dir"/.[!.]* "$dir"/..?*; do
+    [ -e "$entry" ] || [ -L "$entry" ] || continue
+    case "${entry##*/}" in
+      .env | config | compose.override.yaml | tls-extra.caddy) ;;
+      *) fail "$dir exists and is not a Libredi installation: choose another --dir" ;;
+    esac
+  done
+  if [ ! -f "$dir/.env" ] || ! grep -q '^POSTGRES_PASSWORD=.' "$dir/.env"; then
+    fail "$dir exists and is not a Libredi installation: choose another --dir"
+  fi
+  # Your own files, not links to elsewhere: install.sh writes .env and reads the configuration.
+  if [ -L "$dir/.env" ] || [ -L "$dir/config" ] ||
+    [ -z "$(find "$dir/.env" -prune -user "$(id -u)")" ]; then
+    fail "the kept .env and config/ of $dir must be your own files, not links"
+  fi
+  if [ -d "$dir/config" ] && [ -n "$(find "$dir/config" -type l | head -n 1)" ]; then
+    fail "the kept config/ of $dir holds links: copy the files themselves"
+  fi
+  chmod 600 "$dir/.env"
+  token_done=kept
+  echo "    $dir holds the .env and configuration of an earlier installation: installing with them"
 fi
 [ -n "$installed" ] || [ -z "$upgrade" ] || fail "--upgrade needs an installation in $dir"
 
@@ -452,6 +475,8 @@ step "Creating the first admin token"
 bootstrap=$(env_get LIBREDI_ADMIN_TOKEN)
 if [ -f "$token_file" ]; then
   echo "    already created: $token_file"
+elif [ "$token_done" = kept ]; then
+  echo "    skipped: the .env is an earlier installation's, whose tokens come back with its backup (docs/disaster-recovery.md)"
 elif [ -n "$token_done" ]; then
   echo "    already created, and $token_file was removed: create other tokens in the console"
 elif [ -z "$bootstrap" ] && { [ -z "$dry" ] || [ -f "$dir/.env" ]; }; then

@@ -89,8 +89,10 @@ then holds the password verifiers of the login roles in the clear.
   harmless (objects are never changed or reused). An object needed by the database is never
   missing, as long as files are archived before their records are written, as the
   [architecture](architecture.md#reliability-model) requires.
-- **`.env`** holds the database password and the master keys of the secrets. It is not in the
-  backup: keep a copy of it apart, as safely as the private key.
+- **`.env`** holds the database password and the master keys of the secrets, and **`config/`**
+  the endpoints and the files of their secrets. They are not in the backup: keep a copy of them
+  apart, as safely as the private key, encrypted to the same keys
+  ([disaster recovery](disaster-recovery.md#what-to-keep-off-the-machine)).
 - **S3 archives** are not copied by the script: use the versioning or replication of the bucket.
 - **Off the machine.** Copy the folder to another machine or a bucket (it is encrypted, so any
   storage will do) and keep several generations, for example 7 daily and 4 weekly.
@@ -144,8 +146,9 @@ docker compose up --wait
    object never changes. If one cannot be written, the script says so and fails: run it again once
    the cause is fixed.
 
-To restore on a new machine: install Libredi, put back `.env`, start the stack once
-(`docker compose up --wait`), then restore. Backups made before the roles were saved (no
+To restore on a new machine: put the kept `.env` and `config/` in an empty folder, install Libredi
+there, then restore ([disaster recovery](disaster-recovery.md#on-the-new-machine), timed by its
+drill). Backups made before the roles were saved (no
 `roles.sql`) restore on a cluster that has the roles already, such as the one they came from.
 
 ## Schedule

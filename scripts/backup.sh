@@ -173,11 +173,17 @@ migration=$(psql_stack --command="SELECT coalesce(max(version)::text, 'none') FR
 # A damaged object stops the backup: restore it from an older one first.
 objects=0
 if [ -n "$archive" ]; then
-  bad=$(find "$archive/objects" -type f | while read -r file; do
-    name=$(basename "$file")
-    sum=$(sha256sum <"$file" | cut -d' ' -f1)
-    [ "$sum" = "$name" ] || echo "$name"
-  done)
+  # A link or a special file would make a backup that restore.sh refuses.
+  odd=$(find "$archive/objects" ! -type f ! -type d | head -n 5)
+  [ -z "$odd" ] || fail "the archive holds links or special files, which a restore refuses: $odd"
+  # One sha256sum for them all, not a few processes per object, which take hours for the archive
+  # of a year. A name that sha256sum has to escape starts its line with a backslash; an object it
+  # cannot read fails the check. Compared as strings, never as numbers.
+  bad=$(cd "$archive/objects" && { find . -type f -exec sha256sum -- {} + || echo "unreadable"; } |
+    awk '$0 == "unreadable" { print "(an object that cannot be read)"; next }
+      { hash = $1 ""; name = substr($0, 67); sub(/.*\//, "", name)
+        if (substr($0, 1, 1) == "\\" || hash != (name "")) print name }') ||
+    fail "cannot check the objects of the archive"
   [ -z "$bad" ] || fail "damaged objects in the archive (restore them from an older backup): $bad"
   objects=$(find "$archive/objects" -type f | wc -l | tr -d ' ')
   if [ -n "$plaintext" ]; then

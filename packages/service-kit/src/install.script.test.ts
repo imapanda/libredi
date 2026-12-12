@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -267,6 +268,53 @@ describe("scripts/install.sh", () => {
     expect(retry.out).not.toContain("Backing up");
     expect(retry.out).toContain(
       "would download https://github.com/imapanda/libredi/archive/refs/tags/v1.0.0.tar.gz",
+    );
+  });
+
+  it("installs into a folder of only the .env and configuration kept from a lost machine", () => {
+    const kept = join(folder, "kept");
+    mkdirSync(join(kept, "config", "connectors"), { recursive: true });
+    writeFileSync(join(kept, ".env"), "POSTGRES_PASSWORD=x\nLIBREDI_ADMIN_TOKEN=libredi_kept\n");
+    writeFileSync(join(kept, "compose.override.yaml"), "services: {}\n");
+    const result = install(["--dir", kept, "--version", "v1.0.0", "--dry-run"]);
+    expect(result.status).toBe(0);
+    expect(result.out).toContain("the .env and configuration of an earlier installation");
+    expect(result.out).toContain("keeps .env and adds the settings it lacks");
+    // Its tokens come back with its backup: a new one would vanish with the restore.
+    expect(result.out).toContain("skipped: the .env is an earlier installation's");
+    expect(result.out).not.toContain("would create an admin token");
+
+    const mixed = join(folder, "kept-and-more");
+    mkdirSync(mixed);
+    writeFileSync(join(mixed, ".env"), "POSTGRES_PASSWORD=x\n");
+    writeFileSync(join(mixed, "notes.txt"), "something else\n");
+    expect(install(["--dir", mixed, "--version", "v1.0.0", "--dry-run"]).err).toContain(
+      "is not a Libredi installation",
+    );
+    const noEnv = join(folder, "config-only");
+    mkdirSync(join(noEnv, "config"), { recursive: true });
+    expect(install(["--dir", noEnv, "--version", "v1.0.0", "--dry-run"]).err).toContain(
+      "is not a Libredi installation",
+    );
+    const emptyEnv = join(folder, "empty-env");
+    mkdirSync(emptyEnv);
+    writeFileSync(join(emptyEnv, ".env"), "");
+    expect(install(["--dir", emptyEnv, "--version", "v1.0.0", "--dry-run"]).err).toContain(
+      "is not a Libredi installation",
+    );
+    // Links to elsewhere are refused: install.sh writes .env and reads the configuration.
+    const linked = join(folder, "linked-env");
+    mkdirSync(linked);
+    symlinkSync(join(kept, ".env"), join(linked, ".env"));
+    expect(install(["--dir", linked, "--version", "v1.0.0", "--dry-run"]).err).toContain(
+      "must be your own files, not links",
+    );
+    const linkInConfig = join(folder, "link-in-config");
+    mkdirSync(join(linkInConfig, "config"), { recursive: true });
+    writeFileSync(join(linkInConfig, ".env"), "POSTGRES_PASSWORD=x\n");
+    symlinkSync("/etc/hostname", join(linkInConfig, "config", "connectors.json"));
+    expect(install(["--dir", linkInConfig, "--version", "v1.0.0", "--dry-run"]).err).toContain(
+      "holds links",
     );
   });
 
