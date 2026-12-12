@@ -11,7 +11,7 @@
 # --quiet    print only what needs a person, and nothing when all is well: for cron, which mails
 #            what a job prints (*/10 * * * * cd /srv/libredi && scripts/check-stack.sh --quiet).
 # --metrics  the folder the scripts write their figures to (backup.sh --metrics); default
-#            LIBREDI_METRICS_PATH of .env, or ./data/metrics, when it exists. The last backup and
+#            LIBREDI_METRICS_PATH (of .env), or ./data/metrics, when it exists. The last backup and
 #            its last check are read there.
 # --backups  a folder of backups of scripts/backup.sh: the newest one's date is read there too.
 # --services the services to check, separated by spaces; default every service of the stack (its
@@ -198,6 +198,22 @@ fi
 # 6. The alerts that fire, when the stack runs compose.monitoring.yaml.
 section "Alerts"
 if printf '%s\n' "$services" | grep -qx alertmanager; then
+  # A configuration still as shipped starts green and sends to nobody (docs/monitoring.md).
+  receivers=${LIBREDI_CONFIG_PATH:-$(setting LIBREDI_CONFIG_PATH)}
+  receivers=${receivers:-./config}/alertmanager/alertmanager.yml
+  if [ ! -r "$receivers" ]; then
+    note "cannot read $receivers: its receivers are not checked"
+  else
+    if grep -q 'example\.com' "$receivers"; then
+      problem "$receivers still sends to example.com: no alert reaches you (docs/monitoring.md#receivers)"
+    fi
+    if ! awk '/^[[:space:]]*- name:[[:space:]]*heartbeat[[:space:]]*$/ { in_heartbeat = 1; next }
+        in_heartbeat && (/^[[:space:]]*- name:/ || /^[a-z]/) { in_heartbeat = 0 }
+        in_heartbeat && /^[[:space:]]*[a-z_]+_configs:/ { found = 1 }
+        END { exit !found }' "$receivers"; then
+      problem "the heartbeat receiver of $receivers is empty: nothing outside notices when this machine stops"
+    fi
+  fi
   if firing=$(docker compose exec -T alertmanager amtool alert query --alertmanager.url=http://127.0.0.1:9093 \
     --output=simple 2>/dev/null); then
     firing=$(printf '%s\n' "$firing" | sed 1d | grep -v -e '^[[:space:]]*$' -e LibrediWatchdog || true)
@@ -219,7 +235,7 @@ fi
 # 7. The backups: the time the scripts wrote with --metrics, and the newest folder of --backups.
 section "Backups"
 if [ -z "$metrics" ]; then
-  metrics=$(setting LIBREDI_METRICS_PATH)
+  metrics=${LIBREDI_METRICS_PATH:-$(setting LIBREDI_METRICS_PATH)}
   metrics=${metrics:-./data/metrics}
   [ -d "$metrics" ] || metrics=""
 fi

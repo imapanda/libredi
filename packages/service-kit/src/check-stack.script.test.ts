@@ -129,14 +129,49 @@ describe("scripts/check-stack.sh", () => {
   });
 
   it("reads the alerts that fire from Alertmanager, without the watchdog", () => {
+    mkdirSync(join(folder, "config", "alertmanager"), { recursive: true });
+    writeFileSync(
+      join(folder, "config", "alertmanager", "alertmanager.yml"),
+      "receivers:\n  - name: operator\n    email_configs:\n      - to: ops@relay.invalid\n  - name: heartbeat\n    webhook_configs:\n      - url_file: /etc/alertmanager/heartbeat-url\n",
+    );
     const run = check(["--quiet"], {
       STUB_SERVICES: "postgres migrate api worker alertmanager",
       STUB_PS: `${HEALTHY["STUB_PS"]}\nalertmanager|running|healthy|0`,
+      LIBREDI_CONFIG_PATH: join(folder, "config"),
       STUB_FIRING:
         "LibrediWatchdog 2026-12-12 01:00:00 UTC Prometheus works\nLibrediBackupMissing 2026-12-12 02:00:00 UTC No backup",
     });
     expect(run.out).toContain("PROBLEM  alert LibrediBackupMissing fires since 2026-12-12");
     expect(run.out).not.toContain("LibrediWatchdog");
+    expect(run.status).toBe(1);
+  });
+
+  it("says when the receivers of Alertmanager are still those of the example", () => {
+    mkdirSync(join(folder, "config", "alertmanager"), { recursive: true });
+    writeFileSync(
+      join(folder, "config", "alertmanager", "alertmanager.yml"),
+      // As infra/observability/alertmanager/alertmanager.example.yml ships it.
+      [
+        "global:",
+        "  smtp_smarthost: smtp.example.com:587",
+        "receivers:",
+        "  - name: operator",
+        "    email_configs:",
+        "      - to: ops@example.com",
+        "  - name: heartbeat",
+        "    # webhook_configs:",
+        "    #   - url_file: /etc/alertmanager/heartbeat-url",
+        "inhibit_rules: []",
+        "",
+      ].join("\n"),
+    );
+    const run = check(["--quiet"], {
+      STUB_SERVICES: "postgres migrate api worker alertmanager",
+      STUB_PS: `${HEALTHY["STUB_PS"]}\nalertmanager|running|healthy|0`,
+      LIBREDI_CONFIG_PATH: join(folder, "config"),
+    });
+    expect(run.out).toContain("still sends to example.com");
+    expect(run.out).toMatch(/the heartbeat receiver of .*alertmanager\.yml is empty/);
     expect(run.status).toBe(1);
   });
 
