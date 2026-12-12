@@ -6,7 +6,11 @@
 -- connectors prune the rest: failures after 30 days without a new one, files set aside after
 -- 90 days, and the oldest rows of an endpoint beyond 10,000.
 --
--- Only the connectors write it, through the default privileges of their schema (0001).
+-- Only the connectors write it, through the default privileges of their schema (0001), which
+-- apply to the tables libredi_owner creates.
+
+SET LOCAL ROLE libredi_owner;
+
 CREATE TABLE connectors.file_failures (
   endpoint text NOT NULL CHECK (length(endpoint) BETWEEN 1 AND 300),
   name text NOT NULL CHECK (length(name) BETWEEN 1 AND 1024),
