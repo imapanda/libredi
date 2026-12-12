@@ -108,6 +108,20 @@ const containing = (text: string) =>
  */
 type Db = pg.Pool | pg.PoolClient;
 
+/**
+ * What a partner sent since $3 (files, and bytes of the originals) and since $4 (files), in the
+ * environment $1, for the partner $2: its inbound messages but replays, by the time the database
+ * recorded them, on the index messages_partner_recorded (migration 0027, #479).
+ */
+export const PARTNER_USAGE_SQL = `SELECT count(*) FILTER (WHERE m.recorded_at >= $3)::text AS files,
+    coalesce(sum(a.size) FILTER (WHERE m.recorded_at >= $3 AND m.duplicate_of IS NULL), 0)::text AS bytes,
+    count(*) FILTER (WHERE m.recorded_at >= $4)::text AS recent
+  FROM api.messages m
+  LEFT JOIN api.archive_objects a ON a.sha256 = m.file_sha256
+  WHERE m.environment_id = (SELECT id FROM api.environments WHERE key = $1)
+    AND m.partner_id = $2::bigint AND m.direction = 'inbound' AND m.replay_of IS NULL
+    AND m.recorded_at >= least($3::timestamptz, $4::timestamptz)`;
+
 /** Longest a file waits for the other files of its partner to be recorded (#480). */
 export const PARTNER_LOCK_TIMEOUT = "5s";
 
@@ -401,20 +415,15 @@ export class PgMessageRepository implements MessageRepository {
     recent: Date,
   ): Promise<PartnerUsage> {
     if (!isRowId(partnerId)) return { files: 0, bytes: 0, recentFiles: 0 };
-    // One query for both windows, on the index (environment_id, received_at): the messages of the
-    // environment since the earlier of the two. An index with the partner needs a migration.
+    // One query for both windows, on the partner's index (migration 0027): its messages since the
+    // earlier of the two, by the time the database recorded them, whatever time the caller gave.
     const [row] = (
-      await this.#pool.query<{ files: string; bytes: string; recent: string }>(
-        `SELECT count(*) FILTER (WHERE m.received_at >= $3)::text AS files,
-            coalesce(sum(a.size) FILTER (WHERE m.received_at >= $3 AND m.duplicate_of IS NULL), 0)::text AS bytes,
-            count(*) FILTER (WHERE m.received_at >= $4)::text AS recent
-          FROM api.messages m
-          JOIN api.environments e ON e.id = m.environment_id
-          LEFT JOIN api.archive_objects a ON a.sha256 = m.file_sha256
-          WHERE e.key = $1 AND m.partner_id = $2::bigint AND m.direction = 'inbound'
-            AND m.replay_of IS NULL AND m.received_at >= least($3::timestamptz, $4::timestamptz)`,
-        [environment, partnerId, day, recent],
-      )
+      await this.#pool.query<{ files: string; bytes: string; recent: string }>(PARTNER_USAGE_SQL, [
+        environment,
+        partnerId,
+        day,
+        recent,
+      ])
     ).rows;
     return {
       files: Number(row?.files ?? 0),

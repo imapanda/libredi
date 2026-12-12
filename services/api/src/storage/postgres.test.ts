@@ -20,6 +20,7 @@ import {
 import { uuidv7 } from "../messages/uuid.ts";
 import { EnvironmentMissing } from "./configuration.ts";
 import {
+  PARTNER_USAGE_SQL,
   PgDuplicateCheck,
   PgEndpointDirectory,
   PgIntakeUnitOfWork,
@@ -204,6 +205,18 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
         message({ partnerId: other, direction: "outbound", size: 7, receivedAt: at(4) }),
       );
       await messages.insert(message({ size: 7, receivedAt: at(5) }));
+      // The count reads when the database recorded a message (migration 0027): here, the times
+      // the caller gave. A file said to be received in the window but recorded before it is not
+      // counted.
+      await owner.query("UPDATE api.messages SET recorded_at = received_at WHERE partner_id = $1", [
+        other,
+      ]);
+      const early = message({ partnerId: other, size: 9, receivedAt: at(1) });
+      await messages.insert(early);
+      await owner.query("UPDATE api.messages SET recorded_at = $2 WHERE id = $1", [
+        early.id,
+        at(-30),
+      ]);
       // The day from `since`; the recent window from minute 2, and from before the day.
       expect(await messages.partnerUsage("test", other, since, at(2))).toEqual({
         files: 3,
@@ -493,6 +506,75 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
       });
       expect(ids(window)).toEqual([marked[1]?.id]);
       expect(await messages.list({ environment: "other", limit: 10 })).toEqual([]);
+    });
+  });
+
+  describe("the count of a partner's files (#479)", () => {
+    it("reads the time the database recorded a file, not the one its caller gave", async () => {
+      const messages = new PgMessageRepository(api);
+      const later = String(
+        (
+          await owner.query(
+            "INSERT INTO api.partners (environment_id, name) SELECT id, 'Later Retail' FROM api.environments WHERE key = 'test' RETURNING id",
+          )
+        ).rows[0].id,
+      );
+      const now = Date.now();
+      // Said to be received in 2099, and before the day: recorded now, both are counted now.
+      await messages.insert(message({ partnerId: later, receivedAt: new Date("2099-01-01Z") }));
+      await messages.insert(message({ partnerId: later, receivedAt: new Date("2001-01-01Z") }));
+      const usage = await messages.partnerUsage(
+        "test",
+        later,
+        new Date(now - 3_600_000),
+        new Date(now - 60_000),
+      );
+      expect(usage).toMatchObject({ files: 2, recentFiles: 2 });
+    });
+
+    it("reads the partner's index on a day of many partners' files", async () => {
+      // 40 partners, 100 files each over the day.
+      await owner.query(
+        `INSERT INTO api.partners (environment_id, name)
+          SELECT e.id, 'Bulk ' || n FROM api.environments e, generate_series(1, 40) n WHERE e.key = 'test'`,
+      );
+      await owner.query(
+        `INSERT INTO api.archive_objects (sha256, size)
+          SELECT sha256(('bulk ' || n)::bytea), 10 FROM generate_series(1, 4000) n`,
+      );
+      await owner.query(
+        `INSERT INTO api.messages (environment_id, direction, partner_id, file_sha256, received_at, recorded_at)
+          SELECT p.environment_id, 'inbound', p.id, sha256(('bulk ' || n)::bytea),
+            now() - make_interval(secs => n * 20), now() - make_interval(secs => n * 20)
+          FROM generate_series(1, 4000) n
+          JOIN api.partners p ON p.name = 'Bulk ' || (n % 40 + 1)`,
+      );
+      await owner.query("ANALYZE api.messages");
+      const bulk = String(
+        (await owner.query("SELECT id FROM api.partners WHERE name = 'Bulk 7'")).rows[0].id,
+      );
+      const day = new Date(Date.now() - 86_400_000);
+      // Without the choice of a scan of the whole table, which a table this small may win: which
+      // index the count can use is the question.
+      const client = await owner.connect();
+      await client.query("BEGIN");
+      await client.query("SET LOCAL enable_seqscan = off");
+      const plan = JSON.stringify(
+        (
+          await client.query(`EXPLAIN (FORMAT JSON) ${PARTNER_USAGE_SQL}`, [
+            "test",
+            bulk,
+            day,
+            new Date(Date.now() - 60_000),
+          ])
+        ).rows[0],
+      );
+      await client.query("ROLLBACK");
+      client.release();
+      expect(plan).toContain("messages_partner_recorded");
+      expect(
+        await new PgMessageRepository(api).partnerUsage("test", bulk, day, new Date(0)),
+      ).toMatchObject({ files: 100, bytes: 1000 });
     });
   });
 
