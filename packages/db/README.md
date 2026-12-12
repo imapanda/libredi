@@ -76,7 +76,9 @@ service cannot read or delete the jobs of a queue it was not given.
   marks `production` as production when an older setup left the flag off (the protections of
   promotion and replay read it), and never takes the flag off. The api writes every row of
   configuration and every message for an environment named by its key, and refuses with 503 a
-  write for one the database does not have.
+  write for one the database does not have. It only reads the environments: since
+  [`0028`](migrations/0028_environments_read_only_for_the_api.sql) its role can neither create
+  one nor change one (#441).
 
 - **The worker never reads the tables of the api.** It changes a message through
   `api.record_transition` and numbers through `api.allocate_reference`. These are `SECURITY
