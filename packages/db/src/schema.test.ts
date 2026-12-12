@@ -620,9 +620,10 @@ describe.skipIf(TEST_DATABASE_URL === "")("the schema", () => {
   });
 
   describe("the sealed secrets of the endpoints (#397)", () => {
-    // Shaped as a sealed value; the database checks the shape only, the services the sealing.
+    // Shaped as a value sealed to a public key; the database checks the shape only, the services
+    // the sealing.
     const sealed = (keyId: string, mark: string) =>
-      `lsec1.${keyId}.${mark.repeat(80)}.${mark.repeat(40)}`;
+      `lsec2.${keyId}.${mark.repeat(43)}.${mark.repeat(40)}`;
     let endpoint: string;
 
     beforeAll(async () => {
@@ -657,6 +658,25 @@ describe.skipIf(TEST_DATABASE_URL === "")("the schema", () => {
       ).toBeNull();
     });
 
+    it("keeps what the context binds: the api cannot move an endpoint nor rename an environment", async () => {
+      expect(
+        await as(
+          "libredi_api",
+          "UPDATE api.endpoints SET name = 'renamed', settings = '{}' WHERE id = $1",
+          [endpoint],
+        ),
+      ).toBeNull();
+      expect(
+        await as(
+          "libredi_api",
+          "UPDATE api.endpoints SET environment_id = environment_id WHERE id = $1",
+          [endpoint],
+        ),
+      ).toBe("42501");
+      expect(await as("libredi_api", "UPDATE api.environments SET key = 'staging'")).toBe("42501");
+      expect(await as("libredi_api", "UPDATE api.environments SET name = 'Other'")).toBe("42501");
+    });
+
     it("refuses what is not a sealed value, or not a field", async () => {
       const put = (field: string, value: string) =>
         sqlState(() =>
@@ -667,8 +687,11 @@ describe.skipIf(TEST_DATABASE_URL === "")("the schema", () => {
           ]),
         );
       expect(await put("password", "a password in clear")).toBe("23514");
-      expect(await put("password", sealed("k1", "A").replace("lsec1", "lsec2"))).toBe("23514");
-      expect(await put("password", `lsec1.k1.${"A".repeat(79)}.${"B".repeat(40)}`)).toBe("23514");
+      // The former format, under a master key the api held too, is no longer stored.
+      expect(await put("password", `lsec1.k1.${"A".repeat(80)}.${"B".repeat(40)}`)).toBe("23514");
+      expect(await put("password", sealed("k1", "A").replace("lsec2", "lsec3"))).toBe("23514");
+      expect(await put("password", `lsec2.k1.${"A".repeat(42)}.${"B".repeat(40)}`)).toBe("23514");
+      expect(await put("password", `lsec2.k1.${"A".repeat(43)}.${"B".repeat(37)}`)).toBe("23514");
       expect(await put("Password", sealed("k1", "A"))).toBe("23514");
       expect(await put("pass word", sealed("k1", "A"))).toBe("23514");
     });
@@ -685,7 +708,9 @@ describe.skipIf(TEST_DATABASE_URL === "")("the schema", () => {
       ).rows[0]?.updated_at;
       expect(await as("libredi_connectors", "SELECT * FROM api.endpoint_secrets")).toBe("42501");
       expect(
-        await as("libredi_worker", "SELECT connectors.endpoint_secret($1, 'password')", [endpoint]),
+        await as("libredi_worker", "SELECT * FROM connectors.endpoint_secret($1, 'password')", [
+          endpoint,
+        ]),
       ).toBe("42501");
       expect(
         await as("libredi_api", "SELECT * FROM connectors.endpoint_secrets_to_rewrap('k2')"),
@@ -694,21 +719,22 @@ describe.skipIf(TEST_DATABASE_URL === "")("the schema", () => {
       await client.query("BEGIN");
       try {
         await client.query("SET LOCAL ROLE libredi_connectors");
-        const one = await client.query(
-          "SELECT connectors.endpoint_secret($1, 'password') AS sealed",
-          [endpoint],
-        );
-        expect(one.rows[0]?.sealed).toBe(sealed("k1", "A"));
+        // The value, with the key of its endpoint's environment: part of the context it opens with.
+        const one = await client.query("SELECT * FROM connectors.endpoint_secret($1, 'password')", [
+          endpoint,
+        ]);
+        expect(one.rows).toEqual([{ sealed: sealed("k1", "A"), environment: "test" }]);
         const none = await client.query(
-          "SELECT connectors.endpoint_secret($1, 'privateKey') AS sealed",
+          "SELECT * FROM connectors.endpoint_secret($1, 'privateKey')",
           [endpoint],
         );
-        expect(none.rows[0]?.sealed).toBeNull();
+        expect(none.rows).toEqual([]);
         const old = await client.query("SELECT * FROM connectors.endpoint_secrets_to_rewrap('k2')");
         expect(old.rows).toContainEqual({
           endpoint_id: endpoint,
           field: "password",
           sealed: sealed("k1", "A"),
+          environment: "test",
         });
         expect(
           (await client.query("SELECT * FROM connectors.endpoint_secrets_to_rewrap('k1')")).rows,
@@ -740,5 +766,34 @@ describe.skipIf(TEST_DATABASE_URL === "")("the schema", () => {
       // A rewrap is not a change of the secret.
       expect(after?.updated_at).toEqual(before);
     });
+  });
+
+  it("lets the connectors, and them only, keep the failures of their files (#275)", async () => {
+    const { rows } = await client.query<{ owner: string }>(
+      "SELECT tableowner AS owner FROM pg_tables WHERE schemaname = 'connectors' AND tablename = 'file_failures'",
+    );
+    // Owned by libredi_owner, so that the default privileges of the connectors' schema apply.
+    expect(rows[0]?.owner).toBe("libredi_owner");
+    const key = ["test/partner-sftp", "orders.edi", 42, "2026-12-12T01:00:00Z"];
+    // The statements of the connectors' store (services/connectors/internal/quarantine).
+    const failed = `INSERT INTO connectors.file_failures (endpoint, name, size, modified_at, failures, last_code)
+      VALUES ($1, $2, $3, $4, 1, 'FAILED')
+      ON CONFLICT (endpoint, name, size, modified_at) DO UPDATE
+        SET failures = file_failures.failures + 1, last_failed_at = now()
+      RETURNING failures`;
+    const quarantined = `SELECT quarantined_at IS NOT NULL AND released_at IS NULL FROM connectors.file_failures
+      WHERE endpoint = $1 AND name = $2 AND size = $3 AND modified_at = $4`;
+    const cleared = `DELETE FROM connectors.file_failures
+      WHERE endpoint = $1 AND name = $2 AND size = $3 AND modified_at = $4`;
+    const prune = `DELETE FROM connectors.file_failures t USING (
+        SELECT endpoint, name, size, modified_at, row_number() OVER (PARTITION BY endpoint ORDER BY last_failed_at DESC) AS n
+        FROM connectors.file_failures) old
+      WHERE old.n > 10000 AND (t.endpoint, t.name, t.size, t.modified_at) = (old.endpoint, old.name, old.size, old.modified_at)`;
+    expect(await as("libredi_connectors", failed, key)).toBeNull();
+    expect(await as("libredi_connectors", quarantined, key)).toBeNull();
+    expect(await as("libredi_connectors", cleared, key)).toBeNull();
+    expect(await as("libredi_connectors", prune)).toBeNull();
+    expect(await as("libredi_api", quarantined, key)).toBe("42501");
+    expect(await as("libredi_worker", failed, key)).toBe("42501");
   });
 });

@@ -52,7 +52,7 @@ another. [`0001`](migrations/0001_roles_and_schemas.sql) creates:
 | `libredi_owner` | owns `api`, `worker`, `connectors` | Everything: migrations run as it. Not a service |
 | `libredi_api` | `api` | Read and write configuration and messages, set up counters, add to the audit log |
 | `libredi_worker` | `worker` | Its own tables; in `api`, only the `worker_*` functions, `try_transition` and `allocate_flow_reference`, which run as their owner (#558) |
-| `libredi_connectors` | `connectors` | Its own tables (cursors, files seen on remote servers, to come) |
+| `libredi_connectors` | `connectors` | Its own tables: the failures in a row of the files of its sources, and those set aside (`file_failures`, #275) |
 
 Queues are created by migrations, as the owner. pgmq functions run with the rights of their caller,
 so a service has only the queues it was given: the service that consumes a queue gets its tables
@@ -293,6 +293,36 @@ by side (#122), so the worker records both.
 - The history keeps each error: `api.transitions.detail.error` holds its code and message, even
   after the message moves on. `api.messages.error` also carries up to 10 issues, with their offset
   in the file, tag, element and component, for the console to point at them.
+
+### Retention ([`0021`](migrations/0021_retention.sql))
+
+The worker applies the [retention policy](../../contracts/retention/README.md) every hour to each
+environment (#456, [operations](../../docs/operations.md#retention)); these functions are its part.
+
+- `api.messages.legal_hold`: a message on hold stays, with its files, whatever its age. Setting
+  or lifting it writes an audit entry (a trigger on that column only).
+- `api.worker_retention_report(environment, policy..., limit)` counts the messages past their
+  retention now (a dry run); `api.worker_retention_apply(...)` removes up to `limit` of them (1,000
+  at most), oldest first, with what cascades from them, and keeps an original while a duplicate of
+  it stays (of the message, or of one of its interchanges). The policy comes as a default and
+  message types, each with an ISO 8601 duration of a day at least, a year in an environment where
+  `is_production`: the clock is the database's, so the worker cannot reach a younger message. A
+  message's retention counts from `received_at`, in UTC, the longest of its types (its flow's and
+  its documents'), the default otherwise, plus the grace of its state (`api.retention_grace`):
+  none for `acknowledged` and `duplicate`, 30 days for `failed` and `delivered`, and a message in
+  progress never goes. The messages are locked, and their hold and state read again, before they
+  go.
+- The rows of `api.archive_objects` that nothing refers to any more go in the same transaction,
+  and their files to `worker.archive_removals`, which the worker can read and empty but not write.
+  `api.worker_archive_removals_due` gives them to the worker an hour later, by batches, locked
+  until it has removed the files (`FOR UPDATE SKIP LOCKED`), leaving out a file that something
+  refers to again. A new row of `api.archive_objects` cancels the removal of its file in the
+  writer's transaction, and is refused at once (`lock_not_available`) while the worker holds it.
+  Indexes on every column that refers to an archived file make those checks cheap.
+- The queue `worker_retention` carries the sweeps, apart from the alerts of `worker_schedules`.
+- Each run that removes something writes one entry in the audit log (`retention.apply`).
+- Retention deletes rows in batches, as a pilot needs. Partitioning (question 2 below) would make
+  it a `DROP` at a larger scale.
 
 ### The sender of an inbound interchange ([`0019`](migrations/0019_sender_refused_audit.sql))
 

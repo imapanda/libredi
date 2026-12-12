@@ -10,6 +10,7 @@ import (
 	"mime"
 	"net"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -97,9 +98,18 @@ type Poller struct {
 	Deliver func(ctx context.Context, r Received) error
 	// Rejected, when set, is told about messages from senders not allowed.
 	Rejected func(from, messageID string)
+	// TooLarge, when set, is told of a message or an attachment over its limit: the message
+	// goes to the error mailbox, where a person sees it, instead of being tried again.
+	TooLarge func(what string, size int64)
 	Leases   lease.Leaser
 	Owner    string
 	password string
+
+	// The messages whose reading stopped early, by the connection closed: they go to the error
+	// mailbox through the next connection, before anything of them is read. Their UIDs hold while the
+	// mailbox keeps its UIDVALIDITY. PollOnce is not called concurrently (Run calls it in turn).
+	cut      []imap.UID
+	validity uint32
 }
 
 // NewPoller validates the configuration and reads the password once.
@@ -131,11 +141,14 @@ func (p *Poller) PollOnce(ctx context.Context) ([]Received, error) {
 	return got, err
 }
 
-func (p *Poller) dial(ctx context.Context) (*imapclient.Client, error) {
+// dial connects to the server. It returns the TCP connection under the client too: closing it
+// stops the client at once, even in the middle of a literal it waits for (imapclient's Close
+// waits for its reader, which waits for the literal to be read to its end).
+func (p *Poller) dial(ctx context.Context) (*imapclient.Client, net.Conn, error) {
 	c := p.Config
 	tlsConfig, err := c.tlsConfig()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	port := c.Port
 	if port == 0 {
@@ -143,73 +156,137 @@ func (p *Poller) dial(ctx context.Context) (*imapclient.Client, error) {
 	}
 	conn, err := dialIdle(ctx, net.JoinHostPort(c.Host, strconv.Itoa(port)), c.timeout())
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	options := &imapclient.Options{TLSConfig: tlsConfig}
 	switch c.TLS {
 	case "", TLSImplicit:
-		return imapclient.New(tls.Client(conn, tlsConfig), options), nil
+		return imapclient.New(tls.Client(conn, tlsConfig), options), conn, nil
 	case TLSStartTLS:
 		client, err := imapclient.NewStartTLS(conn, options)
 		if err != nil {
 			_ = conn.Close()
 		}
-		return client, err
+		return client, conn, err
 	default:
-		return imapclient.New(conn, options), nil
+		return imapclient.New(conn, options), conn, nil
 	}
 }
 
+// maxCutsPerPoll bounds the connections a poll closes in the middle of a message, and opens
+// again: each read up to a message's limit.
+const maxCutsPerPoll = 8
+
+// poll processes the unseen messages. A message whose reading stops early closes the
+// connection; the poll goes on through a new one, which first moves that message to the error
+// mailbox: messages over their limit do not hold the others back for a poll each.
 func (p *Poller) poll(ctx context.Context, h *lease.Held) ([]Received, error) {
+	var got []Received
+	var errs []error
+	tried := map[imap.UID]bool{} // processed in this poll, whatever came of it
+	for cuts := 0; ; cuts++ {
+		r, cut, err := p.session(ctx, h, tried)
+		got = append(got, r...)
+		if err != nil {
+			errs = append(errs, err)
+		}
+		if !cut || cuts >= maxCutsPerPoll || ctx.Err() != nil {
+			return got, errors.Join(errs...)
+		}
+	}
+}
+
+// session processes, through one connection, the unseen messages not tried yet. cut is true
+// when it closed the connection in the middle of a message.
+func (p *Poller) session(ctx context.Context, h *lease.Held, tried map[imap.UID]bool) (got []Received, cut bool, err error) {
 	c := p.Config
-	client, err := p.dial(ctx)
+	client, conn, err := p.dial(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("imap %s: connect: %w", c.Host, err)
+		return nil, false, fmt.Errorf("imap %s: connect: %w", c.Host, err)
 	}
 	stop := context.AfterFunc(ctx, func() { _ = client.Close() })
 	defer func() {
-		if stop() {
+		if stop() && !cut {
 			_ = client.Logout().Wait()
 			_ = client.Close()
 		}
 	}()
 	if err := client.Login(c.User, p.password).Wait(); err != nil {
-		// Not retried by Run: a wrong password tried again and again may lock the account.
-		return nil, retry.Permanent(fmt.Errorf("imap %s: login: %w", c.Host, err))
+		return nil, false, loginError(c.Host, err)
 	}
 	mailbox := c.Mailbox
 	if mailbox == "" {
 		mailbox = "INBOX"
 	}
-	if _, err := client.Select(mailbox, nil).Wait(); err != nil {
-		return nil, fmt.Errorf("imap %s: select %s: %w", c.Host, mailbox, err)
+	selected, err := client.Select(mailbox, nil).Wait()
+	if err != nil {
+		return nil, false, fmt.Errorf("imap %s: select %s: %w", c.Host, mailbox, err)
+	}
+	if selected.UIDValidity != p.validity {
+		p.cut, p.validity = nil, selected.UIDValidity
+		clear(tried) // the UIDs name other messages now
 	}
 	search, err := client.UIDSearch(&imap.SearchCriteria{NotFlag: []imap.Flag{imap.FlagSeen}}, nil).Wait()
 	if err != nil {
-		return nil, fmt.Errorf("imap %s: search: %w", c.Host, err)
+		return nil, false, fmt.Errorf("imap %s: search: %w", c.Host, err)
 	}
-	var got []Received
+	unseen := search.AllUIDs()
+	p.cut = slices.DeleteFunc(p.cut, func(uid imap.UID) bool { return !slices.Contains(unseen, uid) })
+	// The messages cut before go first, so that a new cut does not leave them for a later poll.
+	slices.SortStableFunc(unseen, func(a, b imap.UID) int {
+		return cmpBool(!slices.Contains(p.cut, a), !slices.Contains(p.cut, b))
+	})
 	var errs []error
-	for _, uid := range search.AllUIDs() {
+	for _, uid := range unseen {
 		if ctx.Err() != nil {
-			return got, errors.Join(append(errs, ctx.Err())...)
+			return got, false, errors.Join(append(errs, ctx.Err())...)
 		}
-		r, err := p.process(ctx, client, h, uid)
+		if tried[uid] && !slices.Contains(p.cut, uid) {
+			continue // a message cut in this poll is tried again: to be moved
+		}
+		tried[uid] = true
+		r, err := p.process(ctx, client, conn, h, uid)
 		got = append(got, r...)
+		if _, later := retry.AfterOf(err); later {
+			// The intake asked to wait (a partner's quota): no other message before it says.
+			return got, false, errors.Join(append(errs, fmt.Errorf("imap %s: message %d: %w", c.Host, uid, err))...)
+		}
 		if err != nil {
-			errs = append(errs, fmt.Errorf("imap %s: message %d: %w", c.Host, uid, err))
+			errs = append(errs, fmt.Errorf("imap %s: message %d: %w", c.Host, uid, retry.NotPermanent(err)))
+		}
+		if errors.Is(err, errConnectionCut) {
+			return got, true, errors.Join(errs...)
 		}
 	}
-	return got, errors.Join(errs...)
+	return got, false, errors.Join(errs...)
+}
+
+func cmpBool(a, b bool) int {
+	switch {
+	case a == b:
+		return 0
+	case !a:
+		return -1
+	default:
+		return 1
+	}
 }
 
 // process handles one message, then flags or moves it unless delivery failed.
-func (p *Poller) process(ctx context.Context, client *imapclient.Client, h *lease.Held, uid imap.UID) ([]Received, error) {
+func (p *Poller) process(ctx context.Context, client *imapclient.Client, conn net.Conn, h *lease.Held, uid imap.UID) ([]Received, error) {
 	limit := p.Config.MaxMessageSize
 	if limit <= 0 {
 		limit = 25 << 20
 	}
 	uids := imap.UIDSetNum(uid)
+	if i := slices.Index(p.cut, uid); i >= 0 {
+		// Reported when its reading stopped. It stays on the list until it is moved.
+		if err := p.failed(client, uids); err != nil {
+			return nil, err
+		}
+		p.cut = slices.Delete(p.cut, i, i+1)
+		return nil, nil
+	}
 	head, err := client.Fetch(uids, &imap.FetchOptions{Envelope: true, RFC822Size: true}).Collect()
 	if err != nil || len(head) != 1 || head[0].Envelope == nil {
 		return nil, errors.Join(errors.New("fetch envelope"), err)
@@ -226,16 +303,33 @@ func (p *Poller) process(ctx context.Context, client *imapclient.Client, h *leas
 		}
 		return nil, p.done(client, uids)
 	case head[0].RFC822Size > limit:
+		p.tooLarge("message", head[0].RFC822Size)
 		return nil, errors.Join(fmt.Errorf("message of %d bytes over the %d limit", head[0].RFC822Size, limit), p.failed(client, uids))
 	}
 
+	// The body is read as it comes, never past the limit: the server's RFC822.SIZE is its own
+	// word. A body over the limit is not read to its end (it may be as large as the server
+	// says): the connection goes first, so that what the client still waits for ends at once,
+	// and the next connection moves the message to the error mailbox before reading anything
+	// of it. A body within the limit is held, as the parsing below reads it twice.
 	section := &imap.FetchItemBodySection{Peek: true}
-	body, err := client.Fetch(uids, &imap.FetchOptions{BodySection: []*imap.FetchItemBodySection{section}}).Collect()
-	if err != nil || len(body) != 1 {
-		return nil, errors.Join(errors.New("fetch body"), err)
+	fetch := client.Fetch(uids, &imap.FetchOptions{BodySection: []*imap.FetchItemBodySection{section}})
+	raw, err := readBody(fetch.Next(), limit)
+	if errors.Is(err, archive.ErrTooLarge) {
+		p.tooLarge("message", limit+1)
+		_ = conn.Close()
+		_ = fetch.Close()
+		_ = client.Close()
+		p.cut = append(p.cut, uid)
+		return nil, fmt.Errorf("%w: %w", errConnectionCut, err)
+	}
+	if closeErr := fetch.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return nil, fmt.Errorf("fetch body: %w", err)
 	}
 	// An "unknown charset" error is not one: see nextPart.
-	raw := body[0].FindBodySection(section)
 	reader, err := mail.CreateReader(bytes.NewReader(raw))
 	if err != nil && !gomessage.IsUnknownCharset(err) {
 		return nil, errors.Join(fmt.Errorf("parse: %w", err), p.failed(client, uids))
@@ -282,12 +376,22 @@ func (p *Poller) process(ctx context.Context, client *imapclient.Client, h *leas
 			continue
 		}
 		ref, size, err := p.Archive.Put(ctx, part.Body)
+		if errors.Is(err, archive.ErrTooLarge) {
+			// Over the endpoint's maximum: never to be taken, tried again at every poll otherwise.
+			p.tooLarge(safeName(name), size)
+			return got, errors.Join(fmt.Errorf("archive %q: %w; %s", name, err, where), p.failed(client, uids))
+		}
 		if err != nil {
 			return got, fmt.Errorf("archive %q: %w", name, err)
 		}
 		r := Received{Endpoint: p.Endpoint, MessageID: messageID, From: from, Subject: env.Subject,
 			Filename: safeName(name), Ref: ref, Size: size}
 		if err := p.Deliver(ctx, r); err != nil {
+			if retry.IsPermanent(err) {
+				// Refused for good (the intake's 413): to the error mailbox, not tried again. The
+				// files of the mail delivered before it stay delivered.
+				return got, errors.Join(fmt.Errorf("deliver %q: refused: %w; %s", name, err, where), p.failed(client, uids))
+			}
 			return got, fmt.Errorf("deliver %q: %w", name, err)
 		}
 		got = append(got, r)
@@ -296,6 +400,34 @@ func (p *Poller) process(ctx context.Context, client *imapclient.Client, h *leas
 		return got, err
 	}
 	return got, p.done(client, uids)
+}
+
+// readBody reads the body section of msg, at most limit bytes of it: a larger one fails with
+// archive.ErrTooLarge, read no further than the limit.
+func readBody(msg *imapclient.FetchMessageData, limit int64) ([]byte, error) {
+	if msg == nil {
+		return nil, errors.New("no message")
+	}
+	for item := msg.Next(); item != nil; item = msg.Next() {
+		b, ok := item.(imapclient.FetchItemDataBodySection)
+		if !ok {
+			continue
+		}
+		if b.Literal == nil {
+			return nil, errors.New("no body")
+		}
+		if b.Literal.Size() > limit {
+			return nil, fmt.Errorf("%w: message of %d bytes over the %d limit", archive.ErrTooLarge, b.Literal.Size(), limit)
+		}
+		return io.ReadAll(archive.AtMost(b.Literal, limit))
+	}
+	return nil, errors.New("no body")
+}
+
+func (p *Poller) tooLarge(what string, size int64) {
+	if p.TooLarge != nil {
+		p.TooLarge(what, size)
+	}
 }
 
 // maxFilesPerMail bounds what one mail can create: an EDI mail carries a few files, and a mail of
@@ -444,11 +576,11 @@ func safeName(name string) string {
 }
 
 // Run polls every interval until ctx is done. Polls skipped because another replica holds
-// the lease are silent; other errors go to onError, which may be nil. A failed login stops
-// Run after reporting it.
+// the lease are silent; other errors go to onError, which may be nil. A login refused for its
+// credentials stops Run after reporting it; after other login failures in a row, Run waits
+// longer each time (loginBackoff).
 func (p *Poller) Run(ctx context.Context, interval time.Duration, onError func(error)) error {
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
+	failedLogins := 0
 	for {
 		_, err := p.PollOnce(ctx)
 		if err != nil && !errors.Is(err, lease.ErrHeld) && ctx.Err() == nil {
@@ -459,10 +591,29 @@ func (p *Poller) Run(ctx context.Context, interval time.Duration, onError func(e
 				return err
 			}
 		}
+		var failed loginFailed
+		if errors.As(err, &failed) {
+			failedLogins++
+		} else if !errors.Is(err, lease.ErrHeld) {
+			failedLogins = 0
+		}
+		// The interval, or the wait the intake asked for (Retry-After), whichever is longer.
+		timer := time.NewTimer(retry.Wait(err, interval))
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return nil
-		case <-ticker.C:
+		case <-timer.C:
+		}
+		if failedLogins > 1 {
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(loginBackoff(interval, failedLogins) - interval):
+			}
 		}
 	}
 }
+
+// errConnectionCut ends a session whose connection was closed in the middle of a message.
+var errConnectionCut = errors.New("connection closed in the middle of a message over its limit: to the error mailbox through the next connection")

@@ -208,6 +208,15 @@ export interface ProcessOptions {
    * (`delivery.signal`) and `processJobs` throws a {@link JobTimeoutError}. Default 5 minutes.
    */
   readonly timeoutMs?: number;
+  /**
+   * Called when a job is dead-lettered (a PermanentError, the last attempt, an invalid job, a
+   * poison job), in the transaction that sends the letter and removes the job, before the letter
+   * is sent: what it records commits with them, or not at all. It runs in a savepoint: when it
+   * throws, its writes are rolled back to the savepoint and the job is dead-lettered all the same
+   * (the hook never leaves a job in the queue). Use it to tell the owner of the job that it was
+   * given up, for example to fail the message the job was about.
+   */
+  readonly onDeadLetter?: (client: SqlClient, letter: DeadLetter) => Promise<void>;
 }
 
 const message = (error: unknown): { name: string; message: string } =>
@@ -306,6 +315,7 @@ async function deadLetter(
   queue: string,
   row: Row,
   why: OutcomeError,
+  hook?: ProcessOptions["onDeadLetter"],
 ): Promise<Outcome> {
   const letter: DeadLetter = {
     id: String(row.msg_id),
@@ -315,6 +325,15 @@ async function deadLetter(
   };
   try {
     await withRemoval(client, queue, row, fencedDelete, async () => {
+      if (hook !== undefined) {
+        await client.query("SAVEPOINT dead_letter_hook");
+        try {
+          await hook(client, letter);
+          await client.query("RELEASE SAVEPOINT dead_letter_hook");
+        } catch {
+          await client.query("ROLLBACK TO SAVEPOINT dead_letter_hook");
+        }
+      }
       await client.query("SELECT pgmq.send($1, $2::jsonb)", [
         deadLetterQueue(queue),
         JSON.stringify(letter),
@@ -398,10 +417,16 @@ export async function processJobs(
     }
     if (row.read_ct > policy.maxAttempts) {
       outcomes.push(
-        await deadLetter(client, queue, row, {
-          errorName: "PoisonJob",
-          error: `poison: read ${row.read_ct} times without finishing, more than the ${policy.maxAttempts} attempts allowed`,
-        }),
+        await deadLetter(
+          client,
+          queue,
+          row,
+          {
+            errorName: "PoisonJob",
+            error: `poison: read ${row.read_ct} times without finishing, more than the ${policy.maxAttempts} attempts allowed`,
+          },
+          options.onDeadLetter,
+        ),
       );
       continue;
     }
@@ -410,7 +435,7 @@ export async function processJobs(
       job = types.check(row.message);
     } catch (error) {
       // A job that is not valid now will not be valid later.
-      outcomes.push(await deadLetter(client, queue, row, reasonOf(error)));
+      outcomes.push(await deadLetter(client, queue, row, reasonOf(error), options.onDeadLetter));
       continue;
     }
     const controller = new AbortController();
@@ -446,7 +471,7 @@ export async function processJobs(
         error instanceof InvalidJobError ||
         row.read_ct >= policy.maxAttempts
       ) {
-        outcomes.push(await deadLetter(client, queue, row, reasonOf(error)));
+        outcomes.push(await deadLetter(client, queue, row, reasonOf(error), options.onDeadLetter));
         continue;
       }
       const delaySeconds = retryDelaySeconds(row.read_ct, policy, options.random);
