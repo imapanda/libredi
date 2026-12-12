@@ -115,7 +115,8 @@ trap 'rm -f "$work"' EXIT
 
 # The database: its data folder, as its container sees it.
 # shellcheck disable=SC2329 # called through df_line
-in_postgres() { docker compose --file "$repo/compose.yaml" exec -T postgres "$@"; }
+# From the folder of the stack, as its operator runs Compose (.env gives it its files and project).
+in_postgres() { (cd "$repo" && docker compose exec -T postgres "$@"); }
 if space=$(df_line in_postgres df -P -k /var/lib/postgresql) &&
   files=$(df_line in_postgres df -P -i /var/lib/postgresql); then
   measure database "$space" "$files"

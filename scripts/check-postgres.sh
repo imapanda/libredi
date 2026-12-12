@@ -47,9 +47,10 @@ work=$(mktemp)
 trap 'rm -f "$work" "$work".*' EXIT
 
 # Runs SQL inside the container of PostgreSQL; what it prints goes to $1, its errors to $1.err.
+# From the folder of the stack, as its operator runs Compose (.env gives it its files and project).
 psql_into() {
-  docker compose --file "$repo/compose.yaml" exec -T postgres psql --username=libredi \
-    --dbname=libredi --set=ON_ERROR_STOP=1 --quiet --tuples-only --no-align >"$1" 2>"$1.err"
+  (cd "$repo" && docker compose exec -T postgres psql --username=libredi \
+    --dbname=libredi --set=ON_ERROR_STOP=1 --quiet --tuples-only --no-align) >"$1" 2>"$1.err"
 }
 up=1
 status=0
