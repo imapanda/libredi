@@ -160,6 +160,26 @@ function MessageDetail({ id }: { id: string }) {
   const m = message.data;
   const replays = history.data?.replays ?? [];
   const processed = history.data?.processedWith;
+  // The flow and the versions of the move to mapped; nothing to say when it names neither.
+  const processedParts =
+    processed == null
+      ? []
+      : [
+          ...(processed.flow === null
+            ? []
+            : [
+                processed.flow.name === null || processed.flow.name === ""
+                  ? dt("detail.processed.flowId", { id: processed.flow.id })
+                  : dt("detail.processed.flow", { name: processed.flow.name }),
+              ]),
+          ...(processed.mappings.length === 0
+            ? []
+            : [
+                dt("detail.processed.versions", {
+                  versions: versionLabels(processed.mappings).join(", "),
+                }),
+              ]),
+        ];
   const replayedWith = history.data?.replayedWith;
 
   const raw = (
@@ -246,27 +266,10 @@ function MessageDetail({ id }: { id: string }) {
         <dd>{m.partnerId ?? t("messages.noPartner")}</dd>
         <dt>{t("messages.column.state")}</dt>
         <dd>{t(`state.${m.state}`)}</dd>
-        {processed != null && (
+        {processedParts.length > 0 && (
           <>
             <dt>{dt("detail.processedWith")}</dt>
-            <dd>
-              {[
-                ...(processed.flow === null
-                  ? []
-                  : [
-                      processed.flow.name === null
-                        ? dt("detail.processed.flowId", { id: processed.flow.id })
-                        : dt("detail.processed.flow", { name: processed.flow.name }),
-                    ]),
-                ...(processed.mappings.length === 0
-                  ? []
-                  : [
-                      dt("detail.processed.versions", {
-                        versions: versionLabels(processed.mappings).join(", "),
-                      }),
-                    ]),
-              ].join(", ")}
-            </dd>
+            <dd>{processedParts.join(", ")}</dd>
           </>
         )}
         {replayedWith != null && (

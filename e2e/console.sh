@@ -35,9 +35,18 @@ api() {
   curl --silent --show-error --fail-with-body --header "Authorization: Bearer $LIBREDI_ADMIN_TOKEN" \
     --header 'Content-Type: application/json' "$@"
 }
-json_field() { node -e "process.stdin.on('data', (d) => console.log(JSON.parse(d).$1))"; }
+# A field of the JSON on stdin; exits non-zero when the answer has no such field (an error body).
+json_field() {
+  node -e "let t = ''; process.stdin.on('data', (d) => (t += d)).on('end', () => {
+    const v = JSON.parse(t || 'null')?.$1;
+    if (v === undefined || v === null) { console.error('no $1 in: ' + t); process.exit(1); }
+    console.log(v);
+  })"
+}
 
-mapping_id=$(printf '{"name":"orders-to-csv"}' | api --data-binary @- "$api_url/mappings" | json_field id)
+# Each answer is kept first, so that a refusal of the api stops the run here, with its body.
+printf '{"name":"orders-to-csv"}' | api --data-binary @- "$api_url/mappings" >"$work/mapping.json"
+mapping_id=$(json_field id <"$work/mapping.json")
 # The version is the mapping document of the reference flow, read from its YAML (the yaml package
 # of the console, which the repository installed).
 (cd "$repo/services/web" && node --input-type=module -e "
@@ -92,6 +101,6 @@ if docker run --rm --network "${project}_edge" --user "$(id -u):$(id -g)" \
   -c services/web/playwright.config.ts; then
   echo "OK: the console in a real browser: detail, send back, bulk replay, dashboard, axe ($(($(date +%s) - started)) s)."
 else
-  echo "The specs of the console failed; traces are in $work/playwright (E2E_KEEP=1 keeps them)" >&2
+  echo "The specs of the console failed; with E2E_KEEP=1, their traces stay in $work/playwright" >&2
   exit 1
 fi
