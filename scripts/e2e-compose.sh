@@ -147,6 +147,18 @@ INSERT INTO api.reference_counters (environment_id, partner_id, kind, next_value
   VALUES (1, 1, 'interchange', 901, 'IC', 6);
 SQL
 mail_database
+# The rows above have the ids of their identity columns; the api names the partners, endpoints,
+# mappings and flows it creates from api.configuration_ids (migration 0014), which must start past
+# them, as the migration makes it do for the rows that existed before it.
+compose exec -T postgres psql --quiet --output=/dev/null --username=libredi --dbname=libredi \
+  --set ON_ERROR_STOP=1 <<SQL
+SELECT setval('api.configuration_ids', greatest(
+  (SELECT last_value FROM api.configuration_ids),
+  (SELECT coalesce(max(id), 0) FROM api.partners),
+  (SELECT coalesce(max(id), 0) FROM api.endpoints),
+  (SELECT coalesce(max(id), 0) FROM api.mappings),
+  (SELECT coalesce(max(id), 0) FROM api.flows)));
+SQL
 
 compose up --detach --wait sftp-gateway
 
