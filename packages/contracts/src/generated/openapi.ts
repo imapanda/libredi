@@ -2076,7 +2076,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "alerts"
         ],
         "summary": "Send a test alert",
-        "description": "Asks for a test alert to every channel of the settings saved through the api (#548). It is\nrecorded (`api.alert_tests`), and **the next sweep of the environment sends it**, within a\nminute, through the connectors like any alert: an email through an `smtp` endpoint, a\nsigned webhook through a `webhook` endpoint, of kind `test`\n(contracts/alerts/alert-event.schema.json). The worker logs `test alert sent`; a delivery\nthat fails is in the connectors' logs. Without saved settings with a channel, 409: the api\ncannot tell the channels of the worker's file.\n",
+        "description": "Asks for a test alert to every channel of the settings saved through the api (#548). It is\nrecorded (`api.alert_tests`), and **the next sweep of the environment sends it**, within a\nminute, through the connectors like any alert: an email through an `smtp` endpoint, a\nsigned webhook through a `webhook` endpoint, of kind `test`\n(contracts/alerts/alert-event.schema.json). The worker logs `test alert sent`; a delivery\nthat fails is in the connectors' logs. Without saved settings with a channel, 409: the api\ncannot tell the channels of the worker's file. While a test alert waits for the next sweep\nof the environment, another is 409 too.\n",
         "x-libredi-role": "admin",
         "x-libredi-audit": "alert-settings.test",
         "parameters": [
