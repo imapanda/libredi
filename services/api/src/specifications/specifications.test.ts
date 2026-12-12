@@ -143,14 +143,14 @@ describe("a partner's specifications and samples, kept privately in test", () =>
     expect(sample.statusCode).toBe(201);
   });
 
-  it("deletes for good", async () => {
-    const { app, call, repository } = await setup();
+  it("deletes for good, and the audit log keeps what it was, not its content", async () => {
+    const { app, call, repository, audit } = await setup();
     apps.push(app);
     const { id } = (
       await call("POST", "/environments/test/specifications", {
         name: "s",
         kind: "sample",
-        content: "UNA",
+        content: SECRET_TEXT,
       })
     ).json();
     expect((await call("DELETE", `/environments/test/specifications/${id}`)).statusCode).toBe(204);
@@ -158,6 +158,23 @@ describe("a partner's specifications and samples, kept privately in test", () =>
     expect((await call("GET", `/environments/test/specifications/${id}`)).statusCode).toBe(404);
     expect((await call("DELETE", `/environments/test/specifications/${id}`)).statusCode).toBe(404);
     expect((await call("GET", "/environments/test/specifications/not-an-id")).statusCode).toBe(404);
+    const entries = (await audit.list({ limit: 10 })).items;
+    const deleted = entries.find((entry) => entry.action === "specification.delete");
+    expect(deleted).toMatchObject({ targetId: id, details: { name: "s", kind: "sample" } });
+    expect(JSON.stringify(entries)).not.toContain("BGM 220");
+  });
+
+  it("refuses base64 that does not end on a whole group", async () => {
+    const { app, call } = await setup();
+    apps.push(app);
+    const truncated = Buffer.from("UNB+UNOC:3'").toString("base64").slice(0, -1);
+    const response = await call("POST", "/environments/test/specifications", {
+      name: "s",
+      kind: "sample",
+      content: truncated,
+      encoding: "base64",
+    });
+    expect(response.statusCode).toBe(422);
   });
 
   it("refuses production, an unknown partner, a file too large, and a viewer", async () => {

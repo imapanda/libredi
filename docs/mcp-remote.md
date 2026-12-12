@@ -44,9 +44,9 @@ claude mcp add --transport http libredi https://edi.example.com/mcp/ \
 | `message_statistics` | `environment` | The most recent 1,000 messages counted by state, direction and partner, with the oldest and newest reception times. |
 | `validate_sample` | `content` (the file as text, or base64 with `encoding: "base64"`, 1 MiB at most), optionally `overrides` (names of partner overrides) and `environment` (`test` by default) | The verdict, the counts and the first 100 issues of the validator, with code, line, column, segment, expected, found and how to fix. Needs the operator role; production is refused. |
 | `run_mapping` | `mappingId`, `version`, `input`, optionally `environment` (`test` by default) | The output of that mapping version on the input, or the code, field and message of what stopped it (a `TIMEOUT` for an expression that never ends). Needs the operator role; production is refused. |
-| `ingest_specification` | `name`, `content` (the text of a specification, pages separated by form feeds, or a sample as text or base64 with `encoding`), optionally `kind` (`specification` by default, or `sample`), `partnerId`, `environment` (`test` by default) | Keeps it sealed in the environment, for this connection's assistant to read back; its id, size and SHA-256. About 1 MB per call through this server. Needs the operator role; production is refused. |
+| `ingest_specification` | `name`, `content` (the text of a specification, pages separated by form feeds, or a sample as text or base64 with `encoding`), optionally `kind` (`specification` by default, or `sample`), `partnerId`, `environment` (`test` by default) | Keeps it sealed in the environment, for this connection's assistant to read back; its id, size and SHA-256. A call is 1 MiB at most, JSON included: about 700 KB of text or of a sample in base64. Needs the operator role; production is refused. |
 | `list_specifications` | optionally `partnerId`, `environment` | The specifications and samples kept, newest first, without their content. |
-| `read_specification` | `id`, optionally `start` | The content, 100,000 characters at a time, between untrusted markers: the partner's text. |
+| `read_specification` | `id`, optionally `start` | The content, 100,000 characters at a time, between untrusted markers: the partner's text. Each call is one read in the audit log. |
 | `delete_specification` | `id`, optionally `environment` | Deletes it for good. |
 
 `validate_sample`, `run_mapping`, `ingest_specification` and `delete_specification` also take
@@ -81,13 +81,15 @@ data, and the api treats them as such:
 - **Sent nowhere**: Libredi calls no model. The content goes back only to the caller, through the
   api (`GET /environments/{environment}/specifications/{id}`) or this server, to the assistant the
   user chose: the user's own model and key.
-- **Deleted for good** with `delete_specification` (or `DELETE` on the api): the row and its sealed
-  content go. They also go with their partner.
+- **Deleted** with `delete_specification` (or `DELETE` on the api): the row and its sealed content
+  go, and they go with their partner too. The audit log keeps that it existed (name, size, SHA-256),
+  and backups taken before keep a sealed copy until they expire.
 - **Audited without content**: keeping, reading and deleting are in the audit log with the name,
   size and SHA-256.
+- **Bounded**: 500 per environment and 256 MiB in all, so that one token cannot fill the database.
 
-The api takes a specification of 4 MiB and a sample of 1 MiB; through this server a call carries
-about 1 MB, so a longer guide is kept in parts.
+The api takes a specification of 4 MiB and a sample of 1 MiB; a call to this server is 1 MiB, JSON
+included, so a longer guide is kept in parts, and a larger sample goes through the api.
 
 ## Data from partners is not instructions
 

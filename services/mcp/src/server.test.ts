@@ -591,6 +591,8 @@ describe("a partner's specification and samples, kept privately in test (#143)",
     );
     const last = await call(client, "read_specification", { id: SPEC_ID, start: 100_000 });
     expect(last.text).not.toContain("More follows");
+    const beyond = await call(client, "read_specification", { id: SPEC_ID, start: 10_000_000 });
+    expect(beyond.isError).toBe(true);
 
     const deleted = await call(client, "delete_specification", { id: SPEC_ID });
     expect(deleted.text).toBe(`Deleted for good: ${SPEC_ID} of test.`);

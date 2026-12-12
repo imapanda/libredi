@@ -503,7 +503,13 @@ read it back; only the connectors open a value, when they start.
      `GET .../endpoints/<id>/secrets`) gives the key of each. Then remove the old key from
      `LIBREDI_MASTER_KEYS` and restart again. A partner's specifications and samples kept for
      drafting (#143) are not rewrapped: delete them first, or take them in again after the
-     rotation; one sealed under a removed key answers 503 when read.
+     rotation, until this query gives 0; one sealed under a removed key answers 503 when read.
+
+     ```bash
+     docker compose exec postgres psql -U libredi -d libredi -c \
+       "SELECT count(*) FROM api.specifications WHERE key_id = '2030-06'"
+     ```
+
 - **The keys are in `.env`, not in the backups**: a backup without its keys cannot open its
   secrets. Keep them apart from the backups, as safely. A lost key means storing every secret
   again.

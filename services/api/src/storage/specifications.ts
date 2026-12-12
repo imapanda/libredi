@@ -58,13 +58,14 @@ export class PgSpecificationRepository implements SpecificationRepository {
     return rows.map(info);
   }
 
-  async count(environment: string): Promise<number> {
-    const { rows } = await this.#pool.query<{ n: string }>(
-      `SELECT count(*) AS n FROM api.specifications s JOIN api.environments e ON e.id = s.environment_id
+  async usage(environment: string) {
+    const { rows } = await this.#pool.query<{ n: string; bytes: string }>(
+      `SELECT count(*) AS n, coalesce(sum(s.size), 0) AS bytes
+        FROM api.specifications s JOIN api.environments e ON e.id = s.environment_id
         WHERE e.key = $1`,
       [environment],
     );
-    return Number(rows[0]?.n ?? 0);
+    return { count: Number(rows[0]?.n ?? 0), bytes: Number(rows[0]?.bytes ?? 0) };
   }
 
   async find(environment: string, kind: SpecificationKind, name: string) {
@@ -120,13 +121,14 @@ export class PgSpecificationRepository implements SpecificationRepository {
       });
   }
 
-  async delete(environment: string, id: string): Promise<boolean> {
-    if (!UUID.test(id)) return false;
-    const { rowCount } = await this.#pool.query(
+  async delete(environment: string, id: string): Promise<SpecificationInfo | undefined> {
+    if (!UUID.test(id)) return undefined;
+    const { rows } = await this.#pool.query<Row>(
       `DELETE FROM api.specifications s USING api.environments e
-        WHERE e.id = s.environment_id AND e.key = $1 AND s.id = $2::uuid`,
+        WHERE e.id = s.environment_id AND e.key = $1 AND s.id = $2::uuid
+        RETURNING ${COLUMNS}`,
       [environment, id],
     );
-    return (rowCount ?? 0) > 0;
+    return rows[0] === undefined ? undefined : info(rows[0]);
   }
 }

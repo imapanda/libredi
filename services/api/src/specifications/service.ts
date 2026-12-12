@@ -20,6 +20,8 @@ export const MAX_SPECIFICATION_BYTES = 4 * 1024 * 1024;
 export const MAX_SAMPLE_BYTES = 1024 * 1024;
 /** Kept per environment: drafting needs a few, a flood is refused. */
 export const MAX_SPECIFICATIONS_PER_ENVIRONMENT = 500;
+/** Their bytes per environment, before sealing: what 64 large guides take. */
+export const MAX_SPECIFICATION_BYTES_PER_ENVIRONMENT = 256 * 1024 * 1024;
 
 /** What is known of one kept file: never its content. */
 export interface SpecificationInfo {
@@ -36,7 +38,8 @@ export interface SpecificationInfo {
 /** Where kept files live, sealed. */
 export interface SpecificationRepository {
   list(environment: string, partnerId?: string): Promise<SpecificationInfo[]>;
-  count(environment: string): Promise<number>;
+  /** How many are kept in the environment, and their bytes. */
+  usage(environment: string): Promise<{ count: number; bytes: number }>;
   find(
     environment: string,
     kind: SpecificationKind,
@@ -48,8 +51,8 @@ export interface SpecificationRepository {
     id: string,
   ): Promise<{ info: SpecificationInfo; sealed: string } | undefined>;
   insert(info: SpecificationInfo, sealed: string): Promise<void>;
-  /** False when there was none. */
-  delete(environment: string, id: string): Promise<boolean>;
+  /** What was deleted, or undefined when there was none. */
+  delete(environment: string, id: string): Promise<SpecificationInfo | undefined>;
 }
 
 /** The place a content is sealed for: a sealed value copied to another row does not open. */
@@ -78,8 +81,9 @@ export class InMemorySpecificationRepository implements SpecificationRepository 
       .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || b.id.localeCompare(a.id));
   }
 
-  async count(environment: string): Promise<number> {
-    return (await this.list(environment)).length;
+  async usage(environment: string) {
+    const items = await this.list(environment);
+    return { count: items.length, bytes: items.reduce((sum, item) => sum + item.size, 0) };
   }
 
   async find(environment: string, kind: SpecificationKind, name: string) {
@@ -98,9 +102,10 @@ export class InMemorySpecificationRepository implements SpecificationRepository 
     this.#rows.set(info.id, { info, sealed });
   }
 
-  async delete(environment: string, id: string): Promise<boolean> {
-    if ((await this.get(environment, id)) === undefined) return false;
-    return this.#rows.delete(id);
+  async delete(environment: string, id: string): Promise<SpecificationInfo | undefined> {
+    const found = await this.get(environment, id);
+    if (found !== undefined) this.#rows.delete(id);
+    return found?.info;
   }
 
   /** What the database would hold: for tests, which check that the content is sealed. */
@@ -183,10 +188,14 @@ export class SpecificationService {
         `A ${input.kind} named "${input.name}" is already kept, with another content: delete it first.`,
       );
     }
-    if ((await this.#repository.count(key)) >= MAX_SPECIFICATIONS_PER_ENVIRONMENT) {
+    const usage = await this.#repository.usage(key);
+    if (
+      usage.count >= MAX_SPECIFICATIONS_PER_ENVIRONMENT ||
+      usage.bytes + input.content.byteLength > MAX_SPECIFICATION_BYTES_PER_ENVIRONMENT
+    ) {
       throw new SpecificationError(
         409,
-        `An environment keeps ${MAX_SPECIFICATIONS_PER_ENVIRONMENT} specifications and samples at most: delete some first.`,
+        `An environment keeps ${MAX_SPECIFICATIONS_PER_ENVIRONMENT} specifications and samples, ${MAX_SPECIFICATION_BYTES_PER_ENVIRONMENT / 1024 / 1024} MiB in all, at most: delete some first.`,
       );
     }
     if (this.#keyring === undefined) {
@@ -205,10 +214,24 @@ export class SpecificationService {
       sha256,
       createdAt: this.#now(),
     };
-    await this.#repository.insert(
-      info,
-      seal(this.#keyring, specificationContext(info.id), input.content),
-    );
+    try {
+      await this.#repository.insert(
+        info,
+        seal(this.#keyring, specificationContext(info.id), input.content),
+      );
+    } catch (error) {
+      // Another request kept the same name meanwhile: the same content is the same answer.
+      const now = await this.#repository.find(key, input.kind, input.name);
+      if (
+        error instanceof SpecificationError &&
+        error.statusCode === 409 &&
+        now?.sha256 === sha256 &&
+        now.partnerId === info.partnerId
+      ) {
+        return { info: now, created: false };
+      }
+      throw error;
+    }
     return { info, created: true };
   }
 
@@ -248,10 +271,10 @@ export class SpecificationService {
   /** Deletes it for good (404 when there is none). */
   async remove(environment: string, id: string): Promise<SpecificationInfo> {
     const key = this.#configuration.environment(environment).key;
-    const found = await this.#repository.get(key, id);
-    if (found === undefined || !(await this.#repository.delete(key, id))) {
+    const deleted = await this.#repository.delete(key, id);
+    if (deleted === undefined) {
       throw new SpecificationError(404, "There is no such specification or sample.");
     }
-    return found.info;
+    return deleted;
   }
 }

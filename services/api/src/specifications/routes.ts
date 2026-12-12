@@ -98,7 +98,10 @@ export function registerSpecificationRoutes(
       const refusal = refused(request, reply, environment);
       if (refusal !== undefined) return refusal;
       const { name, kind, partnerId, content, encoding } = request.body;
-      if (encoding === "base64" && !/^[A-Za-z0-9+/]*={0,2}$/.test(content)) {
+      if (
+        encoding === "base64" &&
+        (content.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(content))
+      ) {
         return sendProblem(request, reply, 422, { detail: "The content is not base64." });
       }
       const bytes =

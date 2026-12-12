@@ -385,7 +385,7 @@ export function createReadTools(
     {
       title: "Keep a partner's specification or sample privately, in test",
       description:
-        "Keeps the text of a partner's specification (separate its pages with form feeds to cite them) or one of its sample files, sealed, in a test environment, under a name, for this connection's assistant to read back while drafting a flow. Through this server a call carries about 1 MB at most: keep a longer guide in parts, one name each. Nothing is sent anywhere. The same name and content again gives back the one kept; another content under a kept name is refused: delete it first.",
+        "Keeps the text of a partner's specification (separate its pages with form feeds to cite them) or one of its sample files, sealed, in a test environment, under a name, for this connection's assistant to read back while drafting a flow. A call to this server is 1 MiB at most, JSON included: about 700 KB of text, or a sample of about 700 KB in base64. Keep a longer guide in parts, one name each; a larger sample goes through the api (4 MiB and 1 MiB there). Nothing is sent anywhere. The same name and content again gives back the one kept; another content under a kept name is refused: delete it first.",
       inputSchema: z.object({
         environment: testEnvironment,
         name: z
@@ -482,7 +482,16 @@ export function createReadTools(
       const read = await api.getSpecification({
         params: { environment: input.environment, id: input.id },
       });
-      const end = Math.min(read.content.length, input.start + READ_PART);
+      if (input.start >= read.content.length) {
+        return result(
+          `There are ${read.content.length} characters: start must be below that.`,
+          true,
+        );
+      }
+      let end = Math.min(read.content.length, input.start + READ_PART);
+      // Never between the two halves of a character outside the basic plane.
+      const last = read.content.charCodeAt(end - 1);
+      if (end < read.content.length && last >= 0xd800 && last <= 0xdbff) end -= 1;
       const rest =
         end < read.content.length
           ? ` More follows: call again with start ${end} (${read.content.length - end} characters left).`
