@@ -96,16 +96,20 @@ export interface PipelineDependencies {
    * on saves, per message, two jobs sent, read and deleted, and four transactions.
    */
   readonly chainSteps?: boolean;
-  /** Most messages of an inbound file: {@link MOST_MESSAGES_PER_FILE}, unless a test says less. */
+  /**
+   * Most interchanges, groups and messages of an inbound file: {@link MOST_MESSAGES_PER_FILE},
+   * unless a test says less.
+   */
   readonly mostMessagesPerFile?: number;
 }
 
 /**
- * Most messages of one inbound file. Every message of a file is a document that the jobs of the
- * file map, render and record one after the other within their time limit, and the validation
- * keeps a record of each for the CONTRL: a file of more fails with `TOO_MANY_MESSAGES` before any
- * of that, and the partner is asked to split it. Files are read message by message, so the size
- * of a file of fewer messages does not matter, up to what the intake takes.
+ * Most interchanges, groups and messages of one inbound file, counted together. Every message of
+ * a file is a document that the jobs of the file map, render and record one after the other
+ * within their time limit; the validation keeps a record of each interchange and each message for
+ * the CONTRL, and each interchange that asks gets a CONTRL of its own. A file of more fails with
+ * `TOO_MANY_MESSAGES` before any of that, and the partner is asked to split it. Files are read
+ * message by message, so the size of a file of fewer does not matter, up to what the intake takes.
  */
 export const MOST_MESSAGES_PER_FILE = 10_000;
 
@@ -136,15 +140,22 @@ const cannotBeRead = (error: unknown): error is TokenizeError | ParseError =>
   error instanceof TokenizeError || error instanceof ParseError;
 
 /**
- * How many messages a file holds, counted message by message as they are read (the memory of one
- * message at a time), up to `most`: past it, the rest is not read. A file that cannot be read to
- * its end counts the messages before the damage; its validation says what is wrong.
+ * How many interchanges, groups and messages a file holds (its UNB, UNG and UNH), counted as they
+ * are read (the memory of one message, or of the segments between two, at a time), up to `most`:
+ * past it, the rest is not read. A file that cannot be read to its end counts what came before
+ * the damage; its validation says what is wrong.
  */
 function countMessages(bytes: Uint8Array, most: number): number {
   let count = 0;
   try {
-    for (const _message of parseMessages(bytes)) {
-      count += 1;
+    for (const item of parseMessages(bytes).items()) {
+      if (item.kind === "message") {
+        count += 1;
+      } else {
+        for (const segment of item.segments) {
+          if (segment.tag === "UNB" || segment.tag === "UNG") count += 1;
+        }
+      }
       if (count >= most) break;
     }
   } catch (error) {
@@ -154,15 +165,15 @@ function countMessages(bytes: Uint8Array, most: number): number {
 }
 
 /**
- * The sender (UNB) of each interchange of a file that names one, read message by message, for a
- * file too large to summarise: an interchange is known by its messages, so one without any is
- * not seen. A file that cannot be read to its end gives the senders before the damage.
+ * The sender (UNB) of each interchange of a file that names one, read as it comes, for a file too
+ * large to summarise: those without messages too. A file that cannot be read to its end gives the
+ * senders before the damage.
  */
 function* sendersOf(bytes: Uint8Array): Generator<{ index: number; sender: string[] }> {
   let last = -1;
   try {
-    for (const message of parseMessages(bytes)) {
-      const { index, unb } = message.interchange;
+    for (const item of parseMessages(bytes).items()) {
+      const { index, unb } = item.interchange;
       if (index === last || unb === null) continue;
       last = index;
       yield { index, sender: [unb.text(2, 1) ?? "", unb.text(2, 2) ?? ""] };
@@ -401,13 +412,13 @@ export function createPipeline(dependencies: PipelineDependencies) {
 
   const mostMessages = dependencies.mostMessagesPerFile ?? MOST_MESSAGES_PER_FILE;
 
-  /** Fails a file of more than {@link MOST_MESSAGES_PER_FILE} messages, read no further. */
+  /** Fails a file of more than {@link MOST_MESSAGES_PER_FILE} parts, read no further. */
   async function tooManyMessages(client: SqlClient, message: StoredMessage): Promise<void> {
     await moved(client, message.id, "received", "failed", {
       component,
       error: {
         code: "TOO_MANY_MESSAGES",
-        message: `The file holds more than ${mostMessages} messages, the most the worker processes in one file: it is not processed, and gets no acknowledgement. Ask the partner to send them in several files.`,
+        message: `The file holds more than ${mostMessages} interchanges, groups and messages together, the most the worker processes in one file: it is not processed, and gets no acknowledgement. Ask the partner to send them in several files.`,
       },
     });
   }
@@ -487,11 +498,16 @@ export function createPipeline(dependencies: PipelineDependencies) {
   ) {
     if (flow.acknowledgements === undefined) return;
     const validation = { registries: [...flow.registries] };
+    // A message of another type than the flow reads is refused with 17, no agreement.
+    const { type, version, release, agency } = flow.message;
+    const refusedMessage = ({ identifier: id }: { identifier: readonly string[] }) =>
+      id[0] === type && id[1] === version && id[2] === release && id[3] === agency ? null : "17";
     // First without numbers: only the interchanges that will be answered take one.
     const asked = acknowledge(bytes, {
       reference: "PROVISIONAL",
       validate: validation,
       rejected,
+      refusedMessage,
     }).interchanges.filter((interchange) => interchange.contrl !== null);
     if (asked.length === 0) return;
     if (dependencies.references === undefined)
@@ -506,6 +522,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
       validate: validation,
       now: dependencies.now?.() ?? new Date(),
       rejected,
+      refusedMessage,
     });
     let sent = 0;
     for (const interchange of answered.interchanges) {
@@ -611,6 +628,15 @@ export function createPipeline(dependencies: PipelineDependencies) {
           code: error.code,
           message: `The file cannot be read message by message: ${error.detail}`.slice(0, 2000),
         },
+      });
+      return "failed";
+    }
+    if (documents.length === 0) {
+      // The validation refuses an interchange without messages (EMPTY_INTERCHANGE, #573): a guard,
+      // as the map step takes at least one document.
+      await moved(client, message.id, "parsed", "failed", {
+        component,
+        error: { code: "EMPTY_INTERCHANGE", message: "The file holds no message." },
       });
       return "failed";
     }

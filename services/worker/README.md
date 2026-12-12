@@ -84,7 +84,7 @@ One job per step, on the `messages` queue of [`@libredi/queue`](../../packages/q
 
 | Job | From → to | Does |
 | --- | --- | --- |
-| `message.parse` | `received` → `parsed` → `validated` | Validates the file with the registries of its flow. An error of syntax or envelope fails it at `received`, an error of structure or data at `parsed`, a message of another type than the flow reads too. Each message of the file is read as a document ([`readMessage`](../../packages/edifact/README.md)) and archived, one message at a time. A file of more than 10,000 messages (`MOST_MESSAGES_PER_FILE`) fails at `received` with `TOO_MANY_MESSAGES` before it is validated, without a CONTRL |
+| `message.parse` | `received` → `parsed` → `validated` | Validates the file with the registries of its flow. An error of syntax or envelope fails it at `received`, an error of structure or data at `parsed`, a message of another type than the flow reads too. Each message of the file is read as a document ([`readMessage`](../../packages/edifact/README.md)) and archived, one message at a time. A file of more than 10,000 messages (`MOST_MESSAGES_PER_FILE`) fails at `received` with `TOO_MANY_MESSAGES` before it is validated, without a CONTRL; its interchanges and groups count too |
 | `message.map` | `validated` → `mapped` | Runs the mappings of the flow on each document through the translator, by archive reference. The transition records the flow and the mapping versions. A mapping that fails on the document fails the message; a translator that does not answer is retried |
 | `message.render` | `mapped` | Writes the ERP files with [`@libredi/erp-formats`](../../packages/erp-formats/README.md), archives them, records them on the message, and sends one `transport.deliver` job per file to the connectors (`connectors_deliver` queue, #311) |
 
@@ -171,7 +171,14 @@ delivered and replayed whole. So the CONTRL says the same (#540): when the file 
 interchange of it is rejected, `UCI` action 4, and the `UCM`s name the messages at fault only. A
 message without fault is not accepted, since it will not reach the ERP: the partner sends the
 interchange again, corrected. Accepting the good messages of a file would need a message of the
-lifecycle per EDIFACT message.
+lifecycle per EDIFACT message. A message of another type than the flow reads gets its own `UCM`,
+rejected with 17 (no agreement); an interchange without a message is rejected with 32 (lower level
+empty, `EMPTY_INTERCHANGE`, #573).
+
+An accepting CONTRL means that the interchange passed the checks of `message.parse`: its syntax and
+structure against the flow's registries, and the type of its messages. What comes after (the
+mapping, the ERP format, the delivery) is not in it: a failure there is the operator's to fix and
+replay, and the partner is not told again.
 
 A CONTRL that does not come: `acknowledgementSnapshots` gives the delivered messages as
 [`@libredi/alerts`](../../packages/alerts/README.md) reads them, and its rule

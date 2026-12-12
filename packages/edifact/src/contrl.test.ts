@@ -698,6 +698,8 @@ describe("what the review of the CONTRL found", () => {
       UNT_COUNT_MISMATCH: "29",
       UNE_COUNT_MISMATCH: "29",
       UNZ_COUNT_MISMATCH: "29",
+      EMPTY_INTERCHANGE: "32",
+      EMPTY_GROUP: "32",
       UNSUPPORTED_SYNTAX_VERSION: "2",
       UNSUPPORTED_CHARSET: "2",
       MISSING_MANDATORY_ELEMENT: "13",

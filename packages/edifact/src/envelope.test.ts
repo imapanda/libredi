@@ -264,8 +264,10 @@ describe("a missing envelope segment", () => {
         file(UNB, ung, UNH, BGM, "UNT+3+1", ung.replace("G1", "G2"), "UNE+0+G2", "UNZ+2+REF1"),
       ),
     ).issues;
+    // The second group holds nothing: a lower level that is empty, at its UNE.
     expect(closedByUng.map((i) => [i.code, i.position.segment, i.expected])).toEqual([
       ["MISSING_ENVELOPE_SEGMENT", 6, "UNE"],
+      ["EMPTY_GROUP", 7, null],
     ]);
   });
 

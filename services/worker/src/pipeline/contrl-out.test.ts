@@ -179,8 +179,38 @@ describe("the CONTRL the worker sends back", () => {
     const id = await receive(new Uint8Array(await read(ASKS)), true, "96A");
     expect(store.transitions.get(id)?.at(-1)?.error?.code).toBe("UNEXPECTED_MESSAGE");
     const [first] = await contrls();
+    // The message is named, with 17: no agreement for a message of its type.
     expect(first?.reading.acknowledgements).toMatchObject([
-      { reference: "IC000112", action: "4", outcome: "rejected", messages: [] },
+      {
+        reference: "IC000112",
+        action: "4",
+        outcome: "rejected",
+        messages: [{ reference: "1", action: "4", code: "17" }],
+      },
+    ]);
+  });
+
+  it("rejects an interchange without a message with 32, lower level empty (#573)", async () => {
+    const empty =
+      "UNA:+.? 'UNB+UNOA:3+9520000000011:14+9520000000035:14+301015:0830+R1++++1'UNZ+0+R1'";
+    const id = await receive(new TextEncoder().encode(empty));
+    expect(store.transitions.get(id)?.map((t) => [t.to, t.error?.code])).toEqual([
+      ["failed", "EMPTY_INTERCHANGE"],
+    ]);
+    const [first] = await contrls();
+    expect(first?.reading.acknowledgements).toMatchObject([
+      { reference: "R1", action: "4", outcome: "rejected", code: "32" },
+    ]);
+    // After an interchange with an order, in the same file: the file fails, both are rejected.
+    const text = new TextDecoder().decode(await read(ASKS));
+    const both = await receive(
+      new TextEncoder().encode(`${text}${empty.replace("UNA:+.? '", "").replaceAll("R1", "R2")}`),
+    );
+    expect(store.transitions.get(both)?.at(-1)?.error?.code).toBe("EMPTY_INTERCHANGE");
+    const answers = (await contrls()).slice(1).flatMap((c) => c.reading.acknowledgements);
+    expect(answers.map((a) => [a.reference, a.action, a.code])).toEqual([
+      ["IC000112", "4", null],
+      ["R2", "4", "32"],
     ]);
   });
 
