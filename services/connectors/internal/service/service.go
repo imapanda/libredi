@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -11,9 +12,12 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"maps"
+	"math/rand/v2"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -63,6 +67,12 @@ type Service struct {
 	now      func() time.Time
 	metrics  *serviceMetrics
 	hook     http.Handler // SFTPGo's upload action, when configured
+	// serves are the environments of the destinations here: a job of another environment is
+	// left to the deployment that serves it (#437), for foreignWait at most, coming back after
+	// foreignDelay to twice that.
+	serves       map[string]bool
+	foreignWait  time.Duration
+	foreignDelay time.Duration
 }
 
 // sender sends one archived file to one destination.
@@ -84,6 +94,9 @@ type Options struct {
 	// Secrets opens the endpoints' stored secrets ({"stored": "<field>"}); see
 	// NewSecretStore. Needed when an endpoint has one.
 	Secrets SecretOpener
+	// ForeignDelay is the least a job of an environment served by another deployment waits
+	// before it is claimed again; jobs.DefaultBusyDelay when zero.
+	ForeignDelay time.Duration
 }
 
 // SecretOpener opens the secret stored in a field of an endpoint (sealedstore.Store).
@@ -274,9 +287,20 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 			errs = append(errs, fmt.Errorf("endpoint %q: %w", e.Name, err))
 			continue
 		}
+		if e.Environment == "" {
+			// Not an error, as configurations of one environment have none: said, as a production
+			// endpoint written without it would serve test.
+			log.Warn("an endpoint names no environment: it serves intake.environment's", "endpoint", e.Name,
+				"environment", cfg.EndpointEnvironment(e))
+		}
 		if err := s.addEndpoint(e, cfg.EndpointEnvironment(e), getenv, in, leaser, owner); err != nil {
 			errs = append(errs, fmt.Errorf("endpoint %q: %w", e.Name, err))
 		}
+	}
+	s.serves = map[string]bool{}
+	for key := range s.senders {
+		env, _, _ := strings.Cut(key, "/")
+		s.serves[env] = true
 	}
 	if err := errors.Join(errs...); err != nil {
 		s.Close()
@@ -324,6 +348,8 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 			}
 		}
 		s.queue = queue
+		s.foreignWait = cmp.Or(time.Duration(cfg.Deliver.ForeignWait), DefaultForeignWait)
+		s.foreignDelay = cmp.Or(opt.ForeignDelay, jobs.DefaultBusyDelay)
 		c, err := jobs.NewConsumer(jobs.Options{Queue: queue, Queues: []string{s.queueNm},
 			Handler: s.handle, Concurrency: cfg.Deliver.Concurrency, Logger: log, Result: s.result, Metrics: opt.Metrics})
 		if err != nil {
@@ -680,6 +706,15 @@ func (s *Service) handle(ctx context.Context, job jobs.ClaimedJob, _ jobs.JobCon
 	}
 	// Only an endpoint of the job's environment: a test message never reaches production's.
 	send, ok := s.senders[senderKey(string(env.Environment), d.Endpoint)]
+	if !ok && !s.serves[string(env.Environment)] && s.foreignDelay > 0 &&
+		!job.EnqueuedAt.IsZero() && time.Since(job.EnqueuedAt) < s.foreignWait {
+		// No destination of that environment here: the job is for another deployment, which
+		// serves it (one per environment, sharing the queue). Given back, its attempt not
+		// counted; it fails here once no deployment took it for foreignWait, or at once when the
+		// queue gives no time of sending.
+		return retry.After(fmt.Errorf("%w: no destination of %s here", jobs.ErrBusy, env.Environment),
+			s.foreignDelay+rand.N(s.foreignDelay))
+	}
 	if !ok {
 		for _, other := range []string{"test", "production"} {
 			if _, elsewhere := s.senders[senderKey(other, d.Endpoint)]; elsewhere {
@@ -730,7 +765,9 @@ func (s *Service) Run(ctx context.Context, grace time.Duration) {
 	if s.metrics != nil && s.queue != nil {
 		wg.Go(func() { s.watchQueue(ctx, 15*time.Second) })
 	}
-	s.log.Info("connectors running", "pollers", len(s.pollers), "destinations", len(s.senders), "queue", s.queueNm)
+	environments := slices.Sorted(maps.Keys(s.serves))
+	s.log.Info("connectors running", "pollers", len(s.pollers), "destinations", len(s.senders), "queue", s.queueNm,
+		"environments", environments)
 	<-ctx.Done()
 	if s.consumer != nil {
 		report := s.consumer.Stop(grace)

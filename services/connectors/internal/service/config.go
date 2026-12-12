@@ -148,6 +148,10 @@ type IntakeConfig struct {
 type DeliverConfig struct {
 	Queue       string `json:"queue,omitempty"` // connectors_deliver when empty
 	Concurrency int    `json:"concurrency,omitempty"`
+	// ForeignWait is how long a job of an environment with no destination here is given back for
+	// the deployment that serves it, before it fails here; DefaultForeignWait when zero. Longer
+	// than that deployment may be stopped (an upgrade, an outage).
+	ForeignWait Duration `json:"foreignWait,omitempty"`
 }
 
 // Endpoint kinds.
@@ -267,6 +271,9 @@ func (c *Config) Validate() error {
 		if u, err := url.Parse(cc.ConsoleURL); cc.ConsoleURL != "" && (err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "") {
 			errs = append(errs, errors.New("certificateCheck.consoleUrl must be an http or https URL"))
 		}
+	}
+	if c.Deliver != nil && c.Deliver.ForeignWait < 0 {
+		errs = append(errs, errors.New("deliver.foreignWait must not be negative"))
 	}
 	if c.Deliver != nil && c.Database.IsZero() {
 		errs = append(errs, errors.New("deliver needs database"))
@@ -393,6 +400,10 @@ func (c *Config) Validate() error {
 	}
 	return errors.Join(errs...)
 }
+
+// DefaultForeignWait is how long a delivery job of an environment no destination here serves is
+// given back, for the deployment that serves it, before it fails here (deliver.foreignWait).
+const DefaultForeignWait = 30 * time.Minute
 
 // maxDeliverConcurrency bounds the deliveries a replica makes at once: each streams its file,
 // but holds a connection, buffers and a file of the archive open.

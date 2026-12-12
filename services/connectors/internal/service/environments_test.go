@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 	"github.com/imapanda/libredi/services/connectors/internal/generated/api"
 	genjobs "github.com/imapanda/libredi/services/connectors/internal/generated/jobs"
 	"github.com/imapanda/libredi/services/connectors/internal/jobs"
+	"github.com/imapanda/libredi/services/connectors/internal/retry"
 	"github.com/imapanda/libredi/services/connectors/internal/secret"
 	"github.com/imapanda/libredi/services/connectors/internal/sftpgateway"
 )
@@ -205,5 +207,102 @@ func TestReceivedFilesAreRecordedInTheEnvironmentOfTheirEndpoint(t *testing.T) {
 	if len(got) != 4 || got[0].Environment != "production" || got[1].Environment != "test" ||
 		got[2].Environment != "production" || got[3].Environment != "test" {
 		t.Fatalf("environments recorded: %+v", got)
+	}
+}
+
+// Two connectors deployments, one per environment, share the database and its queue: each
+// gives back the jobs of the other's environment, their attempts not counted, and each job is
+// delivered by the deployment that serves it. A job of an environment a deployment serves, for
+// an endpoint it does not know, still fails at once.
+func TestTwoDeploymentsOnePerEnvironmentShareTheQueue(t *testing.T) {
+	root := t.TempDir()
+	testDir, prodDir := filepath.Join(root, "test"), filepath.Join(root, "prod")
+	for _, d := range []string{testDir, prodDir} {
+		if err := os.MkdirAll(d, 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	queue := &jobs.Memory{}
+	deployment := func(env, dir string) *Service {
+		cfg := &Config{
+			ArchiveDir: filepath.Join(root, "archive"),
+			Intake:     &IntakeConfig{URL: "http://api.invalid", Token: secret.Ref{Env: "T"}, Environment: env},
+			Deliver:    &DeliverConfig{},
+			Endpoints:  []Endpoint{{Name: "erp-orders", Environment: env, Kind: KindFolder, Folder: &dropfolder.Config{Dir: dir}}},
+		}
+		if err := cfg.Endpoints[0].Folder.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		svc, err := New(t.Context(), cfg, func(string) string { return "tok" }, slog.New(slog.NewTextHandler(io.Discard, nil)),
+			Options{Queue: queue, ForeignDelay: 5 * time.Millisecond})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() { svc.Run(ctx, time.Second); close(done) }()
+		t.Cleanup(func() { cancel(); <-done })
+		return svc
+	}
+	test, _ := deployment("test", testDir), deployment("production", prodDir)
+	put := func(content string) string {
+		ref, _, err := test.archive.Put(t.Context(), strings.NewReader(content))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(ref)
+	}
+	testRef, prodRef := put("UNH+1+ORDERS+TEST'"), put("UNH+1+ORDERS+PROD'")
+	for _, j := range []json.RawMessage{
+		envelopeIn(t, "test", "11111111-1111-4111-8111-111111111111",
+			map[string]any{"endpoint": "erp-orders", "fileName": "orders.edi", "archiveSha256": testRef}),
+		envelopeIn(t, "production", "22222222-2222-4222-8222-222222222222",
+			map[string]any{"endpoint": "erp-orders", "fileName": "orders.edi", "archiveSha256": prodRef}),
+		envelopeIn(t, "test", "33333333-3333-4333-8333-333333333333",
+			map[string]any{"endpoint": "nowhere", "fileName": "orders.edi", "archiveSha256": testRef}),
+	} {
+		if _, err := queue.Send(t.Context(), DefaultQueue, j, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Wait for what the jobs do, not for an empty queue: a job one deployment just gave back
+	// waits a moment, out of sight, and the queue looks empty meanwhile.
+	wants := map[string]string{testDir: "UNH+1+ORDERS+TEST'", prodDir: "UNH+1+ORDERS+PROD'"}
+	eventually(t, "the deliveries and the dead letter", func() bool {
+		for dir, want := range wants {
+			if b, err := os.ReadFile(filepath.Join(dir, "orders.edi")); err != nil || string(b) != want {
+				return false
+			}
+		}
+		return len(queue.Dead(DefaultQueue)) > 0
+	})
+	eventually(t, "the queue empty", func() bool {
+		s, _ := queue.Stats(t.Context(), DefaultQueue)
+		return s.Depth == 0 && s.InFlight == 0
+	})
+	if dead := queue.Dead(DefaultQueue); len(dead) != 1 || !strings.Contains(dead[0].Reason, "nowhere") || dead[0].Attempts != 1 {
+		t.Fatalf("dead letters %+v; want only the job for an unknown endpoint, at its first attempt", dead)
+	}
+}
+
+// A job of an environment no deployment took for foreignWait fails where it is, as before, and
+// at once when the queue gives no time of sending.
+func TestAJobNoDeploymentTakesFailsInTheEnd(t *testing.T) {
+	s := &Service{serves: map[string]bool{"production": true}, foreignWait: DefaultForeignWait,
+		foreignDelay: time.Millisecond, senders: map[string]sender{
+			senderKey("production", "erp-orders"): func(context.Context, Delivery) error { return nil },
+		}}
+	job := jobs.ClaimedJob{Message: envelopeIn(t, "test", "44444444-4444-4444-8444-444444444444",
+		map[string]any{"endpoint": "erp-orders", "fileName": "orders.edi", "archiveSha256": strings.Repeat("a", 64)})}
+	job.EnqueuedAt = time.Now()
+	if err := s.handle(t.Context(), job, jobs.JobContext{}); !errors.Is(err, jobs.ErrBusy) {
+		t.Fatalf("a fresh job of another environment: %v; want it given back", err)
+	}
+	for name, at := range map[string]time.Time{"a job no deployment took": time.Now().Add(-DefaultForeignWait - time.Minute),
+		"a job without a time of sending": {}} {
+		job.EnqueuedAt = at
+		if err := s.handle(t.Context(), job, jobs.JobContext{}); !errors.Is(err, errWrongEnvironment) || !retry.IsPermanent(err) {
+			t.Fatalf("%s: %v; want WRONG_ENVIRONMENT", name, err)
+		}
 	}
 }

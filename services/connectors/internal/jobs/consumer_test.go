@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"strings"
@@ -285,3 +286,27 @@ func (s *safeBuffer) Write(p []byte) (int, error) {
 	return s.b.Write(p)
 }
 func (s *safeBuffer) String() string { s.mu.Lock(); defer s.mu.Unlock(); return s.b.String() }
+
+// A handler busy for a job (its endpoint at its limit) defers it: the job comes back later with
+// the same attempt, and is neither retried as a failure nor dead-lettered for waiting.
+func TestConsumerDefersABusyJobWithoutCountingItsAttempts(t *testing.T) {
+	q := &Memory{}
+	send(t, q, `{"type":"transport.push"}`)
+	var calls, attempt atomic.Int32
+	c := consumer(t, q, func(_ context.Context, _ ClaimedJob, jc JobContext) error {
+		if calls.Add(1) <= 5 {
+			return retry.After(fmt.Errorf("%w: endpoint partner-sftp", ErrBusy), 10*time.Millisecond)
+		}
+		attempt.Store(int32(jc.Attempt))
+		return nil
+	}, func(o *Options) { o.MaxAttempts = 3 })
+	c.Start()
+	defer c.Stop(time.Second)
+	eventually(t, "completion", func() bool {
+		s, _ := q.Stats(t.Context(), "deliver")
+		return calls.Load() == 6 && s.Depth == 0 && s.InFlight == 0
+	})
+	if len(q.Dead("deliver")) != 0 || attempt.Load() != 1 {
+		t.Fatalf("dead letters %v, attempt %d: a busy job ran out of attempts", q.Dead("deliver"), attempt.Load())
+	}
+}

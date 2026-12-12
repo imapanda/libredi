@@ -49,7 +49,7 @@ type Outgoing struct {
 	Message json.RawMessage
 }
 
-// Queue is the port the consumer takes jobs through. Extend, Complete, Release and
+// Queue is the port the consumer takes jobs through. Extend, Complete, Release, Defer and
 // DeadLetter report false when the claim is no longer the current one.
 type Queue interface {
 	Send(ctx context.Context, queue string, message json.RawMessage, delay time.Duration) (string, error)
@@ -57,6 +57,11 @@ type Queue interface {
 	Extend(ctx context.Context, c Claim, lease time.Duration) (bool, error)
 	Complete(ctx context.Context, c Claim, then ...Outgoing) (bool, error)
 	Release(ctx context.Context, c Claim, delay time.Duration) (bool, error)
+	// Defer gives the job back for delay as if this claim had not happened: the attempt is
+	// not counted. For a job its handler could not start (its endpoint busy), which must not
+	// run out of attempts while it waits. The next claim has the same attempt as this one: the
+	// claim must not be used after Defer (the consumer stops its heartbeat before).
+	Defer(ctx context.Context, c Claim, delay time.Duration) (bool, error)
 	DeadLetter(ctx context.Context, c Claim, reason string, then ...Outgoing) (bool, error)
 	Stats(ctx context.Context, queue string) (Stats, error)
 }
