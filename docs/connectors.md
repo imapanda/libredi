@@ -321,9 +321,9 @@ The secrets of the service itself are always refused, whatever the lists say: th
 `LIBREDI_DATABASE_URL`, `DATABASE_URL`, `PG*`, `CONNECTORS_API_SECRET*` and
 `LIBREDI_MASTER_KEYS*`, the file of `CONNECTORS_API_SECRET_FILE`, and every variable or file
 the configuration names outside its endpoints (the intake token, the SFTP gateway's
-credentials and its sweeper's API key, the database). Without this, a request could send the database URL or the service
-secret, as a password, to a server it names. A refused variable is never read; the 400 is the
-same whether it is set or not, and no value is ever logged.
+credentials and its sweeper's API key, the database). Without this, a request could send the
+database URL or the service secret, as a password, to a server it names. A refused variable is
+never read; the 400 is the same whether it is set or not, and no value is ever logged.
 
 A stored secret (`{"stored": "password"}`) lets the console test an endpoint without ever
 seeing its password, but a request must not be able to send it elsewhere. It is opened only if
