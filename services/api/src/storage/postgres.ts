@@ -2,6 +2,7 @@ import { FilesystemArchive } from "@libredi/archive";
 import type { JobEnvelope } from "@libredi/contracts/jobs";
 import { PgTokenRepository } from "@libredi/db";
 import pg from "pg";
+import type { AcknowledgementStore, AlertMessageSource } from "../alerts/incidents.ts";
 import type { AuditLog } from "../audit/log.ts";
 import type { StoredToken, TokenRepository } from "../auth/repository.ts";
 import type { ConfigurationRepository } from "../configuration/repository.ts";
@@ -32,6 +33,7 @@ import {
   type StoredMessage,
   type StoredOutput,
 } from "../messages/repository.ts";
+import { PgAcknowledgementStore, PgAlertMessageSource } from "./alerts.ts";
 import { PgAuditLog } from "./audit.ts";
 import { PgConfigurationRepository, wroteRow } from "./configuration.ts";
 import { PgEndpointSecretRepository } from "./endpoint-secrets.ts";
@@ -739,17 +741,19 @@ export class PgEndpointDirectory implements EndpointDirectory {
   async endpoint(
     environment: string,
     endpointId: string,
-  ): Promise<{ id: string; partnerId: string | null } | undefined> {
+  ): Promise<{ id: string; partnerId: string | null; kind: string } | undefined> {
     const [row] = (
-      await this.#pool.query<{ id: string; partner_id: string | null }>(
-        `SELECT en.id::text AS id, en.partner_id::text AS partner_id
+      await this.#pool.query<{ id: string; partner_id: string | null; kind: string }>(
+        `SELECT en.id::text AS id, en.partner_id::text AS partner_id, en.kind
           FROM api.endpoints en JOIN api.environments e ON e.id = en.environment_id
           WHERE e.key = $1 AND (en.name = $2 OR en.id::text = $2) AND en.enabled
           ORDER BY en.name = $2 DESC LIMIT 1`,
         [environment, endpointId],
       )
     ).rows;
-    return row === undefined ? undefined : { id: row.id, partnerId: row.partner_id };
+    return row === undefined
+      ? undefined
+      : { id: row.id, partnerId: row.partner_id, kind: row.kind };
   }
 }
 
@@ -878,6 +882,8 @@ export interface PostgresStorage {
   /** The audit log, in the database: shared by the replicas, kept across restarts (#468). */
   readonly audit: AuditLog;
   readonly endpointSecrets: EndpointSecretRepository;
+  readonly alertMessages: AlertMessageSource;
+  readonly alertAcknowledgements: AcknowledgementStore;
   close(): Promise<void>;
 }
 
@@ -893,6 +899,11 @@ export interface PostgresStorageOptions {
    * transaction open while the fixtures run. None by default.
    */
   readonly idleInTransactionTimeoutMs?: number;
+  /**
+   * Connections of the pool, at most: each counts against PostgreSQL's max_connections, with
+   * those of the other replicas and services (docs/operations.md#connections). Default 10.
+   */
+  readonly maxConnections?: number;
 }
 
 /** Everything the api keeps, on PostgreSQL and on the archive folder shared with the services. */
@@ -903,7 +914,7 @@ export async function postgresStorage(
 ): Promise<PostgresStorage> {
   const pool = new pg.Pool({
     connectionString: databaseUrl,
-    max: 10,
+    max: options.maxConnections ?? 10,
     ...(options.statementTimeoutMs === undefined
       ? {}
       : { statement_timeout: options.statementTimeoutMs }),
@@ -928,6 +939,8 @@ export async function postgresStorage(
     configuration: new PgConfigurationRepository(pool),
     audit: new PgAuditLog(pool),
     endpointSecrets: new PgEndpointSecretRepository(pool),
+    alertMessages: new PgAlertMessageSource(pool),
+    alertAcknowledgements: new PgAcknowledgementStore(pool),
     archive: await FilesystemArchive.open(archiveDir),
     close: () => pool.end(),
   };

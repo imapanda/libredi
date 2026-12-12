@@ -213,7 +213,8 @@ sequenceDiagram
 - **One machine**: Docker Compose ([install guide](install.md)), every container with limits on
   memory, CPU and processes (#306), only the proxy on a host port, on `127.0.0.1`; a `tls` profile
   adds HTTPS with a certificate from Let's Encrypt (#309).
-  `docker compose up --scale worker=5 --scale translator=2` adds replicas.
+  `docker compose up --scale worker=5 --scale translator=2` adds replicas, each with its
+  PostgreSQL connections, in a budget the [operations](operations.md#connections) page counts.
 - **Several machines** (hosted offer, large installations): the same images, with a shared archive
   (S3) and a managed PostgreSQL; not built yet.
 

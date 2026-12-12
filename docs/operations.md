@@ -119,6 +119,7 @@ The limits, each set in `.env` (empty: the default). A refused request gets a pr
 | `LIBREDI_API_REQUEST_TIMEOUT_MS` | `30000` | Sending the whole request to the api: raise with the proxy's body timeout |
 | `LIBREDI_API_KEEP_ALIVE_TIMEOUT_MS` | `5000` | An idle connection to the api; keep it above 3 s, the proxy's own |
 | `LIBREDI_API_ROUTE_TIMEOUT_MS` | `30000` | Answering, once the request is in: 503 beyond (120 s for a promotion and a mapping run); also the longest SQL statement |
+| `LIBREDI_API_DATABASE_CONNECTIONS` | `10` | PostgreSQL connections of each api replica, at most ([connections](#connections)) |
 
 A token is limited only once the api has checked it, never at the proxy: a limit there would count
 by a header anyone can make up, and every made-up token would take memory. Each address the proxy
@@ -260,10 +261,16 @@ tells no one, and says so at start (`no alert settings` in `docker compose logs 
   docker compose exec postgres psql -U libredi -d libredi -c "SELECT status, count(*), max(at) FROM worker.alert_sends GROUP BY status;"
   ```
 
-The console's alert screen does not save to this file yet: the file is what the worker uses. The
-certificate and host key alerts of the connectors (#329) are in their logs and their gauge
-`libredi_connector_certificate_days_left` ([below](#a-certificate-or-a-host-key)), not in these
-emails yet.
+The console's *Alerts* page lists the incidents that wait now (found as the sweeps find them, but
+with the default thresholds: failed, or in a step for 60 minutes, no acknowledgement check) and
+their acknowledgements (`api.alert_acknowledgements`). Acknowledging does not stop the worker's
+alerts: it tells the team that someone is on it.
+
+The console does not read or write this file: the page says where it is, and offers no settings
+(#548). The api's `/alert-settings` routes keep their settings in memory, and nothing alerts from
+them. The certificate and host key alerts of the connectors (#329) are in their logs and their
+gauge `libredi_connector_certificate_days_left` ([below](#a-certificate-or-a-host-key)), not in
+these emails yet.
 
 ## A queue that does not drain
 
@@ -611,7 +618,8 @@ docker compose exec postgres psql -U libredi -d libredi -c "SELECT pid, usename,
 | Alert | What it means | What to do |
 | --- | --- | --- |
 | `LibrediPostgresDown` (critical) | PostgreSQL does not answer | `docker compose ps postgres`, `docker compose logs --tail 50 postgres`: a full disk ([storage](#storage)), memory, a crash. `docker compose up --detach postgres` |
-| `LibrediPostgresConnectionsHigh` | More than 80 % of the connections are used | Each replica of a service holds a few: fewer replicas, or a larger `max_connections` (a `command:` of the postgres service in an override file) |
+| `LibrediPostgresConnectionsHigh` | More than 80 % of the connections are used | [Connections](#connections): count who holds them, then fewer replicas, a lower concurrency, or a larger `LIBREDI_POSTGRES_MAX_CONNECTIONS` |
+| `LibrediPostgresConnectionsNearLimit` (critical) | More than 95 % for 2 minutes: the next sessions are refused | The same, now: a worker that starts restarts in a loop, the api answers 500 when its pool grows, a connector does not poll |
 | `LibrediPostgresLongTransaction` | A transaction has run for more than 15 minutes | The query above: a job that hangs, a person's `psql` left open. `SELECT pg_cancel_backend(<pid>)`, then `pg_terminate_backend` if it does not stop |
 | `LibrediPostgresIdleInTransaction` | A session has been idle in a transaction for more than 5 minutes | The same: it holds its locks and stops vacuum |
 | `LibrediPostgresWraparound` (critical) | Transaction ids are more than a billion old | Vacuum does not keep up: `VACUUM (FREEZE, VERBOSE)` the largest tables, and look for what stops it (a long transaction, a slot) |
@@ -624,6 +632,32 @@ docker compose exec postgres psql -U libredi -d libredi -c "SELECT pid, usename,
 Without Prometheus, cron mails what the script prints: a line, and exit 1, for connections,
 transactions, transaction ids, replication slots, dead letters and queues not drained; exit 2 when
 PostgreSQL does not answer or a query fails. Deadlocks and the disks of the machine need Prometheus.
+
+### Connections
+
+Each replica holds its PostgreSQL connections for as long as it runs, all from the same budget:
+`LIBREDI_POSTGRES_MAX_CONNECTIONS` in `.env` (200 when empty), less 3 that only a superuser may
+take (`scripts/check-postgres.sh` and the backups connect as one). Beyond it, PostgreSQL refuses
+each new session (`53300`, #557).
+
+| Who | Connections | Set with |
+| --- | --- | --- |
+| A worker replica | `LIBREDI_WORKER_CONCURRENCY` + 8: 12 by default (one per consumer, a pool of 2 for the heartbeats and the scheduler, 3 that listen); 2 fewer with `LIBREDI_WORKER_NOTIFY=off` | `LIBREDI_WORKER_CONCURRENCY` |
+| An api replica | Up to 10, opened as requests need them | `LIBREDI_API_DATABASE_CONNECTIONS` |
+| The connectors | The deliver concurrency + 4 (8 by default, 68 at most), for the deliveries and the files set aside after failures; 2 for the stored secrets; and one for each endpoint being polled | `deliver.concurrency` in `connectors.json` |
+| The SFTP gateway | Up to 5 | `SFTPGO_DATA_PROVIDER__POOL_SIZE` |
+| `migrate` | 1, at each start, then it exits | |
+
+So `--scale worker=5` with the rest at one replica takes about 60 + 10 + 10 + the polls + 5, under
+100 of the 197. The worker says at start how many it takes, and warns when fewer are free
+(`PostgreSQL has fewer connections free than this replica takes`). Who holds them now:
+
+```bash
+docker compose exec postgres psql -U libredi -d libredi -c "SELECT usename, state, count(*) FROM pg_stat_activity WHERE backend_type = 'client backend' GROUP BY 1, 2 ORDER BY 3 DESC;"
+```
+
+More connections cost memory, a few megabytes each in use, in the 1 GiB of the container: past
+about 300, give the postgres service more memory in an override file.
 
 ## Upgrades
 

@@ -245,7 +245,16 @@ groups:
           severity: warning
         annotations:
           summary: "PostgreSQL has used {{ $value | humanizePercentage }} of its connections"
-          description: "New connections will be refused: too many replicas, or connections that are not given back. See docs/operations.md#postgresql."
+          description: "New connections will be refused: too many replicas, or connections that are not given back. See docs/operations.md#connections."
+
+      - alert: LibrediPostgresConnectionsNearLimit
+        expr: max(libredi_postgres_connections_used / libredi_postgres_connections_max) > 0.95
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "PostgreSQL has used {{ $value | humanizePercentage }} of its connections"
+          description: "The next sessions are refused (53300): a worker replica that starts restarts in a loop, the api's pool cannot grow (500s at intake), a connector cannot poll. See docs/operations.md#connections."
 
       - alert: LibrediPostgresLongTransaction
         expr: max(libredi_postgres_longest_transaction_seconds) > 900

@@ -3,6 +3,8 @@ import type { Server } from "node:http";
 import { fileURLToPath } from "node:url";
 import { FORWARDERS_VARIABLE, trustedForwarders } from "@libredi/service-kit";
 import type { FastifyServerOptions } from "fastify";
+import { AlertIncidentService } from "./alerts/incidents.ts";
+import { AlertSettingsService } from "./alerts/service.ts";
 import { buildApp, ShutdownSignal } from "./app.ts";
 import { InMemoryTokenRepository } from "./auth/repository.ts";
 import { TokenService } from "./auth/service.ts";
@@ -11,7 +13,7 @@ import { EndpointSecretService, sealKeyFromEnv } from "./configuration/secrets.t
 import { ConfigurationService } from "./configuration/service.ts";
 import { directoryArchive, TranslatorFixtureRunner } from "./configuration/translator.ts";
 import { endpointTesterFromEnv } from "./connectors/endpoint-test.ts";
-import { idleInTransactionTimeoutMs, limitsFromEnv } from "./limits.ts";
+import { databaseConnectionsFromEnv, idleInTransactionTimeoutMs, limitsFromEnv } from "./limits.ts";
 import { IntakeService } from "./messages/intake.ts";
 import { databaseCheck } from "./readiness.ts";
 import { loadSampleLibrary } from "./samples/library.ts";
@@ -74,6 +76,7 @@ export async function createApiServer(
 ): Promise<ApiServer> {
   // First: a wrong limit stops the api before it connects to anything.
   const limits = limitsFromEnv(env);
+  const databaseConnections = databaseConnectionsFromEnv(env);
   // On PostgreSQL and the shared archive folder when LIBREDI_DATABASE_URL is set; in memory
   // otherwise: tokens and messages then last until the process stops.
   const databaseUrl = env["LIBREDI_DATABASE_URL"];
@@ -87,6 +90,7 @@ export async function createApiServer(
             // No statement may outlive the route that runs it.
             statementTimeoutMs: limits.routeTimeoutMs,
             idleInTransactionTimeoutMs: idleInTransactionTimeoutMs(limits),
+            maxConnections: databaseConnections,
           },
         );
   // The bundle of the image places the worker of the mapping pool next to main.js; from source,
@@ -132,8 +136,20 @@ export async function createApiServer(
   const shutdown = new ShutdownSignal();
   // Who may say the address of a client (the proxy, the MCP server): LIBREDI_TRUSTED_FORWARDERS.
   const forwarders = trustedForwarders(env[FORWARDERS_VARIABLE]);
+  // The incidents are read from the database when there is one, with the thresholds of the settings.
+  const alerts = new AlertSettingsService();
   const app = buildApp({
     trustForwarder: (address) => forwarders.trusts(address),
+    alerts,
+    ...(storage === undefined
+      ? {}
+      : {
+          incidents: new AlertIncidentService(
+            alerts,
+            storage.alertMessages,
+            storage.alertAcknowledgements,
+          ),
+        }),
     logger,
     shutdown,
     tokens,

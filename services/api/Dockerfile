@@ -3,7 +3,7 @@
 # api service. Build from the repository root, because the workspace packages are shared:
 #   docker build --file services/api/Dockerfile --tag libredi/api .
 
-FROM node:26.13.1-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS build
+FROM node:26.14.0-alpine@sha256:454d0b047f8c94058fee4e5c4c05c6ff84eb61989321c334cbb6f343f295a9eb AS build
 WORKDIR /repo
 # Node.js 26 no longer ships Corepack: install the pnpm version pinned in package.json.
 RUN npm install --global pnpm@12.15.0
@@ -45,7 +45,7 @@ COPY packages/secrets packages/secrets
 COPY services/api services/api
 RUN pnpm --filter @libredi/api build
 
-FROM node:26.13.1-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS runtime
+FROM node:26.14.0-alpine@sha256:454d0b047f8c94058fee4e5c4c05c6ff84eb61989321c334cbb6f343f295a9eb AS runtime
 LABEL org.opencontainers.image.title="libredi-api" \
       org.opencontainers.image.description="Libredi api service" \
       org.opencontainers.image.source="https://github.com/imapanda/libredi" \
