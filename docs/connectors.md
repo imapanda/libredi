@@ -182,9 +182,20 @@ dead-lettered at once. Every job is first checked against the schemas of `contra
 rule, never a value of the job, and a job whose envelope breaks its schema gets no result. A job
 over 64 KiB, with two keys that differ only in case (Go would read the one the schema did not
 check), or with a number written with an exponent is refused before that.
-Retries do not duplicate: the SFTP and FTP pushes and the drop folder find the same bytes
-already there; webhooks carry the message id as
-`Idempotency-Key`; mails carry a Message-ID derived from it.
+Retries do not duplicate: the SFTP and FTP pushes and the drop
+folder find the same bytes already there (and a drop folder in the marker mode gets the
+marker a stopped try did not write); webhooks carry a key of the delivery as
+`Idempotency-Key`, and mails a Message-ID made of it. The key is the SHA-256 of the message
+id, the endpoint, the file name and the archive reference: the same on every retry of one
+delivery, and another for each file of a message, so that a receiver that drops a key it
+already had never drops the second file of a message.
+
+A delivery is completed in the database once its file is sent. When that statement fails
+(PostgreSQL restarting, a dropped connection), the connectors try it again with the same
+claim, every 200 ms up to every 5 s, while they keep the job's lease: the job is not taken
+again, and its file not sent again, unless the replica stops or loses the lease meanwhile.
+A stopping replica leaves such a job to its lease rather than giving it back at once. The
+log line `job done but not completed` says which jobs wait.
 
 An `smtp` endpoint sends the file as an attachment by default (`"body": "attachment"`),
 which suits EDI files: the subject is the endpoint's `subject`, or else the file name.
