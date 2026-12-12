@@ -492,7 +492,7 @@ each new session (`53300`, #557).
 | --- | --- | --- |
 | A worker replica | `LIBREDI_WORKER_CONCURRENCY` + 7: 11 by default (one per consumer, a pool of 2 for the heartbeats and the scheduler, 3 that listen); 2 fewer with `LIBREDI_WORKER_NOTIFY=off` | `LIBREDI_WORKER_CONCURRENCY` |
 | An api replica | Up to 10, opened as requests need them | `LIBREDI_API_DATABASE_CONNECTIONS` |
-| The connectors | The deliver concurrency + 2 (6 by default), 2 for the stored secrets, and one for each endpoint being polled | `deliver.concurrency` in `connectors.json` |
+| The connectors | The deliver concurrency + 2 (6 by default, 66 at most), 2 for the stored secrets, and one for each endpoint being polled | `deliver.concurrency` in `connectors.json` |
 | The SFTP gateway | Up to 5 | `SFTPGO_DATA_PROVIDER__POOL_SIZE` |
 | `migrate` | 1, at each start, then it exits | |
 

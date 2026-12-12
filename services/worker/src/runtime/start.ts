@@ -123,20 +123,6 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
     await client.connect();
     return client;
   };
-  // The heartbeats of every lease of the replica, one short UPDATE per job every third of its
-  // lease, and the scheduler: a connection of their own each would sit idle (#557).
-  const shared = new pg.Pool({
-    connectionString: config.databaseUrl,
-    max: SHARED_CONNECTIONS,
-    idleTimeoutMillis: 60_000,
-  });
-  // A connection that PostgreSQL ends while idle in the pool: the pool drops it, the next
-  // statement opens another.
-  shared.on("error", (error) =>
-    log({ level: "warn", msg: "a shared connection failed", ...errorFields(error) }),
-  );
-  await checkConnections(shared, connectionsOf(config), log);
-  const heartbeat = shared as unknown as SqlClient;
   const clients: pg.Client[] = [];
   const run = async (name: string, start: (client: SqlClient) => Promise<void>) => {
     const client = await connect();
@@ -168,6 +154,24 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
     const wakeup = wakeups.get(queue);
     return wakeup === undefined ? {} : { wait: wakeup.wait };
   };
+  // The heartbeats of every lease of the replica, one short UPDATE per job every third of its
+  // lease, and the scheduler: a connection of their own each would sit idle (#557). Opened once
+  // the listeners have started: a start that fails before leaves nothing open.
+  const shared = new pg.Pool({
+    connectionString: config.databaseUrl,
+    max: SHARED_CONNECTIONS,
+    idleTimeoutMillis: 60_000,
+    // A database that does not answer fails the heartbeat, which is tried again, rather than
+    // holding it forever.
+    connectionTimeoutMillis: 10_000,
+  });
+  // A connection that PostgreSQL ends while idle in the pool: the pool drops it, the next
+  // statement opens another.
+  shared.on("error", (error) =>
+    log({ level: "warn", msg: "a shared connection failed", ...errorFields(error) }),
+  );
+  await checkConnections(shared, connectionsOf(config), log);
+  const heartbeat = shared as unknown as SqlClient;
   const events = createEventHandler({ store, alertResult: alertResult(log) });
   const sweep = createAlertSweep({ settings: alertSettings ?? new Map(), archive, log });
   const running = Promise.all([
