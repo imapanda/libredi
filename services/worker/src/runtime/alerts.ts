@@ -12,8 +12,10 @@ import {
   type MessageState,
   sendAlerts,
 } from "@libredi/alerts";
+import { ArchiveError } from "@libredi/archive";
+import { parseInterchanges } from "@libredi/edifact";
 import type { Job, SqlClient } from "@libredi/queue";
-import { defaultRegistry, type Registry } from "@libredi/service-kit";
+import { defaultRegistry, errorFields, type Registry } from "@libredi/service-kit";
 import { alertDeliveryIdOfKey, alertSenders } from "../pipeline/alerts.ts";
 import type { AlertResult } from "../pipeline/handlers.ts";
 import type { Archive } from "../pipeline/ports.ts";
@@ -182,6 +184,8 @@ export async function loadAlertSettings(
 
 /** How many times an alert is tried (sent, or failed in the sweep) before it is given up. */
 export const ALERT_ATTEMPTS = 6;
+/** How long a failed alert waits before it is tried again. */
+export const ALERT_RETRY_MS = 5 * 60_000;
 
 /**
  * The record of the alerts sent (worker.alert_sends, 0016), in the transaction of a sweep job: each
@@ -288,6 +292,107 @@ export async function alertMessages(
   }));
 }
 
+/** Whether a file is an EDIFACT interchange: it starts with UNA or UNB, after a byte order mark. */
+function looksLikeEdifact(bytes: Uint8Array): boolean {
+  const head = new TextDecoder().decode(bytes.subarray(0, 64)).replace(/^\uFEFF?\s*/, "");
+  return head.startsWith("UNA") || head.startsWith("UNB");
+}
+
+/**
+ * Whether the interchange built for a message asks its partner for a CONTRL (UNB 0031 = 1): only
+ * then is an acknowledgement waited for (#572). Read from the files of its latest output, as the
+ * partner received them, so that a flow changed since does not change the answer. A file that is
+ * not EDIFACT asks for nothing (an inbound message's file for the ERP). When in doubt the answer is
+ * true, and the alert is kept: no output, a file that is no longer in the archive, an EDIFACT file
+ * that cannot be read. Throws when the archive itself fails: the answer is then not known yet.
+ */
+export async function askedForAcknowledgement(
+  client: SqlClient,
+  archive: Archive,
+  messageId: string,
+): Promise<boolean> {
+  const { rows } = await client.query<{ sha256: string }>(
+    "SELECT sha256 FROM api.worker_output_files($1)",
+    [messageId],
+  );
+  if (rows.length === 0) return true;
+  for (const row of rows) {
+    let bytes: Uint8Array;
+    try {
+      bytes = await archive.get(row.sha256);
+    } catch (error) {
+      if (error instanceof ArchiveError && error.code === "NOT_FOUND") return true;
+      throw error;
+    }
+    if (!looksLikeEdifact(bytes)) continue;
+    try {
+      const { interchanges } = parseInterchanges(bytes);
+      if (interchanges.length === 0) return true;
+      if (interchanges.some((interchange) => interchange.unb?.text(9) === "1")) return true;
+    } catch {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** The answers of askedForAcknowledgement a sweep keeps: a built interchange never changes. */
+export const ASKED_KEPT = 200_000;
+/** The files a sweep reads at most to find out; the other messages wait for the next sweeps. */
+export const ASKED_READS = 2_000;
+
+export interface WaitedFor {
+  /** The messages that still alert. */
+  readonly messages: MessageSnapshot[];
+  /** Delivered messages left for the next sweeps, their answer not known yet. */
+  readonly unchecked: number;
+  /** The failure of the archive that stopped the reading, if one did. */
+  readonly error?: unknown;
+}
+
+/**
+ * The messages that still alert once the delivered ones whose interchange asked for no CONTRL are
+ * left out. The answers are kept in `asked` (oldest out first past ASKED_KEPT). A message not
+ * checked yet, past ASKED_READS reads in this sweep or once the archive failed, is left for the
+ * next sweeps rather than alerted on a guess.
+ */
+export async function waitedForAcknowledgement(
+  client: SqlClient,
+  archive: Archive,
+  messages: readonly MessageSnapshot[],
+  asked: Map<string, boolean>,
+): Promise<WaitedFor> {
+  const kept: MessageSnapshot[] = [];
+  let reads = 0;
+  let unchecked = 0;
+  let failure: { error: unknown } | undefined;
+  for (const message of messages) {
+    if (message.state !== "delivered") {
+      kept.push(message);
+      continue;
+    }
+    let answer = asked.get(message.id);
+    if (answer === undefined) {
+      if (failure !== undefined || reads >= ASKED_READS) {
+        unchecked++;
+        continue;
+      }
+      reads++;
+      try {
+        answer = await askedForAcknowledgement(client, archive, message.id);
+      } catch (error) {
+        failure = { error };
+        unchecked++;
+        continue;
+      }
+      if (asked.size >= ASKED_KEPT) asked.delete(asked.keys().next().value as string);
+      asked.set(message.id, answer);
+    }
+    if (answer) kept.push(message);
+  }
+  return { messages: kept, unchecked, ...(failure === undefined ? {} : { error: failure.error }) };
+}
+
 export interface AlertSweepOptions {
   readonly settings: AlertSettingsByEnvironment;
   readonly archive: Archive;
@@ -335,10 +440,13 @@ export const SWEEP_INCIDENTS = 100;
  * The handler of `alerts.sweep`: the incidents of the job's environment, each sent once per channel
  * in the job's transaction. An environment without settings or channels sends nothing. One sweep
  * per environment at a time (an advisory lock of the transaction): a sweep that finds another still
- * running leaves it the work. The incidents already sent are left out before the batch is cut, so
- * that a long list of old ones never hides a new one.
+ * running leaves it the work. Before the batch is cut, the incidents left out are those that no
+ * channel can be sent now: sent, given up, or failed and not yet due for a retry. A long list of old
+ * ones never hides a new one (#605); a sweep that has more than it sends says so.
  */
 export function createAlertSweep(options: AlertSweepOptions) {
+  // Whether each delivered message's interchange asked for a CONTRL, for the replica's lifetime.
+  const asked = new Map<string, boolean>();
   const metrics = alertMetrics(options.registry);
   return async (job: Job, client: SqlClient): Promise<void> => {
     const environment = job.environment as Environment;
@@ -355,32 +463,74 @@ export function createAlertSweep(options: AlertSweepOptions) {
     );
     if (lock[0]?.locked !== true) return;
     const now = options.now?.() ?? new Date();
-    const found = findIncidents(await alertMessages(client, settings, now), settings, now);
+    const { messages, unchecked, error } = await waitedForAcknowledgement(
+      client,
+      options.archive,
+      await alertMessages(client, settings, now),
+      asked,
+    );
+    if (error !== undefined) {
+      options.log({
+        level: "warn",
+        msg: "cannot read the archive to know which delivered messages wait for a CONTRL: their alerts wait",
+        environment,
+        unchecked,
+        ...errorFields(error),
+      });
+    } else if (unchecked > 0) {
+      options.log({
+        level: "info",
+        msg: "delivered messages whose request for an acknowledgement is read at the next sweeps",
+        environment,
+        unchecked,
+      });
+    }
+    const found = findIncidents(messages, settings, now);
     const keys = (incident: Incident) =>
       settings.channels.map((channel) => `${incident.id}:${channelKey(channel)}`);
-    const { rows: done } = await client.query<{ key: string }>(
-      "SELECT key FROM worker.alert_sends WHERE key = ANY($1) AND status = 'sent'",
-      [found.flatMap(keys)],
-    );
-    const sent = new Set(done.map((row) => row.key));
-    const pending = found.filter((incident) => keys(incident).some((key) => !sent.has(key)));
+    // What each alert of these incidents became: the store claims a key never tried, or one that
+    // failed, has attempts left and is due for a retry (PgAlertStore.claim); nothing else.
+    const { rows: records } = await client.query<{
+      key: string;
+      status: string;
+      attempts: number;
+      at: Date;
+    }>("SELECT key, status, attempts, at FROM worker.alert_sends WHERE key = ANY($1)", [
+      found.flatMap(keys),
+    ]);
+    const recorded = new Map(records.map((row) => [row.key, row]));
+    const claimable = (key: string) => {
+      const row = recorded.get(key);
+      return (
+        row === undefined ||
+        (row.status === "failed" &&
+          row.attempts < ALERT_ATTEMPTS &&
+          now.getTime() - new Date(row.at).getTime() >= ALERT_RETRY_MS)
+      );
+    };
+    const pending = found.filter((incident) => keys(incident).some(claimable));
     const report = await sendAlerts(pending.slice(0, SWEEP_INCIDENTS), settings, {
       store: new PgAlertStore(client),
       senders: alertSenders({ client, archive: options.archive, environment, now: () => now }),
       now,
+      retryAfterMs: ALERT_RETRY_MS,
     });
     if (report.sent > 0) metrics.alerts.inc({ environment, outcome: "sent" }, report.sent);
     if (report.failed.length > 0) {
       metrics.alerts.inc({ environment, outcome: "failed" }, report.failed.length);
     }
-    if (report.sent > 0 || report.failed.length > 0) {
+    const waiting = Math.max(0, pending.length - SWEEP_INCIDENTS);
+    if (report.sent > 0 || report.failed.length > 0 || waiting > 0) {
       options.log({
-        level: report.failed.length > 0 ? "warn" : "info",
-        msg: "alerts sent",
+        level: report.failed.length > 0 || waiting > 0 ? "warn" : "info",
+        msg:
+          waiting > 0
+            ? `alerts sent; more incidents than a sweep sends (${SWEEP_INCIDENTS}): the others wait for the next sweeps`
+            : "alerts sent",
         environment,
         sent: report.sent,
         failed: report.failed,
-        ...(pending.length > SWEEP_INCIDENTS ? { waiting: pending.length - SWEEP_INCIDENTS } : {}),
+        ...(waiting > 0 ? { waiting } : {}),
       });
     }
     await client.query("DELETE FROM worker.alert_sends WHERE status = 'sent' AND at < $1", [

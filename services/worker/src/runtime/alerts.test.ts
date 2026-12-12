@@ -1,7 +1,8 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AlertSettings } from "@libredi/alerts";
+import { type AlertSettings, type Channel, channelKey, incidentId } from "@libredi/alerts";
+import { ArchiveError } from "@libredi/archive";
 import { migrate } from "@libredi/db";
 import { freshDatabase, TEST_DATABASE_URL, type TestDatabase } from "@libredi/db/testing";
 import type { Job, SqlClient } from "@libredi/queue";
@@ -14,11 +15,14 @@ import type { Archive } from "../pipeline/ports.ts";
 import {
   ALERT_ATTEMPTS,
   AlertSettingsError,
+  ASKED_READS,
   alertMessages,
   alertResult,
+  askedForAcknowledgement,
   createAlertSweep,
   loadAlertSettings,
   parseAlertSettings,
+  waitedForAcknowledgement,
 } from "./alerts.ts";
 
 /*
@@ -122,6 +126,105 @@ describe("the alert settings file", () => {
     } finally {
       await rm(folder, { recursive: true, force: true });
     }
+  });
+});
+
+/** An outbound interchange, as the worker builds it: UNB 0031 is 1 when it asks for a CONTRL. */
+const interchange = (reference: string, asks: boolean) =>
+  new TextEncoder().encode(
+    [
+      "UNA:+.? ",
+      `UNB+UNOC:3+9520000000035:14+9520000000011:14+301015:0830+${reference}${asks ? "++++1" : ""}`,
+      "UNH+1+DESADV:D:96A:UN:EAN005",
+      "BGM+351+DN-0001+9",
+      "UNT+3+1",
+      `UNZ+1+${reference}`,
+      "",
+    ].join("'\n"),
+  );
+
+describe("the acknowledgement an interchange asks for (#572)", () => {
+  /** The files of each message's latest output, as api.worker_output_files gives them. */
+  const files = new Map<string, string[]>();
+  let queries = 0;
+  const client = {
+    query: async (_text: string, values?: unknown[]) => {
+      queries++;
+      return { rows: (files.get(values?.[0] as string) ?? []).map((sha256) => ({ sha256 })) };
+    },
+  } as unknown as Parameters<typeof askedForAcknowledgement>[0];
+  const archive = new MemoryArchive();
+  const delivered = (id: string) => ({
+    id,
+    environment: "production" as const,
+    state: "delivered" as const,
+    since: new Date("2030-10-14T10:00:00Z"),
+  });
+
+  // The archive of the worker says NOT_FOUND for an object it does not have; a failing one throws.
+  const gone = "f".repeat(64);
+  const broken = "e".repeat(64);
+  const store = {
+    put: (bytes: Uint8Array) => archive.put(bytes),
+    get: async (sha256: string) => {
+      if (sha256 === gone) throw new ArchiveError("NOT_FOUND", "no such object", sha256);
+      if (sha256 === broken) throw new Error("EIO: i/o error");
+      return archive.get(sha256);
+    },
+  };
+
+  it("reads UNB 0031 from the file sent, and keeps the alert when in doubt", async () => {
+    files.set("asks", [await archive.put(interchange("IC000101", true))]);
+    files.set("silent", [await archive.put(interchange("IC000102", false))]);
+    files.set("csv", [await archive.put(new TextEncoder().encode("H;PO-0100;2030-10-15\n"))]);
+    const cut = interchange("IC000103", true).subarray(0, 90);
+    files.set("cut", [await archive.put(cut)]);
+    files.set("gone", [gone]);
+    files.set("broken", [broken]);
+    expect(await askedForAcknowledgement(client, store, "asks")).toBe(true);
+    expect(await askedForAcknowledgement(client, store, "silent")).toBe(false);
+    expect(await askedForAcknowledgement(client, store, "csv")).toBe(false);
+    // Cut after its UNB: what the partner received still asked.
+    expect(await askedForAcknowledgement(client, store, "cut")).toBe(true);
+    expect(await askedForAcknowledgement(client, store, "gone")).toBe(true);
+    expect(await askedForAcknowledgement(client, store, "no output")).toBe(true);
+    await expect(askedForAcknowledgement(client, store, "broken")).rejects.toThrow("EIO");
+  });
+
+  it("leaves out the delivered messages that asked for nothing, and reads each file once", async () => {
+    const asked = new Map<string, boolean>();
+    const failed = { ...delivered("failed"), state: "failed" as const };
+    const messages = [failed, ...["asks", "silent", "csv", "gone"].map(delivered)];
+    queries = 0;
+    const first = await waitedForAcknowledgement(client, store, messages, asked);
+    expect(first).toEqual({
+      messages: [failed, delivered("asks"), delivered("gone")],
+      unchecked: 0,
+    });
+    expect(queries).toBe(4);
+    const again = await waitedForAcknowledgement(client, store, messages, asked);
+    expect(again.messages.map((message) => message.id)).toEqual(["failed", "asks", "gone"]);
+    expect(queries).toBe(4);
+  });
+
+  it("stops reading when the archive fails, and leaves the messages for the next sweeps", async () => {
+    const asked = new Map<string, boolean>();
+    const messages = ["broken", "asks", "silent"].map(delivered);
+    const result = await waitedForAcknowledgement(client, store, messages, asked);
+    expect(result.messages).toEqual([]);
+    expect(result.unchecked).toBe(3);
+    expect(String(result.error)).toContain("EIO");
+    expect(asked.size).toBe(0);
+  });
+
+  it("reads a bounded number of files per sweep, and leaves the others for the next", async () => {
+    const many = Array.from({ length: ASKED_READS + 3 }, (_, i) => delivered(`m${i}`));
+    for (const message of many) files.set(message.id, files.get("silent") as string[]);
+    const asked = new Map<string, boolean>();
+    const first = await waitedForAcknowledgement(client, archive, many, asked);
+    expect(first).toEqual({ messages: [], unchecked: 3 });
+    const next = await waitedForAcknowledgement(client, archive, many, asked);
+    expect(next).toEqual({ messages: [], unchecked: 0 });
   });
 });
 
@@ -435,6 +538,100 @@ describe.skipIf(TEST_DATABASE_URL === "")("the alert sweep on PostgreSQL", () =>
     } finally {
       client.release();
     }
+  });
+
+  it("waits for the CONTRL of an outbound interchange that asked for one only (#572)", async () => {
+    // Delivered a day and a half ago; the delay of production is a day.
+    const sent = async (asks: boolean, reference: string): Promise<string> => {
+      const id = (
+        await owner.query(
+          "INSERT INTO api.messages (environment_id, direction, partner_id, received_at) VALUES ($1, 'outbound', $2, $3) RETURNING id",
+          [environment, partner, new Date(T0.getTime() - 40 * 3_600_000)],
+        )
+      ).rows[0].id as string;
+      let from = "received";
+      for (const to of ["parsed", "validated", "mapped", "delivered"]) {
+        await owner.query(
+          "SELECT api.try_transition($1, $2, $3, 'worker', NULL, NULL, NULL, NULL)",
+          [id, from, to],
+        );
+        from = to;
+      }
+      await owner.query("UPDATE api.transitions SET at = $2 WHERE message_id = $1", [
+        id,
+        new Date(T0.getTime() - 36 * 3_600_000),
+      ]);
+      const bytes = interchange(reference, asks);
+      const sha256 = await archive.put(bytes);
+      await owner.query(
+        "INSERT INTO api.archive_objects (sha256, size) VALUES (decode($1, 'hex'), $2) ON CONFLICT DO NOTHING",
+        [sha256, bytes.length],
+      );
+      const output = (
+        await owner.query(
+          "INSERT INTO api.outputs (message_id, version, mapping_version_ids) VALUES ($1, 1, '{}') RETURNING id",
+          [id],
+        )
+      ).rows[0].id;
+      await owner.query(
+        "INSERT INTO api.output_files (output_id, sha256, file_name) VALUES ($1, decode($2, 'hex'), $3)",
+        [output, sha256, `${reference}.edi`],
+      );
+      return id;
+    };
+    const asks = await sent(true, "IC000201");
+    const silent = await sent(false, "IC000202");
+    await sweep(T0);
+    // The incidents recorded, one key per channel: `<incident>:<channel>`.
+    const { rows } = await owner.query<{ key: string }>("SELECT key FROM worker.alert_sends");
+    const incidents = new Set(rows.map((row) => row.key.split(":")[0]));
+    const incident = (id: string) =>
+      incidentId("missing-acknowledgement", {
+        id,
+        environment: "production",
+        state: "delivered",
+        since: new Date(T0.getTime() - 36 * 3_600_000),
+      });
+    expect(incidents.has(incident(asks))).toBe(true);
+    expect(incidents.has(incident(silent))).toBe(false);
+  });
+
+  it("never lets alerts it cannot send hide a new incident, and says when a sweep is full (#605)", async () => {
+    // 101 messages failed an hour ago: two sweeps alert each on both channels.
+    const base = Date.now();
+    for (let i = 0; i < 101; i++) {
+      await message(new Date(base - 2 * 3_600_000), new Date(base - 3_600_000));
+    }
+    logs.length = 0;
+    await sweep(new Date(base));
+    expect(logs).toContainEqual(
+      expect.objectContaining({ level: "warn", waiting: expect.any(Number) }),
+    );
+    await sweep(new Date(base + 60_000));
+    // The webhook was down: each of its alerts failed until it was given up. The emails were sent.
+    const production = settings.get("production") as AlertSettings;
+    const hook = channelKey(
+      production.channels.find((channel) => channel.type === "webhook") as Channel,
+    );
+    await owner.query(
+      "UPDATE worker.alert_sends SET status = 'failed', attempts = 6 WHERE key LIKE '%:' || $1",
+      [hook],
+    );
+    // A new failure is alerted on both channels at the next sweep, whatever is behind it.
+    const failedAt = new Date(base + 90_000);
+    const fresh = await message(new Date(base + 80_000), failedAt);
+    await sweep(new Date(base + 120_000));
+    const id = incidentId("failed", {
+      id: fresh,
+      environment: "production",
+      state: "failed",
+      since: failedAt,
+    });
+    const { rows } = await owner.query<{ status: string }>(
+      "SELECT status FROM worker.alert_sends WHERE key LIKE $1 || ':%'",
+      [id],
+    );
+    expect(rows.map((row) => row.status)).toEqual(["sent", "sent"]);
   });
 
   it("gives every alert the delivery id that the connectors' result names", () => {

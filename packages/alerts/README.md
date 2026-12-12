@@ -11,7 +11,7 @@ senders. It does no I/O of its own: email and webhooks are sent by the connector
 | --- | --- | --- |
 | `failed` | The message is in `failed` | `failed: true` |
 | `stuck` | The message has stayed in `received`, `parsed`, `validated` or `mapped` for `stuckAfterMinutes` | `stuckAfterMinutes`, or `null` for never |
-| `missing-acknowledgement` | The message has been `delivered` for `acknowledgementWithinMinutes` and no CONTRL or MDN moved it to `acknowledged`; the worker gives this rule outbound messages only (an inbound one goes to the ERP, which sends none) | `acknowledgementWithinMinutes`, or `null` for never |
+| `missing-acknowledgement` | The message has been `delivered` for `acknowledgementWithinMinutes` and no CONTRL or MDN moved it to `acknowledged`; the worker gives this rule outbound messages only (an inbound one goes to the ERP, which sends none), and leaves out a message whose interchange asked its partner for no CONTRL (UNB 0031 not `1`: `acknowledgementRequest` of the flow's envelope), read from the file it sent (#572) | `acknowledgementWithinMinutes`, or `null` for never |
 
 The connectors also report problems of an **endpoint**, which has no message and no state (#329):
 they build the incident with `endpointIncident(kind, endpoint)` and hand it to `sendAlerts`.
@@ -98,8 +98,9 @@ speak SMTP.
 
 ## Open questions
 
-- Settings are per environment. Partners that never acknowledge would need
-  `acknowledgementWithinMinutes` per partner or per flow.
+- Settings are per environment. A partner that is asked for a CONTRL and never sends one would
+  need `acknowledgementWithinMinutes` per partner or per flow; a partner that is not asked raises
+  nothing (#572).
 - A digest (one email for many incidents at once) would help on a bad day; today each incident is
   one email.
 - Where the settings live: the worker reads them from `alerts/alerts.json` of the configuration
