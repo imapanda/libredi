@@ -485,7 +485,7 @@ func TestEndpointEnvsAreTheVariablesOfTheEndpoints(t *testing.T) {
 	}
 }
 
-const storedSFTP = `{"name":"acme","id":"12","kind":"sftp","push":{"dir":"/in"},
+const storedSFTP = `{"name":"acme","id":"12","kind":"sftp","environment":"test","push":{"dir":"/in"},
 	"sftp":{"host":"h.example","user":"u","password":{"stored":"password"},"hostKeyFingerprint":"SHA256:x"}}`
 
 func loadConfig(t *testing.T, body string) (*Config, error) {
@@ -659,14 +659,14 @@ func TestAMailboxWithoutAuthServIDIsDisabledAlone(t *testing.T) {
 		t.Fatalf("one mailbox stopped the service: %v", err)
 	}
 	defer svc.Close()
-	if len(svc.pollers) != 0 || svc.senders["erp-out"] == nil {
+	if len(svc.pollers) != 0 || svc.senders[senderKey("test", "erp-out")] == nil {
 		t.Fatalf("%d pollers, senders %v: want the mailbox off and the folder on", len(svc.pollers), svc.senders)
 	}
 	if !strings.Contains(logs.String(), `"errorCode":"SENDER_CHECK_NOT_CONFIGURED"`) ||
 		!strings.Contains(logs.String(), `"endpoint":"old-mailbox"`) {
 		t.Fatalf("no error in the log: %s", logs.String())
 	}
-	if !strings.Contains(registry.Render(), `libredi_connector_endpoint_disabled{endpoint="old-mailbox"} 1`) {
+	if !strings.Contains(registry.Render(), `libredi_connector_endpoint_disabled{endpoint="old-mailbox",environment="test"} 1`) {
 		t.Fatalf("no gauge: %s", registry.Render())
 	}
 }

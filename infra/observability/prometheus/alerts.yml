@@ -76,12 +76,12 @@ groups:
       # An endpoint the connectors left off at start because its configuration cannot be used,
       # such as a mailbox without authServId: the others run, this one moves no file.
       - alert: LibrediEndpointDisabled
-        expr: max by (endpoint) (libredi_connector_endpoint_disabled) > 0
+        expr: max by (endpoint, environment) (libredi_connector_endpoint_disabled) > 0
         for: 0m
         labels:
           severity: critical
         annotations:
-          summary: "The endpoint {{ $labels.endpoint }} is disabled"
+          summary: "The endpoint {{ $labels.endpoint }} of {{ $labels.environment }} is disabled"
           description: "The connectors' log says why (endpoint disabled): fix connectors.json and restart them."
 
   # Storage and backups, from the files that scripts/check-storage.sh, backup.sh and
