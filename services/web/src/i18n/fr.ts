@@ -365,7 +365,7 @@ export const fr: Messages = {
   "alerts.consoleUrl": "Adresse de la console, vers laquelle pointent les alertes",
   "alerts.channels": "Où partent les alertes",
   "alerts.endpointHint":
-    "Chaque canal nomme le point d’échange sortant des connecteurs qui l’envoie\u00A0: un point d’échange smtp pour un e-mail, un point d’échange webhook pour un webhook. Le point d’échange porte le serveur, ses identifiants et le secret de signature du webhook.",
+    "Chaque canal nomme le point d’échange sortant des connecteurs qui l’envoie\u00A0: un point d’échange smtp pour un e-mail, un point d’échange webhook pour un webhook. Le point d’échange porte le serveur, ses identifiants et le secret de signature du webhook. Son nom\u00A0: lettres minuscules, chiffres, points, tirets et soulignés.",
   "alerts.noChannel":
     "Aucun canal\u00A0: enregistrées ainsi, les alertes ne partent nulle part dans cet environnement.",
   "alerts.email": "Canal e-mail {number}",
@@ -383,7 +383,9 @@ export const fr: Messages = {
   "alerts.testHint":
     "L’alerte de test part vers les canaux enregistrés, au prochain balayage du worker\u00A0: enregistrez d’abord vos modifications.",
   "alerts.testSent":
-    "Une alerte de test est demandée pour {channels} canaux\u00A0: le worker l’envoie dans la minute.",
+    "Alerte de test demandée (canaux\u00A0: {channels})\u00A0: le worker l’envoie dans la minute.",
+  "alerts.testNeedsSaved":
+    "Une alerte de test part vers les canaux enregistrés ici\u00A0: enregistrez d’abord des réglages avec un canal.",
   "alerts.testError": "L’alerte de test n’a pas pu être demandée.",
   "alerts.waiting.title": "Ce qui attend quelqu’un",
   "alerts.waiting.hint":

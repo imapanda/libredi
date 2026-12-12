@@ -661,11 +661,11 @@ describe("alerts", () => {
     await user.type(endpoints[1] as HTMLElement, "alerts-hook");
     await user.click(within(form).getByRole("button", { name: "Save" }));
 
-    expect(
-      await screen.findByText(
-        "The alert settings are saved: the worker uses them from its next sweep.",
-      ),
-    ).toBeTruthy();
+    const notice = await screen.findByText(
+      "The alert settings are saved: the worker uses them from its next sweep.",
+    );
+    // The form starts over with what was saved; the focus goes to the notice.
+    await waitFor(() => expect(document.activeElement).toBe(notice));
     expect(api.config.alertUpdates).toEqual([
       {
         failed: false,
@@ -690,16 +690,22 @@ describe("alerts", () => {
     await user.click(screen.getByRole("button", { name: "Send a test alert" }));
     expect(
       await screen.findByText(
-        "A test alert is asked for 2 channels: the worker sends it within a minute.",
+        "Test alert asked (channels: 2): the worker sends it within a minute.",
       ),
     ).toBeTruthy();
     expect(api.config.alertTests).toEqual(["production"]);
+
+    // The notice belongs to its environment.
+    await user.selectOptions(screen.getByLabelText("Environment"), "test");
+    await user.selectOptions(screen.getByLabelText("Environment"), "production");
+    await screen.findByRole("form", { name: "Change the settings of this environment" });
+    expect(screen.queryByText(/^The alert settings are saved/)).toBeNull();
   });
 
-  it("offers no form to a viewer", async () => {
+  it.each(["viewer", "operator"] as const)("offers no form to a %s", async (role) => {
     const api = fakeApi();
     renderApp(api, "/alerts");
-    await signIn(api.add("reader", "viewer"));
+    await signIn(api.add("someone", role));
     await screen.findByText(/^No settings were saved through the API for this environment/);
     expect(screen.queryByRole("checkbox")).toBeNull();
     expect(screen.queryByRole("button", { name: "Save" })).toBeNull();

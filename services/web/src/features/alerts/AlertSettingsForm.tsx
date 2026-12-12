@@ -260,9 +260,7 @@ export function AlertSettingsForm({
       <div aria-live="polite">
         {save.isError && <ProblemMessage error={save.error} message="alerts.saveError" />}
         {test.isError && <ProblemMessage error={test.error} message="alerts.testError" />}
-        {test.isSuccess && (
-          <p role="status">{t("alerts.testSent", { channels: String(test.data.channels) })}</p>
-        )}
+        {test.isSuccess && <p>{t("alerts.testSent", { channels: String(test.data.channels) })}</p>}
       </div>
       <div className="row">
         <button type="submit" disabled={save.isPending}>
@@ -271,12 +269,15 @@ export function AlertSettingsForm({
         <button
           type="button"
           disabled={test.isPending || savedChannels === 0}
+          aria-describedby={`${id}-test`}
           onClick={() => test.mutate()}
         >
           {t("alerts.test")}
         </button>
       </div>
-      <p className="hint">{t("alerts.testHint")}</p>
+      <p className="hint" id={`${id}-test`}>
+        {t(savedChannels === 0 ? "alerts.testNeedsSaved" : "alerts.testHint")}
+      </p>
     </form>
   );
 }

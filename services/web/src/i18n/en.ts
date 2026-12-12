@@ -354,7 +354,7 @@ export const en = {
   "alerts.consoleUrl": "Address of the console, which alerts link to",
   "alerts.channels": "Where alerts go",
   "alerts.endpointHint":
-    "Each channel names the outbound endpoint of the connectors that sends it: an smtp endpoint for an email, a webhook endpoint for a webhook. The endpoint holds the server, its credentials and the webhook's signing secret.",
+    "Each channel names the outbound endpoint of the connectors that sends it: an smtp endpoint for an email, a webhook endpoint for a webhook. The endpoint holds the server, its credentials and the webhook's signing secret. Its name: lowercase letters, digits, dots, dashes and underscores.",
   "alerts.noChannel": "No channel: saved like this, alerts go nowhere in this environment.",
   "alerts.email": "Email channel {number}",
   "alerts.webhook": "Webhook channel {number}",
@@ -370,7 +370,9 @@ export const en = {
   "alerts.testHint":
     "The test alert goes to the saved channels, at the worker's next sweep: save your changes first.",
   "alerts.testSent":
-    "A test alert is asked for {channels} channels: the worker sends it within a minute.",
+    "Test alert asked (channels: {channels}): the worker sends it within a minute.",
+  "alerts.testNeedsSaved":
+    "A test alert goes to the channels saved here: save settings with a channel first.",
   "alerts.testError": "The test alert could not be asked.",
   "alerts.waiting.title": "What waits for a person",
   "alerts.waiting.hint":

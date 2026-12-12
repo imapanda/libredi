@@ -39,7 +39,7 @@ export function AlertsPage() {
           <li>{t("alerts.where.apply")}</li>
         </ul>
         <p className="hint">{t("alerts.where.notHere")}</p>
-        <SavedSettings environment={environment} />
+        <SavedSettings key={environment} environment={environment} />
         <p>
           {/* A new tab: a token kept only in memory would be lost by leaving the console. */}
           <a href={ALERTS_GUIDE} rel="noreferrer noopener" target="_blank">

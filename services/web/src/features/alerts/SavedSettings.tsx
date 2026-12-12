@@ -1,6 +1,6 @@
 import type { Components } from "@libredi/contracts/api";
 import { useQuery } from "@tanstack/react-query";
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { EnvironmentKey } from "../../EnvironmentSelect.tsx";
 import { useI18n } from "../../i18n/i18n.tsx";
 import { ProblemMessage } from "../../ProblemMessage.tsx";
@@ -18,9 +18,19 @@ type Settings = Components["schemas"]["AlertSettingsView"];
 export function SavedSettings({ environment }: { environment: EnvironmentKey }) {
   const { t, language } = useI18n();
   const { api } = useSession();
-  const admin = roleAllows(useMe().role, "admin");
+  const me = useMe();
+  // The api's rule: an administrator, of production for production.
+  const canEdit =
+    roleAllows(me.role, "admin") &&
+    (environment !== "production" || me.environments.includes("production"));
   const id = useId();
-  const [saved, setSaved] = useState<EnvironmentKey | undefined>(undefined);
+  // The page gives this component a key per environment: a notice never outlives its environment.
+  const [saved, setSaved] = useState(false);
+  const notice = useRef<HTMLParagraphElement>(null);
+  // Saving starts the form over, and the focused button with it: the focus goes to the notice.
+  useEffect(() => {
+    if (saved) notice.current?.focus();
+  }, [saved]);
   const settings = useQuery({
     queryKey: ["alert-settings", environment],
     queryFn: () => api.getAlertSettings({ params: { environment } }),
@@ -39,17 +49,21 @@ export function SavedSettings({ environment }: { environment: EnvironmentKey }) 
       ) : (
         <Saved settings={settings.data} savedAt={dates.format(new Date(settings.data.savedAt))} />
       )}
-      {admin && settings.data !== undefined && (
+      {canEdit && settings.data !== undefined && (
         // A new key when the environment or the saved settings change: the form starts over.
         <AlertSettingsForm
           key={`${environment}-${settings.data.savedAt ?? "none"}`}
           environment={environment}
           settings={settings.data}
-          onSaved={(done) => setSaved(done ? environment : undefined)}
+          onSaved={setSaved}
         />
       )}
       <div aria-live="polite">
-        {saved === environment && <p role="status">{t("alerts.saved")}</p>}
+        {saved && (
+          <p ref={notice} tabIndex={-1}>
+            {t("alerts.saved")}
+          </p>
+        )}
       </div>
     </section>
   );
