@@ -7,6 +7,12 @@ global:
 rule_files:
   - alerts.yml
 
+# Alertmanager of compose.monitoring.yaml (docs/monitoring.md), which sends what fires.
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
+
 scrape_configs:
   - job_name: libredi
     dns_sd_configs:
@@ -18,9 +24,10 @@ scrape_configs:
       - source_labels: [__meta_dns_name]
         target_label: service
 
-  # node_exporter on the machine, with its textfile collector reading the folder that
-  # scripts/check-storage.sh, backup.sh and verify-backup.sh write to (--metrics): the alerts on
-  # storage and backups of alerts.yml. Point the target at where node_exporter listens.
+  # node_exporter of compose.monitoring.yaml, with its textfile collector reading the folder that
+  # scripts/check-storage.sh, check-postgres.sh, backup.sh and verify-backup.sh write to
+  # (--metrics): the alerts on storage, PostgreSQL and backups of alerts.yml. Outside that file,
+  # point the target at where your node_exporter listens.
   - job_name: libredi-host
     static_configs:
-      - targets: ["host.docker.internal:9100"]
+      - targets: ["node-exporter:9100"]

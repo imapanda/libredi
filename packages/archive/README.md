@@ -102,8 +102,10 @@ It has not run against an AWS account: no credentials in the tests.
 ## Retention
 
 Files are kept until a [retention policy](../../contracts/retention/README.md) lets them go.
-The database knows which message refers to which file; the job gives those records to
-`planRetention`, reads the report, then applies the plan.
+The database knows which message refers to which file: the worker's retention sweep
+([#456](../../services/worker/README.md#retention-456)) decides in the database which messages are
+past their retention, and removes with `applyRetention` the files that no message refers to any
+more. `planRetention` is for a plan of records read elsewhere.
 
 ```ts
 import { applyRetention, formatRetentionPlan, loadRetentionPolicy, planRetention } from "@libredi/archive";
