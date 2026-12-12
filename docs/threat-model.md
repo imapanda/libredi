@@ -116,6 +116,9 @@ On `main`:
   a message of another environment 404; promotion needs production. Partners belong to one
   environment, and endpoints and flows refer only to partners of theirs. A replay is a new message
   linked to the original (#370): an operator replays in test, an admin of production there.
+- **The sender of an inbound interchange** (#485): before anything else reads a file, the sender of
+  each of its interchanges must be one of the identifiers of the partner the file came through;
+  otherwise the message fails with `SENDER_NOT_PARTNER`, refused before any translation.
 - **The database** (#237, #327, #379, #380, #430): tokens, configuration and messages on
   PostgreSQL; one schema and one group role per service (the worker cannot read the api's tables,
   the api cannot change a message's state); each service logs in with its own role, created by the
@@ -207,14 +210,12 @@ In review (open pull requests, 12 December 2026):
 | #460, #484 | **The audit log complete and durable**: every write route declares its entry, a test fails otherwise; API tokens rotated without downtime; the log in the database, shared by the replicas and append-only for the api (#468) |
 | #497 | **The connection test uses only the secrets of its own endpoint**: a variable, file or drop folder an endpoint uses serves only a test of that endpoint, at its own destination; the service's own secrets never |
 | #459 | **Test and production apart in the connectors** (#437): each endpoint has an environment; a delivery goes only through an endpoint of its job's environment, and a received file is recorded in its endpoint's |
-| #485 | **The sender checked**: an inbound interchange must come from an identifier of the partner of its endpoint |
 | #480, #490 | **What a partner can send is limited** (#398) at the intake, whatever the transport; SFTP uploads streamed to the archive, polled files limited in size |
 | #487 | **The SFTP gateway safe to publish**: keys only, SFTPGo's defender on, connections capped |
 | #489 | **Mailbox intake checks the sender by default**: a DKIM or DMARC pass is required unless turned off |
 | #473 | **Jobs validated on read** (#401) by the connectors: a job that breaks its schema is dead-lettered at once |
 | #491 | **The MCP traffic limited per client and per token** by the api, after authentication |
-| #450 | **The SFTP isolation proved** (#399): a partner's account cannot reach another partner's folder, links included |
-| #458, #496 | **What is kept and for how long**: container logs capped; the retention policy run every hour, a dry run until it is turned on (#456) |
+| #496 | **The retention policy run every hour** (#456), a dry run until it is turned on |
 | #467, #498 | **Backups and alerts checked**: a restore takes only the files the signed checksums list; a dead man's switch for the alerts |
 
 ## Threats by service
@@ -248,7 +249,7 @@ gap with the issue that tracks it. A row without a gap has none known today.
 | D | Huge or endless uploads, too many connections, a file that fails on every poll | Container limits (#306) | Size, rate and quotas per partner (#398); quarantine of poison files (#275) |
 | E | `connectors` reaches an address chosen by a user or a partner (SSRF): a webhook, a remote server, the connection test, the URL an AS2 message names for its MDN | Every outbound connection checked after resolution, internal ranges refused unless allowed, no redirects (#358); AS2 MDNs only to the configured URL (#342, ADR 13) | |
 | T, I | A test delivery reaches a production partner, or a production file is recorded in test: the connectors route by endpoint name | Flows, partners and tokens of an environment never name another's (#361, #389) | Endpoints with an environment in the connectors (#437, in review: #459) |
-| S, T | Another partner's interchange comes in through a partner's endpoint | The file is the endpoint's partner's (#326, #331) | The sender of each interchange checked against the partner's identifiers (in review: #485) |
+| S, T | Another partner's interchange comes in through a partner's endpoint | The file is the endpoint's partner's (#326, #331); before anything else reads an inbound file, the sender (UNB identification and qualifier) of each of its interchanges must be one of that partner's identifiers, or the message fails with `SENDER_NOT_PARTNER` (#485) | |
 
 ### `api`
 
@@ -341,7 +342,7 @@ the hosted offer.
 | P2 | **Decide what an error may quote of a document**, and whether logs are customer data (#400) | Done ([ADR 14](adr/0014-what-errors-logs-and-alerts-quote.md)) |
 | P2 | **Quarantine poison files** (#275) and limit what a partner can send (#398) | Open |
 | P2 | **Workers in processes** for the mappings | Done (#247, #381) |
-| P2 | **Keep test and production apart in the connectors** (#437) and **check each interchange's sender** | In review (#459, #485) |
+| P2 | **Keep test and production apart in the connectors** (#437) and **check each interchange's sender** | Sender checked (#485); the connectors' environments in review (#459) |
 | P2 | **Neutralise formulas in CSV cells** written for the ERP | Done (#352) |
 | P2 | **Prove the SFTP isolation** between partners (#399) and **validate jobs on read** (#401) | SFTP isolation proved (#399); jobs open |
 | P3 | **Container limits and readiness**: limits are in place (#306); a readiness that stops routing to a replica that is full is not | Half done |
