@@ -10,6 +10,7 @@ import { parse } from "yaml";
  */
 
 interface Service {
+  logging?: { driver?: string; options?: Record<string, string> };
   mem_limit?: string;
   memswap_limit?: string;
   cpus?: number;
@@ -62,6 +63,16 @@ describe("compose.yaml gives every container a limit", () => {
         ).toBeGreaterThanOrEqual(times * budget);
       }
     }
+  });
+
+  // Logs are customer data (ADR 14): each container's are rotated, a bounded size kept.
+  it.each(services)("%s rotates its logs, keeping at most about 100 MB", (_name, service) => {
+    expect(service.logging?.driver).toBe("json-file");
+    const size = mebibytes(service.logging?.options?.["max-size"]);
+    const files = Number(service.logging?.options?.["max-file"]);
+    expect(size).toBeGreaterThan(0);
+    expect(files).toBeGreaterThan(0);
+    expect(size * files).toBeLessThanOrEqual(100);
   });
 
   it("gives no service but PostgreSQL more than 1 GiB: a limit that high is no limit", () => {

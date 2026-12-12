@@ -70,6 +70,10 @@ func TestLoadReportsMistakes(t *testing.T) {
 		"gateway without intake": `{"archiveDir":"/a","endpoints":[],"sftpGateway":{"username":"sftpgo","password":{"env":"P"}}}`,
 		"gateway without user":   `{"archiveDir":"/a","intake":{"url":"http://api","environment":"test","token":{"env":"T"}},"endpoints":[],"sftpGateway":{"password":{"env":"P"}}}`,
 		"gateway without secret": `{"archiveDir":"/a","intake":{"url":"http://api","environment":"test","token":{"env":"T"}},"endpoints":[],"sftpGateway":{"username":"sftpgo"}}`,
+		"sweep without url":      `{"archiveDir":"/a","intake":{"url":"http://api","environment":"test","token":{"env":"T"}},"endpoints":[],"sftpGateway":{"username":"sftpgo","password":{"env":"P"},"sweep":{"apiKey":{"env":"K"}}}}`,
+		"sweep without key":      `{"archiveDir":"/a","intake":{"url":"http://api","environment":"test","token":{"env":"T"}},"endpoints":[],"sftpGateway":{"username":"sftpgo","password":{"env":"P"},"sweep":{"url":"http://sftp-gateway:8080"}}}`,
+		"sweep too early":        `{"archiveDir":"/a","intake":{"url":"http://api","environment":"test","token":{"env":"T"}},"endpoints":[],"sftpGateway":{"username":"sftpgo","password":{"env":"P"},"sweep":{"url":"http://sftp-gateway:8080","apiKey":{"env":"K"},"after":"1s"}}}`,
+		"sweep user with a dot":  `{"archiveDir":"/a","intake":{"url":"http://api","environment":"test","token":{"env":"T"}},"endpoints":[],"sftpGateway":{"username":"sftpgo","password":{"env":"P"},"partners":{"acme.fr":"1"},"sweep":{"url":"http://sftp-gateway:8080","apiKey":{"env":"K"}}}}`,
 	}
 	for name, body := range cases {
 		path := filepath.Join(t.TempDir(), "c.json")
@@ -473,5 +477,152 @@ func TestEndpointEnvsAreTheVariablesOfTheEndpoints(t *testing.T) {
 	}
 	if !slices.Contains(envs, "LIBREDI_ERP_WEBHOOK_SECRET") {
 		t.Errorf("the webhook's secret is missing: %v", envs)
+	}
+}
+
+const storedSFTP = `{"name":"acme","id":"12","kind":"sftp","push":{"dir":"/in"},
+	"sftp":{"host":"h.example","user":"u","password":{"stored":"password"},"hostKeyFingerprint":"SHA256:x"}}`
+
+func loadConfig(t *testing.T, body string) (*Config, error) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "c.json")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return Load(path)
+}
+
+func TestStoredSecretsInTheConfiguration(t *testing.T) {
+	db := `"database":{"env":"DB"},`
+	ok, err := loadConfig(t, `{`+db+`"archiveDir":"/a","endpoints":[`+storedSFTP+`]}`)
+	if err != nil || !ok.HasStoredSecrets() || ok.Endpoints[0].ID != "12" {
+		t.Fatalf("a valid configuration: %v", err)
+	}
+	if got := ok.EndpointEnvs(); len(got) != 0 {
+		t.Errorf("EndpointEnvs = %v: a stored secret names no variable", got)
+	}
+	for name, body := range map[string]string{
+		"no id":           `{` + db + `"archiveDir":"/a","endpoints":[` + strings.Replace(storedSFTP, `"id":"12",`, "", 1) + `]}`,
+		"no database":     `{"archiveDir":"/a","endpoints":[` + storedSFTP + `]}`,
+		"id with a zero":  `{` + db + `"archiveDir":"/a","endpoints":[` + strings.Replace(storedSFTP, `"12"`, `"012"`, 1) + `]}`,
+		"id not digits":   `{` + db + `"archiveDir":"/a","endpoints":[` + strings.Replace(storedSFTP, `"12"`, `"a1"`, 1) + `]}`,
+		"same id twice":   `{` + db + `"archiveDir":"/a","endpoints":[` + storedSFTP + `,` + strings.Replace(storedSFTP, `"acme"`, `"other"`, 1) + `]}`,
+		"bad field":       `{` + db + `"archiveDir":"/a","endpoints":[` + strings.Replace(storedSFTP, `"password"}`, `"Pass word"}`, 1) + `]}`,
+		"two sources":     `{` + db + `"archiveDir":"/a","endpoints":[` + strings.Replace(storedSFTP, `{"stored":"password"}`, `{"stored":"password","env":"P"}`, 1) + `]}`,
+		"stored database": `{"database":{"stored":"url"},"archiveDir":"/a","endpoints":[]}`,
+		"stored token":    `{` + db + `"archiveDir":"/a","intake":{"url":"http://api","environment":"test","token":{"stored":"token"}},"endpoints":[]}`,
+		"stored gateway":  `{` + db + `"archiveDir":"/a","intake":{"url":"http://api","environment":"test","token":{"env":"T"}},"endpoints":[],"sftpGateway":{"username":"u","password":{"stored":"password"}}}`,
+	} {
+		if _, err := loadConfig(t, body); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	// Every problem is reported at once.
+	_, err = loadConfig(t, `{"archiveDir":"/a","endpoints":[`+strings.Replace(storedSFTP, `"id":"12",`, "", 1)+`]}`)
+	if err == nil || !strings.Contains(err.Error(), "need the endpoint's id") || !strings.Contains(err.Error(), "need database") {
+		t.Errorf("%v", err)
+	}
+}
+
+type fakeOpener struct {
+	values map[string]string
+	calls  []string
+}
+
+func (f *fakeOpener) Open(_ context.Context, endpointID, field string) ([]byte, error) {
+	f.calls = append(f.calls, endpointID+"/"+field)
+	v, ok := f.values[endpointID+"/"+field]
+	if !ok {
+		return nil, &codedError{"NOT_STORED", "no secret is stored for field " + field}
+	}
+	return []byte(v), nil
+}
+
+type codedError struct{ code, msg string }
+
+func (e *codedError) Error() string     { return e.msg }
+func (e *codedError) ErrorCode() string { return e.code }
+
+func TestServiceOpensTheStoredSecretsAtStartUp(t *testing.T) {
+	cfg, err := loadConfig(t, `{"database":{"env":"DB"},"archiveDir":"`+t.TempDir()+`","endpoints":[`+storedSFTP+`]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := func(k string) string { return map[string]string{"DB": "postgres://u@127.0.0.1:1/x"}[k] }
+	log := slog.New(slog.DiscardHandler)
+
+	opener := &fakeOpener{values: map[string]string{"12/password": "stored-pw"}}
+	svc, err := New(t.Context(), cfg, env, log, Options{Secrets: opener})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.Close()
+	if !slices.Equal(opener.calls, []string{"12/password"}) {
+		t.Errorf("calls = %v", opener.calls)
+	}
+
+	for name, o := range map[string]Options{
+		"a field not stored": {Secrets: &fakeOpener{}},
+		"no store":           {},
+	} {
+		svc, err := New(t.Context(), cfg, env, log, o)
+		if err == nil {
+			svc.Close()
+			t.Fatalf("%s: started", name)
+		}
+		if !strings.Contains(err.Error(), `endpoint "acme"`) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	_, err = New(t.Context(), cfg, env, log, Options{Secrets: &fakeOpener{}})
+	if !strings.Contains(err.Error(), `"password"`) || !strings.Contains(err.Error(), "NOT_STORED") {
+		t.Errorf("the error names neither the field nor the code: %v", err)
+	}
+}
+
+func TestNewSecretStore(t *testing.T) {
+	key := "k1:" + "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA="
+	stored, _ := loadConfig(t, `{"database":{"env":"DB"},"archiveDir":"/a","endpoints":[`+storedSFTP+`]}`)
+	plain, _ := loadConfig(t, `{"database":{"env":"DB"},"archiveDir":"/a","endpoints":[]}`)
+	noDB, _ := loadConfig(t, `{"archiveDir":"/a","endpoints":[]}`)
+	env := func(keys string) func(string) string {
+		return func(k string) string {
+			return map[string]string{"DB": "postgres://u@127.0.0.1:1/x", "LIBREDI_MASTER_KEYS": keys}[k]
+		}
+	}
+	// No keyring, nothing stored: no store, and no error.
+	if s, closer, err := NewSecretStore(t.Context(), plain, env("")); s != nil || err != nil {
+		t.Errorf("plain: %v, %v", s, err)
+	} else {
+		closer()
+	}
+	if s, _, err := NewSecretStore(t.Context(), noDB, env(key)); s != nil || err != nil {
+		t.Errorf("no database: %v, %v", s, err)
+	}
+	// Stored secrets without a keyring, or with a bad one: refused, without the value.
+	for _, keys := range []string{"", "k1:short"} {
+		_, _, err := NewSecretStore(t.Context(), stored, env(keys))
+		if err == nil || strings.Contains(err.Error(), "short") && !strings.Contains(err.Error(), "k1 is not 32 bytes") {
+			t.Errorf("%q: %v", keys, err)
+		}
+	}
+	if _, _, err := NewSecretStore(t.Context(), plain, env("k1:short")); err == nil {
+		t.Error("a bad keyring was ignored")
+	}
+	s, closer, err := NewSecretStore(t.Context(), stored, env(key))
+	if err != nil || s == nil || s.Keyring.Current() != "k1" {
+		t.Fatalf("store: %v, %v", s, err)
+	}
+	closer()
+}
+
+// The configuration of the E2E (e2e/connectors.json), with the sweeper of #421, is valid.
+func TestTheE2EConfigurationIsValid(t *testing.T) {
+	cfg, err := Load(filepath.Join("..", "..", "..", "..", "e2e", "connectors.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g := cfg.SFTPGateway; g == nil || g.Sweep == nil || !slices.Equal(sweepUsers(g), []string{"retail"}) {
+		t.Fatalf("sftpGateway %+v: want a sweep of the user retail", cfg.SFTPGateway)
 	}
 }

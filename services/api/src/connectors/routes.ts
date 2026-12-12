@@ -63,6 +63,7 @@ export function registerEndpointTestRoutes(
         });
       try {
         const result = await tester.test({
+          endpointId: endpoint.id,
           kind: endpoint.kind,
           settings: endpoint.settings,
           write,
@@ -81,6 +82,7 @@ export function registerEndpointTestRoutes(
         return result;
       } catch (error) {
         if (error instanceof EndpointTestUnavailable || error instanceof EndpointTestRefused) {
+          // Fixed texts of the api (endpoint-test.ts), never a connector's answer: safe in a log.
           request.log.warn(
             { endpointId: endpoint.id, reason: error.message },
             "endpoint not tested",
