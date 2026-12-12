@@ -66,19 +66,6 @@ export interface MappingPool {
   compiledMappings(): Promise<number[]>;
 }
 
-/** JSON with the keys of every object sorted: equal mappings give the same text. */
-export function canonicalJson(value: unknown): string {
-  return JSON.stringify(value, (_key, item: unknown) =>
-    item !== null && typeof item === "object" && !Array.isArray(item)
-      ? Object.fromEntries(
-          Object.entries(item as Record<string, unknown>).sort(([a], [b]) =>
-            a < b ? -1 : a > b ? 1 : 0,
-          ),
-        )
-      : item,
-  );
-}
-
 interface Pending {
   readonly job: Job;
   readonly resolve: (output: Record<string, unknown>) => void;
@@ -432,7 +419,9 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
       }
       let known = sources.get(mapping);
       if (known === undefined) {
-        const source = canonicalJson(mapping);
+        // As written: the order of the fields is the order of the output (#533), so two orders
+        // are two mappings, compiled and cached apart.
+        const source = JSON.stringify(mapping);
         known = { key: createHash("sha256").update(source).digest("hex"), source };
         sources.set(mapping, known);
       }
