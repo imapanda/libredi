@@ -134,7 +134,7 @@ function layout() {
   chmodSync(join(install, "scripts/check-stack.sh"), 0o755);
   writeFileSync(
     join(install, ".env"),
-    "LIBREDI_DOMAIN=edi.pilot.invalid\nLIBREDI_MASTER_KEYS=2030-10:c2VjcmV0LW9mLXRoZS10ZXN0\nLIBREDI_RETENTION_APPLY=off\n",
+    "LIBREDI_DOMAIN=edi.pilot.invalid\nLIBREDI_SEAL_PUBLIC_KEY=cHVibGlj\nLIBREDI_SEAL_PRIVATE_KEYS=2030-10:c2VjcmV0LW9mLXRoZS10ZXN0\nLIBREDI_RETENTION_APPLY=off\n",
   );
   chmodSync(join(install, ".env"), 0o600);
   writeFileSync(
@@ -209,7 +209,9 @@ describe("scripts/check-go-live.sh", () => {
     expect(run.out).toContain(
       "ok       no service but HTTPS and the SFTP gateway is published on every address",
     );
-    expect(run.out).toContain("ok       LIBREDI_MASTER_KEYS is set in .env");
+    expect(run.out).toContain(
+      "ok       the sealing key pair of the endpoints' secrets is set in .env",
+    );
     expect(run.out).toContain("ok       .env is readable by its owner only");
     expect(run.out).toContain(
       "ok       the newest backup, libredi-2030-10-14, is encrypted to 2 public keys and signed",
@@ -230,7 +232,7 @@ describe("scripts/check-go-live.sh", () => {
       "LIBREDI_RETENTION_APPLY=off in .env (docs/operations.md#what-is-kept-and-for-how-long)",
     ]);
     expect(run.out).toContain("To confirm by hand");
-    expect(run.out).toContain("[ ] a copy of LIBREDI_MASTER_KEYS (.env), kept apart");
+    expect(run.out).toContain("[ ] a copy of LIBREDI_SEAL_PRIVATE_KEYS (.env), kept apart");
     expect(run.out).toContain(
       "ok       the sweeper sends again what a failed hook left in in/, for 2 users",
     );
@@ -265,8 +267,8 @@ describe("scripts/check-go-live.sh", () => {
       "https://edi.pilot.invalid/api/healthz: curl: (60) SSL certificate problem:[2J self-signed certificate",
       "http://edi.pilot.invalid answers 200, not a redirect to HTTPS: port 80 open, for Let's Encrypt too",
       "api is published on port 8080 of every address: Docker passes the host's firewall; bind it to 127.0.0.1 (docs/operations.md#before-exposing-the-stack)",
-      "no key for the endpoints' secrets in .env: scripts/init-env.sh adds it (docs/operations.md)",
-      ".env, which holds the passwords and the master keys, is readable by others (mode 644): chmod 600 .env",
+      "no sealing key pair of the endpoints' secrets in .env: scripts/init-env.sh adds it (docs/operations.md#the-sealing-keys-of-the-secrets)",
+      ".env, which holds the passwords and the sealing keys, is readable by others (mode 644): chmod 600 .env",
       `${backups}/libredi.key holds an age private key, which opens every backup: move it off this machine (docs/backup.md#the-keys)`,
       `${install}/libredi-backup.key holds an age private key, which opens every backup: move it off this machine (docs/backup.md#the-keys)`,
       "the newest backup, libredi-2030-10-15, is not encrypted to a public key: give backup.sh --recipients (docs/backup.md#the-keys)",
@@ -306,7 +308,10 @@ describe("scripts/check-go-live.sh", () => {
   });
 
   it("asks to check a front of your own when .env names no domain, and says what is not scheduled", () => {
-    writeFileSync(join(install, ".env"), "LIBREDI_MASTER_KEYS=2030-10:a2V5\n");
+    writeFileSync(
+      join(install, ".env"),
+      "LIBREDI_SEAL_PUBLIC_KEY=cHVi\nLIBREDI_SEAL_PRIVATE_KEYS=2030-10:a2V5\n",
+    );
     rmSync(join(install, "data/metrics/libredi_backup_verify.prom"));
     const run = check({ STUB_CRONTAB: "# nothing" }, []);
     expect(problems(run.out)).toEqual([]);
@@ -380,9 +385,13 @@ describe("scripts/check-go-live.sh", () => {
   });
 
   it("names the gateway's users that log in with a password or have no session limit", () => {
-    writeFileSync(join(install, ".env"), "LIBREDI_MASTER_KEYS=a\nSFTPGO_ADMIN_PASSWORD=x\n", {
-      mode: 0o600,
-    });
+    writeFileSync(
+      join(install, ".env"),
+      "LIBREDI_SEAL_PUBLIC_KEY=p\nLIBREDI_SEAL_PRIVATE_KEYS=a\nSFTPGO_ADMIN_PASSWORD=x\n",
+      {
+        mode: 0o600,
+      },
+    );
     const run = check(
       {
         STUB_SFTP_USERS: "retail|0|1|2|1|1|0|\nwholesale|1|0|0|0|1|0|\nnobody|0|0|1|0|0|0|\n",
@@ -471,7 +480,7 @@ describe("scripts/check-go-live.sh", () => {
     );
   });
 
-  it("checks the seal key pair of the secrets, and notes flow folders left in .env", () => {
+  it("checks the sealing key pair of the secrets, and notes flow folders left in .env", () => {
     writeFileSync(
       join(install, ".env"),
       "LIBREDI_SEAL_PUBLIC_KEY=pub\nLIBREDI_SEAL_PRIVATE_KEYS=2030-12:Zq7sealvalue\nLIBREDI_MASTER_KEYS=old\nLIBREDI_FLOW_FOLDERS=orders\n",
@@ -479,7 +488,7 @@ describe("scripts/check-go-live.sh", () => {
     let run = check({}, []);
     expect(problems(run.out)).toEqual([]);
     expect(run.out).toContain(
-      "ok       the seal key pair of the endpoints' secrets is set in .env",
+      "ok       the sealing key pair of the endpoints' secrets is set in .env",
     );
     expect(run.out).toContain("note     LIBREDI_MASTER_KEYS is still in .env");
     expect(run.out).toContain("[ ] a copy of LIBREDI_SEAL_PRIVATE_KEYS (.env)");
@@ -491,7 +500,7 @@ describe("scripts/check-go-live.sh", () => {
     writeFileSync(join(install, ".env"), "LIBREDI_SEAL_PUBLIC_KEY=pub\n");
     run = check({}, []);
     expect(problems(run.out)).toEqual([
-      "only half of the seal key pair is in .env (LIBREDI_SEAL_PUBLIC_KEY and LIBREDI_SEAL_PRIVATE_KEYS): scripts/init-env.sh adds it (docs/operations.md)",
+      "only half of the sealing key pair is in .env (LIBREDI_SEAL_PUBLIC_KEY and LIBREDI_SEAL_PRIVATE_KEYS): scripts/init-env.sh adds it (docs/operations.md#the-sealing-keys-of-the-secrets)",
     ]);
   });
 

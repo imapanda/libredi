@@ -2,7 +2,7 @@
 # Before real partner traffic reaches an installation: what a command can check of the go-live
 # checklist (docs/go-live-checklist.md), on the machine itself. It runs scripts/check-stack.sh,
 # then checks HTTPS on the domain of .env and the ports published on every address, the keys (the
-# master keys set, .env readable by its owner only, no age private key in the installation, the
+# sealing keys set, .env readable by its owner only, no age private key in the installation, the
 # newest backup encrypted and signed), the check of a backup, the alerts (their settings, alerts
 # delivered), the partners' identifiers, the flows of production, the intake of the connectors and
 # the tokens, the SFTP gateway's users (keys only, a session limit), retention, and what the
@@ -180,31 +180,24 @@ fi
 
 # 3. The keys: those that open the secrets and the backups are kept apart from the machine.
 section "3. Keys kept apart"
-# The keys of the endpoints' secrets: a seal key pair (the api seals to the public key, only the
-# connectors open), or, in a release before it, the master keys both held.
-if [ -n "$(setting LIBREDI_SEAL_PUBLIC_KEY)" ] || [ -n "$(setting LIBREDI_SEAL_PRIVATE_KEYS)" ]; then
-  secret_keys=LIBREDI_SEAL_PRIVATE_KEYS
-  if [ -n "$(setting LIBREDI_SEAL_PUBLIC_KEY)" ] && [ -n "$(setting LIBREDI_SEAL_PRIVATE_KEYS)" ]; then
-    ok "the seal key pair of the endpoints' secrets is set in .env (LIBREDI_SEAL_PUBLIC_KEY, LIBREDI_SEAL_PRIVATE_KEYS)"
-  else
-    problem "only half of the seal key pair is in .env (LIBREDI_SEAL_PUBLIC_KEY and LIBREDI_SEAL_PRIVATE_KEYS): scripts/init-env.sh adds it (docs/operations.md)"
-  fi
-  [ -z "$(setting LIBREDI_MASTER_KEYS)" ] ||
-    note "LIBREDI_MASTER_KEYS is still in .env: once every secret stored with it is stored again, destroy it (docs/operations.md)"
-elif [ -n "$(setting LIBREDI_MASTER_KEYS)" ]; then
-  secret_keys=LIBREDI_MASTER_KEYS
-  ok "LIBREDI_MASTER_KEYS is set in .env (the endpoints' secrets are sealed with it)"
+# The sealing key pair of the endpoints' secrets: the api seals to the public key, only the
+# connectors open with the private keys. The master keys of before are no longer read.
+if [ -n "$(setting LIBREDI_SEAL_PUBLIC_KEY)" ] && [ -n "$(setting LIBREDI_SEAL_PRIVATE_KEYS)" ]; then
+  ok "the sealing key pair of the endpoints' secrets is set in .env (LIBREDI_SEAL_PUBLIC_KEY, LIBREDI_SEAL_PRIVATE_KEYS)"
+elif [ -n "$(setting LIBREDI_SEAL_PUBLIC_KEY)" ] || [ -n "$(setting LIBREDI_SEAL_PRIVATE_KEYS)" ]; then
+  problem "only half of the sealing key pair is in .env (LIBREDI_SEAL_PUBLIC_KEY and LIBREDI_SEAL_PRIVATE_KEYS): scripts/init-env.sh adds it (docs/operations.md#the-sealing-keys-of-the-secrets)"
 else
-  secret_keys=LIBREDI_MASTER_KEYS
-  problem "no key for the endpoints' secrets in .env: scripts/init-env.sh adds it (docs/operations.md)"
+  problem "no sealing key pair of the endpoints' secrets in .env: scripts/init-env.sh adds it (docs/operations.md#the-sealing-keys-of-the-secrets)"
 fi
+[ -z "$(setting LIBREDI_MASTER_KEYS)" ] ||
+  note "LIBREDI_MASTER_KEYS is still in .env, and no longer read: once every secret stored with it is stored again, destroy it (docs/operations.md#the-sealing-keys-of-the-secrets)"
 mode=$(stat -c %a .env 2>/dev/null || echo "")
 case "$mode" in
   "") problem "no .env in $repo" ;;
   *00) ok ".env is readable by its owner only" ;;
-  *) problem ".env, which holds the passwords and the master keys, is readable by others (mode $mode): chmod 600 .env" ;;
+  *) problem ".env, which holds the passwords and the sealing keys, is readable by others (mode $mode): chmod 600 .env" ;;
 esac
-confirm "a copy of $secret_keys (.env), kept apart from this machine and from its backups (docs/operations.md)"
+confirm "a copy of LIBREDI_SEAL_PRIVATE_KEYS (.env), kept apart from this machine and from its backups (docs/operations.md#the-sealing-keys-of-the-secrets)"
 # An age private key on the machine opens every backup: it belongs in a password manager. Small
 # files only; their names are printed, never what they hold.
 {

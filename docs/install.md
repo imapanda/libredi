@@ -80,12 +80,13 @@ What it does, in `~/libredi` unless `--dir` says otherwise:
 2. **Gets the files** of the release (`compose.yaml`, the Caddy files, the scripts) from GitHub.
 3. **Creates `.env`** with `scripts/init-env.sh`: random passwords for PostgreSQL, for the login
    role of each service and for the SFTP gateway, a secret shared by the api and the connectors,
-   a bootstrap admin token, the key of the endpoints' stored secrets (`LIBREDI_MASTER_KEYS`), and
+   a bootstrap admin token, the sealing key pair of the endpoints' stored secrets
+   (`LIBREDI_SEAL_PUBLIC_KEY` for the api, `LIBREDI_SEAL_PRIVATE_KEYS` for the connectors), and
    the user the services run as (yours). It also creates the configuration folder `config/` and
    the archive `data/archive/`. **Nothing secret is printed**, and `.env` is readable by you only.
-   **Keep a copy of that key apart from the machine and from its backups** (a password manager):
-   without it, the passwords and keys stored for the endpoints cannot be opened
-   ([master key](operations.md#the-master-key-of-the-secrets)).
+   **Keep a copy of the private keys apart from the machine and from its backups** (a password
+   manager): without them, the passwords and keys stored for the endpoints cannot be opened
+   ([sealing keys](operations.md#the-sealing-keys-of-the-secrets)).
 4. **Sets** the published images of the release
    (`COMPOSE_FILE=compose.yaml:compose.images.yaml:compose.override.yaml`, or
    `compose.yaml:compose.override.yaml` with `--build`; `LIBREDI_VERSION`), and what its options

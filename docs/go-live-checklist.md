@@ -22,7 +22,7 @@ go-live is written ([below](#the-record-of-the-go-live)).
 | --- | --- | --- | --- |
 | 1 | [The stack](#1-the-stack) | `check-stack.sh`: services, database, queues, messages, scheduler, alerts that fire, backups | |
 | 2 | [DNS, HTTPS and published ports](#2-dns-https-and-published-ports) | The domain of `.env` resolves, answers over HTTPS with a trusted certificate, sends HSTS, sends HTTP to HTTPS; no other port published on every address | A front of your own, without `--domain`; the cloud's firewall |
-| 3 | [Keys kept apart](#3-keys-kept-apart) | The keys of the endpoints' secrets set (the seal key pair, or `LIBREDI_MASTER_KEYS` before it); `.env` readable by its owner only; no age private key in the installation, `/etc/libredi`, your home folder or the backups; the newest backup encrypted and signed | Where the master keys, the age private key and the signing key's public half are kept |
+| 3 | [Keys kept apart](#3-keys-kept-apart) | The sealing key pair of the endpoints' secrets set (a leftover `LIBREDI_MASTER_KEYS` is a note); `.env` readable by its owner only; no age private key in the installation, `/etc/libredi`, your home folder or the backups; the newest backup encrypted and signed | Where the sealing keys, the age private key and the signing key's public half are kept |
 | 4 | [Backups](#4-backups) | A backup within 26 hours, scheduled; one restored as a check within 8 days, when its figure is on the machine | A restore checked where the private key is |
 | 5 | [Alerts](#5-alerts) | Channels for production, not the example's; alerts delivered; none that failed in 7 days | One alert received on each channel |
 | 6 | [Partners, flows and tokens](#6-partners-flows-and-tokens) | Every partner's identifiers (`SENDER_NOT_PARTNER`); flows enabled in production; no flow folders left in `.env`; the connectors' intake in production; tokens that expire within 30 days, long-lived admin tokens, the first admin token still active | |
@@ -66,18 +66,18 @@ Three keys must survive the loss of the machine, and the first two must not be o
 
 | Key | Where it lives | Without it |
 | --- | --- | --- |
-| The **keys of the endpoints' secrets**: the private keys of the seal key pair, `LIBREDI_SEAL_PRIVATE_KEYS` of `.env` (the master keys `LIBREDI_MASTER_KEYS` in a release before it) | `.env`, and a copy apart from the machine and from its backups (a password manager) | The stored passwords, keys and webhook secrets of the endpoints cannot be opened: enter them all again ([operations](operations.md)) |
+| The **private sealing keys** of the endpoints' secrets, `LIBREDI_SEAL_PRIVATE_KEYS` of `.env` | `.env`, and a copy apart from the machine and from its backups (a password manager) | The stored passwords, keys and webhook secrets of the endpoints cannot be opened: enter them all again ([sealing keys](operations.md#the-sealing-keys-of-the-secrets)) |
 | The **age private key** of the backups | Never on the machine: a password manager, and on paper in a safe | No backup can be restored ([the keys](backup.md#the-keys)) |
 | The **signing key** of the backups, `backup-signing.key` | On the machine; its public half, `backup-signing.key.pub`, beside the age private key | A restore cannot tell a backup of yours from a forged one |
 
-The command checks that the keys of the secrets are set (both halves of the seal key pair, or
-`LIBREDI_MASTER_KEYS`; a `LIBREDI_MASTER_KEYS` left beside the pair is a note, to destroy once
-every secret is stored again), that `.env` is readable by its owner only
+The command checks that both halves of the sealing key pair are set (`LIBREDI_MASTER_KEYS`, no
+longer read, left in `.env` is a note: destroy it once every secret stored with it is stored
+again), that `.env` is readable by its owner only
 (mode 600), that no small file of the installation, of `/etc/libredi`, of your home folder (three
 levels down) or of the backups folder holds an age private key (it names the file, never what it
 holds), and, with `--backups`, that the newest backup is encrypted (`--recipients`) and signed
 (`--sign-key`), as its `backup.txt` says: `verify-backup.sh` is what checks the signature. Where
-the copies are kept is a box to tick. Keep the master keys and the age private key in two entries
+the copies are kept is a box to tick. Keep the sealing keys and the age private key in two entries
 of the password manager, each shared only with who needs it: together they open the backups and
 the secrets in them. The signing key stays on the machine by design: whoever controls the machine
 can sign a backup, but then holds the database already.
