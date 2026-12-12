@@ -84,6 +84,11 @@ describe.skipIf(TEST_DATABASE_URL === "")("the worker on PostgreSQL", () => {
         [environment],
       )
     ).rows[0].id;
+    // The sender the fixture's interchange names: the partner's GLN.
+    await owner.query(
+      "INSERT INTO api.partner_identifiers (environment_id, partner_id, scheme, qualifier, value) VALUES ($1, $2, 'gln', '14', '9520000000011')",
+      [environment, partner],
+    );
     const flow = (
       await owner.query(
         "INSERT INTO api.flows (environment_id, partner_id, name, direction, message_type, message_version) VALUES ($1, $2, 'orders', 'inbound', 'ORDERS', 'D.96A') RETURNING id",
