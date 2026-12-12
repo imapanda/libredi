@@ -464,8 +464,8 @@ What runs, and how it is protected:
 - **The services** (`api`, `worker`, `translator`, `connectors`, `mcp`, `web`) run read-only,
   without capabilities, as your user (or the user of their image), with limits on memory, CPU and
   processes. So do PostgreSQL (as `postgres`), the SFTP gateway (as `sftpgo`) and the proxy (as
-  65532, which opens port 80 without a capability); the `tls` proxy runs as root, with only the
-  capability to open ports 80 and 443 ([operations](operations.md#how-the-containers-run)). Only the
+  65532, which opens port 80 without a capability); the `tls` proxy runs as root, without any
+  capability either ([operations](operations.md#how-the-containers-run)). Only the
   connectors reach the Internet; the translator cannot reach the database. The `api` and the
   `connectors` share the internal `db` network, and every call between them carries the shared
   service secret (`CONNECTORS_API_SECRET`), which each side checks (decided on 2026-12-04).

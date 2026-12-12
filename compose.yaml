@@ -409,10 +409,15 @@ services:
       # Strict-Transport-Security, in seconds, for a real domain (never for localhost): 0 tells the
       # browsers to forget it.
       LIBREDI_HSTS_MAX_AGE: ${LIBREDI_HSTS_MAX_AGE:-31536000}
+    # Still root: its volume of certificates was written by root by the releases before (moving it
+    # to a user is an upgrade step of its own). Without any capability all the same: ports 80 and
+    # 443 of its own network namespace are open to every user of the container, which is the proxy
+    # alone, and root reads what it owns without one.
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: 0
     read_only: true
     tmpfs: [/config]
     cap_drop: [ALL]
-    cap_add: [NET_BIND_SERVICE]
     security_opt: ["no-new-privileges:true"]
     # The counters of the rate limit take about 2.5 KiB per client address for 10 s: room for
     # tens of thousands of addresses at once.

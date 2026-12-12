@@ -19,6 +19,10 @@ interface Service {
   image?: string;
   build?: string | { context?: string; dockerfile?: string };
   user?: string;
+  userns_mode?: string;
+  devices?: unknown[];
+  sysctls?: Record<string, unknown>;
+  volumes?: (string | { type?: string; source?: string; read_only?: boolean })[];
   read_only?: boolean;
   cap_drop?: string[];
   cap_add?: string[];
@@ -121,7 +125,6 @@ const EXCEPTIONS: Readonly<
 > = {
   "proxy-tls": {
     root: "its volume of certificates was written by root by the releases before; moving it to a user is an upgrade step of its own",
-    capabilities: ["NET_BIND_SERVICE"],
   },
   migrate: { health: "a one-shot that applies the migrations and exits" },
 };
@@ -159,11 +162,32 @@ describe("compose.yaml hardens every container", () => {
   it.each(services)(
     "%s keeps Docker's default seccomp and AppArmor profiles, and its own namespaces",
     (_name, service) => {
-      for (const option of service.security_opt ?? []) {
-        expect(option).not.toMatch(/unconfined|^seccomp|^apparmor/);
+      // no-new-privileges only: anything else changes a profile or a label of the default.
+      expect(service.security_opt).toEqual(["no-new-privileges:true"]);
+      for (const shared of [service.network_mode, service.pid, service.ipc, service.userns_mode]) {
+        expect(shared ?? "").not.toMatch(/^(host|container:|service:|shareable)/);
       }
-      for (const shared of [service.network_mode, service.pid, service.ipc]) {
-        expect(shared ?? "").not.toMatch(/^(host|container:|service:)/);
+      expect(service.devices ?? []).toEqual([]);
+      // Settings of the container's own network namespace only.
+      for (const name of Object.keys(service.sysctls ?? {})) expect(name).toMatch(/^net\./);
+    },
+  );
+
+  it.each(services)(
+    "%s mounts no system path of the host, nor the Docker socket, and writes to the host only in the archive",
+    (name, service) => {
+      for (const volume of service.volumes ?? []) {
+        // source:target[:mode], where the source may hold ${NAME:-default} and the target starts with /.
+        const [, source, mode] =
+          typeof volume === "string" ? (/^(.*?):\/[^:]*(?::(\w+))?$/.exec(volume) ?? []) : [];
+        const host = typeof volume === "string" ? (source ?? "") : (volume.source ?? "");
+        const bind = typeof volume === "string" ? /^[./~$]/.test(host) : volume.type === "bind";
+        if (!bind) continue;
+        expect(host, name).not.toMatch(
+          /docker\.sock|^\/(etc|proc|sys|dev|var\/run|run|boot)?(\/|$)/,
+        );
+        const readOnly = typeof volume === "string" ? mode === "ro" : volume.read_only === true;
+        if (!readOnly) expect(host, `${name} writes to the host`).toMatch(/LIBREDI_ARCHIVE_PATH/);
       }
     },
   );
@@ -182,7 +206,9 @@ describe("compose.yaml hardens every container", () => {
       dockerfile,
       `${name} has no health check in compose.yaml, and no image of ours`,
     ).toBeDefined();
-    expect(readFileSync(dockerfile as string, "utf8")).toMatch(/^HEALTHCHECK /m);
+    // In the stage that is the image, the last one, and not HEALTHCHECK NONE.
+    const stages = readFileSync(dockerfile as string, "utf8").split(/^FROM /m);
+    expect(stages.at(-1)).toMatch(/^HEALTHCHECK (?!NONE)/m);
     expect(service.healthcheck?.disable ?? false).toBe(false);
   });
 
