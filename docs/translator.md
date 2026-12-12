@@ -78,9 +78,9 @@ secret. V8 aborts the process that holds a heap that has run out of memory, and 
 shares its process with the replica: a document that needed more memory than the limit aborted a
 whole replica in two runs out of six ([#233](https://github.com/imapanda/libredi/issues/233)), and
 a hostile mapping could do it every time, with `$count($keys($merge([1..999999].{$string($): 1})))`
-for example. In a process, the abort ends the worker, the document
-is answered with the code `OUT_OF_MEMORY` (a 422), the next one starts a new worker, and the replica
-and its other documents go on. `services/translator/src/bundle.process.test.ts` runs the bundle that
+for example. In a process, the abort ends the worker, the document is answered with the code
+`OUT_OF_MEMORY` (a 422), the next one starts a new worker, and the replica and its other documents
+go on. `services/translator/src/bundle.process.test.ts` runs the bundle that
 the image runs and shows it: the worker is `dist/worker-process.js` with the heap limit of the settings,
 a document that exhausts it is answered and the next one works, a worker that nothing uses is stopped
 after `TRANSLATOR_IDLE_MS`, and none of the processes it started is left when the replica stops.

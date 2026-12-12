@@ -233,8 +233,29 @@ describe("compileMapping", () => {
       }
     });
 
-    it("evaluates template strings, which a mapping may use", async () => {
-      expect(await value("«a{1 + 1}b»")).toBe("a2b");
+    it("cannot change the prototype through a transform", async () => {
+      for (const expression of [
+        '{"a": 1} ~> |__proto__|{"polluted": true}|',
+        '{"a": {}} ~> |a.constructor.prototype|{"polluted": true}|',
+      ]) {
+        await value(expression).catch(() => undefined);
+        expect(({} as Record<string, unknown>)["polluted"]).toBeUndefined();
+      }
+    });
+
+    it("applies a predicate after a filter to what the filter kept", async () => {
+      // The first buyer, as mappings pick a party by its role: 2.3 changed chained predicates.
+      const SG2 = [
+        { NAD: { e1: "SU", e2: "S" } },
+        { NAD: { e1: "BY", e2: "A" } },
+        { NAD: { e1: "BY", e2: "B" } },
+      ];
+      expect(await value('SG2[NAD.e1 = "BY"][0].NAD.e2', { SG2 })).toBe("A");
+      expect(await value('SG2[NAD.e1 = "BY"][-1].NAD.e2', { SG2 })).toBe("B");
+    });
+
+    it("evaluates template strings, which a mapping may use, as the cheat sheet shows", async () => {
+      expect(await value("«Order {BGM.e2}»", { BGM: { e2: "PO-0001" } })).toBe("Order PO-0001");
     });
   });
 
