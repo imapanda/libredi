@@ -2,8 +2,11 @@ package service
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -11,6 +14,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"math/rand/v2"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -63,6 +67,12 @@ type Service struct {
 	now      func() time.Time
 	metrics  *serviceMetrics
 	hook     http.Handler // SFTPGo's upload action, when configured
+
+	checker     *certcheck.Checker // nil without endpoints to check
+	perEndpoint int                // deliveries to one endpoint at once, per replica
+	slotsMu     sync.Mutex
+	busy        map[string]int       // endpoint -> deliveries running
+	lastCheck   map[string]time.Time // endpoint -> last check asked by a refused transfer
 }
 
 // sender sends one archived file to one destination.
@@ -163,7 +173,7 @@ func openStored(ctx context.Context, e *Endpoint, opener SecretOpener) error {
 }
 
 type serviceMetrics struct {
-	received, delivered, pollErrors, depth, oldest, certDays, swept, tooLarge, quarantined *obs.Metric
+	received, delivered, pollErrors, depth, oldest, certDays, untrusted, swept, tooLarge, quarantined *obs.Metric
 }
 
 func newServiceMetrics(r *obs.Registry) *serviceMetrics {
@@ -178,6 +188,7 @@ func newServiceMetrics(r *obs.Registry) *serviceMetrics {
 		depth:       r.Gauge("libredi_queue_depth", "Messages waiting in a queue", "queue"),
 		oldest:      r.Gauge("libredi_queue_oldest_message_age_seconds", "Age of the oldest message waiting in a queue", "queue"),
 		certDays:    r.Gauge("libredi_connector_certificate_days_left", "Days before the TLS certificate of an endpoint expires", "endpoint", "environment"),
+		untrusted:   r.Gauge("libredi_connector_endpoint_untrusted", "1 while the host key or the certificate of an endpoint is refused", "endpoint", "environment"),
 		swept:       r.Counter("libredi_sftp_gateway_swept_total", "Files a failed hook call left in an in folder of the SFTP gateway, by what the sweeper did", "outcome"),
 		tooLarge:    r.Counter("libredi_connector_files_too_large_total", "Files over the maxFileBytes of their endpoint, left at their source", "endpoint"),
 		quarantined: r.Counter("libredi_connector_files_quarantined_total", "Files of a source endpoint set aside: refused for good, or failed too many polls in a row", "endpoint", "code"),
@@ -304,8 +315,9 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 			checker := &certcheck.Checker{Targets: targets, Alerts: certcheck.LogAlerts{Log: log}, Environment: env,
 				ConsoleURL: console, Leases: leaser, Owner: owner, Log: log}
 			if s.metrics != nil {
-				checker.Expiry = s.metrics.certDays
+				checker.Expiry, checker.Untrusted = s.metrics.certDays, s.metrics.untrusted
 			}
+			s.checker = checker
 			s.pollers = append(s.pollers, func(ctx context.Context) { checker.Run(ctx, interval) })
 		}
 	}
@@ -324,6 +336,7 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 			}
 		}
 		s.queue = queue
+		s.perEndpoint = cfg.Deliver.PerEndpoint
 		c, err := jobs.NewConsumer(jobs.Options{Queue: queue, Queues: []string{s.queueNm},
 			Handler: s.handle, Concurrency: cfg.Deliver.Concurrency, Logger: log, Result: s.result, Metrics: opt.Metrics})
 		if err != nil {
@@ -383,6 +396,7 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 	onError := func(err error) {
 		s.metrics.inc(func(m *serviceMetrics) *obs.Metric { return m.pollErrors }, e.Name)
 		obs.LogError(context.Background(), s.log, "poll failed", err, "endpoint", e.Name)
+		s.refused(env, e.Name, err)
 	}
 	switch e.Kind {
 	case KindSFTP, KindFTP:
@@ -688,12 +702,83 @@ func (s *Service) handle(ctx context.Context, job jobs.ClaimedJob, _ jobs.JobCon
 		}
 		return retry.Permanent(fmt.Errorf("%w: %q", errUnknownEndpoint, d.Endpoint))
 	}
+	release, ok := s.slot(senderKey(string(env.Environment), d.Endpoint))
+	if !ok {
+		busy := fmt.Errorf("endpoint %s has all the deliveries it may take at once", d.Endpoint)
+		if !job.EnqueuedAt.IsZero() && time.Since(job.EnqueuedAt) > MaxBusyWait {
+			// Waited long enough without a slot: the endpoint is stuck. The job now fails as any
+			// other, its attempts counted, and is dead-lettered in the end: a person sees it.
+			return busy
+		}
+		// The job waits, its attempt not counted, and the worker goes to another endpoint's job.
+		return retry.After(fmt.Errorf("%w: %w", jobs.ErrBusy, busy), jobs.DefaultBusyDelay+rand.N(jobs.DefaultBusyDelay))
+	}
+	defer release()
 	if err := send(ctx, d); err != nil {
+		s.refused(string(env.Environment), d.Endpoint, err)
 		return err
 	}
 	s.metrics.inc(func(m *serviceMetrics) *obs.Metric { return m.delivered }, d.Endpoint)
 	obs.Logger(ctx, s.log).Info("delivered", "endpoint", d.Endpoint, "deliveryId", job.ID, "attempt", job.Attempt)
 	return nil
+}
+
+// refused checks the host key or the certificate of an endpoint at once when a transfer was
+// refused for it: the alert goes out now, not at the next scheduled check, hours later.
+func (s *Service) refused(environment, endpoint string, err error) {
+	if s.checker == nil || !untrusted(err) {
+		return
+	}
+	s.slotsMu.Lock()
+	if s.lastCheck == nil {
+		s.lastCheck = map[string]time.Time{}
+	}
+	key := senderKey(environment, endpoint)
+	due := time.Since(s.lastCheck[key]) >= certcheck.OnDemandInterval
+	if due {
+		s.lastCheck[key] = time.Now()
+	}
+	s.slotsMu.Unlock()
+	if !due {
+		return // checked a moment ago: no goroutine for each refused transfer
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		if err := s.checker.CheckEndpoint(ctx, environment, endpoint); err != nil && !errors.Is(err, lease.ErrHeld) {
+			obs.LogWarn(ctx, s.log, "could not check the endpoint's host key or certificate", err, "endpoint", endpoint, "environment", environment)
+		}
+	}()
+}
+
+// untrusted reports whether err is a connection refused for the server's identity: a host key
+// that is not the pinned one, a certificate that is not trusted.
+func untrusted(err error) bool {
+	var verify *tls.CertificateVerificationError
+	var authority x509.UnknownAuthorityError
+	var hostname x509.HostnameError
+	var invalid x509.CertificateInvalidError
+	return errors.Is(err, remote.ErrHostKey) || errors.As(err, &verify) || errors.As(err, &authority) ||
+		errors.As(err, &hostname) || errors.As(err, &invalid)
+}
+
+// slot takes one of the delivery slots of an endpoint (by senderKey: its environment and name),
+// without waiting: ok is false when the endpoint has all it may take.
+func (s *Service) slot(endpoint string) (release func(), ok bool) {
+	s.slotsMu.Lock()
+	defer s.slotsMu.Unlock()
+	if s.busy == nil {
+		s.busy = map[string]int{}
+	}
+	if s.busy[endpoint] >= cmp.Or(s.perEndpoint, DefaultPerEndpoint) {
+		return nil, false
+	}
+	s.busy[endpoint]++
+	return func() {
+		s.slotsMu.Lock()
+		defer s.slotsMu.Unlock()
+		s.busy[endpoint]--
+	}, true
 }
 
 // Run starts the pollers and the job consumer and blocks until ctx is done. Then it

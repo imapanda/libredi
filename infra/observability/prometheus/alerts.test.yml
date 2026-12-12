@@ -304,3 +304,27 @@ tests:
             exp_annotations:
               summary: "/ on host:9100 is 90% full"
               description: "Docker's images, build cache and container logs share the disk with the volumes: docker system df, docker image prune. See docs/operations.md#storage."
+
+  - name: an endpoint whose host key or certificate is refused alerts at once, and stops when fixed
+    interval: 1m
+    input_series:
+      - series: 'libredi_connector_endpoint_untrusted{endpoint="acme-sftp",environment="production"}'
+        values: '0 1 1 0'
+      - series: 'libredi_connector_endpoint_untrusted{endpoint="other-ftps",environment="production"}'
+        values: '0 0 0 0'
+      - series: 'libredi_connector_endpoint_untrusted{endpoint="acme-sftp",environment="test"}'
+        values: '0 0 0 0'
+    alert_rule_test:
+      - eval_time: 0m
+        alertname: LibrediEndpointUntrusted
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: LibrediEndpointUntrusted
+        exp_alerts:
+          - exp_labels: { severity: critical, endpoint: acme-sftp, environment: production }
+            exp_annotations:
+              summary: "The server of endpoint acme-sftp (production) is refused: its host key or its certificate"
+              description: "Its transfers are refused until the partner or a person fixes it: a changed host key stops them for good. See docs/operations.md#a-certificate-or-a-host-key."
+      - eval_time: 3m
+        alertname: LibrediEndpointUntrusted
+        exp_alerts: []

@@ -656,6 +656,18 @@ the gauge `libredi_connector_certificate_days_left{endpoint,environment}` shows 
   that it changed the key on purpose, and get its fingerprint; then put the new fingerprint in the
   endpoint's settings. A key that changed without notice may be an attack: the transfers to that
   endpoint stop until the fingerprint is updated.
+  1. Put the new fingerprint in the endpoint's `hostKeyFingerprint` (or its known hosts file).
+  2. Restart the connectors: `docker compose restart connectors`. The endpoint's polling
+     stopped when the key was refused, and starts again with the restart.
+  3. Replay the deliveries that were dead-lettered meanwhile (`LibrediDeadLetters`).
+- **A certificate is refused** (not trusted, expired, wrong name): the transfers are tried again
+  at every poll and retry, and go through again once the partner presents a trusted
+  certificate. For a partner's private authority, put its new certificate in the endpoint's
+  `caFile`, then restart the connectors.
+- A transfer refused for either reason checks the endpoint at once and alerts, without waiting
+  for the next check. `LibrediEndpointUntrusted` fires while
+  `libredi_connector_endpoint_untrusted{endpoint,environment}` is 1. A refused endpoint is checked again
+  every 10 minutes, so the alert stops soon after the fix (a restart clears it too).
 - Uploading our own certificates and rotating them (AS2) is not built yet.
 
 ## API tokens

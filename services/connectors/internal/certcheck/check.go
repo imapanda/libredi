@@ -1,6 +1,7 @@
 package certcheck
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -85,9 +86,97 @@ type Checker struct {
 	// Expiry, when set, receives the days left of each certificate, by endpoint and
 	// environment: two endpoints may share a name in two environments.
 	Expiry *obs.Metric
+	// Untrusted, when set, is 1 for an endpoint whose host key or certificate is refused (not
+	// the pinned key, not trusted, expired), 0 once it is checked again and fine; by endpoint
+	// and environment, as Expiry.
+	Untrusted *obs.Metric
 
-	mu   sync.Mutex
-	sent map[string]bool
+	mu      sync.Mutex
+	sent    map[string]bool
+	checked map[string]time.Time // environment/endpoint -> last check asked by a refused transfer
+	bad     map[string]bool      // environment/endpoint of those refused at their last check
+	alerted map[string]time.Time // endpoint and kind -> last alert, for a key that keeps changing
+}
+
+const (
+	// OnDemandInterval is how often a refused transfer may make an endpoint be checked again.
+	OnDemandInterval = time.Minute
+	// RecheckInterval is how often an endpoint refused at its last check is checked again, so
+	// that its alert stops soon after the partner, or a person, fixed it.
+	RecheckInterval = 10 * time.Minute
+	// AlertInterval is how often one endpoint may alert of a new host key or an untrusted
+	// certificate: a server presenting a new key at each connection does not flood the alerts.
+	AlertInterval = time.Hour
+	// mostSent bounds the incidents remembered as alerted.
+	mostSent = 10000
+)
+
+// CheckEndpoint checks the endpoint named endpoint now, rather than at the next interval: a
+// transfer to or from it was just refused for its host key or its certificate. It alerts at
+// once, as a scheduled check would (once per incident). It does nothing for an endpoint it
+// checked less than OnDemandInterval ago, or one it does not know.
+func (c *Checker) CheckEndpoint(ctx context.Context, environment, endpoint string) error {
+	for _, t := range c.Targets {
+		if t.Endpoint != endpoint || c.env(t) != environment {
+			continue
+		}
+		c.mu.Lock()
+		if c.checked == nil {
+			c.checked = map[string]time.Time{}
+		}
+		if last, ok := c.checked[c.key(t)]; ok && c.now().Sub(last) < OnDemandInterval {
+			c.mu.Unlock()
+			return nil
+		}
+		c.checked[c.key(t)] = c.now()
+		c.mu.Unlock()
+		return c.checkOne(ctx, t)
+	}
+	return nil
+}
+
+// env is the target's environment: the Checker's when it names none.
+func (c *Checker) env(t Target) string { return cmp.Or(t.Environment, c.Environment) }
+
+// key names a target: two endpoints may share a name in two environments.
+func (c *Checker) key(t Target) string { return c.env(t) + "/" + t.Endpoint }
+
+// checkOne checks one target under a lease of its own.
+func (c *Checker) checkOne(ctx context.Context, t Target) error {
+	return lease.Hold(ctx, c.Leases, "certcheck:"+c.key(t), c.Owner, time.Minute, func(ctx context.Context, _ *lease.Held) error {
+		return c.check(ctx, t)
+	})
+}
+
+// recheck checks again the endpoints refused at their last check.
+func (c *Checker) recheck(ctx context.Context) {
+	for _, t := range c.Targets {
+		c.mu.Lock()
+		bad := c.bad[c.key(t)]
+		c.mu.Unlock()
+		if bad {
+			if err := c.checkOne(ctx, t); err != nil && !errors.Is(err, lease.ErrHeld) && ctx.Err() == nil {
+				obs.LogError(ctx, c.Log, "certificate check failed", err, "endpoint", t.Endpoint)
+			}
+		}
+	}
+}
+
+func (c *Checker) untrusted(t Target, refused bool) {
+	c.mu.Lock()
+	if c.bad == nil {
+		c.bad = map[string]bool{}
+	}
+	c.bad[c.key(t)] = refused
+	c.mu.Unlock()
+	if c.Untrusted == nil {
+		return
+	}
+	v := 0.0
+	if refused {
+		v = 1
+	}
+	c.Untrusted.Set(v, t.Endpoint, c.env(t))
 }
 
 // CheckOnce probes every target under the lease "certcheck", so one replica checks at a
@@ -122,6 +211,7 @@ func (c *Checker) check(ctx context.Context, t Target) error {
 		return nil
 	}
 	now := c.now()
+	c.untrusted(t, f.HostKeyChanged || f.Expired || (t.Protocol != ProtoSSH && f.Invalid != nil))
 	switch {
 	case t.Protocol == ProtoSSH:
 		if f.HostKeyChanged {
@@ -194,8 +284,10 @@ func (c *Checker) emit(ctx context.Context, e Event, parts ...string) error {
 		c.sent = map[string]bool{}
 	}
 	already := c.sent[e.ID]
+	churn := (e.Kind == KindHostKeyChanged || e.Kind == KindCertificateUntrusted) &&
+		c.now().Sub(c.alerted[e.Environment+"\x00"+e.EndpointID+"\x00"+e.Kind]) < AlertInterval
 	c.mu.Unlock()
-	if already {
+	if already || churn {
 		return nil
 	}
 	e.Type, e.Version, e.Since = "libredi.alert", 1, c.now().UTC()
@@ -207,23 +299,38 @@ func (c *Checker) emit(ctx context.Context, e Event, parts ...string) error {
 		return err
 	}
 	c.mu.Lock()
+	if len(c.sent) >= mostSent {
+		c.sent = map[string]bool{} // an incident may alert once more, rather than memory grow
+	}
 	c.sent[e.ID] = true
+	if c.alerted == nil {
+		c.alerted = map[string]time.Time{}
+	}
+	c.alerted[e.Environment+"\x00"+e.EndpointID+"\x00"+e.Kind] = c.now()
 	c.mu.Unlock()
 	return nil
 }
 
-// Run checks every interval until ctx is done.
+// Run checks every interval until ctx is done, and the endpoints refused at their last check
+// every RecheckInterval.
 func (c *Checker) Run(ctx context.Context, interval time.Duration) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	recheck := time.NewTicker(min(RecheckInterval, interval))
+	defer recheck.Stop()
 	for {
 		if err := c.CheckOnce(ctx); err != nil && !errors.Is(err, lease.ErrHeld) && ctx.Err() == nil {
 			obs.LogError(ctx, c.Log, "certificate check failed", err)
 		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
+		for waiting := true; waiting; {
+			select {
+			case <-ctx.Done():
+				return
+			case <-recheck.C:
+				c.recheck(ctx)
+			case <-ticker.C:
+				waiting = false
+			}
 		}
 	}
 }
