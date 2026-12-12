@@ -588,9 +588,13 @@ func TestNewSecretStore(t *testing.T) {
 	stored, _ := loadConfig(t, `{"database":{"env":"DB"},"archiveDir":"/a","endpoints":[`+storedSFTP+`]}`)
 	plain, _ := loadConfig(t, `{"database":{"env":"DB"},"archiveDir":"/a","endpoints":[]}`)
 	noDB, _ := loadConfig(t, `{"archiveDir":"/a","endpoints":[]}`)
-	env := func(keys string) func(string) string {
+	env := func(keys string, public ...string) func(string) string {
 		return func(k string) string {
-			return map[string]string{"DB": "postgres://u@127.0.0.1:1/x", "LIBREDI_MASTER_KEYS": keys}[k]
+			values := map[string]string{"DB": "postgres://u@127.0.0.1:1/x", "LIBREDI_SEAL_PRIVATE_KEYS": keys}
+			if len(public) > 0 {
+				values["LIBREDI_SEAL_PUBLIC_KEY"] = public[0]
+			}
+			return values[k]
 		}
 	}
 	// No keyring, nothing stored: no store, and no error.
@@ -617,6 +621,20 @@ func TestNewSecretStore(t *testing.T) {
 		t.Fatalf("store: %v, %v", s, err)
 	}
 	closer()
+	// With the api's public key: it must be the current key's, checked at start-up.
+	ring, _ := secret.ParseKeyring(key)
+	if s, closer, err := NewSecretStore(t.Context(), stored, env(key, ring.PublicKey())); err != nil || s == nil {
+		t.Errorf("the matching public key: %v", err)
+	} else {
+		closer()
+	}
+	other := "k1:" + strings.Split(func() string {
+		r, _ := secret.ParseKeyring("k1:ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=")
+		return r.PublicKey()
+	}(), ":")[1]
+	if _, _, err := NewSecretStore(t.Context(), stored, env(key, other)); err == nil || !strings.Contains(err.Error(), "seal-public-key") {
+		t.Errorf("another public key: %v", err)
+	}
 }
 
 // The configuration of the E2E (e2e/connectors.json), with the sweeper of #421, is valid.

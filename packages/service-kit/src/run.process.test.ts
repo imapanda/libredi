@@ -108,6 +108,27 @@ describe("the service process", () => {
     expect(await service.exit).toEqual({ code: 0, signal: null });
   });
 
+  it("logs a failed promise that nothing waits for, and goes on serving", async () => {
+    const port = await freePort();
+    const service = run({ PORT: String(port) }, ["reject"]);
+    await service.listening();
+    expect(await (await fetch(`http://127.0.0.1:${port}/reject`)).text()).toBe("ok");
+    await service.says('"msg":"unhandled rejection"');
+    await service.says('"errorName":"TypeError"');
+    expect(await checkHealth(port)).toBe(true);
+    service.child.kill("SIGTERM");
+    expect(await service.exit).toEqual({ code: 0, signal: null });
+  });
+
+  it("or logs it, drains and exits with 1, for a service that asks to", async () => {
+    const port = await freePort();
+    const service = run({ PORT: String(port) }, ["reject-exit"]);
+    await service.listening();
+    expect(await (await fetch(`http://127.0.0.1:${port}/reject`)).text()).toBe("ok");
+    await service.says('"msg":"unhandled rejection"');
+    expect(await service.exit).toEqual({ code: 1, signal: null });
+  });
+
   it("`healthcheck` exits 0 when the service answers and 1 when it does not", async () => {
     const port = await freePort();
 
