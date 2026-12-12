@@ -46,7 +46,7 @@
         "privateKey": {
           "file": "/run/secrets/acme_sftp_key"
         },
-        "hostKeyFingerprint": "SHA256:REPLACE_WITH_THE_PARTNER_HOST_KEY_FINGERPRINT"
+        "hostKeyFingerprint": "SHA256:REPLACE_WITH_THE_PARTNER_HOST_KEY_FINGERPRINT (ED25519)"
       },
       "poll": {
         "interval": "1m",

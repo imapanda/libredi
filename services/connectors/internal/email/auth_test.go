@@ -3,15 +3,19 @@ package email
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/emersion/go-imap/v2"
 	gomail "github.com/emersion/go-message/mail"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/lease"
+	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
 
 func TestAuthenticated(t *testing.T) {
@@ -108,7 +112,7 @@ func TestIMAPRequiresTheReceivingServersVerdict(t *testing.T) {
 }
 
 func TestIMAPMovesOversizedMessagesToTheErrorMailbox(t *testing.T) {
-	cfg, user := startIMAP(t, signedMessage(t, "orders@partner.test", "1@partner.test", nil, strings.Repeat("x", 4096)))
+	cfg, user := startIMAP(t, signedMessage(t, "orders@partner.test", "1@partner.test", []string{dmarcPass("orders@partner.test")}, strings.Repeat("x", 4096)))
 	if err := user.Create("Errors", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -168,5 +172,145 @@ func TestIMAPTrustsOnlyTheTopmostAuthenticationResults(t *testing.T) {
 	}
 	if len(rejected) != 2 || !strings.Contains(rejected[0], "1@partner.test") || !strings.Contains(rejected[1], "3@partner.test") {
 		t.Fatalf("rejected %v", rejected)
+	}
+}
+
+// An attachment over the endpoint's maximum (the archive it writes through) sends the message
+// to the error mailbox and is reported once, instead of failing at every poll. The rest of the
+// message is not read: the connection is closed, and the next one moves the message.
+func TestIMAPMovesAMessageWithAnAttachmentOverTheMaximumToTheErrorMailbox(t *testing.T) {
+	cfg, user := startIMAP(t, signedMessage(t, "orders@partner.test", "2@partner.test", []string{dmarcPass("orders@partner.test")}, strings.Repeat("x", 4096)))
+	if err := user.Create("Errors", nil); err != nil {
+		t.Fatal(err)
+	}
+	cfg.ErrorMailbox = "Errors"
+	p, err := NewPoller("mailbox-1", cfg, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reported []string
+	p.Archive, p.Leases, p.Owner = archive.Limit(&archive.Memory{}, 1024), &lease.Memory{}, "r1"
+	p.TooLarge = func(what string, _ int64) { reported = append(reported, what) }
+	p.Deliver = func(context.Context, Received) error { t.Error("delivered"); return nil }
+	if _, err := p.PollOnce(t.Context()); !errors.Is(err, archive.ErrTooLarge) {
+		t.Fatalf("got %v, want the attachment over the limit", err)
+	}
+	if len(reported) != 1 {
+		t.Fatalf("reported %v, want the attachment once", reported)
+	}
+	for mailbox, want := range map[string]uint32{"INBOX": 0, "Errors": 1} {
+		st, err := user.Status(mailbox, &imap.StatusOptions{NumMessages: true})
+		if err != nil || *st.NumMessages != want {
+			t.Fatalf("%s holds %v messages (%v), want %d", mailbox, st, err, want)
+		}
+	}
+	if _, err := p.PollOnce(t.Context()); err != nil {
+		t.Fatalf("the next poll: %v; want nothing left to take", err)
+	}
+}
+
+// When the intake asks to wait (a partner's quota), the poll stops at that message; a delivery
+// refused for good sends its message to the error mailbox instead of stopping the poller.
+func TestIMAPWaitsWhenTheIntakeAsksAndSetsAsideARefusal(t *testing.T) {
+	cfg, user := startIMAP(t,
+		signedMessage(t, "orders@partner.test", "3@partner.test", []string{dmarcPass("orders@partner.test")}, "UNH+1+ORDERS'"),
+		signedMessage(t, "orders@partner.test", "4@partner.test", []string{dmarcPass("orders@partner.test")}, "UNH+2+ORDERS'"))
+	if err := user.Create("Errors", nil); err != nil {
+		t.Fatal(err)
+	}
+	cfg.ErrorMailbox = "Errors"
+	p, err := NewPoller("mailbox-1", cfg, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Archive, p.Leases, p.Owner = &archive.Memory{}, &lease.Memory{}, "r1"
+	offered := 0
+	p.Deliver = func(context.Context, Received) error {
+		offered++
+		return retry.After(errors.New("intake answered 429"), time.Hour)
+	}
+	if _, err := p.PollOnce(t.Context()); retry.Wait(err, time.Minute) != time.Hour || offered != 1 {
+		t.Fatalf("poll: %v, %d offered; want one, and the wait", err, offered)
+	}
+	// The intake's refusal of the file itself, as the service marks it (markRefusedFile, #477): a
+	// permanent refusal that is the endpoint's (a token refused) stops the poller instead.
+	p.Deliver = func(context.Context, Received) error {
+		return fmt.Errorf("%w: %w", ErrRefused, retry.Permanent(errors.New("intake answered 413")))
+	}
+	if _, err := p.PollOnce(t.Context()); err == nil || retry.IsPermanent(err) {
+		t.Fatalf("poll: %v; want the refusals, which do not stop the poller", err)
+	}
+	st, err := user.Status("Errors", &imap.StatusOptions{NumMessages: true})
+	if err != nil || *st.NumMessages != 2 {
+		t.Fatalf("Errors holds %v (%v), want both messages", st, err)
+	}
+}
+
+// Messages over their limit do not hold the others back: one poll delivers the message between
+// them, and moves each to the error mailbox, through a new connection after each cut.
+func TestIMAPMovesEveryMessageOverItsLimitInOnePoll(t *testing.T) {
+	cfg, user := startIMAP(t,
+		signedMessage(t, "orders@partner.test", "1@partner.test", []string{dmarcPass("orders@partner.test")}, strings.Repeat("x", 4096)),
+		signedMessage(t, "orders@partner.test", "2@partner.test", []string{dmarcPass("orders@partner.test")}, "UNH+1+ORDERS'"),
+		signedMessage(t, "orders@partner.test", "3@partner.test", []string{dmarcPass("orders@partner.test")}, strings.Repeat("y", 4096)))
+	if err := user.Create("Errors", nil); err != nil {
+		t.Fatal(err)
+	}
+	cfg.ErrorMailbox = "Errors"
+	p, err := NewPoller("mailbox-1", cfg, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reported []string
+	p.Archive, p.Leases, p.Owner = archive.Limit(&archive.Memory{}, 1024), &lease.Memory{}, "r1"
+	p.TooLarge = func(what string, _ int64) { reported = append(reported, what) }
+	p.Deliver = func(context.Context, Received) error { return nil }
+	got, err := p.PollOnce(t.Context())
+	if len(got) != 1 || got[0].MessageID != "2@partner.test" || !errors.Is(err, archive.ErrTooLarge) {
+		t.Fatalf("got %+v, %v; want the small message, and the others reported", got, err)
+	}
+	if len(reported) != 2 || len(p.cut) != 0 {
+		t.Fatalf("reported %v, still to move %v", reported, p.cut)
+	}
+	st, err := user.Status("Errors", &imap.StatusOptions{NumMessages: true})
+	if err != nil || *st.NumMessages != 2 || unseen(t, user, "INBOX") != 0 {
+		t.Fatalf("Errors holds %v (%v), %d unseen in INBOX", st, err, unseen(t, user, "INBOX"))
+	}
+	if got, err := p.PollOnce(t.Context()); err != nil || len(got) != 0 {
+		t.Fatalf("the next poll: %v, %v; want nothing left to take", got, err)
+	}
+}
+
+// A message whose reading was cut (a server that sent more than it said, which the test server
+// cannot do: the cut is set by hand) is moved to the error mailbox without being read again;
+// while the move fails, it stays to be moved.
+func TestIMAPKeepsACutMessageUntilItIsMoved(t *testing.T) {
+	cfg, user := startIMAP(t, signedMessage(t, "orders@partner.test", "1@partner.test", []string{dmarcPass("orders@partner.test")}, "UNH+1+ORDERS'"))
+	cfg.ErrorMailbox = "Errors" // not created yet: the move fails
+	p, err := NewPoller("mailbox-1", cfg, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var delivered int
+	p.Archive, p.Leases, p.Owner = &archive.Memory{}, &lease.Memory{}, "r1"
+	p.Deliver = func(context.Context, Received) error { delivered++; return errors.New("intake down") }
+	if _, err := p.PollOnce(t.Context()); err == nil || delivered != 1 {
+		t.Fatalf("first poll: %v, %d delivered; want the message left", err, delivered)
+	}
+	p.cut = []imap.UID{1} // its next reading was cut
+	for poll := range 2 {
+		if _, err := p.PollOnce(t.Context()); err == nil || len(p.cut) != 1 || delivered != 1 {
+			t.Fatalf("poll %d: %v, %v to move, %d delivered; want the move failed, nothing read", poll, err, p.cut, delivered)
+		}
+	}
+	if err := user.Create("Errors", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.PollOnce(t.Context()); err != nil || len(p.cut) != 0 || delivered != 1 {
+		t.Fatalf("once the mailbox exists: %v, %v to move", err, p.cut)
+	}
+	st, err := user.Status("Errors", &imap.StatusOptions{NumMessages: true})
+	if err != nil || *st.NumMessages != 1 {
+		t.Fatalf("Errors holds %v (%v)", st, err)
 	}
 }

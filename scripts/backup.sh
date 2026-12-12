@@ -1,14 +1,16 @@
 #!/bin/sh
 # Backs up what Libredi keeps: the PostgreSQL database of the Compose stack, its roles, the state of
-# the SFTP gateway when the stack has one (its database and its host keys) and, when given, the
-# folder of a filesystem archive. Everything is encrypted with age
+# the SFTP gateway when the stack has one (its database and its host keys), the configuration folder
+# that the connectors and the worker run on (endpoints, registries, alert settings) and, when
+# given, the folder of a filesystem archive. Everything is encrypted with age
 # (https://age-encryption.org) to public keys: the machine that backs up cannot read its backups,
 # only the holder of a private key can. Writes a new folder; never overwrites one.
 #
 #   scripts/backup.sh --recipients <file> [--sign-key <file>] [--out <folder>]
-#                     [--archive <archive folder>] [--metrics <folder>]
+#                     [--archive <archive folder>] [--config <folder> | --no-config]
+#                     [--config-secrets] [--metrics <folder>]
 #   scripts/backup.sh --plaintext [--sign-key <file>] [--out <folder>] [--archive <archive folder>]
-#                     [--metrics <folder>]
+#                     [--config <folder> | --no-config] [--metrics <folder>]
 #
 # --recipients  age public keys (age1...), one per line, as `age-keygen -y` prints them; default
 #               $LIBREDI_BACKUP_RECIPIENTS. The private key must not be on this machine.
@@ -17,6 +19,11 @@
 #               can prove the backup was made here and not by whoever can write where it is kept
 #               (age encrypts to public keys: anyone can make a file they decrypt).
 # --plaintext   no encryption: for a test, or a target that is encrypted by other means.
+# --config      the configuration folder; default LIBREDI_CONFIG_PATH (of .env), or ./config, beside
+#               compose.yaml, when it exists. Its secrets/ and alertmanager/ folders, which hold
+#               passwords and keys, are left out: keep them apart, with .env (docs/backup.md).
+# --no-config   leave the configuration folder out.
+# --config-secrets  keep secrets/ and alertmanager/ in the backup too (encrypted backups only).
 # --metrics     a folder read by the textfile collector of node_exporter: the time and size of the
 #               backup are written there, for the alerts of infra/observability.
 #
@@ -29,13 +36,16 @@ set -eu
 repo=$(cd "$(dirname "$0")/.." && pwd)
 out="libredi-backup-$(date -u +%Y%m%dT%H%M%SZ)"
 archive=""
+config=""
+no_config=""
+config_secrets=""
 recipients="${LIBREDI_BACKUP_RECIPIENTS:-}"
 sign_key="${LIBREDI_BACKUP_SIGNING_KEY:-}"
 plaintext=""
 metrics=""
 
 usage() {
-  echo "Usage: scripts/backup.sh (--recipients <file> | --plaintext) [--sign-key <file>] [--out <folder>] [--archive <archive folder>] [--metrics <folder>]" >&2
+  echo "Usage: scripts/backup.sh (--recipients <file> | --plaintext) [--sign-key <file>] [--out <folder>] [--archive <archive folder>] [--config <folder> | --no-config] [--config-secrets] [--metrics <folder>]" >&2
   exit 2
 }
 fail() {
@@ -47,6 +57,9 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --out) [ $# -ge 2 ] || usage; out=$2; shift 2 ;;
     --archive) [ $# -ge 2 ] || usage; archive=$2; shift 2 ;;
+    --config) [ $# -ge 2 ] || usage; config=$2; shift 2 ;;
+    --no-config) no_config=1; shift ;;
+    --config-secrets) config_secrets=1; shift ;;
     --recipients) [ $# -ge 2 ] || usage; recipients=$2; shift 2 ;;
     --sign-key) [ $# -ge 2 ] || usage; sign_key=$2; shift 2 ;;
     --plaintext) plaintext=1; shift ;;
@@ -85,6 +98,29 @@ if [ -n "$archive" ]; then
 fi
 if [ -n "$metrics" ]; then
   [ -d "$metrics" ] && [ -w "$metrics" ] || fail "cannot write in the metrics folder $metrics"
+fi
+if [ -n "$no_config" ]; then
+  [ -z "$config" ] && [ -z "$config_secrets" ] || fail "give --config or --no-config, not both"
+elif [ -n "$config" ]; then
+  [ -d "$config" ] || fail "the configuration folder $config does not exist"
+else
+  # The folder that Compose mounts: LIBREDI_CONFIG_PATH of the environment, or of .env, relative to
+  # compose.yaml.
+  config=${LIBREDI_CONFIG_PATH:-$(sed -n 's/^LIBREDI_CONFIG_PATH=//p' "$repo/.env" 2>/dev/null |
+    tail -n 1 | sed -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'\$/\\1/")}
+  if [ -n "$config" ]; then
+    # Set, but not there (a typo, a disk not mounted): the loss #455 is about, so it stops here.
+    case "$config" in /*) ;; *) config="$repo/$config" ;; esac
+    [ -d "$config" ] ||
+      fail "LIBREDI_CONFIG_PATH names $config, which does not exist: fix it, or give --config or --no-config"
+  else
+    config="$repo/config"
+    [ -d "$config" ] || config=""
+  fi
+fi
+if [ -n "$config_secrets" ]; then
+  [ -z "$plaintext" ] || fail "--config-secrets needs an encrypted backup: passwords and keys never go unencrypted"
+  [ -n "$config" ] || fail "--config-secrets: there is no configuration folder to back up"
 fi
 
 umask 077
@@ -190,6 +226,31 @@ if [ -n "$archive" ]; then
   fi
 fi
 
+# The configuration folder, as files: the connectors run the endpoints of connectors/, the worker
+# reads the registries of registries/ and the alert settings of alerts/ (the database does not have
+# them). secrets/ and alertmanager/ hold
+# passwords and keys: kept apart with .env unless --config-secrets. Every file must be readable, or
+# the backup stops: run it as LIBREDI_UID, who owns the folder, or as root.
+config_line="none"
+if [ -n "$config" ]; then
+  if [ -n "$config_secrets" ]; then
+    set --
+    files=$(cd "$config" && find . -type f | wc -l | tr -d ' ')
+  else
+    set -- --exclude=./secrets --exclude=./alertmanager
+    files=$(cd "$config" && find . \( -path ./secrets -o -path ./alertmanager \) -prune -o -type f -print |
+      wc -l | tr -d ' ')
+  fi
+  { tar -C "$config" "$@" -cf - . || echo "tar of the configuration (run as its owner or as root)" >>"$work/failed"; } |
+    store config.tar
+  [ ! -s "$work/failed" ] || fail "$(tr '\n' ' ' <"$work/failed")failed"
+  if [ -n "$config_secrets" ]; then
+    config_line="$files files, its secrets included"
+  else
+    config_line="$files files, without secrets/ and alertmanager/ (kept apart)"
+  fi
+fi
+
 # The SFTP gateway (profile sftp), when this stack has one: its database (the partners' users,
 # their keys and the upload rule), its host keys, which partners pin (a server restored with new
 # host keys would be refused by every partner), and the folders of its files, without the files:
@@ -237,6 +298,7 @@ fi
   echo "database: $version"
   echo "latest migration: $migration"
   echo "archive objects: $objects"
+  echo "configuration: $config_line"
   echo "SFTP gateway: ${sftpgo:-none}"
   if [ -n "$plaintext" ]; then
     echo "encryption: none"

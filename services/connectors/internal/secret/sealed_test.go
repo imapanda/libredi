@@ -2,8 +2,10 @@ package secret
 
 import (
 	"bytes"
+	"crypto/ecdh"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"strings"
@@ -11,9 +13,10 @@ import (
 )
 
 type vector struct {
-	Context string `json:"context"`
-	Secret  string `json:"secret"`
-	Sealed  string `json:"sealed"`
+	Context  string `json:"context"`
+	Secret   string `json:"secret"`
+	Sealed   string `json:"sealed"`
+	SealedBy string `json:"sealedBy"`
 }
 
 // vectors reads contracts/secrets/vectors.json: CI checks out the whole repository and runs
@@ -25,8 +28,8 @@ func vectors(t *testing.T) (string, []vector) {
 		t.Fatal(err)
 	}
 	var f struct {
-		MasterKeys string   `json:"masterKeys"`
-		Vectors    []vector `json:"vectors"`
+		PrivateKeys string   `json:"privateKeys"`
+		Vectors     []vector `json:"vectors"`
 	}
 	if err := json.Unmarshal(b, &f); err != nil {
 		t.Fatal(err)
@@ -34,14 +37,14 @@ func vectors(t *testing.T) (string, []vector) {
 	if len(f.Vectors) == 0 {
 		t.Fatal("no vectors")
 	}
-	return f.MasterKeys, f.Vectors
+	return f.PrivateKeys, f.Vectors
 }
 
-// underOlderKey is the vector sealed under the older master key, test-1.
+// underOlderKey is the vector sealed to the older key, test-1.
 func underOlderKey(t *testing.T, vs []vector) vector {
 	t.Helper()
 	for _, v := range vs {
-		if strings.HasPrefix(v.Sealed, "lsec1.test-1.") {
+		if strings.HasPrefix(v.Sealed, "lsec2.test-1.") {
 			return v
 		}
 	}
@@ -62,11 +65,77 @@ func testKeyring(t *testing.T) *Keyring {
 func TestVectorsOpen(t *testing.T) {
 	k := testKeyring(t)
 	_, vs := vectors(t)
+	by := map[string]bool{}
 	for _, v := range vs {
 		got, err := k.Open(v.Context, v.Sealed)
 		if err != nil || string(got) != v.Secret {
 			t.Errorf("%s: %q, %v", v.Context, got, err)
 		}
+		by[v.SealedBy] = true
+	}
+	// Each implementation opens what the other sealed.
+	if !by["typescript"] || !by["go"] {
+		t.Errorf("vectors sealed by %v, want typescript and go", by)
+	}
+}
+
+func TestThePublicKeyIsWhatTheApiSealsTo(t *testing.T) {
+	b, err := os.ReadFile("../../../../contracts/secrets/vectors.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var f struct {
+		PublicKey string `json:"publicKey"`
+	}
+	if err := json.Unmarshal(b, &f); err != nil {
+		t.Fatal(err)
+	}
+	if got := testKeyring(t).PublicKey(); got != f.PublicKey {
+		t.Fatalf("PublicKey() = %s, want %s", got, f.PublicKey)
+	}
+}
+
+func TestTheCurrentKeyKnowsItsPublicKey(t *testing.T) {
+	k := testKeyring(t)
+	line := k.PublicKey()
+	id, encoded, _ := strings.Cut(line, ":")
+	for _, same := range []string{line, " " + line + " ", id + ":" + strings.TrimRight(encoded, "=")} {
+		if !k.MatchesPublicKey(same) {
+			t.Errorf("%q does not match", same)
+		}
+	}
+	other, err := ParseKeyring("x1:" + base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7, 8}, 16)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, wrong := range []string{"", id, "other:" + encoded, id + ":" + strings.Split(other.PublicKey(), ":")[1], id + ":@@@"} {
+		if k.MatchesPublicKey(wrong) {
+			t.Errorf("%q matches", wrong)
+		}
+	}
+}
+
+func TestAValueOfTheFormerFormatSaysToStoreItAgain(t *testing.T) {
+	_, err := testKeyring(t).Open("endpoint:test:12:password", "lsec1.k1."+strings.Repeat("A", 80)+"."+strings.Repeat("A", 40))
+	if CodeOf(err) != CodeMalformed || !strings.Contains(err.Error(), "store it again") {
+		t.Errorf("%v", err)
+	}
+}
+
+func TestALowOrderEphemeralKeyIsRefused(t *testing.T) {
+	k := testKeyring(t)
+	_, vs := vectors(t)
+	parts := strings.Split(vs[0].Sealed, ".")
+	order8, _ := hex.DecodeString("e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800")
+	for _, point := range [][]byte{make([]byte, 32), order8} {
+		changed := strings.Join([]string{parts[0], parts[1], base64.RawURLEncoding.EncodeToString(point), parts[3]}, ".")
+		if _, err := k.Open(vs[0].Context, changed); CodeOf(err) != CodeTampered {
+			t.Errorf("%x: %v", point, err)
+		}
+	}
+	public, _ := ecdh.X25519().NewPublicKey(order8)
+	if _, err := SealTo("k1", public, "c", []byte("x")); CodeOf(err) != CodeBadKeyring {
+		t.Errorf("sealed to a low-order key: %v", err)
 	}
 }
 
@@ -128,6 +197,7 @@ func TestKeyringRefusals(t *testing.T) {
 		"same key":      "a:" + good + ",b:" + good,
 		"no key":        "a:",
 		"non canonical": "a:" + good[:len(good)-2] + "B=",
+		"extra padding": "a:" + good + "==",
 	} {
 		k, err := ParseKeyring(value)
 		if err == nil || CodeOf(err) != CodeBadKeyring || k != nil {
@@ -149,19 +219,22 @@ func TestSealOpenRoundTrip(t *testing.T) {
 	big := make([]byte, 10*1024)
 	_, _ = rand.Read(big)
 	for name, secret := range map[string][]byte{"empty": {}, "one byte": {0}, "text": []byte("pässword 🥖"), "10 KB": big} {
-		sealed, err := k.Seal("endpoint:12:password", secret)
+		sealed, err := k.Seal("endpoint:test:12:password", secret)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		got, err := k.Open("endpoint:12:password", sealed)
+		got, err := k.Open("endpoint:test:12:password", sealed)
 		if err != nil || !bytes.Equal(got, secret) {
 			t.Errorf("%s: %v", name, err)
 		}
 		if need, err := k.NeedsRewrap(sealed); err != nil || need {
 			t.Errorf("%s: needs rewrap %v, %v", name, need, err)
 		}
-		if _, err := k.Open("endpoint:13:password", sealed); CodeOf(err) != CodeTampered {
-			t.Errorf("%s: another endpoint: %v", name, err)
+		// Another endpoint, another field, another environment: the value does not open there.
+		for _, other := range []string{"endpoint:test:13:password", "endpoint:test:12:privateKey", "endpoint:production:12:password"} {
+			if _, err := k.Open(other, sealed); CodeOf(err) != CodeTampered {
+				t.Errorf("%s: %s: %v", name, other, err)
+			}
 		}
 	}
 	a, _ := k.Seal("c", []byte("same"))
@@ -192,7 +265,7 @@ func TestRewrap(t *testing.T) {
 		t.Fatalf("NeedsRewrap = %v, %v", need, err)
 	}
 	renewed, err := k.Rewrap(old.Context, old.Sealed)
-	if err != nil || !strings.HasPrefix(renewed, "lsec1.test-2.") || renewed == old.Sealed {
+	if err != nil || !strings.HasPrefix(renewed, "lsec2.test-2.") || renewed == old.Sealed {
 		t.Fatalf("Rewrap: %v", err)
 	}
 	if need, _ := k.NeedsRewrap(renewed); need {
@@ -224,17 +297,17 @@ func TestMalformedValues(t *testing.T) {
 	v := vs[0]
 	parts := strings.Split(v.Sealed, ".")
 	for name, sealed := range map[string]string{
-		"empty":          "",
-		"three parts":    strings.Join(parts[:3], "."),
-		"five parts":     v.Sealed + ".x",
-		"prefix":         "lsec2." + strings.Join(parts[1:], "."),
-		"bad key id":     "lsec1.UP." + parts[2] + "." + parts[3],
-		"wrapped short":  strings.Join([]string{parts[0], parts[1], parts[2][:76], parts[3]}, "."),
-		"padding":        strings.Join([]string{parts[0], parts[1], parts[2] + "=", parts[3]}, "."),
-		"standard chars": strings.Join([]string{parts[0], parts[1], strings.ReplaceAll(parts[2], "_", "/"), parts[3]}, "."),
-		"data too short": strings.Join([]string{parts[0], parts[1], parts[2], "AAAA"}, "."),
-		"empty data":     strings.Join([]string{parts[0], parts[1], parts[2], ""}, "."),
-		"newline":        strings.Join([]string{parts[0], parts[1], parts[2][:4] + "\n" + parts[2][4:], parts[3]}, "."),
+		"empty":           "",
+		"three parts":     strings.Join(parts[:3], "."),
+		"five parts":      v.Sealed + ".x",
+		"prefix":          "lsec1." + strings.Join(parts[1:], "."),
+		"bad key id":      "lsec2.UP." + parts[2] + "." + parts[3],
+		"ephemeral short": strings.Join([]string{parts[0], parts[1], parts[2][:40], parts[3]}, "."),
+		"padding":         strings.Join([]string{parts[0], parts[1], parts[2] + "=", parts[3]}, "."),
+		"standard chars":  strings.Join([]string{parts[0], parts[1], strings.ReplaceAll(parts[2], "_", "/"), parts[3]}, "."),
+		"data too short":  strings.Join([]string{parts[0], parts[1], parts[2], "AAAA"}, "."),
+		"empty data":      strings.Join([]string{parts[0], parts[1], parts[2], ""}, "."),
+		"newline":         strings.Join([]string{parts[0], parts[1], parts[2][:4] + "\n" + parts[2][4:], parts[3]}, "."),
 	} {
 		if _, err := k.Open(v.Context, sealed); CodeOf(err) != CodeMalformed {
 			t.Errorf("%s: %v", name, err)
@@ -275,7 +348,7 @@ func TestNoErrorShowsASecretOrAKey(t *testing.T) {
 	for _, v := range vs {
 		_, e1 := k.Open(v.Context+"x", v.Sealed)
 		_, e2 := k.Open(v.Context, v.Sealed[:len(v.Sealed)-3]+"AAA")
-		_, e3 := k.Open(v.Context, strings.Replace(v.Sealed, "lsec1.test-", "lsec1.nope-", 1))
+		_, e3 := k.Open(v.Context, strings.Replace(v.Sealed, "lsec2.test-", "lsec2.nope-", 1))
 		_, e4 := k.Rewrap(v.Context+"x", v.Sealed)
 		errs = append(errs, e1, e2, e3, e4)
 	}

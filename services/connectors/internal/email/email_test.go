@@ -496,23 +496,40 @@ func TestIMAPPollSendsAMailWithARefusedFileToTheErrorMailbox(t *testing.T) {
 	}
 }
 
-// A permanent refusal that is not the file's (a token the api refuses) still stops the poller,
-// and leaves the mail for when it is fixed.
-func TestIMAPRunStopsOnARefusalOfTheEndpoint(t *testing.T) {
+// A permanent refusal that is not the file's (a token the api refuses) leaves the mail where it
+// is, for when the endpoint is fixed: the poller reports it at each poll and goes on, as an error
+// of one mail never stops its source.
+func TestIMAPLeavesTheMailOnARefusalOfTheEndpoint(t *testing.T) {
 	cfg, user := startIMAP(t, message(t, "orders@partner.test", "1@partner.test", map[string]string{"a.edi": "UNH+1"}))
+	if err := user.Create("Errors", nil); err != nil {
+		t.Fatal(err)
+	}
+	cfg.ErrorMailbox = "Errors"
 	p, err := NewPoller("mailbox-1", cfg, env)
 	if err != nil {
 		t.Fatal(err)
 	}
 	p.Archive, p.Leases, p.Owner = &archive.Memory{}, &lease.Memory{}, "r1"
 	p.Deliver = func(context.Context, Received) error { return retry.Permanent(errors.New("intake answered 401")) }
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	if err := p.Run(ctx, 10*time.Millisecond, nil); !retry.IsPermanent(err) {
-		t.Fatalf("Run returned %v, want the permanent error", err)
+	reported := 0
+	err = p.Run(ctx, 10*time.Millisecond, func(err error) {
+		if !strings.Contains(err.Error(), "intake answered 401") {
+			t.Errorf("reported %v, want the refusal", err)
+		}
+		if reported++; reported == 3 {
+			cancel()
+		}
+	})
+	if err != nil || reported < 3 {
+		t.Fatalf("Run returned %v after %d reports, want it to go on reporting", err, reported)
 	}
 	if n := unseen(t, user, "INBOX"); n != 1 {
 		t.Fatalf("%d messages unseen, want 1", n)
+	}
+	if n := mailboxCount(t, user, "Errors"); n != 0 {
+		t.Fatalf("%d messages in Errors, want none: the mail is not the cause", n)
 	}
 }
 
