@@ -237,6 +237,12 @@ if [ -n "$advance" ]; then
     --command="UPDATE api.reference_counters SET next_value = next_value + $advance, updated_at = now()" \
     >/dev/null || echo "advancing the numbering" >>"$work/failed"
   check_failed "the database is restored, its numbering is not advanced: advance it before starting the services (docs/disaster-recovery.md)"
+  # A counter now past its width refuses to number, rather than repeat: say which, to widen them.
+  full=$(compose exec -T postgres psql --username=libredi --dbname=libredi --quiet --tuples-only \
+    --no-align --command="SELECT partner_id || ' ' || kind FROM api.reference_counters WHERE (width > 0 AND length(next_value::text) > width) OR length(prefix) + length(next_value::text) > 14" |
+    tr '\n' ',' | sed 's/,$//') || full=""
+  [ -z "$full" ] ||
+    echo "restore: these counters (partner kind) are past their width and will refuse to number until widened: $full" >&2
 fi
 
 # 5. The SFTP gateway: its database, created when missing (its role comes from roles.sql), then
@@ -310,7 +316,9 @@ fi
 # An installation that install.sh made from the kept settings of a lost machine waited for this
 # restore, with PostgreSQL only: it may start now (docs/disaster-recovery.md).
 if [ -f "$repo/.libredi-install" ] && grep -q '^state=awaiting-restore$' "$repo/.libredi-install"; then
-  sed 's/^state=awaiting-restore$/state=complete/' "$repo/.libredi-install" >"$work/marker" &&
-    cat "$work/marker" >"$repo/.libredi-install"
+  if ! { sed 's/^state=awaiting-restore$/state=complete/' "$repo/.libredi-install" \
+    >"$repo/.libredi-install.new" && mv -f "$repo/.libredi-install.new" "$repo/.libredi-install"; }; then
+    fail "the backup is restored, but $repo/.libredi-install still says awaiting-restore: set state=complete in it before running install.sh again"
+  fi
 fi
 echo "Restored the database$([ -n "$sftpgo" ] && echo ", the SFTP gateway's $sftpgo,") and $restored archive objects from $backup$([ -n "$advance" ] && echo ", every counter of references advanced by $advance")"

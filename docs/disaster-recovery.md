@@ -34,7 +34,7 @@ crontab line itself, `%` must be written `\%`):
 
 ```bash
 cd ~/libredi && umask 077 && settings=/backups/settings-$(date +%F).tar.age
-tar -czf - .env config/secrets $(ls compose.override.yaml tls-extra.caddy 2>/dev/null) |
+tar -czf - .env $(ls -d config/secrets compose.override.yaml tls-extra.caddy 2>/dev/null) |
   docker run --rm -i --network none \
   --volume /etc/libredi/backup-recipients.txt:/recipients.txt:ro --entrypoint age \
   "$(docker compose config --images postgres)" -R /recipients.txt >"$settings"
@@ -61,6 +61,9 @@ address, and nothing reaches a database that is not restored yet.
      ssh new-machine 'umask 077 && mkdir -p ~/libredi && tar -xzf - --no-same-owner -C ~/libredi'
    ```
 
+   If any part of it fails, empty `~/libredi` on the new machine and start this step again: a
+   transfer cut short leaves part of the settings.
+
 3. **Install the version of the backup**, with the same options as the first time. `install.sh`
    recognises a folder of only `.env`, `config/` and the files of the installation's own changes:
    it keeps them, creates no admin token (the tokens come back with the backup), and starts
@@ -85,12 +88,15 @@ address, and nothing reaches a database that is not restored yet.
    rm /dev/shm/libredi-backup.key
    ```
 
-5. **Review the numbering before starting.** A partner whose counter did not exist at the backup
-   starts again at 1: if interchanges were sent to it since, give it a counter now. Where a
-   partner or the ERP tells you the last reference it received, set its counter past it:
+5. **Review the numbering before starting.** `restore.sh` names any counter that the advance put
+   past its width: widen it, or it refuses to number. A partner with no counter in the backup
+   (the first list below, with no `kind`) starts again at 1: if interchanges were sent to it
+   since, give it a counter now, with the prefix and width agreed with it. Where a partner or the
+   ERP tells you the last reference it received, set its counter past it:
 
    ```bash
-   docker compose exec postgres psql -U libredi -d libredi -c "SELECT c.environment_id, c.partner_id, p.name, c.kind, c.prefix, c.width, c.next_value FROM api.reference_counters c JOIN api.partners p ON p.id = c.partner_id ORDER BY 1, 2, 4;"
+   docker compose exec postgres psql -U libredi -d libredi -c "SELECT p.environment_id, p.id AS partner_id, p.name, c.kind, c.prefix, c.width, c.next_value FROM api.partners p LEFT JOIN api.reference_counters c ON c.partner_id = p.id ORDER BY 1, 2, 4;"
+   docker compose exec postgres psql -U libredi -d libredi -c "INSERT INTO api.reference_counters (environment_id, partner_id, kind, next_value, prefix, width) VALUES (2, 7, 'interchange', 1000, 'IC', 6);"
    docker compose exec postgres psql -U libredi -d libredi -c "UPDATE api.reference_counters SET next_value = 1915 WHERE environment_id = 2 AND partner_id = 1 AND kind = 'interchange';"
    ```
 

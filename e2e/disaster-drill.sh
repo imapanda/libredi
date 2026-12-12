@@ -190,13 +190,14 @@ order() {
   sed -e "s/IC000101/IC000$1/g" -e "s/PO-0100/PO-0$1/" examples/flows/orders-to-csv/fixtures/po-0100.edi \
     >"$work/partner/out/po-0$1.edi"
   tries=0
-  until [ "$(find "$work/erp/in" -name '*.csv' | wc -l | tr -d ' ')" -ge "$2" ]; do
+  # The CSV of this order: its own number is in it.
+  until grep -qs "PO-0$1" "$work"/erp/in/*.csv; do
     tries=$((tries + 1))
     [ "$tries" -lt 120 ] || { echo "The order $1 did not reach the ERP's folder" >&2; exit 1; }
     sleep 1
   done
 }
-order 101 1
+order 101
 echo "An order went from the partner's folder to the ERP's."
 
 echo "Giving it $messages fictitious messages, their files and transitions..."
@@ -344,7 +345,7 @@ next=$(query "$new" "SELECT next_value FROM api.reference_counters WHERE partner
 [ "$next" = $((901 + advance)) ] ||
   { echo "The counter of interchange references is at $next, not $((901 + advance))" >&2; exit 1; }
 echo "The counter of interchange references moved $advance past the backup's: the next is IC00$next."
-order 199 2
+order 199
 echo "A new order went from the partner's folder to the ERP's, on the new machine."
 in_dir "$new" docker compose ps --status running --services | grep -qx connectors ||
   { echo "The connectors do not run: they could not open the sealed secret" >&2; exit 1; }
