@@ -88,7 +88,7 @@ containers have them.
 | `infra/postgres`, `infra/caddy` | Image of PostgreSQL with pgmq; image (Caddy built from its sources) and configuration of the reverse proxy. |
 | `compose.yaml`, `.env.example` | The stack on one machine. |
 | `tools/codegen` | Go module that pins the generators of the Go code (`oapi-codegen`, `go-jsonschema`). |
-| `scripts/` | `init-env.sh`, `new-admin-token.sh`, `check-pins.sh`, `check-derived-data.sh`, `generate-go.sh`, `smoke-image.sh`, `scan-image.sh`, `check-proxy.sh`, `smoke-compose.sh`, `e2e-compose.sh`, `backup.sh`, `restore.sh`, `install.sh`, `test-install.sh`, `smoke-postgres-image.sh`, `smoke-proxy-image.sh`, `staedi-oracle.sh`, `bench-gate.sh`, `chaos-queue.sh`, `check-observability.sh`, `test-archive-s3.sh`, `en16931-validate.sh`, `test-database.sh`, `verify-backup.sh`, `check-storage.sh`, `check-postgres.sh`. |
+| `scripts/` | `init-env.sh`, `new-admin-token.sh`, `check-pins.sh`, `check-derived-data.sh`, `generate-go.sh`, `smoke-image.sh`, `scan-image.sh`, `check-proxy.sh`, `smoke-compose.sh`, `e2e-compose.sh`, `backup.sh`, `restore.sh`, `install.sh`, `test-install.sh`, `smoke-postgres-image.sh`, `smoke-proxy-image.sh`, `staedi-oracle.sh`, `bench-gate.sh`, `chaos-queue.sh`, `check-observability.sh`, `test-archive-s3.sh`, `en16931-validate.sh`, `test-database.sh`, `verify-backup.sh`, `check-storage.sh`, `check-postgres.sh`, `check-upgrade.sh`, `upgrade-checks/`, `test-sftp-isolation.sh`. |
 | `e2e/` | The end-to-end stack of `e2e-compose.sh` (`compose.e2e.yaml`, `connectors.json`), its measurements (`measure.sh`), its chaos test (`chaos.sh`), its restore drill (`restore-drill.sh`) and the promotion of a flow to production (`promotion.sh`, run every time). |
 
 The `api` service runs Fastify with Zod schemas: it answers `GET /healthz` (liveness),
@@ -217,6 +217,7 @@ only. Business logic comes with the milestones of the [roadmap](roadmap.md).
 | `scripts/smoke-compose.sh` | The acceptance test: whole stack, three workers, routes, network isolation, pgmq, an encrypted backup checked and restored. |
 | `scripts/e2e-compose.sh` | End to end with fictitious data (#114 over SFTP, #115 with its CONTRL); `E2E_MEASURE=300` then measures the chain, `E2E_CHAOS=500` kills replicas under load (#101), `E2E_DRILL=1` backs up, destroys every volume and restores ([restore drill](backup.md#the-restore-drill)). It removes its stack, volumes and images at the end, failed or not (`E2E_KEEP=1` keeps them). Needs Docker Compose, Node, pnpm, `curl`, `sftp` and `ssh-keygen`. |
 | `scripts/backup.sh`, `scripts/restore.sh` | Back up, encrypted with age, and restore the database of the stack, its roles and a filesystem archive ([Backup and restore](backup.md)). |
+| `scripts/check-upgrade.sh` | Before an upgrade, with the stack of the current version running and the new code checked out: run the read-only queries of `scripts/upgrade-checks/` on its database and list what the new version would refuse ([upgrades](upgrades.md#checks-before-an-upgrade)). |
 | `scripts/verify-backup.sh` | Restore a backup into a throwaway PostgreSQL with no network, and check the database and every archive object ([Backup and restore](backup.md#verify)). |
 | `scripts/check-storage.sh` | Say when the database, the archive or the backups fill up, in space or in files, for cron and node_exporter ([Backup and restore](backup.md#alerts)). |
 | `scripts/check-postgres.sh` | Say what of PostgreSQL needs a person (connections, long transactions, wraparound, replication slots, dead letters, queues not drained), for cron and node_exporter ([operations](operations.md#postgresql)). |
@@ -227,6 +228,7 @@ only. Business logic comes with the milestones of the [roadmap](roadmap.md).
 | `scripts/check-observability.sh` | Check the alert rules, their unit tests and the scrape configuration of `infra/observability` with `promtool`, which it downloads at a pinned version; nothing is started ([Health dashboards](health-dashboards.md)). |
 | `scripts/chaos-queue.sh` | The chaos test of the queue: worker replicas on a real PostgreSQL with pgmq (needs `docker`), killed, stopped and restarted at random; fails if a job is lost, applied twice or dead-lettered ([queue README](../packages/queue/README.md)). |
 | `scripts/test-archive-s3.sh` | Run the archive conformance suite against a real S3-compatible server, Versity S3 Gateway in a container (needs `docker`): see the [archive README](../packages/archive/README.md). |
+| `scripts/test-sftp-isolation.sh` | Prove that a partner's SFTP account cannot reach another partner's folder: PostgreSQL and SFTPGo of `compose.yaml`, three partners, and every way in two of them try into the third one's folder (needs `docker`, `ssh`, `sftp`, `scp`, `node`): see the [SFTP gateway](sftp-gateway.md#partners-kept-apart). |
 
 Go, from `services/connectors`:
 

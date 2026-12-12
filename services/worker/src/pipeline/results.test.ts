@@ -56,7 +56,14 @@ async function mapped(): Promise<{ id: string; csv: string }> {
   const fileSha256 = await archive.put(
     new Uint8Array(await read("examples/flows/orders-to-csv/fixtures/po-0100.edi")),
   );
-  store.add({ id, environment: "test", flowId: flow.id, state: "received", fileSha256 });
+  store.add({
+    id,
+    environment: "test",
+    flowId: flow.id,
+    state: "received",
+    fileSha256,
+    partner: "1",
+  });
   await sendJob(db, pipelineJobs, MESSAGES_QUEUE, {
     type: "message.parse",
     version: 1,
@@ -99,6 +106,8 @@ beforeEach(async () => {
   for (const queue of [MESSAGES_QUEUE, DELIVER_QUEUE, EVENTS_QUEUE]) await createQueue(db, queue);
   archive = new MemoryArchive();
   store = new MemoryMessageStore();
+  // The UNB sender of the orders fixture: the distributor's GLN.
+  store.identifiers.set("1", [{ qualifier: "14", value: "9520000000011" }]);
 }, 20_000);
 afterEach(() => db.close());
 

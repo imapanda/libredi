@@ -36,7 +36,7 @@ export interface StoredMessage {
   readonly since?: Date;
   /** Outbound: what was sent, to recognise its acknowledgement (CONTRL). */
   readonly sent?: SentInterchange;
-  /** Outbound: the partner, for alerts. */
+  /** The partner the file came from (inbound) or goes to (outbound). */
   readonly partner?: string;
   /**
    * A replay (a message of its own): the mapping versions chosen when it was replayed, ids of

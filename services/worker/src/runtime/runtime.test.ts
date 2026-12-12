@@ -173,6 +173,11 @@ describe.skipIf(TEST_DATABASE_URL === "")("the worker on PostgreSQL", () => {
           )
         )["id"],
       );
+      // The sender the fixture's interchanges name: the partner's GLN (#485).
+      await owner.query(
+        "INSERT INTO api.partner_identifiers (environment_id, partner_id, scheme, qualifier, value) VALUES ($1, $2, 'gln', '14', '9520000000011')",
+        [ids[key], ids[`${key} partner`]],
+      );
       ids[`${key} endpoint`] = String(
         (
           await one(
