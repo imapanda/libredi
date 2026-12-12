@@ -272,10 +272,11 @@ if [ -n "$archive" ]; then
   done <"$work/wanted") >"$work/present"
   : >"$work/good"
   if [ -s "$work/present" ]; then
-    (cd "$archive/objects" && xargs sha256sum -- <"$work/present") |
-      awk '{ n = split($2, part, "/"); if (($1 "") == (part[n] "")) print $2 }' | sort >"$work/good" ||
+    (cd "$archive/objects" && xargs sha256sum -- <"$work/present" >"$work/sums") ||
       echo "checking the objects of the archive" >>"$work/failed"
     check_failed "the database is restored, the archive is as it was: run again"
+    awk '{ n = split($2, part, "/"); if (($1 "") == (part[n] "")) print $2 }' "$work/sums" |
+      sort >"$work/good"
   fi
   comm -23 "$work/wanted" "$work/good" >"$work/write"
   if [ -s "$work/write" ]; then
@@ -292,26 +293,36 @@ if [ -n "$archive" ]; then
         ;;
     esac
     (cd "$source" && xargs chmod 0440 -- <"$work/write") || echo "the modes of the objects" >>"$work/failed"
+    # Their folders, made under the archive's umask: cp --parents would copy those of the source,
+    # which a plaintext backup keeps readable by its owner only.
+    sed 's|/[^/]*$||' "$work/write" | sort -u | (cd "$archive/objects" && xargs mkdir -p --) ||
+      echo "the folders of the objects" >>"$work/failed"
     check_failed "the database is restored, the archive is as it was: run again"
+    # A link cannot cross file systems: when objects/ is one of its own, each object is copied under
+    # a temporary name and renamed instead.
+    linked=""
+    if [ "$(stat -c %d "$source")" = "$(stat -c %d "$archive/objects")" ]; then linked=1; fi
     # A damaged one (rare) is replaced under a temporary name, then renamed over it.
     comm -12 "$work/present" "$work/write" >"$work/damaged"
     while read -r file; do
-      { rm -f "$archive/objects/$file.restoring" &&
-        ln "$source/$file" "$archive/objects/$file.restoring" &&
-        mv -f "$archive/objects/$file.restoring" "$archive/objects/$file"; } ||
+      target="$archive/objects/$file"
+      { rm -f "$target.restoring" && if [ -n "$linked" ]; then
+        ln "$source/$file" "$target.restoring"
+      else
+        cp "$source/$file" "$target.restoring"
+      fi && mv -f "$target.restoring" "$target"; } ||
         { echo "replacing the object $file" >>"$work/failed"; break; }
     done <"$work/damaged"
-    # The missing ones, linked in one pass, with their folders. When objects/ is a file system of
-    # its own (a link cannot cross one), each is copied under a temporary name and renamed instead.
+    # The missing ones, linked in one pass.
     comm -23 "$work/write" "$work/damaged" >"$work/missing"
     if [ ! -s "$work/failed" ] && [ -s "$work/missing" ]; then
-      if [ "$(stat -c %d "$source")" = "$(stat -c %d "$archive/objects")" ]; then
+      if [ -n "$linked" ]; then
         (cd "$source" && xargs cp -l --parents -t "$archive/objects" -- <"$work/missing") ||
           echo "linking the objects into the archive" >>"$work/failed"
       else
         while read -r file; do
           target="$archive/objects/$file"
-          { mkdir -p "$(dirname "$target")" && rm -f "$target.restoring" &&
+          { rm -f "$target.restoring" &&
             cp "$source/$file" "$target.restoring" && mv -f "$target.restoring" "$target"; } ||
             { echo "writing the object $file" >>"$work/failed"; break; }
         done <"$work/missing"
