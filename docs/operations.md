@@ -306,6 +306,22 @@ docker compose exec postgres psql -U libredi -d libredi -c "SELECT jsonb_pretty(
 changed, a folder that does not exist). Sending the job again before that only fills the queue
 again.
 
+**A job that breaks its schema** goes to the dead-letter queue at once, never tried and never
+acted on (#401): every consumer checks the job it reads against the JSON Schemas of
+`contracts/jobs` (the envelope, then the payload of its type and version) before anything else.
+The reason says where and which rule, never a value of the job:
+
+| Consumer | Reason |
+| --- | --- |
+| connectors (`connectors_deliver`) | `invalid transport.deliver job: the payload is not valid: /payload/fileName: pattern` |
+| worker (`messages`, `worker_events`) | `InvalidJobError: the job envelope is not valid: /messageId must match format "uuid"` |
+
+Such a job was written by something other than the service that owns the queue, or by an older
+or newer release: find the sender before anything else, and do not send the letter again as it
+is. The connectors send the worker no result for a job whose envelope breaks its schema (its
+message id cannot be trusted); for a valid envelope with a payload that does not, the message
+goes to `failed` with the code `INVALID_JOB`.
+
 > **The state of the message follows a delivery sent again.** When a delivery fails for good,
 > the connectors report it and the worker moves the message to `failed`. Once the cause is fixed,
 > send the letter again, below: when the connectors deliver the file, the worker moves the message
@@ -359,6 +375,18 @@ segment and what to do (#335); the codes and what to do are in
    delivered or acknowledged message can be replayed, not one still in progress. In production,
    only promoted mapping versions can be chosen. A request repeated with the same Idempotency-Key
    gives back the same replay.
+
+   **Which versions a replay runs** (#452): exactly those recorded on it when it was replayed
+   (`replay_mapping_version_ids`), whatever the flow chains by the time it runs, a retired version
+   included (a version is retired, not deleted, to be replayed); the move to
+   `mapped` and the output record them, and the console shows them. The rest of the flow (its ERP
+   format, envelope and endpoints) is the flow as it is when the replay runs. A message that is not
+   a replay runs the versions its flow chains when each step runs.
+
+A message failed with **`FLOW_NOT_CONFIGURED`** found its flow unable to run: no flow, a mapping
+version missing, no ERP format or destination endpoint, a draft in production. The message says
+which. Fix the flow (import it again in test, then promote it), then replay the message: retrying
+the job would find the same flow.
 
 ## Backups and restore
 
@@ -528,21 +556,34 @@ the gauge `libredi_connector_certificate_days_left{endpoint}` shows the days lef
 
 ## API tokens
 
-Roles: viewer, operator, admin. A token expires after 90 days unless asked otherwise (up to
-3,650), and acts on `test` only unless it is given `production` too. Tokens are kept in PostgreSQL,
-so a restart keeps them.
+Roles: viewer, operator, admin (#264). A token expires after 90 days unless asked otherwise (up
+to 3,650), and acts on `test` only unless it is given `production` too (#274); the console's *API
+tokens* page says when it expires. Tokens are kept in PostgreSQL: a restart keeps them, and every
+api replica serves them.
 
-**Rotate a token**: create the new one, give it to its user or program, then revoke the old one.
+**Rotate a token** before it expires, or when its secret may have leaked, with one call (#149):
+a new token with the same name, role and environments, whose secret is in this answer only, and
+the old one keeps working for `graceHours` (24 by default, 0 to 168, 0 to cut it at once), so that
+its program takes the new secret without a gap. Then the old one answers 401; the console shows it
+*replaced* until then, and it can still be revoked sooner. **A secret that may have leaked** is
+cut at once: `"graceHours":0`, or revoke it. A revocation takes effect at once on every replica
+(it is dated five minutes back); a grace period counts on the clocks of the servers, kept in time.
 
 ```bash
 curl -s -H "Authorization: Bearer $ADMIN_TOKEN" -H 'content-type: application/json' \
-  -d '{"name":"erp import 2030-12","role":"operator","expiresInDays":90}' \
-  http://127.0.0.1:8080/api/tokens        # the secret is in this answer only
-curl -s -H "Authorization: Bearer $ADMIN_TOKEN" http://127.0.0.1:8080/api/tokens
+  -d '{"graceHours":24}' http://127.0.0.1:8080/api/tokens/<id>/rotation   # the new secret
+# The tokens that expire within 30 days:
+curl -s -H "Authorization: Bearer $ADMIN_TOKEN" http://127.0.0.1:8080/api/tokens |
+  jq -r --arg until "$(date -u -d '+30 days' +%FT%TZ)" \
+    --arg now "$(date -u +%FT%TZ)" '.items[] | select(.revokedAt == null and .retiresAt == null
+      and .expiresAt != null and .expiresAt > $now and .expiresAt < $until)
+      | "\(.expiresAt) \(.name) \(.id)"'
 curl -s -X DELETE -H "Authorization: Bearer $ADMIN_TOKEN" http://127.0.0.1:8080/api/tokens/<id>
 ```
 
-The console does the same on its *API tokens* page. The last active admin token cannot be revoked.
+A token is created with `POST /api/tokens` (`{"name":…,"role":…,"environments":[…],
+"expiresInDays":…}`), or on the console's *API tokens* page. The last active admin token cannot be
+revoked, and the bootstrap token of `.env` is not rotated: create a named admin token instead.
 
 **Every admin token is lost, or expired**: write a new bootstrap token and restart the api, then
 create your own admin token with it at once (the bootstrap token stops working when you do).

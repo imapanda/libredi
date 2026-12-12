@@ -766,11 +766,12 @@ describe("who may send a file as a partner (#480)", () => {
           ...payload,
         },
       });
+    // Who sent each file, and for which partner: the entries message.receive (#460).
     const posted = async () =>
-      (await audit.list({ action: "message.post", limit: 50 })).items.map((entry) => ({
+      (await audit.list({ action: "message.receive", limit: 50 })).items.map((entry) => ({
         environment: entry.environment,
         tokenName: entry.tokenName,
-        details: entry.details,
+        details: { partnerId: entry.details["partnerId"], via: entry.details["via"] },
       }));
     return { app, archive, post, record, posted, admin };
   }
@@ -795,12 +796,12 @@ describe("who may send a file as a partner (#480)", () => {
       {
         environment: "production",
         tokenName: "root",
-        details: { partnerId: "p1", size: FILE.byteLength, duplicate: false },
+        details: { partnerId: "p1", via: "upload" },
       },
       {
         environment: "test",
         tokenName: "erp",
-        details: { partnerId: "p1", size: FILE.byteLength, duplicate: false },
+        details: { partnerId: "p1", via: "upload" },
       },
     ]);
     expect(archive.objects.size).toBe(1);

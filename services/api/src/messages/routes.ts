@@ -7,7 +7,7 @@ import { sendProblem } from "../problem.ts";
 import { ArchivedFile, Message, MessageHistory, MessageList, MessageReplay } from "../schemas.ts";
 import { traceparentOf } from "../tracing.ts";
 import type { ZodTypeProvider } from "../zod.ts";
-import type { IntakeResult, IntakeService, ReplayPolicy } from "./intake.ts";
+import type { IntakeService, ReplayPolicy } from "./intake.ts";
 import { PartnerBusy, PartnerLimitReached } from "./partner-limits.ts";
 import { type MessageHistory as History, ReplayRefused, type StoredMessage } from "./repository.ts";
 
@@ -200,27 +200,42 @@ export function registerMessageRoutes(
    * Who may say which partner a file comes from (#480). A partner's files come through its
    * endpoints, which name it; a token that names the partner itself sends a file as that partner,
    * counted against what it may send and checked against its identifiers. In a test environment an
-   * operator may, to try flows; in production only an administrator, and every such file is in the
-   * audit log (`message.post`). The reason when the caller may not, else undefined.
+   * operator may, to try flows; in production only an administrator, and every file is in the audit
+   * log with its partner (`message.receive`). The reason when the caller may not, else undefined.
    */
   const mayNamePartner = (request: FastifyRequest, environment: string): string | undefined =>
     replayPolicy.isProduction(environment) && !roleAllows(request.token?.role ?? "viewer", "admin")
       ? "In production, only an administrator may send a file as a partner: a partner's files come through its endpoints."
       : undefined;
-  const posted = async (request: FastifyRequest, result: IntakeResult, partnerId: string) => {
+  /**
+   * Who sent a file, under which token (#149): the message store keeps the file and what happened
+   * to it, the audit log who brought it in. Never the file: its hash and size.
+   */
+  const recordReceived = async (
+    request: FastifyRequest,
+    result: { readonly message: StoredMessage; readonly replayed: boolean },
+    via: "upload" | "archive",
+  ) => {
+    // A replay of the same request adds nothing: the first one is recorded, and replays cannot push
+    // out who sent a file.
     if (log === undefined || result.replayed) return;
     await audit(log, request, {
-      action: "message.post",
+      action: "message.receive",
       environment: result.message.environment,
       targetType: "message",
       targetId: result.message.id,
       details: {
-        partnerId,
+        via: via,
+        // Which partner the file counts for: named by its endpoint, or by the caller (#480).
+        partnerId: result.message.partnerId,
+        sha256: result.message.fileSha256,
         size: result.message.size,
-        duplicate: result.message.state === "duplicate",
+        state: result.message.state,
+        replayed: result.replayed,
       },
     });
   };
+
   // Its own scope: the body of an intake is the file, whatever its content type, read as bytes.
   // Loaded with the application (app.ready or the first request), like any Fastify plugin.
   void app.register((scope, _options, done) => {
@@ -292,7 +307,6 @@ export function registerMessageRoutes(
           }),
         );
         if (!("message" in result)) return result;
-        await posted(request, result, request.query.partnerId);
         request.log.info(
           {
             messageId: result.message.id,
@@ -302,6 +316,7 @@ export function registerMessageRoutes(
           },
           "message received",
         );
+        await recordReceived(request, result, "upload");
         reply.code(result.replayed ? 200 : 201).header("location", `messages/${result.message.id}`);
         return messageView(result.message);
       },
@@ -345,11 +360,11 @@ export function registerMessageRoutes(
         }),
       );
       if (!("message" in result)) return result;
-      if (asPartner !== undefined) await posted(request, result, asPartner);
       request.log.info(
         { messageId: result.message.id, state: result.message.state, replayed: result.replayed },
         "archived message recorded",
       );
+      await recordReceived(request, result, "archive");
       reply.code(result.replayed ? 200 : 201).header("location", `messages/${result.message.id}`);
       return messageView(result.message);
     },

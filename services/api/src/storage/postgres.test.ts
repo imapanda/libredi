@@ -4,6 +4,9 @@ import { freshDatabase, TEST_DATABASE_URL, type TestDatabase } from "@libredi/db
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { describeTokenRepository } from "../auth/repository.test.ts";
+import type { TokenRepository } from "../auth/repository.ts";
+import { TokenNotRotatable, TokenService } from "../auth/service.ts";
+import { generateToken } from "../auth/tokens.ts";
 import { IntakeService } from "../messages/intake.ts";
 import {
   DEFAULT_PARTNER_LIMITS,
@@ -875,6 +878,85 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
         "SELECT message FROM pgmq.read('messages', 30, 10)",
       );
       expect(rows.map((row) => row.message)).toContainEqual(job);
+    });
+  });
+
+  describe("the token service on PostgreSQL: revocations dated back, never before a creation", () => {
+    it("lets the bootstrap token of an installation create the first admin, then revokes it", async () => {
+      await owner.query("DELETE FROM api.tokens");
+      const service = new TokenService(new PgTokens(api));
+      const bootstrapValue = generateToken().value;
+      expect(await service.registerBootstrap(bootstrapValue)).toBe("registered");
+      const bootstrap = await service.verify(bootstrapValue);
+      if (!bootstrap.ok) throw new Error(bootstrap.reason);
+      // Seconds after the start, as scripts/install.sh does: the bootstrap is under 5 minutes old.
+      const admin = await service.create(
+        { name: "first admin", role: "admin", environments: ["test", "production"] },
+        bootstrap.token,
+      );
+      expect(await service.verify(admin.secret)).toMatchObject({ ok: true });
+      expect(await service.verify(bootstrapValue)).toMatchObject({ ok: false, reason: "revoked" });
+      const stored = (await service.list()).find((token) => token.bootstrap);
+      expect(stored?.revokedAt).toEqual(stored?.createdAt);
+    });
+
+    it("revokes a token at once, however young", async () => {
+      await owner.query("DELETE FROM api.tokens");
+      const service = new TokenService(new PgTokens(api));
+      const admin = await service.create({ name: "admin", role: "admin" });
+      const young = await service.create({ name: "erp", role: "operator" }, admin.token);
+      const revoked = await service.revoke(young.token.id, admin.token);
+      expect(revoked?.revokedAt).toEqual(young.token.createdAt);
+      expect(await service.verify(young.secret)).toMatchObject({ ok: false, reason: "revoked" });
+    });
+
+    it("rotates a young token, and of two rotations at once revokes the loser's new token", async () => {
+      await owner.query("DELETE FROM api.tokens");
+      const tokens = new PgTokens(api);
+      const admin = await new TokenService(tokens).create({ name: "admin", role: "admin" });
+      const old = await new TokenService(tokens).create({ name: "erp", role: "operator" });
+      // Both rotations read the old token before either retires it: each creates a token, one
+      // only retires the old one, and the other's new token, seconds old, is revoked dated 5
+      // minutes back. No error of the database.
+      let arrived = 0;
+      let release: () => void = () => {};
+      const bothRead = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const racing: TokenRepository = {
+        insert: (token) => tokens.insert(token),
+        list: () => tokens.list(),
+        revoke: (id, at, check) => tokens.revoke(id, at, check),
+        findById: async (id) => {
+          const found = await tokens.findById(id);
+          if (id === old.token.id) {
+            arrived += 1;
+            if (arrived === 2) release();
+            await bothRead;
+          }
+          return found;
+        },
+      };
+      const service = new TokenService(racing);
+      const results = await Promise.allSettled([
+        service.rotate(old.token.id, admin.token, { graceHours: 0 }),
+        service.rotate(old.token.id, admin.token, { graceHours: 0 }),
+      ]);
+      const won = results.filter((result) => result.status === "fulfilled");
+      const lost = results.filter((result) => result.status === "rejected");
+      expect(won).toHaveLength(1);
+      expect(lost.map((result) => (result as PromiseRejectedResult).reason)).toEqual([
+        expect.any(TokenNotRotatable),
+      ]);
+      const winner = (won[0] as PromiseFulfilledResult<{ token: { id: string } }>).value;
+      expect(await service.verify(old.secret)).toMatchObject({ ok: false, reason: "revoked" });
+      const all = await tokens.list();
+      // Four tokens: the admin, the old one, the winner's and the loser's, which is revoked.
+      expect(all).toHaveLength(4);
+      const valid = all.filter((token) => token.revokedAt === null);
+      expect(valid.map((token) => token.id).sort()).toEqual(
+        [admin.token.id, winner.token.id].sort(),
+      );
     });
   });
 

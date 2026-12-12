@@ -560,6 +560,13 @@ export class ConfigurationService {
         continue;
       }
       versions.push(version);
+      // A promotion freezes drafts; a retired version stays retired, and production runs none
+      // (#452): it would fail every message of the flow there.
+      if (version.status === "retired") {
+        problems.push(
+          `Mapping "${mapping.name}" version ${version.version} is retired: chain a version that is not.`,
+        );
+      }
       const fields = (version.document["fields"] ?? {}) as Parameters<
         typeof lowConfidenceFields
       >[0];
@@ -588,6 +595,24 @@ export class ConfigurationService {
     };
     const sourceEndpointId = await endpointIn(flow.sourceEndpointId);
     const destinationEndpointId = await endpointIn(flow.destinationEndpointId);
+    // The CONTRLs of an inbound flow go to an endpoint its settings name (the worker sends them
+    // there, #452): production must have one of that name, or every CONTRL it sends would fail.
+    if (flow.direction === "inbound" && flow.acknowledgement === "contrl") {
+      const acknowledgements = flow.settings["acknowledgements"];
+      const named =
+        typeof acknowledgements === "object" && acknowledgements !== null
+          ? (acknowledgements as Record<string, unknown>)["endpoint"]
+          : undefined;
+      if (typeof named !== "string" || named === "") {
+        problems.push(
+          "The flow sends CONTRLs and names no endpoint to send them to (settings.acknowledgements.endpoint).",
+        );
+      } else if (!production.some((candidate) => candidate.name === named)) {
+        problems.push(
+          `Production has no endpoint named "${named}", where the flow sends its CONTRLs: create it there first.`,
+        );
+      }
+    }
 
     const testPartner = await this.#repository.getPartner(source, flow.partnerId);
     let partner: { id: string } | { carry: Partner } | undefined;
