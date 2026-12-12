@@ -62,7 +62,7 @@ Business rules live in the worker and in the mappings.
 | `web` | The console: sign-in, dashboard, messages and their detail, partners, endpoints, flows, tokens, the mapping editor. | #265, #295, #298, #307; the detail of a message (#431), replay (#370), audit log (#344), alert settings (#336), the connection test (#357), completion in the mapping editor (#337), differences before promotion (#333) |
 | `mcp` | MCP server for AI assistants, through the `api` with the caller's token. | The local server `libredi-mcp` (#223, #343); the service, with read tools and tools that try things in test, over Streamable HTTP behind an API token (#334, #366, #372), every call in the audit log (#345) |
 | `postgres` | State, configuration, queues (pgmq). | The M3 schema (#237, #318) with login roles per service (#430), the outbox (#251), pgmq, watched (#443) |
-| archive | Raw and rendered files, by SHA-256. | A shared folder, written by the api and the connectors (#310); the `@libredi/archive` package with filesystem and S3 backends (#229), and retention policies with a dry run (#241), which no service runs on a schedule yet (#456) |
+| archive | Raw and rendered files, by SHA-256. | A shared folder, written by the api and the connectors (#310); the `@libredi/archive` package with filesystem and S3 backends (#229), and retention policies with a dry run (#241), which the worker applies every hour (#456) |
 
 ## Communication
 
@@ -193,8 +193,9 @@ sequenceDiagram
    (#360), with their settings per environment (#336) and sweeps on a schedule (#447).
 9. **Tested mappings.** A flow reaches production by promotion only, and only when the fixtures of
    its mappings pass and no field of low confidence is left to review (#295).
-10. **Retention** per environment, with a dry run (#241, in `@libredi/archive`); no service runs
-    it on a schedule yet (#456).
+10. **Retention** per environment, with a dry run (#241, in `@libredi/archive`): the worker sweeps
+    each environment every hour, reports what is past its retention and, once told to, removes the
+    messages and then the files that no message refers to any more (#456).
 
 ## Scaling rules every service follows
 

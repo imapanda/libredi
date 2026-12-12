@@ -15,7 +15,7 @@ first production is then **one Linux machine** running Docker Compose, behind Ca
 | Transports | SFTP and FTPS for partners through the SFTP gateway (SFTPGo); remote SFTP and FTP servers, polled and pushed to; drop folders of the ERP; email in (IMAP, with a DKIM or DMARC pass of the receiving server) and out (SMTP); signed webhooks out ([connectors](connectors.md)) |
 | Configuration | Partners, endpoints, mappings and flows in a test environment, promoted to production once their fixtures pass; the console and the API ([console](console.md)) |
 | Security | API tokens with roles and environments; an audit log of every write; endpoint secrets sealed under master keys; rate limits and HTTPS at the proxy; the [threat model](threat-model.md) |
-| Operations | An install from the published, signed images ([install](install.md)); encrypted and signed backups with a restore drill ([backup](backup.md)); health, metrics, alerts and dashboards ([observability](observability.md), [health dashboards](health-dashboards.md)); alerts by email or signed webhook; capped logs; upgrades and migrations by a written policy ([upgrades](upgrades.md)); a daily routine ([operations](operations.md)) |
+| Operations | An install from the published, signed images ([install](install.md)); encrypted and signed backups with a restore drill ([backup](backup.md)); health, metrics, alerts and dashboards ([observability](observability.md), [health dashboards](health-dashboards.md)); alerts by email or signed webhook; capped logs; retention swept every hour, a dry run until you turn it on ([retention](operations.md#retention)); upgrades and migrations by a written policy ([upgrades](upgrades.md)); a daily routine ([operations](operations.md)) |
 | AI assistants | A local MCP server on your machine, and a remote one on the instance: read tools, and tools that try things in a test environment only ([local](mcp-local.md), [remote](mcp-remote.md)) |
 
 How much one machine carries, and what limits it, is measured in [performance](performance.md).
@@ -31,8 +31,6 @@ How much one machine carries, and what limits it, is measured in [performance](p
   offer wait for milestone 10. v1.0 runs on one machine; replicas of a service on it are
   supported.
 - **Receiving webhooks**: Libredi sends them, partners cannot post files to it yet.
-- **Retention on a schedule**: the retention policy exists with a dry run, but no service runs it
-  on a schedule yet (#456).
 - **Other syntaxes** (X12, AS4 and Peppol) and more messages (RECADV, ORDCHG, PRICAT, INVRPT...)
   come later ([roadmap](roadmap.md)).
 
