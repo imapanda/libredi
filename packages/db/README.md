@@ -59,8 +59,11 @@ so a service has only the queues it was given: the service that consumes a queue
 and its dead-letter queue (`api.grant_queue`), and a service that only sends to it can insert a job
 and get its id, nothing more (`api.grant_send`,
 [`0032`](migrations/0032_least_privilege.sql), #558): the api sends to `messages`, the connectors to
-`worker_events`, the worker to `connectors_deliver`. The trigger that wakes a consumer updates
-`last_notified_at` of `pgmq.notify_insert_throttle` with the sender's rights, and that column only.
+`worker_events`, the worker to `connectors_deliver`. A sender sees the ids of a queue (`RETURNING
+msg_id` needs them), so its depth and their range, never a job; the dead letters of a queue it only
+sends to are the consumer's, or the owner's to send again. The trigger that wakes a consumer
+updates `last_notified_at` of `pgmq.notify_insert_throttle` with the sender's rights, and that
+column only.
 
 - **Group roles without a login.** A deployment creates the login roles and makes each a member
   of its group, so that no password is in a migration and a password can be changed without one:
@@ -83,8 +86,10 @@ and get its id, nothing more (`api.grant_send`,
   write for one the database does not have.
 
 - **The worker never reads the tables of the api.** It changes a message through
-  `api.record_transition` and numbers through `api.allocate_reference`. These are `SECURITY
-  DEFINER` functions owned by `libredi_owner` (not a superuser), with a fixed `search_path`. They
+  `api.try_transition` (over `api.record_transition`) and numbers through
+  `api.allocate_flow_reference` (over `api.allocate_reference`); since 0032 the inner functions
+  are no service's (#558). These are `SECURITY DEFINER` functions owned by `libredi_owner` (not a
+  superuser), with a fixed `search_path`. They
   are the narrow, versioned interface between the two services, in SQL so that the state change
   and the job it triggers (`pgmq.send`) commit in one transaction (ADR 10, section 3). One call
   per state change also saves round trips (load-test question 3). The reads the worker needs (a
@@ -358,7 +363,7 @@ works in a database of its own, copied from a template.
   that claims another environment; a partner, its name and identifiers per environment, and an
   identifier, endpoint, flow, counter or message that points to the partner of another environment;
   a message that would enter beyond `received`; the HOT updates of three steps, measured; the whole
-  lifecycle through `record_transition` as the worker, a move the lifecycle does not have, a message
+  lifecycle through `record_transition` (as its owner), a move the lifecycle does not have, a message
   no longer in the expected state, the error kept and cleared by a late delivery; the worker cannot
   read the tables of the api, the api cannot change a state directly, write a transition, move a
   counter back or change an audit entry, no service writes in `public` or another service's schema;

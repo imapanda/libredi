@@ -569,6 +569,14 @@ describe.skipIf(TEST_DATABASE_URL === "")("the schema", () => {
       expect(await as(role, "SELECT pgmq.send($1, '{}'::jsonb)", [`${queue}_dlq`])).toBeNull();
     });
 
+    it("keeps api.grant_send to the migrations", async () => {
+      for (const role of ["libredi_api", "libredi_worker", "libredi_connectors"]) {
+        expect(await as(role, "SELECT api.grant_send('messages', 'libredi_api')"), role).toBe(
+          "42501",
+        );
+      }
+    });
+
     it("lets a sender update when its queue was last notified, and not the throttle", async () => {
       for (const [role, queue] of SENDERS) {
         expect(

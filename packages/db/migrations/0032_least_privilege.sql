@@ -18,6 +18,16 @@
 REVOKE UPDATE ON pgmq.notify_insert_throttle FROM libredi_api, libredi_worker, libredi_connectors;
 GRANT UPDATE (last_notified_at) ON pgmq.notify_insert_throttle
   TO libredi_api, libredi_worker, libredi_connectors;
+-- A REVOKE by another role than the one that granted only warns: stop rather than go on wider.
+DO $$
+BEGIN
+  IF has_table_privilege('libredi_api', 'pgmq.notify_insert_throttle', 'UPDATE')
+    OR has_table_privilege('libredi_worker', 'pgmq.notify_insert_throttle', 'UPDATE')
+    OR has_table_privilege('libredi_connectors', 'pgmq.notify_insert_throttle', 'UPDATE') THEN
+    RAISE EXCEPTION 'pgmq.notify_insert_throttle: run the migrations as the role that installed pgmq';
+  END IF;
+END
+$$;
 
 SET LOCAL ROLE libredi_owner;
 
@@ -59,6 +69,11 @@ BEGIN
   -- pgmq.send inserts the job and returns its id.
   EXECUTE format('GRANT INSERT, SELECT (msg_id) ON pgmq.%I TO %I', q, p_role);
   EXECUTE format('GRANT USAGE ON SEQUENCE pgmq.%I TO %I', q || '_msg_id_seq', p_role);
+  -- A REVOKE by another role than the one that granted only warns: stop rather than go on wider.
+  IF has_table_privilege(p_role, format('pgmq.%I', q), 'SELECT')
+    OR has_table_privilege(p_role, format('pgmq.%I', q), 'DELETE') THEN
+    RAISE EXCEPTION '% still reads or deletes the jobs of %: run grant_send as the owner', p_role, p_queue;
+  END IF;
 END
 $$;
 REVOKE ALL ON FUNCTION api.grant_send(text, text) FROM PUBLIC;

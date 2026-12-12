@@ -14,7 +14,7 @@ const types = new JobTypes([{ type: "message.parse", version: 1, payloadSchema }
 
 // In the transaction of the state change that triggers it: both commit, or neither.
 await client.query("BEGIN");
-await client.query("SELECT api.record_transition(...)");
+await client.query("SELECT api.try_transition(...)");
 await sendJob(client, types, "parse", job);
 await client.query("COMMIT");
 
