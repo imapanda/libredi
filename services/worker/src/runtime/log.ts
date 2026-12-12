@@ -22,18 +22,27 @@ export function leveled(
   };
 }
 
+/** The level of what became of a job: a person looks at `error` lines, and at `warn` ones soon. */
+const LEVELS: Readonly<Record<Outcome["result"], "debug" | "info" | "warn" | "error">> = {
+  done: "debug",
+  released: "info",
+  retry: "warn",
+  lost: "warn",
+  dead: "error",
+};
+
 /**
- * The log entries of what became of a job: at info for a retry or a dead letter, with the kind and
- * the code of the error, never its text, which can quote the file (a price, a GLN). The text goes to
- * a debug entry of its own, and to the dead-letter row.
+ * The log entries of what became of a job: a dead letter at error, a retry and a lost lease at
+ * warn (#439), with the kind and the code of the error, never its text, which can quote the file
+ * (a price, a GLN). The text goes to a debug entry of its own, and to the dead-letter row.
  */
 export function outcomeEntries(queue: string, outcome: Outcome): LogEntry[] {
   if (outcome.result === "retry" || outcome.result === "dead") {
     const { error, ...kind } = outcome;
     return [
-      { level: "info", msg: "job", queue, ...kind },
+      { level: LEVELS[outcome.result], msg: "job", queue, ...kind },
       { level: "debug", msg: "job error", queue, msgId: outcome.msgId, error },
     ];
   }
-  return [{ level: outcome.result === "done" ? "debug" : "info", msg: "job", queue, ...outcome }];
+  return [{ level: LEVELS[outcome.result], msg: "job", queue, ...outcome }];
 }

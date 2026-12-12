@@ -365,6 +365,13 @@ paths:
       description: |
         Settings never hold a secret: name it, and let the deployment provide it. Endpoints are
         configured in each environment, production included: promotion finds them by name.
+        A setting whose name's last word is `password`, `passwd`, `pwd`, `pass`, `passphrase`,
+        `secret`, `token`, `credential(s)`, `authorization` or `key` (`apiKey`, `privateKey`, not
+        `publicKey` or `hostKey`), split on camelCase, `_` and `-`, at any depth, must be a
+        reference, `{"stored": "<field>"}`, `{"env": "NAME"}` or `{"file": "/path"}`, null or a
+        boolean: anything else is refused with 400, which names the setting and never its value.
+        So are settings nested deeper than 16 levels. Every reader of the endpoint, a viewer
+        included, reads its settings.
       x-libredi-role: admin
       x-libredi-audit: endpoint.create
       parameters:
@@ -394,6 +401,9 @@ paths:
       operationId: updateEndpoint
       tags: [configuration]
       summary: Change an endpoint
+      description: |
+        The settings are checked as for a new endpoint: a secret is named by reference, never
+        given (400).
       x-libredi-role: admin
       x-libredi-audit: endpoint.update
       parameters:
@@ -429,9 +439,9 @@ paths:
       tags: [configuration]
       summary: Which secrets of an endpoint are stored
       description: |
-        The fields of the endpoint whose secret is stored, sealed (#397), with the master key that
-        seals each and when an admin last set it. Never a value: the api cannot read them, sealed
-        or not, and only the connectors open them when they connect.
+        The fields of the endpoint whose secret is stored, sealed (#397), with the sealing key each
+        is sealed to and when an admin last set it. Never a value: the api can neither read nor
+        open them, and only the connectors open them when they connect.
       x-libredi-role: viewer
       parameters:
         - name: environment
@@ -460,11 +470,12 @@ paths:
       tags: [configuration]
       summary: Store a secret of an endpoint, sealed
       description: |
-        Seals the value (envelope encryption under the current master key of
-        `LIBREDI_MASTER_KEYS`, bound to `endpoint:<id>:<field>`) and stores it, replacing the one
-        before. The value is in this request only: no answer, log or audit entry ever contains it.
-        The endpoint's settings name it as `{"stored": "<field>"}`; the connectors open it when
-        they connect, and read it again when they restart. 503 when the api has no master key.
+        Seals the value to the public sealing key of `LIBREDI_SEAL_PUBLIC_KEY` (X25519 and
+        AES-256-GCM, bound to `endpoint:<environment>:<id>:<field>`) and stores it, replacing the
+        one before. The api cannot open what it seals: only the connectors hold the private keys.
+        The value is in this request only: no answer, log or audit entry ever contains it. The
+        endpoint's settings name it as `{"stored": "<field>"}`; the connectors open it when they
+        connect, and read it again when they restart. 503 when the api has no public sealing key.
       x-libredi-role: admin
       x-libredi-audit: endpoint-secret.set
       parameters:
@@ -548,11 +559,12 @@ paths:
 
         `sftp-folder` (the SFTP gateway's folders) and `as2` cannot be tested: 422. So is an
         endpoint the connectors refuse to test (their 400): settings that do not fit its kind, or a
-        secret they may not read for a test, a variable neither their endpoints use nor with a
-        prefix of `connectionTest.allowedEnvPrefixes`, a file outside `connectionTest.allowedDirs`,
-        or a stored secret (`{"stored": "<field>"}`, #397) of an endpoint their configuration does
-        not have or reaches another way (host, port, user, TLS mode, CA, SSH host key): a stored
-        secret only goes where, and as, their configuration sends it.
+        secret they may not read for a test: a variable, a file or a stored secret
+        (`{"stored": "<field>"}`, #397) of an endpoint their configuration does not have under this
+        id or reaches another way (host, port, user, TLS mode, CA, SSH host key), a variable no
+        endpoint uses and without a prefix of `connectionTest.allowedEnvPrefixes`, or a file
+        outside `connectionTest.allowedDirs`. A secret of an endpoint is used for that endpoint's
+        test only, and only goes where, and as, their configuration sends it.
         When the connectors cannot be reached, answer late (12 seconds), or are not configured for
         it: 503.
       x-libredi-role: operator
@@ -1000,9 +1012,11 @@ paths:
         2026-12-04). The original stays as it is, with its history. A `failed`, `delivered` or
         `acknowledged` message is replayed (409 otherwise); a delivered one is delivered again.
         Operators replay in test; in production, admins of production, with promoted versions only
-        (403 and 422 otherwise). Versions that do not exist: 422. The replay is in the audit log as
-        `message.replay`. An `Idempotency-Key` makes a repeated request return the same replay
-        (200); the key used for another message is refused (409). On PostgreSQL the versions must
+        (403 and 422 otherwise). Versions that do not exist: 422. Without `mappings`, the versions
+        the message's flow runs now (422 when it has no flow, or a flow without mappings): the
+        way to send back a message whose processing stopped (`PROCESSING_STOPPED`, #439). The replay is in the audit log as
+        `message.replay`. The `Idempotency-Key` is required: a repeated request returns the same
+        replay (200); the key used for another message is refused (409). On PostgreSQL the versions must
         also be those of the mappings of the message's flow, in order (`api.replay_message`).
       x-libredi-role: operator
       x-libredi-audit: message.replay
@@ -1020,7 +1034,10 @@ paths:
             type: string
         - name: Idempotency-Key
           in: header
-          description: Chosen by the caller, the same for every retry of one replay.
+          required: true
+          description: |
+            Chosen by the caller, the same for every retry of one replay, so that a retry never
+            replays twice (a delivered message would be delivered again).
           schema:
             type: string
             pattern: "^[A-Za-z0-9._:-]{1,255}$"
@@ -1043,6 +1060,52 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Message"
+        default:
+          $ref: "#/components/responses/Problem"
+  /environments/{environment}/messages/replays:
+    post:
+      operationId: replayMessages
+      tags: [messages]
+      summary: Replay several messages, each as a new message
+      description: |
+        Replays the messages named, at most 100, one after the other, as `replayMessage` does
+        each: a new message linked to its original, the same mapping versions for all, and the
+        same rules (states, roles, promoted versions in production). A message the rules refuse
+        is reported with its status and reason, and the others go on. Each replay is in the audit
+        log as `message.replay`, and the action as `message.bulk-replay`, with the messages named
+        and the replays made. The `Idempotency-Key` is required: each message is replayed with
+        `<key>:<its id>`, so the same action sent again gives back the replays it made
+        (`already-replayed`) and makes only those that are missing. A token asks for 30 of these
+        actions a minute at most (429 past them, with `Retry-After`).
+      x-libredi-audit: message.bulk-replay
+      x-libredi-role: operator
+      parameters:
+        - name: environment
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^[a-z][a-z0-9-]{0,31}$"
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: Chosen by the caller, the same for every retry of one action.
+          schema:
+            type: string
+            pattern: "^[A-Za-z0-9._:-]{1,200}$"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MessageBulkReplay"
+      responses:
+        "200":
+          description: What became of each message named, in the order given.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageBulkReplayResult"
         default:
           $ref: "#/components/responses/Problem"
   /messages:
@@ -1252,6 +1315,37 @@ paths:
               schema:
                 type: string
                 format: binary
+        default:
+          $ref: "#/components/responses/Problem"
+  /messages/counts:
+    get:
+      operationId: getMessageCounts
+      tags: [messages]
+      summary: Count the messages per partner and state
+      description: |
+        The messages of one environment received in the last `days` days (7 by default, 90 at
+        most), counted per partner and state: what the dashboard shows. Only the pairs that have
+        messages are given.
+      x-libredi-role: viewer
+      parameters:
+        - name: environment
+          in: query
+          required: true
+          schema:
+            type: string
+            pattern: "^[a-z][a-z0-9-]{0,31}$"
+        - name: days
+          in: query
+          schema:
+            type: string
+            pattern: "^(?:[1-9]|[1-8][0-9]|90)$"
+      responses:
+        "200":
+          description: The counts.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageCounts"
         default:
           $ref: "#/components/responses/Problem"
   /messages/{id}/history:
@@ -1832,7 +1926,7 @@ components:
           description: The setting the secret fills, such as `password`, `privateKey` or `secret`.
         keyId:
           type: string
-          description: The master key that seals it; another than the current one until a rewrap.
+          description: The sealing key it is sealed to; another than the current one until a rewrap.
         updatedAt:
           type: string
           format: date-time
@@ -2143,7 +2237,7 @@ components:
     Message:
       type: object
       required:
-        [id, environment, direction, partnerId, endpointId, fileSha256, fileName, size, state, duplicateOf, replayOf, receivedAt]
+        [id, environment, direction, partnerId, endpointId, fileSha256, fileName, size, state, duplicateOf, replayOf, receivedAt, error]
       additionalProperties: false
       properties:
         id:
@@ -2182,6 +2276,46 @@ components:
         receivedAt:
           type: string
           format: date-time
+        error:
+          description: |
+            Why it failed, while it is `failed`: the code and the sentence the worker recorded. The
+            history (GET /messages/{id}/history) has the positions in the file and every earlier
+            error.
+          type: [object, "null"]
+          required: [code, message]
+          additionalProperties: false
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+    MessageCounts:
+      type: object
+      description: How many messages of an environment, per partner and state, since a moment.
+      required: [environment, since, rows]
+      additionalProperties: false
+      properties:
+        environment:
+          type: string
+        since:
+          type: string
+          format: date-time
+        rows:
+          type: array
+          items:
+            type: object
+            required: [partnerId, state, count]
+            additionalProperties: false
+            properties:
+              partnerId:
+                type: [string, "null"]
+                description: Null for the messages without a partner (from the ERP).
+              state:
+                type: string
+                enum: [received, duplicate, parsed, validated, mapped, delivered, acknowledged, failed]
+              count:
+                type: integer
+                minimum: 1
     MessageErrorIssue:
       type: object
       description: A problem the worker found in the file, and where it is.
@@ -2458,12 +2592,14 @@ components:
     MessageReplay:
       type: object
       description: How a message is replayed.
-      required: [mappings]
       additionalProperties: false
       properties:
         mappings:
           type: array
-          description: The mapping versions to run, in the order they run; each must exist.
+          description: |
+            The mapping versions to run, in the order they run; each must exist. Left out, the
+            versions the message's flow runs now: what sends back a message whose processing
+            stopped (#439).
           minItems: 1
           maxItems: 10
           items:
@@ -2472,6 +2608,70 @@ components:
           type: string
           maxLength: 500
           description: Why it is replayed, for the people who read its history.
+    MessageBulkReplay:
+      type: object
+      description: Several messages to replay with the same mapping versions, and why.
+      required: [messageIds]
+      additionalProperties: false
+      properties:
+        messageIds:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            type: string
+            pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        mappings:
+          type: array
+          description: |
+            The mapping versions to run, in the order they run; each must exist. Left out, each
+            message runs the versions its own flow runs now.
+          minItems: 1
+          maxItems: 10
+          items:
+            $ref: "#/components/schemas/FlowMapping"
+        reason:
+          type: string
+          maxLength: 500
+          description: Why they are replayed, for the people who read their history.
+    MessageBulkReplayItem:
+      type: object
+      description: What became of one message of a bulk replay.
+      required: [messageId, outcome, replayId, status, detail]
+      additionalProperties: false
+      properties:
+        messageId:
+          type: string
+        outcome:
+          type: string
+          enum: [replayed, already-replayed, refused]
+        replayId:
+          type: [string, "null"]
+          description: The new message, when it was replayed now or by an earlier send.
+        status:
+          type: [integer, "null"]
+          description: For a refusal, the status a single replay would have had (404, 409, 422).
+        detail:
+          type: [string, "null"]
+          description: For a refusal, why.
+    MessageBulkReplayResult:
+      type: object
+      required: [replayed, alreadyReplayed, refused, items]
+      additionalProperties: false
+      properties:
+        replayed:
+          type: integer
+          minimum: 0
+        alreadyReplayed:
+          type: integer
+          minimum: 0
+        refused:
+          type: integer
+          minimum: 0
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/MessageBulkReplayItem"
     ArchivedFile:
       type: object
       description: A file a connector received and wrote to the archive.
@@ -2757,7 +2957,7 @@ components:
           minimum: 0
     AuditAction:
       type: string
-      enum: [token.create, token.revoke, token.rotate, partner.create, partner.update, endpoint.create, endpoint.update, endpoint.test, endpoint-secret.set, endpoint-secret.delete, mapping.create, mapping.run, mapping-version.create, flow.create, flow.update, flow.promote, alert-settings.save, alert-settings.test, sample.validate, mcp.call, message.replay, message.receive]
+      enum: [token.create, token.revoke, token.rotate, partner.create, partner.update, endpoint.create, endpoint.update, endpoint.test, endpoint-secret.set, endpoint-secret.delete, mapping.create, mapping.run, mapping-version.create, flow.create, flow.update, flow.promote, alert-settings.save, alert-settings.test, sample.validate, mcp.call, message.replay, message.receive, message.bulk-replay]
     AuditVia:
       type: string
       enum: [api, console, mcp]
