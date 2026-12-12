@@ -132,6 +132,17 @@ for name in POSTGRES_PASSWORD SFTPGO_DB_PASSWORD LIBREDI_ADMIN_TOKEN E2E_HOOK_PA
   LIBREDI_SFTP_PORT E2E_SFTPGO_API_PORT; do
   eval "[ -n \"\${$name}\" ]" || { echo "Cannot read $name from the stack of $from" >&2; exit 1; }
 done
+# The connectors of a version since #421 sweep the SFTP gateway's in folders with an API key of
+# SFTPGo, which an earlier version did not have: made now, as an operator would before upgrading,
+# on the gateway that keeps its database across the upgrade.
+sftpgo="http://127.0.0.1:$E2E_SFTPGO_API_PORT/api/v2"
+sftpgo_token=$(curl --silent --show-error --fail --user "e2e-admin:$E2E_PASSWORD" "$sftpgo/token" |
+  node -e "process.stdin.on('data', (d) => console.log(JSON.parse(d).access_token))")
+export E2E_SFTPGO_API_KEY
+E2E_SFTPGO_API_KEY=$(curl --silent --show-error --fail --header "Authorization: Bearer $sftpgo_token" \
+  --header 'Content-Type: application/json' --data '{"name": "libredi-sweep", "scope": 2}' \
+  "$sftpgo/apikeys" | node -e "process.stdin.on('data', (d) => console.log(JSON.parse(d).key))")
+[ -n "$E2E_SFTPGO_API_KEY" ] || { echo "Cannot make an API key of the SFTP gateway of $from" >&2; exit 1; }
 
 # 2. A job waits in the queue across the upgrade: the worker stops, the partner uploads an order.
 docker stop "$(container worker)" >/dev/null
