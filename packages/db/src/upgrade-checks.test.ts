@@ -74,7 +74,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the pre-upgrade check of senders", ()
     const id = (
       await one<{ id: string }>(
         `INSERT INTO api.messages (environment_id, direction, partner_id, endpoint_id, file_sha256, received_at)
-         VALUES ($1, 'inbound', $2, $3, $4, now() - make_interval(days => $5)) RETURNING id`,
+          VALUES ($1, 'inbound', $2, $3, $4, now() - make_interval(days => $5)) RETURNING id`,
         [env, partnerId, endpointId, sha, daysAgo],
       )
     ).id;
