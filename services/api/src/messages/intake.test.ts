@@ -420,14 +420,17 @@ describe("POST /messages/archived", () => {
     ).secret;
     const testOnly = (await tokens.create({ name: "test connectors", role: "operator" })).secret;
     const archive = new MemoryIntakeArchive();
-    // Endpoint 7 ("retailer sftp") is a partner's (p1), endpoint 8 ("erp out") the ERP's.
+    // Endpoint 7 ("retailer sftp") is a partner's (p1), endpoint 8 ("erp out") the ERP's, and
+    // endpoint 9 ("erp-sftp") the ERP's on the SFTP gateway.
     const endpoints = {
       endpoint: async (_environment: string, idOrName: string) =>
         idOrName === "7" || idOrName === "retailer sftp"
           ? { id: "7", partnerId: "p1" }
           : idOrName === "8" || idOrName === "erp out"
             ? { id: "8", partnerId: null }
-            : undefined,
+            : idOrName === "9" || idOrName === "erp-sftp"
+              ? { id: "9", partnerId: null, kind: "sftp-folder" }
+              : undefined,
     };
     const intake = new IntakeService({ archive, endpoints });
     const app = buildApp({ tokens, intake });
@@ -545,6 +548,22 @@ describe("POST /messages/archived", () => {
       reference({ idempotencyKey: "e", endpointId: "8", partnerId: "p2" }),
     );
     expect(forPartner.json()).toMatchObject({ direction: "outbound", partnerId: "p2" });
+  });
+
+  it("refuses a partner on the ERP's endpoint of the SFTP gateway, and takes the ERP's own files (#546)", async () => {
+    const { archive, record } = await setup();
+    await archive.put(FILE);
+    // A partner's SFTPGo user mapped to the ERP's endpoint by mistake: refused for good, so the
+    // gateway sets the file aside rather than send it on to partners as the ERP's.
+    const mapped = await record(
+      reference({ idempotencyKey: "m", endpointId: "erp-sftp", partnerId: "p2" }),
+    );
+    expect(mapped.statusCode).toBe(422);
+    expect(mapped.json().detail).toBe(
+      "Endpoint erp-sftp is the ERP's on the SFTP gateway: a file of partner p2 does not come through it.",
+    );
+    const own = await record(reference({ idempotencyKey: "o", endpointId: "erp-sftp" }));
+    expect(own.json()).toMatchObject({ direction: "outbound", partnerId: null, endpointId: "9" });
   });
 
   it("refuses an endpoint the environment does not have, with 422", async () => {

@@ -3,6 +3,8 @@ import type { Server } from "node:http";
 import { fileURLToPath } from "node:url";
 import { FORWARDERS_VARIABLE, trustedForwarders } from "@libredi/service-kit";
 import type { FastifyServerOptions } from "fastify";
+import { AlertIncidentService } from "./alerts/incidents.ts";
+import { AlertSettingsService } from "./alerts/service.ts";
 import { buildApp, ShutdownSignal } from "./app.ts";
 import { InMemoryTokenRepository } from "./auth/repository.ts";
 import { TokenService } from "./auth/service.ts";
@@ -134,8 +136,20 @@ export async function createApiServer(
   const shutdown = new ShutdownSignal();
   // Who may say the address of a client (the proxy, the MCP server): LIBREDI_TRUSTED_FORWARDERS.
   const forwarders = trustedForwarders(env[FORWARDERS_VARIABLE]);
+  // The incidents are read from the database when there is one, with the thresholds of the settings.
+  const alerts = new AlertSettingsService();
   const app = buildApp({
     trustForwarder: (address) => forwarders.trusts(address),
+    alerts,
+    ...(storage === undefined
+      ? {}
+      : {
+          incidents: new AlertIncidentService(
+            alerts,
+            storage.alertMessages,
+            storage.alertAcknowledgements,
+          ),
+        }),
     logger,
     shutdown,
     tokens,
