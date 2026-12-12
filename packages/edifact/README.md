@@ -43,10 +43,11 @@ for (const batch of new Tokenizer(bytes)) {
   what reads them. All four character sets of the roadmap, UNOA, UNOB, UNOC and UNOW (UTF-8), keep
   the separators in the ASCII range, so scanning byte by byte is correct for them.
 - **Positions**: every token has its byte offsets. Between two tokens, only line breaks and a
-  leading UTF-8 byte order mark are skipped. `tokenizer.locate(offset)` gives the line and
-  column (1-based, columns count bytes); it reads the input once to build an index of two numbers
-  per 64 KiB, then a lookup scans at most one block. Errors do not use it: they carry their own
-  position, found by a scan that allocates nothing.
+  leading UTF-8 byte order mark are skipped, and after the last UNZ of the file, padding up to the
+  end (spaces, tabs, NUL bytes, 0x1A: #544); such a byte anywhere else is still an error.
+  `tokenizer.locate(offset)` gives the line and column (1-based, columns count bytes); it reads the
+  input once to build an index of two numbers per 64 KiB, then a lookup scans at most one block.
+  Errors do not use it: they carry their own position, found by a scan that allocates nothing.
 - **Errors**: a `TokenizeError` carries a `code`, the `offset`, `line` and `column`, the number
   of the `segment` (UNB is 1, UNA is 0) and its `tag`. Every token before the problem is
   delivered first, then the loop's next step throws. A loop that stops early never sees the
@@ -520,6 +521,13 @@ each message (reference, identifier, action), `UNT`, `UNZ`.
   is 1) and, when the segment as a whole is at fault, the error code; when a data element is, a
   `UCS` with the position only and a `UCD` with the error code and the position of the element.
   Only the first error of a message is told.
+- **Positions are counted as the acknowledgement counts them (#541)**, not as the issues do: the
+  data element position (in `UCI`, `UCM` and `UCD`) counts the segment tag as 1, so the first data
+  element after the tag is 2, one more than the `element` of an issue; the component position
+  counts the first component as 1. A missing segment is placed at the last segment processed
+  before the place where it was expected (an issue names the segment found there, the next one).
+  `readContrl` takes the element position back to the issues' numbering, one less, so that a
+  partner's CONTRL is shown as Libredi counts (0 is the tag itself).
 - **Rejected**: the interchange itself has an error (its UNB, UNG, UNE or UNZ, a file that is cut
   off, an unsupported syntax version): `UCI` action 4, the first error (the tag of the segment is
   said only when it is a service segment), and no `UCM`. A file that is cut off or stops being
@@ -536,13 +544,15 @@ each message (reference, identifier, action), `UNT`, `UNZ`.
   from the interchange answered are copied as they came, with `?` for a character that the set of
   the CONTRL cannot hold. The `reference` of the CONTRL and `now` are checked: a reference that the
   set does not allow, or a date that is not one, is a `RangeError`.
-- **The error codes** (UCI/UCM/UCS/UCD, `0085`) are in one table, `CONTRL_ERROR_CODES`, with
-  `DEFAULT_CONTRL_ERROR_CODE` (12) for an issue the table does not know. **The corpus uses 28
-  (references that do not match) and 29 (a control count that does not), and says they are written
-  from memory of ISO 9735 and unverified; every other value of the table is also from memory.**
-  Nobody has checked them against the standard or a partner's guideline: do it before relying on a
-  CONTRL in production, and change the table and the corpus together. The `UCS` and `UCD` layout is
-  from memory too, and the four samples have none.
+- **The error codes** (UCI/UCM/UCS/UCD, `0085`) are in one module, `syntax-errors.ts`:
+  `CONTRL_ERROR_CODES` for what is written, `DEFAULT_CONTRL_ERROR_CODE` (12) for an issue the
+  table does not know, and `SYNTAX_ERROR_WORDS` (`syntaxErrorWords`) for what a code means when a
+  CONTRL is read, the worker's included, so that writing and reading agree. A value too long is 39
+  and too short 40, a segment repeated too often 35 and a data element 37. **28 and 29 are those of
+  the corpus, 39 the one a partner's translator expects; the other values are written from memory
+  of ISO 9735.** Nobody has checked them against the service code list or a partner's guideline:
+  do it before relying on a CONTRL in production, and change the table, its tests and the corpus
+  together. The `UCS` and `UCD` layout is from memory too, and the four samples have none.
 
 `validate(bytes, { summary: true })` is what feeds it: `report.interchanges` has, for each
 interchange, its UNB data (reference, sender, recipient, 0031), whether it was read to its UNZ
