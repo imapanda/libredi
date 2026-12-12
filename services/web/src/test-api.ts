@@ -37,7 +37,7 @@ export function fakeApi() {
     secrets: new Map<string, Schemas["EndpointSecret"][]>(),
     /** The PUTs of sealed secrets, as sent (the value included, so a test can check it). */
     secretPuts: [] as { path: string; body: unknown }[],
-    /** True when the api has no master keys: every secret route answers 503. */
+    /** True when the api has no public sealing key: every secret route answers 503. */
     secretsUnavailable: false,
     /** What sample validation answers, and the bodies it received. */
     sampleLibrary: { registries: [], overrides: [] } as Schemas["SampleLibraryView"],
@@ -331,7 +331,7 @@ export function fakeApi() {
           type: "about:blank",
           title: "Service Unavailable",
           status: 503,
-          detail: "Set LIBREDI_MASTER_KEYS to store secrets.",
+          detail: "Set LIBREDI_SEAL_PUBLIC_KEY to store secrets.",
         });
       }
       if (field === undefined && method === "GET") return json(200, { items: stored });

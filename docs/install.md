@@ -411,8 +411,8 @@ password again from `.env`. It is the only container with the database owner's p
 services start once it has succeeded (`docker compose logs migrate` says why when it fails).
 
 `.env` holds every password of the installation: keep a copy of it apart from the backups, as
-safely; the master keys of the secrets of the endpoints will be there too
-([operations](operations.md#the-master-key-of-the-secrets)).
+safely; the private sealing keys of the secrets of the endpoints are there too
+([operations](operations.md#the-sealing-keys-of-the-secrets)).
 Change the services through `compose.override.yaml`, not `compose.yaml`: an upgrade replaces the
 files of the release, and keeps `.env`, `config/`, `data/` and `compose.override.yaml`.
 
