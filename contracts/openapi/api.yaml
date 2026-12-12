@@ -365,6 +365,13 @@ paths:
       description: |
         Settings never hold a secret: name it, and let the deployment provide it. Endpoints are
         configured in each environment, production included: promotion finds them by name.
+        A setting whose name's last word is `password`, `passwd`, `pwd`, `pass`, `passphrase`,
+        `secret`, `token`, `credential(s)`, `authorization` or `key` (`apiKey`, `privateKey`, not
+        `publicKey` or `hostKey`), split on camelCase, `_` and `-`, at any depth, must be a
+        reference, `{"stored": "<field>"}`, `{"env": "NAME"}` or `{"file": "/path"}`, null or a
+        boolean: anything else is refused with 400, which names the setting and never its value.
+        So are settings nested deeper than 16 levels. Every reader of the endpoint, a viewer
+        included, reads its settings.
       x-libredi-role: admin
       x-libredi-audit: endpoint.create
       parameters:
@@ -394,6 +401,9 @@ paths:
       operationId: updateEndpoint
       tags: [configuration]
       summary: Change an endpoint
+      description: |
+        The settings are checked as for a new endpoint: a secret is named by reference, never
+        given (400).
       x-libredi-role: admin
       x-libredi-audit: endpoint.update
       parameters:
@@ -429,9 +439,9 @@ paths:
       tags: [configuration]
       summary: Which secrets of an endpoint are stored
       description: |
-        The fields of the endpoint whose secret is stored, sealed (#397), with the master key that
-        seals each and when an admin last set it. Never a value: the api cannot read them, sealed
-        or not, and only the connectors open them when they connect.
+        The fields of the endpoint whose secret is stored, sealed (#397), with the sealing key each
+        is sealed to and when an admin last set it. Never a value: the api can neither read nor
+        open them, and only the connectors open them when they connect.
       x-libredi-role: viewer
       parameters:
         - name: environment
@@ -460,11 +470,12 @@ paths:
       tags: [configuration]
       summary: Store a secret of an endpoint, sealed
       description: |
-        Seals the value (envelope encryption under the current master key of
-        `LIBREDI_MASTER_KEYS`, bound to `endpoint:<id>:<field>`) and stores it, replacing the one
-        before. The value is in this request only: no answer, log or audit entry ever contains it.
-        The endpoint's settings name it as `{"stored": "<field>"}`; the connectors open it when
-        they connect, and read it again when they restart. 503 when the api has no master key.
+        Seals the value to the public sealing key of `LIBREDI_SEAL_PUBLIC_KEY` (X25519 and
+        AES-256-GCM, bound to `endpoint:<environment>:<id>:<field>`) and stores it, replacing the
+        one before. The api cannot open what it seals: only the connectors hold the private keys.
+        The value is in this request only: no answer, log or audit entry ever contains it. The
+        endpoint's settings name it as `{"stored": "<field>"}`; the connectors open it when they
+        connect, and read it again when they restart. 503 when the api has no public sealing key.
       x-libredi-role: admin
       x-libredi-audit: endpoint-secret.set
       parameters:
@@ -1832,7 +1843,7 @@ components:
           description: The setting the secret fills, such as `password`, `privateKey` or `secret`.
         keyId:
           type: string
-          description: The master key that seals it; another than the current one until a rewrap.
+          description: The sealing key it is sealed to; another than the current one until a rewrap.
         updatedAt:
           type: string
           format: date-time
