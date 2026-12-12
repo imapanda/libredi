@@ -262,6 +262,9 @@ func (c *Config) Validate() error {
 	if c.Deliver != nil && c.Database.IsZero() {
 		errs = append(errs, errors.New("deliver needs database"))
 	}
+	if c.Deliver != nil && (c.Deliver.Concurrency < 0 || c.Deliver.Concurrency > maxDeliverConcurrency) {
+		errs = append(errs, fmt.Errorf("deliver.concurrency must be from 1 to %d, or unset for the default", maxDeliverConcurrency))
+	}
 	if !c.Database.IsZero() {
 		errs = append(errs, c.Database.Validate())
 	}
@@ -355,6 +358,10 @@ func (c *Config) Validate() error {
 	}
 	return errors.Join(errs...)
 }
+
+// maxDeliverConcurrency bounds the deliveries a replica makes at once: each streams its file,
+// but holds a connection, buffers and a file of the archive open.
+const maxDeliverConcurrency = 16
 
 // DefaultMaxFileBytes is the largest file an endpoint takes in without a maxFileBytes of its own:
 // the default of the api's intake (LIBREDI_PARTNER_MAX_FILE_BYTES), 50 MiB.

@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -340,8 +341,16 @@ func TestSweepSkipsAFileStillBeingWritten(t *testing.T) {
 	f := fake.files["retail"]["/in/po-0100.edi"]
 	f.listed = 1000
 	fake.files["retail"]["/in/po-0100.edi"] = f
+	root := t.TempDir()
+	s.Archive = &archive.Filesystem{Root: root}
 	if report, err := s.Sweep(t.Context()); err != nil || report != (SweepReport{}) || len(in.received) != 0 {
 		t.Fatalf("report %+v, %v, received %v", report, err, in.received)
+	}
+	// Shorter than listed: the archive links no object for it.
+	for _, pattern := range []string{"objects/*/*/*", "tmp/*"} {
+		if left, _ := filepath.Glob(filepath.Join(root, pattern)); len(left) != 0 {
+			t.Fatalf("left in the archive: %v", left)
+		}
 	}
 }
 

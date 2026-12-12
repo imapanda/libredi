@@ -76,3 +76,24 @@ func TestAtMostTakesAnyLimit(t *testing.T) {
 		t.Fatalf("an empty file at a limit of 0: %d, %v", n, err)
 	}
 }
+
+// A file of the size listed, and nothing else: a cut transfer and a longer one store nothing.
+func TestExactlyStoresTheSizeListedOrNothing(t *testing.T) {
+	a := &Filesystem{Root: t.TempDir()}
+	if _, n, err := a.Put(t.Context(), Exactly(strings.NewReader("12345"), 5)); err != nil || n != 5 {
+		t.Fatalf("the size listed: %d, %v", n, err)
+	}
+	if size, ok := SizeOf(t.Context(), a, "5994471abb01112afcc18159f6cc74b4f511b99806da59b3caf5a9c173cacfc5"); !ok || size != 5 {
+		t.Fatalf("SizeOf = %d, %v", size, ok)
+	}
+	if _, _, err := a.Put(t.Context(), Exactly(strings.NewReader("123"), 5)); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("a cut transfer: %v", err)
+	}
+	if _, _, err := a.Put(t.Context(), Exactly(strings.NewReader("1234567"), 5)); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("a longer one: %v", err)
+	}
+	objects, _ := filepath.Glob(filepath.Join(a.Root, "objects", "*", "*", "*"))
+	if len(objects) != 1 {
+		t.Fatalf("%d objects, want the one of the size listed", len(objects))
+	}
+}

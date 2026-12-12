@@ -36,6 +36,10 @@ import (
 // intake and make SFTPGo count a recorded upload as failed (#421).
 const HookTimeout = 75 * time.Second
 
+// SlotWait is how long an upload waits for a slot: less than the 60 s SFTPGo waits for the
+// answer, so that it gets one (503) rather than a cut connection.
+const SlotWait = 50 * time.Second
+
 // Upload is one file received by the SFTP gateway.
 type Upload struct {
 	User           string      // SFTPGo user name, one per partner endpoint or ERP
@@ -65,8 +69,8 @@ type Hook struct {
 	Password []byte
 	MaxSize  int64 // largest file accepted, 50 MiB when zero (the intake's limit)
 	// MaxConcurrent bounds the uploads handled at once, 8 when zero: a request waits for a
-	// slot as long as SFTPGo waits for it. Each streams its file to the archive, so memory
-	// does not grow with the size of the uploads.
+	// slot for SlotWait, less than SFTPGo waits for an answer. Each streams its file to the
+	// archive, so memory does not grow with the size of the uploads.
 	MaxConcurrent int
 
 	slotsOnce sync.Once
@@ -104,8 +108,8 @@ func (h *Hook) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		h.slots = make(chan struct{}, n)
 	})
-	// A slot, for as long as SFTPGo waits: a request that gets none is sent again by the sweeper.
-	wait := time.NewTimer(HookTimeout)
+	// A slot, within SlotWait: a request that gets none is answered 503, and sent again by the sweeper.
+	wait := time.NewTimer(SlotWait)
 	defer wait.Stop()
 	select {
 	case h.slots <- struct{}{}:

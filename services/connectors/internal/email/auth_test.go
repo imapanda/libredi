@@ -161,8 +161,8 @@ func TestIMAPTrustsOnlyTheTopmostAuthenticationResults(t *testing.T) {
 }
 
 // An attachment over the endpoint's maximum (the archive it writes through) sends the message
-// to the error mailbox and is reported, instead of failing at every poll (the advisory of
-// the size limits).
+// to the error mailbox and is reported once, instead of failing at every poll. The rest of the
+// message is not read: the connection is closed, and the next one moves the message.
 func TestIMAPMovesAMessageWithAnAttachmentOverTheMaximumToTheErrorMailbox(t *testing.T) {
 	cfg, user := startIMAP(t, signedMessage(t, "orders@partner.test", "2@partner.test", nil, strings.Repeat("x", 4096)))
 	if err := user.Create("Errors", nil); err != nil {
@@ -226,5 +226,72 @@ func TestIMAPWaitsWhenTheIntakeAsksAndSetsAsideARefusal(t *testing.T) {
 	st, err := user.Status("Errors", &imap.StatusOptions{NumMessages: true})
 	if err != nil || *st.NumMessages != 2 {
 		t.Fatalf("Errors holds %v (%v), want both messages", st, err)
+	}
+}
+
+// Messages over their limit do not hold the others back: one poll delivers the message between
+// them, and moves each to the error mailbox, through a new connection after each cut.
+func TestIMAPMovesEveryMessageOverItsLimitInOnePoll(t *testing.T) {
+	cfg, user := startIMAP(t,
+		signedMessage(t, "orders@partner.test", "1@partner.test", nil, strings.Repeat("x", 4096)),
+		signedMessage(t, "orders@partner.test", "2@partner.test", nil, "UNH+1+ORDERS'"),
+		signedMessage(t, "orders@partner.test", "3@partner.test", nil, strings.Repeat("y", 4096)))
+	if err := user.Create("Errors", nil); err != nil {
+		t.Fatal(err)
+	}
+	cfg.ErrorMailbox = "Errors"
+	p, err := NewPoller("mailbox-1", cfg, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reported []string
+	p.Archive, p.Leases, p.Owner = archive.Limit(&archive.Memory{}, 1024), &lease.Memory{}, "r1"
+	p.TooLarge = func(what string, _ int64) { reported = append(reported, what) }
+	p.Deliver = func(context.Context, Received) error { return nil }
+	got, err := p.PollOnce(t.Context())
+	if len(got) != 1 || got[0].MessageID != "2@partner.test" || !errors.Is(err, archive.ErrTooLarge) {
+		t.Fatalf("got %+v, %v; want the small message, and the others reported", got, err)
+	}
+	if len(reported) != 2 || len(p.cut) != 0 {
+		t.Fatalf("reported %v, still to move %v", reported, p.cut)
+	}
+	st, err := user.Status("Errors", &imap.StatusOptions{NumMessages: true})
+	if err != nil || *st.NumMessages != 2 || unseen(t, user, "INBOX") != 0 {
+		t.Fatalf("Errors holds %v (%v), %d unseen in INBOX", st, err, unseen(t, user, "INBOX"))
+	}
+	if got, err := p.PollOnce(t.Context()); err != nil || len(got) != 0 {
+		t.Fatalf("the next poll: %v, %v; want nothing left to take", got, err)
+	}
+}
+
+// A cut message whose move fails stays to be moved: it is not read again, nor reported again.
+func TestIMAPKeepsACutMessageUntilItIsMoved(t *testing.T) {
+	cfg, user := startIMAP(t, signedMessage(t, "orders@partner.test", "1@partner.test", nil, strings.Repeat("x", 4096)))
+	cfg.ErrorMailbox = "Errors" // not created yet: the move fails
+	p, err := NewPoller("mailbox-1", cfg, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reported int
+	p.Archive, p.Leases, p.Owner = archive.Limit(&archive.Memory{}, 1024), &lease.Memory{}, "r1"
+	p.TooLarge = func(string, int64) { reported++ }
+	p.Deliver = func(context.Context, Received) error { t.Error("delivered"); return nil }
+	for poll := range 2 {
+		if _, err := p.PollOnce(t.Context()); err == nil {
+			t.Fatalf("poll %d: the move to a missing mailbox did not fail", poll)
+		}
+		if reported != 1 || len(p.cut) != 1 {
+			t.Fatalf("poll %d: reported %d times, %v to move", poll, reported, p.cut)
+		}
+	}
+	if err := user.Create("Errors", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.PollOnce(t.Context()); err != nil || len(p.cut) != 0 {
+		t.Fatalf("once the mailbox exists: %v, %v to move", err, p.cut)
+	}
+	st, err := user.Status("Errors", &imap.StatusOptions{NumMessages: true})
+	if err != nil || *st.NumMessages != 1 || reported != 1 {
+		t.Fatalf("Errors holds %v (%v), reported %d", st, err, reported)
 	}
 }

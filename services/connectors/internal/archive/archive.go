@@ -153,3 +153,36 @@ func (a *atMost) Read(p []byte) (int, error) {
 	}
 	return n, err
 }
+
+// Exactly reads r and fails unless it has exactly size bytes: with ErrTooLarge as soon as it
+// has more, with io.ErrUnexpectedEOF when it ends before. A Put through it stores a file of the
+// size a server listed, or nothing: neither an endless stream nor a cut transfer leaves an object.
+func Exactly(r io.Reader, size int64) io.Reader {
+	return &exactly{r: AtMost(r, size), left: max(size, 0)}
+}
+
+type exactly struct {
+	r    io.Reader
+	left int64
+}
+
+func (e *exactly) Read(p []byte) (int, error) {
+	n, err := e.r.Read(p)
+	e.left -= int64(n)
+	if errors.Is(err, io.EOF) && e.left > 0 {
+		return n, io.ErrUnexpectedEOF
+	}
+	return n, err
+}
+
+// SizeOf returns the size of an object of a, when a can tell it without reading it.
+func SizeOf(ctx context.Context, a Archive, ref Ref) (int64, bool) {
+	if s, ok := a.(interface {
+		Stat(context.Context, Ref) (int64, error)
+	}); ok {
+		if n, err := s.Stat(ctx, ref); err == nil {
+			return n, true
+		}
+	}
+	return 0, false
+}

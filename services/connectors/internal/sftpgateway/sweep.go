@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"path"
 	"slices"
@@ -187,11 +188,11 @@ func (s *Sweeper) resend(ctx context.Context, user string, e Entry, now time.Tim
 	case err != nil:
 		return false, err
 	}
-	ref, size, err := s.Archive.Put(ctx, archive.AtMost(body, e.Size))
+	ref, size, err := s.Archive.Put(ctx, archive.Exactly(body, e.Size))
 	_ = body.Close()
 	switch {
-	case errors.Is(err, archive.ErrTooLarge):
-		return false, errChanged // more than listed: still being written
+	case errors.Is(err, archive.ErrTooLarge), errors.Is(err, io.ErrUnexpectedEOF):
+		return false, errChanged // not the size listed: still being written, and nothing stored
 	case err != nil:
 		return false, err
 	case size != e.Size:

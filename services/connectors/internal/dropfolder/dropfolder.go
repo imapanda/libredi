@@ -394,6 +394,9 @@ func moveAside(root *os.Root, name, sub string) error {
 	return nil
 }
 
+// ContextReader reads r until ctx is done.
+func ContextReader(ctx context.Context, r io.Reader) io.Reader { return contextReader{ctx, r} }
+
 type contextReader struct {
 	ctx context.Context
 	r   io.Reader

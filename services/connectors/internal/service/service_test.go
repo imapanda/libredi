@@ -61,6 +61,7 @@ func TestLoadReportsMistakes(t *testing.T) {
 		"no archive":             `{"endpoints":[]}`,
 		"poll without intake":    `{"archiveDir":"/a","endpoints":[{"name":"f","kind":"folder","folder":{"dir":"/f"},"poll":{"interval":"10s"}}]}`,
 		"deliver without db":     `{"archiveDir":"/a","deliver":{},"endpoints":[]}`,
+		"deliver too wide":       `{"archiveDir":"/a","database":{"env":"DB"},"deliver":{"concurrency":17},"endpoints":[]}`,
 		"duplicate endpoint":     `{"archiveDir":"/a","endpoints":[{"name":"f","kind":"folder","folder":{"dir":"/f"}},{"name":"f","kind":"folder","folder":{"dir":"/g"}}]}`,
 		"interval too short":     `{"archiveDir":"/a","intake":{"url":"http://api","environment":"test","token":{"env":"T"}},"endpoints":[{"name":"f","kind":"folder","folder":{"dir":"/f"},"poll":{"interval":"10ms"}}]}`,
 		"kind and section":       `{"archiveDir":"/a","endpoints":[{"name":"f","kind":"sftp","folder":{"dir":"/f"}}]}`,

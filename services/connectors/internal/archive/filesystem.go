@@ -145,3 +145,18 @@ func syncDir(dir string) {
 		_ = d.Close()
 	}
 }
+
+// Stat returns the size of an object, without reading it.
+func (f *Filesystem) Stat(_ context.Context, ref Ref) (int64, error) {
+	if !ref.Valid() {
+		return 0, fmt.Errorf("archive: invalid reference %q", ref)
+	}
+	info, err := os.Stat(f.pathOf(ref))
+	if errors.Is(err, fs.ErrNotExist) {
+		return 0, fmt.Errorf("%w: %s", ErrNotFound, ref)
+	}
+	if err != nil {
+		return 0, err
+	}
+	return info.Size(), nil
+}
