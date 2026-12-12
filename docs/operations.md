@@ -727,6 +727,9 @@ the command below prints it).
 
 ## Comparing with the provider during the pilot
 
+The whole set-up of the pilot, and the comparison of each morning, are in the
+[shadow pilot](pilot.md) kit.
+
 On `main` (#302): `libredi compare`; the criteria and what is done with a difference are in the
 [pilot exit criteria](pilot-exit-criteria.md) (draft).
 
