@@ -1,6 +1,7 @@
 import { createServer as createHttpServer } from "node:http";
 import rateLimit from "@fastify/rate-limit";
 import { openapi } from "@libredi/contracts/openapi";
+import { errorDetails, errorFields } from "@libredi/service-kit";
 import Fastify, {
   type FastifyInstance,
   type FastifyServerOptions,
@@ -17,6 +18,8 @@ import { InMemoryTokenRepository } from "./auth/repository.ts";
 import { registerAuthRoutes } from "./auth/routes.ts";
 import { TokenService } from "./auth/service.ts";
 import { registerConfigurationRoutes } from "./configuration/routes.ts";
+import { registerEndpointSecretRoutes } from "./configuration/secret-routes.ts";
+import { EndpointSecretService } from "./configuration/secrets.ts";
 import { ConfigurationError, ConfigurationService } from "./configuration/service.ts";
 import { type EndpointTester, UnconfiguredEndpointTester } from "./connectors/endpoint-test.ts";
 import { registerEndpointTestRoutes } from "./connectors/routes.ts";
@@ -86,6 +89,11 @@ export interface AppOptions {
   readonly usage?: UsageMeter;
   /** Partners, endpoints, mappings and flows; in memory by default. */
   readonly configuration?: ConfigurationService;
+  /**
+   * The sealed secrets of the endpoints (#397); in memory and without a master key by default, so
+   * that storing one answers 503.
+   */
+  readonly endpointSecrets?: EndpointSecretService;
   /** More routes for the v1Routes plugin (tests use it for routes of their own). */
   readonly v1Routes?: RouteRegistration;
   /** Size, rate and time limits; DEFAULT_LIMITS for those not given (#396). */
@@ -152,6 +160,7 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
   void app.register(publicRoutes(options.readiness ?? {}, shutdown));
   const tokens = options.tokens ?? new TokenService(new InMemoryTokenRepository());
   const configuration = options.configuration ?? new ConfigurationService();
+  const endpointSecrets = options.endpointSecrets ?? new EndpointSecretService({ configuration });
   const alerts = options.alerts ?? new AlertSettingsService();
   const audit = options.audit ?? new MemoryAuditLog();
   // The direction of a file comes from the endpoint it came through, in the configuration.
@@ -165,6 +174,7 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
       registerMessageRoutes(scope, intake, replayPolicy(configuration), audit);
       registerUsageRoutes(scope, usage);
       registerConfigurationRoutes(scope, configuration, audit);
+      registerEndpointSecretRoutes(scope, endpointSecrets, audit);
       registerAlertRoutes(scope, alerts, audit);
       registerAuditRoutes(scope, audit);
       registerSampleRoutes(scope, configuration, samples, audit);
@@ -199,9 +209,11 @@ function publicRoutes(checks: Readonly<Record<string, ReadinessCheck>>, shutdown
           reply.code(503).header("connection", "close");
           return { status: "not_ready" as const, service: SERVICE, checks: {} };
         }
-        const results = await runChecks(checks, (name, error) =>
-          request.log.warn({ check: name, err: error }, "readiness check failed"),
-        );
+        const results = await runChecks(checks, (name, error) => {
+          // The kind of error; its text at debug (#400, ADR 14).
+          request.log.warn({ check: name, ...errorFields(error) }, "readiness check failed");
+          request.log.debug({ check: name, ...errorDetails(error) }, "readiness check failed");
+        });
         const ready = Object.values(results).every((result) => result === "ok");
         reply.code(ready ? 200 : 503);
         return {

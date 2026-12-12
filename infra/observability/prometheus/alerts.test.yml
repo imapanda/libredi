@@ -152,3 +152,74 @@ tests:
             exp_annotations:
               summary: "scripts/check-storage.sh has not measured every volume for more than 30 minutes"
               description: "Its cron job stopped, a volume cannot be measured (cron mails why), or it cannot write in the folder of the textfile collector: storage is not watched."
+
+  - name: the queues and PostgreSQL, from scripts/check-postgres.sh
+    interval: 1m
+    input_series:
+      - series: 'libredi_postgres_queue_oldest_message_age_seconds{queue="messages"}'
+        values: '0+60x30'
+      - series: 'libredi_postgres_queue_oldest_message_age_seconds{queue="messages_dlq"}'
+        values: '0+60x30'
+      - series: 'libredi_postgres_queue_length{queue="messages_dlq"}'
+        values: '2x30'
+      - series: 'libredi_postgres_queue_length{queue="messages"}'
+        values: '5x30'
+      - series: 'libredi_postgres_longest_transaction_seconds'
+        values: '1000x30'
+      - series: 'libredi_postgres_xid_age'
+        values: '1200000000x30'
+      - series: 'libredi_postgres_up'
+        values: '1x30'
+    alert_rule_test:
+      # The oldest job of messages passes 10 minutes at minute 11, and the rule waits 5 more.
+      - eval_time: 17m
+        alertname: LibrediQueueStuck
+        exp_alerts:
+          - exp_labels: { severity: critical, queue: messages }
+            exp_annotations:
+              summary: "Queue messages is not drained"
+              description: "Its oldest job has waited more than 10 minutes: no worker reads it, or the workers cannot keep up."
+      - eval_time: 10m
+        alertname: LibrediDeadLetters
+        exp_alerts:
+          - exp_labels: { severity: warning, queue: messages_dlq }
+            exp_annotations:
+              summary: "2 jobs wait in the dead-letter queue messages_dlq"
+              description: "They failed on their last attempt and wait for a person. See docs/operations.md#the-dead-letter-queue."
+      - eval_time: 10m
+        alertname: LibrediPostgresLongTransaction
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: "A transaction has run for 16m 40s"
+              description: "It holds its locks and stops vacuum from cleaning: find it in pg_stat_activity. See docs/operations.md#postgresql."
+      - eval_time: 20m
+        alertname: LibrediPostgresWraparound
+        exp_alerts:
+          - exp_labels: { severity: critical }
+            exp_annotations:
+              summary: "Transaction ids are 1.2G old"
+              description: "Past half of the way to wraparound, where PostgreSQL stops taking writes: vacuum is not keeping up. See docs/operations.md#postgresql."
+      - eval_time: 20m
+        alertname: LibrediPostgresDown
+        exp_alerts: []
+
+  - name: the disks of the machine, from node_exporter
+    interval: 1m
+    input_series:
+      - series: 'node_filesystem_avail_bytes{instance="host:9100", mountpoint="/", fstype="ext4"}'
+        values: '10x30'
+      - series: 'node_filesystem_size_bytes{instance="host:9100", mountpoint="/", fstype="ext4"}'
+        values: '100x30'
+      - series: 'node_filesystem_avail_bytes{instance="host:9100", mountpoint="/run", fstype="tmpfs"}'
+        values: '1x30'
+      - series: 'node_filesystem_size_bytes{instance="host:9100", mountpoint="/run", fstype="tmpfs"}'
+        values: '100x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LibrediHostDiskFilling
+        exp_alerts:
+          - exp_labels: { severity: warning, instance: "host:9100", mountpoint: / }
+            exp_annotations:
+              summary: "/ on host:9100 is 90% full"
+              description: "Docker's images, build cache and container logs share the disk with the volumes: docker system df, docker image prune. See docs/operations.md#storage."
