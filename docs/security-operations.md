@@ -91,10 +91,10 @@ ssh-keygen -t ed25519 -N '' -C libredi-backup -f /etc/libredi/backup-signing.key
 
 In every case: **cut first, look second, tell third**. Write down what you saw and did, with the
 times, somewhere off the server. The audit log is the api's, on the console's *Audit log* page or
-`GET /api/audit` (admin): read it **before restarting the api**, which keeps it in memory until the
-audit log moves to the database (#484). Data-protection law may oblige you to notify a breach of
-personal data within a short time: involve whoever is responsible for that in your organisation as
-soon as personal data may be involved.
+`GET /api/audit` (admin): it is kept in the database, shared by the replicas, and nothing but the
+api writes to it (#484). Data-protection law may oblige you to notify a breach of personal data
+within a short time: involve whoever is responsible for that in your organisation as soon as
+personal data may be involved.
 
 ```bash
 # The audit log, newest first, a page at a time (nextCursor), as JSON lines:
