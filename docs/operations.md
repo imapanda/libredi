@@ -3,7 +3,8 @@
 For the person who runs Libredi during the pilot: what to check every day, and what to do when
 something goes wrong, with the exact commands. Every section says what works on `main` today and
 what is in review, with its pull request. Commands run from the folder of the Compose stack (the
-clone, or the folder of `scripts/install.sh`).
+clone, or the folder of `scripts/install.sh`). Who holds each key, when to change it, and what to
+do when a token, a credential or a key leaks: [security operations](security-operations.md).
 
 > **Where the stack stands on `main` (4 December 2026).** Files are received, archived and recorded
 > as messages (SFTP gateway, mailboxes, remote servers, `POST /messages`), and the console and the
@@ -13,6 +14,8 @@ clone, or the folder of `scripts/install.sh`).
 
 ## Every day
 
+`scripts/check-stack.sh` answers most of the list below at once ([below](#is-my-install-healthy)).
+
 1. **The services are up**: `docker compose ps` shows every service `healthy` (below).
 2. **No message waits for a person**: in the console, *Messages*, filter on the state `failed`.
 3. **No alert is open**: the emails and webhooks of the worker ([below](#alerts)), and the
@@ -21,6 +24,42 @@ clone, or the folder of `scripts/install.sh`).
 5. **The backup of the night** is there, and the one of the week was checked by
    `verify-backup.sh` ([below](#backups-and-restore)); no volume is filling up
    ([storage](#storage)).
+
+## Is my install healthy?
+
+```bash
+scripts/check-stack.sh --backups /backups
+```
+
+One command, which changes nothing, for what needs a person now. For each part, a line `ok`,
+`note` or `PROBLEM` with what to look at:
+
+| Part | A problem when |
+| --- | --- |
+| Services | A service of the stack is not started, or a replica is not running and healthy; `migrate` did not exit 0 |
+| Database | PostgreSQL does not answer, or no migration was applied |
+| Queues | A job that can be taken has waited more than 10 minutes (one that waits for its retry does not count), or a dead letter waits |
+| Messages | A message is `failed` and was not replayed, or has been in a step for more than an hour, by environment |
+| Scheduler | A schedule of the worker (the alert sweeps) is 5 minutes late: no in-app alert goes out |
+| Alerts | With `compose.monitoring.yaml` (`docs/monitoring.md`): an alert of Prometheus fires (the watchdog apart) |
+| Backups | No backup in 26 hours, or no check of one in 8 days, from the figures that `backup.sh` and `verify-backup.sh` write with `--metrics` (`LIBREDI_METRICS_PATH`, `./data/metrics` by default), or the newest folder of `--backups` |
+
+`--services "api worker ..."` checks only those, for a stack that runs some of them on purpose.
+Each call to Docker or PostgreSQL gives up after 20 seconds (`CHECK_STACK_TIMEOUT`), so that a
+wedged database is reported instead of hanging cron. It exits 1 when something needs a person.
+With `--quiet` it prints only the problems, and nothing when all is well, so that cron mails only
+what matters:
+
+```cron
+MAILTO=ops@example.org
+*/15 * * * * cd /srv/libredi && scripts/check-stack.sh --quiet --backups /backups
+```
+
+That needs a mail transfer agent on the machine, and tells you nothing when the machine itself is
+down: the monitoring overlay (`compose.monitoring.yaml`, `docs/monitoring.md`) does both, with a
+heartbeat seen from outside. It works on the stack of its own folder,
+with its `.env` (`COMPOSE_FILE` included), and prints counts and names of queues, never a document
+value.
 
 ## Before exposing the stack
 
@@ -73,7 +112,7 @@ The limits, each set in `.env` (empty: the default). A refused request gets a pr
 | `LIBREDI_PROXY_BODY_TIMEOUT` | `30s` | Sending the whole request: 50 MiB needs about 14 Mbit/s |
 | `LIBREDI_PROXY_WRITE_TIMEOUT` | `3m` | Answering, including a client that reads slowly |
 | `LIBREDI_PROXY_IDLE_TIMEOUT` | `2m` | An idle keep-alive connection |
-| `LIBREDI_PROXY_API_MAX_BODY` | `50MiB` | A body for `/api` (413 beyond); `/mcp` takes 1 MiB, the console 64 KiB |
+| `LIBREDI_PROXY_API_MAX_BODY` | `50MiB` | A body for `/api` (413 beyond); `/mcp` takes 1.5 MiB (a sample of 1 MiB as base64), the console 64 KiB |
 | `LIBREDI_API_REQUESTS_PER_MINUTE` | `1200` | Requests to the api per client address, failed ones included. The address is the one the proxy or the MCP server forwards (`X-Forwarded-For`), believed only from them: `LIBREDI_TRUSTED_FORWARDERS` of the api, `proxy,proxy-tls,mcp` in `compose.yaml` |
 | `LIBREDI_API_REQUESTS_PER_MINUTE_PER_TOKEN` | `1200` | Requests per API token, whichever addresses they come from |
 | `LIBREDI_API_HEADERS_TIMEOUT_MS` | `10000` | Sending the headers to the api |
@@ -726,6 +765,9 @@ the command below prints it).
   only once the configuration no longer names it.
 
 ## Comparing with the provider during the pilot
+
+The whole set-up of the pilot, and the comparison of each morning, are in the
+[shadow pilot](pilot.md) kit.
 
 On `main` (#302): `libredi compare`; the criteria and what is done with a difference are in the
 [pilot exit criteria](pilot-exit-criteria.md) (draft).

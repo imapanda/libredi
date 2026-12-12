@@ -36,6 +36,9 @@ const marked: {
 /** The Idempotency-Key of each sample validation and mapping run. */
 const keys: (string | null)[] = [];
 
+/** The token as GET /auth/me describes it; the tests of #530 change it. */
+const me: { role: string; environments: string[] } = { role: "operator", environments: ["test"] };
+
 /** The bodies of the sample validations the fake api received. */
 const samples: Record<string, unknown>[] = [];
 
@@ -55,7 +58,9 @@ const api = (async (input: string | URL | Request, init?: RequestInit) => {
     tool: headers.get("libredi-mcp-tool"),
     forwarded: headers.get("x-forwarded-for"),
   });
-  if (path === "/auth/me") return json(200, { id: "1", name: "assistant", role: "viewer" });
+  if (path === "/auth/me") {
+    return json(200, { id: "1", name: "assistant", role: me.role, environments: me.environments });
+  }
   if (path === "/messages") {
     const limit = Number(url.searchParams.get("limit") ?? "50");
     const cursor = url.searchParams.get("cursor");
@@ -523,6 +528,58 @@ describe("trying things in test (#141)", () => {
   });
 });
 
+describe("the size of a sample (#529)", () => {
+  it("takes the base64 of a sample of 1 MiB, the size the tool promises, to the api", async () => {
+    const { client } = await connect();
+    samples.length = 0;
+    const file = Buffer.alloc(1024 * 1024, "UNB+UNOC:3+A+B'\r\n");
+    const { isError } = await call(client, "validate_sample", {
+      content: file.toString("base64"),
+      encoding: "base64",
+    });
+    expect(isError).toBe(false);
+    expect(samples).toHaveLength(1);
+    await client.close();
+  });
+
+  it("refuses a request over 1.5 MiB before any tool runs, with 413", async () => {
+    const response = await fetch(`${bases[0]}/`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${VIEWER}`, "content-type": "application/json" },
+      body: "x".repeat(1536 * 1024 + 1),
+    });
+    expect(response.status).toBe(413);
+  });
+
+  it("refuses a request that says it is over 1.5 MiB without reading it", async () => {
+    const { request } = await import("node:http");
+    const url = new URL(`${bases[0]}/`);
+    const status = await new Promise<number>((resolve, reject) => {
+      const sent = request(
+        {
+          host: url.hostname,
+          port: url.port,
+          path: "/",
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${VIEWER}`,
+            "content-type": "application/json",
+            "content-length": String(64 * 1024 * 1024),
+          },
+        },
+        (response) => {
+          response.resume();
+          resolve(response.statusCode ?? 0);
+        },
+      );
+      sent.on("error", reject);
+      // Only a few bytes of the 64 MiB announced: the answer comes before the rest.
+      sent.write("{}");
+    });
+    expect(status).toBe(413);
+  });
+});
+
 describe("dry runs and idempotency keys (#141)", () => {
   it("say what a validation would do, and what would refuse it, without validating", async () => {
     const { client } = await connect();
@@ -573,9 +630,38 @@ describe("dry runs and idempotency keys (#141)", () => {
       dry_run: true,
     });
     expect(production.isError).toBe(true);
-    expect(production.text).toMatch(/test environment only/);
+    expect(production.text).toMatch(/does not act on production|test environment only/);
     expect(keys).toEqual([]);
     await client.close();
+  });
+
+  it("say that a mapping run would be refused to a viewer, or to a token without the environment (#530)", async () => {
+    const { client } = await connect();
+    try {
+      me.role = "viewer";
+      const viewer = await call(client, "run_mapping", {
+        mappingId: "m1",
+        version: 1,
+        input: {},
+        dry_run: true,
+      });
+      expect(viewer.isError).toBe(true);
+      expect(viewer.text).toMatch(/would be refused: the API token of this connection is a viewer/);
+      me.role = "operator";
+      me.environments = ["production"];
+      const elsewhere = await call(client, "run_mapping", {
+        mappingId: "m1",
+        version: 1,
+        input: {},
+        dry_run: true,
+      });
+      expect(elsewhere.isError).toBe(true);
+      expect(elsewhere.text).toMatch(/does not act on test/);
+    } finally {
+      me.role = "operator";
+      me.environments = ["test"];
+      await client.close();
+    }
   });
 
   it("pass the idempotency key on to the api", async () => {

@@ -33,7 +33,10 @@ const documents = readCsv(format, { "order-lines.csv": bytes }); // one per docu
   format record by record and column by column, after normalizing what does not change a value
   (byte order mark, line endings, padding, decimal mark, zeros that do not count, and the order of
   the record types given in `sortKeys`), and gives each difference with its lines and values. It is
-  what `libredi compare` runs; `normalizeValue` is its normalization of one value.
+  what `libredi compare` runs; `normalizeValue` is its normalization of one value. The other
+  decimal mark than the column's is read as one only where it cannot be a thousands separator
+  (`1.500` in a column with a decimal comma stays as written, and a difference it makes has a
+  `reason`).
 - Reading or writing stops at the first problem with a `FormatError`: its `message` starts with
   the position in words, and `position` holds it as data (file, line, character, byte offset,
   record type, column, document and path).
