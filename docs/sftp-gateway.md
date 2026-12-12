@@ -148,8 +148,9 @@ backends, plugins). In production, close that path:
 The acceptance rule is "an upload produces one message, even with retries". The archive
 comes first ([architecture](architecture.md), "Archive first"):
 
-1. A partner uploads `in/orders.edi`. SFTPGo writes it atomically (`upload_mode`) and fires
-   an `upload` event.
+1. A partner uploads `in/orders.edi`. SFTPGo writes it atomically (`upload_mode` 1, set in
+   `compose.yaml`: under a hidden temporary name, renamed once complete, removed if the upload
+   fails) and fires an `upload` event.
 2. The event rule `libredi-upload-to-intake` (`infra/sftpgo/upload-rule.json`), restricted
    to `/in/*`, runs an **HTTP action**: a multipart `POST` to the connectors service,
    `http://connectors:8080/hooks/sftpgo/upload`, on the private network, with the user
@@ -191,6 +192,8 @@ rule would have moved it. A file the intake refuses for good, or one over 50 MiB
 `in/.rejected/` for a person to look at. Each file found is logged at the `error` level
 (`an upload was left in the in folder`), and `libredi_sftp_gateway_swept_total` counts what
 the sweeper did by `outcome`: `recorded`, `rejected`, or `failed` (left for the next sweep).
+The sweeper relies on atomic uploads: with SFTPGo's default `upload_mode` 0, an upload that
+stalls or breaks stays in `in/` cut short, and would be recorded as it is.
 
 - A sweep takes at most 100 files per user; the next one takes the others.
 - A file whose download is not the size listed is still being written, and is left.
