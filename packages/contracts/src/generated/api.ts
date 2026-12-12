@@ -38,7 +38,8 @@ export type AuditAction =
   | "alert-settings.test"
   | "sample.validate"
   | "mcp.call"
-  | "message.replay";
+  | "message.replay"
+  | "alert.acknowledge";
 /**
  * How the action came: the console or the MCP server (which say so in a `Libredi-Client`
  * header, `console` or `mcp`), or the api called directly. Informative: the token is what
@@ -250,6 +251,7 @@ export type AlertChannelInput =
        */
       secret?: string;
     };
+export type AlertIncidentKind = "failed" | "stuck" | "missing-acknowledgement";
 
 export interface Components {
   schemas: {
@@ -318,6 +320,11 @@ export interface Components {
     AlertSettingsView: AlertSettingsView;
     AlertSettingsUpdate: AlertSettingsUpdate;
     AlertTestResult: AlertTestResult;
+    AlertIncidentKind: AlertIncidentKind;
+    AlertAcknowledgement: AlertAcknowledgement;
+    AlertIncident: AlertIncident;
+    AlertIncidentList: AlertIncidentList;
+    AlertAcknowledge: AlertAcknowledge;
     UsageRow: UsageRow;
     UsageReport: UsageReport;
     Problem: Problem;
@@ -1294,6 +1301,49 @@ export interface AlertTestResult {
    * How many channels it was handed over for.
    */
   channels: number;
+}
+export interface AlertAcknowledgement {
+  at: string;
+  /**
+   * The id of the token that acknowledged.
+   */
+  tokenId: string;
+  note: string | null;
+}
+export interface AlertIncident {
+  /**
+   * The identifier of the incident, the one the alerts carry.
+   */
+  incident: string;
+  kind: AlertIncidentKind;
+  messageId: string;
+  fileName: string | null;
+  /**
+   * The name of the partner, when the message has one.
+   */
+  partner: string | null;
+  /**
+   * The state of the message.
+   */
+  state: string;
+  /**
+   * When the message entered its state.
+   */
+  since: string;
+  /**
+   * Why the message failed, when it did.
+   */
+  error: {
+    code: string;
+    message: string;
+  } | null;
+  acknowledged: AlertAcknowledgement | null;
+}
+export interface AlertIncidentList {
+  items: AlertIncident[];
+}
+export interface AlertAcknowledge {
+  note?: string;
 }
 export interface UsageRow {
   /**

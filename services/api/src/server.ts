@@ -2,6 +2,8 @@ import { existsSync } from "node:fs";
 import type { Server } from "node:http";
 import { fileURLToPath } from "node:url";
 import type { FastifyServerOptions } from "fastify";
+import { AlertIncidentService } from "./alerts/incidents.ts";
+import { AlertSettingsService } from "./alerts/service.ts";
 import { buildApp, ShutdownSignal } from "./app.ts";
 import { InMemoryTokenRepository } from "./auth/repository.ts";
 import { TokenService } from "./auth/service.ts";
@@ -128,7 +130,19 @@ export async function createApiServer(
     }
   }
   const shutdown = new ShutdownSignal();
+  // The incidents are read from the database when there is one, with the thresholds of the settings.
+  const alerts = new AlertSettingsService();
   const app = buildApp({
+    alerts,
+    ...(storage === undefined
+      ? {}
+      : {
+          incidents: new AlertIncidentService(
+            alerts,
+            storage.alertMessages,
+            storage.alertAcknowledgements,
+          ),
+        }),
     logger,
     shutdown,
     tokens,

@@ -2034,6 +2034,124 @@ export const openapi: { readonly [key: string]: unknown } = {
         }
       }
     },
+    "/environments/{environment}/alerts": {
+      "get": {
+        "operationId": "listAlertIncidents",
+        "tags": [
+          "alerts"
+        ],
+        "summary": "List what waits for a person",
+        "description": "The incidents of the environment now, oldest first: messages that failed, that stay in a\nstep of processing longer than `stuckAfterMinutes`, or that were delivered and not\nacknowledged within `acknowledgementWithinMinutes`, as the alert settings of the\nenvironment say and as the worker's sweeps find them, among the messages received in the\nlast 9 days. `incident` is the identifier the alerts carry. `acknowledged` says who is on it.\n",
+        "x-libredi-role": "viewer",
+        "parameters": [
+          {
+            "name": "environment",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "test",
+                "production"
+              ]
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Incidents to list, 1 to 500, 100 by default.",
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[1-4][0-9]{2}|[1-9][0-9]?|500)$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The incidents.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlertIncidentList"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/environments/{environment}/alerts/{incident}/acknowledge": {
+      "post": {
+        "operationId": "acknowledgeAlertIncident",
+        "tags": [
+          "alerts"
+        ],
+        "summary": "Say \"I am on it\" for an incident",
+        "description": "Records, once, that the token is on the incident, with an optional note. Acknowledging does\nnot stop the worker's alerts: it tells the team that someone is on it. The same incident\nacknowledged again answers 200 with the first acknowledgement. An incident that is not\ncurrent in the environment: 404. Operators acknowledge in test; in production, admins of\nproduction (403 otherwise). It is in the audit log as `alert.acknowledge`.\n",
+        "x-libredi-role": "operator",
+        "parameters": [
+          {
+            "name": "environment",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "test",
+                "production"
+              ]
+            }
+          },
+          {
+            "name": "incident",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AlertAcknowledge"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The incident, as it was already acknowledged.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlertIncident"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "The incident, acknowledged by this call.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlertIncident"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
     "/usage": {
       "get": {
         "operationId": "getUsage",
@@ -4173,7 +4291,8 @@ export const openapi: { readonly [key: string]: unknown } = {
           "alert-settings.test",
           "sample.validate",
           "mcp.call",
-          "message.replay"
+          "message.replay",
+          "alert.acknowledge"
         ]
       },
       "AuditVia": {
@@ -4488,6 +4607,144 @@ export const openapi: { readonly [key: string]: unknown } = {
             "type": "integer",
             "minimum": 1,
             "description": "How many channels it was handed over for."
+          }
+        }
+      },
+      "AlertIncidentKind": {
+        "type": "string",
+        "enum": [
+          "failed",
+          "stuck",
+          "missing-acknowledgement"
+        ]
+      },
+      "AlertAcknowledgement": {
+        "type": "object",
+        "required": [
+          "at",
+          "tokenId",
+          "note"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "tokenId": {
+            "type": "string",
+            "description": "The id of the token that acknowledged."
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "AlertIncident": {
+        "type": "object",
+        "required": [
+          "incident",
+          "kind",
+          "messageId",
+          "fileName",
+          "partner",
+          "state",
+          "since",
+          "error",
+          "acknowledged"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "incident": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "The identifier of the incident, the one the alerts carry."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/AlertIncidentKind"
+          },
+          "messageId": {
+            "type": "string"
+          },
+          "fileName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "partner": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The name of the partner, when the message has one."
+          },
+          "state": {
+            "type": "string",
+            "description": "The state of the message."
+          },
+          "since": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the message entered its state."
+          },
+          "error": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "required": [
+              "code",
+              "message"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "description": "Why the message failed, when it did."
+          },
+          "acknowledged": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AlertAcknowledgement"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "AlertIncidentList": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AlertIncident"
+            }
+          }
+        }
+      },
+      "AlertAcknowledge": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "note": {
+            "type": "string",
+            "maxLength": 500
           }
         }
       },
