@@ -211,6 +211,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "summary": "Create an API token",
         "description": "The secret is in this response only: the service keeps a SHA-256 hash of it, so it cannot\nbe shown again. Store it at once. Creating an admin token with the bootstrap token of\n`.env` (LIBREDI_ADMIN_TOKEN) revokes the bootstrap token.\n",
         "x-libredi-role": "admin",
+        "x-libredi-audit": "token.create",
         "requestBody": {
           "required": true,
           "content": {
@@ -247,6 +248,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "summary": "Revoke an API token",
         "description": "The token stops working at once. Revoking a revoked token changes nothing. The last\nactive admin token cannot be revoked (409): create another admin token first.\n",
         "x-libredi-role": "admin",
+        "x-libredi-audit": "token.revoke",
         "parameters": [
           {
             "name": "id",
@@ -260,6 +262,62 @@ export const openapi: { readonly [key: string]: unknown } = {
         "responses": {
           "204": {
             "description": "The token is revoked."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/tokens/{id}/rotation": {
+      "post": {
+        "operationId": "rotateToken",
+        "tags": [
+          "auth"
+        ],
+        "summary": "Replace an API token by a new one, without downtime",
+        "description": "Creates a token with the same name, role and environments, whose secret is in this answer\nonly, and retires the old one after `graceHours` (24 by default, 0 to 168): until then both\nwork, so that a program can take the new secret without a gap. The old token then answers\n401 as a revoked one; revoking it sooner stays possible. The bootstrap token of `.env`, a\ntoken revoked, expired or already retiring cannot be rotated (409). An admin rotates the\ntokens whose every environment its own token has (404 otherwise).\n",
+        "x-libredi-role": "admin",
+        "x-libredi-audit": "token.rotate",
+        "x-libredi-environment-scope": "A token whose every environment the caller's token has (404 otherwise).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TokenRotation"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The new token, with its secret, and the old one, retiring.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RotatedApiToken"
+                }
+              }
+            }
           },
           "default": {
             "$ref": "#/components/responses/Problem"
@@ -336,6 +394,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "summary": "Create a partner in an environment",
         "description": "A name is unique in an environment, and an identifier names one partner of an environment\nonly (409 otherwise); the same identifier may name a partner in test and one in production.\nA partner usually reaches production by the promotion of a flow, which copies it there.\n",
         "x-libredi-role": "admin",
+        "x-libredi-audit": "partner.create",
         "parameters": [
           {
             "name": "environment",
@@ -383,6 +442,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "summary": "Change a partner of an environment",
         "description": "Identifiers, when given, replace the current ones. A partner is deactivated, never deleted:\nmessages refer to it. A partner of another environment is not found (404).\n",
         "x-libredi-role": "admin",
+        "x-libredi-audit": "partner.update",
         "parameters": [
           {
             "name": "environment",
@@ -472,6 +532,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "summary": "Create an endpoint",
         "description": "Settings never hold a secret: name it, and let the deployment provide it. Endpoints are\nconfigured in each environment, production included: promotion finds them by name.\n",
         "x-libredi-role": "admin",
+        "x-libredi-audit": "endpoint.create",
         "parameters": [
           {
             "name": "environment",
@@ -518,6 +579,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         ],
         "summary": "Change an endpoint",
         "x-libredi-role": "admin",
+        "x-libredi-audit": "endpoint.update",
         "parameters": [
           {
             "name": "environment",
@@ -564,6 +626,162 @@ export const openapi: { readonly [key: string]: unknown } = {
         }
       }
     },
+    "/environments/{environment}/endpoints/{id}/secrets": {
+      "get": {
+        "operationId": "listEndpointSecrets",
+        "tags": [
+          "configuration"
+        ],
+        "summary": "Which secrets of an endpoint are stored",
+        "description": "The fields of the endpoint whose secret is stored, sealed (#397), with the master key that\nseals each and when an admin last set it. Never a value: the api cannot read them, sealed\nor not, and only the connectors open them when they connect.\n",
+        "x-libredi-role": "viewer",
+        "parameters": [
+          {
+            "name": "environment",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,31}$"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The stored secrets of the endpoint, without their values.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EndpointSecretList"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/environments/{environment}/endpoints/{id}/secrets/{field}": {
+      "put": {
+        "operationId": "setEndpointSecret",
+        "tags": [
+          "configuration"
+        ],
+        "summary": "Store a secret of an endpoint, sealed",
+        "description": "Seals the value (envelope encryption under the current master key of\n`LIBREDI_MASTER_KEYS`, bound to `endpoint:<id>:<field>`) and stores it, replacing the one\nbefore. The value is in this request only: no answer, log or audit entry ever contains it.\nThe endpoint's settings name it as `{\"stored\": \"<field>\"}`; the connectors open it when\nthey connect, and read it again when they restart. 503 when the api has no master key.\n",
+        "x-libredi-role": "admin",
+        "x-libredi-audit": "endpoint-secret.set",
+        "parameters": [
+          {
+            "name": "environment",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,31}$"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "field",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-zA-Z0-9-]{0,31}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewEndpointSecret"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The secret is stored; its value is not returned.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EndpointSecret"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteEndpointSecret",
+        "tags": [
+          "configuration"
+        ],
+        "summary": "Remove a secret of an endpoint",
+        "description": "The connectors stop at their next start-up if their configuration still names it: remove a\nsecret once no setting names it.\n",
+        "x-libredi-role": "admin",
+        "x-libredi-audit": "endpoint-secret.delete",
+        "parameters": [
+          {
+            "name": "environment",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,31}$"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "field",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-zA-Z0-9-]{0,31}$"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Removed."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
     "/environments/{environment}/endpoints/{id}/test": {
       "post": {
         "operationId": "testEndpoint",
@@ -571,8 +789,9 @@ export const openapi: { readonly [key: string]: unknown } = {
           "configuration"
         ],
         "summary": "Test the connection to an endpoint",
-        "description": "Asks the connectors, the only service that reaches partners (ADR 10), to reach the endpoint\nas a transfer would, step by step: name resolution, TCP, TLS (certificate and its expiry)\nor the SSH host key, authentication, listing the folder (a number of files, never their\nnames) and, with `write=true`, the right to write (a temporary file created then removed).\nThe steps are those of the connectors' answer, as is. A failed test is a 200 with `ok`\nfalse: the call worked, the endpoint did not. Errors are a code and a generic message, never\nwhat a server answered, and nothing secret. The test is in the audit log.\n\n`sftp-folder` (the SFTP gateway's folders) and `as2` cannot be tested: 422. So is an\nendpoint the connectors refuse to test (their 400): settings that do not fit its kind, or a\nsecret they may not read for a test, a variable neither their endpoints use nor with a\nprefix of `connectionTest.allowedEnvPrefixes`, or a file outside `connectionTest.allowedDirs`.\nWhen the connectors cannot be reached, answer late (12 seconds), or are not configured for\nit: 503.\n",
+        "description": "Asks the connectors, the only service that reaches partners (ADR 10), to reach the endpoint\nas a transfer would, step by step: name resolution, TCP, TLS (certificate and its expiry)\nor the SSH host key, authentication, listing the folder (a number of files, never their\nnames) and, with `write=true`, the right to write (a temporary file created then removed).\nThe steps are those of the connectors' answer, as is. A failed test is a 200 with `ok`\nfalse: the call worked, the endpoint did not. Errors are a code and a generic message, never\nwhat a server answered, and nothing secret. The test is in the audit log.\n\n`sftp-folder` (the SFTP gateway's folders) and `as2` cannot be tested: 422. So is an\nendpoint the connectors refuse to test (their 400): settings that do not fit its kind, or a\nsecret they may not read for a test, a variable neither their endpoints use nor with a\nprefix of `connectionTest.allowedEnvPrefixes`, a file outside `connectionTest.allowedDirs`,\nor a stored secret (`{\"stored\": \"<field>\"}`, #397) of an endpoint their configuration does\nnot have or reaches another way (host, port, user, TLS mode, CA, SSH host key): a stored\nsecret only goes where, and as, their configuration sends it.\nWhen the connectors cannot be reached, answer late (12 seconds), or are not configured for\nit: 503.\n",
         "x-libredi-role": "operator",
+        "x-libredi-audit": "endpoint.test",
         "parameters": [
           {
             "name": "environment",
@@ -667,6 +886,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "summary": "Validate a sample file in test",
         "description": "Checks an EDIFACT file with the validator of the platform (`@libredi/edifact`): syntax and\nenvelopes, and, when the deployment has a registry of the message's directory\n(`LIBREDI_REGISTRY_DIR`), the structure, data elements and code lists, with the partner\noverrides named (`LIBREDI_OVERRIDES_DIR`). Answers the counts and the first 100 issues of\nthe catalogue. A test environment only (409 in production); nothing is stored, and the\naudit log keeps the counts, not the file. Unknown overrides or a sample that is not base64\nor over 1 MiB: 422. The check runs in a worker thread: a sample that takes more than 5\nseconds or too much memory is refused (422), another waiting behind two is 503, and a token\nvalidates 10 samples a minute (429 beyond).\n",
         "x-libredi-role": "operator",
+        "x-libredi-audit": "sample.validate",
         "parameters": [
           {
             "name": "environment",
@@ -723,6 +943,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "summary": "Run a mapping version on an input in test",
         "description": "Runs one version of a mapping on the input given, in the workers of the mapping pool, which\nstop a run that loops or fills its memory, and answers its output, or the code, field and\nmessage of what stopped it. A test environment only (409 in production); nothing is stored\nor sent, and the audit log keeps the outcome, not the input or the output. When the api\nruns mappings in the translator (`TRANSLATOR_URL`), which does not run a single input yet:\n503, saying so.\n",
         "x-libredi-role": "operator",
+        "x-libredi-audit": "mapping.run",
         "parameters": [
           {
             "name": "environment",
@@ -818,6 +1039,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         ],
         "summary": "Create a mapping",
         "x-libredi-role": "admin",
+        "x-libredi-audit": "mapping.create",
         "requestBody": {
           "required": true,
           "content": {
@@ -887,6 +1109,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "summary": "Add a version to a mapping",
         "description": "The document must follow contracts/mapping/mapping.schema.json and its expressions must\ncompile (400 otherwise). Versions are numbered by the service and never change: a change is\na new version.\n",
         "x-libredi-role": "admin",
+        "x-libredi-audit": "mapping-version.create",
         "parameters": [
           {
             "name": "id",
@@ -1011,6 +1234,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "summary": "Create a flow",
         "description": "Flows are created and changed in a test environment; production receives them by promotion\nonly (409 otherwise).\n",
         "x-libredi-role": "admin",
+        "x-libredi-audit": "flow.create",
         "parameters": [
           {
             "name": "environment",
@@ -1058,6 +1282,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "summary": "Change a flow",
         "description": "Refused in production (409): change the test flow, then promote it.\n",
         "x-libredi-role": "admin",
+        "x-libredi-audit": "flow.update",
         "parameters": [
           {
             "name": "environment",
@@ -1113,6 +1338,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "summary": "Check a promotion without promoting",
         "description": "Runs the gate of the promotion (the fixtures of every mapping version of the flow, the\nfields of low confidence, the endpoints production needs, the partner it would copy there)\nand answers its report, passed or not. Nothing changes.\n",
         "x-libredi-role": "admin",
+        "x-libredi-audit": "none: it changes nothing; the promotion it checks is recorded",
         "x-libredi-environments": [
           "production"
         ],
@@ -1161,6 +1387,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "summary": "Promote a flow to production",
         "description": "Runs the fixtures of every mapping version of the flow. If one fails, or a field has low\nconfidence, nothing changes and the answer is 422 with the report in `promotion`.\nOtherwise the versions are frozen (promoted) and the flow is copied to production, its\nendpoints and partner found by name there: the production flow with the same partner,\ndirection and message is replaced, or created. A partner production does not have yet is\ncopied there with its identifiers, unless one of them names another partner of production\n(422).\n",
         "x-libredi-role": "admin",
+        "x-libredi-audit": "flow.promote",
         "x-libredi-environments": [
           "production"
         ],
@@ -1209,6 +1436,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "summary": "Replay a message, as a new message",
         "description": "Records a new message from the same archived file, linked to the original by `replayOf`,\nwith the mapping versions chosen, and starts its processing (decided for #98 on\n2026-12-04). The original stays as it is, with its history. A `failed`, `delivered` or\n`acknowledged` message is replayed (409 otherwise); a delivered one is delivered again.\nOperators replay in test; in production, admins of production, with promoted versions only\n(403 and 422 otherwise). Versions that do not exist: 422. The replay is in the audit log as\n`message.replay`. An `Idempotency-Key` makes a repeated request return the same replay\n(200); the key used for another message is refused (409). On PostgreSQL the versions must\nalso be those of the mappings of the message's flow, in order (`api.replay_message`).\n",
         "x-libredi-role": "operator",
+        "x-libredi-audit": "message.replay",
         "parameters": [
           {
             "name": "environment",
@@ -1391,6 +1619,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "summary": "Receive a file",
         "description": "Archives the bytes, then records the message, then answers: once the answer is sent, the\nfile is safe (archive first). The body is the file as received, of any content type.\n\n- A retry with the same `Idempotency-Key` (same environment) returns the message recorded\n  the first time, with 200, and records nothing. The same key with other bytes is 409.\n- A file already received as an original (same environment, partner and bytes) is\n  recorded too, in state `duplicate` with `duplicateOf` set, and is not processed.\n",
         "x-libredi-role": "operator",
+        "x-libredi-audit": "message.receive",
         "parameters": [
           {
             "name": "environment",
@@ -1479,6 +1708,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "summary": "Record a file already in the archive",
         "description": "For services that write the file to the shared archive themselves (connectors, the SFTP\ngateway), so that the bytes do not travel twice (ADR 10). The api checks that the archive\nholds the object with this size (422 otherwise), then records the message exactly as\n`POST /messages` does: duplicates, idempotency, state `received`.\n",
         "x-libredi-role": "operator",
+        "x-libredi-audit": "message.receive",
         "requestBody": {
           "required": true,
           "content": {
@@ -1797,6 +2027,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "summary": "Save the alert settings of an environment",
         "description": "Replaces the settings. A webhook channel without `secret` keeps the secret of the saved\nchannel with the same URL; a new URL needs one. Settings that the alerts package refuses\n(an address that is not one, http to another machine, a secret shorter than 32\ncharacters...) are 400 with every problem.\n",
         "x-libredi-role": "admin",
+        "x-libredi-audit": "alert-settings.save",
         "parameters": [
           {
             "name": "environment",
@@ -1847,6 +2078,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "summary": "Send a test alert",
         "description": "Hands a test alert for every channel of the saved settings to the connectors, the only\nservice that reaches the Internet (ADR 10). It answers once they are handed over; delivery\nfollows. Without a channel, 409.\n",
         "x-libredi-role": "admin",
+        "x-libredi-audit": "alert-settings.test",
         "parameters": [
           {
             "name": "environment",
@@ -2024,7 +2256,8 @@ export const openapi: { readonly [key: string]: unknown } = {
           "environments",
           "createdAt",
           "expiresAt",
-          "revokedAt"
+          "revokedAt",
+          "retiresAt"
         ],
         "additionalProperties": false,
         "properties": {
@@ -2069,7 +2302,16 @@ export const openapi: { readonly [key: string]: unknown } = {
               "string",
               "null"
             ],
-            "format": "date-time"
+            "format": "date-time",
+            "description": "When the token was revoked; null while it works."
+          },
+          "retiresAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "For a token replaced by a rotation, when it stops working (it works until then); null\notherwise.\n"
           }
         }
       },
@@ -2123,6 +2365,45 @@ export const openapi: { readonly [key: string]: unknown } = {
               ]
             },
             "description": "The environments the token acts on: `test` only when left out, the least access. A\ntoken cannot give an environment it does not have itself (403).\n"
+          }
+        }
+      },
+      "TokenRotation": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "graceHours": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 168,
+            "description": "How long the old token keeps working; 24 by default."
+          },
+          "expiresInDays": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 3650,
+            "description": "The lifetime of the new token; 90 days by default."
+          }
+        }
+      },
+      "RotatedApiToken": {
+        "type": "object",
+        "required": [
+          "token",
+          "secret",
+          "retiring"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "token": {
+            "$ref": "#/components/schemas/ApiToken"
+          },
+          "secret": {
+            "type": "string",
+            "description": "The full new token, to send as a bearer token. Shown once."
+          },
+          "retiring": {
+            "$ref": "#/components/schemas/ApiToken"
           }
         }
       },
@@ -2432,6 +2713,59 @@ export const openapi: { readonly [key: string]: unknown } = {
           },
           "enabled": {
             "type": "boolean"
+          }
+        }
+      },
+      "EndpointSecret": {
+        "type": "object",
+        "required": [
+          "field",
+          "keyId",
+          "updatedAt"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "type": "string",
+            "description": "The setting the secret fills, such as `password`, `privateKey` or `secret`."
+          },
+          "keyId": {
+            "type": "string",
+            "description": "The master key that seals it; another than the current one until a rewrap."
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "EndpointSecretList": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EndpointSecret"
+            }
+          }
+        }
+      },
+      "NewEndpointSecret": {
+        "type": "object",
+        "required": [
+          "value"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "value": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 16384,
+            "description": "The secret, such as a password or a private key file: at most 16,384 bytes in UTF-8.\nNever returned.\n"
           }
         }
       },
@@ -3947,11 +4281,14 @@ export const openapi: { readonly [key: string]: unknown } = {
         "enum": [
           "token.create",
           "token.revoke",
+          "token.rotate",
           "partner.create",
           "partner.update",
           "endpoint.create",
           "endpoint.update",
           "endpoint.test",
+          "endpoint-secret.set",
+          "endpoint-secret.delete",
           "mapping.create",
           "mapping.run",
           "mapping-version.create",
@@ -3962,7 +4299,8 @@ export const openapi: { readonly [key: string]: unknown } = {
           "alert-settings.test",
           "sample.validate",
           "mcp.call",
-          "message.replay"
+          "message.replay",
+          "message.receive"
         ]
       },
       "AuditVia": {

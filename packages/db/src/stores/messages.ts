@@ -88,10 +88,13 @@ export interface WorkerMessage {
   readonly mappingVersionIds?: readonly string[];
 }
 
+/** The id of a row of api.mapping_versions. */
+const VERSION_ID = /^[1-9][0-9]{0,18}$/;
+
 /** The mapping versions of a move: ids of api.mapping_versions, or kept as detail when they are not. */
 function configuration(transition: TransitionRecord) {
   const ids = transition.configuration?.mappingVersionIds ?? [];
-  const numeric = ids.every((id) => /^[1-9][0-9]{0,18}$/.test(id));
+  const numeric = ids.every((id) => VERSION_ID.test(id));
   // The error stays in the history, without its issues: the message keeps those in its own error.
   const error =
     transition.error === undefined
@@ -198,21 +201,28 @@ export class PgMessageStore {
     ]);
   }
 
-  /** The output of the message, once. */
+  /**
+   * The output of the message, once, with the mapping versions that made it (ids of
+   * api.mapping_versions; none are recorded when one is not such an id).
+   */
   async setOutputs(
     client: SqlClient,
     id: string,
     outputs: readonly OutputFileRecord[],
+    mappingVersionIds?: readonly string[],
   ): Promise<boolean> {
     const files = outputs.map((file) => ({
       sha256: file.sha256,
       fileName: file.name,
       ...(file.size === undefined ? {} : { size: file.size }),
     }));
+    const versions = mappingVersionIds?.every((v) => VERSION_ID.test(v))
+      ? [...mappingVersionIds]
+      : null;
     const [row] = (
       await client.query<{ recorded: boolean }>(
-        "SELECT api.worker_record_output($1, NULL, $2::jsonb) AS recorded",
-        [id, JSON.stringify(files)],
+        "SELECT api.worker_record_output($1, $2::bigint[], $3::jsonb) AS recorded",
+        [id, versions, JSON.stringify(files)],
       )
     ).rows;
     return row?.recorded === true;
@@ -239,6 +249,69 @@ export class PgMessageStore {
     ]);
   }
 
+  /**
+   * The delivered outbound messages sent to `partner` in an environment whose interchange has one
+   * of `references` (what a CONTRL of that partner names), in one query (#426), with the
+   * interchange they sent.
+   */
+  async sentTo(
+    client: SqlClient,
+    environment: "test" | "production",
+    partner: string,
+    references: readonly string[],
+  ): Promise<WorkerMessage[]> {
+    const rows = (
+      await client.query<{
+        id: string;
+        flow_id: string | null;
+        partner_id: string | null;
+        file_sha256: string;
+        file_name: string | null;
+        since: Date;
+        sender_id: string;
+        sender_qualifier: string;
+        recipient_id: string;
+        recipient_qualifier: string;
+        control_reference: string;
+      }>("SELECT * FROM api.worker_awaiting_acknowledgement_of($1, $2, $3)", [
+        environment,
+        bigintId(partner, "partner"),
+        [...new Set(references)],
+      ])
+    ).rows;
+    return rows.map((row) => ({
+      id: row.id,
+      environment,
+      flowId: row.flow_id === null ? "" : String(row.flow_id),
+      state: "delivered",
+      fileSha256: row.file_sha256,
+      since: new Date(row.since),
+      ...(row.file_name === null ? {} : { fileName: row.file_name }),
+      ...(row.partner_id === null ? {} : { partner: String(row.partner_id) }),
+      sent: {
+        reference: row.control_reference,
+        sender: row.sender_id,
+        recipient: row.recipient_id,
+        ...(row.sender_qualifier === "" ? {} : { senderQualifier: row.sender_qualifier }),
+        ...(row.recipient_qualifier === "" ? {} : { recipientQualifier: row.recipient_qualifier }),
+      },
+    }));
+  }
+
+  /** The identifiers of a partner (value and qualifier, empty when the scheme has none). */
+  async partnerIdentifiers(
+    client: SqlClient,
+    partner: string,
+  ): Promise<{ value: string; qualifier: string }[]> {
+    return (
+      await client.query<{ value: string; qualifier: string }>(
+        "SELECT value, qualifier FROM api.worker_partner_identifiers($1)",
+        [bigintId(partner, "partner")],
+      )
+    ).rows.map((row) => ({ value: row.value, qualifier: row.qualifier }));
+  }
+
+  /** The delivered outbound messages of an environment, with the interchange they sent. */
   async awaitingAcknowledgement(
     client: SqlClient,
     environment: "test" | "production",

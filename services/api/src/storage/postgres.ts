@@ -4,6 +4,7 @@ import { PgTokenRepository } from "@libredi/db";
 import pg from "pg";
 import type { StoredToken, TokenRepository } from "../auth/repository.ts";
 import type { ConfigurationRepository } from "../configuration/repository.ts";
+import type { EndpointSecretRepository } from "../configuration/secrets.ts";
 import type {
   DuplicateCheck,
   DuplicateIntake,
@@ -29,6 +30,7 @@ import {
   type StoredOutput,
 } from "../messages/repository.ts";
 import { PgConfigurationRepository, wroteRow } from "./configuration.ts";
+import { PgEndpointSecretRepository } from "./endpoint-secrets.ts";
 
 /*
  * The api's ports on PostgreSQL (the schema of packages/db) and on the shared archive folder,
@@ -669,12 +671,18 @@ export class PgTokens implements TokenRepository {
       );
       const tokens = new PgTokenRepository(client);
       const target = (await tokens.findById(id)) as StoredToken | undefined;
-      if (target === undefined || target.revokedAt !== null) {
+      if (target === undefined) {
         await client.query("COMMIT");
         return target;
       }
+      // The check sees the token as it is, revoked or retiring (a rotation refuses one already
+      // replaced), under the lock.
       const admins = (await tokens.list()).filter((token) => token.role === "admin");
       check(target, admins as StoredToken[]);
+      if (target.revokedAt !== null && target.revokedAt.getTime() <= at.getTime()) {
+        await client.query("COMMIT");
+        return target;
+      }
       const revoked = await tokens.revoke(id, at);
       await client.query("COMMIT");
       return revoked as StoredToken | undefined;
@@ -727,6 +735,7 @@ export interface PostgresStorage {
   readonly endpoints: EndpointDirectory;
   readonly unitOfWork: IntakeUnitOfWork;
   readonly configuration: ConfigurationRepository;
+  readonly endpointSecrets: EndpointSecretRepository;
   close(): Promise<void>;
 }
 
@@ -775,6 +784,7 @@ export async function postgresStorage(
     endpoints: new PgEndpointDirectory(pool),
     unitOfWork: new PgIntakeUnitOfWork(pool),
     configuration: new PgConfigurationRepository(pool),
+    endpointSecrets: new PgEndpointSecretRepository(pool),
     archive: await FilesystemArchive.open(archiveDir),
     close: () => pool.end(),
   };

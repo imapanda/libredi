@@ -110,8 +110,14 @@ async function sentAndDelivered(): Promise<{ id: string; edifact: Uint8Array }> 
   return { id, edifact: await archive.get(job.payload["archiveSha256"] as string) };
 }
 
-/** The partner's CONTRL for an interchange, received as a message of its own. */
-async function receiveContrl(contrl: Uint8Array): Promise<string> {
+/**
+ * A CONTRL for an interchange, received as a message of its own through an endpoint of `partner`
+ * (the partner the order confirmations are sent to, unless a test says otherwise; null: none).
+ */
+async function receiveContrl(
+  contrl: Uint8Array,
+  partner: string | null = "Sample Retail",
+): Promise<string> {
   const id = randomUUID();
   const fileSha256 = await archive.put(contrl);
   store.add({
@@ -120,6 +126,7 @@ async function receiveContrl(contrl: Uint8Array): Promise<string> {
     flowId: "contrl-from-distributor",
     state: "received",
     fileSha256,
+    ...(partner === null ? {} : { partner }),
   });
   await send("contrl.receive", id, fileSha256);
   await drain();
@@ -143,6 +150,9 @@ beforeEach(async () => {
   await createQueue(db, DELIVER_QUEUE);
   archive = new MemoryArchive();
   store = new MemoryMessageStore();
+  // The recipient of the order confirmations (the flow's envelope): the sender of their CONTRL.
+  store.identifiers.set("Sample Retail", [{ value: "9520000000011", qualifier: "14" }]);
+  store.identifiers.set("Other Retail", [{ value: "9520000000028", qualifier: "14" }]);
   handler = createPipeline({
     store,
     archive,
@@ -170,7 +180,14 @@ describe("acknowledgements (CONTRL) of what the worker sent", () => {
     const sent = await sentAndDelivered();
     const id = randomUUID();
     const fileSha256 = await archive.put(partnerContrl(sent.edifact));
-    store.add({ id, environment: "test", flowId: "csv-to-ordrsp", state: "received", fileSha256 });
+    store.add({
+      id,
+      environment: "test",
+      flowId: "csv-to-ordrsp",
+      state: "received",
+      fileSha256,
+      partner: "Sample Retail",
+    });
     await send("message.parse", id, fileSha256);
     await drain();
     expect(history(sent.id)?.slice(-1)).toEqual(["delivered>acknowledged"]);
@@ -201,6 +218,84 @@ describe("acknowledgements (CONTRL) of what the worker sent", () => {
     const last = store.transitions.get(contrl)?.at(-1);
     expect(`${last?.from}>${last?.to}`).toBe("parsed>failed");
     expect(last?.error?.code).toBe("CONTRL_NOT_MATCHED");
+    expect(store.messages.get(sent.id)?.state).toBe("delivered");
+  });
+
+  it("matches a CONTRL only with the interchanges sent to the partner of its endpoint", async () => {
+    const sent = await sentAndDelivered();
+    // The same CONTRL, sent by the other partner with its own identifier, through its own endpoint.
+    const text = new TextDecoder()
+      .decode(partnerContrl(sent.edifact))
+      .replace("+9520000000011:14+", "+9520000000028:14+");
+    const contrl = await receiveContrl(new TextEncoder().encode(text), "Other Retail");
+    const last = store.transitions.get(contrl)?.at(-1);
+    expect(`${last?.from}>${last?.to}`).toBe("parsed>failed");
+    expect(last?.error?.code).toBe("CONTRL_NOT_MATCHED");
+    expect(store.messages.get(sent.id)?.state).toBe("delivered");
+    // The partner's own CONTRL still acknowledges it.
+    await receiveContrl(partnerContrl(sent.edifact));
+    expect(store.messages.get(sent.id)?.state).toBe("acknowledged");
+  });
+
+  it("fails a CONTRL whose sender is not an identifier of the partner of its endpoint, and touches nothing", async () => {
+    const sent = await sentAndDelivered();
+    // The CONTRL names the interchange sent to Sample Retail, sent by the other partner's
+    // identifier, through an endpoint of Sample Retail.
+    const text = new TextDecoder()
+      .decode(partnerContrl(sent.edifact))
+      .replace("+9520000000011:14+", "+9520000000028:14+");
+    const contrl = await receiveContrl(new TextEncoder().encode(text));
+    const last = store.transitions.get(contrl)?.at(-1);
+    expect(`${last?.from}>${last?.to}`).toBe("parsed>failed");
+    expect(last?.error?.code).toBe("CONTRL_SENDER_NOT_PARTNER");
+    expect(last?.error?.message).toContain("9520000000028:14");
+    expect(store.messages.get(sent.id)?.state).toBe("delivered");
+  });
+
+  it("checks the qualifier of the sender when the partner's identifier has one", async () => {
+    const sent = await sentAndDelivered();
+    const text = new TextDecoder()
+      .decode(partnerContrl(sent.edifact))
+      .replace("+9520000000011:14+", "+9520000000011:ZZ+");
+    const contrl = await receiveContrl(new TextEncoder().encode(text));
+    expect(store.transitions.get(contrl)?.at(-1)?.error?.code).toBe("CONTRL_SENDER_NOT_PARTNER");
+    expect(store.messages.get(sent.id)?.state).toBe("delivered");
+  });
+
+  it("fails a file of several CONTRLs when one sender is not an identifier of the partner", async () => {
+    const sent = await sentAndDelivered();
+    const own = new TextDecoder().decode(partnerContrl(sent.edifact));
+    const both = own + own.replace("+9520000000011:14+", "+9520000000028:14+");
+    const contrl = await receiveContrl(new TextEncoder().encode(both));
+    const error = store.transitions.get(contrl)?.at(-1)?.error;
+    expect(error?.code).toBe("CONTRL_SENDER_NOT_PARTNER");
+    expect(error?.message).toContain("(UNB 9520000000028:14)");
+    expect(store.messages.get(sent.id)?.state).toBe("delivered");
+  });
+
+  it("takes an identifier of the partner without qualifier for a sender of any qualifier", async () => {
+    store.identifiers.set("Sample Retail", [{ value: "9520000000011", qualifier: "" }]);
+    const sent = await sentAndDelivered();
+    const text = new TextDecoder()
+      .decode(partnerContrl(sent.edifact))
+      .replace("+9520000000011:14+", "+9520000000011:ZZ+");
+    await receiveContrl(new TextEncoder().encode(text));
+    expect(store.messages.get(sent.id)?.state).toBe("acknowledged");
+  });
+
+  it("checks the sender of what it reads of a damaged CONTRL, without throwing", async () => {
+    const sent = await sentAndDelivered();
+    const damaged = `${new TextDecoder().decode(partnerContrl(sent.edifact))}UNB+UNOA:3+A`;
+    const contrl = await receiveContrl(new TextEncoder().encode(damaged));
+    expect(history(contrl)?.at(-1)).toBe("validated>acknowledged");
+    expect(store.messages.get(sent.id)?.state).toBe("acknowledged");
+  });
+
+  it("fails a CONTRL that came through an endpoint of no partner, and touches nothing", async () => {
+    const sent = await sentAndDelivered();
+    const contrl = await receiveContrl(partnerContrl(sent.edifact), null);
+    expect(history(contrl)).toEqual(["received>parsed", "parsed>failed"]);
+    expect(store.transitions.get(contrl)?.at(-1)?.error?.code).toBe("CONTRL_NO_PARTNER");
     expect(store.messages.get(sent.id)?.state).toBe("delivered");
   });
 

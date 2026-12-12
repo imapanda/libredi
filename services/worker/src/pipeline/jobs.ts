@@ -57,7 +57,16 @@ export const pipelineJobs = new JobTypes([
     payloadSchema: {
       type: "object",
       required: ["outputs"],
-      properties: { outputs: { type: "array", minItems: 1, items: sha256 } },
+      properties: {
+        outputs: { type: "array", minItems: 1, items: sha256 },
+        // The mapping versions that made the outputs (ids of api.mapping_versions), recorded with
+        // them (#452). A job sent before they were given has none.
+        mappingVersionIds: {
+          type: "array",
+          maxItems: 16,
+          items: { type: "string", pattern: "^[1-9][0-9]{0,18}$" },
+        },
+      },
       additionalProperties: false,
     },
   },
@@ -92,5 +101,25 @@ export const eventJobs = new JobTypes([
     type: "transport.result",
     version: 1,
     payloadSchema: transportResult as Record<string, unknown>,
+  },
+]);
+
+/** The queue of the scheduled jobs of the worker: worker.run_due_schedules sends to it (#420). */
+export const SCHEDULES_QUEUE = "worker_schedules";
+
+/**
+ * The jobs of worker.schedules (packages/db, 0007 and 0016). `alerts.sweep` finds the messages of
+ * its environment that alert and sends their alerts; `scheduledFor` is the moment of its period.
+ */
+export const scheduleJobs = new JobTypes([
+  {
+    type: "alerts.sweep",
+    version: 1,
+    messageId: "none",
+    payloadSchema: {
+      type: "object",
+      properties: { scheduledFor: { type: "string", format: "date-time" } },
+      additionalProperties: false,
+    },
   },
 ]);

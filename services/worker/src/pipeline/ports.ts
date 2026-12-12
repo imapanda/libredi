@@ -31,8 +31,13 @@ export interface StoredMessage {
   readonly since?: Date;
   /** Outbound: what was sent, to recognise its acknowledgement (CONTRL). */
   readonly sent?: SentInterchange;
-  /** Outbound: the partner, for alerts. */
+  /** The partner the file came from (inbound) or goes to (outbound). */
   readonly partner?: string;
+  /**
+   * A replay (a message of its own): the mapping versions chosen when it was replayed, ids of
+   * api.mapping_versions, which run instead of those of the flow.
+   */
+  readonly mappingVersionIds?: readonly string[];
 }
 
 export interface OutputFile {
@@ -70,8 +75,16 @@ export interface MessageStore {
     form: "edifact" | "canonical",
     documents: readonly DocumentRecord[],
   ): Promise<void>;
-  /** Records the ERP files of a mapped message, once: false when it has them already. */
-  setOutputs(client: SqlClient, id: string, outputs: readonly OutputFile[]): Promise<boolean>;
+  /**
+   * Records the ERP files of a mapped message, once, with the mapping versions that made them
+   * (ids of api.mapping_versions): false when it has them already.
+   */
+  setOutputs(
+    client: SqlClient,
+    id: string,
+    outputs: readonly OutputFile[],
+    mappingVersionIds?: readonly string[],
+  ): Promise<boolean>;
   /**
    * Marks a file of the message delivered: `unknown` when it is not one of its outputs (a CONTRL
    * sent back, for example), `already` when it was marked, else whether every output is delivered.
@@ -83,11 +96,29 @@ export interface MessageStore {
   ): Promise<"unknown" | "already" | "some" | "all">;
   /** Records what an outbound message sent, for the acknowledgement to come. */
   setSent(client: SqlClient, id: string, sent: SentInterchange): Promise<void>;
-  /** The delivered messages of an environment that wait for an acknowledgement. */
+  /** The delivered outbound messages of an environment, with what they sent. */
   awaitingAcknowledgement(
     client: SqlClient,
     environment: "test" | "production",
   ): Promise<StoredMessage[]>;
+  /**
+   * The delivered outbound messages sent to `partner` whose interchange has one of `references`:
+   * what a CONTRL of that partner may answer.
+   */
+  sentTo(
+    client: SqlClient,
+    environment: "test" | "production",
+    partner: string,
+    references: readonly string[],
+  ): Promise<StoredMessage[]>;
+  /** The identifiers of a partner, with their qualifier (empty when the scheme has none). */
+  partnerIdentifiers(client: SqlClient, partner: string): Promise<readonly PartnerIdentifier[]>;
+}
+
+/** An identifier of a partner, as its settings give it: what its interchanges say it is. */
+export interface PartnerIdentifier {
+  readonly value: string;
+  readonly qualifier: string;
 }
 
 /** The content-addressed archive: bytes in, their SHA-256 out (#229). */
@@ -133,7 +164,7 @@ export interface InboundFlow {
   };
   readonly registries: readonly RegistryView[];
   /** Applied one after the other, each with its version for the record of the transition. */
-  readonly mappings: readonly (Mapping & { readonly name: string; readonly version: number })[];
+  readonly mappings: readonly FlowMapping[];
   readonly format: ErpFormat;
   /** The file name for JSON and XML formats, which name none. */
   readonly outputName: string;
@@ -167,7 +198,7 @@ export interface OutboundFlow {
   };
   readonly registries: readonly RegistryView[];
   /** The ERP mappings first, the partner's mapping last. */
-  readonly mappings: readonly (Mapping & { readonly name: string; readonly version: number })[];
+  readonly mappings: readonly FlowMapping[];
   /** The ERP format it reads: CSV or fixed width. */
   readonly format: CsvFormat | FixedWidthFormat;
   /** The envelope of the interchanges, without the reference and the date of each. */
@@ -178,8 +209,44 @@ export interface OutboundFlow {
 
 export type Flow = InboundFlow | OutboundFlow;
 
+/**
+ * A mapping of a flow: the document, the name and number of its version, and the id of that
+ * version in api.mapping_versions, which the history of the message records (#452).
+ */
+export type FlowMapping = Mapping & {
+  readonly name: string;
+  readonly version: number;
+  /** The id of the version in api.mapping_versions; absent for a flow that is not stored. */
+  readonly versionId?: string;
+};
+
+/** What a step asks of the flow of its message. */
+export interface FlowRequest {
+  /** The connection of the job's transaction, which reads the flow. */
+  readonly client: SqlClient;
+  /**
+   * A replay's mapping versions (ids of api.mapping_versions, in the order they run), recorded on
+   * the message when it was replayed: they run instead of those of the flow.
+   */
+  readonly mappingVersionIds?: readonly string[];
+}
+
+/**
+ * A flow that cannot run as it is configured: a mapping version missing, no ERP format, no
+ * endpoint to deliver to, a draft in production. The message fails with `FLOW_NOT_CONFIGURED`
+ * and the reason, for a person to fix the flow and replay it: retrying would change nothing.
+ */
+export class FlowNotConfigured extends Error {
+  override readonly name = "FlowNotConfigured";
+  readonly code = "FLOW_NOT_CONFIGURED";
+}
+
 export interface Flows {
-  get(id: string): Promise<Flow | undefined>;
+  /**
+   * The flow as it is to run now, with the replay's mapping versions when the request gives them;
+   * undefined when there is no such flow. Throws FlowNotConfigured when it cannot run.
+   */
+  get(id: string, request?: FlowRequest): Promise<Flow | undefined>;
 }
 
 /**

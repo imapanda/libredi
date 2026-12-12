@@ -31,8 +31,8 @@ LIBREDI_CONNECTORS_DB_PASSWORD=$(random)
 export LIBREDI_UID LIBREDI_GID LIBREDI_ARCHIVE_PATH="$run/archive" LIBREDI_CONFIG_PATH="$run/config"
 LIBREDI_UID=$(id -u)
 LIBREDI_GID=$(id -g)
-mkdir -p "$run/archive" "$run/config/connectors" "$run/config/secrets" "$run/config/flows" \
-  "$run/config/registries"
+mkdir -p "$run/archive" "$run/config/connectors" "$run/config/secrets" \
+  "$run/config/registries" "$run/config/alerts"
 cp services/connectors/connectors.compose.json "$run/config/connectors/connectors.json"
 
 cleanup() {

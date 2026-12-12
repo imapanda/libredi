@@ -39,13 +39,29 @@ notes say which version to upgrade through first.
    delete the backup before the new version has run for a while.
 3. **Upgrade the code**: `git fetch --tags && git checkout v<version>` (the images will come from
    the registry once releases publish them).
-4. **Start**: `docker compose up --build --wait`. The migrations run before the services take
+4. **Check the data against the new version**, with the stack of the current version still
+   running: `scripts/check-upgrade.sh`. It runs the [checks before an upgrade](#checks-before-an-upgrade)
+   of the new version on the database, reading only, and lists what that version would refuse.
+   Fix what it lists, run it again until it says there is nothing to fix, then go on. It exits
+   with 1 while something is listed. It reaches the database through `docker compose`, so run it
+   with the same `COMPOSE_PROJECT_NAME` as the running stack, if you set one.
+5. **Start**: `docker compose up --build --wait`. The migrations run before the services take
    work ([database migrations](#database-migrations)); `--wait` returns once every service is
    healthy.
-5. **Check**: `docker compose ps`, the health routes, and a test message through a test flow.
+6. **Check**: `docker compose ps`, the health routes, and a test message through a test flow.
 
 If a step fails, stop the services, restore the backup, and start the earlier version again. A
 failed migration leaves nothing behind: each runs in one transaction.
+
+## Checks before an upgrade
+
+`scripts/upgrade-checks/` holds one query per check, read by `scripts/check-upgrade.sh`. A
+release whose new rules would refuse data an earlier version accepted adds one, and its notes
+say to run the script.
+
+| Check | From | Lists | Fix |
+| --- | --- | --- | --- |
+| `senders` | Migration 0019 | Each partner of an environment that files may come from (an active partner with an enabled endpoint or flow, or inbound files in the last 90 days) but has no identifiers; each sender (UNB) of the last 90 days that is none of the identifiers of the partner it came from; inbound files of the last 90 days that came from no partner. From that version, the worker refuses such files ([`SENDER_NOT_PARTNER`](validation-errors.md#sender_not_partner)). | Add to the partner the identifier, with its qualifier, that its interchanges give as sender ([console](console.md), Partners page). Files from no partner were posted to the api without `partnerId` (post them with it), or came through an endpoint without a partner (give the endpoint its partner). A replay of a file older than 90 days is checked like a new file: if you replay old files, check their senders too. |
 
 ## Rules for changes
 
@@ -95,6 +111,24 @@ by the version before and after it ([contracts](../contracts/README.md)):
 - A new environment variable has a safe default, or the service refuses to start and says which
   variable is missing; it is added to `.env.example`.
 - A removed or renamed setting is still read, with a warning, for one minor version.
+
+### Flows from files to the database (#452)
+
+Until v1.0.0-rc.1, the worker read flow folders (`LIBREDI_FLOWS_DIR`, `config/flows`, with
+`LIBREDI_FLOW_FOLDERS` naming each flow's folder). It now runs the flows the api stores, and
+ignores those variables with a warning at start. Before upgrading, import each folder into its
+test environment, with its endpoints, then promote it, as [partner onboarding](partner-onboarding.md)
+says:
+
+```bash
+LIBREDI_API_TOKEN=$ADMIN_TOKEN pnpm --filter @libredi/cli libredi flow import \
+  "$PWD/config/flows/orders-to-csv/flow.yaml" --api http://127.0.0.1:8080/api \
+  --partner 'Sample Retail' --destination erp-orders
+```
+
+The `endpoint` of a folder's `deliver.yaml` is `--destination`, and its
+`acknowledgements.endpoint` is `--acknowledgements`. Then remove the two variables from `.env` and
+the `flows` folder of the configuration.
 
 ### PostgreSQL itself
 
