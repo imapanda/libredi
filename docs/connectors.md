@@ -316,6 +316,17 @@ dead-lettered at once. Every job is first checked against the schemas of `contra
 rule, never a value of the job, and a job whose envelope breaks its schema gets no result. A job
 over 64 KiB, with two keys that differ only in case (Go would read the one the schema did not
 check), or with a number written with an exponent is refused before that.
+
+The file name is one that partners' file systems and tools keep as it is (#472): none of the
+characters Windows refuses (`/ \ : * ? " < > |`), no C0 or C1 control, no bidirectional or
+zero-width character that could make it read as another name, no space or dot at either end, no
+name Windows reserves (`CON`, `NUL`, `COM1`... with or without an extension), and at most 255
+bytes of UTF-8. The media type, when there is one, is `type/subtype` with parameters, of at most
+255 characters. The schema says it, the connectors check it again (the schema counts characters,
+not bytes), and the worker checks the jobs it sends against the same schema: a flow whose file
+names break it fails at the worker, before anything is sent. Files that an ERP drops keep the
+looser rule of the drop folders: they are its names.
+
 Retries do not duplicate: the SFTP and FTP pushes and the drop
 folder find the same bytes already there (and a drop folder in the marker mode gets the
 marker a stopped try did not write); webhooks carry a key of the delivery as
@@ -335,8 +346,10 @@ An `smtp` endpoint sends the file as an attachment by default (`"body": "attachm
 which suits EDI files: the subject is the endpoint's `subject`, or else the file name.
 With `"body": "inline-text"` the file **is** the mail, a single `text/plain` part in
 UTF-8: that is how alerts reach a mailbox, the worker archiving the text of the alert
-under its subject followed by `.txt`. The subject is the endpoint's `subject`, or else the
-file name without `.txt`. The file must be UTF-8 text of at most 256 KiB, with no control
+under its subject followed by `.txt` (a colon written ` - `, and without the characters a file
+name may not have, above), and giving the job the subject itself (`subject`). The subject is
+the endpoint's `subject`, or else the job's, or else the file name without `.txt`. The file
+must be UTF-8 text of at most 256 KiB, with no control
 character but tab, line feed, carriage return and form feed; any other file fails at once,
 without a retry, with the code `NOT_TEXT`.
 

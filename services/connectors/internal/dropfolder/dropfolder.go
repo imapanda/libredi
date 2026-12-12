@@ -24,6 +24,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/lease"
@@ -99,13 +100,59 @@ func CheckName(name string) error {
 	return nil
 }
 
+// CheckDeliveryName accepts a name Libredi gives a file it delivers (#472): a plain name, as
+// CheckName, that the file systems and the tools of a partner store and show as it is. As
+// contracts/jobs/transport-deliver.schema.json says: none of the characters Windows refuses
+// (/ \ : * ? " < > |), no C0 or C1 control, no bidirectional or zero-width character, no space
+// or dot at either end, not a name Windows reserves (CON, NUL, COM1...), and at most 255 bytes.
+// The files an ERP drops are read with CheckName: they are its names, not Libredi's.
+func CheckDeliveryName(name string) error {
+	if err := CheckName(name); err != nil {
+		return err
+	}
+	bad := func() error { return fmt.Errorf("file name %q is not one partners' systems keep as it is", name) }
+	if len(name) > 255 || !utf8.ValidString(name) || strings.ContainsAny(name, `:*?"<>|`) ||
+		strings.HasPrefix(name, " ") || strings.HasSuffix(name, " ") || strings.HasSuffix(name, ".") {
+		return bad()
+	}
+	for _, r := range name {
+		if (r >= 0x80 && r <= 0x9f) || r == 0x061c || (r >= 0x200b && r <= 0x200f) ||
+			(r >= 0x2028 && r <= 0x202e) || (r >= 0x2060 && r <= 0x2069) || r == 0xfeff {
+			return bad()
+		}
+	}
+	// The name Windows sees: before the first dot, without the spaces it ignores there.
+	base, _, _ := strings.Cut(strings.ToUpper(name), ".")
+	base = strings.TrimRight(base, " ")
+	switch base {
+	case "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$":
+		return bad()
+	}
+	if digit, ok := portDigit(base); ok && (digit >= '1' && digit <= '9' || digit == '¹' || digit == '²' || digit == '³') {
+		return bad()
+	}
+	return nil
+}
+
+// portDigit gives the one rune after COM or LPT, a superscript digit counting as one.
+func portDigit(base string) (rune, bool) {
+	for _, port := range []string{"COM", "LPT"} {
+		if rest, ok := strings.CutPrefix(base, port); ok && utf8.RuneCountInString(rest) == 1 {
+			r, _ := utf8.DecodeRuneInString(rest)
+			return r, true
+		}
+	}
+	return 0, false
+}
+
 // Write copies r into the folder as name, atomically, and never replaces an existing
-// file (ErrExists). In the marker mode it then creates the marker file.
+// file (ErrExists). In the marker mode it then creates the marker file. The name is one
+// Libredi chose (CheckDeliveryName).
 func Write(ctx context.Context, c Config, name string, r io.Reader) error {
 	if err := c.Validate(); err != nil {
 		return err
 	}
-	if err := CheckName(name); err != nil {
+	if err := CheckDeliveryName(name); err != nil {
 		return err
 	}
 	root, err := os.OpenRoot(c.Dir)

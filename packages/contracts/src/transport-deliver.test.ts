@@ -36,4 +36,77 @@ describe("contracts/jobs/transport-deliver.schema.json", () => {
   ])("rejects %s", (_label, override) => {
     expect(payload({ ...example.payload, ...override })).toBe(false);
   });
+
+  // #472: names partners' systems keep as they are; the same cases as the connectors' Go checks
+  // (services/connectors/internal/service/names_test.go), but the length in bytes, which a schema
+  // cannot count.
+  it.each([
+    ["orders-000123.edi", true],
+    ["ORDERS 2026-12-12.csv", true],
+    ["[Libredi] Production - certificate expiring.txt", true],
+    ["commande-été.csv", true],
+    ["console.txt", true],
+    ["COM10.txt", true],
+    ["a".repeat(255), true],
+    ["con.d.txt", false],
+    ["orders.edi:stream", false],
+    ["what?.edi", false],
+    ["a*b.edi", false],
+    ['a"b.edi', false],
+    ["a<b>.edi", false],
+    ["a|b.edi", false],
+    ["a\u0085b.edi", false],
+    ["a\u202egnp.exe", false],
+    ["a\u200bb.edi", false],
+    ["a\u2066b.edi", false],
+    ["a\ufeffb.edi", false],
+    [" orders.edi", false],
+    ["orders.edi ", false],
+    ["orders.", false],
+    [".hidden", false],
+    ["CON", false],
+    ["nul.txt", false],
+    ["Lpt1.csv", false],
+    ["com9", false],
+    ["COM\u00b9.txt", false],
+    ["lpt\u00b3", false],
+    ["CONIN$", false],
+    ["conout$.log", false],
+    ["CON .txt", false],
+    ["COM\u00b9a.txt", true],
+    ["a".repeat(256), false],
+  ])("takes the file name %j: %s", (fileName, ok) => {
+    expect(payload({ ...example.payload, fileName })).toBe(ok);
+  });
+
+  it.each([
+    ["application/edifact", true],
+    ["text/csv; charset=utf-8", true],
+    ['text/plain;charset="utf-8"', true],
+    ["application/vnd.libredi+json", true],
+    ["csv", false],
+    ["text/csv; charset", false],
+    ["text/csv\r\nX-Injected: 1", false],
+    [`text/${"a".repeat(260)}`, false],
+    ["text /csv", false],
+    ['text/plain; name="r\u00e9sum\u00e9"', false],
+    ['text/plain; name="a\u2028b"', false],
+  ])("takes the content type %j: %s", (contentType, ok) => {
+    expect(payload({ ...example.payload, contentType })).toBe(ok);
+  });
+
+  it.each([
+    ["[Libredi] Production: certificate expiring", true],
+    ["a".repeat(255), true],
+    ["a".repeat(256), false],
+    ["two\nlines", false],
+    ["a\u2028b", false],
+    ["", false],
+  ])("takes the subject %j: %s", (subject, ok) => {
+    expect(payload({ ...example.payload, subject })).toBe(ok);
+  });
+
+  it("refuses a field the contract does not name, such as a misspelt one", () => {
+    expect(payload({ ...example.payload, filename: "orders.edi" })).toBe(false);
+  });
 });

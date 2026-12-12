@@ -28,7 +28,13 @@ import { type Delivery, type Job, PermanentError, type SqlClient, sendJob } from
 import { refusal } from "./acknowledgements.ts";
 import { isAlertDelivery } from "./alerts.ts";
 import { guardArchive } from "./archive-guard.ts";
-import { DELIVER_QUEUE, deliverJobs, MESSAGES_QUEUE, pipelineJobs } from "./jobs.ts";
+import {
+  DELIVER_QUEUE,
+  deliverJobs,
+  fitsAFileSystem,
+  MESSAGES_QUEUE,
+  pipelineJobs,
+} from "./jobs.ts";
 import {
   type Archive,
   type DocumentRecord,
@@ -705,15 +711,25 @@ export function createPipeline(dependencies: PipelineDependencies) {
     });
   }
 
-  /** Sends one archived file to the endpoint of a flow, by the connectors. */
+  /**
+   * Sends one archived file to the endpoint of a flow, by the connectors. The contract checks the
+   * name (#472); its length in bytes is checked here, as the contract only counts characters.
+   */
   const deliver = (
     client: SqlClient,
     job: Job,
     endpoint: string,
     output: OutputFile,
     contentType?: string,
-  ) =>
-    sendJob(client, deliverJobs, DELIVER_QUEUE, {
+  ) => {
+    if (!fitsAFileSystem(output.name)) {
+      // Trying again gives the same name: the message fails, and says why.
+      // Its length only: a name can hold values of the document (#435).
+      throw new PermanentError(
+        `the file name of the delivery is ${Buffer.byteLength(output.name, "utf8")} bytes of UTF-8, more than 255: shorten the file names of the flow's format`,
+      );
+    }
+    return sendJob(client, deliverJobs, DELIVER_QUEUE, {
       type: "transport.deliver",
       version: 1,
       messageId: messageIdOf(job),
@@ -728,6 +744,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
         ...(contentType === undefined ? {} : { contentType }),
       },
     });
+  };
 
   /**
    * Outbound: the documents of the partner's mapping as one interchange with the envelope of the
