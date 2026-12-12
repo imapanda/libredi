@@ -298,8 +298,9 @@ func (c *Consumer) work(ctx context.Context, r *run) {
 		}
 		return
 	}
-	// The heartbeat stops before the job is completed, given back or deferred: no renewal of
-	// this claim may come after it (a deferred job's next claim has the same attempt).
+	// The heartbeat stops before the job is given back or deferred: no renewal of this claim
+	// may come after it (a deferred job's next claim has the same attempt). It keeps the lease
+	// while a completion is tried again (complete).
 	stopHeartbeat := func() {}
 	if o.Heartbeat > 0 {
 		hbDone := make(chan struct{})
@@ -340,11 +341,11 @@ func (c *Consumer) work(ctx context.Context, r *run) {
 	if abandoned {
 		return
 	}
-	stopHeartbeat()
 	if err == nil {
 		c.complete(bg, ctx, r, kind, log, started)
 		return
 	}
+	stopHeartbeat()
 	c.fail(bg, job, kind, log, err)
 }
 
