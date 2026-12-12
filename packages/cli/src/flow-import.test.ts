@@ -164,6 +164,27 @@ describe("libredi flow import", () => {
     });
   });
 
+  it("makes a new version of a mapping whose fields only moved, as they give its output order (#533)", async () => {
+    const { api } = memoryApi();
+    const flow = await readFlowImport(example("orders-to-csv"));
+    expect((await importFlow(api, flow, options)).mappings).toMatchObject([{ version: 1 }]);
+    const moved: FlowImport = {
+      ...flow,
+      mappings: flow.mappings.map((m) => {
+        const fields = m.document["fields"] as Record<string, unknown>;
+        const reversed = Object.fromEntries(Object.entries(fields).reverse());
+        return { ...m, document: { ...m.document, fields: reversed } };
+      }),
+    };
+    expect((await importFlow(api, moved, options)).mappings).toMatchObject([
+      { version: 2, created: true },
+    ]);
+    // The first file again: its version, still there, is reused.
+    expect((await importFlow(api, flow, options)).mappings).toMatchObject([
+      { version: 1, created: false },
+    ]);
+  });
+
   it("refuses a partner or an endpoint the environment does not have", async () => {
     const { api } = memoryApi();
     const flow = await readFlowImport(example("orders-to-csv"));

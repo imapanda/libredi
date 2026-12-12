@@ -44,9 +44,6 @@ Exit status: 0 when the flow is imported, 1 when the api refuses it or the partn
 does not exist, 2 on a usage error, 3 when the flow cannot be read, 4 on another failure.
 `;
 
-const isObject = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
-
 /** A flow file as the api stores a flow: its columns, its settings, its mapping documents. */
 export interface FlowImport {
   readonly name: string;
@@ -102,17 +99,13 @@ export async function readFlowImport(path: string): Promise<FlowImport> {
   };
 }
 
-/** The same JSON whatever the order of the keys, to tell two documents apart. */
-function canonical(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
-  if (isObject(value)) {
-    return `{${Object.keys(value)
-      .sort()
-      .map((key) => `${JSON.stringify(key)}:${canonical(value[key])}`)
-      .join(",")}}`;
-  }
-  return JSON.stringify(value);
-}
+/**
+ * A document as written, to tell two apart: the order of the fields of a mapping is the order of
+ * its output (#533), so a file whose fields only moved is a new version. The api gives the versions
+ * as written (migration 0033); one stored before it comes in jsonb's order, and its file, imported
+ * again, makes a new version once.
+ */
+const asWritten = (value: unknown): string => JSON.stringify(value);
 
 /** Something the configuration lacks for the import: the partner or an endpoint. */
 export class ImportRefused extends Error {}
@@ -173,7 +166,7 @@ export async function importFlow(
     const versions = (await api.listMappingVersions({ params: { id: mapping.id } })).items;
     // A retired version is kept for replays, not chained again: the same document gets a new one.
     const same = versions
-      .filter((v) => v.status !== "retired" && canonical(v.document) === canonical(document))
+      .filter((v) => v.status !== "retired" && asWritten(v.document) === asWritten(document))
       .sort((a, b) => b.version - a.version)[0];
     const version =
       same ??
