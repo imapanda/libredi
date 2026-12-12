@@ -82,6 +82,12 @@ func classify(err error) *resultError {
 
 // result builds the transport.result job that ends a transport.deliver job.
 func (s *Service) result(job jobs.ClaimedJob, err error) []jobs.Outgoing {
+	if deliverSchemas.CheckEnvelope(job.Message) != nil {
+		// An envelope that breaks its schema names nothing the worker can trust (#401): the dead
+		// letter says why, and no result is sent on its word.
+		s.log.Warn("no result for a job whose envelope is not valid", "queue", job.Queue, "id", job.ID)
+		return nil
+	}
 	env, d, _ := decode(job.Message)
 	if env.MessageID == nil || *env.MessageID == "" || !archive.Ref(d.Ref).Valid() {
 		// Without the message or the file there is nothing the worker could apply.

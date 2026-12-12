@@ -96,7 +96,7 @@ E2E_SFTPGO_API_PORT=$(free_port)
 # partner's and the ERP's folders of the run), and what the worker reads: the reference flows with
 # their endpoints, and the registries of the corpus.
 config="$work/config"
-mkdir -p "$config/connectors" "$config/secrets" "$config/flows" "$config/registries" \
+mkdir -p "$config/connectors" "$config/secrets" "$config/flows" "$config/registries" "$config/alerts" \
   "$work/partner/out" "$work/partner/in" "$work/erp/in" "$work/erp/out" "$work/archive"
 cp e2e/connectors.json "$config/connectors/connectors.json"
 cp -r examples/flows/orders-to-csv "$config/flows/orders-to-csv"
@@ -127,6 +127,10 @@ compose exec -T postgres psql --quiet --username=libredi --dbname=libredi --set 
 -- The migrate service created the environments, test first (id 1), then production (#419).
 -- A partner belongs to one environment.
 INSERT INTO api.partners (environment_id, name) VALUES (1, 'Sample Retail');
+-- Its GLN: the sender of its interchanges and of its CONTRL (the worker refuses an inbound file
+-- from anyone else), and the recipient of the despatches.
+INSERT INTO api.partner_identifiers (environment_id, partner_id, scheme, qualifier, value)
+  VALUES (1, 1, 'gln', '14', '9520000000011');
 INSERT INTO api.endpoints (environment_id, partner_id, name, kind) VALUES
   (1, 1, 'partner-drop', 'local-folder'),
   (1, NULL, 'erp-despatch', 'local-folder'),

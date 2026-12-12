@@ -16,6 +16,7 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
 
+	"github.com/imapanda/libredi/services/connectors/internal/config"
 	"github.com/imapanda/libredi/services/connectors/internal/secret"
 )
 
@@ -34,7 +35,7 @@ type SFTPConfig struct {
 	HostKeyAlgorithms []string `json:"hostKeyAlgorithms,omitempty"`
 	// Timeout bounds the connection and the handshake, and is the idle timeout of every
 	// read and write afterwards; 30 s when zero.
-	Timeout time.Duration `json:"timeout,omitempty"`
+	Timeout config.Duration `json:"timeout,omitempty"`
 }
 
 // Validate checks the configuration without reading any secret.
@@ -72,7 +73,7 @@ func (c SFTPConfig) ClientConfig(getenv func(string) string) (*ssh.ClientConfig,
 	if err := c.Validate(); err != nil {
 		return nil, "", err
 	}
-	sshConfig := &ssh.ClientConfig{User: c.User, Timeout: c.Timeout, HostKeyAlgorithms: c.HostKeyAlgorithms}
+	sshConfig := &ssh.ClientConfig{User: c.User, Timeout: time.Duration(c.Timeout), HostKeyAlgorithms: c.HostKeyAlgorithms}
 	if sshConfig.Timeout == 0 {
 		sshConfig.Timeout = 30 * time.Second
 	}

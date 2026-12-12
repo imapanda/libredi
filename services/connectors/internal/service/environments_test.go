@@ -22,15 +22,6 @@ import (
 	"github.com/imapanda/libredi/services/connectors/internal/sftpgateway"
 )
 
-func loadConfig(t *testing.T, body string) (*Config, error) {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "c.json")
-	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return Load(path)
-}
-
 // #437: every endpoint serves one environment, its own or the intake's; a name may be used
 // once per environment.
 func TestEndpointsServeOneEnvironment(t *testing.T) {

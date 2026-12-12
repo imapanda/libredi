@@ -79,7 +79,9 @@ SQL
 ```
 
 No default admin is created: SFTPGo's own default would use well-known credentials. Users
-are added through SFTPGo's REST API from the private network, and later from the console.
+are added through SFTPGo's REST API from the private network, and later from the console; the
+[install guide](install.md#first-partner-over-sftp) creates an admin with a random password of
+`.env`, its API on `127.0.0.1` only, in `compose.override.yaml`.
 `scripts/smoke-compose.sh` starts the profile, and checks the health of SFTPGo, its SSH
 handshake on 127.0.0.1 and its tables in the `sftpgo` database.
 
@@ -216,9 +218,49 @@ into SFTPGo, replace the placeholder password with the hook's, then create the t
 the rule through SFTPGo's REST API (`POST /api/v2/eventactions`, then
 `POST /api/v2/eventrules`) with an SFTPGo admin token, from the private network.
 
-Files for a partner or the ERP travel the other way: the `connectors` service writes them
-into the user's `out/` folder through the shared storage, under a temporary name renamed
-at the end, and the partner downloads them.
+Files for a partner or the ERP are meant to travel the other way: the `connectors` service
+writing them into the user's `out/` folder through the shared storage, under a temporary name
+renamed at the end, for the partner to download. **Not built yet**: the connectors do not mount the
+gateway's storage and have no endpoint of that kind. Until then, files go out to a partner's own
+server (an `sftp` or `ftp` endpoint that pushes), by mail or by webhook ([connectors](connectors.md)).
+
+## Partners kept apart
+
+Each partner's account sees its own home folder as `/`, and nothing above it. CI proves it at every
+change of the gateway (`scripts/test-sftp-isolation.sh`, #399): PostgreSQL and SFTPGo of
+`compose.yaml` in a project of their own, and three partners, each with a home folder of its own, a
+key, and every permission inside its folder (the most a partner could be given): `alpha`, whose
+files are the target, `beta`, and `al`, whose folder `/srv/sftpgo/al` is a prefix of alpha's (a
+check that compares paths as strings would let it through). Beta and al try to reach alpha's files:
+
+| Way in | Tried |
+| --- | --- |
+| Up the tree | `ls`, `cd`, `get`, `put`, `rename` (a file, a folder), `rm`, `mkdir`, `chmod` through `..` |
+| Other spellings | absolute paths (`/srv/sftpgo/alpha`, `/alpha`), `./../`, `//`, `\`, `%2e%2e`, upper case, full-width dots and slash |
+| Symbolic links | links planted on disk in their folders (to `../alpha`, to `/srv/sftpgo/alpha`, to alpha's file, to `/`), and links they make themselves, then reads and writes through them |
+| Hard links | `ln` (`hardlink@openssh.com`) to alpha's file, by `..` and by absolute path |
+| Another account | their key on alpha's account |
+| SSH commands | `cat`, `sha1sum`, `md5sum`, `sha256sum`, `sha512sum`, `cd`, `scp -f`, `ls`; and `scp -O` both ways |
+
+The test fails if any output or download of beta or al holds alpha's file (its content, its
+checksums, or the name of a file no command names), if anything outside their own folders changed
+(type, mode, owner, links, size, time, link target or content), or if a key opens another
+account. Their own uploads and downloads must work before and after, so that a broken or banned
+account cannot pass for a safe one; a copy of the test that gives beta the parent folder fails.
+
+Not covered by the test: FTP and WebDAV, off in SFTPGo by default and not published by Compose,
+and SFTPGo's REST API, which Compose does not publish either (only port 2022 is).
+
+**Partners' accounts in production**: one home folder per partner, never shared by two accounts
+(SFTPGo allows it) and never through a virtual folder; the local file system; and the least
+permissions, not `*`:
+
+```json
+{ "/": ["list"], "/in": ["list", "upload", "overwrite", "create_dirs", "rename"],
+  "/out": ["list", "download"] }
+```
+
+No `create_symlinks`, `chmod`, `chown`, `chtimes` or `delete` unless a partner needs it.
 
 ## Not decided yet
 

@@ -35,8 +35,9 @@ envelope, which is checked without a registry). `expected` and `found` are short
   the consequences, such as every segment that is missing after the cut; the report says it is not
   `complete`. A missing composite is one issue, not one for each of its components.
 - **The text of the file is quoted with care.** A reference or a count taken from the file is cut
-  after 32 characters and its control characters are shown as `?`, so that a message can be put in
-  a log as it is.
+  after 32 characters and its control characters are shown as `?`. A message with such values is
+  shown in the console and kept with the message; log lines from `info` up and alerts carry only
+  its code and position ([ADR 14](adr/0014-what-errors-logs-and-alerts-quote.md)).
 - `formatIssue(issue)` writes an issue as a block for a terminal or a log.
 - **A partner can change the severity of a code**, for one flow, or drop it: see
   [Partner overrides](partner-overrides.md). The codes under File integrity cannot be changed.
@@ -433,3 +434,26 @@ list.
 
 What to do: Use one of the codes of the list. The documentation of the message guideline of your
 partner says which of them it uses.
+
+## Refused before the checks
+
+The worker gives these codes to a file it refuses before it checks the file against the registries.
+The message fails at `received` and nothing reads its documents.
+
+### `SENDER_NOT_PARTNER`
+
+**The interchange does not come from the partner of its endpoint.** Severity: error.
+
+An inbound interchange comes from the partner whose endpoint received the file, so its sender (UNB,
+its identification and qualifier) must be one of that partner's identifiers, in the environment of
+the message. An identifier recorded without a qualifier takes any. The worker refuses the file when
+an interchange's sender is not one of them, when the partner has no identifiers, and when the file
+came from no partner. It sends no acknowledgement (CONTRL) for the file, and the audit log records
+the refusal (`message.sender-refused`).
+
+Message: The sender of interchange 2 of the file (UNB) is not one of the identifiers of the partner
+it came from: the file is not processed, and gets no acknowledgement.
+
+What to do: If the partner sends under an identifier it was not given, add it to the partner (its
+scheme, qualifier and value) and replay the message. Otherwise find out where the file came from
+before anything else.

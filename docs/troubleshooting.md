@@ -14,6 +14,15 @@ from what you see. For the meaning of every validation code, see the
 | `sh: tsc: not found`, `vitest: not found` | The install stopped before the end | Fix the error of `pnpm install` and run it again |
 | A dependency newer than a week is not installed | `minimumReleaseAge`: pnpm ignores versions published less than 7 days ago | Wait, or pin the older version; this cooldown is a protection, not a fault |
 | `POSTGRES_PASSWORD` is required, when starting Compose | No `.env`, or no password in it | `scripts/init-env.sh` |
+| `install: cannot talk to Docker` | Docker is not running, or your user may not use it | `sudo systemctl start docker`; `sudo usermod -aG docker $USER`, then log in again |
+| `install: Docker Compose 2.x is too old` | The Compose of your distribution's packages | Install Docker Engine and its Compose plugin from Docker's own repository |
+| `install: ... exists and is not a Libredi installation` | `--dir` names a folder that holds something else | Choose another `--dir` |
+| `install: Libredi vX (release) is installed in ...` | Another version is installed there | `--upgrade`, with `--backup-recipients` ([install](install.md#upgrades)) |
+| `install: --upgrade backs up first, encrypted` | No key to encrypt the backup to | `--backup-recipients <file>` ([backup](backup.md)), or `--backup-plaintext` |
+| `install: cannot pull the images X.Y.Z` | No outbound HTTPS to `ghcr.io`, or no such release | Check the network and the [releases](https://github.com/imapanda/libredi/releases) |
+| `install: the stack did not start` | A service is not healthy | `docker compose ps`, then `docker compose logs <service>`; `migrate` first |
+| `skipped: the bootstrap token is used up or expired` | It was used, or is older than 24 hours | `scripts/new-admin-token.sh`, `docker compose up --detach api`, run `install.sh` again |
+| No certificate: `docker compose logs proxy-tls` shows a failed challenge | The DNS record does not point to the machine, or port 80 is closed | Fix the record or the firewall ([install](install.md#dns-and-https)); Let's Encrypt limits retries |
 
 ## `libredi inspect` (checking an EDIFACT file)
 
