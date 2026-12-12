@@ -74,11 +74,13 @@ export function checkParties(
   const problems: PartyProblem[] = [];
   for (const [i, message] of messages.entries()) {
     const which = `Message ${i + 1} of ${file}`;
+    // The NAD segments of the message, read once, with their place in it.
+    const nads = message.segments.flatMap((segment, index) =>
+      segment.tag === "NAD" ? [{ segment, index, function: segment.text(1) }] : [],
+    );
     for (const party of expected) {
       const name = nameOf(party.function);
-      const named = message.segments
-        .map((segment, index) => ({ segment, index }))
-        .filter(({ segment }) => segment.tag === "NAD" && segment.text(1) === party.function);
+      const named = nads.filter((nad) => nad.function === party.function);
       if (named.length === 0 && party.required !== false) {
         const message_ = `${which} names no ${name} (NAD with party function ${party.function}), which the flow expects.`;
         problems.push({
