@@ -256,15 +256,18 @@ The intake token expires in a year: note the date, and rotate it before
   "sftpGateway": {
     "username": "sftpgo",
     "password": { "file": "/etc/libredi/secrets/sftpgo-hook-password" },
+    "endpoints": { "retail": "sftp-gateway" },
     "partners": { "retail": "1" }
   },
   "endpoints": [{ "name": "erp-orders", "kind": "folder", "folder": { "dir": "/srv/erp/in" } }]
 }
 ```
 
-`partners` maps the SFTPGo user (`retail`) to the id of the partner: replace `1` with the id that
-step 3 printed (`echo $partner`). `erp-orders` is the ERP's folder: mount it for the connectors, so
-that `compose.override.yaml` reads, whole:
+`endpoints` maps the SFTPGo user (`retail`) to the api endpoint its uploads are recorded through,
+the one of step 3, and `partners` to the id of the partner: replace `1` with the id that step 3
+printed (`echo $partner`). Each partner, and the ERP, has an SFTPGo user and an api endpoint of
+its own (*Another partner, or the ERP*, below). `erp-orders` is the ERP's folder: mount it for the
+connectors, so that `compose.override.yaml` reads, whole:
 
 ```yaml
 services:
@@ -316,6 +319,44 @@ the password in your password manager), both together, and
 `docker compose up --detach --wait sftp-gateway`. The admin stays in SFTPGo's database; to add a
 partner, put both back.
 
+**Another partner, or the ERP, over SFTP.** Each has an SFTPGo user, and an endpoint in the api
+that its uploads are recorded through: the api takes the direction and the partner of a file from
+its endpoint, so two partners cannot share one, and the ERP's must have no partner (#546).
+
+1. In the api, with `post` of step 3: the partner, and an endpoint of its own with its
+   `partnerId`; for the ERP, an endpoint without one:
+
+   ```bash
+   second_partner=$(post environments/test/partners \
+     '{"name":"Globex","identifiers":[{"scheme":"gln","qualifier":"14","value":"5412345000020"}]}' | jq -r .id)
+   post environments/test/endpoints \
+     "{\"name\":\"globex-sftp\",\"kind\":\"sftp-folder\",\"partnerId\":\"$second_partner\"}" | jq -r .id
+   post environments/test/endpoints '{"name":"erp-sftp","kind":"sftp-folder"}' | jq -r .id
+   ```
+
+2. In SFTPGo: a user for each, as `retail` above (`globex`, `erp`), with the admin back.
+3. In `config/connectors/connectors.json`, the user's endpoint, and a partner's id:
+
+   ```json
+   "endpoints": {
+     "retail": "sftp-gateway", "globex": "globex-sftp", "erp": "erp-sftp"
+   },
+   "partners": { "retail": "1", "globex": "2" }
+   ```
+
+   Replace `2` with `echo $second_partner`, then `docker compose restart connectors`. For a user
+   in production, create the same partner and endpoints in the production environment, and add
+   `"environments": { "globex": "production" }`. Every user of the gateway must then be in
+   `endpoints`: a user it does not name is refused, its files left in its `in/` with an error
+   line naming it, until it is named. An endpoint name the api does not know, a
+   partner other than its endpoint's, or a partner on the ERP's endpoint (a partner's user mapped
+   to `erp-sftp` by mistake) is a refusal for good too: the file goes to the user's
+   `in/.rejected/`, logged at the `error` level.
+
+   The ERP's user can make Libredi send EDI to partners: give it a key and no password, and
+   SFTPGo's `filters.allowed_ip` with the ERP's addresses, or keep the ERP on a folder endpoint
+   of the connectors (`erp-orders` above), off the gateway partners reach.
+
 **6. The flow.** The worker runs the flows the api stores, in each environment. First the ERP's
 endpoint, where the worker delivers the results: the connectors' endpoint of the same name, here
 `erp-orders`:
@@ -339,11 +380,14 @@ LIBREDI_API_TOKEN="$(cat ~/libredi-admin-token)" pnpm --filter @libredi/cli libr
 
 `~/libredi-admin-token` is a copy of `first-admin-token`, readable by you only. A flow changed
 later is imported again: a new version of each changed mapping, which the worker runs from the
-next message, without a restart. Last, put the [registries](#the-edifact-registry) of your
-EDIFACT directories in `config/registries/`, and restart the worker, which reads them when it
-starts. The registries are built with the command line too (`libredi registry build --out
-<folder>`): copy the `.json` files it writes into `config/registries/`, then
-`docker compose restart worker`.
+next message, without a restart. A mapping alone can also be sent from the machine itself, with
+`curl` and no Node.js: its YAML file as a new version (`content-type: application/yaml`,
+[partner onboarding](partner-onboarding.md), step 7).
+
+Last, put the [registries](#the-edifact-registry) of your EDIFACT directories in
+`config/registries/`, and restart the worker, which reads them when it starts. The registries are
+built with the command line too (`libredi registry build --out <folder>`): copy the `.json` files
+it writes into `config/registries/`, then `docker compose restart worker`.
 
 **7. A test file.** The partner, or you with its private key (`retail` below), creates `in/` and
 uploads a file into it; the first connection asks to accept the host key, to compare with the
@@ -514,7 +558,7 @@ To run it from a clone instead, for development: `scripts/init-env.sh`, then
 
 ## Command line
 
-Requirements: Git, [Node.js 26.13.1](https://nodejs.org/) and pnpm 12.15.0
+Requirements: Git, [Node.js 26.14.0](https://nodejs.org/) and pnpm 12.15.0
 (`npm install --global pnpm@12.15.0`), on Linux, macOS or Windows. The versions are pinned:
 pnpm refuses another major version of Node.js.
 

@@ -1,8 +1,11 @@
 import { createHash } from "node:crypto";
+import { incidentId } from "@libredi/alerts";
 import { migrate, PgMessageStore } from "@libredi/db";
 import { freshDatabase, TEST_DATABASE_URL, type TestDatabase } from "@libredi/db/testing";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { AlertIncidentService } from "../alerts/incidents.ts";
+import { AlertSettingsService } from "../alerts/service.ts";
 import { describeTokenRepository } from "../auth/repository.test.ts";
 import type { TokenRepository } from "../auth/repository.ts";
 import { TokenNotRotatable, TokenService } from "../auth/service.ts";
@@ -14,6 +17,7 @@ import {
   type StoredMessage,
 } from "../messages/repository.ts";
 import { uuidv7 } from "../messages/uuid.ts";
+import { PgAcknowledgementStore, PgAlertMessageSource } from "./alerts.ts";
 import { EnvironmentMissing } from "./configuration.ts";
 import {
   PgDuplicateCheck,
@@ -252,6 +256,41 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
         "SELECT action, entity_id FROM api.audit_log WHERE action = 'message.replay'",
       );
       expect(audit.rows).toEqual([{ action: "message.replay", entity_id: original.id }]);
+      // Two requests with the same key at once (#583): one replay, which the other gives back, so
+      // one job and one audit entry, never two. The key's lock is held meanwhile, so that both are
+      // past their first lookup, and in their transactions, before either goes on.
+      const holder = await owner.connect();
+      let pending: Promise<{ message: StoredMessage; replayed: boolean }[]>;
+      try {
+        await holder.query("BEGIN");
+        await holder.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
+          "libredi.replay.test.replay-together",
+        ]);
+        pending = Promise.all([
+          messages.replay(record({ idempotencyKey: "replay-together" })),
+          messages.replay(record({ idempotencyKey: "replay-together" })),
+        ]);
+        for (let tries = 0; tries < 250; tries++) {
+          const waiting = await owner.query(
+            "SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted",
+          );
+          if (waiting.rows[0].n === 2) break;
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+        await holder.query("COMMIT");
+      } finally {
+        holder.release();
+      }
+      const together = await pending;
+      expect(together.map((result) => result.replayed).sort()).toEqual([false, true]);
+      expect(together[0]?.message.id).toBe(together[1]?.message.id);
+      expect(
+        (
+          await owner.query(
+            "SELECT count(*)::int AS n FROM api.audit_log WHERE action = 'message.replay'",
+          )
+        ).rows[0].n,
+      ).toBe(2);
       // A new copy of the same file is a duplicate of the original, never of its replay, which has
       // the same content and is no duplicate either: the replay is not a candidate at all.
       expect(
@@ -578,6 +617,97 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
     });
   });
 
+  describe("the alerts of the console", () => {
+    it("finds the failed and the stuck messages and keeps the acknowledgements, once", async () => {
+      const messages = new PgMessageRepository(api);
+      const hoursAgo = (hours: number) => new Date(Date.now() - hours * 3_600_000);
+      const failed = message({ receivedAt: hoursAgo(3), fileName: "failed-alert.edi" });
+      const stuck = message({ receivedAt: hoursAgo(2), fileName: "stuck-alert.edi" });
+      const fresh = message({ receivedAt: new Date(), fileName: "fresh-alert.edi" });
+      for (const value of [failed, stuck, fresh]) await messages.insert(value);
+      const worker = new pg.Pool({
+        connectionString: database.url,
+        max: 1,
+        options: "-c role=libredi_worker",
+      });
+      try {
+        await new PgMessageStore().record(worker, failed.id, {
+          from: "received",
+          to: "failed",
+          at: hoursAgo(2.5),
+          component: "worker",
+          error: { code: "EDI-STRUCTURE-001", message: "The interchange is not closed." },
+        });
+      } finally {
+        await worker.end();
+      }
+
+      const settings = new AlertSettingsService();
+      const store = new PgAcknowledgementStore(api);
+      const incidents = new AlertIncidentService(settings, new PgAlertMessageSource(api), store);
+      const listed = await incidents.list("test", 500);
+      expect(listed.truncated).toBe(false);
+      const mine = listed.items
+        .filter((item) => [failed.id, stuck.id, fresh.id].includes(item.messageId))
+        .sort((a, b) => a.kind.localeCompare(b.kind));
+      expect(mine.map((item) => [item.messageId, item.kind, item.fileName, item.partner])).toEqual([
+        [failed.id, "failed", "failed-alert.edi", "Sample Retail"],
+        [stuck.id, "stuck", "stuck-alert.edi", "Sample Retail"],
+      ]);
+      expect(mine[0]?.error).toEqual({
+        code: "EDI-STRUCTURE-001",
+        message: "The interchange is not closed.",
+      });
+      expect(mine[0]?.incident).toBe(
+        incidentId("failed", {
+          id: failed.id,
+          environment: "test",
+          state: "failed",
+          since: mine[0]?.since as Date,
+        }),
+      );
+      expect((await incidents.list("production", 500)).items).toEqual([]);
+
+      const first = await incidents.acknowledge("test", mine[0]?.incident as string, {
+        tokenId: "token-1",
+        note: "On it",
+      });
+      expect(first?.created).toBe(true);
+      const second = await incidents.acknowledge("test", mine[0]?.incident as string, {
+        tokenId: "token-2",
+        note: null,
+      });
+      expect(second?.created).toBe(false);
+      expect(second?.item.acknowledged).toEqual(first?.item.acknowledged);
+      const after = (await incidents.list("test", 500)).items.find(
+        (item) => item.messageId === failed.id,
+      );
+      expect(after?.acknowledged).toEqual({
+        at: expect.any(Date),
+        tokenId: "token-1",
+        note: "On it",
+      });
+      expect(
+        await incidents.acknowledge("test", "0".repeat(64), { tokenId: "t", note: null }),
+      ).toBe(undefined);
+      // The worker never reads them.
+      await expect(
+        (async () => {
+          const reader = new pg.Pool({
+            connectionString: database.url,
+            max: 1,
+            options: "-c role=libredi_worker",
+          });
+          try {
+            await reader.query("SELECT 1 FROM api.alert_acknowledgements");
+          } finally {
+            await reader.end();
+          }
+        })(),
+      ).rejects.toThrow(/permission denied/);
+    });
+  });
+
   describe("PgDuplicateCheck", () => {
     it("names the original of the same content, partner and direction, and nothing else", async () => {
       const messages = new PgMessageRepository(api);
@@ -640,19 +770,28 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
   });
 
   describe("PgEndpointDirectory", () => {
-    it("gives the partner of an endpoint by name or id, null for the ERP's, and nothing for an unknown or disabled one", async () => {
+    it("gives the partner and the kind of an endpoint by name or id, null for the ERP's partner, and nothing for an unknown or disabled one", async () => {
       const endpoints = new PgEndpointDirectory(api);
       const idOf = async (name: string) =>
         String(
           (await owner.query("SELECT id FROM api.endpoints WHERE name = $1", [name])).rows[0].id,
         );
       const id = await idOf("partner-drop");
-      expect(await endpoints.endpoint("test", "partner-drop")).toEqual({ id, partnerId: partner });
+      expect(await endpoints.endpoint("test", "partner-drop")).toEqual({
+        id,
+        partnerId: partner,
+        kind: "local-folder",
+      });
       expect(await endpoints.endpoint("test", "erp-despatch")).toEqual({
         id: await idOf("erp-despatch"),
         partnerId: null,
+        kind: "local-folder",
       });
-      expect(await endpoints.endpoint("test", id)).toEqual({ id, partnerId: partner });
+      expect(await endpoints.endpoint("test", id)).toEqual({
+        id,
+        partnerId: partner,
+        kind: "local-folder",
+      });
       expect(await endpoints.endpoint("test", "nowhere")).toBeUndefined();
       expect(await endpoints.endpoint("other", "partner-drop")).toBeUndefined();
       await owner.query("UPDATE api.endpoints SET enabled = false WHERE name = 'erp-despatch'");

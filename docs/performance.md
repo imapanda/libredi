@@ -15,7 +15,7 @@ at a time, and the whole chain on the Compose stack
 
 | Objective | Target | How it is measured | Threshold in the CI |
 | --- | --- | --- | --- |
-| Translator throughput | At least 500 typical orders per second per core. A typical order is the 100-line order (about 10 KB) on which [ADR 4](adr/0004-language-per-service.md) sized it; 20 lines, 80 lines and the 50 KB message of the rewrite trigger are reported too | CPU of one order, each on its own, with its 95th percentile: `bench/per-message.ts` for reading and validating, and the mapping runner's own benchmark (`packages/mapping/bench`, 90 % of the cost), added up as in [ADR 11](adr/0011-translator-language-checkpoint.md) | **Not met today: 345 orders of 100 lines per second per core** (1,430 for 20 lines), see [the mapping](#the-mapping-runner). **Enforced against regressions for the engine:** no fall of more than 20 % in the throughput of the tokenizer, splitter, parser, validator, validator with a registry and serializer against `main` (the gate below); there is no absolute check of the 500. **In the chain** the translator was not measured alone: the whole stack delivered at most 56 orders per second for 0.4 to 0.7 core of translator on average (5 to 6 % of a core since the cache of compiled mappings of #330), see [End to end](#end-to-end-on-the-compose-stack). **Not yet for the mapping:** the same 20 % against `main` on `packages/mapping/bench`, to be added to the gate when the `translator` calls the runner |
+| Translator throughput | At least 500 typical orders per second per core. A typical order is the 100-line order (about 10 KB) on which [ADR 4](adr/0004-language-per-service.md) sized it; 20 lines, 80 lines and the 50 KB message of the rewrite trigger are reported too | CPU of one order, each on its own, with its 95th percentile: `bench/per-message.ts` for reading and validating, and the mapping runner's own benchmark (`packages/mapping/bench`, 90 % of the cost), added up as in [ADR 11](adr/0011-translator-language-checkpoint.md) | **Not met today: 345 orders of 100 lines per second per core** (1,430 for 20 lines), see [the mapping](#the-mapping-runner). **Enforced against regressions for the engine:** no fall of more than 20 % in the throughput of the tokenizer, splitter, parser, validator, validator with a registry and serializer against `main` (the gate below); there is no absolute check of the 500. **In the chain**, the whole stack delivered at most 56 orders per second for 0.4 to 0.7 core of translator on average (5 to 6 % of a core since the cache of compiled mappings of #330), see [End to end](#end-to-end-on-the-compose-stack). **Alone** (2026-12-12), one replica on two cores answered 680 to 780 requests a second for the fixture of 793 bytes, more than 20 times what the chain asked of it, see [Flows read from the database](#flows-read-from-the-database-2026-12-12). **Not yet for the mapping:** the same 20 % against `main` on `packages/mapping/bench`, to be added to the gate when the `translator` calls the runner |
 | End-to-end latency | 95 % of messages delivered within 5 s of receipt at nominal load | Time between `received_at` of a message and its `delivered` transition, from the timestamps of the message lifecycle, by `e2e/measure.sh` on the Compose stack (by hand, with `E2E_MEASURE`, or in the manual run of the E2E workflow); a file waiting in the partner's folder for the next poll is not counted | **Met at a steady 20 orders per second, measured, not enforced:** 0.65 s at the 95th percentile for 10 minutes and 12,000 orders with one worker on `main` (2026-12-11, [below](#a-day-of-production-on-one-machine-2026-12-11)); 2.6 s with one worker and 2.1 s with three on the integration branch of 2026-12-01. A burst of 300 orders at once is not nominal load: 8.5 s with one worker, 3.8 s with three, 1.1 s with five. No job fails above 5 s yet; to add once the worker's design is settled |
 | Memory per idle replica | 150 MiB for a TypeScript service, 50 MiB for a Go service | Resident memory of the container, read with `docker stats --no-stream` 30 s after it reports healthy, in `scripts/smoke-image.sh`; in the chain, `docker stats` at rest and every 2 s under load | **Met in the chain, not enforced:** api 87 to 101 MiB, worker 39 to 46, translator 47 at start and 109 after load since #330 (155 to 290 before it), connectors 9 to 13, SFTPGo 23 to 25 (see [Memory](#memory)). The smoke test checks health, user and shutdown, not memory; when added: fail above 150 MiB (TypeScript) or 50 MiB (Go) |
 | Cost per 1,000 messages | Tracked for the hosted offer | Cost of the machines of a load test, divided by the messages it handled (a figure of the load test, in the report of the milestone) | None: it is a figure to follow, not a limit. **Roughly 25 to 31 CPU-seconds per 1,000 orders** for the whole stack on the Compose stack, under one euro cent of compute at a typical price per vCPU-hour; storage, disk and network are not counted |
@@ -181,7 +181,7 @@ others ended `CONFLICT` (the fixed file name above) or, once, `OUT_OF_MEMORY` (#
 
 | Objective | Measured | Verdict |
 | --- | --- | --- |
-| `translator`: 500 typical orders per second per core | 345 per core for an order of 100 lines (CPU of reading, validating and mapping, above); in the chain, 56 orders/s at most for 0.4 to 0.7 core | **Not met** per core, **not measured** alone in the chain: the chain was limited by the workers and the folder poller, not by the translator |
+| `translator`: 500 typical orders per second per core | 345 per core for an order of 100 lines (CPU of reading, validating and mapping, above); in the chain, 56 orders/s at most for 0.4 to 0.7 core | **Not met** per core. The chain was limited by the workers and the folder poller, not by the translator; alone (2026-12-12), one replica on two cores answered 680 to 780 requests a second for the fixture of 793 bytes, about 1.4 to 2.6 ms of CPU each |
 | 95 % of messages delivered within 5 s of receipt, at nominal load | p95 2.6 s at 20 orders/s with one worker, 2.1 s with three | **Met** at 20 orders per second. A burst of 300 at once is not: 8.5 s with one worker, 3.8 s with three |
 | Memory per idle replica: 150 MiB (TypeScript), 50 MiB (Go) | 39 to 109 MiB, and 9 to 25 MiB | **Met** since #330 |
 | Cost per 1,000 messages | 25 to 31 CPU-seconds per 1,000 orders | **Rough**, sampled every 2 s; one figure to follow |
@@ -253,19 +253,101 @@ measures both, and `LibrediStorageOutOfFiles` alerts at 80 % of the files
 and the same number of files. Nothing is purged yet
 ([#456](https://github.com/imapanda/libredi/issues/456)).
 
+### Flows read from the database (2026-12-12)
+
+Measured again after [#478](https://github.com/imapanda/libredi/pull/478), since which the worker
+reads each flow and its mapping versions from PostgreSQL (`api.worker_flow`) instead of files, and
+keeps them until the configuration changes (a notification on `libredi_configuration`) or for a
+minute at most. Same host, flow, orders and script; `e2e/measure.sh` now also counts the reads of
+flows (PostgreSQL's statistics of functions) and measures the translator alone. Each container runs
+within the CPU that `compose.yaml` gives it: one core for the worker, the api and the connectors,
+two for the translator and PostgreSQL. Other work ran on the shared host meanwhile, as on
+2026-12-11.
+
+| | Steady 20/s, 10 min, 1 worker | Burst of 3,000, 1 worker | Burst of 3,000, 3 workers | Burst of 3,000, 1 worker, archive fixed |
+| --- | --- | --- | --- | --- |
+| Delivered | 12,000 of 12,000 | 3,000 of 3,000 | 3,000 of 3,000 | 3,000 of 3,000 |
+| Throughput | 20.0 orders/s, the pace of the arrivals | 34.1 orders/s | 20.9 orders/s | 34.5 orders/s, the pace of the arrivals |
+| Arrivals (first to last received) | 600.6 s | 85.9 s | 143.5 s | 86.6 s |
+| Latency p50 / p95 / highest | 0.39 / **0.65** / 1.02 s | 0.60 / 2.17 / 2.55 s | 0.44 / 0.66 / 1.27 s | 0.43 / 0.63 / 0.70 s |
+| Reads of a flow from the database | 10 | 2 | 9 | 2 |
+| Jobs waiting in `messages`, at most | 13 | 148 | 7 | 12 |
+| Mean (highest) CPU: worker, PostgreSQL, translator | 29 (75), 20 (46), 10 (31) % | 48 (99), 28 (63), 16 (56) % | 14 each, 22 (83), 10 (46) % | **12 (38)**, 26 (62), 9 (22) % |
+| PostgreSQL per order: rows, transactions, WAL | 27.3, 12.0, 12.0 KiB | 26.8, 11.3, 11.3 KiB | 27.1, 13.3, 12.2 KiB | 27.0, 11.5, 11.1 KiB |
+
+**The flows cost the database nothing measurable.** A worker reads a flow when it first needs it
+and again once its copy is a minute old: 10 reads in 10 minutes, 2 in a burst of 86 s, 9 for three
+workers in 144 s, whatever the number of messages. Consumers that miss the same flow at once share
+one read. At 20 orders a second, the latency is that of the flows read from files on 2026-12-11
+(0.65 s at the 95th percentile both times). In the burst with one worker the files arrived faster
+than then (35 a second against 30), and the worker, at its one core, let up to 148 jobs wait
+against 94: 2.2 s at the 95th percentile against 1.5 s.
+
+**The translator alone, two cores**, from a client in the worker's container, the mapping of the
+flow on the trees the bursts archived. The mapping as the api stores it has its fixtures (4,272
+bytes of JSON); as the worker sends it since this measurement, without them (2,714 bytes), as the
+translator never runs them:
+
+| Mapping, requests at a time | Requests/s | p50 / p95 | Translator CPU, mean (highest) |
+| --- | --- | --- | --- |
+| Stored, 1 | 222 to 224 | 4.3 / 5.3 to 5.8 ms | 58 to 64 (78) % |
+| Stored, 4 | 499 to 519 | 7.4 to 7.5 / 8.9 to 11.2 ms | 90 to 158 (166) % |
+| Stored, 16 | 495 to 654 | 22.1 to 31.0 / 38.5 to 47.4 ms | 108 to 125 (193) % |
+| Sent, 16 | 626 | 23.0 / 42.0 ms | 126 (202) % |
+| Stored, 1, archive fixed | 233 | 4.2 / 4.7 ms | 38 (53) % |
+| Stored, 16, archive fixed | 784 | 19.3 / 29.2 ms | 70 (141) % |
+| Sent, 16, archive fixed | 679 | 20.0 / 33.8 ms | 54 (103) % |
+
+(Two runs before the fix below, one after; the CPU is sampled every 2 s, coarse for runs of 3 to
+9 s.) Before the fix, one translator replica answered 500 to 650 requests a second at its two cores;
+after it, 680 to 780 without reaching them, the client (one core) being the limit: **more than 20
+times what the chain asked of it** (20 to 35 orders a second). Without the fixtures the body is a
+third smaller; the difference in throughput is within the noise of the host.
+
+**What the profile found: 1 MiB for each read of the archive.** The filesystem archive read each
+object into a new buffer of 1 MiB, and took a second one to see the end of the file: 2 MiB
+allocated and zeroed to read an order of 2 KiB, for each of the files the worker and the
+translator read for each message. Each read now takes what is left of the file and one byte more,
+up to 1 MiB. Measured in the process (the worker's pipeline on PostgreSQL, 1,000 orders one after
+the other, the translator stubbed, two runs each; the translator in a process of its own, 5,000
+requests 1, 4 or 16 at a time, several runs):
+
+| Per order or request | Before | After |
+| --- | --- | --- |
+| Worker, CPU of the process | 10.9 to 11.6 ms | 3.4 to 4.8 ms |
+| Worker, garbage collection, share of the run | 6.4 % | 0.3 % |
+| Translator, CPU of its main process (HTTP, checks, archive) | 1.6 to 1.8 ms | 0.6 to 0.7 ms |
+| Translator, CPU with its mapping processes | 2.7 to 3.6 ms | 1.4 to 2.6 ms |
+
+The worker spends the rest of a job waiting: 93 % of its time in the profile is idle, for round
+trips to PostgreSQL, the archive's writes (each flushed to disk) and the translator, which the
+four consumers of a worker overlap. The translator's main process, the one thread that serves
+every request of a replica, can now take about 1,500 requests a second instead of 600; the rest of
+its CPU is the mapping itself (JSONata, about the same with `TRANSLATOR_ISOLATION=thread`).
+
+**What sets the pace now: the intake.** With the archive fixed, one worker kept pace with the
+burst on an eighth of a core (12 % on average, 38 % at its highest, against 48 % and 99 %), with
+0.63 s at the 95th percentile instead of 2.17 s and 12 jobs waiting at most instead of 148: what
+three workers did before. The throughput is that of the arrivals (34.5 orders a second for 34.6
+received): the connectors hand the files of the folder over one after the other, the limit found on
+2026-12-11. The next step is that intake (several files at a time, or the endpoints spread over
+several connectors), not the worker, the translator or PostgreSQL (26 % of a core on average).
+
 ### What is not measured yet
 
 - A steady rate above 20 orders a second for minutes, and for hours (autovacuum of a large
   `api.messages`).
 - A poller that hands several files over at once: the limit found on 2026-12-11.
-- The translator alone, per core, and several translator replicas.
+- Several translator replicas, and the translator alone on orders of a typical size (measured alone
+  on 2026-12-12 on the fixture of 793 bytes only).
 - Reception over SFTP under load (the load here goes through a polled folder), and the outbound flows.
 - `pg_stat_statements` (not loaded in the image of `infra/postgres`).
 - The cost for the hosted offer beyond CPU: storage, disk and network.
 - Orders of a typical size (about 10 KB, 100 lines): the fixture is 793 bytes, which sets the
   space of the archive, not its number of files.
 
-To measure again:
+To measure again (each batch also counts the reads of flows, and the run ends with the translator
+alone, `E2E_TRANSLATOR_REQUESTS` requests, 2,000 by default):
 
 ```bash
 E2E_MEASURE=300 E2E_WORKERS="1 3 5" scripts/e2e-compose.sh                 # a burst of 300 orders

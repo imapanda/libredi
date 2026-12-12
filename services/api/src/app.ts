@@ -8,6 +8,7 @@ import Fastify, {
   type RouteOptions,
 } from "fastify";
 import { z } from "zod";
+import { AlertIncidentService } from "./alerts/incidents.ts";
 import { registerAlertRoutes } from "./alerts/routes.ts";
 import { AlertSettingsService } from "./alerts/service.ts";
 import { type AuditLog, MemoryAuditLog } from "./audit/log.ts";
@@ -84,6 +85,8 @@ export interface AppOptions {
   readonly audit?: AuditLog;
   /** Alert settings; in memory by default. */
   readonly alerts?: AlertSettingsService;
+  /** The incidents the console lists and acknowledges; none, in memory, by default. */
+  readonly incidents?: AlertIncidentService;
   /** Called for each route as it is declared; the contract test lists the routes with it. */
   readonly onRoute?: (route: RouteOptions) => void;
   readonly shutdown?: ShutdownSignal;
@@ -156,6 +159,17 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
   app.setSerializerCompiler(serializerCompiler);
   registerTracing(app);
   registerProblemHandlers(app);
+  // Every answer of the api is data, a partner's file included: nothing in it may run, be read
+  // as another type, be framed or be read by another site, whatever proxy is in front.
+  app.addHook("onSend", async (_request, reply, payload) => {
+    reply.header("x-content-type-options", "nosniff");
+    reply.header("content-security-policy", "default-src 'none'; frame-ancestors 'none'; sandbox");
+    reply.header("cross-origin-resource-policy", "same-origin");
+    // Partner data and configuration: kept by no cache, the browser's included, unless a route
+    // says otherwise.
+    if (!reply.hasHeader("cache-control")) reply.header("cache-control", "no-store");
+    return payload;
+  });
 
   const shutdown = options.shutdown ?? new ShutdownSignal();
   // Loaded first, without a global hook: the v1 plugin places it before the token check.
@@ -167,6 +181,7 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
   const configuration = options.configuration ?? new ConfigurationService();
   const endpointSecrets = options.endpointSecrets ?? new EndpointSecretService({ configuration });
   const alerts = options.alerts ?? new AlertSettingsService();
+  const incidents = options.incidents ?? new AlertIncidentService(alerts);
   const audit = options.audit ?? new MemoryAuditLog();
   // The direction of a file comes from the endpoint it came through, in the configuration.
   const usage = options.usage ?? new MemoryUsageMeter();
@@ -180,7 +195,7 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
       registerUsageRoutes(scope, usage);
       registerConfigurationRoutes(scope, configuration, audit);
       registerEndpointSecretRoutes(scope, endpointSecrets, audit);
-      registerAlertRoutes(scope, alerts, audit);
+      registerAlertRoutes(scope, alerts, audit, incidents);
       registerAuditRoutes(scope, audit);
       registerSampleRoutes(scope, configuration, samples, audit);
       registerEndpointTestRoutes(

@@ -16,6 +16,7 @@ reference flows of [`examples/flows`](../../examples/README.md) are its examples
 | `message` | `agency` (default `UN`) and `associationCode` of UNH; the type and version are those of the partner mapping. |
 | `envelope` | Outbound only: `syntax` (`identifier` UNOA to UNOW, which is also the character set, and `version` 3 or 4), `sender` and `recipient` (`id`, `qualifier`, `routingAddress`), and optionally `applicationReference`, `acknowledgementRequest`, `test`, `una`, `lineBreak`. |
 | `fixtures` | Files a conversion reads and the files it must give, byte for byte. |
+| `parties` | Optional: the parties each message must name, by environment ([below](#the-expected-parties)). |
 
 Paths are relative to the flow file.
 
@@ -74,7 +75,44 @@ file there, through the api. What it needs that a column does not say is in `set
 | `outputName` | The file name of a JSON or XML format, which names none; `output.json` or `output.xml` when absent |
 | `fileNames` | `per-message` (the default: the message id before the extension) or `as-configured` |
 | `acknowledgements` | `{ "endpoint": "<name>" }`: where the CONTRLs of an inbound flow with `acknowledgement` `contrl` go |
+| `parties` | The expected parties, by environment, as in the file ([below](#the-expected-parties)) |
 
 The worker delivers to the flow's destination endpoint, by its name, which must be one of the
 connectors' (lowercase letters, digits, `.`, `_`, `-`). A message whose flow lacks what it needs
 fails with `FLOW_NOT_CONFIGURED` and the reason.
+
+## The expected parties
+
+A flow may check the parties of a message against the flow's expected parties: the parties its
+messages must name in NAD segments, by environment, since the test and production parties of a
+partner may differ. Off unless the flow lists parties for its environment.
+
+```yaml
+parties:
+  test:
+    - { function: BY, identifiers: ["9520000000011"], agency: "9" }   # the buyer, by its GLN
+    - { function: SU, identifiers: ["9520000000035"] }                # the supplier
+    - { function: DP, identifiers: ["9520000000028"], required: false }
+  production:
+    - { function: BY, identifiers: ["9520000000011"], agency: "9" }
+```
+
+| Key | Content |
+| --- | --- |
+| `function` | The party function code of NAD (3035): `BY` buyer, `SU` supplier, `DP` delivery party, `IV` invoicee... |
+| `identifiers` | The identifiers the party may have (C082 3039), such as its GLN: one of them must be the one the NAD gives |
+| `agency` | The code list agency of the identifier (C082 3055), such as `9` for GS1; any when absent |
+| `required` | `true` by default: a message that names no such party is refused; `false` checks only a party a message names |
+
+Every NAD of a listed function must name one of its identifiers: a DESADV with two delivery
+parties lists both under one `DP`, and a function is listed once. Each environment reads its own
+list, and the promotion carries every list: write production's in test before promoting, or
+production checks nothing.
+
+The worker checks each message of an inbound file once it is valid, before mapping it, and each
+message of an outbound interchange once it is built, before it takes a reference. A message that
+names no required party fails with `MISSING_PARTY`; one that names a party by an identifier the
+flow does not list, or without one, fails with `UNEXPECTED_PARTY`. The error says which message
+and which segment, never the identifier the file gives, and the refusal is written in the audit
+log (`message.parties-refused`). The api refuses a list it could not check; `libredi convert`
+does not check parties.

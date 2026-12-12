@@ -11,6 +11,7 @@ import { BULK_LIMIT, BulkReplayPanel } from "../features/bulk-replay/BulkReplayP
 import { useBulkText } from "../features/bulk-replay/messages.ts";
 import { plainError } from "../features/errors/plain.ts";
 import { useI18n } from "../i18n/i18n.tsx";
+import { localMidnight } from "../local-midnight.ts";
 import { PageHeading } from "../PageHeading.tsx";
 import { useMe, useSession } from "../session.tsx";
 import { mayReplay, REPLAYABLE } from "./ReplayPanel.tsx";
@@ -31,7 +32,7 @@ interface Filters {
   readonly environment: EnvironmentKey;
   readonly state: State | "";
   readonly partnerId: string;
-  /** Dates of <input type="date">, YYYY-MM-DD, read as UTC days. */
+  /** Dates of <input type="date">, YYYY-MM-DD: days of the operator's time zone. */
   readonly from: string;
   readonly to: string;
   readonly q: string;
@@ -47,8 +48,8 @@ function query(filters: Filters, cursor: string | undefined) {
     limit: PAGE_SIZE,
     ...(filters.state === "" ? {} : { state: filters.state }),
     ...(filters.partnerId.trim() === "" ? {} : { partnerId: filters.partnerId.trim() }),
-    ...(filters.from === "" ? {} : { receivedFrom: `${filters.from}T00:00:00Z` }),
-    ...(filters.to === "" ? {} : { receivedTo: `${filters.to}T00:00:00Z` }),
+    ...(filters.from === "" ? {} : { receivedFrom: localMidnight(filters.from) }),
+    ...(filters.to === "" ? {} : { receivedTo: localMidnight(filters.to) }),
     ...(filters.q.trim() === "" ? {} : { q: filters.q.trim() }),
     ...(cursor === undefined ? {} : { cursor }),
   };

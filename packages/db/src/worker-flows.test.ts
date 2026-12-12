@@ -1,6 +1,7 @@
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { migrate } from "./migrate.ts";
+import { PgMessageStore } from "./stores/messages.ts";
 import { freshDatabase, sqlState, TEST_DATABASE_URL, type TestDatabase } from "./testing.ts";
 
 /*
@@ -150,6 +151,65 @@ describe.skipIf(TEST_DATABASE_URL === "")("the flows of the worker", () => {
         ),
       ).toBe("42501");
     }
+  });
+
+  it("writes an audit entry when a message fails for its parties, with ids and the code only", async () => {
+    const message = async (n: number) => {
+      await pool.query(
+        "INSERT INTO api.archive_objects (sha256, size) VALUES (decode($1, 'hex'), 1) ON CONFLICT DO NOTHING",
+        [String(n).repeat(64).slice(0, 64)],
+      );
+      return String(
+        (
+          await one(
+            `INSERT INTO api.messages (environment_id, direction, partner_id, flow_id, file_sha256)
+              VALUES ($1, 'inbound', $2, $3, decode($4, 'hex')) RETURNING id`,
+            [ids["test"], ids["partner"], ids["flow"], String(n).repeat(64).slice(0, 64)],
+          )
+        )["id"],
+      );
+    };
+    const refused = await message(1);
+    const other = await message(2);
+    const worker = new pg.Pool({
+      connectionString: database.url,
+      max: 1,
+      options: "-c role=libredi_worker",
+    });
+    const fail = (id: string, code: string) =>
+      new PgMessageStore().record(worker, id, {
+        from: "received",
+        to: "failed",
+        at: new Date(),
+        component: "worker",
+        error: { code, message: "Message 1 of the file names a buyer that is not expected." },
+      });
+    try {
+      expect(await fail(refused, "UNEXPECTED_PARTY")).toBe(true);
+      expect(await fail(other, "UNT_COUNT_MISMATCH")).toBe(true);
+    } finally {
+      await worker.end();
+    }
+    const entries = (
+      await pool.query(
+        "SELECT actor_kind, actor, action, entity_id, details FROM api.audit_log WHERE entity_type = 'message'",
+      )
+    ).rows;
+    expect(entries).toEqual([
+      {
+        actor_kind: "service",
+        actor: "worker",
+        action: "message.parties-refused",
+        entity_id: refused,
+        details: {
+          transitionId: expect.any(Number),
+          code: "UNEXPECTED_PARTY",
+          partnerId: Number(ids["partner"]),
+          flowId: Number(ids["flow"]),
+          endpointId: null,
+        },
+      },
+    ]);
   });
 
   it("notifies libredi_configuration when a change of configuration commits, and not before", async () => {
