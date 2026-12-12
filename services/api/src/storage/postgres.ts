@@ -2,6 +2,7 @@ import { FilesystemArchive } from "@libredi/archive";
 import type { JobEnvelope } from "@libredi/contracts/jobs";
 import { PgTokenRepository } from "@libredi/db";
 import pg from "pg";
+import type { AuditLog } from "../audit/log.ts";
 import type { StoredToken, TokenRepository } from "../auth/repository.ts";
 import type { ConfigurationRepository } from "../configuration/repository.ts";
 import type { EndpointSecretRepository } from "../configuration/secrets.ts";
@@ -29,6 +30,7 @@ import {
   type StoredMessage,
   type StoredOutput,
 } from "../messages/repository.ts";
+import { PgAuditLog } from "./audit.ts";
 import { PgConfigurationRepository, wroteRow } from "./configuration.ts";
 import { PgEndpointSecretRepository } from "./endpoint-secrets.ts";
 
@@ -735,6 +737,8 @@ export interface PostgresStorage {
   readonly endpoints: EndpointDirectory;
   readonly unitOfWork: IntakeUnitOfWork;
   readonly configuration: ConfigurationRepository;
+  /** The audit log, in the database: shared by the replicas, kept across restarts (#468). */
+  readonly audit: AuditLog;
   readonly endpointSecrets: EndpointSecretRepository;
   close(): Promise<void>;
 }
@@ -784,6 +788,7 @@ export async function postgresStorage(
     endpoints: new PgEndpointDirectory(pool),
     unitOfWork: new PgIntakeUnitOfWork(pool),
     configuration: new PgConfigurationRepository(pool),
+    audit: new PgAuditLog(pool),
     endpointSecrets: new PgEndpointSecretRepository(pool),
     archive: await FilesystemArchive.open(archiveDir),
     close: () => pool.end(),
