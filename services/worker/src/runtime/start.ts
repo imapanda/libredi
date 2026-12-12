@@ -9,6 +9,8 @@ import {
   eventJobs,
   MESSAGES_QUEUE,
   pipelineJobs,
+  RETENTION_QUEUE,
+  retentionJobs,
   SCHEDULES_QUEUE,
   scheduleJobs,
 } from "../pipeline/jobs.ts";
@@ -21,6 +23,7 @@ import type { WorkerConfig } from "./config.ts";
 import { loadRegistries, StoredFlows } from "./flows.ts";
 import { ConfigurationListener } from "./invalidation.ts";
 import { outcomeEntries } from "./log.ts";
+import { createRetentionSweep, loadRetentionFile, retentionWarnings } from "./retention.ts";
 import { runScheduler } from "./schedules.ts";
 import { HttpTranslator } from "./translator.ts";
 import { Wakeup } from "./wakeup.ts";
@@ -47,10 +50,11 @@ export interface RunningWorker {
 }
 
 /**
- * Starts the pipeline: the consumers of the `messages`, `worker_events` and `worker_schedules`
- * queues, each on its own connection (and a heartbeat connection for the leases), with the
+ * Starts the pipeline: the consumers of the `messages`, `worker_events`, `worker_schedules` and
+ * `worker_retention` queues, each on its own connection (and a heartbeat connection for the leases), with the
  * PostgreSQL stores of packages/db; the scheduler, which sends the jobs of worker.schedules (the
- * alert sweeps); and, every hour, the clean-up of what interrupted writes left in the archive.
+ * alert and retention sweeps); and, every hour, the clean-up of what interrupted writes left in the
+ * archive.
  * Without a database it starts nothing and says why: the queues are in PostgreSQL.
  */
 export async function startWorker(config: WorkerConfig, log: Log): Promise<RunningWorker> {
@@ -87,6 +91,17 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
       ),
     });
   }
+  const retentionPolicy = await loadRetentionFile(config.retentionFile);
+  log({
+    level: "info",
+    msg: config.retentionApply
+      ? "retention applied: what is past its retention is removed every hour"
+      : "retention is a dry run: what is past its retention is only reported (LIBREDI_RETENTION_APPLY=on removes it)",
+    policy: retentionPolicy === undefined ? "Libredi's defaults" : config.retentionFile,
+  });
+  for (const warning of retentionPolicy === undefined ? [] : retentionWarnings(retentionPolicy)) {
+    log({ level: "warn", msg: `retention policy: ${warning}`, file: config.retentionFile });
+  }
   const registries = await loadRegistries(config.registriesDir);
   // The flows the api stores, read with each job and kept until the configuration changes.
   const flows = new StoredFlows(registries);
@@ -101,9 +116,9 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
 
   // The temporary files of writes that a stopped process left in the archive: every replica can
   // remove them, so every replica does, now and every hour.
-  const leftovers = await FilesystemArchive.open(config.archiveDir);
+  const files = await FilesystemArchive.open(config.archiveDir);
   const removeLeftovers = () =>
-    leftovers
+    files
       .removeLeftovers()
       .then((removed) => {
         if (removed > 0) log({ level: "info", msg: "removed leftovers of the archive", removed });
@@ -160,6 +175,12 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
   };
   const events = createEventHandler({ store, alertResult: alertResult(log) });
   const sweep = createAlertSweep({ settings: alertSettings ?? new Map(), archive, log });
+  const retention = createRetentionSweep({
+    ...(retentionPolicy === undefined ? {} : { policy: retentionPolicy }),
+    apply: config.retentionApply,
+    archive: files,
+    log,
+  });
   const running = Promise.all([
     // `concurrency` jobs of the pipeline at a time, one per consumer and connection (ADR 12).
     ...Array.from({ length: config.concurrency }, () =>
@@ -195,6 +216,17 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
         heartbeat,
         idleMs: 2000,
         onOutcome: onOutcome(SCHEDULES_QUEUE),
+      }),
+    ),
+    // Retention on a queue of its own (#456), so that the alert sweeps never wait behind it: a job
+    // an hour per environment, and its follow-ups.
+    run(RETENTION_QUEUE, (client, heartbeat) =>
+      consume(client, retentionJobs, RETENTION_QUEUE, retention, {
+        signal: stop.signal,
+        batch: 1,
+        heartbeat,
+        idleMs: 5000,
+        onOutcome: onOutcome(RETENTION_QUEUE),
       }),
     ),
   ]);
