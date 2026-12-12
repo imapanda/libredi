@@ -11,7 +11,8 @@ messages, with every difference understood. This page says what "long enough", "
 "understood" mean, how [`libredi compare`](../packages/cli/README.md#libredi-compare) checks it,
 and what is done with a difference.
 
-The real messages, the files of both sides and the reports stay in the private pilot environment
+How to set the pilot up and run it day to day is in the [shadow pilot](pilot.md) kit. The real
+messages, the files of both sides and the reports stay in the private pilot environment
 ([#160](https://github.com/imapanda/libredi/issues/160)): never on GitHub, never on a shared
 server. What reaches GitHub is counts and decisions, without a partner name, a number or a value
 taken from a real message.
