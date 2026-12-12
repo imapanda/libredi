@@ -1,0 +1,145 @@
+# yaml-language-server: $schema=../../../contracts/mapping/mapping.schema.json
+formatVersion: 1
+name: ERP customer invoices (CSV) to canonical invoice
+description: >-
+  Reads one invoice or credit note of the ERP's customer invoice file (its H row, its L rows and
+  its T rows) and builds the canonical invoice. Amounts and VAT are copied as the ERP computed
+  them: nothing is computed here, the validator of the canonical document checks that they add
+  up. The mirror of invoic-to-csv/invoice-to-erp.mapping.yaml, for the supplier's side.
+version: 1
+flow:
+  direction: inbound
+  message:
+    syntax: csv
+    type: customer-invoices
+    version: "1"
+  canonical:
+    documentType: invoice
+    schemaVersion: 1
+lookups:
+  kinds:
+    INV: invoice
+    CRN: creditNote
+  # The ERP gives a rate only; at 0 % the category is the partner's to agree on, so it is refused.
+  categories:
+    "20": standard
+    "10": standard
+    "5.5": standard
+    "2.1": standard
+fields:
+  documentType:
+    expression: '"invoice"'
+  schemaVersion:
+    expression: "1"
+  invoiceKind:
+    expression: '$lookup($lookups.kinds, header.kind) ?? $error("unknown invoice kind " & header.kind)'
+    confidence: high
+  documentNumber:
+    expression: header.invoiceNumber
+  issueDate:
+    expression: header.invoiceDate
+  deliveryDate:
+    expression: header.deliveryDate
+  currency:
+    expression: header.currency
+  parties:
+    fields:
+      supplier:
+        fields:
+          gln: { expression: header.supplierGln }
+          identifiers:
+            expression: 'header.supplierVat ? [{"scheme": "vat", "value": header.supplierVat}]'
+      buyer:
+        fields:
+          gln: { expression: header.buyerGln }
+      shipTo:
+        fields:
+          gln: { expression: header.shipToGln }
+  references:
+    expression: >-
+      [
+        header.orderNumber ? {"type": "order", "value": header.orderNumber},
+        header.despatchNumber ? {"type": "despatchAdvice", "value": header.despatchNumber},
+        header.creditedInvoice ? {"type": "invoice", "value": header.creditedInvoice}
+      ]
+  payment:
+    fields:
+      dueDate: { expression: header.dueDate }
+  lines:
+    forEach: lines
+    fields:
+      lineNumber: { expression: line }
+      product:
+        fields:
+          gtin: { expression: gtin }
+          supplierItemId: { expression: supplierItem }
+      quantity:
+        fields:
+          value: { expression: quantity }
+          unit: { expression: unit }
+      unitPrice:
+        fields:
+          amount: { expression: unitPrice }
+      lineAmount: { expression: lineAmount }
+      tax:
+        fields:
+          category:
+            expression: '$lookup($lookups.categories, vatRate) ?? $error("no VAT category for the rate " & vatRate)'
+            confidence: medium
+            note: A rate above zero is the standard category in France; other rates are refused.
+          rate: { expression: vatRate }
+  taxSubtotals:
+    forEach: taxes
+    fields:
+      category:
+        expression: '$lookup($lookups.categories, vatRate) ?? $error("no VAT category for the rate " & vatRate)'
+      rate: { expression: vatRate }
+      taxableAmount: { expression: taxableAmount }
+      taxAmount: { expression: taxAmount }
+  totals:
+    fields:
+      netTotal: { expression: header.netTotal }
+      taxTotal: { expression: header.taxTotal }
+      grossTotal: { expression: header.grossTotal }
+      payableAmount: { expression: header.grossTotal }
+    note: Nothing is paid in advance in this ERP's invoices, so what is due is the gross total.
+fixtures:
+  - name: a credit note of one line
+    input:
+      header:
+        kind: CRN
+        invoiceNumber: CN-2030-0101
+        invoiceDate: "2030-10-30"
+        supplierGln: "9520000000035"
+        supplierVat: FR00000000000
+        buyerGln: "9520000000011"
+        creditedInvoice: INV-2030-0101
+        currency: EUR
+        netTotal: "24.00"
+        taxTotal: "4.80"
+        grossTotal: "28.80"
+      lines:
+        - { line: 1, gtin: "9520000010034", supplierItem: SUP-003, quantity: "2", unit: PCE, unitPrice: "12.00", lineAmount: "24.00", vatRate: "20" }
+      taxes:
+        - { vatRate: "20", taxableAmount: "24.00", taxAmount: "4.80" }
+    expected:
+      documentType: invoice
+      schemaVersion: 1
+      invoiceKind: creditNote
+      documentNumber: CN-2030-0101
+      issueDate: "2030-10-30"
+      currency: EUR
+      parties:
+        supplier: { gln: "9520000000035", identifiers: [{ scheme: vat, value: FR00000000000 }] }
+        buyer: { gln: "9520000000011" }
+      references: [{ type: invoice, value: INV-2030-0101 }]
+      lines:
+        - lineNumber: 1
+          product: { gtin: "9520000010034", supplierItemId: SUP-003 }
+          quantity: { value: "2", unit: PCE }
+          unitPrice: { amount: "12.00" }
+          lineAmount: "24.00"
+          tax: { category: standard, rate: "20" }
+      taxSubtotals:
+        - { category: standard, rate: "20", taxableAmount: "24.00", taxAmount: "4.80" }
+      totals: { netTotal: "24.00", taxTotal: "4.80", grossTotal: "28.80", payableAmount: "28.80" }

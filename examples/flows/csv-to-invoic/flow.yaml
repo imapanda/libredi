@@ -1,0 +1,29 @@
+# A reference flow: the customer invoices the ERP exports, as CSV, to the INVOIC messages a
+# fictitious retailer receives. Run it with
+#   libredi convert examples/flows/csv-to-invoic/fixtures/inv-2030-0101.csv \
+#     --flow examples/flows/csv-to-invoic/flow.yaml --registry <registry of D.96A> \
+#     --reference IC000950
+formatVersion: 1
+name: ERP customer invoices to the retailer
+description: >-
+  Reads the customer invoice file of the ERP, turns each invoice or credit note into a canonical
+  invoice (an ERP mapping), then into an INVOIC D.96A message (the retailer's mapping), all in one
+  interchange.
+mappings:
+  - customer-invoice.mapping.yaml
+  - invoic.mapping.yaml
+format: customer-invoices.csv.yaml
+message:
+  associationCode: EAN008
+envelope:
+  syntax: { identifier: UNOA, version: 3 }
+  sender: { id: "9520000000035", qualifier: "14" }
+  recipient: { id: "9520000000011", qualifier: "14" }
+  lineBreak: lf
+fixtures:
+  - name: an invoice of three lines at two VAT rates, and a credit note for part of it
+    input:
+      customer-invoices.csv: fixtures/inv-2030-0101.csv
+    reference: IC000950
+    preparedAt: "2030-10-30T10:00"
+    expected: fixtures/inv-2030-0101.edi

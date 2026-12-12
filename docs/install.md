@@ -300,7 +300,8 @@ partner, put both back.
 
 **6. The flow**: the mapping and the flow in the api ([partner onboarding](partner-onboarding.md),
 step 7), and their files on the machine, which the worker reads. Copy the folder of the flow (its
-`flow.yaml`, mappings and ERP format: `examples/flows` has three to start from) to
+`flow.yaml`, mappings and ERP format: `examples/flows` has seven to start from, listed in
+[starting flows](starting-flows.md)) to
 `config/flows/<folder>`, and add a `deliver.yaml` that names the connectors endpoint of the
 results. Then map the id the api gave the flow to its folder in `.env`, put the
 [registries](#the-edifact-registry) of your EDIFACT directories in `config/registries/`, and
