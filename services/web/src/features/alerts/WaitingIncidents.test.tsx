@@ -5,6 +5,8 @@ import userEvent from "@testing-library/user-event";
 import axe from "axe-core";
 import { describe, expect, it } from "vitest";
 import { App } from "../../App.tsx";
+import { fr } from "../../i18n/fr.ts";
+import { format } from "../../i18n/i18n.tsx";
 import { fakeApi } from "../../test-api.ts";
 import { mayAcknowledge } from "./WaitingIncidents.tsx";
 
@@ -156,10 +158,17 @@ describe("what waits for a person", () => {
   it("passes the accessibility audit, in French", async () => {
     const { user, token } = setup("operator", undefined, "fr");
     await signIn(user, token, "fr");
-    const select = await screen.findByLabelText("Environnement");
+    // The French names from the catalogue: the spell check of CI reads test files as English.
+    const select = await screen.findByLabelText(fr["messages.environment"]);
     await user.selectOptions(select, "test");
-    await screen.findByRole("table", { name: "Incidents de l’environnement test" });
-    expect(screen.getByRole("button", { name: "Acquitter orders-1.edi" })).toBeTruthy();
+    await screen.findByRole("table", {
+      name: format(fr["alerts.waiting.caption"], { environment: "test" }),
+    });
+    expect(
+      screen.getByRole("button", {
+        name: format(fr["alerts.waiting.acknowledgeLabel"], { file: "orders-1.edi" }),
+      }),
+    ).toBeTruthy();
     const results = await axe.run(document.documentElement, {
       runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"] },
       rules: { "color-contrast": { enabled: false } },
