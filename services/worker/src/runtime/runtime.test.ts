@@ -1,4 +1,4 @@
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { migrate } from "@libredi/db";
@@ -6,6 +6,7 @@ import { freshDatabase, TEST_DATABASE_URL, type TestDatabase } from "@libredi/db
 import { corpusRegistries } from "@libredi/edifact/testing/corpus-registry";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { parse } from "yaml";
 import { folderArchive } from "./archive.ts";
 import { readConfig } from "./config.ts";
 import { type RunningWorker, startWorker } from "./start.ts";
@@ -13,10 +14,12 @@ import { type RunningWorker, startWorker } from "./start.ts";
 /*
  * The worker as it runs in production, on PostgreSQL: its login role is a member of
  * libredi_worker only, its queues and stores are those of packages/db, its archive a folder, its
- * flows the reference flow orders-to-csv. A message recorded as the api's intake does, and its
- * first job, end as a transport.deliver job for the connectors with the CSV the flow expects; the
- * connectors' result then moves it to delivered. A message left received for two hours is
- * alerted: the scheduler sends the sweep of its environment, which sends the alert (#420).
+ * flows those the api stores (#452): the reference flow orders-to-csv, recorded as
+ * `libredi flow import` records it. A message recorded as the api's intake does, and its first
+ * job, end as a transport.deliver job for the connectors with the CSV the flow expects; the
+ * connectors' result then moves it to delivered. A change of the flow's versions takes effect at
+ * the next message, without a restart; production runs no draft. A message left received for two
+ * hours is alerted: the scheduler sends the sweep of its environment, which sends the alert (#420).
  */
 
 const repo = new URL("../../../../", import.meta.url);
@@ -27,25 +30,110 @@ describe.skipIf(TEST_DATABASE_URL === "")("the worker on PostgreSQL", () => {
   let scratch: string;
   let worker: RunningWorker | undefined;
   const logs: Record<string, unknown>[] = [];
+  const ids: Record<string, string> = {};
+  const yaml = async (path: string) =>
+    parse(await readFile(new URL(path, repo), "utf8")) as Record<string, unknown>;
+  const one = async (sql: string, values: unknown[] = []) =>
+    (await owner.query(sql, values)).rows[0] as Record<string, unknown>;
+
+  /** A new version of the mapping, as the api records it: a draft. */
+  const newVersion = async (version: number) => {
+    const document = await yaml("examples/flows/orders-to-csv/orders.mapping.yaml");
+    return String(
+      (
+        await one(
+          `INSERT INTO api.mapping_versions (mapping_id, version, document, sha256)
+            VALUES ($1, $2, $3::jsonb, sha256(convert_to($3::text, 'UTF8'))) RETURNING id`,
+          [ids["mapping"], version, JSON.stringify(document)],
+        )
+      )["id"],
+    );
+  };
+
+  /** A flow of an environment, as `libredi flow import` makes it. */
+  const newFlow = async (environment: string, partner: string, endpoint: string) => {
+    const format = await yaml("examples/flows/orders-to-csv/orders.csv.yaml");
+    return String(
+      (
+        await one(
+          `INSERT INTO api.flows (environment_id, partner_id, name, direction, message_type,
+              message_version, destination_endpoint_id, settings)
+            VALUES ($1, $2, 'Distributor orders to the ERP', 'inbound', 'ORDERS', 'D.96A', $3, $4)
+            RETURNING id`,
+          [environment, partner, endpoint, JSON.stringify({ format })],
+        )
+      )["id"],
+    );
+  };
+
+  /**
+   * What the api's intake does: the file in the archive, the message, its first job. Each file
+   * has an interchange reference of its own, or it would be a duplicate of the first.
+   */
+  let received = 100;
+  const receive = async (environment: "test" | "production", flow: string) => {
+    const archive = await folderArchive(join(scratch, "archive"));
+    const reference = `IC${String(++received).padStart(6, "0")}`;
+    const fileSha256 = await archive.put(
+      new TextEncoder().encode(
+        (
+          await readFile(new URL("examples/flows/orders-to-csv/fixtures/po-0100.edi", repo), "utf8")
+        ).replaceAll("IC000101", reference),
+      ),
+    );
+    await owner.query(
+      "INSERT INTO api.archive_objects (sha256, size) VALUES (decode($1, 'hex'), 1) ON CONFLICT DO NOTHING",
+      [fileSha256],
+    );
+    const id = (
+      await one(
+        `INSERT INTO api.messages (environment_id, direction, partner_id, flow_id, file_sha256)
+          VALUES ($1, 'inbound', $2, $3, decode($4, 'hex')) RETURNING id`,
+        [ids[environment], ids[`${environment} partner`], flow, fileSha256],
+      )
+    )["id"] as string;
+    await owner.query("SELECT pgmq.send('messages', $1::jsonb)", [
+      JSON.stringify({
+        type: "message.parse",
+        version: 1,
+        messageId: id,
+        environment,
+        enqueuedAt: new Date().toISOString(),
+        payload: { fileSha256 },
+      }),
+    ]);
+    return id;
+  };
+
+  const message = (id: string) =>
+    one("SELECT state, error FROM api.messages WHERE id = $1", [id]) as Promise<{
+      state: string;
+      error: { code: string; message: string } | null;
+    }>;
+  const until = async (id: string, states: readonly string[]) => {
+    for (let i = 0; i < 100 && !states.includes((await message(id)).state); i++)
+      await new Promise((r) => setTimeout(r, 100));
+    return message(id);
+  };
+  const mappedWith = async (id: string) =>
+    (
+      await one(
+        "SELECT mapping_version_ids::text[] AS ids FROM api.transitions WHERE message_id = $1 AND to_state = 'mapped'",
+        [id],
+      )
+    )?.["ids"];
 
   beforeAll(async () => {
     database = await freshDatabase();
     await migrate({ connection: database.url });
     owner = new pg.Pool({ connectionString: database.url, max: 3 });
-    await owner.query(
-      "CREATE ROLE libredi_test_worker LOGIN PASSWORD 'test-only-password' IN ROLE libredi_worker",
-    );
+    // Roles belong to the server, not to the database of the test: one run may have left it.
+    await owner.query(`DO $$ BEGIN
+      IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'libredi_test_worker') THEN
+        CREATE ROLE libredi_test_worker LOGIN PASSWORD 'test-only-password' IN ROLE libredi_worker;
+      END IF;
+    END $$`);
     scratch = await mkdtemp(join(tmpdir(), "libredi-worker-"));
-    await mkdir(join(scratch, "flows"));
-    await cp(
-      new URL("examples/flows/orders-to-csv/", repo),
-      join(scratch, "flows", "orders-to-csv"),
-      { recursive: true },
-    );
-    await writeFile(
-      join(scratch, "flows", "orders-to-csv", "deliver.yaml"),
-      "endpoint: erp-orders\n",
-    );
     await mkdir(join(scratch, "alerts"));
     await writeFile(
       join(scratch, "alerts", "alerts.json"),
@@ -63,6 +151,77 @@ describe.skipIf(TEST_DATABASE_URL === "")("the worker on PostgreSQL", () => {
     for (const [i, registry] of corpusRegistries.entries()) {
       await writeFile(join(scratch, "registries", `${i}.json`), JSON.stringify(registry));
     }
+    // The configuration, as the api records it: an environment of each kind, the partner and the
+    // ERP's endpoint in each, the mapping and its first version, promoted, and the test flow.
+    for (const [key, production] of [
+      ["test", false],
+      ["production", true],
+    ] as const) {
+      ids[key] = String(
+        (
+          await one(
+            "INSERT INTO api.environments (key, name, is_production) VALUES ($1, $1, $2) RETURNING id",
+            [key, production],
+          )
+        )["id"],
+      );
+      ids[`${key} partner`] = String(
+        (
+          await one(
+            "INSERT INTO api.partners (environment_id, name) VALUES ($1, 'Sample Retail') RETURNING id",
+            [ids[key]],
+          )
+        )["id"],
+      );
+      // The sender the fixture's interchanges name: the partner's GLN (#485).
+      await owner.query(
+        "INSERT INTO api.partner_identifiers (environment_id, partner_id, scheme, qualifier, value) VALUES ($1, $2, 'gln', '14', '9520000000011')",
+        [ids[key], ids[`${key} partner`]],
+      );
+      ids[`${key} endpoint`] = String(
+        (
+          await one(
+            "INSERT INTO api.endpoints (environment_id, name, kind) VALUES ($1, 'erp-orders', 'local-folder') RETURNING id",
+            [ids[key]],
+          )
+        )["id"],
+      );
+    }
+    ids["mapping"] = String(
+      (await one("INSERT INTO api.mappings (name) VALUES ('Distributor orders') RETURNING id"))[
+        "id"
+      ],
+    );
+    ids["v1"] = await newVersion(1);
+    await owner.query(
+      "UPDATE api.mapping_versions SET status = 'promoted', promoted_at = now() WHERE id = $1",
+      [ids["v1"]],
+    );
+    ids["test flow"] = await newFlow(
+      ids["test"] as string,
+      ids["test partner"] as string,
+      ids["test endpoint"] as string,
+    );
+    await owner.query(
+      "INSERT INTO api.flow_mappings (flow_id, position, mapping_version_id) VALUES ($1, 1, $2)",
+      [ids["test flow"], ids["v1"]],
+    );
+
+    const url = new URL(database.url);
+    url.username = "libredi_test_worker";
+    url.password = "test-only-password";
+    worker = await startWorker(
+      readConfig({
+        LIBREDI_DATABASE_URL: url.toString(),
+        LIBREDI_ARCHIVE_DIR: join(scratch, "archive"),
+        LIBREDI_REGISTRIES_DIR: join(scratch, "registries"),
+        LIBREDI_ALERTS_FILE: join(scratch, "alerts", "alerts.json"),
+        LIBREDI_WORKER_SCHEDULER_SECONDS: "1",
+        // A variable of earlier versions, which the worker says it no longer reads.
+        LIBREDI_FLOW_FOLDERS: "1=orders-to-csv",
+      }),
+      (entry) => logs.push(entry),
+    );
   }, 30_000);
   afterAll(async () => {
     worker?.stop();
@@ -72,71 +231,19 @@ describe.skipIf(TEST_DATABASE_URL === "")("the worker on PostgreSQL", () => {
     if (scratch) await rm(scratch, { recursive: true, force: true });
   });
 
-  it("takes an ORDERS from its intake to delivered, through the queues and stores of the database", async () => {
-    const environment = (
-      await owner.query(
-        "INSERT INTO api.environments (key, name) VALUES ('test', 'Test') RETURNING id",
-      )
-    ).rows[0].id;
-    const partner = (
-      await owner.query(
-        "INSERT INTO api.partners (environment_id, name) VALUES ($1, 'Sample Retail') RETURNING id",
-        [environment],
-      )
-    ).rows[0].id;
-    const flow = (
-      await owner.query(
-        "INSERT INTO api.flows (environment_id, partner_id, name, direction, message_type, message_version) VALUES ($1, $2, 'orders', 'inbound', 'ORDERS', 'D.96A') RETURNING id",
-        [environment, partner],
-      )
-    ).rows[0].id;
-
-    // What the api's intake does: the file in the archive, the message, its first job.
-    const archive = await folderArchive(join(scratch, "archive"));
-    const fileSha256 = await archive.put(
-      await readFile(new URL("examples/flows/orders-to-csv/fixtures/po-0100.edi", repo)),
-    );
-    await owner.query(
-      "INSERT INTO api.archive_objects (sha256, size) VALUES (decode($1, 'hex'), 1)",
-      [fileSha256],
-    );
-    const id = (
-      await owner.query(
-        "INSERT INTO api.messages (environment_id, direction, partner_id, flow_id, file_sha256) VALUES ($1, 'inbound', $2, $3, decode($4, 'hex')) RETURNING id",
-        [environment, partner, flow, fileSha256],
-      )
-    ).rows[0].id as string;
-    await owner.query("SELECT pgmq.send('messages', $1::jsonb)", [
-      JSON.stringify({
-        type: "message.parse",
-        version: 1,
-        messageId: id,
-        environment: "test",
-        enqueuedAt: new Date().toISOString(),
-        payload: { fileSha256 },
+  it("takes an ORDERS from its intake to delivered, through the flow the api stores", async () => {
+    expect(logs).toContainEqual(
+      expect.objectContaining({
+        level: "warn",
+        msg: expect.stringContaining("LIBREDI_FLOW_FOLDERS is no longer read"),
       }),
-    ]);
-
-    const url = new URL(database.url);
-    url.username = "libredi_test_worker";
-    url.password = "test-only-password";
-    worker = await startWorker(
-      readConfig({
-        LIBREDI_DATABASE_URL: url.toString(),
-        LIBREDI_ARCHIVE_DIR: join(scratch, "archive"),
-        LIBREDI_FLOWS_DIR: join(scratch, "flows"),
-        LIBREDI_FLOW_FOLDERS: `${flow}=orders-to-csv`,
-        LIBREDI_REGISTRIES_DIR: join(scratch, "registries"),
-        LIBREDI_ALERTS_FILE: join(scratch, "alerts", "alerts.json"),
-        LIBREDI_WORKER_SCHEDULER_SECONDS: "1",
-      }),
-      (entry) => logs.push(entry),
     );
-
+    const id = await receive("test", ids["test flow"] as string);
     const deliveries = async () =>
       (
         await owner.query<{ msg_id: string; message: { payload: Record<string, string> } }>(
-          "SELECT msg_id, message FROM pgmq.q_connectors_deliver",
+          "SELECT msg_id, message FROM pgmq.q_connectors_deliver WHERE message ->> 'messageId' = $1",
+          [id],
         )
       ).rows;
     for (let i = 0; i < 100 && (await deliveries()).length === 0; i++)
@@ -146,13 +253,22 @@ describe.skipIf(TEST_DATABASE_URL === "")("the worker on PostgreSQL", () => {
       endpoint: "erp-orders",
       fileName: `orders-${id}.csv`,
     });
+    const archive = await folderArchive(join(scratch, "archive"));
     const csv = await archive.get(delivery?.message.payload["archiveSha256"] as string);
     expect(Buffer.from(csv)).toEqual(
       await readFile(new URL("examples/flows/orders-to-csv/fixtures/po-0100.orders.csv", repo)),
     );
+    expect((await message(id)).state).toBe("mapped");
+    // The history and the output name the version that mapped it.
+    expect(await mappedWith(id)).toEqual([ids["v1"]]);
     expect(
-      (await owner.query("SELECT state FROM api.messages WHERE id = $1", [id])).rows[0].state,
-    ).toBe("mapped");
+      (
+        await one(
+          "SELECT mapping_version_ids::text[] AS ids FROM api.outputs WHERE message_id = $1",
+          [id],
+        )
+      )["ids"],
+    ).toEqual([ids["v1"]]);
 
     // The connectors say it is delivered.
     await owner.query("SELECT pgmq.send('worker_events', $1::jsonb)", [
@@ -171,11 +287,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the worker on PostgreSQL", () => {
         },
       }),
     ]);
-    const state = async () =>
-      (await owner.query("SELECT state FROM api.messages WHERE id = $1", [id])).rows[0].state;
-    for (let i = 0; i < 100 && (await state()) !== "delivered"; i++)
-      await new Promise((r) => setTimeout(r, 100));
-    expect(await state()).toBe("delivered");
+    expect((await until(id, ["delivered"])).state).toBe("delivered");
     const history = (
       await owner.query(
         "SELECT from_state, to_state, login_role FROM api.transitions WHERE message_id = $1 ORDER BY id",
@@ -189,34 +301,107 @@ describe.skipIf(TEST_DATABASE_URL === "")("the worker on PostgreSQL", () => {
       "mapped>delivered",
     ]);
     expect(new Set(history.map((row) => row.login_role))).toEqual(new Set(["libredi_test_worker"]));
+  }, 30_000);
 
-    // A message received two hours ago and still there: the sweep of `test` alerts it, once.
+  it("alerts a message left received for two hours, through the scheduler and the sweep (#420)", async () => {
     const stuck = (
-      await owner.query(
+      await one(
         "INSERT INTO api.messages (environment_id, direction, partner_id, received_at) VALUES ($1, 'inbound', $2, now() - interval '2 hours') RETURNING id",
-        [environment, partner],
+        [ids["test"], ids["test partner"]],
       )
-    ).rows[0].id as string;
+    )["id"] as string;
     // The sweep of `test` ran when the worker started; this is the next minute.
     await owner.query("UPDATE worker.schedules SET next_run_at = now() WHERE name = 'alerts-test'");
     const alerts = async () =>
-      (await deliveries()).filter((job) => job.message.payload["endpoint"] === "alerts-mail");
+      (
+        await owner.query<{ message: { payload: Record<string, string> } }>(
+          "SELECT message FROM pgmq.q_connectors_deliver WHERE message -> 'payload' ->> 'endpoint' = 'alerts-mail'",
+        )
+      ).rows;
     for (let i = 0; i < 100 && (await alerts()).length === 0; i++)
       await new Promise((r) => setTimeout(r, 100));
     const [alert] = await alerts();
     expect(alert?.message.payload["fileName"]).toMatch(
       /^\[Libredi\] Test: message .* received since/,
     );
+    const archive = await folderArchive(join(scratch, "archive"));
     const text = new TextDecoder().decode(
       await archive.get(alert?.message.payload["archiveSha256"] as string),
     );
     expect(text).toContain(stuck);
     expect(logs).toContainEqual(expect.objectContaining({ msg: "alert settings loaded" }));
+  }, 30_000);
 
-    // A clean stop: the consumers finish and close their connections.
-    worker.stop();
-    await worker.closed();
+  it("runs a new version of the flow at the next message, without a restart", async () => {
+    // The worker keeps the flow it read; the change notifies it (migration 0020).
+    ids["v2"] = await newVersion(2);
+    await owner.query("UPDATE api.flow_mappings SET mapping_version_id = $1 WHERE flow_id = $2", [
+      ids["v2"],
+      ids["test flow"],
+    ]);
+    const id = await receive("test", ids["test flow"] as string);
+    expect((await until(id, ["mapped", "failed"])).state).toBe("mapped");
+    expect(await mappedWith(id)).toEqual([ids["v2"]]);
+  }, 30_000);
+
+  it("runs each environment's flow of the same message with its own versions, production promoted ones only", async () => {
+    // The same flow key in both environments: test chains the draft v2 (the test above),
+    // production the promoted v1.
+    const flow = await newFlow(
+      ids["production"] as string,
+      ids["production partner"] as string,
+      ids["production endpoint"] as string,
+    );
+    await owner.query(
+      "INSERT INTO api.flow_mappings (flow_id, position, mapping_version_id) VALUES ($1, 1, $2)",
+      [flow, ids["v1"]],
+    );
+    const inProduction = await receive("production", flow);
+    const inTest = await receive("test", ids["test flow"] as string);
+    expect((await until(inProduction, ["mapped", "failed"])).state).toBe("mapped");
+    expect((await until(inTest, ["mapped", "failed"])).state).toBe("mapped");
+    expect(await mappedWith(inProduction)).toEqual([ids["v1"]]);
+    expect(await mappedWith(inTest)).toEqual([ids["v2"]]);
+
+    // A draft in production's chain: refused, until it is promoted.
+    await owner.query("UPDATE api.flow_mappings SET mapping_version_id = $1 WHERE flow_id = $2", [
+      ids["v2"],
+      flow,
+    ]);
+    const refused = await receive("production", flow);
+    expect(await until(refused, ["mapped", "failed"])).toEqual({
+      state: "failed",
+      error: {
+        code: "FLOW_NOT_CONFIGURED",
+        message: `Flow ${flow}: mapping "Distributor orders" version 2 is a draft, and production runs promoted versions only: promote the flow.`,
+      },
+    });
+    await owner.query(
+      "UPDATE api.mapping_versions SET status = 'promoted', promoted_at = now() WHERE id = $1",
+      [ids["v2"]],
+    );
+    const promoted = await receive("production", flow);
+    expect((await until(promoted, ["mapped", "failed"])).state).toBe("mapped");
+    expect(await mappedWith(promoted)).toEqual([ids["v2"]]);
+
+    // A retired version left in production's chain runs no more.
+    await owner.query("UPDATE api.mapping_versions SET status = 'retired' WHERE id = $1", [
+      ids["v1"],
+    ]);
+    await owner.query("UPDATE api.flow_mappings SET mapping_version_id = $1 WHERE flow_id = $2", [
+      ids["v1"],
+      flow,
+    ]);
+    const retired = await receive("production", flow);
+    expect((await until(retired, ["mapped", "failed"])).error?.message).toContain(
+      'mapping "Distributor orders" version 1 is retired',
+    );
+  }, 30_000);
+
+  it("stops cleanly: the consumers finish and close their connections", async () => {
+    worker?.stop();
+    await worker?.closed();
     worker = undefined;
     expect(logs.filter((entry) => entry["level"] === "error")).toEqual([]);
-  }, 30_000);
+  });
 });
