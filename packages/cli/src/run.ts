@@ -2,6 +2,7 @@ import { runCli as registry } from "@libredi/registry/cli";
 import { compare } from "./compare.ts";
 import { type CliContext, EXIT } from "./context.ts";
 import { convert } from "./convert.ts";
+import { flowCommand } from "./flow-import.ts";
 import { inspect } from "./inspect.ts";
 import { recheck } from "./recheck.ts";
 import { testMapping } from "./test-mapping.ts";
@@ -26,6 +27,9 @@ Commands:
   recheck --api <url>
     Run the fixtures of every promoted mapping version of an instance on this release's engine,
     before upgrading it.
+  flow import <flow.yaml> --api <url> --partner <name> --destination <endpoint>
+    Import a flow file, its mappings and its ERP format into a test environment through the
+    api: the worker runs the flows the api stores.
   registry build
     Build the EDIFACT definition registry from the UN/ECE directories.
 
@@ -83,6 +87,8 @@ export async function run(argv: readonly string[], context: CliContext): Promise
       return testMapping(rest, context);
     case "recheck":
       return recheck(rest, context);
+    case "flow":
+      return flowCommand(rest, context);
     case "registry":
       return registryCommand(argv, context);
     case "-h":
