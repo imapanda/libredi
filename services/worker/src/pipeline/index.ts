@@ -25,3 +25,4 @@ export {
   MemoryReferences,
 } from "./memory.ts";
 export * from "./ports.ts";
+export { createDeadLetterHandler, type DeadLetterHandlerOptions } from "./stopped.ts";

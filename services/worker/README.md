@@ -216,6 +216,32 @@ outbound messages as [`@libredi/alerts`](../../packages/alerts/README.md) reads 
 `missing-acknowledgement` alerts once the delay of the environment has passed. An inbound message
 stays `delivered` once its file is written for the ERP: it waits for no acknowledgement (#499).
 
+## When a job is given up
+
+A job of the `messages` queue that the queue gives up (a `PermanentError`, the last attempt, a
+poison job, a job that is not valid) fails its message. In the transaction that sends the letter to
+`messages_dlq` and removes the job, the message moves to `failed` with the code
+`PROCESSING_STOPPED` and a sentence: `Processing stopped while running the mappings after 16
+attempt(s): TypeError: fetch failed. Once the cause is fixed, replay the message.` The letter keeps
+the full error. An error-level log line, `message processing stopped`, names the message, the job
+type, the attempts and the kind of the error (never its text, ADR 14). Jobs of `worker_events`
+(transport results) are not concerned. A message is failed only from the states its job's step
+starts from (`message.parse`: received or parsed; `message.map`: validated; `message.render`:
+mapped; `contrl.receive`: received): a stray or duplicate job of a message already further on
+leaves it as it is, with a `warn` line. A job that names no message gets an `error` line. Outcomes
+are logged by level: a dead letter at `error`, a retry or a lost lease at `warn`.
+
+The jobs of that queue are tried 16 times, 5 s apart and doubling up to 300 s: about 50 minutes,
+so that an outage of the translator, of the archive's disk or of the database needs no person.
+A mapping the ERP format cannot write (a value it requires is missing from the partner's document)
+fails the message at once with `ERP_FILE_NOT_WRITTEN`: sending it again would fail the same way.
+Also given up at once: a request the translator refuses (a 4xx but 408 and 429), and a step that
+finds its message moved on by another attempt.
+
+To send such a message again, replay it: from the console, or with
+`POST /environments/{environment}/messages/{id}/replay`, which runs with the versions of the
+message's flow.
+
 ## Tests
 
 `src/pipeline/pipeline.test.ts` runs the pipeline on pgmq in PGlite, with the in-memory stores:
