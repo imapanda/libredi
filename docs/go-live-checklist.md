@@ -36,8 +36,8 @@ Every service running and healthy, the migrations applied, the queues drained, n
 message, the alert sweeps on time, no alert that fires, a recent backup: what
 [`scripts/check-stack.sh`](operations.md#is-my-install-healthy) checks every day. Its lines are
 shown under this item, and its problems count here, except the failed or stuck messages of
-`test`, which are notes: trying files that fail is what test is for. Fix them first: the other items assume a
-healthy stack.
+`test`, which are notes: trying files that fail is what test is for. Fix them first: the other
+items assume a healthy stack.
 
 ## 2. DNS, HTTPS and published ports
 
