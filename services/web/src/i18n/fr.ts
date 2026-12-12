@@ -323,42 +323,21 @@ export const fr: Messages = {
     "Jeton «\u00A0{name}\u00A0» créé. Copiez-le maintenant\u00A0: il ne sera plus affiché.",
   "nav.alerts": "Alertes",
   "alerts.title": "Alertes",
-  "alerts.hint":
-    "Ce qui déclenche une alerte, et où elle part, dans chaque environnement. Test et production ne partagent aucune alerte.",
-  "alerts.loading": "Chargement des réglages d’alerte…",
-  "alerts.error": "Les réglages d’alerte n’ont pas pu être chargés.",
-  "alerts.settingsOf.test": "Alertes de l’environnement de test",
-  "alerts.settingsOf.production": "Alertes de l’environnement de production",
-  "alerts.when": "Quand alerter",
-  "alerts.failed": "Un message est en échec",
-  "alerts.stuck": "Un message reste bloqué à une étape pendant (minutes)",
-  "alerts.acknowledgement": "Un message livré n’a pas d’accusé de réception après (minutes)",
-  "alerts.neverHint":
-    "Laissez une durée vide pour ne jamais alerter. 10\u00A0080\u00A0minutes au plus (une semaine).",
-  "alerts.consoleUrl": "Adresse de la console, vers laquelle pointent les alertes",
-  "alerts.channels": "Où partent les alertes",
-  "alerts.noChannel": "Aucun canal pour l’instant\u00A0: les alertes ne partent nulle part.",
-  "alerts.email": "Canal e-mail {number}",
-  "alerts.webhook": "Canal webhook {number}",
-  "alerts.addresses": "Adresses, une par ligne",
-  "alerts.url": "URL du webhook",
-  "alerts.secret": "Secret de signature",
-  "alerts.secretKept": "Un secret est enregistré. Laissez le champ vide pour le garder.",
-  "alerts.secretNeeded":
-    "32\u00A0caractères au moins. Il signe chaque requête\u00A0; le destinataire le vérifie.",
-  "alerts.remove": "Retirer le canal {number}",
-  "alerts.addEmail": "Ajouter un canal e-mail",
-  "alerts.addWebhook": "Ajouter un webhook",
-  "alerts.saved": "Les réglages d’alerte sont enregistrés.",
-  "alerts.saveError": "Les réglages d’alerte n’ont pas pu être enregistrés.",
-  "alerts.test": "Envoyer une alerte de test",
-  "alerts.testHint":
-    "L’alerte de test part vers les canaux enregistrés\u00A0: enregistrez d’abord vos modifications.",
-  "alerts.testSent": "Une alerte de test est en route (canaux\u00A0: {channels}).",
-  "alerts.testError": "L’alerte de test n’a pas pu être envoyée.",
+  "alerts.where.title": "Où se règlent les alertes",
+  "alerts.where.file":
+    "Le worker envoie les alertes, par e-mail et par webhook, d’après le fichier alerts/alerts.json du dossier de configuration (./config par défaut). Il le lit à son démarrage, pour chaque environnement séparément.",
+  "alerts.where.kinds":
+    "Il alerte sur un message en échec, un message qui reste trop longtemps dans une étape, et un message livré sans accusé de réception à temps. Les certificats et clés d’hôte qui expirent bientôt sont dans les journaux des connecteurs.",
+  "alerts.where.channels":
+    "Chaque canal nomme un point d’échange sortant des connecteurs, qui porte le serveur de messagerie, ou l’adresse et le secret du webhook.",
+  "alerts.where.apply":
+    "Après une modification du fichier, redémarrez le worker\u00A0: docker compose up --detach worker.",
+  "alerts.where.notHere":
+    "Cette page ne modifie pas les alertes. La liste ci-dessus applique les seuils par défaut (échec, ou 60\u00A0minutes dans une étape\u00A0; pas de contrôle d’accusé de réception), qui peuvent différer de ceux du fichier.",
+  "alerts.where.guide": "Mettre en place les alertes (guide d’exploitation, dans un nouvel onglet)",
   "alerts.waiting.title": "Ce qui attend quelqu’un",
   "alerts.waiting.hint":
-    "Les messages en échec, bloqués trop longtemps dans une étape, ou livrés sans accusé de réception à temps, selon les réglages ci-dessous. Acquitter dit à l’équipe que vous vous en occupez ; les alertes continuent.",
+    "Les messages en échec, bloqués trop longtemps dans une étape, ou livrés sans accusé de réception à temps. Acquitter dit à l’équipe que vous vous en occupez\u00A0; les alertes continuent.",
   "alerts.waiting.loading": "Chargement de ce qui attend quelqu’un…",
   "alerts.waiting.error": "Ce qui attend quelqu’un n’a pas pu être chargé.",
   "alerts.waiting.empty": "Rien n’attend quelqu’un.",

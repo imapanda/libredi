@@ -1987,7 +1987,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "alerts"
         ],
         "summary": "Read the alert settings of an environment",
-        "description": "What alerts, and where. Webhook secrets are never returned: `secretSet` says that one is\nkept. Before anything is saved, the defaults are returned (alerts on failed messages, no\nchannel).\n",
+        "description": "What alerts, and where. Webhook secrets are never returned: `secretSet` says that one is\nkept. Before anything is saved, the defaults are returned (alerts on failed messages, no\nchannel).\n\n**The worker does not read these settings** (#548): it alerts from `alerts/alerts.json` of\nthe configuration folder (docs/operations.md, Alerts). The api keeps them in memory, lost\nwhen it restarts, and uses them only as the thresholds of the list of incidents.\n",
         "x-libredi-role": "viewer",
         "parameters": [
           {
@@ -2025,7 +2025,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "alerts"
         ],
         "summary": "Save the alert settings of an environment",
-        "description": "Replaces the settings. A webhook channel without `secret` keeps the secret of the saved\nchannel with the same URL; a new URL needs one. Settings that the alerts package refuses\n(an address that is not one, http to another machine, a secret shorter than 32\ncharacters...) are 400 with every problem.\n",
+        "description": "Replaces the settings. A webhook channel without `secret` keeps the secret of the saved\nchannel with the same URL; a new URL needs one. Settings that the alerts package refuses\n(an address that is not one, http to another machine, a secret shorter than 32\ncharacters...) are 400 with every problem.\n\n**Nothing is alerted from what is saved here** (#548): the worker reads its own file. The\nconsole no longer offers this form.\n",
         "x-libredi-role": "admin",
         "x-libredi-audit": "alert-settings.save",
         "parameters": [
@@ -2076,7 +2076,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "alerts"
         ],
         "summary": "Send a test alert",
-        "description": "Hands a test alert for every channel of the saved settings to the connectors, the only\nservice that reaches the Internet (ADR 10). It answers once they are handed over; delivery\nfollows. Without a channel, 409.\n",
+        "description": "Records a test alert for every channel of the saved settings. Without a channel, 409.\n\n**Nothing is sent** (#548): the api keeps test alerts in memory and hands nothing to the\nconnectors. The alerts the worker sends from its file are checked in its logs and in\n`worker.alert_sends` (docs/operations.md, Alerts).\n",
         "x-libredi-role": "admin",
         "x-libredi-audit": "alert-settings.test",
         "parameters": [

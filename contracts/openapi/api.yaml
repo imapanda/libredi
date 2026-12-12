@@ -1381,6 +1381,10 @@ paths:
         What alerts, and where. Webhook secrets are never returned: `secretSet` says that one is
         kept. Before anything is saved, the defaults are returned (alerts on failed messages, no
         channel).
+
+        **The worker does not read these settings** (#548): it alerts from `alerts/alerts.json` of
+        the configuration folder (docs/operations.md, Alerts). The api keeps them in memory, lost
+        when it restarts, and uses them only as the thresholds of the list of incidents.
       x-libredi-role: viewer
       parameters:
         - name: environment
@@ -1407,6 +1411,9 @@ paths:
         channel with the same URL; a new URL needs one. Settings that the alerts package refuses
         (an address that is not one, http to another machine, a secret shorter than 32
         characters...) are 400 with every problem.
+
+        **Nothing is alerted from what is saved here** (#548): the worker reads its own file. The
+        console no longer offers this form.
       x-libredi-role: admin
       x-libredi-audit: alert-settings.save
       parameters:
@@ -1437,9 +1444,11 @@ paths:
       tags: [alerts]
       summary: Send a test alert
       description: |
-        Hands a test alert for every channel of the saved settings to the connectors, the only
-        service that reaches the Internet (ADR 10). It answers once they are handed over; delivery
-        follows. Without a channel, 409.
+        Records a test alert for every channel of the saved settings. Without a channel, 409.
+
+        **Nothing is sent** (#548): the api keeps test alerts in memory and hands nothing to the
+        connectors. The alerts the worker sends from its file are checked in its logs and in
+        `worker.alert_sends` (docs/operations.md, Alerts).
       x-libredi-role: admin
       x-libredi-audit: alert-settings.test
       parameters:
