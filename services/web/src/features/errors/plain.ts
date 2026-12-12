@@ -28,6 +28,10 @@ const WORKER_TITLES: Record<Language, Readonly<Record<string, string>>> = {
     EDIFACT_NOT_WRITTEN: "The EDIFACT file cannot be written",
     DOCUMENT_NOT_EDIFACT: "The mapping gives what cannot be an EDIFACT message",
     INVALID: "The file is not valid",
+    FLOW_NOT_CONFIGURED: "No flow is set up for this message",
+    SENDER_NOT_PARTNER: "The sender of the file is not the partner it came from",
+    CONTRL_NO_PARTNER: "An acknowledgement (CONTRL) that came from no partner",
+    CONTRL_SENDER_NOT_PARTNER: "The sender of the acknowledgement (CONTRL) is not its partner",
   },
   fr: {
     PROCESSING_STOPPED: "Traitement arrêté : le worker a abandonné après ses nouvelles tentatives",
@@ -42,6 +46,11 @@ const WORKER_TITLES: Record<Language, Readonly<Record<string, string>>> = {
     EDIFACT_NOT_WRITTEN: "Le fichier EDIFACT ne peut pas être écrit",
     DOCUMENT_NOT_EDIFACT: "Le mapping donne ce qui ne peut pas être un message EDIFACT",
     INVALID: "Le fichier n’est pas valide",
+    FLOW_NOT_CONFIGURED: "Aucun flux n’est configuré pour ce message",
+    SENDER_NOT_PARTNER: "L’expéditeur du fichier n’est pas le partenaire d’où il vient",
+    CONTRL_NO_PARTNER: "Un accusé de réception (CONTRL) venu d’aucun partenaire",
+    CONTRL_SENDER_NOT_PARTNER:
+      "L’expéditeur de l’accusé de réception (CONTRL) n’est pas son partenaire",
   },
 };
 

@@ -1,6 +1,22 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { ISSUE_CATALOGUE } from "@libredi/edifact";
 import { describe, expect, it } from "vitest";
 import { plainError, WORKER_CODES, WORKER_TITLES_FOR_TESTS } from "./plain.ts";
+
+// Under jsdom, import.meta.url is not a file URL: vitest runs from the package directory.
+const workerDir = join(process.cwd(), "../worker/src/");
+/** The codes the worker writes itself on a failed message: `code: "..."` in its sources. */
+const recorded = [
+  ...new Set(
+    readdirSync(workerDir, { recursive: true, encoding: "utf8" })
+      .filter((file) => file.endsWith(".ts") && !file.endsWith(".test.ts"))
+      .flatMap((file) => [
+        ...readFileSync(join(workerDir, file), "utf8").matchAll(/\bcode: "([A-Z][A-Z_]+)"/g),
+      ])
+      .map((match) => match[1] as string),
+  ),
+].sort();
 
 describe("why a message failed, in a few words", () => {
   it("takes the title of the catalogue for a problem of the file, in each language", () => {
@@ -25,6 +41,14 @@ describe("why a message failed, in a few words", () => {
       text: "It broke.",
       known: false,
     });
+  });
+
+  it("has plain words, in each language, for every code the worker records (#120)", () => {
+    expect(recorded).toEqual(expect.arrayContaining(["PROCESSING_STOPPED", "SENDER_NOT_PARTNER"]));
+    for (const language of ["en", "fr"] as const) {
+      const unknown = recorded.filter((code) => !plainError({ code, message: "" }, language).known);
+      expect(unknown, language).toEqual([]);
+    }
   });
 
   it("has every worker code in both languages, French with its spaces before :", () => {
