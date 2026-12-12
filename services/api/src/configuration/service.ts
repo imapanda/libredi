@@ -158,6 +158,12 @@ export class ConfigurationService {
         };
   }
 
+  /** Whether a partner is one of an environment: the intake refuses a file of another (#480). */
+  async partner(environment: string, id: string): Promise<boolean> {
+    if (!this.#environments.some((candidate) => candidate.key === environment)) return false;
+    return (await this.#repository.getPartner(environment, id)) !== undefined;
+  }
+
   /** Stops the workers that run fixtures; the app calls it when it closes. */
   async close(): Promise<void> {
     await this.#fixtures.close?.();

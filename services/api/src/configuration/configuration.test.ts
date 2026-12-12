@@ -536,6 +536,19 @@ describe("fixtures that would harm the api", () => {
     expect((await slow)[0]?.error).toMatch(/^TIMEOUT/);
     expect(new FixturesBusy().statusCode).toBe(503);
   }, 15_000);
+
+  it("keep a place for the fixtures of a promotion: runs by hand take the others only (#469)", async () => {
+    const fixtures = new PooledFixtureRunner({ timeoutMs: 300, maxPending: 2 });
+    onTestFinished(() => fixtures.close());
+    const document = runaway();
+    const input = document.fixtures[0]?.input;
+    const slow = fixtures.runInput(document, input);
+    await expect(fixtures.runInput(mappingDocument(), input)).rejects.toBeInstanceOf(FixturesBusy);
+    // The promotion still has its place.
+    const promotion = fixtures.run(mappingDocument());
+    expect((await slow).ok).toBe(false);
+    expect((await promotion)[0]?.passed).toBe(true);
+  }, 15_000);
 });
 
 describe("checkPromotion", () => {

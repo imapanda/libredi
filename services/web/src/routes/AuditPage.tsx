@@ -32,6 +32,8 @@ export const AUDIT_ACTIONS: readonly Action[] = [
   "sample.validate",
   "mcp.call",
   "message.replay",
+  "message.refused",
+  "message.post",
 ];
 const VIAS: readonly Via[] = ["console", "api", "mcp"];
 

@@ -192,3 +192,39 @@ func TestConfigValidation(t *testing.T) {
 }
 
 func fmtInt(v int64) string { return strconv.FormatInt(v, 10) }
+
+// Errors name the scheme and host of a webhook, never its path, query or user information,
+// which hold its secrets (#469).
+func TestErrorsDoNotQuoteTheSecretsOfTheURL(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	addr := srv.Listener.Addr().String()
+	srv.Close() // nothing answers there any more
+	s, err := NewSender(Config{
+		URL:    "https://" + addr + "/services/T000/B000/PATHSECRET?token=QUERYSECRET",
+		Secret: secret.Ref{Env: "HOOK_SECRET"},
+	}, env, &http.Client{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Retry = retry.Policy{MaxAttempts: 1, Initial: time.Millisecond, Max: time.Millisecond}
+	_, err = s.Send(t.Context(), "k", "text/plain", []byte("x"))
+	if err == nil {
+		t.Fatal("sent to a closed port")
+	}
+	for _, leak := range []string{"PATHSECRET", "QUERYSECRET", "/services"} {
+		if strings.Contains(err.Error(), leak) {
+			t.Errorf("the error quotes %q: %v", leak, err)
+		}
+	}
+	if !strings.Contains(err.Error(), "https://"+addr) {
+		t.Errorf("the error does not say which host: %v", err)
+	}
+	bad := Config{URL: "ftp://user:PASSWORD@x/y?token=QUERYSECRET", Secret: secret.Ref{Env: "HOOK_SECRET"}}.Validate()
+	if bad == nil || strings.Contains(bad.Error(), "PASSWORD") || strings.Contains(bad.Error(), "QUERYSECRET") {
+		t.Errorf("validation error: %v", bad)
+	}
+	broken := Config{URL: "https://x/%zz?token=QUERYSECRET", Secret: secret.Ref{Env: "HOOK_SECRET"}}.Validate()
+	if broken == nil || strings.Contains(broken.Error(), "QUERYSECRET") {
+		t.Errorf("parse error: %v", broken)
+	}
+}

@@ -221,6 +221,11 @@ export interface EndpointDirectory {
    * (`maxFileBytes`, #398). Undefined when it does not exist in that environment.
    */
   endpoint(environment: string, idOrName: string): Promise<KnownEndpoint | undefined>;
+  /**
+   * Whether a partner of that id is one of the environment (#480). A directory without it checks
+   * no partner: the configuration has it, so the api does.
+   */
+  partner?(environment: string, id: string): Promise<boolean>;
 }
 
 /** An endpoint as the intake needs it. */

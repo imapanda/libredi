@@ -208,6 +208,9 @@ A CIDR or an address opens that network whatever name leads to it; a host name i
 whatever it resolves to, so name only hosts whose DNS you control. An invalid entry stops
 the start-up like any other configuration error.
 
+An error of a webhook delivery names its scheme and host, never its path, query or user
+information, where a receiver's secret often is: the endpoint's name says which one it is.
+
 ## Results
 
 When a delivery job ends, delivered or given up on, the service sends a

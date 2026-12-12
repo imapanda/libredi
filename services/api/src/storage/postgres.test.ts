@@ -4,6 +4,13 @@ import { freshDatabase, TEST_DATABASE_URL, type TestDatabase } from "@libredi/db
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { describeTokenRepository } from "../auth/repository.test.ts";
+import { IntakeService } from "../messages/intake.ts";
+import {
+  DEFAULT_PARTNER_LIMITS,
+  PartnerBusy,
+  PartnerLimitReached,
+} from "../messages/partner-limits.ts";
+import { MemoryIntakeArchive } from "../messages/ports.ts";
 import {
   ContentTaken,
   IdempotencyKeyTaken,
@@ -589,6 +596,15 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
       }
       expect((await endpoints.endpoint("test", "partner-drop"))?.maxFileBytes).toBeUndefined();
     });
+
+    it("says whether a partner is one of an environment (#480)", async () => {
+      const endpoints = new PgEndpointDirectory(api);
+      expect(await endpoints.partner("test", partner)).toBe(true);
+      expect(await endpoints.partner("production", partner)).toBe(false);
+      expect(await endpoints.partner("test", "9999999")).toBe(false);
+      expect(await endpoints.partner("test", "p1")).toBe(false);
+      expect(await endpoints.partner("test", "99999999999999999999")).toBe(false);
+    });
   });
 
   describe("PgIntakeUnitOfWork", () => {
@@ -646,6 +662,71 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
       });
       expect((await new PgMessageRepository(api).findById(copy.id))?.duplicateOf).toBe(original.id);
     });
+
+    it("lets one file in when files of one partner take its last place at once (#480)", async () => {
+      // A pool of its own: each intake holds a connection in its unit of work while it waits.
+      const pool = new pg.Pool({
+        connectionString: database.url,
+        max: 8,
+        options: "-c role=libredi_api",
+      });
+      try {
+        const busy = String(
+          (
+            await owner.query(
+              "INSERT INTO api.partners (environment_id, name) SELECT id, 'Busy Retail' FROM api.environments WHERE key = 'test' RETURNING id",
+            )
+          ).rows[0].id,
+        );
+        const intake = new IntakeService({
+          archive: new MemoryIntakeArchive(),
+          messages: new PgMessageRepository(pool),
+          duplicates: new PgDuplicateCheck(pool),
+          queue: new PgProcessingQueue(pool),
+          unitOfWork: new PgIntakeUnitOfWork(pool),
+          partnerLimits: { ...DEFAULT_PARTNER_LIMITS, filesPerMinute: 1 },
+        });
+        // All of them pass the early check, which reads no file yet; the lock lets one record.
+        const outcomes = await Promise.allSettled(
+          Array.from({ length: 4 }, (_, n) =>
+            intake.receive({
+              environment: "test",
+              partnerId: busy,
+              bytes: new TextEncoder().encode(`UNB+BUSY${n}'`),
+            }),
+          ),
+        );
+        expect(outcomes.filter((outcome) => outcome.status === "fulfilled")).toHaveLength(1);
+        for (const outcome of outcomes) {
+          if (outcome.status === "rejected") {
+            expect(outcome.reason).toBeInstanceOf(PartnerLimitReached);
+          }
+        }
+        const recorded = await owner.query("SELECT FROM api.messages WHERE partner_id = $1", [
+          busy,
+        ]);
+        expect(recorded.rowCount).toBe(1);
+      } finally {
+        await pool.end();
+      }
+    });
+
+    it("answers PartnerBusy to a file that waited too long for its partner's lock (#480)", async () => {
+      const holder = await owner.connect();
+      try {
+        await holder.query("BEGIN");
+        await holder.query("SELECT pg_advisory_xact_lock(7230480, hashtext('test:4242'))");
+        const started = Date.now();
+        const error = await new PgIntakeUnitOfWork(api)
+          .run((ports) => ports.messages.lockPartner?.("test", "4242") ?? Promise.resolve())
+          .catch((caught: unknown) => caught);
+        expect(error).toBeInstanceOf(PartnerBusy);
+        expect(Date.now() - started).toBeGreaterThanOrEqual(4_000);
+      } finally {
+        await holder.query("ROLLBACK");
+        holder.release();
+      }
+    }, 15_000);
   });
 
   describe("revoking the last admin token", () => {

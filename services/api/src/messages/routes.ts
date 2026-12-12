@@ -1,3 +1,4 @@
+import { BlockList, isIP } from "node:net";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { type AuditLog, audit } from "../audit/log.ts";
@@ -6,9 +7,18 @@ import { sendProblem } from "../problem.ts";
 import { ArchivedFile, Message, MessageHistory, MessageList, MessageReplay } from "../schemas.ts";
 import { traceparentOf } from "../tracing.ts";
 import type { ZodTypeProvider } from "../zod.ts";
-import type { IntakeService, ReplayPolicy } from "./intake.ts";
-import { PartnerLimitReached } from "./partner-limits.ts";
+import type { IntakeResult, IntakeService, ReplayPolicy } from "./intake.ts";
+import { PartnerBusy, PartnerLimitReached } from "./partner-limits.ts";
 import { type MessageHistory as History, ReplayRefused, type StoredMessage } from "./repository.ts";
+
+/** The id of a message: a UUID. Another id names none, and is answered without a query (#469). */
+const MESSAGE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** Files one token may send to `POST /messages` in a minute (#469). */
+export const UPLOADS_PER_MINUTE = 60;
+
+/** Files one replica receives through `POST /messages` at once: each may be 50 MiB, read whole. */
+export const CONCURRENT_UPLOADS = 4;
 
 /** Largest file the intake accepts. EDI files are small; a larger file is most likely an error. */
 export const INTAKE_LIMIT_BYTES = 50 * 1024 * 1024;
@@ -56,7 +66,8 @@ const attachment = (name: string) => `attachment; filename*=UTF-8''${encodeURICo
 
 const IntakeQuery = z.strictObject({
   environment: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/),
-  partnerId: z.string().min(1).max(64).optional(),
+  // A file sent to the api is a partner's (#480): which one is said, and checked.
+  partnerId: z.string().min(1).max(64),
   fileName: z.string().min(1).max(1024).optional(),
 });
 
@@ -73,7 +84,8 @@ const ListQuery = z.strictObject({
     .string()
     .regex(/^(?:[1-9][0-9]?|100)$/)
     .optional(),
-  cursor: z.string().min(1).max(64).optional(),
+  // The id of the last message of the previous page (#469: anything else is 400, not a 500).
+  cursor: z.string().regex(MESSAGE_ID).optional(),
 });
 
 const IntakeHeaders = z.looseObject({
@@ -82,6 +94,30 @@ const IntakeHeaders = z.looseObject({
     .regex(/^[A-Za-z0-9._:-]{1,255}$/)
     .optional(),
 });
+
+/** The private networks and this host, where the services of the deployment are. */
+const PRIVATE = new BlockList();
+for (const [network, prefix] of [
+  ["10.0.0.0", 8],
+  ["127.0.0.0", 8],
+  ["172.16.0.0", 12],
+  ["192.168.0.0", 16],
+] as const) {
+  PRIVATE.addSubnet(network, prefix, "ipv4");
+}
+PRIVATE.addAddress("::1", "ipv6");
+PRIVATE.addSubnet("fc00::", 7, "ipv6");
+
+/**
+ * Whether a request comes from a service of the deployment: straight from the private network,
+ * not through the reverse proxy, which always says the client's address (X-Forwarded-For).
+ */
+export function fromInside(request: FastifyRequest): boolean {
+  if (request.headers["x-forwarded-for"] !== undefined) return false;
+  const peer = (request.socket.remoteAddress ?? "").replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/, "");
+  const kind = isIP(peer);
+  return kind !== 0 && PRIVATE.check(peer, kind === 4 ? "ipv4" : "ipv6");
+}
 
 /** How often one partner's refusals for one reason are noted in the log and the audit log. */
 const NOTE_EVERY_MS = 60_000;
@@ -104,6 +140,10 @@ async function limited<T>(
   try {
     return await work();
   } catch (error) {
+    if (error instanceof PartnerBusy) {
+      reply.header("retry-after", String(error.retryAfterSeconds));
+      return sendProblem(request, reply, 503, { detail: error.message });
+    }
     if (!(error instanceof PartnerLimitReached)) throw error;
     const key = JSON.stringify([environment, error.partnerId, error.code]);
     const now = Date.now();
@@ -149,6 +189,38 @@ export function registerMessageRoutes(
 ): void {
   // When each partner's refusals for each reason were last noted (#398).
   const noted = new Map<string, number>();
+  // POST /messages: files of a token in a minute, and the uploads this replica is receiving.
+  const perToken = app.createRateLimit({
+    max: UPLOADS_PER_MINUTE,
+    timeWindow: 60_000,
+    keyGenerator: (request) => `uploads:${request.token?.id ?? ""}`,
+  });
+  const uploading = new Set<FastifyRequest>();
+  /**
+   * Who may say which partner a file comes from (#480). A partner's files come through its
+   * endpoints, which name it; a token that names the partner itself sends a file as that partner,
+   * counted against what it may send and checked against its identifiers. In a test environment an
+   * operator may, to try flows; in production only an administrator, and every such file is in the
+   * audit log (`message.post`). The reason when the caller may not, else undefined.
+   */
+  const mayNamePartner = (request: FastifyRequest, environment: string): string | undefined =>
+    replayPolicy.isProduction(environment) && !roleAllows(request.token?.role ?? "viewer", "admin")
+      ? "In production, only an administrator may send a file as a partner: a partner's files come through its endpoints."
+      : undefined;
+  const posted = async (request: FastifyRequest, result: IntakeResult, partnerId: string) => {
+    if (log === undefined || result.replayed) return;
+    await audit(log, request, {
+      action: "message.post",
+      environment: result.message.environment,
+      targetType: "message",
+      targetId: result.message.id,
+      details: {
+        partnerId,
+        size: result.message.size,
+        duplicate: result.message.state === "duplicate",
+      },
+    });
+  };
   // Its own scope: the body of an intake is the file, whatever its content type, read as bytes.
   // Loaded with the application (app.ready or the first request), like any Fastify plugin.
   void app.register((scope, _options, done) => {
@@ -170,6 +242,37 @@ export function registerMessageRoutes(
           headers: IntakeHeaders,
           response: { 200: Message, 201: Message },
         },
+        // Before the body is read: a caller who may not send as a partner sends nothing.
+        onRequest: async (request, reply) => {
+          const { environment } = request.query as { environment?: unknown };
+          if (typeof environment === "string") {
+            const refused = mayNamePartner(request, environment);
+            if (refused !== undefined) return sendProblem(request, reply, 403, { detail: refused });
+          }
+          // Whatever the query, which is checked once the body is read: a file is up to 50 MiB,
+          // read whole, so uploads have a rate of their own per token, and a replica takes a few
+          // at once (#469).
+          const limited = await perToken(request);
+          if (!limited.isAllowed && limited.isExceeded) {
+            reply.header("retry-after", String(limited.ttlInSeconds));
+            return sendProblem(request, reply, 429, {
+              detail: `A token may send ${UPLOADS_PER_MINUTE} files a minute to the api. Retry in ${limited.ttlInSeconds} seconds.`,
+            });
+          }
+          if (uploading.size >= CONCURRENT_UPLOADS) {
+            reply.header("retry-after", "5");
+            return sendProblem(request, reply, 503, {
+              detail: `This replica receives ${CONCURRENT_UPLOADS} files at once already. Retry in 5 seconds.`,
+            });
+          }
+          uploading.add(request);
+        },
+        onResponse: async (request) => {
+          uploading.delete(request);
+        },
+        onRequestAbort: async (request) => {
+          uploading.delete(request);
+        },
       },
       async (request, reply) => {
         const bytes = request.body;
@@ -189,6 +292,7 @@ export function registerMessageRoutes(
           }),
         );
         if (!("message" in result)) return result;
+        await posted(request, result, request.query.partnerId);
         request.log.info(
           {
             messageId: result.message.id,
@@ -212,7 +316,21 @@ export function registerMessageRoutes(
       schema: { body: ArchivedFile, response: { 200: Message, 201: Message } },
     },
     async (request, reply) => {
+      // The route of the services that write to the archive, on the private network: a file
+      // named by an endpoint is attributed to its partner, which only they may do (#480).
+      if (!fromInside(request)) {
+        return sendProblem(request, reply, 403, {
+          detail:
+            "This route is for the services of the deployment, on its private network: send a file with POST /messages.",
+        });
+      }
       const file = request.body;
+      // Without an endpoint, the caller says which partner the file comes from.
+      const asPartner = file.endpointId === undefined ? file.partnerId : undefined;
+      if (asPartner !== undefined) {
+        const refused = mayNamePartner(request, file.environment);
+        if (refused !== undefined) return sendProblem(request, reply, 403, { detail: refused });
+      }
       const result = await limited(request, reply, file.environment, log, noted, () =>
         intake.receiveArchived({
           environment: file.environment,
@@ -227,6 +345,7 @@ export function registerMessageRoutes(
         }),
       );
       if (!("message" in result)) return result;
+      if (asPartner !== undefined) await posted(request, result, asPartner);
       request.log.info(
         { messageId: result.message.id, state: result.message.state, replayed: result.replayed },
         "archived message recorded",
@@ -268,7 +387,9 @@ export function registerMessageRoutes(
       },
     },
     async (request, reply) => {
-      const found = await intake.content(request.params.id);
+      const found = MESSAGE_ID.test(request.params.id)
+        ? await intake.content(request.params.id)
+        : undefined;
       // A message of an environment the token does not have is not there for it (#274).
       if (found === undefined || !visible(request, found.message.environment)) {
         return sendProblem(request, reply, 404, { detail: "There is no message with this id." });
@@ -348,6 +469,9 @@ export function registerMessageRoutes(
     },
     async (request, reply) => {
       const { environment, id } = request.params;
+      if (!MESSAGE_ID.test(id)) {
+        return sendProblem(request, reply, 404, { detail: "There is no message with this id." });
+      }
       // Decided for #98 on 2026-12-04: operators replay in test, admins of production there.
       const production = replayPolicy.isProduction(environment);
       const role = request.token?.role ?? "viewer";
@@ -410,8 +534,6 @@ export function registerMessageRoutes(
     },
   );
 }
-
-const MESSAGE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /** The message of an id, or undefined: an id that is not a UUID names none, without a query. */
 function found(intake: IntakeService, id: string): Promise<StoredMessage | undefined> {

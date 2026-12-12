@@ -386,6 +386,7 @@ export const en = {
   "audit.action.mcp.call": "Call through the MCP server",
   "audit.action.message.replay": "Message replayed",
   "audit.action.message.refused": "File refused: partner limit",
+  "audit.action.message.post": "File sent as a partner",
   "endpoints.column.connection": "Connection",
   "endpoints.test": "Test",
   "endpoints.testLabel": "Test the connection to “{name}”",

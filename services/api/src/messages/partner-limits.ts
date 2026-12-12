@@ -93,6 +93,16 @@ export class PartnerLimitReached extends Error {
 }
 
 /**
+ * Files of one partner wait for each other to be recorded (#480): one that waited too long is
+ * answered 503, and its sender tries again a moment later, as for any busy service.
+ */
+export class PartnerBusy extends Error {
+  override readonly name = "PartnerBusy";
+  readonly statusCode = 503;
+  readonly retryAfterSeconds = 1;
+}
+
+/**
  * What a partner sent: files (duplicates included) and bytes archived since the start of the day,
  * and files since a recent moment (the last minute), read together.
  */

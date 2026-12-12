@@ -22,8 +22,10 @@ info:
     operation needs besides (production, for a promotion and its check). An environment the token
     does not list, known to the instance or not, is refused: the rule fails closed.
     `x-libredi-environment-filter` marks an operation whose `environment` only filters what it
-    reads (the audit log, which shows a token the entries of its environments only). Tokens are
-    seen and revoked only by an admin token that has all their environments.
+    reads (the audit log, which shows a token the entries of its environments only).
+    `x-libredi-production-role` names the least role an operation needs in a production
+    environment, when it is higher (sending a file as a partner). Tokens are seen and revoked
+    only by an admin token that has all their environments.
   license:
     name: AGPL-3.0-only
     identifier: AGPL-3.0-only
@@ -1042,11 +1044,10 @@ paths:
             pattern: "^(?:[1-9][0-9]?|100)$"
         - name: cursor
           in: query
-          description: The `nextCursor` of the previous page.
+          description: The `nextCursor` of the previous page, the id of a message.
           schema:
             type: string
-            minLength: 1
-            maxLength: 64
+            pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
       responses:
         "200":
           description: A page of messages.
@@ -1068,7 +1069,13 @@ paths:
           the first time, with 200, and records nothing. The same key with other bytes is 409.
         - A file already received as an original (same environment, partner and bytes) is
           recorded too, in state `duplicate` with `duplicateOf` set, and is not processed.
+        - The file is the partner's `partnerId`, which must be one of the environment (422
+          otherwise): it counts against what that partner may send (413, 429), and the worker
+          checks it against the partner's identifiers. In a production environment, only an
+          administrator may send a file as a partner (403); a partner's files come through its
+          endpoints. Each file sent so is in the audit log (`message.post`).
       x-libredi-role: operator
+      x-libredi-production-role: admin
       parameters:
         - name: environment
           in: query
@@ -1079,7 +1086,8 @@ paths:
             pattern: "^[a-z][a-z0-9-]{0,31}$"
         - name: partnerId
           in: query
-          description: The partner, when the caller knows it; otherwise found later from the interchange.
+          required: true
+          description: The partner the file comes from, one of the environment.
           schema:
             type: string
             minLength: 1
@@ -1129,9 +1137,19 @@ paths:
         gateway), so that the bytes do not travel twice (ADR 10). The api checks that the archive
         holds the object with this size (422 otherwise), then records the message exactly as
         `POST /messages` does: duplicates, idempotency, state `received`. A file of a partner over
-        what that partner may send is refused: 413 for its size, 429 with `Retry-After` for a
-        rate or a daily quota (#398).
+        what that partner may send is refused, before the archive is read: 413 for its size, 429
+        with `Retry-After` for a rate or a daily quota (#398).
+
+        The route of the services of the deployment, which call the api on its private network:
+        a request through the reverse proxy (`X-Forwarded-For`) or from outside the private
+        networks is 403. The request names the endpoint the file came through, or its partner
+        (422 without either). Without an endpoint, the caller sends the file as that partner,
+        under the rules of `POST /messages`: a partner of the environment, an administrator in
+        production (403), and an entry `message.post` in the audit log. A `receivedAt` still to
+        come is recorded as the time the api received the file. Files of one partner that wait
+        more than 5 seconds for each other get 503 with `Retry-After`.
       x-libredi-role: operator
+      x-libredi-production-role: admin
       requestBody:
         required: true
         content:
@@ -2342,7 +2360,8 @@ components:
           description: |
             The endpoint the file came through. It gives the direction: an endpoint of a partner
             receives inbound messages, one of the ERP (no partner) outbound ones; without it, the
-            message is inbound. An endpoint the environment does not have is 422.
+            message is inbound, of the partner `partnerId`. An endpoint the environment does not
+            have is 422.
         partnerId:
           type: string
           minLength: 1
@@ -2350,7 +2369,8 @@ components:
           description: |
             Through an endpoint of a partner, the partner is that endpoint's: another one is 422.
             Through an endpoint of the ERP, the partner the outbound file is for, when the caller
-            knows it (otherwise the worker finds it from the file and its flow).
+            knows it (otherwise the worker finds it from the file and its flow). Without an
+            endpoint, the partner the file comes from. It must be one of the environment (422).
         remoteName:
           type: string
           minLength: 1
@@ -2596,7 +2616,7 @@ components:
           minimum: 0
     AuditAction:
       type: string
-      enum: [token.create, token.revoke, partner.create, partner.update, endpoint.create, endpoint.update, endpoint.test, endpoint-secret.set, endpoint-secret.delete, mapping.create, mapping.run, mapping-version.create, flow.create, flow.update, flow.promote, alert-settings.save, alert-settings.test, sample.validate, mcp.call, message.replay, message.refused]
+      enum: [token.create, token.revoke, partner.create, partner.update, endpoint.create, endpoint.update, endpoint.test, endpoint-secret.set, endpoint-secret.delete, mapping.create, mapping.run, mapping-version.create, flow.create, flow.update, flow.promote, alert-settings.save, alert-settings.test, sample.validate, mcp.call, message.replay, message.refused, message.post]
     AuditVia:
       type: string
       enum: [api, console, mcp]

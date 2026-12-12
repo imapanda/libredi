@@ -145,6 +145,13 @@ export interface MessageRepository {
     day: Date,
     recent: Date,
   ): Promise<PartnerUsage>;
+  /**
+   * In a unit of work: waits until no other unit holds the partner, and holds it until this one
+   * ends, so that reading its usage and recording a file are one step (#480). On PostgreSQL, an
+   * advisory lock of the transaction. The repository in memory, for one process and the tests,
+   * takes none.
+   */
+  lockPartner?(environment: string, partnerId: string): Promise<void>;
 }
 
 /** A problem the worker found in the file, where it is (`api.messages.error`, issues). */

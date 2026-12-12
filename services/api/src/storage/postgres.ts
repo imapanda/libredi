@@ -5,7 +5,11 @@ import pg from "pg";
 import type { StoredToken, TokenRepository } from "../auth/repository.ts";
 import type { ConfigurationRepository } from "../configuration/repository.ts";
 import type { EndpointSecretRepository } from "../configuration/secrets.ts";
-import { endpointMaxFileBytes, type PartnerUsage } from "../messages/partner-limits.ts";
+import {
+  endpointMaxFileBytes,
+  PartnerBusy,
+  type PartnerUsage,
+} from "../messages/partner-limits.ts";
 import type {
   DuplicateCheck,
   DuplicateIntake,
@@ -103,6 +107,9 @@ const containing = (text: string) =>
  * a unit of work (PgIntakeUnitOfWork), inside its transaction.
  */
 type Db = pg.Pool | pg.PoolClient;
+
+/** Longest a file waits for the other files of its partner to be recorded (#480). */
+export const PARTNER_LOCK_TIMEOUT = "5s";
 
 /** Whether an id can be one of a bigint column: digits, at most 2^63 - 1. */
 const isRowId = (id: string) =>
@@ -365,10 +372,28 @@ export class PgMessageRepository implements MessageRepository {
   }
 
   /**
-   * Reads what the worker recorded of a message (#122): api.transitions, the error of
-   * api.messages, api.documents (migration 0015), api.outputs and their files, and the messages
-   * that replay it. Five small queries on the indexes of message_id, none of them a scan.
+   * An advisory lock of the transaction on the partner of an environment: the intake's unit of
+   * work takes it before it reads the partner's usage and records a file, and keeps it until it
+   * commits (#480). The first key names the lock's purpose, the second the partner. A unit waits
+   * PARTNER_LOCK_TIMEOUT at most, holding its connection: past it, PartnerBusy (503), so that a
+   * burst of one partner's files cannot hold every connection of the pool.
    */
+  async lockPartner(environment: string, partnerId: string): Promise<void> {
+    await this.#pool.query(`SET LOCAL lock_timeout = '${PARTNER_LOCK_TIMEOUT}'`);
+    try {
+      await this.#pool.query("SELECT pg_advisory_xact_lock(7230480, hashtext($1 || ':' || $2))", [
+        environment,
+        partnerId,
+      ]);
+    } catch (error) {
+      if ((error as { code?: unknown }).code === "55P03") {
+        throw new PartnerBusy("Other files of the partner are being recorded. Retry in a moment.");
+      }
+      throw error;
+    }
+    await this.#pool.query("SET LOCAL lock_timeout = DEFAULT");
+  }
+
   async partnerUsage(
     environment: string,
     partnerId: string,
@@ -398,6 +423,11 @@ export class PgMessageRepository implements MessageRepository {
     };
   }
 
+  /**
+   * Reads what the worker recorded of a message (#122): api.transitions, the error of
+   * api.messages, api.documents (migration 0015), api.outputs and their files, and the messages
+   * that replay it. Five small queries on the indexes of message_id, none of them a scan.
+   */
   async history(id: string): Promise<MessageHistory | undefined> {
     const [message] = (
       await this.#pool.query<{ error: unknown }>("SELECT error FROM api.messages WHERE id = $1", [
@@ -652,6 +682,16 @@ export class PgEndpointDirectory implements EndpointDirectory {
           partnerId: row.partner_id,
           maxFileBytes: endpointMaxFileBytes(row.settings ?? {}),
         };
+  }
+
+  async partner(environment: string, id: string): Promise<boolean> {
+    if (!isRowId(id)) return false;
+    const { rowCount } = await this.#pool.query(
+      `SELECT FROM api.partners p JOIN api.environments e ON e.id = p.environment_id
+        WHERE e.key = $1 AND p.id = $2::bigint`,
+      [environment, id],
+    );
+    return (rowCount ?? 0) > 0;
   }
 }
 

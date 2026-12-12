@@ -399,6 +399,7 @@ export const fr: Messages = {
   "audit.action.mcp.call": "Appel par le serveur MCP",
   "audit.action.message.replay": "Message rejoué",
   "audit.action.message.refused": "Fichier refusé : limite du partenaire",
+  "audit.action.message.post": "Fichier envoyé au nom d'un partenaire",
   "endpoints.column.connection": "Connexion",
   "endpoints.test": "Tester",
   "endpoints.testLabel": "Tester la connexion à «\u00A0{name}\u00A0»",

@@ -125,15 +125,17 @@ are lost when the api restarts, and the bootstrap token of `.env` is registered 
 its own tokens: run one api replica until then. The schema already has the column:
 `api.tokens.environments` (migration 0010, #411), never empty, `test` by default, both for the
 bootstrap token and the tokens created before it.
-`POST /api/messages?environment=test` (operator role) receives a file: the body is the file as
-is, whatever its content type, up to 50 MiB. The api archives the bytes, records the message,
-then answers 201; a retry with the same `Idempotency-Key` answers 200 with the same message, and
+`POST /api/messages?environment=test&partnerId=<id>` (operator role) receives a file of that
+partner: the body is the file as is, whatever its content type, up to 50 MiB, 60 files a minute
+per token and 4 at once per replica (429 and 503 with `Retry-After` beyond). The api archives
+the bytes, records the message, then answers 201; a retry with the same `Idempotency-Key` answers
+200 with the same message, and
 a file received again is recorded as a `duplicate` of the original. A connector that has written
 the file to the archive itself posts a reference instead (`POST /api/messages/archived`, JSON with
 `archiveSha256`, `size`, `receivedAt`, `idempotencyKey`): the api checks the archive holds it, then
 records it the same way. Its `endpointId` gives the direction: a file from an endpoint of a partner
 is inbound, from an endpoint of the ERP (no partner) outbound, such as a shipping CSV that becomes a
-DESADV; without an endpoint, inbound. Archive, duplicate keys and
+DESADV; without an endpoint, inbound, of the partner it names. Archive, duplicate keys and
 records are in memory until `@libredi/archive`, `@libredi/duplicates` and the M3 schema plug in.
 Configuration (`/environments/{environment}/partners`, `/environments/{environment}/endpoints`,
 `/mappings` and their versions, `/environments/{environment}/flows`) is read by any token and
@@ -163,7 +165,8 @@ the folder `LIBREDI_REGISTRY_DIR` with the partner overrides named from `LIBREDI
 (both optional, checked at start-up), in a worker thread limited to 5 seconds and 384 MiB per
 sample, 10 samples a minute per token. `POST /environments/test/mappings/{id}/versions/{version}/run`
 runs a mapping version on an input in the workers of the mapping pool (with `TRANSLATOR_URL` set, the
-translator does not run single inputs yet, and this route answers 503). Both refuse production
+translator does not run single inputs yet, and this route answers 503), 10 runs a minute per token,
+and leaves one place of the pool to the fixtures of a promotion (503 beyond). Both refuse production
 (409), store nothing, and leave the outcome, not the content, in the audit log.
 `POST /environments/{environment}/endpoints/{id}/test` (operator role) tests the connection to an
 endpoint: the api asks the connectors (`contracts/openapi/connectors.yaml`) and answers their
@@ -178,6 +181,27 @@ only, in memory until the M3 schema has a table.
 The `mcp` service is the remote MCP server: read-only tools over the api, behind an API token
 ([Remote MCP server](mcp-remote.md)). The other services are stubs that answer `GET /healthz`
 only. Business logic comes with the milestones of the [roadmap](roadmap.md).
+
+### Who may send a file as a partner
+
+A partner's files come through its endpoints, which name it. A token that names the partner itself
+(`partnerId` of `POST /messages`, or of `POST /messages/archived` without `endpointId`) sends a file
+as that partner: it counts against what the partner may send, and the worker checks its sender
+against the partner's identifiers. So (#480):
+
+- the partner must be one of the environment (422), and a file names one: `POST /messages` without
+  `partnerId` is 400, and `POST /messages/archived` without an endpoint or a partner is 422;
+- in a test environment, an operator may, to try flows; in production, only an administrator
+  (403 otherwise, before the file is read), as the contract says with
+  `x-libredi-production-role`;
+- each file sent so is in the audit log, action `message.post`, with the token, the partner, the
+  size and whether it was a duplicate. The entry is written once the file is recorded; one that
+  cannot be written is in the api's log;
+- `POST /messages/archived`, where an endpoint names the partner, is the route of the services of
+  the deployment (the connectors, the SFTP gateway's hook): they call the api on the private
+  network. The api refuses it through the reverse proxy, which always says the client's address
+  (`X-Forwarded-For`), and from outside the private networks (403). A `receivedAt` still to come is
+  recorded as the time the api received the file.
 
 ## Commands
 

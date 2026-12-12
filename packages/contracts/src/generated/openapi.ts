@@ -12,7 +12,7 @@ export const openapi: { readonly [key: string]: unknown } = {
     "title": "Libredi API",
     "version": "0.0.0",
     "summary": "REST API of the Libredi EDI gateway.",
-    "description": "Routes are added here first, then implemented in services/api (contract first): a test of the\napi service fails when its routes and this document disagree.\n\nEvery response carries an `X-Request-Id` header (it is not declared on each response, so that\ngenerated clients stay free of a header-binding runtime). A client may send its own (1 to 128 letters,\ndigits, `.`, `_`, `:` or `-`), otherwise the service generates one. A W3C `traceparent` header\nis honoured and propagated to the calls the service makes. Errors are problem details\n(RFC 9457) with the `application/problem+json` media type.\n\nAuthentication: every operation needs an API token, sent as `Authorization: Bearer <token>`,\nunless it declares `security: []`. `x-libredi-role` names the least role allowed to call it;\nroles are ordered viewer < operator < admin. A missing, unknown, expired or revoked token gets\n401; a token whose role is too low gets 403. A token also has environments (`test`,\n`production` or both): an operation on an environment, named in its path, its query or its\nbody, gets 403 from a token without it, and `x-libredi-environments` names environments an\noperation needs besides (production, for a promotion and its check). An environment the token\ndoes not list, known to the instance or not, is refused: the rule fails closed.\n`x-libredi-environment-filter` marks an operation whose `environment` only filters what it\nreads (the audit log, which shows a token the entries of its environments only). Tokens are\nseen and revoked only by an admin token that has all their environments.\n",
+    "description": "Routes are added here first, then implemented in services/api (contract first): a test of the\napi service fails when its routes and this document disagree.\n\nEvery response carries an `X-Request-Id` header (it is not declared on each response, so that\ngenerated clients stay free of a header-binding runtime). A client may send its own (1 to 128 letters,\ndigits, `.`, `_`, `:` or `-`), otherwise the service generates one. A W3C `traceparent` header\nis honoured and propagated to the calls the service makes. Errors are problem details\n(RFC 9457) with the `application/problem+json` media type.\n\nAuthentication: every operation needs an API token, sent as `Authorization: Bearer <token>`,\nunless it declares `security: []`. `x-libredi-role` names the least role allowed to call it;\nroles are ordered viewer < operator < admin. A missing, unknown, expired or revoked token gets\n401; a token whose role is too low gets 403. A token also has environments (`test`,\n`production` or both): an operation on an environment, named in its path, its query or its\nbody, gets 403 from a token without it, and `x-libredi-environments` names environments an\noperation needs besides (production, for a promotion and its check). An environment the token\ndoes not list, known to the instance or not, is refused: the rule fails closed.\n`x-libredi-environment-filter` marks an operation whose `environment` only filters what it\nreads (the audit log, which shows a token the entries of its environments only).\n`x-libredi-production-role` names the least role an operation needs in a production\nenvironment, when it is higher (sending a file as a partner). Tokens are seen and revoked\nonly by an admin token that has all their environments.\n",
     "license": {
       "name": "AGPL-3.0-only",
       "identifier": "AGPL-3.0-only"
@@ -1515,11 +1515,10 @@ export const openapi: { readonly [key: string]: unknown } = {
           {
             "name": "cursor",
             "in": "query",
-            "description": "The `nextCursor` of the previous page.",
+            "description": "The `nextCursor` of the previous page, the id of a message.",
             "schema": {
               "type": "string",
-              "minLength": 1,
-              "maxLength": 64
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
             }
           }
         ],
@@ -1545,8 +1544,9 @@ export const openapi: { readonly [key: string]: unknown } = {
           "messages"
         ],
         "summary": "Receive a file",
-        "description": "Archives the bytes, then records the message, then answers: once the answer is sent, the\nfile is safe (archive first). The body is the file as received, of any content type.\n\n- A retry with the same `Idempotency-Key` (same environment) returns the message recorded\n  the first time, with 200, and records nothing. The same key with other bytes is 409.\n- A file already received as an original (same environment, partner and bytes) is\n  recorded too, in state `duplicate` with `duplicateOf` set, and is not processed.\n",
+        "description": "Archives the bytes, then records the message, then answers: once the answer is sent, the\nfile is safe (archive first). The body is the file as received, of any content type.\n\n- A retry with the same `Idempotency-Key` (same environment) returns the message recorded\n  the first time, with 200, and records nothing. The same key with other bytes is 409.\n- A file already received as an original (same environment, partner and bytes) is\n  recorded too, in state `duplicate` with `duplicateOf` set, and is not processed.\n- The file is the partner's `partnerId`, which must be one of the environment (422\n  otherwise): it counts against what that partner may send (413, 429), and the worker\n  checks it against the partner's identifiers. In a production environment, only an\n  administrator may send a file as a partner (403); a partner's files come through its\n  endpoints. Each file sent so is in the audit log (`message.post`).\n",
         "x-libredi-role": "operator",
+        "x-libredi-production-role": "admin",
         "parameters": [
           {
             "name": "environment",
@@ -1561,7 +1561,8 @@ export const openapi: { readonly [key: string]: unknown } = {
           {
             "name": "partnerId",
             "in": "query",
-            "description": "The partner, when the caller knows it; otherwise found later from the interchange.",
+            "required": true,
+            "description": "The partner the file comes from, one of the environment.",
             "schema": {
               "type": "string",
               "minLength": 1,
@@ -1633,8 +1634,9 @@ export const openapi: { readonly [key: string]: unknown } = {
           "messages"
         ],
         "summary": "Record a file already in the archive",
-        "description": "For services that write the file to the shared archive themselves (connectors, the SFTP\ngateway), so that the bytes do not travel twice (ADR 10). The api checks that the archive\nholds the object with this size (422 otherwise), then records the message exactly as\n`POST /messages` does: duplicates, idempotency, state `received`. A file of a partner over\nwhat that partner may send is refused: 413 for its size, 429 with `Retry-After` for a\nrate or a daily quota (#398).\n",
+        "description": "For services that write the file to the shared archive themselves (connectors, the SFTP\ngateway), so that the bytes do not travel twice (ADR 10). The api checks that the archive\nholds the object with this size (422 otherwise), then records the message exactly as\n`POST /messages` does: duplicates, idempotency, state `received`. A file of a partner over\nwhat that partner may send is refused, before the archive is read: 413 for its size, 429\nwith `Retry-After` for a rate or a daily quota (#398).\n\nThe route of the services of the deployment, which call the api on its private network:\na request through the reverse proxy (`X-Forwarded-For`) or from outside the private\nnetworks is 403. The request names the endpoint the file came through, or its partner\n(422 without either). Without an endpoint, the caller sends the file as that partner,\nunder the rules of `POST /messages`: a partner of the environment, an administrator in\nproduction (403), and an entry `message.post` in the audit log. A `receivedAt` still to\ncome is recorded as the time the api received the file. Files of one partner that wait\nmore than 5 seconds for each other get 503 with `Retry-After`.\n",
         "x-libredi-role": "operator",
+        "x-libredi-production-role": "admin",
         "requestBody": {
           "required": true,
           "content": {
@@ -3736,13 +3738,13 @@ export const openapi: { readonly [key: string]: unknown } = {
             "type": "string",
             "minLength": 1,
             "maxLength": 64,
-            "description": "The endpoint the file came through. It gives the direction: an endpoint of a partner\nreceives inbound messages, one of the ERP (no partner) outbound ones; without it, the\nmessage is inbound. An endpoint the environment does not have is 422.\n"
+            "description": "The endpoint the file came through. It gives the direction: an endpoint of a partner\nreceives inbound messages, one of the ERP (no partner) outbound ones; without it, the\nmessage is inbound, of the partner `partnerId`. An endpoint the environment does not\nhave is 422.\n"
           },
           "partnerId": {
             "type": "string",
             "minLength": 1,
             "maxLength": 64,
-            "description": "Through an endpoint of a partner, the partner is that endpoint's: another one is 422.\nThrough an endpoint of the ERP, the partner the outbound file is for, when the caller\nknows it (otherwise the worker finds it from the file and its flow).\n"
+            "description": "Through an endpoint of a partner, the partner is that endpoint's: another one is 422.\nThrough an endpoint of the ERP, the partner the outbound file is for, when the caller\nknows it (otherwise the worker finds it from the file and its flow). Without an\nendpoint, the partner the file comes from. It must be one of the environment (422).\n"
           },
           "remoteName": {
             "type": "string",
@@ -4174,7 +4176,8 @@ export const openapi: { readonly [key: string]: unknown } = {
           "sample.validate",
           "mcp.call",
           "message.replay",
-          "message.refused"
+          "message.refused",
+          "message.post"
         ]
       },
       "AuditVia": {

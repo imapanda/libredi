@@ -181,8 +181,31 @@ describe("the intake, for what a partner may send (#398)", () => {
         outcome: entry.outcome,
         details: entry.details,
       }));
-    return { post, record, refusals };
+    // A reference to an object the archive does not hold: what is refused before the archive is
+    // read answers its own reason, not 422.
+    const unread = (size: number) =>
+      app.inject({
+        method: "POST",
+        url: "/messages/archived",
+        headers,
+        payload: {
+          environment: "test",
+          archiveSha256: "f".repeat(64),
+          size,
+          receivedAt: new Date().toISOString(),
+          idempotencyKey: `unread-${size}`,
+          endpointId: "7",
+        },
+      });
+    return { post, record, refusals, unread };
   }
+
+  it("refuses a file already archived over its partner's limits before it reads the archive (#480)", async () => {
+    const { unread } = await setup(DEFAULT_PARTNER_LIMITS);
+    expect((await unread(41)).statusCode).toBe(413);
+    // Within the limits, the archive is read, and holds no such object.
+    expect((await unread(40)).statusCode).toBe(422);
+  });
 
   it("refuses a partner's files over its rate, with Retry-After and an audit entry, and no other's", async () => {
     const { post, refusals } = await setup({ ...DEFAULT_PARTNER_LIMITS, filesPerMinute: 2 });
@@ -200,11 +223,11 @@ describe("the intake, for what a partner may send (#398)", () => {
         details: { code: "PARTNER_RATE_REACHED", endpointId: null },
       },
     ]);
-    // A retry of a file already recorded is answered as before; another partner, and a file of
-    // no partner, are not counted against p1.
+    // A retry of a file already recorded is answered as before; another partner is not counted
+    // against p1; a file of no partner is not taken at all (#480).
     expect((await post(file(1), "&partnerId=p1", "k1")).statusCode).toBe(200);
     expect((await post(file(4), "&partnerId=p2")).statusCode).toBe(201);
-    expect((await post(file(5), "")).statusCode).toBe(201);
+    expect((await post(file(5), "")).statusCode).toBe(400);
   });
 
   it("notes the first refusal of a partner for a reason in a minute, not every one", async () => {
