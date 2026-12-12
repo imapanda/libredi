@@ -265,7 +265,9 @@ gap with the issue that tracks it. A row without a gap has none known today.
 | | Threat | Mitigation | Gap |
 | --- | --- | --- | --- |
 | S, E | Cross-site request forgery, token theft | Bearer token in a header, not a cookie, so no CSRF; kept in session storage unless the user asks to stay signed in; selects offer only the token's environments (#361, in review) | |
-| I | Partner data shown in the browser runs as script (XSS) | React renders text; strict Content Security Policy, no inline script, no `eval` (#265) | |
+| I | Partner data shown in the browser runs as script (XSS) | React renders text, and no page writes HTML (no `dangerouslySetInnerHTML`, `innerHTML` or `eval`); strict Content Security Policy, no inline script (#265); a link from a mapping is followed only when it is an http or https address | Trusted Types, once the console is tested in a real browser |
+| T | The console is framed, or another site's window drives it (clickjacking, `window.opener`) | `frame-ancestors 'none'` and `X-Frame-Options: DENY`; `Cross-Origin-Opener-Policy` and `Cross-Origin-Resource-Policy: same-origin`, sent by the console's own server as well as the proxy | |
+| I, E | A partner's file runs when it is downloaded or opened from the api | Downloads are `application/octet-stream`, `attachment`, with `nosniff`; every answer of the api has `Content-Security-Policy: default-src 'none'; sandbox`, whatever proxy is in front; the file name is encoded so that nothing breaks out of the header, and saved without separators or control characters | |
 
 ### PostgreSQL and the archive
 

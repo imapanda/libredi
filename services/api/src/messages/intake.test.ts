@@ -18,6 +18,7 @@ import {
   type MessageRepository,
   type StoredMessage,
 } from "./repository.ts";
+import { attachment } from "./routes.ts";
 import { uuidv7 } from "./uuid.ts";
 
 const FILE = new TextEncoder().encode(
@@ -262,10 +263,51 @@ describe("POST /messages and GET /messages/{id}", () => {
     expect(response.statusCode).toBe(200);
     expect(response.headers["content-type"]).toBe("application/octet-stream");
     expect(response.headers["content-disposition"]).toBe(
-      "attachment; filename*=UTF-8''Orders%20%C3%A9t%C3%A9.edi",
+      "attachment; filename=\"Orders _t_.edi\"; filename*=UTF-8''Orders%20%C3%A9t%C3%A9.edi",
     );
+    // Data, whatever the proxy: never run, sniffed, framed or read by another site.
+    expect(response.headers["x-content-type-options"]).toBe("nosniff");
+    expect(response.headers["content-security-policy"]).toBe(
+      "default-src 'none'; frame-ancestors 'none'; sandbox",
+    );
+    expect(response.headers["cross-origin-resource-policy"]).toBe("same-origin");
+    expect(response.headers["cache-control"]).toBe("private, no-store");
     expect(new Uint8Array(response.rawPayload)).toEqual(FILE);
+    // A list of messages, and a refusal, are kept by no cache either.
+    const list = await app.inject({
+      url: "/messages?environment=test",
+      headers: { authorization: `Bearer ${viewer}` },
+    });
+    expect(list.headers["cache-control"]).toBe("no-store");
+    expect(list.headers["content-security-policy"]).toMatch(/default-src 'none'/);
+    const refused = await app.inject({ url: "/messages?environment=test" });
+    expect(refused.statusCode).toBe(401);
+    expect(refused.headers["x-content-type-options"]).toBe("nosniff");
+    expect(refused.headers["cache-control"]).toBe("no-store");
   });
+
+  it.each([
+    ['report".html', `attachment; filename="report_.html"; filename*=UTF-8''report%22.html`],
+    [
+      "../../evil;x=1",
+      `attachment; filename=".._.._evil_x=1"; filename*=UTF-8''..%2F..%2Fevil%3Bx%3D1`,
+    ],
+    [
+      "o'brien (1)*.edi",
+      `attachment; filename="o'brien (1)*.edi"; filename*=UTF-8''o%27brien%20%281%29%2A.edi`,
+    ],
+    [
+      "line\r\nX-Evil: 1",
+      `attachment; filename="line__X-Evil: 1"; filename*=UTF-8''line%0D%0AX-Evil%3A%201`,
+    ],
+    ["", `attachment; filename="file"; filename*=UTF-8''file`],
+    ["a\uD800b.edi", `attachment; filename="a_b.edi"; filename*=UTF-8''a%EF%BF%BDb.edi`],
+  ])(
+    "names a download %j as an attachment, in a header nothing can break out of",
+    (name, header) => {
+      expect(attachment(name)).toBe(header);
+    },
+  );
 
   it("refuses to serve bytes that no longer match their SHA-256", async () => {
     const archive = new MemoryIntakeArchive();
