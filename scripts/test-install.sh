@@ -7,10 +7,11 @@
 #   scripts/test-install.sh --version vX.Y.Z      installs that release with its published images
 #   scripts/test-install.sh --images <tag>        installs this checkout with the published images
 #                                                 of that tag (edge, sha-<commit>)
-#   scripts/test-install.sh --upgrade-from <tag> [--images <tag>]
-#       instead: installs this checkout with the published images of the first tag, adds a partner,
-#       then upgrades it (install.sh --upgrade) to the images of --images, or to images built from
-#       this checkout, and checks that the partner and a backup are there after
+#   scripts/test-install.sh --upgrade-from <vX.Y.Z | tag> [--version vX.Y.Z | --images <tag>]
+#       instead: installs that release (vX.Y.Z), or this checkout with the published images of a
+#       tag, adds a partner, then upgrades it (install.sh --upgrade) to the release of --version,
+#       the images of --images, or images built from this checkout, and checks that the partner
+#       and a checked backup are there after
 #
 # It installs, checks that the stack is healthy and that the first admin token works, runs the
 # install again and checks that nothing changed (.env, the token), checks that a dry run changes
@@ -36,9 +37,8 @@ while [ $# -gt 0 ]; do
     *) echo "$usage" >&2; exit 2 ;;
   esac
 done
-[ -z "$upgrade_from" ] || [ -z "$version" ] || { echo "$usage" >&2; exit 2; }
-[ -z "$upgrade_from" ] || [ "$upgrade_from" != "$images" ] ||
-  { echo "test-install: --upgrade-from and --images name the same images: nothing to upgrade" >&2; exit 2; }
+[ -z "$upgrade_from" ] || { [ "$upgrade_from" != "$images" ] && [ "$upgrade_from" != "$version" ]; } ||
+  { echo "test-install: --upgrade-from names what it upgrades to: nothing to upgrade" >&2; exit 2; }
 # They go into a command line of the test machine: letters, digits, '.', '_' and '-' only.
 for value in "$version" "$images" "$upgrade_from"; do
   case "$value" in
@@ -108,8 +108,11 @@ fi
 
 # The upgrade, on this fresh machine: the images of before, a partner, then the upgrade.
 if [ -n "$upgrade_from" ]; then
-  echo "--- install the images $upgrade_from, then put a partner in"
-  run_install --source /src --images "$upgrade_from" --dir /root/libredi --port 8080
+  echo "--- install $upgrade_from, then put a partner in"
+  case "$upgrade_from" in
+    v[0-9]*) run_install --version "$upgrade_from" --dir /root/libredi --port 8080 ;;
+    *) run_install --source /src --images "$upgrade_from" --dir /root/libredi --port 8080 ;;
+  esac
   # shellcheck disable=SC2016 # expanded on the test machine
   code=$(on_vm 'printf "Authorization: Bearer %s\n" "$(cat /root/libredi/first-admin-token)" >/tmp/h &&
     curl --silent --output /tmp/partner.json --write-out "%{http_code}" --header @/tmp/h \
@@ -141,7 +144,7 @@ if [ -n "$upgrade_from" ]; then
     fail "no backup was taken before the upgrade"
   on_vm 'cd /root/libredi && docker compose logs migrate 2>&1 | tail -n 5'
   on_vm 'cd /root/libredi && docker compose down --volumes >/dev/null 2>&1'
-  echo "test-install: upgraded from the images $upgrade_from to $options, with its data and a backup"
+  echo "test-install: upgraded from $upgrade_from to $options, with its data and a checked backup"
   exit 0
 fi
 

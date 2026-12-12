@@ -329,6 +329,102 @@ describe("scripts/install.sh", () => {
     expect(moved.out).not.toContain("backing up");
   });
 
+  it("refuses an older release than the one installed, unless asked", () => {
+    const dir = join(folder, "downgrade");
+    mkdirSync(dir);
+    const installed = (version: string) =>
+      writeFileSync(
+        join(dir, ".libredi-install"),
+        `version=${version}\nfrom=release\nstate=complete\n`,
+      );
+    const run = (version: string, ...more: string[]) =>
+      install([
+        "--dir",
+        dir,
+        "--version",
+        version,
+        "--upgrade",
+        "--backup-plaintext",
+        "--dry-run",
+        ...more,
+      ]);
+    installed("v1.1.0");
+    const older = run("v1.0.0");
+    expect(older.status).toBe(1);
+    expect(older.err).toContain("Libredi v1.1.0 is installed in");
+    expect(older.err).toContain("and v1.0.0 is older");
+    expect(run("v1.0.0", "--allow-downgrade").status).toBe(0);
+    expect(run("v1.2.0").status).toBe(0);
+    // The order of Semantic Versioning, pre-releases included.
+    installed("v1.0.0");
+    expect(run("v1.0.0-rc.1").status).toBe(1);
+    installed("v1.0.0-rc.2");
+    expect(run("v1.0.0-rc.10").status).toBe(0);
+    expect(run("v1.0.0").status).toBe(0);
+    expect(run("v1.0.0-rc.1").status).toBe(1);
+    expect(run("v1.0.0-beta.9").status).toBe(1);
+  });
+
+  it("switches to the new version only once the old one is backed up and the backup checked", () => {
+    const dir = join(folder, "switch-after-backup");
+    mkdirSync(dir);
+    writeFileSync(join(dir, ".libredi-install"), "version=v1.0.0\nfrom=release\nstate=complete\n");
+    writeFileSync(
+      join(dir, ".env"),
+      "POSTGRES_PASSWORD=x\nLIBREDI_VERSION=1.0.0\nLIBREDI_ADMIN_TOKEN=\n",
+    );
+    const plaintext = install([
+      "--dir",
+      dir,
+      "--version",
+      "v1.1.0",
+      "--upgrade",
+      "--backup-plaintext",
+      "--dry-run",
+    ]);
+    expect([plaintext.status, plaintext.err]).toEqual([0, ""]);
+    const at = (line: string) => plaintext.out.indexOf(line);
+    expect(at("would set LIBREDI_VERSION in .env")).toBeGreaterThan(
+      at("would run: scripts/verify-backup.sh backups/before-v1.1.0-"),
+    );
+    expect(at("would run: scripts/verify-backup.sh")).toBeGreaterThan(
+      at("would run: scripts/backup.sh --plaintext"),
+    );
+    expect(plaintext.out.split("would set LIBREDI_VERSION in .env").length).toBe(2);
+
+    // Encrypted, without the private key here: its checksums only, and it says so.
+    const keys = join(folder, "switch-recipients.txt");
+    writeFileSync(keys, "age1example\n");
+    const encrypted = install([
+      "--dir",
+      dir,
+      "--version",
+      "v1.1.0",
+      "--upgrade",
+      "--backup-recipients",
+      keys,
+      "--dry-run",
+    ]);
+    expect(encrypted.status).toBe(0);
+    expect(encrypted.out).toContain("Checking the checksums of the backup (give --backup-identity");
+    const identity = join(folder, "switch-identity.txt");
+    writeFileSync(identity, "AGE-SECRET-KEY-EXAMPLE\n");
+    const restored = install([
+      "--dir",
+      dir,
+      "--version",
+      "v1.1.0",
+      "--upgrade",
+      "--backup-recipients",
+      keys,
+      "--backup-identity",
+      identity,
+      "--dry-run",
+    ]);
+    expect(restored.out).toContain(`would run: scripts/verify-backup.sh backups/before-v1.1.0-`);
+    expect(restored.out).toContain(`--identity ${identity}`);
+  });
+
   it("starts a first installation that did not finish again, with another version", () => {
     const dir = join(folder, "unfinished");
     mkdirSync(dir);

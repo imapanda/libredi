@@ -8,6 +8,7 @@
 #   sh install.sh [--version vX.Y.Z] [--dir <folder>] [--domain <name>] [--email <address>]
 #                 [--port <port>] [--sftp] [--source <checkout>] [--build] [--upgrade]
 #                 [--backup-recipients <file>] [--backup-sign-key <file>] [--backup-plaintext]
+#                 [--backup-identity <file>] [--allow-downgrade]
 #                 [--check] [--dry-run]
 #
 #   --version   the release to install (default: the latest release, pre-releases excluded)
@@ -23,7 +24,12 @@
 #   --upgrade   move an installation to another --version, after a backup (docs/upgrades.md),
 #               encrypted to the age public keys of --backup-recipients <file> (default:
 #               $LIBREDI_BACKUP_RECIPIENTS), signed with --backup-sign-key <file> (default:
-#               $LIBREDI_BACKUP_SIGNING_KEY), or --backup-plaintext (docs/backup.md)
+#               $LIBREDI_BACKUP_SIGNING_KEY), or --backup-plaintext (docs/backup.md); the backup
+#               is restored into a throw-away database to check it before the migrations when it
+#               is plaintext, or with --backup-identity <file> (default $LIBREDI_BACKUP_IDENTITY),
+#               the age private key; else only its checksums are checked. An older version than
+#               the one installed is refused: --allow-downgrade, only after restoring a backup of
+#               that older version (docs/upgrades.md)
 #   --check     only check the prerequisites
 #   --dry-run   say what it would do, and change nothing
 #
@@ -49,6 +55,8 @@ upgrade=""
 backup_recipients=${LIBREDI_BACKUP_RECIPIENTS:-}
 backup_sign_key=${LIBREDI_BACKUP_SIGNING_KEY:-}
 backup_plaintext=""
+backup_identity=${LIBREDI_BACKUP_IDENTITY:-}
+allow_downgrade=""
 check_only=""
 dry=""
 
@@ -57,7 +65,8 @@ usage() {
 usage: sh install.sh [--version vX.Y.Z] [--dir <folder>] [--domain <name>] [--email <address>]
                       [--port <port>] [--sftp] [--source <checkout>] [--build] [--upgrade]
                       [--backup-recipients <file>] [--backup-sign-key <file>]
-                      [--backup-plaintext] [--check] [--dry-run]
+                      [--backup-plaintext] [--backup-identity <file>] [--allow-downgrade]
+                      [--check] [--dry-run]
 See the head of this script, or docs/install.md.
 EOF
   exit 2
@@ -84,11 +93,12 @@ run() {
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --version | --dir | --domain | --email | --port | --source | --images | --backup-recipients | --backup-sign-key)
+    --version | --dir | --domain | --email | --port | --source | --images | --backup-recipients | --backup-sign-key | --backup-identity)
       [ $# -ge 2 ] || usage
       case "$1" in
         --backup-recipients) backup_recipients=$2 ;;
         --backup-sign-key) backup_sign_key=$2 ;;
+        --backup-identity) backup_identity=$2 ;;
         --version) version=$2 ;;
         --dir) dir=$2 ;;
         --domain) domain=$2 ;;
@@ -102,6 +112,7 @@ while [ $# -gt 0 ]; do
     --sftp) sftp=1; shift ;;
     --build) build=1; shift ;;
     --upgrade) upgrade=1; shift ;;
+    --allow-downgrade) allow_downgrade=1; shift ;;
     --backup-plaintext) backup_plaintext=1; shift ;;
     --check) check_only=1; shift ;;
     --dry-run) dry=1; shift ;;
@@ -266,6 +277,41 @@ elif [ -e "$dir" ] && [ -n "$(ls -A "$dir" 2>/dev/null)" ]; then
   fail "$dir exists and is not a Libredi installation: choose another --dir"
 fi
 [ -n "$installed" ] || [ -z "$upgrade" ] || fail "--upgrade needs an installation in $dir"
+# Whether version $1 comes before version $2, in the order of Semantic Versioning: 1.0.0-rc.1 comes
+# before 1.0.0, rc.2 before rc.10 (sort -V gets both wrong).
+version_before() {
+  awk -v a="${1#v}" -v b="${2#v}" '
+    function numeric(x) { return x ~ /^[0-9]+$/ }
+    function compare(x, y,   xc, yc, xp, yp, xs, ys, n, m, i) {
+      xc = x; xp = ""; if (index(x, "-")) { xc = substr(x, 1, index(x, "-") - 1); xp = substr(x, index(x, "-") + 1) }
+      yc = y; yp = ""; if (index(y, "-")) { yc = substr(y, 1, index(y, "-") - 1); yp = substr(y, index(y, "-") + 1) }
+      split(xc, xs, "."); split(yc, ys, ".")
+      for (i = 1; i <= 3; i++) if (xs[i] + 0 != ys[i] + 0) return xs[i] + 0 < ys[i] + 0 ? -1 : 1
+      if (xp == yp) return 0
+      if (xp == "") return 1
+      if (yp == "") return -1
+      n = split(xp, xs, "."); m = split(yp, ys, ".")
+      for (i = 1; i <= n && i <= m; i++) {
+        if (xs[i] == ys[i]) continue
+        if (numeric(xs[i]) && numeric(ys[i])) return xs[i] + 0 < ys[i] + 0 ? -1 : 1
+        if (numeric(xs[i])) return -1
+        if (numeric(ys[i])) return 1
+        return xs[i] < ys[i] ? -1 : 1
+      }
+      return n < m ? -1 : (n > m ? 1 : 0)
+    }
+    BEGIN { exit !(compare(a, b) < 0) }'
+}
+# A release is never replaced by an older one unless asked: its images would run on a database
+# that the newer one migrated forward (docs/upgrades.md, rolling back).
+case "$installed_from:$installed" in
+  release:v*)
+    if [ -z "$same" ] && [ -n "$version" ] && version_before "$version" "$installed" && [ -z "$allow_downgrade" ]; then
+      fail "Libredi $installed is installed in $dir, and $version is older: an older version cannot run on the database of a newer one. Roll back by restoring a backup of $version (docs/upgrades.md), then run this with --allow-downgrade"
+    fi
+    ;;
+esac
+
 # An upgrade starts here, or goes on (even towards another version: what it replaces, and the
 # backup of that, stay): the backup of the version it replaces comes before the start.
 if [ -n "$installed" ] && [ -z "$same" ] && [ -z "$previous" ] &&
@@ -283,6 +329,10 @@ if [ -n "$previous" ] && [ -z "$backup_done" ]; then
   if [ -n "$backup_sign_key" ]; then
     [ -r "$backup_sign_key" ] || fail "--backup-sign-key $backup_sign_key cannot be read"
     backup_sign_key=$(absolute "$backup_sign_key")
+  fi
+  if [ -n "$backup_identity" ]; then
+    [ -r "$backup_identity" ] || fail "--backup-identity $backup_identity cannot be read"
+    backup_identity=$(absolute "$backup_identity")
   fi
 fi
 
@@ -441,9 +491,13 @@ fi
 if [ -n "$build" ]; then
   env_set COMPOSE_FILE compose.yaml:compose.override.yaml
 else
-  # Every `docker compose` in this folder then runs the published images of this version.
+  # Every `docker compose` in this folder then runs the published images of this version; during
+  # an upgrade, only once the old version is backed up: until then, a `docker compose up` or a
+  # restart of the machine runs the old images, which cannot migrate the database forward.
   env_set COMPOSE_FILE compose.yaml:compose.images.yaml:compose.override.yaml
-  env_set LIBREDI_VERSION "$image_tag"
+  if [ -z "$previous" ] || [ -n "$backup_done" ]; then
+    env_set LIBREDI_VERSION "$image_tag"
+  fi
 fi
 [ -z "$port" ] || env_set LIBREDI_PORT "$port"
 
@@ -487,7 +541,9 @@ if [ -n "$previous" ] && [ -z "$backup_done" ]; then
     compose build || fail "the images did not build: Libredi $previous still runs"
   else
     step "Pulling the images $image_tag, while Libredi $previous runs"
-    compose pull --quiet || fail "cannot pull the images $image_tag: Libredi $previous still runs"
+    # The new version for this command only: .env keeps the old one until the backup is taken.
+    (LIBREDI_VERSION=$image_tag && export LIBREDI_VERSION && compose pull --quiet) ||
+      fail "cannot pull the images $image_tag: Libredi $previous still runs"
   fi
   takers="api worker connectors"
   case ",$(env_get COMPOSE_PROFILES)," in *,sftp,*) takers="$takers sftp-gateway" ;; esac
@@ -516,10 +572,33 @@ if [ -n "$previous" ] && [ -z "$backup_done" ]; then
     [ -z "$backup_plaintext" ] ||
       echo "    the backup is not encrypted: keep it on this machine, and delete it once the new version is proven"
   fi
+  # The backup is checked before anything is migrated: restored into a throw-away database when
+  # it can be read here (plaintext, or with the private key); else its checksums.
+  if [ -n "$backup_plaintext" ] || [ -n "$backup_identity" ]; then
+    step "Checking the backup: restoring it into a throw-away database"
+    set --
+    [ -z "$backup_identity" ] || set -- --identity "$backup_identity"
+    if [ -n "$dry" ]; then
+      echo "    would run: scripts/verify-backup.sh $backup_dir $*, in $dir"
+    else
+      (cd "$dir" && sh scripts/verify-backup.sh "$backup_dir" "$@") ||
+        fail "the backup does not restore, so nothing was migrated: Libredi $previous is started again; see why above"
+    fi
+  else
+    step "Checking the checksums of the backup (give --backup-identity to restore it as a check)"
+    if [ -z "$dry" ]; then
+      (cd "$dir/$backup_dir" && sha256sum -c SHA256SUMS >/dev/null) ||
+        fail "the backup is damaged, so nothing was migrated: Libredi $previous is started again"
+      echo "    the backup was not restored here: its private key is not on this machine. Check it with"
+      echo "    scripts/verify-backup.sh where the key is, before you rely on it."
+    fi
+  fi
   backup_done=$backup_dir
   stopped=""
   pulled=1
   write_marker incomplete
+  # Now the new version: the next `docker compose up` runs it, and migrates.
+  [ -n "$build" ] || env_set LIBREDI_VERSION "$image_tag"
 fi
 
 if [ -n "$build" ]; then

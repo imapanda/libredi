@@ -35,7 +35,7 @@ on:
         required: false
         type: string
       upgrade_from:
-        description: "Instead: install the published images of this tag first, add data, then upgrade to the above (an upgrade test)"
+        description: "Instead: install this release (vX.Y.Z) or these published images first, add data, then upgrade to the above (an upgrade test)"
         required: false
         type: string
 
@@ -72,11 +72,9 @@ jobs:
           UPGRADE_FROM: ${{ inputs.upgrade_from }}
           GHCR_TOKEN: ${{ (inputs.version != '' || inputs.images != '' || inputs.upgrade_from != '') && secrets.GITHUB_TOKEN || '' }}
         run: |
-          if [ -n "$UPGRADE_FROM" ] && [ -n "$VERSION" ]; then
-            echo "upgrade_from goes with images (or nothing: this commit, built), not with version" >&2
-            exit 1
-          elif [ -n "$UPGRADE_FROM" ]; then
+          if [ -n "$UPGRADE_FROM" ]; then
             set -- --upgrade-from "$UPGRADE_FROM"
+            [ -z "$VERSION" ] || set -- "$@" --version "$VERSION"
             [ -z "$IMAGES" ] || set -- "$@" --images "$IMAGES"
             GHCR_USER=$GITHUB_ACTOR scripts/test-install.sh "$@"
           elif [ -n "$VERSION" ]; then

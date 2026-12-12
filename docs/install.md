@@ -435,8 +435,17 @@ start:
    gateway), and `scripts/backup.sh` of the new release backs up the database and the archive,
    encrypted to your keys (`--backup-recipients`, plus `--backup-sign-key`; `--backup-plaintext`
    for a test machine), into `backups/before-<version>-<time>/`: the last state of the old version.
-4. **The start**: the one-shot `migrate` applies the new migrations first, then the services start;
+4. **The check of the backup**: restored into a throw-away database when it can be read on the
+   machine (`--backup-plaintext`, or `--backup-identity` with the age private key, brought for the
+   occasion: it does not live on the machine), else its checksums only, and it says so. Only then
+   does `.env` name the new version: until there, a `docker compose up` or a restart of the
+   machine runs the old images, which cannot migrate the database forward.
+5. **The start**: the one-shot `migrate` applies the new migrations first, then the services start;
    the jobs that waited in the queues go on.
+
+An older release than the one installed is refused: its images would run on a database that the
+newer one migrated forward. Going back is a restore of the backup of the older version
+([upgrades](upgrades.md)), then `--allow-downgrade`.
 
 If the backup fails, the services that were stopped start again and nothing is migrated: fix the
 cause and run the same command again. A run stopped after the backup takes up where it was, without
