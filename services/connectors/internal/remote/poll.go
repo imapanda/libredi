@@ -181,8 +181,10 @@ func (p *Poller) poll(ctx context.Context, h *lease.Held) ([]Received, error) {
 			errs = append(errs, err)
 			break
 		}
-		if ctx.Err() != nil || errors.Is(err, lease.ErrLost) {
-			errs = append(errs, err) // the poll's problem, not the file's
+		if r.Ref != "" || ctx.Err() != nil || errors.Is(err, lease.ErrLost) {
+			// Delivered, then not removed (the intake knows it: downloaded again, it gives the
+			// same message), or the poll's problem: not a failure of the file.
+			errs = append(errs, err)
 			continue
 		}
 		errs = append(errs, p.failed(ctx, s, key, e, err))
@@ -201,17 +203,21 @@ func (p *Poller) failed(ctx context.Context, s Session, key quarantine.Key, e En
 		return retry.NotPermanent(err)
 	}
 	where := ""
+	var moveErr error
 	if p.QuarantineDir != "" {
 		from := path.Join(p.Dir, e.Name)
 		to := path.Join(p.QuarantineDir, time.Now().UTC().Format("20060102T150405.000000000Z")+"-"+e.Name)
-		if renameErr := s.Rename(from, to); renameErr == nil {
+		if moveErr = s.Rename(from, to); moveErr == nil {
 			where = to
+		} else {
+			moveErr = fmt.Errorf("move %s to %s: %w", from, p.QuarantineDir, moveErr)
 		}
 	}
+	// Left in place when there is no quarantine folder, or the move failed: skipped all the same.
 	if qErr := p.Quarantine.SetAside(ctx, key, code, where); qErr != nil {
-		return errors.Join(retry.NotPermanent(err), qErr)
+		return errors.Join(retry.NotPermanent(err), moveErr, qErr)
 	}
-	return fmt.Errorf("%s set aside (%s): %w", path.Join(p.Dir, e.Name), code, retry.NotPermanent(err))
+	return errors.Join(fmt.Errorf("%s set aside (%s): %w", path.Join(p.Dir, e.Name), code, retry.NotPermanent(err)), moveErr)
 }
 
 func sameFile(a, b Entry) bool { return a.Size == b.Size && a.ModTime.Equal(b.ModTime) }

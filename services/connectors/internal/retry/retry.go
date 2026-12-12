@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"time"
 )
 
@@ -44,10 +45,20 @@ func Permanent(err error) error {
 	return permanent{err}
 }
 
-// IsPermanent reports whether err, or an error it wraps, was marked with Permanent.
+// IsPermanent reports whether err, or an error it wraps, was marked with Permanent, and not
+// unmarked since by NotPermanent.
 func IsPermanent(err error) bool {
-	var p permanent
-	return errors.As(err, &p)
+	switch e := err.(type) {
+	case nil, unmarked:
+		return false
+	case permanent:
+		return true
+	case interface{ Unwrap() error }:
+		return IsPermanent(e.Unwrap())
+	case interface{ Unwrap() []error }:
+		return slices.ContainsFunc(e.Unwrap(), IsPermanent)
+	}
+	return false
 }
 
 // Do calls op until it succeeds, returns a permanent error, the attempts run out or ctx is
@@ -126,20 +137,16 @@ func Wait(err error, interval time.Duration) time.Duration {
 
 // NotPermanent returns err without its permanent mark, for an error of one file or message that
 // must not stop its source: Run stops on a permanent error of the source itself (a refused
-// login), never on one of its files. Its text stays; errors.Is and errors.As find the error the
-// mark wrapped, and IsPermanent no longer reports it.
+// login), never on one of its files. errors.Is and errors.As still find every error err holds,
+// and AfterOf its wait; IsPermanent no longer reports it.
 func NotPermanent(err error) error {
-	var p permanent
-	if !errors.As(err, &p) {
+	if !IsPermanent(err) {
 		return err
 	}
-	return unmarked{text: err.Error(), cause: p.err}
+	return unmarked{err}
 }
 
-type unmarked struct {
-	text  string
-	cause error
-}
+type unmarked struct{ err error }
 
-func (u unmarked) Error() string { return u.text }
-func (u unmarked) Unwrap() error { return u.cause }
+func (u unmarked) Error() string { return u.err.Error() }
+func (u unmarked) Unwrap() error { return u.err }

@@ -293,7 +293,9 @@ func (w *Watcher) scan(ctx context.Context, h *lease.Held) ([]Received, error) {
 			errs = append(errs, err) // the intake asked to wait: no other file before it says
 			break
 		}
-		if ctx.Err() != nil || errors.Is(err, lease.ErrLost) {
+		if r.Ref != "" || ctx.Err() != nil || errors.Is(err, lease.ErrLost) {
+			// Delivered, then not moved to done (the intake knows it: taken again, it gives the
+			// same message), or the scan's problem: not a failure of the file.
 			errs = append(errs, err)
 			continue
 		}
@@ -304,36 +306,29 @@ func (w *Watcher) scan(ctx context.Context, h *lease.Held) ([]Received, error) {
 }
 
 // failed counts a failure of a file, and moves it to the error folder when it is refused for
-// good or keeps failing. Its error never stops the scans.
+// good (too large for the archive, refused by the intake) or keeps failing. Its error never
+// stops the scans.
 func (w *Watcher) failed(ctx context.Context, root *os.Root, key quarantine.Key, err error) error {
 	c := w.Config
-	where := path.Join(c.ErrorDir, key.Name)
-	unmark := func() {
-		if c.Pickup == PickupMarker {
-			_ = root.Remove(key.Name + c.MarkerSuffix) // the marker of a file that is not there
-		}
-	}
-	if errors.Is(err, archive.ErrTooLarge) { // take has moved it already
-		unmark()
-		_ = w.Quarantine.SetAside(ctx, key, "TOO_LARGE", where)
-		return retry.NotPermanent(err)
-	}
-	code := "FAILED"
-	if retry.IsPermanent(err) {
+	code, forGood := "FAILED", retry.IsPermanent(err)
+	switch {
+	case errors.Is(err, archive.ErrTooLarge):
+		code, forGood = "TOO_LARGE", true
+	case forGood:
 		code = "REFUSED"
 	}
-	if !w.Quarantine.Failed(ctx, key, code, retry.IsPermanent(err)) {
+	if !w.Quarantine.Failed(ctx, key, code, forGood) {
 		return retry.NotPermanent(err)
 	}
-	if moveErr := moveAside(root, key.Name, c.ErrorDir); moveErr != nil {
-		where = "" // left in place, and skipped
-	} else {
-		unmark()
+	where, moveErr := moveAsideTo(root, key.Name, c.ErrorDir)
+	if moveErr == nil && c.Pickup == PickupMarker {
+		_ = root.Remove(key.Name + c.MarkerSuffix) // the marker of a file that is not there
 	}
+	// Left in place when the move failed: skipped all the same, until it changes.
 	if qErr := w.Quarantine.SetAside(ctx, key, code, where); qErr != nil {
-		return errors.Join(retry.NotPermanent(err), qErr)
+		return errors.Join(retry.NotPermanent(err), moveErr, qErr)
 	}
-	return fmt.Errorf("%s set aside (%s): %w", key.Name, code, retry.NotPermanent(err))
+	return errors.Join(fmt.Errorf("%s set aside (%s): %w", key.Name, code, retry.NotPermanent(err)), moveErr)
 }
 
 func (w *Watcher) take(ctx context.Context, root *os.Root, h *lease.Held, name string, listed observation) (Received, error) {
@@ -345,11 +340,8 @@ func (w *Watcher) take(ctx context.Context, root *os.Root, h *lease.Held, name s
 	ref, size, err := w.Archive.Put(ctx, f)
 	_ = f.Close()
 	if err != nil {
-		// Only a refusal that will not change sends the file to the error folder; a
+		// failed sends a refusal that will not change (too large) to the error folder; a
 		// transient failure (disk full, backend unreachable) leaves it for the next scan.
-		if errors.Is(err, archive.ErrTooLarge) || retry.IsPermanent(err) {
-			err = errors.Join(err, moveAside(root, name, c.ErrorDir))
-		}
 		return Received{}, fmt.Errorf("archive %s: %w", name, err)
 	}
 	// The ERP may have rewritten the file while it was read: leave it for the next scan.
@@ -381,17 +373,24 @@ func unchanged(root *os.Root, name string, listed observation) bool {
 
 // moveAside moves name into the subfolder sub, adding a timestamp when the name is taken.
 func moveAside(root *os.Root, name, sub string) error {
+	_, err := moveAsideTo(root, name, sub)
+	return err
+}
+
+// moveAsideTo moves name into the subfolder sub, and returns where it went: a name already
+// there gets a suffix.
+func moveAsideTo(root *os.Root, name, sub string) (string, error) {
 	if err := root.Mkdir(sub, 0o750); err != nil && !errors.Is(err, fs.ErrExist) {
-		return err
+		return "", err
 	}
 	target := path.Join(sub, name)
 	if _, err := root.Lstat(target); err == nil {
 		target += "." + strconv.FormatInt(time.Now().UnixNano(), 10)
 	}
 	if err := root.Rename(name, target); err != nil {
-		return fmt.Errorf("move %s to %s: %w", name, sub, err)
+		return "", fmt.Errorf("move %s to %s: %w", name, sub, err)
 	}
-	return nil
+	return target, nil
 }
 
 // ContextReader reads r until ctx is done.

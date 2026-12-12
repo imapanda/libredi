@@ -158,7 +158,8 @@ its failures in a row, for every replica and across restarts (the table
 `connectors.file_failures`), and set it aside:
 
 - at once when the intake refuses it for good (a 4xx that retrying cannot change, such as 413,
-  over what its partner may send), code `REFUSED`;
+  over what its partner may send), code `REFUSED`, or when a drop folder's file is over the
+  archive's limit, code `TOO_LARGE`;
 - after `poll.maxFailures` failures in a row (5 by default), code `FAILED`.
 
 A file set aside moves to `poll.quarantineDir` on an SFTP or FTP server (left in place when
@@ -169,12 +170,37 @@ releases it or it changes: a file is known by its name, size and modification ti
 taken forgets its failures. Before, a file refused for good stopped the polling of its whole
 endpoint.
 
+- **Not counted as failures:** a file delivered but not removed or moved after (the intake
+  knows it: taken again, it gives the same message), a poll cut short, a lease lost, and a
+  download longer than the size listed (most likely still being written: reported once, until
+  it changes).
+- **A mail:** the whole message goes to the error mailbox, with the attachments of it already
+  delivered before the one refused: they stay delivered.
+- **Releasing a file left in place:** a person sets `released_at`; the file is taken at the next
+  poll and, failing again, counted from scratch:
+
+  ```sql
+  UPDATE connectors.file_failures SET released_at = now()
+  WHERE endpoint = '<endpoint>' AND name = '<file name>' AND quarantined_at IS NOT NULL;
+  ```
+
+  `endpoint` is the endpoint's name, and the folder for a drop folder without one. A file moved
+  aside is released by moving it back. A name PostgreSQL cannot hold (not UTF-8,
+  or over 1,024 characters) is kept as `sha256:<hex>` of the name.
+- **Retention:** the failures of a file not set aside go after 30 days without a new one, and a
+  file set aside is forgotten after 90 days: still at its source then, it is tried again.
+- **When the table cannot be read or written** (the database is down), the sources go on: a
+  file is taken as if it had no failures, and a warning is logged.
+
 ### When the intake asks to wait
 
 When the api's intake answers 429 (a partner's quota, per minute or per day), a source stops its
 poll at that file and polls again only after the `Retry-After` the api gave (a minute when it
 gave none, a day at most): no file is downloaded again meanwhile. The SFTP gateway's uploads are
 answered 503 and sent again by the sweeper.
+
+The wait is kept by the replica that got the answer, not shared: another replica that takes the
+endpoint's lease meanwhile polls it once, gets the same answer, and waits too.
 
 ## Files in
 

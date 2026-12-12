@@ -32,7 +32,7 @@ type Store interface {
 	// Quarantined reports whether this version of the file is set aside and not released.
 	Quarantined(ctx context.Context, k Key) (bool, error)
 	// Failed records one more failure in a row of the file, with the code of its cause, and
-	// returns how many in a row it has now.
+	// returns how many in a row it has now. A file a person released starts again from one.
 	Failed(ctx context.Context, k Key, code string) (int, error)
 	// Quarantine records the file as set aside, with the code of its last failure and where it
 	// went (empty: left in place).
@@ -83,6 +83,9 @@ func (m *Memory) Failed(_ context.Context, k Key, code string) (int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	e := m.get(k)
+	if e.released { // released, then failing again: counted from scratch
+		e.failures, e.quarantined, e.released, e.where = 0, false, false, ""
+	}
 	e.failures++
 	e.code, e.last = code, time.Now()
 	return e.failures, nil
@@ -93,7 +96,7 @@ func (m *Memory) Quarantine(_ context.Context, k Key, code, where string) error 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	e := m.get(k)
-	e.quarantined, e.released, e.code, e.where = true, false, code, where
+	e.quarantined, e.released, e.code, e.where, e.last = true, false, code, where, time.Now()
 	return nil
 }
 
@@ -121,6 +124,15 @@ type Policy struct {
 	MaxFailures int // DefaultMaxFailures when zero
 	// Quarantined, when set, is told once of each file set aside: to log and count it.
 	Quarantined func(k Key, code, where string)
+	// StoreFailed, when set, is told of an error of the store. The source goes on without it: a
+	// file is taken as if it were not set aside, and its failure is not counted.
+	StoreFailed func(err error)
+}
+
+func (p *Policy) storeFailed(err error) {
+	if err != nil && p.StoreFailed != nil {
+		p.StoreFailed(err)
+	}
 }
 
 // Skip reports whether the file is set aside. A store that cannot answer does not stop the
@@ -130,18 +142,21 @@ func (p *Policy) Skip(ctx context.Context, k Key) bool {
 		return false
 	}
 	q, err := p.Store.Quarantined(ctx, k)
+	p.storeFailed(err)
 	return err == nil && q
 }
 
 // Failed records a failure of the file, and reports whether it is to be set aside now: refused
-// for good, or failed MaxFailures times in a row.
+// for good, or failed MaxFailures times in a row. A file refused for good is set aside even
+// without a store, or when the store fails: trying it again cannot help.
 func (p *Policy) Failed(ctx context.Context, k Key, code string, forGood bool) bool {
 	if p == nil || p.Store == nil {
-		return false
+		return forGood
 	}
 	n, err := p.Store.Failed(ctx, k, code)
+	p.storeFailed(err)
 	if forGood {
-		return true // whatever the store says: trying again cannot help
+		return true
 	}
 	if err != nil {
 		return false
@@ -150,7 +165,7 @@ func (p *Policy) Failed(ctx context.Context, k Key, code string, forGood bool) b
 	if limit <= 0 {
 		limit = DefaultMaxFailures
 	}
-	return forGood || n >= limit
+	return n >= limit
 }
 
 // SetAside records the file as quarantined, where its source put it ("" when left in place).
@@ -170,17 +185,20 @@ func (p *Policy) SetAside(ctx context.Context, k Key, code, where string) error 
 // Taken forgets the failures of a file the source took.
 func (p *Policy) Taken(ctx context.Context, k Key) {
 	if p != nil && p.Store != nil {
-		_ = p.Store.Cleared(ctx, k)
+		p.storeFailed(p.Store.Cleared(ctx, k))
 	}
 }
 
-// Prune forgets the failures of files not seen failing for olderThan and never set aside.
-func (m *Memory) Prune(_ context.Context, olderThan time.Duration) (int64, error) {
+// Prune forgets the failures of files not seen failing for failedFor and not set aside, and the
+// files set aside for quarantinedFor: the rows of files that went from their source do not stay
+// for ever. A file set aside and still at its source is tried again then, and set aside again.
+func (m *Memory) Prune(_ context.Context, failedFor, quarantinedFor time.Duration) (int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var n int64
 	for k, e := range m.files {
-		if !e.quarantined && time.Since(e.last) > olderThan {
+		age := time.Since(e.last)
+		if (!e.quarantined && age > failedFor) || (e.quarantined && age > quarantinedFor) {
 			delete(m.files, k)
 			n++
 		}
@@ -188,5 +206,9 @@ func (m *Memory) Prune(_ context.Context, olderThan time.Duration) (int64, error
 	return n, nil
 }
 
-// PruneAge is how long the failures of a file not set aside are kept without a new one.
-const PruneAge = 30 * 24 * time.Hour
+const (
+	// PruneAge is how long the failures of a file not set aside are kept without a new one.
+	PruneAge = 30 * 24 * time.Hour
+	// QuarantineAge is how long a file set aside is remembered.
+	QuarantineAge = 90 * 24 * time.Hour
+)

@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
@@ -157,11 +158,17 @@ func retryAfter(v string, now time.Time) time.Duration {
 	if v == "" {
 		return 0
 	}
-	if s, err := strconv.ParseInt(v, 10, 64); err == nil {
-		if s <= 0 {
+	s, err := strconv.ParseInt(v, 10, 64)
+	switch {
+	case err == nil && s <= 0:
+		return 0
+	case err == nil:
+		return min(time.Duration(min(s, int64(maxRetryAfter/time.Second)))*time.Second, maxRetryAfter)
+	case errors.Is(err, strconv.ErrRange):
+		if strings.HasPrefix(v, "-") {
 			return 0
 		}
-		return min(time.Duration(min(s, int64(maxRetryAfter/time.Second)))*time.Second, maxRetryAfter)
+		return maxRetryAfter // more seconds than an int64 holds: the longest wait
 	}
 	if at, err := http.ParseTime(v); err == nil && at.After(now) {
 		return min(at.Sub(now), maxRetryAfter)

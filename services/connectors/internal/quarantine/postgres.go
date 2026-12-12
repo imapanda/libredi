@@ -2,8 +2,12 @@ package quarantine
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -25,7 +29,18 @@ func (p *Postgres) table() string {
 
 // args are the columns of the key. The time is kept to the microsecond, as PostgreSQL does.
 func args(k Key) []any {
-	return []any{k.Endpoint, k.Name, k.Size, k.ModTime.UTC().Truncate(time.Microsecond)}
+	return []any{k.Endpoint, storedName(k.Name), k.Size, k.ModTime.UTC().Truncate(time.Microsecond)}
+}
+
+// storedName is the name as the table holds it: a name PostgreSQL's text cannot hold (not
+// UTF-8, with a NUL), or longer than the column, is kept as its SHA-256, so that its failures
+// are still counted.
+func storedName(name string) string {
+	if utf8.ValidString(name) && !strings.ContainsRune(name, 0) && utf8.RuneCountInString(name) <= 1024 {
+		return name
+	}
+	sum := sha256.Sum256([]byte(name))
+	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
 // Quarantined implements Store.
@@ -47,7 +62,11 @@ func (p *Postgres) Failed(ctx context.Context, k Key, code string) (int, error) 
 			(endpoint, name, size, modified_at, failures, last_code)
 		VALUES ($1, $2, $3, $4, 1, $5)
 		ON CONFLICT (endpoint, name, size, modified_at) DO UPDATE
-			SET failures = file_failures.failures + 1, last_code = $5, last_failed_at = now()
+			-- Released by a person, then failing again: counted from scratch.
+			SET failures = CASE WHEN file_failures.released_at IS NULL THEN file_failures.failures + 1 ELSE 1 END,
+				quarantined_at = CASE WHEN file_failures.released_at IS NULL THEN file_failures.quarantined_at END,
+				quarantined_to = CASE WHEN file_failures.released_at IS NULL THEN file_failures.quarantined_to END,
+				released_at = NULL, last_code = $5, last_failed_at = now()
 		RETURNING failures`, append(args(k), code)...).Scan(&n)
 	return n, err
 }
@@ -70,11 +89,11 @@ func (p *Postgres) Cleared(ctx context.Context, k Key) error {
 	return err
 }
 
-// Prune forgets the failures of files not seen failing for olderThan and never set aside: a
-// file that failed, then went from its source, leaves no row for ever. Files set aside stay
-// until a person releases them.
-func (p *Postgres) Prune(ctx context.Context, olderThan time.Duration) (int64, error) {
+// Prune forgets the failures of files not seen failing for failedFor and not set aside, and the
+// files set aside for quarantinedFor: a file that went from its source leaves no row for ever.
+func (p *Postgres) Prune(ctx context.Context, failedFor, quarantinedFor time.Duration) (int64, error) {
 	tag, err := p.Pool.Exec(ctx, `DELETE FROM `+p.table()+`
-		WHERE quarantined_at IS NULL AND last_failed_at < now() - make_interval(secs => $1)`, olderThan.Seconds())
+		WHERE (quarantined_at IS NULL AND last_failed_at < now() - make_interval(secs => $1))
+			OR quarantined_at < now() - make_interval(secs => $2)`, failedFor.Seconds(), quarantinedFor.Seconds())
 	return tag.RowsAffected(), err
 }

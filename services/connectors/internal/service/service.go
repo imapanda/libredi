@@ -345,6 +345,10 @@ func (s *Service) addEndpoint(e Endpoint, getenv func(string) string, in *intake
 			s.log.Error("a file set aside: it is not taken again until a person releases it or it changes",
 				"endpoint", e.Name, "code", code, "size", k.Size, "movedAside", where != "")
 			s.log.Debug("a file set aside", "endpoint", e.Name, "remoteName", k.Name, "to", where)
+		},
+		StoreFailed: func(err error) {
+			s.log.Warn("could not read or record the failures of a file: it is handled as if it had none",
+				"endpoint", e.Name, "error", err.Error())
 		}}
 	// A file over the endpoint's maximum stays at its source, reported once until it changes.
 	tooLarge := func(remotePath string, size int64) {
@@ -638,14 +642,15 @@ func (s *Service) handle(ctx context.Context, job jobs.ClaimedJob, _ jobs.JobCon
 func (s *Service) Run(ctx context.Context, grace time.Duration) {
 	var wg sync.WaitGroup
 	if pruner, ok := s.failures.(interface {
-		Prune(context.Context, time.Duration) (int64, error)
+		Prune(ctx context.Context, failedFor, quarantinedFor time.Duration) (int64, error)
 	}); ok && len(s.pollers) > 0 {
-		// The failures of files that went from their source are forgotten after a while.
+		// The failures and the quarantine of files that went from their source are forgotten
+		// after a while.
 		wg.Go(func() {
 			ticker := time.NewTicker(time.Hour)
 			defer ticker.Stop()
 			for {
-				if _, err := pruner.Prune(ctx, quarantine.PruneAge); err != nil && ctx.Err() == nil {
+				if _, err := pruner.Prune(ctx, quarantine.PruneAge, quarantine.QuarantineAge); err != nil && ctx.Err() == nil {
 					obs.LogWarn(ctx, s.log, "could not prune the failures of files", err)
 				}
 				select {

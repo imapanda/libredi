@@ -56,8 +56,68 @@ func checkPolicy(t *testing.T, store Store) {
 		t.Fatal("the failures of a file taken were not forgotten")
 	}
 	var nilPolicy *Policy
-	if nilPolicy.Skip(ctx, key) || nilPolicy.Failed(ctx, key, "FAILED", true) || nilPolicy.SetAside(ctx, key, "X", "") != nil {
-		t.Fatal("a source without a policy sets nothing aside")
+	if nilPolicy.Skip(ctx, key) || nilPolicy.Failed(ctx, key, "FAILED", false) || nilPolicy.SetAside(ctx, key, "X", "") != nil {
+		t.Fatal("a source without a policy counts failures")
+	}
+	if !nilPolicy.Failed(ctx, key, "REFUSED", true) {
+		t.Fatal("a source without a policy keeps offering a file refused for good")
+	}
+}
+
+// A file a person released is taken again; failing again, it is counted from scratch, and set
+// aside after MaxFailures more.
+func checkRelease(t *testing.T, store Store, release func(Key)) {
+	t.Helper()
+	ctx := t.Context()
+	p := &Policy{Store: store, MaxFailures: 2}
+	k := key
+	k.Name = "released.edi"
+	p.Failed(ctx, k, "FAILED", false)
+	if !p.Failed(ctx, k, "FAILED", false) {
+		t.Fatal("not set aside after 2 failures")
+	}
+	if err := p.SetAside(ctx, k, "FAILED", ""); err != nil {
+		t.Fatal(err)
+	}
+	release(k)
+	if p.Skip(ctx, k) {
+		t.Fatal("a released file is still skipped")
+	}
+	if p.Failed(ctx, k, "FAILED", false) {
+		t.Fatal("a released file failing once is set aside again: its count did not start again")
+	}
+	if !p.Failed(ctx, k, "FAILED", false) {
+		t.Fatal("a released file is not set aside after 2 new failures")
+	}
+}
+
+func TestReleaseInMemory(t *testing.T) {
+	m := &Memory{}
+	checkRelease(t, m, func(k Key) { _ = m.Release(t.Context(), k) })
+}
+
+// failing is a store that cannot answer.
+type failing struct{}
+
+var errDown = fmt.Errorf("database unreachable")
+
+func (failing) Quarantined(context.Context, Key) (bool, error)        { return false, errDown }
+func (failing) Failed(context.Context, Key, string) (int, error)      { return 0, errDown }
+func (failing) Quarantine(context.Context, Key, string, string) error { return errDown }
+func (failing) Cleared(context.Context, Key) error                    { return errDown }
+
+// A store that fails is reported, and does not stop the source: files are taken, their failures
+// not counted, and a refusal for good still sets the file aside.
+func TestPolicyGoesOnWithoutItsStore(t *testing.T) {
+	var reported int
+	p := &Policy{Store: failing{}, StoreFailed: func(error) { reported++ }}
+	ctx := t.Context()
+	if p.Skip(ctx, key) || p.Failed(ctx, key, "FAILED", false) || !p.Failed(ctx, key, "REFUSED", true) {
+		t.Fatal("a failing store changed what the source does")
+	}
+	p.Taken(ctx, key)
+	if reported != 4 {
+		t.Fatalf("%d store errors reported, want 4", reported)
 	}
 }
 
@@ -65,11 +125,11 @@ func TestPolicyInMemory(t *testing.T) { checkPolicy(t, &Memory{}) }
 
 type pruner interface {
 	Store
-	Prune(context.Context, time.Duration) (int64, error)
+	Prune(ctx context.Context, failedFor, quarantinedFor time.Duration) (int64, error)
 }
 
 // The failures of a file that went from its source are forgotten after a while; a file set
-// aside stays.
+// aside stays longer.
 func checkPrune(t *testing.T, store pruner) {
 	t.Helper()
 	ctx := t.Context()
@@ -78,18 +138,25 @@ func checkPrune(t *testing.T, store pruner) {
 	if _, err := store.Failed(ctx, gone, "FAILED"); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := store.Prune(ctx, time.Hour); err != nil || n != 0 {
+	if n, err := store.Prune(ctx, time.Hour, time.Hour); err != nil || n != 0 {
 		t.Fatalf("pruned %d (%v) of failures an hour old at most", n, err)
 	}
 	time.Sleep(10 * time.Millisecond)
-	if _, err := store.Prune(ctx, time.Millisecond); err != nil {
+	if _, err := store.Prune(ctx, time.Millisecond, time.Hour); err != nil {
 		t.Fatal(err)
 	}
 	if n, _ := store.Failed(ctx, gone, "FAILED"); n != 1 {
 		t.Fatalf("the failures of a pruned file count from %d, want 1", n)
 	}
 	if q, _ := store.Quarantined(ctx, key); !q {
-		t.Fatal("pruning forgot a file set aside")
+		t.Fatal("pruning forgot a file set aside too soon")
+	}
+	time.Sleep(10 * time.Millisecond)
+	if _, err := store.Prune(ctx, time.Hour, time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	if q, _ := store.Quarantined(ctx, key); q {
+		t.Fatal("a file set aside is remembered for ever")
 	}
 }
 
@@ -130,10 +197,29 @@ func TestPolicyOnPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _, _ = pool.Exec(context.Background(), "DROP SCHEMA "+schema+" CASCADE") })
-	checkPolicy(t, &Postgres{Pool: pool, Schema: schema})
-	checkPrune(t, &Postgres{Pool: pool, Schema: schema})
+	store := &Postgres{Pool: pool, Schema: schema}
+	checkPolicy(t, store)
 	// Another replica sees what the first recorded.
 	if q, err := (&Postgres{Pool: pool, Schema: schema}).Quarantined(t.Context(), key); err != nil || !q {
 		t.Fatalf("another replica: quarantined %v, %v", q, err)
 	}
+	// A person releases a file with an UPDATE (docs/connectors.md).
+	checkRelease(t, store, func(k Key) {
+		if _, err := pool.Exec(t.Context(), "UPDATE "+schema+".file_failures SET released_at = now() WHERE name = $1", k.Name); err != nil {
+			t.Fatal(err)
+		}
+	})
+	// Names PostgreSQL's text cannot hold, or longer than the column, are counted all the same.
+	for _, name := range []string{"orders\xff.edi", "orders\x00.edi", strings.Repeat("a", 2000)} {
+		k := key
+		k.Name = name
+		p := &Policy{Store: store, MaxFailures: 2}
+		if p.Failed(t.Context(), k, "FAILED", false) || !p.Failed(t.Context(), k, "FAILED", false) {
+			t.Fatalf("%.20q: not counted", name)
+		}
+		if err := p.SetAside(t.Context(), k, "FAILED", ""); err != nil || !p.Skip(t.Context(), k) {
+			t.Fatalf("%.20q: not set aside: %v", name, err)
+		}
+	}
+	checkPrune(t, store)
 }

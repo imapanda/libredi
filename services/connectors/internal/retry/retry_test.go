@@ -82,3 +82,19 @@ func TestNotPermanentKeepsTheCauseAndDropsTheMark(t *testing.T) {
 		t.Fatal("an error without the mark is not returned as it is")
 	}
 }
+
+// Unmarking keeps every error err holds, and the wait it asked for; a mark beside it still counts.
+func TestNotPermanentKeepsEveryErrorItHolds(t *testing.T) {
+	sibling := errors.New("move to the error folder failed")
+	err := errors.Join(fmt.Errorf("deliver a.edi: %w", Permanent(errRefused)), After(sibling, time.Minute))
+	got := NotPermanent(err)
+	if IsPermanent(got) || !errors.Is(got, errRefused) || !errors.Is(got, sibling) || got.Error() != err.Error() {
+		t.Fatalf("NotPermanent = %v (permanent %v)", got, IsPermanent(got))
+	}
+	if d, ok := AfterOf(got); !ok || d != time.Minute {
+		t.Fatalf("the wait is lost: %v, %v", d, ok)
+	}
+	if !IsPermanent(errors.Join(got, Permanent(errors.New("login refused")))) {
+		t.Fatal("a permanent error beside an unmarked one is not reported")
+	}
+}
