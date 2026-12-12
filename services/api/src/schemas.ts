@@ -176,6 +176,13 @@ const MessageError = z.strictObject({
   issueCount: z.int().min(0).nullable(),
 });
 
+export const MappingVersionRef = z.strictObject({
+  versionId: z.string(),
+  mappingId: z.string(),
+  name: z.string(),
+  version: z.int().min(1),
+});
+
 export const MessageTransition = z.strictObject({
   from: MessageState,
   to: MessageState,
@@ -183,7 +190,14 @@ export const MessageTransition = z.strictObject({
   component: z.string(),
   flowId: z.string().nullable(),
   mappingVersions: z.array(z.string()),
+  mappings: z.array(MappingVersionRef),
   error: z.strictObject({ code: z.string(), message: z.string() }).nullable(),
+});
+
+export const MessageProcessing = z.strictObject({
+  flow: z.strictObject({ id: z.string(), name: z.string().nullable() }).nullable(),
+  mappings: z.array(MappingVersionRef),
+  at: DateTime,
 });
 
 const ArchivedObject = z.strictObject({ sha256: Sha256, size: z.int().min(0) });
@@ -207,6 +221,7 @@ export const MessageOutputFile = z.strictObject({
 export const MessageOutput = z.strictObject({
   version: z.int().min(1),
   createdAt: DateTime,
+  mappings: z.array(MappingVersionRef),
   files: z.array(MessageOutputFile),
 });
 
@@ -223,6 +238,8 @@ export const MessageHistory = z.strictObject({
   documents: z.array(MessageDocument),
   outputs: z.array(MessageOutput),
   replays: z.array(MessageReplayLink),
+  processedWith: MessageProcessing.nullable(),
+  replayedWith: z.array(MappingVersionRef).nullable(),
 });
 
 const EnvironmentKey = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/);

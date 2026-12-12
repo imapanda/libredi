@@ -29,6 +29,8 @@ const empty: History = {
   documents: [],
   outputs: [],
   replays: [],
+  processedWith: null,
+  replayedWith: null,
 };
 
 const move = (from: Message["state"], to: Message["state"], at: string) => ({
@@ -38,6 +40,7 @@ const move = (from: Message["state"], to: Message["state"], at: string) => ({
   component: "worker",
   flowId: "7",
   mappingVersions: [],
+  mappings: [],
   error: null,
 });
 
@@ -56,6 +59,7 @@ describe("the timeline of a message", () => {
         {
           version: 1,
           createdAt: "2030-10-15T08:00:02.000Z",
+          mappings: [],
           files: [
             {
               fileName: "orders.csv",
