@@ -2,7 +2,8 @@
 
 How to back up, check and restore what Libredi keeps on one machine: the PostgreSQL database of
 the [Compose stack](install.md#the-stack-with-docker-compose) with its roles, the state of the SFTP
-gateway, and the folder of the archive (`@libredi/archive`). Four scripts do it. The acceptance test
+gateway, the configuration folder that the worker and the connectors run on, and the folder of the
+archive (`@libredi/archive`). Four scripts do it. The acceptance test
 of the stack (`scripts/smoke-compose.sh`) runs an encrypted backup, its check and a restore in CI,
 and the [restore drill](#the-restore-drill) loses and restores a whole stack every night.
 
@@ -75,14 +76,15 @@ exists, and removes what it wrote if it fails half-way:
 | `database.dump.age` | `pg_dump` of the database, in its custom format (compressed, restored object by object), with the owner of each object |
 | `roles.sql.age` | The roles of the database (the groups of the services and their login roles, with their password verifiers, not the superuser of `.env`), which `pg_dump` leaves out: a backup restores into a new PostgreSQL. Saved: login, inherit, connection limit, password and memberships; other attributes (`CREATEDB`, `VALID UNTIL`, `ALTER ROLE ... SET`), which Libredi's roles do not use, are not |
 | `sftpgo.dump.age`, `sftpgo-keys.tar.age`, `sftpgo-folders.tar.age` | The SFTP gateway, when the stack has one (profile `sftp`): its database (the partners' users, their keys, the upload rule); its host keys, which partners pin (a server restored with new host keys would be refused by every partner); and the folders of its files, without the files, because SFTPGo refuses a partner whose home folder is missing |
+| `config.tar.age` | The configuration folder (`LIBREDI_CONFIG_PATH`, `./config` by default, or `--config`): the flows, mappings, ERP formats and `deliver.yaml` that the worker runs, `connectors.json` with every endpoint and the SFTP gateway's users, the registries, the alert settings. Without `secrets/` and `alertmanager/`, which hold passwords and keys (below), unless `--config-secrets`. `--no-config` leaves the folder out |
 | `archive.tar.age` | The objects of the archive, when `--archive` is given. Each object is named by the SHA-256 of its bytes: the script checks every one first and refuses to back up a damaged archive |
 | `backup.txt` | When, the version of PostgreSQL, the latest migration, the number of objects, the public keys it is encrypted to, and the fingerprint of the key that signed it |
 | `SHA256SUMS` | The checksums of the files above as written, so a backup is checked without its key |
 | `SHA256SUMS.sig` | The signature of the checksums, with `--sign-key` |
 
-`--plaintext` writes `database.dump`, `roles.sql` and `archive-objects/` unencrypted instead, for a
-test or a target that is encrypted by other means; the scripts accept both. Mind that `roles.sql`
-then holds the password verifiers of the login roles in the clear.
+`--plaintext` writes `database.dump`, `roles.sql`, `config.tar` and `archive-objects/` unencrypted
+instead, for a test or a target that is encrypted by other means; the scripts accept both. Mind
+that `roles.sql` then holds the password verifiers of the login roles in the clear.
 
 - **Consistency.** `pg_dump` takes a consistent snapshot of the database while it runs. The archive
   is copied after it: an object archived in between is in the copy without a record yet, which is
@@ -90,7 +92,18 @@ then holds the password verifiers of the login roles in the clear.
   missing, as long as files are archived before their records are written, as the
   [architecture](architecture.md#reliability-model) requires.
 - **`.env`** holds the database password and the master keys of the secrets. It is not in the
-  backup: keep a copy of it apart, as safely as the private key.
+  backup: keep a copy of it apart, as safely as the private key. So are, by default, **`secrets/`
+  and `alertmanager/` of the configuration folder**: the passwords and private keys that the
+  endpoints name by file, and those of Alertmanager's receivers. Keep them with `.env`, or add
+  `--config-secrets` to put them in the encrypted backup (never in a `--plaintext` one), if the
+  holders of the backup key may also hold the partners' credentials.
+- **Who runs it.** The configuration folder belongs to `LIBREDI_UID`, and its files may be
+  readable by that user only: run the backup as that user, or as root, or it stops and says which
+  file it could not read. Keep every password and key in `secrets/` (or `alertmanager/`): only those
+  two folders are left out, a credential written in a flow file is not. When `LIBREDI_CONFIG_PATH`
+  names a folder that does not exist, the backup stops rather than leave it out.
+- **Linux.** The scripts use GNU tools (`stat -c`, `date -d`, `find`), as on the Linux machine the
+  stack runs on.
 - **S3 archives** are not copied by the script: use the versioning or replication of the bucket.
 - **Off the machine.** Copy the folder to another machine or a bucket (it is encrypted, so any
   storage will do) and keep several generations, for example 7 daily and 4 weekly.
@@ -109,13 +122,15 @@ PostgreSQL of the same image, with no network, removed at the end, and checks:
    checked); the checksums of the files; then that age decrypts each of them (a cut file fails);
 2. the roles, then the database, restored in one transaction that stops at the first error;
 3. that every archive object has the hash it is named by, and that every object the database refers
-   to (`api.archive_objects`) is in the backup.
+   to (`api.archive_objects`) is in the backup;
+4. that the configuration folder unpacks to files and folders only; it says how many flow folders
+   it has, whether `connectors.json` is there, and whether its secrets are.
 
 It prints what the backup holds (latest migration, messages by state, archive objects, jobs in the
-queues) and exits 1 on any failure. It does not touch the stack, which need not run: run it where
-the private key is, such as the machine the backups are copied to. With `--metrics`, it writes
-the time of the last good check for the alerts below. A run killed before its end leaves its
-container: `docker rm -f $(docker ps -aq --filter label=org.libredi.verify-backup)`.
+queues, the configuration) and exits 1 on any failure. It does not touch the stack, which need not
+run: run it where the private key is, such as the machine the backups are copied to. With
+`--metrics`, it writes the time of the last good check for the alerts below. A run killed before
+its end leaves its container: `docker rm -f $(docker ps -aq --filter label=org.libredi.verify-backup)`.
 
 ## Restore
 
@@ -139,14 +154,30 @@ docker compose up --wait
    the data is left as it was (the roles that were missing stay created). Then the SFTP gateway's,
    the same way; its host keys replace those of its volume, and its folders are made again. Its
    volumes must exist (start the gateway once on a new machine) and not be in use.
-5. **The archive gets back the objects it lacks**, and the ones whose bytes no longer match their
+5. **The configuration folder** gets back the files of the backup, with their modes, which
+   replace those of the folder; the others (the `secrets/` you put back, a flow added since) are
+   left. Restored as root, the files it wrote are given to the owner of the folder, `LIBREDI_UID`,
+   whom the services run as. A folder that holds symbolic links is refused, as are `/` and the
+   folder of Libredi. `--config` names another folder, `--no-config` leaves it as it is.
+6. **The archive gets back the objects it lacks**, and the ones whose bytes no longer match their
    name, each written under a temporary name and then renamed. The others are left alone: an
    object never changes. If one cannot be written, the script says so and fails: run it again once
    the cause is fixed.
 
-To restore on a new machine: install Libredi, put back `.env`, start the stack once
-(`docker compose up --wait`), then restore. Backups made before the roles were saved (no
-`roles.sql`) restore on a cluster that has the roles already, such as the one they came from.
+To restore on a new machine:
+
+1. Install Libredi (`scripts/install.sh`, or `scripts/init-env.sh` in a checkout), then put back
+   `.env` and the `secrets/` (and `alertmanager/`) of the configuration folder from where you keep
+   them.
+2. Start the database alone, and the SFTP gateway once if you use it, so that its volumes exist:
+   `docker compose up --detach --wait postgres sftp-gateway`, then
+   `docker compose stop sftp-gateway`. Not the whole stack: the worker cannot start without the
+   flows that `.env` names, which come back with the restore.
+3. Restore (above), then `docker compose up --wait`.
+
+Backups made before the roles were saved (no `roles.sql`) restore on a cluster that has the roles
+already, such as the one they came from. Backups made before the configuration folder was saved
+(no `config.tar`) leave it as it is: put it back by hand.
 
 ## Schedule
 
@@ -233,14 +264,16 @@ the ERP, a despatch back with its CONTRL), then loses everything and restores it
 
 1. The services stop; `backup.sh` takes an encrypted, signed backup with keys of the run, and
    `verify-backup.sh` checks it.
-2. Every volume of the stack is destroyed (database, SFTP gateway) and the archive emptied.
-3. The stack starts again from nothing, as on a new machine, the services stop, and `restore.sh`
-   brings the backup back.
+2. Every volume of the stack is destroyed (database, SFTP gateway), the archive emptied, and the
+   configuration folder too but for its `secrets/`, as `init-env.sh` leaves it on a new machine.
+3. As on a new machine: the database alone starts, and the SFTP gateway once; `restore.sh` brings
+   the backup back.
 4. The messages, their transitions, the audit log, the archive objects, the numbering, the queues
-   and the migrations must be the same row for row, and the archive files byte for byte.
-5. The stack works again: the partner sends a new order with a client that refuses any host key
-   but the one it saw before, and it reaches the ERP; the next despatch is interchange `IC000902`,
-   not a second `IC000901`.
+   and the migrations must be the same row for row, and the archive and configuration files byte
+   for byte.
+5. The stack works again: the worker loads its flows from the restored folder; the partner sends
+   a new order with a client that refuses any host key but the one it saw before, and it reaches
+   the ERP; the next despatch is interchange `IC000902`, not a second `IC000901`.
 
 It runs every night in CI ([end to end](ci-cd.md#end-to-end)), and on a pull request that changes
 the backup scripts or the drill. Do the same with your own backups, on another machine, from time
