@@ -59,7 +59,7 @@ func (t *Tester) envAllowed(name, endpointID string, dest Destination) bool {
 func forbiddenEnv(name string) bool {
 	return name == "LIBREDI_DATABASE_URL" || name == "DATABASE_URL" ||
 		strings.HasPrefix(name, "CONNECTORS_API_SECRET") || strings.HasPrefix(name, "PG") ||
-		strings.HasPrefix(name, "LIBREDI_MASTER_KEYS")
+		strings.HasPrefix(name, "LIBREDI_MASTER_KEYS") || strings.HasPrefix(name, "LIBREDI_SEAL")
 }
 
 // allowedPath returns p with its symbolic links resolved when the result lies in one of

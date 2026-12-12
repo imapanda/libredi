@@ -413,13 +413,15 @@ func TestTheSecretsOfTheServiceAreNeverATestsSecrets(t *testing.T) {
 		return Request{Kind: "sftp-remote", Settings: settings(t, s), EndpointID: "12"}
 	}
 	for name, ref := range map[string]map[string]string{
-		"the intake token":      {"env": "LIBREDI_CONNECTORS_API_TOKEN"},
-		"the service secret":    {"file": apiSecret},
-		"the gateway's":         {"env": "LIBREDI_HOOK_PW"},
-		"the sweeper's API key": {"file": sweepKey},
-		"the database it names": {"env": "LIBREDI_CONNECTORS_DB"},
-		"the master keys":       {"env": "LIBREDI_MASTER_KEYS"},
-		"the database":          {"env": "LIBREDI_DATABASE_URL"},
+		"the intake token":       {"env": "LIBREDI_CONNECTORS_API_TOKEN"},
+		"the service secret":     {"file": apiSecret},
+		"the gateway's":          {"env": "LIBREDI_HOOK_PW"},
+		"the sweeper's API key":  {"file": sweepKey},
+		"the database it names":  {"env": "LIBREDI_CONNECTORS_DB"},
+		"the master keys":        {"env": "LIBREDI_MASTER_KEYS"},
+		"the sealing keys":       {"env": "LIBREDI_SEAL_PRIVATE_KEYS"},
+		"the public sealing key": {"env": "LIBREDI_SEAL_PUBLIC_KEY"},
+		"the database":           {"env": "LIBREDI_DATABASE_URL"},
 	} {
 		if _, err := tt.Run(t.Context(), request(ref)); !errors.Is(err, ErrBadRequest) {
 			t.Errorf("%s: %v, want a refusal", name, err)
