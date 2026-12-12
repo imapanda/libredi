@@ -8,6 +8,7 @@ The `libredi` command line program. Today it has five commands:
 | `libredi convert <input>...` | Converts an EDIFACT file into the files of the ERP, or the files of the ERP into an EDIFACT interchange, through a flow ([#71](https://github.com/imapanda/libredi/issues/71)) |
 | `libredi compare <ours> <theirs>` | Compares the ERP files that two tools wrote for the same messages, such as Libredi and the provider it replaces, field by field, as text or as JSON ([#161](https://github.com/imapanda/libredi/issues/161)) |
 | `libredi test <mapping>` | Runs the fixtures of a mapping in the sandbox and shows how the output differs from what they expect ([#62](https://github.com/imapanda/libredi/issues/62)) |
+| `libredi pilot day <pilot.yaml>` | Compares the ERP files of a day from Libredi and from the EDI provider, for each flow of the shadow pilot, and writes the reports of the day and the count of clean working days ([#161](https://github.com/imapanda/libredi/issues/161)) |
 | `libredi flow import <flow.yaml>` | Imports a flow file, its mappings and its ERP format into a test environment through the api, which the worker runs ([#452](https://github.com/imapanda/libredi/issues/452)) |
 | `libredi registry build` | Builds the EDIFACT definition registry from the UN/ECE directories ([Registry generator](../../docs/registry-generator.md)) |
 
@@ -337,7 +338,21 @@ The text shows 50 differences per file (`--limit`); the JSON has all of them.
 | 3 | A file, a folder, the flow or the format cannot be read or is not valid, or the format is JSON or XML |
 | 4 | Something else went wrong |
 
-Running it every day on the files of the day is a matter of operations, not of this command.
+To run it every day on the files of the day of each flow of a pilot, use `libredi pilot day`.
+
+## `libredi pilot day`
+
+```text
+libredi pilot day <pilot.yaml> [--date <YYYY-MM-DD>] [--json]
+```
+
+The daily comparison of the shadow pilot ([pilot exit criteria](../../docs/pilot-exit-criteria.md#every-day-libredi-pilot-day)).
+For each flow of the pilot file, the ERP files of the day from both sides are copied into
+`<reports>/<date>/<flow>/`, compared with `libredi compare` and the rules of the flow, and the day
+is summed up in `summary.json` and `summary.md`: the counts of each flow, the rules with their
+reasons, and the working days in a row without a difference. Without `--date`, the day before, in
+the time zone of the pilot file. The status is 0 when every flow is identical, 1 when one differs,
+2 on a usage error, 3 when the pilot file cannot be read or a flow could not be compared.
 
 ## `libredi flow import`
 
