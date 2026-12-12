@@ -5,7 +5,10 @@
 -- `endpoint:<environment>:<endpoint id>:<field>`.
 --
 -- - Only lsec2 values may be stored from now on. Values sealed before (lsec1, under the master
---   keys) stay, unchecked, but no longer open: set them again (docs/operations.md).
+--   keys) stay, unchecked, but no longer open: set them again (docs/operations.md). Never
+--   VALIDATE the constraint below while any is left: it would fail.
+-- - Not expand-then-contract: the api and the connectors of the same release run together on
+--   this schema, and going back before it restores the pre-upgrade backup (docs/upgrades.md).
 -- - The connectors read a value with the environment of its endpoint, which is part of the
 --   context it opens with. The api, which changes endpoints, can no longer move one to another
 --   environment nor rename an environment: what the context binds stays put.
