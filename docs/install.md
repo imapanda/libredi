@@ -516,7 +516,7 @@ offline mode, for a machine without Internet access.
 In the folder of the installation:
 
 ```bash
-docker compose down --volumes    # also deletes the database
+docker compose down --volumes    # also deletes the database and the SFTP gateway's host keys
 ```
 
 Then delete the folder, after keeping what you need of `data/` (the archive) and the backups.
