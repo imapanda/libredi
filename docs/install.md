@@ -316,22 +316,34 @@ the password in your password manager), both together, and
 `docker compose up --detach --wait sftp-gateway`. The admin stays in SFTPGo's database; to add a
 partner, put both back.
 
-**6. The flow**: the mapping and the flow in the api ([partner onboarding](partner-onboarding.md),
-step 7), and their files on the machine, which the worker reads. Copy the folder of the flow (its
-`flow.yaml`, mappings and ERP format: `examples/flows` has three to start from) to
-`config/flows/<folder>`, and add a `deliver.yaml` that names the connectors endpoint of the
-results. Then map the id the api gave the flow to its folder in `.env`, put the
-[registries](#the-edifact-registry) of your EDIFACT directories in `config/registries/`, and
-restart the worker (it reads them when it starts). The registries are built with the command line,
-on a workstation with Node.js (`libredi registry build --out <folder>`): copy the `.json` files it
-writes into `config/registries/`.
+**6. The flow.** The worker runs the flows the api stores, in each environment. First the ERP's
+endpoint, where the worker delivers the results: the connectors' endpoint of the same name, here
+`erp-orders`:
 
 ```bash
-cp -r ~/retail-orders config/flows/retail-orders        # your flow's folder
-printf 'endpoint: erp-orders\n' >config/flows/retail-orders/deliver.yaml
-sed -i 's/^LIBREDI_FLOW_FOLDERS=.*/LIBREDI_FLOW_FOLDERS=1=retail-orders/' .env   # the flow's id
-docker compose up --detach --wait worker
+post environments/test/endpoints '{"name":"erp-orders","kind":"local-folder"}' | jq -r .id
 ```
+
+Then import the folder of the flow (its `flow.yaml`, mappings and ERP format: `examples/flows`
+has three to start from) into test with the command line, on a workstation with Node.js and a
+checkout of Libredi, through a tunnel to the machine's proxy. It creates the mappings and their
+versions, and the flow of the partner, with the endpoint its files come through and the one it
+delivers to ([partner onboarding](partner-onboarding.md), step 7):
+
+```bash
+ssh -N -L 8080:127.0.0.1:8080 you@edi.example.org &     # the api, on the workstation
+LIBREDI_API_TOKEN="$(cat ~/libredi-admin-token)" pnpm --filter @libredi/cli libredi flow import \
+  "$PWD/retail-orders/flow.yaml" --api http://127.0.0.1:8080/api \
+  --partner 'Sample Retail' --source sftp-gateway --destination erp-orders
+```
+
+`~/libredi-admin-token` is a copy of `first-admin-token`, readable by you only. A flow changed
+later is imported again: a new version of each changed mapping, which the worker runs from the
+next message, without a restart. Last, put the [registries](#the-edifact-registry) of your
+EDIFACT directories in `config/registries/`, and restart the worker, which reads them when it
+starts. The registries are built with the command line too (`libredi registry build --out
+<folder>`): copy the `.json` files it writes into `config/registries/`, then
+`docker compose restart worker`.
 
 **7. A test file.** The partner, or you with its private key (`retail` below), creates `in/` and
 uploads a file into it; the first connection asks to accept the host key, to compare with the
@@ -386,10 +398,12 @@ endpoint](connectors.md#testing-an-endpoint)).
   [backup and restore](backup.md)).
 - **The configuration**, `LIBREDI_CONFIG_PATH` (`./config`), read-only for the services:
   `connectors/connectors.json` and `secrets/` for the connectors
-  ([connectors](connectors.md#in-compose)); `flows/` and `registries/` for the worker, with
-  `LIBREDI_FLOW_FOLDERS` mapping the id of each flow to its folder (`1=orders-to-csv`); and
+  ([connectors](connectors.md#in-compose)); `registries/` for the worker, and
   `alerts/alerts.json`, who the worker tells of a failed or stuck message
-  ([alerts](operations.md#alerts)).
+  ([alerts](operations.md#alerts)); and `retention/retention.json`, how long each environment keeps
+  its messages and files ([retention](operations.md#retention), Libredi's defaults without it).
+  The flows are not files: the worker runs those the api stores, which you create in the console or
+  import with `libredi flow import` ([partner onboarding](partner-onboarding.md)).
 
 At each `docker compose up`, the one-shot `migrate` service runs first: it applies the missing
 migrations, then creates the login role of each service (`libredi_api_login`...) or sets its

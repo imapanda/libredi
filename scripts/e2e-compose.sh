@@ -9,6 +9,9 @@
 # renders; the connectors deliver the CSV and report it; the worker moves the message to delivered.
 # #421: an upload whose hook call fails (the connectors stopped) is found in in/ by the connectors'
 # sweeper once they start again, recorded, and moved to in/.processed.
+# The two flows are created through the api (`libredi flow import`), as an operator does: the
+# worker runs the flows the api stores (#452). The flow of orders is then promoted to production,
+# which runs its promoted versions only (e2e/promotion.sh).
 #
 #   scripts/e2e-compose.sh            # runs, checks, and removes the stack, its volumes and its images
 #   E2E_KEEP=1 scripts/e2e-compose.sh # leaves the stack running to look at it
@@ -79,7 +82,6 @@ LIBREDI_CONNECTORS_DB_PASSWORD=$(random)
 export LIBREDI_UID="${E2E_UID:-$(id -u)}" LIBREDI_GID="${E2E_GID:-$(id -g)}"
 # The archive and the configuration folder of compose.yaml, in the folder of the run.
 export LIBREDI_ARCHIVE_PATH="$work/archive" LIBREDI_CONFIG_PATH="$work/config"
-export LIBREDI_FLOW_FOLDERS="1=orders-to-csv,2=csv-to-desadv"
 # SFTPGo (profile sftp): its database, the password of the connectors' hook, and two free ports on
 # 127.0.0.1, for SFTP and for SFTPGo's REST API.
 export COMPOSE_PROFILES=sftp
@@ -88,21 +90,20 @@ SFTPGO_DB_PASSWORD=$(random)
 export E2E_HOOK_PASSWORD
 E2E_HOOK_PASSWORD=$(random)
 free_port() { node -e "const s = require('node:net').createServer().listen(0, '127.0.0.1', () => { console.log(s.address().port); s.close(); })"; }
-export LIBREDI_SFTP_PORT E2E_SFTPGO_API_PORT
+export LIBREDI_SFTP_PORT E2E_SFTPGO_API_PORT E2E_API_PORT
 LIBREDI_SFTP_PORT=$(free_port)
 E2E_SFTPGO_API_PORT=$(free_port)
+# The api, published on 127.0.0.1 for the run (e2e/compose.e2e.yaml): the flows are created
+# through it.
+E2E_API_PORT=$(free_port)
 
 # The configuration folder, as scripts/init-env.sh makes it: the connectors' endpoints (the
-# partner's and the ERP's folders of the run), and what the worker reads: the reference flows with
-# their endpoints, and the registries of the corpus.
+# partner's and the ERP's folders of the run), and the registries of the corpus, which the worker
+# reads.
 config="$work/config"
-mkdir -p "$config/connectors" "$config/secrets" "$config/flows" "$config/registries" "$config/alerts" \
-  "$work/partner/out" "$work/partner/in" "$work/erp/in" "$work/erp/out" "$work/archive"
+mkdir -p "$config/connectors" "$config/secrets" "$config/registries" "$config/alerts" \
+  "$config/retention" "$work/partner/out" "$work/partner/in" "$work/erp/in" "$work/erp/out" "$work/archive"
 cp e2e/connectors.json "$config/connectors/connectors.json"
-cp -r examples/flows/orders-to-csv "$config/flows/orders-to-csv"
-printf 'endpoint: erp-orders\n' >"$config/flows/orders-to-csv/deliver.yaml"
-cp -r examples/flows/csv-to-desadv "$config/flows/csv-to-desadv"
-printf 'endpoint: partner-in\n' >"$config/flows/csv-to-desadv/deliver.yaml"
 node --input-type=module -e "
   import { writeFileSync } from 'node:fs';
   import { corpusRegistries } from '$repo/packages/edifact/src/testing/corpus-registry.ts';
@@ -125,21 +126,19 @@ compose up --detach --wait postgres
 compose run --rm --no-deps migrate
 compose exec -T postgres psql --quiet --username=libredi --dbname=libredi --set ON_ERROR_STOP=1 <<SQL
 -- The migrate service created the environments, test first (id 1), then production (#419).
--- A partner belongs to one environment.
+-- A partner belongs to one environment. Its id is the one e2e/connectors.json names.
 INSERT INTO api.partners (environment_id, name) VALUES (1, 'Sample Retail');
 -- Its GLN: the sender of its interchanges and of its CONTRL (the worker refuses an inbound file
 -- from anyone else), and the recipient of the despatches.
 INSERT INTO api.partner_identifiers (environment_id, partner_id, scheme, qualifier, value)
   VALUES (1, 1, 'gln', '14', '9520000000011');
+-- The endpoints of e2e/connectors.json: where files come from, and where the worker delivers.
 INSERT INTO api.endpoints (environment_id, partner_id, name, kind) VALUES
   (1, 1, 'partner-drop', 'local-folder'),
   (1, NULL, 'erp-despatch', 'local-folder'),
-  (1, 1, 'sftp-gateway', 'sftp-folder');
--- Orders come over SFTP (endpoint 3); the CONTRL dropped in partner-drop finds the partner's only
--- inbound flow.
-INSERT INTO api.flows (environment_id, partner_id, name, direction, message_type, message_version, source_endpoint_id)
-  VALUES (1, 1, 'Distributor orders to the ERP', 'inbound', 'ORDERS', 'D.96A', 3),
-          (1, 1, 'ERP despatches to the distributor', 'outbound', 'DESADV', 'D.96A', 2);
+  (1, 1, 'sftp-gateway', 'sftp-folder'),
+  (1, NULL, 'erp-orders', 'local-folder'),
+  (1, 1, 'partner-in', 'local-folder');
 -- The interchanges of the partner are numbered IC000901, IC000902...: the reference flow's.
 INSERT INTO api.reference_counters (environment_id, partner_id, kind, next_value, prefix, width)
   VALUES (1, 1, 'interchange', 901, 'IC', 6);
@@ -177,6 +176,17 @@ E2E_SFTPGO_API_KEY=$(curl --silent --show-error --fail --header "Authorization: 
   "$sftpgo/apikeys" | node -e "process.stdin.on('data', (d) => console.log(JSON.parse(d).key))")
 
 compose up --detach --wait api worker translator connectors
+
+# The reference flows, created through the api as an operator does, with the admin token of the
+# run: orders come over SFTP (sftp-gateway) and go to the ERP's folder; despatches come from the
+# ERP's folder and go to the partner's. The CONTRL dropped in partner-drop finds the partner's only
+# inbound flow.
+echo "Creating the flows through the api (libredi flow import)..."
+libredi() { LIBREDI_API_TOKEN="$LIBREDI_ADMIN_TOKEN" node packages/cli/src/main.ts "$@"; }
+libredi flow import examples/flows/orders-to-csv/flow.yaml --api "http://127.0.0.1:$E2E_API_PORT" \
+  --partner 'Sample Retail' --source sftp-gateway --destination erp-orders
+libredi flow import examples/flows/csv-to-desadv/flow.yaml --api "http://127.0.0.1:$E2E_API_PORT" \
+  --partner 'Sample Retail' --source erp-despatch --destination partner-in
 
 partner_sftp() {
   sftp -q -b - -i "$work/partner.key" -P "$LIBREDI_SFTP_PORT" -o StrictHostKeyChecking=no \
@@ -262,6 +272,9 @@ done
 echo "Messages:"
 query "SELECT direction || '  ' || state || coalesce('  ' || (error ->> 'code'), '') FROM api.messages ORDER BY received_at"
 echo "OK: #115, a despatch CSV from the ERP is a DESADV in the partner's folder, and the partner's CONTRL acknowledged it."
+
+# #452: the flow of orders promoted to production, which runs its promoted versions only.
+. ./e2e/promotion.sh
 
 echo
 echo "#421: the partner uploads while the connectors are stopped, so SFTPGo's hook call fails..."
