@@ -592,12 +592,28 @@ func (s *Service) sameFile(ctx context.Context, dir, name, ref string) (bool, er
 	return hex.EncodeToString(h.Sum(nil)) == ref, nil
 }
 
-// decode reads a transport.deliver job: its envelope, with the generated checks, and its
-// payload.
+// decode reads a transport.deliver job: it checks the whole job against the schemas of
+// contracts/jobs first (#401), then reads its envelope, with the generated checks, and its
+// payload. A job that breaks the schemas is never acted on, and its error says where and why
+// without quoting the job; what could be read of it is still returned, for its result.
 func decode(message []byte) (genjobs.JobEnvelope, Delivery, error) {
+	invalid := deliverSchemas.Check(message)
 	var env genjobs.JobEnvelope
 	if err := json.Unmarshal(message, &env); err != nil {
+		if invalid != nil {
+			return env, Delivery{}, fmt.Errorf("%w: %w", errInvalidJob, invalid)
+		}
 		return env, Delivery{}, fmt.Errorf("%w: envelope: %w", errInvalidJob, err)
+	}
+	if invalid != nil {
+		// Only a delivery job's payload names a file: a job of another type or version gets no
+		// result, as before #401, whatever its payload holds.
+		var d Delivery
+		if env.Type == DeliverJobType && env.Version == DeliverJobVersion {
+			raw, _ := json.Marshal(env.Payload)
+			_ = json.Unmarshal(raw, &d)
+		}
+		return env, d, fmt.Errorf("%w: %w", errInvalidJob, invalid)
 	}
 	if env.Type != DeliverJobType || env.Version != DeliverJobVersion {
 		return env, Delivery{}, fmt.Errorf("%w: %s v%d", errInvalidJob, env.Type, env.Version)

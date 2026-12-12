@@ -1,6 +1,7 @@
 package email
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
+	gomessage "github.com/emersion/go-message"
 	"github.com/emersion/go-message/mail"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
@@ -49,9 +51,9 @@ type IMAPConfig struct {
 	AuthServID string `json:"authServId,omitempty"`
 	// MoveTo is the mailbox processed messages move to; empty marks them as seen.
 	MoveTo string `json:"moveTo,omitempty"`
-	// ErrorMailbox receives the messages Libredi cannot take: too large or unreadable.
-	// A person can look at them there. Empty marks them as seen, and they are only
-	// reported to the caller.
+	// ErrorMailbox receives the messages Libredi cannot take: too large, unreadable, or
+	// holding no file (see filePart). A person can look at them there. Empty marks them as
+	// seen, and they are only reported to the caller.
 	ErrorMailbox string `json:"errorMailbox,omitempty"`
 	// MaxMessageSize sends larger messages to ErrorMailbox, in bytes; 25 MiB when zero.
 	MaxMessageSize int64 `json:"maxMessageSize,omitempty"`
@@ -302,40 +304,98 @@ func (p *Poller) process(ctx context.Context, client *imapclient.Client, conn ne
 		}
 		return nil, p.done(client, uids)
 	case head[0].RFC822Size > limit:
+		p.tooLarge("message", head[0].RFC822Size)
 		return nil, errors.Join(fmt.Errorf("message of %d bytes over the %d limit", head[0].RFC822Size, limit), p.failed(client, uids))
 	}
 
-	// The message is read as it comes, never past the limit: the server's RFC822.SIZE is its
-	// own word. The fetch is read to its end before the next command on the connection, unless
-	// the reading stopped early.
+	// The body is read as it comes, never past the limit: the server's RFC822.SIZE is its own
+	// word. A body over the limit is not read to its end (it may be as large as the server
+	// says): the connection goes first, so that what the client still waits for ends at once,
+	// and the next connection moves the message to the error mailbox before reading anything
+	// of it. A body within the limit is held, as the parsing below reads it twice.
 	section := &imap.FetchItemBodySection{Peek: true}
 	fetch := client.Fetch(uids, &imap.FetchOptions{BodySection: []*imap.FetchItemBodySection{section}})
-	got, outcome, err := p.parts(ctx, fetch.Next(), limit, from, env)
-	if outcome == fail && errors.Is(err, archive.ErrTooLarge) {
-		// Stopped before the end of the message: the rest is not read off the connection (it
-		// may be as large as the server says). The connection goes first, so that what the
-		// client still waits for ends at once; the next connection moves the message to the
-		// error mailbox before reading anything of it.
+	raw, err := readBody(fetch.Next(), limit)
+	if errors.Is(err, archive.ErrTooLarge) {
+		p.tooLarge("message", limit+1)
 		_ = conn.Close()
 		_ = fetch.Close()
 		_ = client.Close()
 		p.cut = append(p.cut, uid)
-		return got, fmt.Errorf("%w: %w", errConnectionCut, err)
+		return nil, fmt.Errorf("%w: %w", errConnectionCut, err)
 	}
-	closeErr := fetch.Close()
-	switch outcome {
-	case refuse:
+	if closeErr := fetch.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return nil, fmt.Errorf("fetch body: %w", err)
+	}
+	// An "unknown charset" error is not one: see nextPart.
+	reader, err := mail.CreateReader(bytes.NewReader(raw))
+	if err != nil && !gomessage.IsUnknownCharset(err) {
+		return nil, errors.Join(fmt.Errorf("parse: %w", err), p.failed(client, uids))
+	}
+	if mode := p.Config.RequireAuthentication; mode != "" &&
+		!Authenticated(reader.Header.Values("Authentication-Results"), domainOf(from), p.Config.AuthServID, mode) {
 		if p.Rejected != nil {
 			p.Rejected(from, env.MessageID)
 		}
 		return nil, p.done(client, uids)
-	case fail:
-		return got, errors.Join(err, p.failed(client, uids))
-	case keep:
-		return got, errors.Join(err, closeErr)
 	}
-	if closeErr != nil {
-		return got, closeErr
+	messageID := env.MessageID
+	if id, err := reader.Header.MessageID(); err == nil && id != "" {
+		messageID = id
+	}
+	// The files are counted first, so that a mail that does not parse, holds no file or too
+	// many delivers none. Marked as done, a mail without a file would be consumed without a
+	// message, an error or a log.
+	where := "marked as seen"
+	if p.Config.ErrorMailbox != "" {
+		where = "moved to " + p.Config.ErrorMailbox
+	}
+	switch n, err := countFiles(raw); {
+	case err != nil:
+		return nil, errors.Join(fmt.Errorf("parse: %w; %s", err, where), p.failed(client, uids))
+	case n == 0:
+		return nil, errors.Join(fmt.Errorf("no file in the mail: no attachment, and no part with a file name or an EDI type; %s", where),
+			p.failed(client, uids))
+	case n > maxFilesPerMail:
+		return nil, errors.Join(fmt.Errorf("%d files in the mail, over the limit of %d; %s", n, maxFilesPerMail, where),
+			p.failed(client, uids))
+	}
+	var got []Received
+	for i := 0; ; i++ {
+		part, err := nextPart(reader)
+		if err != nil {
+			return got, fmt.Errorf("parse part %d: %w", i, err)
+		}
+		if part == nil {
+			break
+		}
+		name, ok := filePart(part)
+		if !ok {
+			continue
+		}
+		ref, size, err := p.Archive.Put(ctx, part.Body)
+		if errors.Is(err, archive.ErrTooLarge) {
+			// Over the endpoint's maximum: never to be taken, tried again at every poll otherwise.
+			p.tooLarge(safeName(name), size)
+			return got, errors.Join(fmt.Errorf("archive %q: %w; %s", name, err, where), p.failed(client, uids))
+		}
+		if err != nil {
+			return got, fmt.Errorf("archive %q: %w", name, err)
+		}
+		r := Received{Endpoint: p.Endpoint, MessageID: messageID, From: from, Subject: env.Subject,
+			Filename: safeName(name), Ref: ref, Size: size}
+		if err := p.Deliver(ctx, r); err != nil {
+			if retry.IsPermanent(err) {
+				// Refused for good (the intake's 413): to the error mailbox, not tried again. The
+				// files of the mail delivered before it stay delivered.
+				return got, errors.Join(fmt.Errorf("deliver %q: refused: %w; %s", name, err, where), p.failed(client, uids))
+			}
+			return got, fmt.Errorf("deliver %q: %w", name, err)
+		}
+		got = append(got, r)
 	}
 	if err := h.Confirm(ctx); err != nil {
 		return got, err
@@ -343,109 +403,136 @@ func (p *Poller) process(ctx context.Context, client *imapclient.Client, conn ne
 	return got, p.done(client, uids)
 }
 
-// What becomes of a message once its parts are read.
-type outcome int
-
-const (
-	keep   outcome = iota // an error worth trying again: the message stays as it is
-	take                  // every attachment delivered: flagged or moved as done
-	refuse                // not from whom it says: done, without delivery
-	fail                  // never to be taken (too large, unreadable): to the error mailbox
-)
-
-// parts reads the body of msg, at most limit bytes of it, and archives and delivers its
-// attachments one by one, as they come.
-func (p *Poller) parts(ctx context.Context, msg *imapclient.FetchMessageData, limit int64, from string, env *imap.Envelope) ([]Received, outcome, error) {
+// readBody reads the body section of msg, at most limit bytes of it: a larger one fails with
+// archive.ErrTooLarge, read no further than the limit.
+func readBody(msg *imapclient.FetchMessageData, limit int64) ([]byte, error) {
 	if msg == nil {
-		return nil, keep, errors.New("fetch body: no message")
+		return nil, errors.New("no message")
 	}
-	var literal imap.LiteralReader
 	for item := msg.Next(); item != nil; item = msg.Next() {
-		if b, ok := item.(imapclient.FetchItemDataBodySection); ok {
-			literal = b.Literal
-			break
-		}
-	}
-	if literal == nil {
-		return nil, keep, errors.New("fetch body: no body")
-	}
-	if literal.Size() > limit {
-		p.tooLarge("message", literal.Size())
-		return nil, fail, fmt.Errorf("%w: message of %d bytes over the %d limit", archive.ErrTooLarge, literal.Size(), limit)
-	}
-	// body knows whether the message passed its limit, whatever the parser makes of the error.
-	body := &watched{r: archive.AtMost(literal, limit)}
-	reader, err := mail.CreateReader(body)
-	if err != nil {
-		return nil, fail, fmt.Errorf("parse: %w", err)
-	}
-	if mode := p.Config.RequireAuthentication; mode != "" &&
-		!Authenticated(reader.Header.Values("Authentication-Results"), domainOf(from), p.Config.AuthServID, mode) {
-		return nil, refuse, nil
-	}
-	messageID := env.MessageID
-	if id, err := reader.Header.MessageID(); err == nil && id != "" {
-		messageID = id
-	}
-	var got []Received
-	for i := 0; ; i++ {
-		part, err := reader.NextPart()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if body.over {
-			p.tooLarge("message", limit+1)
-			return got, fail, fmt.Errorf("%w: message over the %d limit", archive.ErrTooLarge, limit)
-		}
-		if err != nil {
-			return got, keep, fmt.Errorf("parse part %d: %w", i, err)
-		}
-		h, ok := part.Header.(*mail.AttachmentHeader)
+		b, ok := item.(imapclient.FetchItemDataBodySection)
 		if !ok {
 			continue
 		}
-		name, _ := h.Filename()
-		ref, size, err := p.Archive.Put(ctx, part.Body)
-		if body.over || errors.Is(err, archive.ErrTooLarge) {
-			// Over the endpoint's maximum: never to be taken, tried again at every poll otherwise.
-			p.tooLarge(safeName(name), size)
-			return got, fail, fmt.Errorf("archive %q: %w", name, archive.ErrTooLarge)
+		if b.Literal == nil {
+			return nil, errors.New("no body")
 		}
-		if err != nil {
-			return got, keep, fmt.Errorf("archive %q: %w", name, err)
+		if b.Literal.Size() > limit {
+			return nil, fmt.Errorf("%w: message of %d bytes over the %d limit", archive.ErrTooLarge, b.Literal.Size(), limit)
 		}
-		r := Received{Endpoint: p.Endpoint, MessageID: messageID, From: from, Subject: env.Subject,
-			Filename: safeName(name), Ref: ref, Size: size}
-		if err := p.Deliver(ctx, r); err != nil {
-			if retry.IsPermanent(err) {
-				// Refused for good (the intake's 413): to the error mailbox, not tried again.
-				return got, fail, fmt.Errorf("deliver %q: refused: %w", name, err)
-			}
-			return got, keep, fmt.Errorf("deliver %q: %w", name, err)
-		}
-		got = append(got, r)
+		return io.ReadAll(archive.AtMost(b.Literal, limit))
 	}
-	return got, take, nil
-}
-
-// watched reads r and remembers whether it passed its limit.
-type watched struct {
-	r    io.Reader
-	over bool
-}
-
-func (w *watched) Read(b []byte) (int, error) {
-	n, err := w.r.Read(b)
-	if errors.Is(err, archive.ErrTooLarge) {
-		w.over = true
-	}
-	return n, err
+	return nil, errors.New("no body")
 }
 
 func (p *Poller) tooLarge(what string, size int64) {
 	if p.TooLarge != nil {
 		p.TooLarge(what, size)
 	}
+}
+
+// maxFilesPerMail bounds what one mail can create: an EDI mail carries a few files, and a mail of
+// many small parts would otherwise make as many messages.
+const maxFilesPerMail = 100
+
+// countFiles reads a whole mail and counts its files, or says why it does not parse.
+func countFiles(raw []byte) (int, error) {
+	reader, err := mail.CreateReader(bytes.NewReader(raw))
+	if err != nil && !gomessage.IsUnknownCharset(err) {
+		return 0, err
+	}
+	n := 0
+	for {
+		part, err := nextPart(reader)
+		if err != nil || part == nil {
+			return n, err
+		}
+		if _, ok := filePart(part); ok {
+			n++
+		}
+	}
+}
+
+// encodings are the transfer encodings go-message decodes.
+var encodings = map[string]bool{"": true, "7bit": true, "8bit": true, "binary": true, "base64": true, "quoted-printable": true}
+
+// nextPart returns the next part of a mail, or nil after the last one. A text part in a charset
+// other than UTF-8 or US-ASCII comes with an "unknown charset" error and its bytes as sent, which
+// is what an interchange in ISO 8859-1 (UNOC) needs: Libredi registers no charset converter, and
+// that error is not one. A part in a transfer encoding go-message cannot decode is one, even when
+// the charset error hides it, since its bytes would be taken undecoded.
+func nextPart(reader *mail.Reader) (*mail.Part, error) {
+	part, err := reader.NextPart()
+	if errors.Is(err, io.EOF) {
+		return nil, nil
+	}
+	if err != nil && (part == nil || !gomessage.IsUnknownCharset(err)) {
+		return nil, err
+	}
+	if h, ok := headerOf(part); ok {
+		if enc := token(h.Get("Content-Transfer-Encoding")); !encodings[enc] {
+			return nil, fmt.Errorf("unknown transfer encoding %q", enc)
+		}
+	}
+	return part, nil
+}
+
+func headerOf(part *mail.Part) (gomessage.Header, bool) {
+	switch h := part.Header.(type) {
+	case *mail.AttachmentHeader:
+		return h.Header, true
+	case *mail.InlineHeader:
+		return h.Header, true
+	}
+	return gomessage.Header{}, false
+}
+
+// ediTypes are the media types of EDI interchanges (RFC 1767).
+var ediTypes = map[string]bool{
+	"application/edifact":     true,
+	"application/edi-x12":     true,
+	"application/edi-consent": true,
+}
+
+// filePart says whether a part of a mail is a file to take, and gives its name, which may be
+// empty. A file is a part sent as an attachment; a part of an EDI type; a part that is neither
+// text nor marked inline, as go-message reads it; or a part that has a file name, inline or text,
+// as EDI translators often send them. A picture that the HTML body shows (a logo or a signature,
+// inline, with a Content-ID) is not a file, nor is the text of the mail without a file name.
+func filePart(part *mail.Part) (string, bool) {
+	h, ok := headerOf(part)
+	if !ok {
+		return "", false
+	}
+	disp, dispParams, err := h.ContentDisposition()
+	if err != nil {
+		disp = h.Get("Content-Disposition")
+	}
+	mediaType, typeParams, err := h.ContentType()
+	if err != nil {
+		mediaType = h.Get("Content-Type")
+	}
+	disp, mediaType = token(disp), token(mediaType)
+	name := dispParams["filename"]
+	if name == "" {
+		name = typeParams["name"]
+	}
+	switch {
+	case disp == "attachment", ediTypes[mediaType]:
+		return name, true
+	case disp != "inline" && !strings.HasPrefix(mediaType, "text/"):
+		return name, true
+	case strings.HasPrefix(mediaType, "image/") && h.Get("Content-Id") != "":
+		return "", false
+	}
+	return name, name != ""
+}
+
+// token keeps the value of a header without its parameters, in lower case: a header that does
+// not parse is still read for what it says.
+func token(v string) string {
+	v, _, _ = strings.Cut(v, ";")
+	return strings.ToLower(strings.TrimSpace(v))
 }
 
 // failed moves a message Libredi cannot take to the error mailbox, where a person sees it,
