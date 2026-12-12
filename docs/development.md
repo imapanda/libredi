@@ -244,6 +244,13 @@ Without a local Go installation, from the repository root:
 docker run --rm -v "$PWD/services/connectors":/src -w /src golang:1.27.4 go test -race ./...
 ```
 
+Some tests need servers, and are skipped without them: PostgreSQL with pgmq
+(`LIBREDI_TEST_DATABASE_URL`, the image of `infra/postgres`) for the leases and the jobs, and an
+SFTP and FTP server for the replicas that poll them under leases (#109):
+`LIBREDI_TEST_SFTP_ADDR`, `LIBREDI_TEST_FTP_ADDR` (plain FTP), `LIBREDI_TEST_SERVER_USER` and
+`LIBREDI_TEST_SERVER_PASSWORD`, a user of both. The Go job of the CI starts SFTPGo, the image
+of `compose.yaml`, for them.
+
 ## TypeScript conventions
 
 - **No build step for packages.** A workspace package exports its `src/*.ts` files. Node.js
