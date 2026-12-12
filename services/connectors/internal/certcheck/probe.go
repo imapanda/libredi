@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strings"
 	"time"
 
 	"github.com/emersion/go-imap/v2/imapclient"
@@ -174,8 +175,18 @@ func probeSSH(ctx context.Context, t Target) (Finding, error) {
 	default:
 		return Finding{}, errors.New("certcheck: no pinned host key")
 	}
+	f, err := readHostKey(ctx, t, t.HostKeyAlgorithms, check)
+	if err != nil && len(t.HostKeyAlgorithms) > 0 && strings.Contains(err.Error(), "no common algorithm for host key") {
+		// The server has no key of the pinned type any more: read the one it presents by
+		// default, which the pin refuses, so the change is alerted.
+		f, err = readHostKey(ctx, t, nil, check)
+	}
+	return f, err
+}
+
+func readHostKey(ctx context.Context, t Target, algorithms []string, check ssh.HostKeyCallback) (Finding, error) {
 	var f Finding
-	cfg := &ssh.ClientConfig{User: "libredi-certcheck", HostKeyAlgorithms: t.HostKeyAlgorithms, HostKeyCallback: func(host string, remote net.Addr, key ssh.PublicKey) error {
+	cfg := &ssh.ClientConfig{User: "libredi-certcheck", HostKeyAlgorithms: algorithms, HostKeyCallback: func(host string, remote net.Addr, key ssh.PublicKey) error {
 		f.HostKey = ssh.FingerprintSHA256(key)
 		f.HostKeyChanged = check(host, remote, key) != nil
 		return errStop // never authenticate: the key is all this check needs

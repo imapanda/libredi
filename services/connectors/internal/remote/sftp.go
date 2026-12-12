@@ -160,11 +160,12 @@ func (c SFTPConfig) HostKeyPin() (HostKeyPin, error) {
 }
 
 // keyTypeAlgorithms maps a key type, as ssh-keygen -l prints it, to the host key algorithms
-// that present a key of that type, in Go's order of preference.
+// that present a key of that type, in Go's order of preference. RSA's leave out ssh-rsa, signed
+// with SHA-1: a server that has only that one needs hostKeyAlgorithms.
 var keyTypeAlgorithms = map[string][]string{
 	"ED25519": {ssh.KeyAlgoED25519},
 	"ECDSA":   {ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521},
-	"RSA":     {ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSA},
+	"RSA":     {ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256},
 }
 
 // keyType is the type of a key as ssh-keygen -l prints it: ED25519, ECDSA, RSA.
@@ -199,11 +200,11 @@ func parseFingerprint(s string) (string, []string, error) {
 		s = strings.TrimSpace(s[:open])
 	}
 	for _, field := range strings.Fields(s) {
-		if strings.HasPrefix(field, "SHA256:") {
+		if strings.HasPrefix(field, "SHA256:") && len(field) > len("SHA256:") {
 			return field, algorithms, nil
 		}
 	}
-	return s, algorithms, nil
+	return "", nil, errors.New(`hostKeyFingerprint: write the key's SHA-256 fingerprint as ssh-keygen -l prints it, "SHA256:... (ED25519)"`)
 }
 
 // knownAlgorithms returns the host key algorithms of the key types known_hosts has for addr,
@@ -262,7 +263,7 @@ func (c SFTPConfig) Dialer(getenv func(string) string) (Dialer, error) {
 		conn.until.Store(0)
 		if err != nil {
 			_ = conn.Close()
-			return nil, err
+			return nil, noPinnedType(addr, err)
 		}
 		client := ssh.NewClient(sshConn, chans, reqs)
 		sc, err := sftp.NewClient(client)
@@ -284,6 +285,15 @@ func pinnedHostKey(fingerprint string) ssh.HostKeyCallback {
 		}
 		return nil
 	}
+}
+
+// noPinnedType reports a server that has no key of the pinned type as ErrHostKey: its keys
+// changed, or the pin is wrong, and trying again will not help.
+func noPinnedType(addr string, err error) error {
+	if err != nil && strings.Contains(err.Error(), "no common algorithm for host key") {
+		return fmt.Errorf("%w for %s: the server has no key of the pinned type: %w", ErrHostKey, addr, err)
+	}
+	return err
 }
 
 // knownHostKey checks the key against known_hosts, and reports a key it does not have, or a

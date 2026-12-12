@@ -134,3 +134,62 @@ func TestIMAPLoginErrors(t *testing.T) {
 		}
 	}
 }
+
+// A server that keeps cutting the connection at LOGIN, as some answer a wrong password, is
+// tried again less and less often, not at every interval.
+func TestIMAPWaitsLongerAfterEachFailedLogin(t *testing.T) {
+	tlsConfig, caFile := testTLS(t)
+	ln, port := listen(t, tlsConfig)
+	var conns atomic.Int32
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			conns.Add(1)
+			go func() {
+				defer func() { _ = c.Close() }()
+				_, _ = c.Write([]byte("* OK [CAPABILITY IMAP4rev1] ready\r\n"))
+				_, _ = bufio.NewReader(c).ReadString('\n') // LOGIN: cut
+			}()
+		}
+	}()
+	p, err := NewPoller("mailbox-1", IMAPConfig{
+		Server: Server{Host: "127.0.0.1", Port: port, User: "edi", Password: secret.Ref{Env: "MAIL_PASSWORD"},
+			CAFile: caFile, Timeout: config.Duration(5 * time.Second)},
+		AllowedSenders: []string{"@partner.test"}}, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Archive, p.Leases, p.Owner = &archive.Memory{}, &lease.Memory{}, "r1"
+	p.Deliver = func(context.Context, Received) error { return nil }
+	ctx, cancel := context.WithTimeout(t.Context(), 700*time.Millisecond)
+	defer cancel()
+	if err := p.Run(ctx, 10*time.Millisecond, nil); err != nil {
+		t.Fatalf("Run stopped: %v", err)
+	}
+	// 10, 20, 40, 80, 160 and 320 ms: about 7 logins in 700 ms, against 70 at every interval.
+	if n := conns.Load(); n < 3 || n > 12 {
+		t.Errorf("%d logins in 700 ms with an interval of 10 ms", n)
+	}
+}
+
+func TestIMAPLoginBackoff(t *testing.T) {
+	for _, c := range []struct {
+		interval time.Duration
+		failures int
+		want     time.Duration
+	}{
+		{time.Minute, 1, time.Minute},
+		{time.Minute, 2, 2 * time.Minute},
+		{time.Minute, 4, 8 * time.Minute},
+		{time.Minute, 7, time.Hour},
+		{time.Minute, 1000, time.Hour},
+		{2 * time.Hour, 5, 2 * time.Hour},
+	} {
+		if got := loginBackoff(c.interval, c.failures); got != c.want {
+			t.Errorf("%v after %d failures: %v, want %v", c.interval, c.failures, got, c.want)
+		}
+	}
+}

@@ -193,7 +193,9 @@ restarts, so that a wrong password is not tried again and again until the accoun
 code that does not say it is temporary. So does a certificate that fails verification. A
 connection cut during the login, a `BAD` or `BYE` answer, and a refusal the server says is
 temporary ([RFC 5530](https://www.rfc-editor.org/rfc/rfc5530): `UNAVAILABLE`, `LIMIT`, `INUSE`,
-`SERVERBUG`) are tried again at the next poll, as SFTP and FTP do.
+`SERVERBUG`) are tried again, as SFTP and FTP do. Since some servers answer a wrong password by
+cutting the connection, each login failure in a row doubles the wait before the next poll, up to
+an hour; a poll that does not fail at the login goes back to the interval.
 
 The pollers and the SFTP gateway hook record files through one client
 (`services/connectors/internal/intake`), built on the Go client generated from
@@ -325,13 +327,16 @@ for. The transfers and this check ask for the pinned key's type, so they see the
   `256 SHA256:... comment (ED25519)`, is read too). Get the fingerprint from the partner, or
   read it with `ssh-keyscan -t ed25519 <host> | ssh-keygen -lf -` and confirm it with them;
 - with `knownHostsFile`, the types of the file's lines for the host and port are asked for;
-- `hostKeyAlgorithms` (for example `["ssh-ed25519"]`), when set, is asked for instead.
+- `hostKeyAlgorithms` (for example `["ssh-ed25519"]`), when set, is asked for instead. An RSA
+  key is asked for signed with SHA-2 (`rsa-sha2-512`, `rsa-sha2-256`): a server that only signs
+  with SHA-1 needs `"hostKeyAlgorithms": ["ssh-rsa"]`.
 
 A fingerprint without its type gets Go's order, ECDSA first: an Ed25519 fingerprint then refuses
 a server that also has an ECDSA key (`host key mismatch for ...: got SHA256:... (ECDSA)`). Add
 the type and restart. A key the pin refuses, by fingerprint or by `knownHostsFile` (a host the
-file does not have included), stops the endpoint's poller and fails its deliveries for good,
-until the configuration is fixed and the service restarted.
+file does not have included), and a server that no longer has a key of the pinned type, stop the
+endpoint's poller and fail its deliveries for good, until the configuration is fixed and the
+service restarted; this check then reads the key the server presents and alerts it.
 
 ## Observability
 
