@@ -1,7 +1,7 @@
 import { FilesystemArchive } from "@libredi/archive";
 import { PgMessageStore, PgReferences } from "@libredi/db";
-import { consume, type Outcome, type SqlClient } from "@libredi/queue";
-import { errorDetails, errorFields } from "@libredi/service-kit";
+import type { Outcome, SqlClient } from "@libredi/queue";
+import { errorDetails, errorFields, readMetricsPort } from "@libredi/service-kit";
 import pg from "pg";
 import { createEventHandler, createPipeline } from "../pipeline/handlers.ts";
 import {
@@ -19,6 +19,7 @@ import { folderArchive } from "./archive.ts";
 import type { WorkerConfig } from "./config.ts";
 import { folderFlows, loadRegistries } from "./flows.ts";
 import { outcomeEntries } from "./log.ts";
+import { consumeCounted, watchQueues } from "./metrics.ts";
 import { runScheduler } from "./schedules.ts";
 import { HttpTranslator } from "./translator.ts";
 import { Wakeup } from "./wakeup.ts";
@@ -134,7 +135,7 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
     // `concurrency` jobs of the pipeline at a time, one per consumer and connection (ADR 12).
     ...Array.from({ length: config.concurrency }, () =>
       run(MESSAGES_QUEUE, (client, heartbeat) =>
-        consume(client, pipelineJobs, MESSAGES_QUEUE, pipeline, {
+        consumeCounted(client, pipelineJobs, MESSAGES_QUEUE, pipeline, {
           signal: stop.signal,
           batch: config.batch,
           visibilitySeconds: 60,
@@ -145,7 +146,7 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
       ),
     ),
     run(EVENTS_QUEUE, (client, heartbeat) =>
-      consume(client, eventJobs, EVENTS_QUEUE, events, {
+      consumeCounted(client, eventJobs, EVENTS_QUEUE, events, {
         signal: stop.signal,
         batch: config.batch,
         heartbeat,
@@ -155,7 +156,7 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
     ),
     // One job every minute per environment: polling is enough.
     run(SCHEDULES_QUEUE, (client, heartbeat) =>
-      consume(client, scheduleJobs, SCHEDULES_QUEUE, sweep, {
+      consumeCounted(client, scheduleJobs, SCHEDULES_QUEUE, sweep, {
         signal: stop.signal,
         batch: 1,
         heartbeat,
@@ -170,6 +171,17 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
     signal: stop.signal,
     intervalMs: config.schedulerSeconds * 1000,
   });
+  // The depth and age of the worker's queues, for LibrediQueueStuck: only when metrics are served.
+  const watching =
+    readMetricsPort() === undefined
+      ? Promise.resolve()
+      : watchQueues({
+          connect,
+          queues: [MESSAGES_QUEUE, EVENTS_QUEUE, SCHEDULES_QUEUE],
+          intervalMs: 30_000,
+          signal: stop.signal,
+          log,
+        });
   // A consumer that fails (the database went away) stops the service: the orchestrator restarts it.
   running.catch((error: unknown) => {
     // The kind of error at error level; its text, which a handler's error could take from a
@@ -187,6 +199,7 @@ export async function startWorker(config: WorkerConfig, log: Log): Promise<Runni
     closed: async () => {
       await running.catch(() => undefined);
       await scheduler;
+      await watching.catch(() => undefined);
       await Promise.all([...wakeups.values()].map((wakeup) => wakeup.close()));
       await Promise.all(clients.map((client) => client.end().catch(() => undefined)));
     },

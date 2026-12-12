@@ -1,0 +1,121 @@
+import { defaultRegistry, type Registry } from "@libredi/service-kit";
+
+/*
+ * Gauges of the messages as the database holds them (#453), which the alerts
+ * LibrediMessagesFailed, LibrediMessagesStuck and LibrediAcknowledgementsOverdue of
+ * infra/observability read: the conditions of the in-app alerts of @libredi/alerts, told also to
+ * Prometheus, which reaches the operator when the worker or the connectors are down. The api
+ * owns the messages (ADR 12) and can read them; it counts them every minute while its metrics are
+ * served (METRICS_PORT). Each replica of the api tells the same figures: the rules and dashboards
+ * take their `max`, never their `sum`.
+ */
+
+/** How many messages of an environment are in a state now. */
+export interface StateCount {
+  readonly environment: string;
+  readonly state: string;
+  readonly count: number;
+}
+
+/** The delivered outbound messages of an environment that wait for a partner's CONTRL. */
+export interface AwaitedAcknowledgements {
+  readonly environment: string;
+  readonly awaited: number;
+  /** How long the oldest of them has waited since it was delivered; 0 when none waits. */
+  readonly oldestSeconds: number;
+}
+
+/** The messages of an environment in a step of processing (received to mapped). */
+export interface InProgress {
+  readonly environment: string;
+  /** How long the oldest of them has been in its step; 0 when none is. */
+  readonly oldestSeconds: number;
+}
+
+export interface MessageFigures {
+  readonly states: readonly StateCount[];
+  readonly inProgress: readonly InProgress[];
+  readonly acknowledgements: readonly AwaitedAcknowledgements[];
+}
+
+/** Reads the figures from the database: PgMessageFigures of storage/postgres.ts. */
+export interface MessageFiguresSource {
+  read(): Promise<MessageFigures>;
+}
+
+export interface MessageMetricsOptions {
+  readonly source: MessageFiguresSource;
+  readonly registry?: Registry;
+  /** How often to count. Default one minute. */
+  readonly intervalMs?: number;
+  /** Told when a count fails; the gauges then keep the figures of the last count that worked. */
+  readonly onError: (error: unknown) => void;
+}
+
+export interface MessageMetrics {
+  /** Counts now; resolves once the gauges are set, or the count has failed. */
+  refresh(): Promise<void>;
+  stop(): void;
+}
+
+const MINUTE = 60_000;
+
+export function startMessageMetrics(options: MessageMetricsOptions): MessageMetrics {
+  const registry = options.registry ?? defaultRegistry;
+  const inState = registry.gauge(
+    "libredi_messages_in_state",
+    "Messages in each state now, by environment and state, counted from the database by the api.",
+    ["environment", "state"],
+  );
+  const inProgress = registry.gauge(
+    "libredi_message_oldest_in_progress_seconds",
+    "Seconds since the oldest message in a step of processing (received to mapped) entered its step, by environment; 0 when none is.",
+    ["environment"],
+  );
+  const awaited = registry.gauge(
+    "libredi_acknowledgements_awaited",
+    "Delivered outbound messages that wait for an acknowledgement (CONTRL), by environment.",
+    ["environment"],
+  );
+  const oldest = registry.gauge(
+    "libredi_acknowledgement_oldest_wait_seconds",
+    "Seconds since the oldest delivered outbound message still waiting for its acknowledgement was delivered, by environment; 0 when none waits.",
+    ["environment"],
+  );
+  const updated = registry.gauge(
+    "libredi_message_figures_timestamp_seconds",
+    "When the api last counted the messages of the database for its gauges.",
+  );
+
+  let running: Promise<void> | undefined;
+  const refresh = (): Promise<void> => {
+    // One count at a time: a slow database does not pile them up.
+    running ??= options.source
+      .read()
+      .then((figures) => {
+        // Every environment and state comes back, those at zero included: a state that empties
+        // must say 0, not keep its last figure.
+        for (const { environment, state, count } of figures.states) {
+          inState.set({ environment, state }, count);
+        }
+        for (const figure of figures.inProgress) {
+          inProgress.set({ environment: figure.environment }, figure.oldestSeconds);
+        }
+        for (const figure of figures.acknowledgements) {
+          awaited.set({ environment: figure.environment }, figure.awaited);
+          oldest.set({ environment: figure.environment }, figure.oldestSeconds);
+        }
+        updated.set(undefined, Math.floor(Date.now() / 1000));
+      })
+      .catch(options.onError)
+      .finally(() => {
+        running = undefined;
+      });
+    return running;
+  };
+
+  void refresh();
+  const timer = setInterval(() => void refresh(), options.intervalMs ?? MINUTE);
+  timer.unref();
+  return { refresh, stop: () => clearInterval(timer) };
+}
