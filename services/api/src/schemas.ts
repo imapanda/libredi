@@ -35,9 +35,20 @@ export const ApiToken = z.strictObject({
   createdAt: DateTime,
   expiresAt: DateTime.nullable(),
   revokedAt: DateTime.nullable(),
+  retiresAt: DateTime.nullable(),
 });
 
 export const ApiTokenList = z.strictObject({ items: z.array(ApiToken) });
+
+export const TokenRotation = z.strictObject({
+  graceHours: z.int().min(0).max(168).optional(),
+  expiresInDays: z.int().min(1).max(3650).optional(),
+});
+export const RotatedApiToken = z.strictObject({
+  token: ApiToken,
+  secret: z.string(),
+  retiring: ApiToken,
+});
 
 export const NewApiToken = z.strictObject({
   name: z.string().min(1).max(100),
@@ -509,6 +520,7 @@ export const MappingRunResult = z.strictObject({
 export const AuditAction = z.enum([
   "token.create",
   "token.revoke",
+  "token.rotate",
   "partner.create",
   "partner.update",
   "endpoint.create",
@@ -527,6 +539,7 @@ export const AuditAction = z.enum([
   "sample.validate",
   "mcp.call",
   "message.replay",
+  "message.receive",
   "specification.ingest",
   "specification.read",
   "specification.delete",
@@ -581,6 +594,8 @@ export const COMPONENTS = {
   ApiTokenList,
   NewApiToken,
   CreatedApiToken,
+  TokenRotation,
+  RotatedApiToken,
   Message,
   MessageList,
   MessageErrorIssue,

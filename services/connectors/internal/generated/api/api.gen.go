@@ -49,6 +49,7 @@ const (
 	AuditActionMappingRun           AuditAction = "mapping.run"
 	AuditActionMappingVersionCreate AuditAction = "mapping-version.create"
 	AuditActionMcpCall              AuditAction = "mcp.call"
+	AuditActionMessageReceive       AuditAction = "message.receive"
 	AuditActionMessageReplay        AuditAction = "message.replay"
 	AuditActionPartnerCreate        AuditAction = "partner.create"
 	AuditActionPartnerUpdate        AuditAction = "partner.update"
@@ -58,6 +59,7 @@ const (
 	AuditActionSpecificationRead    AuditAction = "specification.read"
 	AuditActionTokenCreate          AuditAction = "token.create"
 	AuditActionTokenRevoke          AuditAction = "token.revoke"
+	AuditActionTokenRotate          AuditAction = "token.rotate"
 )
 
 // Valid indicates whether the value is a known member of the AuditAction enum.
@@ -91,6 +93,8 @@ func (e AuditAction) Valid() bool {
 		return true
 	case AuditActionMcpCall:
 		return true
+	case AuditActionMessageReceive:
+		return true
 	case AuditActionMessageReplay:
 		return true
 	case AuditActionPartnerCreate:
@@ -108,6 +112,8 @@ func (e AuditAction) Valid() bool {
 	case AuditActionTokenCreate:
 		return true
 	case AuditActionTokenRevoke:
+		return true
+	case AuditActionTokenRotate:
 		return true
 	default:
 		return false
@@ -918,7 +924,13 @@ type ApiToken struct {
 	Id string `json:"id"`
 
 	// Name What the token is for.
-	Name      string     `json:"name"`
+	Name string `json:"name"`
+
+	// RetiresAt For a token replaced by a rotation, when it stops working (it works until then); null
+	// otherwise.
+	RetiresAt *time.Time `json:"retiresAt"`
+
+	// RevokedAt When the token was revoked; null while it works.
 	RevokedAt *time.Time `json:"revokedAt"`
 
 	// Role What a token may do. viewer reads, operator also acts on messages, admin also manages configuration and tokens.
@@ -1621,6 +1633,15 @@ type ReadinessStatus string
 // Role What a token may do. viewer reads, operator also acts on messages, admin also manages configuration and tokens.
 type Role string
 
+// RotatedApiToken defines model for RotatedApiToken.
+type RotatedApiToken struct {
+	Retiring ApiToken `json:"retiring"`
+
+	// Secret The full new token, to send as a bearer token. Shown once.
+	Secret string   `json:"secret"`
+	Token  ApiToken `json:"token"`
+}
+
 // SampleIssue defines model for SampleIssue.
 type SampleIssue struct {
 	Code      string  `json:"code"`
@@ -1741,6 +1762,15 @@ type SpecificationToIngestEncoding string
 
 // SpecificationToIngestKind defines model for SpecificationToIngest.Kind.
 type SpecificationToIngestKind string
+
+// TokenRotation defines model for TokenRotation.
+type TokenRotation struct {
+	// ExpiresInDays The lifetime of the new token; 90 days by default.
+	ExpiresInDays *int `json:"expiresInDays,omitempty"`
+
+	// GraceHours How long the old token keeps working; 24 by default.
+	GraceHours *int `json:"graceHours,omitempty"`
+}
 
 // UsageReport defines model for UsageReport.
 type UsageReport struct {
