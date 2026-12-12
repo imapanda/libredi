@@ -162,8 +162,55 @@ comes first ([architecture](architecture.md), "Archive first"):
    the event time.
 5. On any other answer (`stop_on_failure`), the file stays in `in/`. Sending it again gives
    the same idempotency key, so the api returns the message it already recorded instead of
-   creating a second one: an upload produces one message, even with retries. Re-sending the
-   files left in `in/` on a schedule is a follow-up.
+   creating a second one: an upload produces one message, even with retries. The sweeper of
+   the connectors sends again the files left in `in/` ([below](#files-left-in-in)).
+
+The hook may take up to 75 seconds to read the upload and answer, more than the 60 seconds
+SFTPGo waits: a slow api makes SFTPGo count a failure, and the sweeper finds the file, rather
+than the connectors losing an answer SFTPGo was still waiting for.
+
+### Files left in in
+
+SFTPGo calls the hook once per upload. When the call fails (the api or the connectors
+restarting, PostgreSQL unavailable, an api slower than SFTPGo's timeout), the rule stops and
+the partner's file stays in `in/`, while the partner believes it delivered. The **sweeper** of
+the connectors (`sftpGateway.sweep`, under a lease so that one replica sweeps) lists the `in/`
+folder of each user every `interval` (5 minutes by default), and each file older than `after`
+(10 minutes by default; at least 10 seconds) goes through the steps of the hook: the archive,
+then the intake with the same idempotency key. It is then moved to `in/.processed/`, as the
+rule would have moved it. A file the intake refuses for good, or one over 50 MiB, goes to
+`in/.rejected/` for a person to look at. Each file found is logged at the `error` level
+(`an upload was left in the in folder`), and `libredi_sftp_gateway_swept_total` counts what
+the sweeper did by `outcome`: `recorded`, `rejected`, or `failed` (left for the next sweep).
+
+- A sweep takes at most 100 files per user; the next one takes the others.
+- A file whose download is not the size listed is still being written, and is left.
+- A file that fails three sweeps in a row (for example one recorded that cannot be moved) is
+  left alone until the connectors restart, with a last `error` line: a person must look.
+- A long name is shortened in `in/.processed/` (its beginning and a hash), so that the move
+  fits in 255 bytes. Names with control characters are not swept.
+
+The sweeper reads and moves the users' files through SFTPGo's REST API, as each user, with an
+API key of the user scope bound to no user:
+
+1. Create the key with an SFTPGo admin token: `POST /api/v2/apikeys` with
+   `{"name": "libredi-sweep", "scope": 2}`. The answer is the only time SFTPGo shows the key:
+   write it to `config/secrets/sftpgo-api-key`, mode 600.
+2. Give each user the sweeper looks at `"filters": {"allow_api_key_auth": true}`. Their names
+   must have no dot: the key acts as a user through `<key>.<user>`.
+3. Add the sweep to the connectors' `sftpGateway`, then `docker compose restart connectors`:
+
+   ```json
+   "sweep": {
+     "url": "http://sftp-gateway:8080",
+     "apiKey": { "file": "/etc/libredi/secrets/sftpgo-api-key" },
+     "after": "10m",
+     "users": ["erp"]
+   }
+   ```
+
+The users are those of `partners`, plus `users`. The key can act as any user that allows it:
+keep it with the connectors' secrets, and give the option only to the users of the gateway.
 
 The hook talks to the api's intake through the `Intake` interface; `APIIntake`, its HTTP
 implementation, follows the contract of `POST /messages/archived` (#273, #292). To load the rule
@@ -176,6 +223,44 @@ writing them into the user's `out/` folder through the shared storage, under a t
 renamed at the end, for the partner to download. **Not built yet**: the connectors do not mount the
 gateway's storage and have no endpoint of that kind. Until then, files go out to a partner's own
 server (an `sftp` or `ftp` endpoint that pushes), by mail or by webhook ([connectors](connectors.md)).
+
+## Partners kept apart
+
+Each partner's account sees its own home folder as `/`, and nothing above it. CI proves it at every
+change of the gateway (`scripts/test-sftp-isolation.sh`, #399): PostgreSQL and SFTPGo of
+`compose.yaml` in a project of their own, and three partners, each with a home folder of its own, a
+key, and every permission inside its folder (the most a partner could be given): `alpha`, whose
+files are the target, `beta`, and `al`, whose folder `/srv/sftpgo/al` is a prefix of alpha's (a
+check that compares paths as strings would let it through). Beta and al try to reach alpha's files:
+
+| Way in | Tried |
+| --- | --- |
+| Up the tree | `ls`, `cd`, `get`, `put`, `rename` (a file, a folder), `rm`, `mkdir`, `chmod` through `..` |
+| Other spellings | absolute paths (`/srv/sftpgo/alpha`, `/alpha`), `./../`, `//`, `\`, `%2e%2e`, upper case, full-width dots and slash |
+| Symbolic links | links planted on disk in their folders (to `../alpha`, to `/srv/sftpgo/alpha`, to alpha's file, to `/`), and links they make themselves, then reads and writes through them |
+| Hard links | `ln` (`hardlink@openssh.com`) to alpha's file, by `..` and by absolute path |
+| Another account | their key on alpha's account |
+| SSH commands | `cat`, `sha1sum`, `md5sum`, `sha256sum`, `sha512sum`, `cd`, `scp -f`, `ls`; and `scp -O` both ways |
+
+The test fails if any output or download of beta or al holds alpha's file (its content, its
+checksums, or the name of a file no command names), if anything outside their own folders changed
+(type, mode, owner, links, size, time, link target or content), or if a key opens another
+account. Their own uploads and downloads must work before and after, so that a broken or banned
+account cannot pass for a safe one; a copy of the test that gives beta the parent folder fails.
+
+Not covered by the test: FTP and WebDAV, off in SFTPGo by default and not published by Compose,
+and SFTPGo's REST API, which Compose does not publish either (only port 2022 is).
+
+**Partners' accounts in production**: one home folder per partner, never shared by two accounts
+(SFTPGo allows it) and never through a virtual folder; the local file system; and the least
+permissions, not `*`:
+
+```json
+{ "/": ["list"], "/in": ["list", "upload", "overwrite", "create_dirs", "rename"],
+  "/out": ["list", "download"] }
+```
+
+No `create_symlinks`, `chmod`, `chown`, `chtimes` or `delete` unless a partner needs it.
 
 ## Not decided yet
 

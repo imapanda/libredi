@@ -38,6 +38,8 @@ const (
 	AuditActionAlertSettingsSave    AuditAction = "alert-settings.save"
 	AuditActionAlertSettingsTest    AuditAction = "alert-settings.test"
 	AuditActionEndpointCreate       AuditAction = "endpoint.create"
+	AuditActionEndpointSecretDelete AuditAction = "endpoint-secret.delete"
+	AuditActionEndpointSecretSet    AuditAction = "endpoint-secret.set"
 	AuditActionEndpointTest         AuditAction = "endpoint.test"
 	AuditActionEndpointUpdate       AuditAction = "endpoint.update"
 	AuditActionFlowCreate           AuditAction = "flow.create"
@@ -47,12 +49,14 @@ const (
 	AuditActionMappingRun           AuditAction = "mapping.run"
 	AuditActionMappingVersionCreate AuditAction = "mapping-version.create"
 	AuditActionMcpCall              AuditAction = "mcp.call"
+	AuditActionMessageReceive       AuditAction = "message.receive"
 	AuditActionMessageReplay        AuditAction = "message.replay"
 	AuditActionPartnerCreate        AuditAction = "partner.create"
 	AuditActionPartnerUpdate        AuditAction = "partner.update"
 	AuditActionSampleValidate       AuditAction = "sample.validate"
 	AuditActionTokenCreate          AuditAction = "token.create"
 	AuditActionTokenRevoke          AuditAction = "token.revoke"
+	AuditActionTokenRotate          AuditAction = "token.rotate"
 )
 
 // Valid indicates whether the value is a known member of the AuditAction enum.
@@ -63,6 +67,10 @@ func (e AuditAction) Valid() bool {
 	case AuditActionAlertSettingsTest:
 		return true
 	case AuditActionEndpointCreate:
+		return true
+	case AuditActionEndpointSecretDelete:
+		return true
+	case AuditActionEndpointSecretSet:
 		return true
 	case AuditActionEndpointTest:
 		return true
@@ -82,6 +90,8 @@ func (e AuditAction) Valid() bool {
 		return true
 	case AuditActionMcpCall:
 		return true
+	case AuditActionMessageReceive:
+		return true
 	case AuditActionMessageReplay:
 		return true
 	case AuditActionPartnerCreate:
@@ -93,6 +103,8 @@ func (e AuditAction) Valid() bool {
 	case AuditActionTokenCreate:
 		return true
 	case AuditActionTokenRevoke:
+		return true
+	case AuditActionTokenRotate:
 		return true
 	default:
 		return false
@@ -831,7 +843,13 @@ type ApiToken struct {
 	Id string `json:"id"`
 
 	// Name What the token is for.
-	Name      string     `json:"name"`
+	Name string `json:"name"`
+
+	// RetiresAt For a token replaced by a rotation, when it stops working (it works until then); null
+	// otherwise.
+	RetiresAt *time.Time `json:"retiresAt"`
+
+	// RevokedAt When the token was revoked; null while it works.
 	RevokedAt *time.Time `json:"revokedAt"`
 
 	// Role What a token may do. viewer reads, operator also acts on messages, admin also manages configuration and tokens.
@@ -948,6 +966,21 @@ type EndpointKind string
 // EndpointList defines model for EndpointList.
 type EndpointList struct {
 	Items []Endpoint `json:"items"`
+}
+
+// EndpointSecret defines model for EndpointSecret.
+type EndpointSecret struct {
+	// Field The setting the secret fills, such as `password`, `privateKey` or `secret`.
+	Field string `json:"field"`
+
+	// KeyId The master key that seals it; another than the current one until a rewrap.
+	KeyId     string    `json:"keyId"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+// EndpointSecretList defines model for EndpointSecretList.
+type EndpointSecretList struct {
+	Items []EndpointSecret `json:"items"`
 }
 
 // EndpointTestResult The answer of the connectors' `testEndpoint` (contracts/openapi/connectors.yaml), as is.
@@ -1363,6 +1396,13 @@ type NewEndpoint struct {
 	Settings  *map[string]interface{} `json:"settings,omitempty"`
 }
 
+// NewEndpointSecret defines model for NewEndpointSecret.
+type NewEndpointSecret struct {
+	// Value The secret, such as a password or a private key file: at most 16,384 bytes in UTF-8.
+	// Never returned.
+	Value string `json:"value"`
+}
+
 // NewFlow defines model for NewFlow.
 type NewFlow struct {
 	Acknowledgement       *NewFlowAcknowledgement `json:"acknowledgement,omitempty"`
@@ -1512,6 +1552,15 @@ type ReadinessStatus string
 // Role What a token may do. viewer reads, operator also acts on messages, admin also manages configuration and tokens.
 type Role string
 
+// RotatedApiToken defines model for RotatedApiToken.
+type RotatedApiToken struct {
+	Retiring ApiToken `json:"retiring"`
+
+	// Secret The full new token, to send as a bearer token. Shown once.
+	Secret string   `json:"secret"`
+	Token  ApiToken `json:"token"`
+}
+
 // SampleIssue defines model for SampleIssue.
 type SampleIssue struct {
 	Code      string  `json:"code"`
@@ -1575,6 +1624,15 @@ type SampleValidationResult struct {
 	Registries   []string `json:"registries"`
 	Valid        bool     `json:"valid"`
 	WarningCount int      `json:"warningCount"`
+}
+
+// TokenRotation defines model for TokenRotation.
+type TokenRotation struct {
+	// ExpiresInDays The lifetime of the new token; 90 days by default.
+	ExpiresInDays *int `json:"expiresInDays,omitempty"`
+
+	// GraceHours How long the old token keeps working; 24 by default.
+	GraceHours *int `json:"graceHours,omitempty"`
 }
 
 // UsageReport defines model for UsageReport.

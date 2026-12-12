@@ -32,6 +32,8 @@ export class EndpointTestRefused extends Error {
 
 export interface EndpointTester {
   test(input: {
+    /** The endpoint tested: the connectors open its stored secrets (#397), and no other's. */
+    readonly endpointId: string;
     readonly kind: TestableKind;
     readonly settings: Readonly<Record<string, unknown>>;
     readonly write: boolean;
@@ -83,7 +85,12 @@ export class HttpEndpointTester implements EndpointTester {
           "content-type": "application/json",
           accept: "application/json",
         },
-        body: JSON.stringify({ kind: input.kind, settings: input.settings, write: input.write }),
+        body: JSON.stringify({
+          endpointId: input.endpointId,
+          kind: input.kind,
+          settings: input.settings,
+          write: input.write,
+        }),
         signal: AbortSignal.timeout(this.#timeoutMs),
         redirect: "error",
       });
@@ -98,7 +105,7 @@ export class HttpEndpointTester implements EndpointTester {
     if (response.status === 400) {
       await response.body?.cancel();
       throw new EndpointTestRefused(
-        "The connectors cannot test this endpoint as it is configured: check its settings, and that each secret it names is a variable the connectors may read (one their endpoints use, or with a prefix of connectionTest.allowedEnvPrefixes) or a file under connectionTest.allowedDirs.",
+        "The connectors cannot test this endpoint as it is configured: check its settings, and that each secret it names is a variable the connectors may read (one their endpoints use, or with a prefix of connectionTest.allowedEnvPrefixes), a file under connectionTest.allowedDirs, or a stored secret of an endpoint their configuration has, with the same destination.",
       );
     }
     if (response.status === 401) {

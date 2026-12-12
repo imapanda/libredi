@@ -46,16 +46,33 @@ relies on ([pilot exit criteria](pilot-exit-criteria.md)). Version 1.0 comes aft
 As the user who will run it, on the machine:
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/imapanda/libredi/v1.0.0-rc.1/scripts/install.sh
+release=https://github.com/imapanda/libredi/releases/download/v1.0.0-rc.1
+curl -fsSLO "$release/install.sh" -O "$release/SHA256SUMS" -O "$release/SHA256SUMS.sigstore.json"
+grep ' install.sh$' SHA256SUMS | sha256sum -c             # install.sh: OK
 less install.sh                                          # read it first
 sh install.sh --check                                    # only check the prerequisites
 sh install.sh --version v1.0.0-rc.1 --dry-run            # say what it would do, change nothing
 sh install.sh --version v1.0.0-rc.1 --domain edi.example.org --email ops@example.org --sftp
 ```
 
-Take the script from the tag of the release you install, as above, not from `main`. It trusts
-GitHub's HTTPS for the files of the release; the images are signed by the workflow that built them,
-and [CI/CD](ci-cd.md#verifying-an-image) says how to check them before you start the stack.
+Take the script from the release you install, as above. The release's `SHA256SUMS` lists the
+SHA-256 of `install.sh` and of the archive of the release, `libredi-<version>.tar.gz`, which the
+script downloads and checks against it before it uses a file of it. `SHA256SUMS` itself is signed
+by the workflow that builds the releases: with [cosign](https://docs.sigstore.dev/cosign/)
+installed, the script checks that signature too, and you can check it before you run the script:
+
+```bash
+cosign verify-blob --bundle SHA256SUMS.sigstore.json SHA256SUMS \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity https://github.com/imapanda/libredi/.github/workflows/bundle.yml@refs/heads/main \
+  --certificate-github-workflow-repository imapanda/libredi \
+  --certificate-github-workflow-trigger workflow_dispatch
+```
+
+It needs cosign 3 or later. Without cosign, the checksums only prove that the files are the ones of
+the release page: a release page that was tampered with would pass. The
+images are signed by the workflow that built them, and [CI/CD](ci-cd.md#verifying-an-image) says
+how to check them before you start the stack.
 
 What it does, in `~/libredi` unless `--dir` says otherwise:
 
@@ -89,6 +106,7 @@ in that folder uses the same images and profiles, from `.env`.
 | `--upgrade` | Moves the installation to another `--version`, after a backup ([Upgrades](#upgrades)) |
 | `--check`, `--dry-run` | Only check the prerequisites; say what would be done and change nothing |
 | `--source <checkout> --build` | Installs a checkout of the repository, building its images |
+| `--source <checkout> --images <tag>` | Installs a checkout with the published images of a tag, such as `edge` (the last of `main`) |
 
 ## DNS and HTTPS
 
@@ -369,7 +387,9 @@ endpoint](connectors.md#testing-an-endpoint)).
 - **The configuration**, `LIBREDI_CONFIG_PATH` (`./config`), read-only for the services:
   `connectors/connectors.json` and `secrets/` for the connectors
   ([connectors](connectors.md#in-compose)); `flows/` and `registries/` for the worker, with
-  `LIBREDI_FLOW_FOLDERS` mapping the id of each flow to its folder (`1=orders-to-csv`).
+  `LIBREDI_FLOW_FOLDERS` mapping the id of each flow to its folder (`1=orders-to-csv`); and
+  `alerts/alerts.json`, who the worker tells of a failed or stuck message
+  ([alerts](operations.md#alerts)).
 
 At each `docker compose up`, the one-shot `migrate` service runs first: it applies the missing
 migrations, then creates the login role of each service (`libredi_api_login`...) or sets its
@@ -393,10 +413,13 @@ the crontab and the alerts.
 ## Upgrades
 
 Read the release notes of every version between yours and the new one, then take `install.sh` from
-the tag of the new release and run it on the installation:
+the new release, check it as for the [install](#install-with-the-script), and run it on the
+installation:
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/imapanda/libredi/v1.0.0/scripts/install.sh
+release=https://github.com/imapanda/libredi/releases/download/v1.0.0
+curl -fsSLO "$release/install.sh" -O "$release/SHA256SUMS"
+grep ' install.sh$' SHA256SUMS | sha256sum -c
 sh install.sh --upgrade --version v1.0.0 --dir ~/libredi \
   --backup-recipients /etc/libredi/backup-recipients.txt
 ```
@@ -493,7 +516,7 @@ offline mode, for a machine without Internet access.
 In the folder of the installation:
 
 ```bash
-docker compose down --volumes    # also deletes the database
+docker compose down --volumes    # also deletes the database and the SFTP gateway's host keys
 ```
 
 Then delete the folder, after keeping what you need of `data/` (the archive) and the backups.
