@@ -7,11 +7,11 @@ import type { IssueCode } from "./issues.ts";
  * wrongly.
  *
  * Only the numbers are the standard's; the words are this module's own, saying what Libredi means
- * by each. 28 and 29 are those of the sample corpus, 39 is the one a partner's translator expects
- * for a value too long; the others are written from memory of ISO 9735 and nobody has checked them
- * against the service code list or a partner's guideline yet (ADR 7: the code list is not copied
- * here). Check them before relying on a CONTRL in production, and change this table, its tests and
- * the CONTRL samples of the corpus together.
+ * by each (ADR 7: the code list is not copied here). 28 and 29 are those of the sample corpus, 39
+ * the one a partner's translator expects for a value too long; 22, 23, 32, 35, 36 and 37 were
+ * checked against the service code list in the review of #549. The others are written from memory
+ * of ISO 9735: check them before relying on a CONTRL in production, and change this table, its tests
+ * and the CONTRL samples of the corpus together.
  */
 
 /** The syntax error code written for each issue code that can reject. */
@@ -27,7 +27,8 @@ export const CONTRL_ERROR_CODES: Readonly<Partial<Record<IssueCode, string>>> = 
   MISSING_MANDATORY_ELEMENT: "13",
   MISSING_MANDATORY_SEGMENT: "13",
   MISSING_ENVELOPE_SEGMENT: "13",
-  INVALID_DATA_TYPE: "12",
+  // A character of a type the data element does not take (a letter in a numeric one).
+  INVALID_DATA_TYPE: "37",
   VALUE_TOO_LONG: "39",
   VALUE_TOO_SHORT: "40",
   INVALID_CHARACTER: "21",
@@ -38,8 +39,10 @@ export const CONTRL_ERROR_CODES: Readonly<Partial<Record<IssueCode, string>>> = 
   REPETITION_NOT_ALLOWED: "15",
   UNEXPECTED_ELEMENT: "16",
   UNEXPECTED_COMPONENT: "16",
+  // Too many repetitions: of a segment, or of a data element. A segment group repeated too often
+  // has a code of its own, 36, but the issue does not say whether its node is a group yet.
   TOO_MANY_REPETITIONS: "35",
-  ELEMENT_REPEATED_TOO_OFTEN: "37",
+  ELEMENT_REPEATED_TOO_OFTEN: "35",
 };
 
 /** What is written for an issue that has no code in the table (a file that could not be read...): invalid value. */
@@ -59,14 +62,15 @@ export const SYNTAX_ERROR_WORDS: Readonly<Record<string, string>> = {
   "16": "a segment or data element has more constituents than allowed",
   "18": "an unspecified error",
   "21": "a character is not valid in the character set",
-  "22": "a service segment is missing or misplaced",
-  "23": "the interchange or message reference is not known",
+  "22": "a service character (a separator, the release character or the terminator) is not valid",
+  "23": "the sender of the interchange is not known",
   "26": "a duplicate interchange or message was detected",
   "28": "the control references do not match",
   "29": "the control count does not match what was received",
-  "32": "the message or segment is too long",
-  "35": "a segment or group repeats too often",
-  "37": "a data element repeats too often",
+  "32": "a level holds nothing: an interchange or a group without messages",
+  "35": "a segment or data element repeats too often",
+  "36": "a segment group repeats too often",
+  "37": "a character is not of the type the data element takes",
   "39": "a data element is too long",
   "40": "a data element is too short",
 };

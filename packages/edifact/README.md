@@ -548,52 +548,13 @@ each message (reference, identifier, action), `UNT`, `UNZ`.
   `CONTRL_ERROR_CODES` for what is written, `DEFAULT_CONTRL_ERROR_CODE` (12) for an issue the
   table does not know, and `SYNTAX_ERROR_WORDS` (`syntaxErrorWords`) for what a code means when a
   CONTRL is read, the worker's included, so that writing and reading agree. A value too long is 39
-  and too short 40, a segment repeated too often 35 and a data element 37. **28 and 29 are those of
-  the corpus, 39 the one a partner's translator expects; the other values are written from memory
-  of ISO 9735.** Nobody has checked them against the service code list or a partner's guideline:
-  do it before relying on a CONTRL in production, and change the table, its tests and the corpus
-  together. The `UCS` and `UCD` layout is from memory too, and the four samples have none.
-
-`validate(bytes, { summary: true })` is what feeds it: `report.interchanges` has, for each
-interchange, its UNB data (reference, sender, recipient, 0031), whether it was read to its UNZ
-(`closed`), its messages (reference, identifier, offsets), how many errors each had and the first
-one, which is the one nearest the start of the file. Every issue counts, including those beyond
-`maxIssues`. It costs a record for each message, so it is off by default (`interchanges` is empty).
-
-**Reading and correlating (#50).** `readContrl(bytes)` finds the CONTRL messages of a file (the
-other messages are left alone, whether they are in a group or not) and gives one
-`InterchangeAcknowledgement` for each `UCI`: the reference, sender and recipient it names, its
-action and status (`accepted`, `rejected`, `received` for action 8, `unknown`), the error it gives,
-and the messages (`UCM`) after it with theirs and with the `segmentErrors` that their `UCS` and
-`UCD` give; `outcome` says `accepted`, `partially_rejected` (an accepted interchange with a
-rejected message) or `rejected`. A file that is damaged does not throw: what was read before the
-damage is returned and `complete` is false. `sentFrom(summary)` keeps what is needed of an
-interchange that was sent (null when it has no reference or parties), and
-`correlate(acknowledgements, sent)` matches them by reference and by sender and recipient (the
-qualifiers are compared when both sides have one), each sent interchange once. A `Correlation` has
-the interchange `sent` (null if none matches) and `problems`: `UNKNOWN_INTERCHANGE` (no interchange
-sent has this reference), `PARTIES_DIFFER` (the reference is known but the parties are not),
-`DUPLICATE_ACKNOWLEDGEMENT` (the interchange was already acknowledged by an earlier CONTRL),
-`UNKNOWN_MESSAGE` (the CONTRL names a message the interchange did not have) and
-`MESSAGE_NOT_ACKNOWLEDGED` (an accepted interchange whose CONTRL names some messages and leaves
-out one it had). `pending` lists the interchanges sent that no acknowledgement named.
-
-## Character sets
-
-UNB names the character set in the first component of S001. The splitter reads that component as
-ISO 646 (plain ASCII), which is how the start of UNB is always written, and checks every value
-that follows against the set. A problem is an *issue*: it does not stop anything and loses
-nothing. `issue.code` is `INVALID_CHARACTER` or `UNSUPPORTED_CHARSET` (the codes of the sample
-corpus, which issue #46 may rename), with the offset, line and column, a plain message, and the
-position in the terms of the registry (segment, tag, element, component counted from 1).
-
-| Set | Allowed in a value |
-| --- | --- |
-| UNOA | Level A of ISO 9735: capital letters, digits, space and `. , - ( ) / = ! " % & * ; < > ' + : ?`. Lower case is **not** allowed. |
-| UNOB | Every printable ISO 646 character: `0x20` to `0x7E`. |
-| UNOC | ISO 8859-1: `0x20` to `0x7E` and `0xA0` to `0xFF`. |
-| UNOW | Well-formed UTF-8 (no overlong form, surrogate or code point above U+10FFFF). |
-
+  and too short 40, a segment or data element repeated too often 35 (a segment group would be 36,
+  which an issue does not tell apart yet), a character of the wrong type 37. The words are
+  Libredi's own (ADR 7). **28 and 29 are those of the corpus, 39 the one a partner's translator
+  expects, and 22, 23, 32, 35, 36 and 37 were checked against the service code list; the other
+  values are written from memory of ISO 9735.** Check them before relying on a CONTRL in
+  production, and change the table, its tests and the corpus together. The `UCS` and `UCD` layout
+  is from memory too, and the four samples have none.
 - Control characters are never allowed, C1 (`0x80` to `0x9F`, `U+0080` to `U+009F`) included in
   UNOC and UNOW: a line break **inside** a value is an issue. Line breaks between segments are not.
 - The service characters that UNA declares are always allowed, whatever the set.

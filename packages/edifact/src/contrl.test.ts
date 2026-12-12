@@ -645,7 +645,7 @@ describe("what the review of the CONTRL found", () => {
       MISSING_MANDATORY_ELEMENT: "13",
       MISSING_MANDATORY_SEGMENT: "13",
       MISSING_ENVELOPE_SEGMENT: "13",
-      INVALID_DATA_TYPE: "12",
+      INVALID_DATA_TYPE: "37",
       VALUE_TOO_LONG: "39",
       VALUE_TOO_SHORT: "40",
       INVALID_CHARACTER: "21",
@@ -657,7 +657,7 @@ describe("what the review of the CONTRL found", () => {
       UNEXPECTED_ELEMENT: "16",
       UNEXPECTED_COMPONENT: "16",
       TOO_MANY_REPETITIONS: "35",
-      ELEMENT_REPEATED_TOO_OFTEN: "37",
+      ELEMENT_REPEATED_TOO_OFTEN: "35",
     });
     expect(DEFAULT_CONTRL_ERROR_CODE).toBe("12");
   });
