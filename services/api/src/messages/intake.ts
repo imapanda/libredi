@@ -24,6 +24,7 @@ import {
   type MessageRepository,
   ReplayRefused,
   type ReplayVersion,
+  type StateCount,
   type StoredMessage,
 } from "./repository.ts";
 
@@ -59,6 +60,17 @@ function isJobEnvironment(environment: string): environment is "test" | "product
 }
 
 /** A reference that does not match what the archive or the configuration holds. */
+/**
+ * The bytes were removed from the archive by retention between their write and their record (the
+ * archive had them, from a message past its retention): the caller writes them again and retries.
+ */
+export class ArchiveObjectGone extends Error {
+  override readonly name = "ArchiveObjectGone";
+  readonly statusCode = 503;
+  readonly expose = true;
+  readonly retryAfterSeconds = 5;
+}
+
 export class ArchiveMismatch extends Error {
   override readonly name = "ArchiveMismatch";
   readonly statusCode = 422;
@@ -86,6 +98,14 @@ export interface ReplayPolicy {
   isProduction(environment: string): boolean;
   /** The version as the configuration has it, or undefined when there is none. */
   version(mappingId: string, version: number): Promise<ReplayVersion | undefined>;
+  /** The mapping versions a flow runs now, in order, or undefined when there is no such flow. */
+  flowMappings(environment: string, flowId: string): Promise<readonly FlowStep[] | undefined>;
+}
+
+/** A mapping version to run, as a replay names it. */
+export interface FlowStep {
+  readonly mappingId: string;
+  readonly version: number;
 }
 
 /** The same idempotency key was sent with other bytes: a caller bug, never silently accepted. */
@@ -128,6 +148,11 @@ interface RecordedFile {
   readonly sha256: string;
   readonly size: number;
   readonly receivedAt: Date;
+  /**
+   * Run in the unit of work, right after the record: from then on, the record holds back any
+   * removal of the bytes by retention (packages/db 0021), so they must be in the archive now.
+   */
+  readonly ensureArchived?: () => Promise<void>;
 }
 
 /**
@@ -169,13 +194,20 @@ export class IntakeService {
     if (earlier !== undefined) return earlier;
     // 1. The bytes, before anything refers to them.
     const stored = await this.#archive.put(request.bytes, { expectedSha256: sha256 });
-    // 2. The record. Without an endpoint, a file sent to the api is a partner's: inbound.
+    // 2. The record. Without an endpoint, a file sent to the api is a partner's: inbound. The
+    // bytes again in its transaction, if retention removed them in between (the archive had them,
+    // from a message past its retention, and skipped the write).
     return this.#record({
       ...request,
       direction: "inbound",
       sha256: stored.sha256,
       size: stored.size,
       receivedAt: this.#now(),
+      ensureArchived: async () => {
+        if ((await this.#archive.stat(sha256)) === undefined) {
+          await this.#archive.put(request.bytes, { expectedSha256: sha256 });
+        }
+      },
     });
   }
 
@@ -199,7 +231,19 @@ export class IntakeService {
         `The archive holds no object ${request.sha256} of ${request.size} bytes: write the file first.`,
       );
     }
-    return this.#record({ ...request, ...(await this.#origin(request)) });
+    return this.#record({
+      ...request,
+      ...(await this.#origin(request)),
+      // The connector wrote the bytes; if retention removed them before this record, it writes
+      // them again and retries (503).
+      ensureArchived: async () => {
+        if ((await this.#archive.stat(request.sha256)) === undefined) {
+          throw new ArchiveObjectGone(
+            `The archive object ${request.sha256} was removed while it was recorded: write the file again, then send the request again.`,
+          );
+        }
+      },
+    });
   }
 
   /**
@@ -323,6 +367,7 @@ export class IntakeService {
       receivedAt: file.receivedAt,
     };
     await ports.messages.insert(message, file.idempotencyKey);
+    await file.ensureArchived?.();
     // A duplicate is recorded, never processed: only an original starts the pipeline.
     if (message.state === "received" && isJobEnvironment(message.environment)) {
       await ports.queue.send(MESSAGES_QUEUE, {
@@ -336,6 +381,47 @@ export class IntakeService {
       });
     }
     return { message, replayed: false };
+  }
+
+  /**
+   * The replay an Idempotency-Key already made of this message, if any: a retry gets it back even
+   * when the versions it would resolve to have changed since.
+   */
+  async earlierReplay(
+    environment: string,
+    messageId: string,
+    idempotencyKey: string | undefined,
+  ): Promise<StoredMessage | undefined> {
+    if (idempotencyKey === undefined) return undefined;
+    const earlier = await this.#messages.findByIdempotencyKey(environment, idempotencyKey);
+    return earlier?.replayOf === messageId ? earlier : undefined;
+  }
+
+  /**
+   * The mapping versions the flow of a message runs now: what "send it back" replays with, when
+   * the person does not choose. Refuses (ReplayRefused) a message that is not there in this
+   * environment (404), or whose flow is unknown or runs no mapping (422).
+   */
+  async flowVersions(
+    environment: string,
+    messageId: string,
+    policy: ReplayPolicy,
+  ): Promise<readonly FlowStep[]> {
+    const message = await this.#messages.findById(messageId);
+    if (message === undefined || message.environment !== environment) {
+      throw new ReplayRefused(404, "There is no message with this id in this environment.");
+    }
+    const flowId = await this.#messages.flowOf(messageId);
+    const steps = flowId == null ? undefined : await policy.flowMappings(environment, flowId);
+    if (steps === undefined || steps.length === 0) {
+      throw new ReplayRefused(
+        422,
+        flowId == null
+          ? "The message has no flow: choose the mapping versions to replay it with."
+          : `The flow of the message (${flowId}) has no mapping in ${environment}: choose the mapping versions to replay it with.`,
+      );
+    }
+    return steps;
   }
 
   /**
@@ -408,6 +494,11 @@ export class IntakeService {
 
   get(id: string): Promise<StoredMessage | undefined> {
     return this.#messages.findById(id);
+  }
+
+  /** The messages of an environment received since a moment, per partner and state. */
+  counts(environment: string, since: Date): Promise<StateCount[]> {
+    return this.#messages.counts(environment, since);
   }
 
   /** What happened to a message since it was received (#122). */

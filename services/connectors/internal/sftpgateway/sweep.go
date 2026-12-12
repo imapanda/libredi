@@ -1,12 +1,12 @@
 package sftpgateway
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"path"
 	"slices"
@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
+	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
 
 // Folders of a user's in folder, the same as the rule's (infra/sftpgo/upload-rule.json).
@@ -35,8 +36,11 @@ const (
 // The file then moves to /in/.processed, as the rule would have moved it; a file the intake
 // refuses for good, or one too large, moves to /in/.rejected, and is logged as an error.
 //
-// A file that fails MaxTries sweeps in a row is left alone until the service restarts, and
-// logged once more: a person must look at it.
+// A file recorded (or refused for good) but that cannot be moved out of /in after MaxTries
+// sweeps is left alone until the service restarts, and logged once more: a person must look at
+// it. Any other failure (the intake, the archive or SFTPGo unavailable) leaves the file for
+// the next sweep, however many times. When the intake asks to wait (429: the partner's quota),
+// the user's files are not sent again before the time it gave.
 type Sweeper struct {
 	API      *API
 	Users    []string
@@ -45,13 +49,18 @@ type Sweeper struct {
 	Archive  archive.Archive
 	MaxSize  int64        // as the hook's; 50 MiB when zero
 	MaxFiles int          // files handled per user and sweep; 100 when zero
-	MaxTries int          // failed sweeps before a file is left alone; 3 when zero
+	MaxTries int          // sweeps a file recorded is not moved before it is left alone; 3 when zero
 	Log      *slog.Logger // where each file left in /in is reported
 	Now      func() time.Time
 
 	mu    sync.Mutex
-	tries map[string]map[string]int // user -> file -> failed sweeps
+	tries map[string]map[string]tries // user -> file -> its failed sweeps
+	waits map[string]time.Time        // user -> when the intake may take its files again
 }
+
+// tries counts the failed sweeps of a file: all of them (the first is logged as an error, the
+// next ones as warnings), and those that recorded the file but could not move it.
+type tries struct{ failed, notMoved int }
 
 // SweepReport counts what a sweep did, for the metrics.
 type SweepReport struct {
@@ -83,6 +92,10 @@ var (
 	errChanged = errors.New("the file changed since it was listed: still being written")
 )
 
+// errNotMoved is a file the intake answered for (recorded, or refused for good) that could not
+// be moved out of /in: that, and only that, repeats by itself at every sweep.
+var errNotMoved = errors.New("not moved out of the in folder")
+
 func (s *Sweeper) sweepUser(ctx context.Context, user string, report *SweepReport) error {
 	entries, err := s.API.List(ctx, user, InDir)
 	var status *StatusError
@@ -107,51 +120,94 @@ func (s *Sweeper) sweepUser(ctx context.Context, user string, report *SweepRepor
 	maxFiles, maxTries := cmp(s.MaxFiles, 100), cmp(s.MaxTries, 3)
 
 	s.mu.Lock()
-	previous := s.tries[user]
+	previous, wait := s.tries[user], s.waits[user]
 	s.mu.Unlock()
-	tries := map[string]int{} // the files of this listing that failed: the others are forgotten
-	var errs []error
-	handled := 0
+	if now().Before(wait) {
+		return nil // the intake asked to wait: nothing is downloaded again before
+	}
+	// The files to send again: hidden files are SFTPGo's own (.processed, uploads in progress)
+	// and the sweeper's. Those that failed least go first, so that files failing sweep after
+	// sweep do not take the MaxFiles places of the others.
+	type file struct {
+		Entry
+		id string
+		t  tries
+	}
+	var files []file
+	failures := map[string]tries{} // the files of this listing that failed: the others are forgotten
 	for _, e := range entries {
-		// Hidden files are SFTPGo's own (.processed, uploads in progress) and the sweeper's.
 		if !e.Regular() || strings.HasPrefix(e.Name, ".") || CheckName(e.Name) != nil ||
 			now().Sub(e.LastModified) < after {
 			continue
 		}
 		id := e.Name + "\x00" + strconv.FormatInt(e.Size, 10) + "\x00" + e.LastModified.String()
-		failed := previous[id]
-		if failed >= maxTries {
-			tries[id] = failed // left alone: logged when it was given up
-			continue
+		if t, ok := previous[id]; ok {
+			failures[id] = t // kept as it is unless this sweep gets to the file
+		}
+		files = append(files, file{e, id, previous[id]})
+	}
+	slices.SortStableFunc(files, func(a, b file) int { return a.t.failed - b.t.failed })
+	var errs []error
+	handled := 0
+	for _, f := range files {
+		e, id, t := f.Entry, f.id, f.t
+		if t.notMoved >= maxTries {
+			continue // left alone: logged when it was given up
 		}
 		if handled == maxFiles || ctx.Err() != nil {
 			break // the next sweep takes the others
 		}
 		handled++
-		rejected, err := s.resend(ctx, user, e, now(), dirs, failed)
+		rejected, err := s.resend(ctx, user, e, now(), dirs, t.failed)
+		if later, ok := retry.AfterOf(err); ok {
+			// The intake unavailable, or the partner's quota (#480, 429): not the file's failure,
+			// and the user's next files would get the same. They wait for the next sweep, or for
+			// the time the intake gave.
+			report.Failed++
+			t.failed++ // logged as a warning from now on
+			failures[id] = t
+			errs = append(errs, err)
+			if later > 0 {
+				s.mu.Lock()
+				if s.waits == nil {
+					s.waits = map[string]time.Time{}
+				}
+				s.waits[user] = now().Add(later)
+				s.mu.Unlock()
+				s.Log.Warn("the intake asked to wait: the user's uploads are sent again later", "user", user,
+					"waitSeconds", int(later.Seconds()))
+			}
+			break
+		}
 		switch {
 		case errors.Is(err, errGone), errors.Is(err, errChanged):
 			s.Log.Warn("an upload left in the in folder was not taken", "user", user, "file", path.Join(InDir, e.Name),
 				"reason", err.Error())
 		case err != nil:
 			report.Failed++
-			tries[id] = failed + 1
+			t.failed++
+			if errors.Is(err, errNotMoved) {
+				t.notMoved++
+			}
+			failures[id] = t
 			errs = append(errs, err)
-			if failed+1 == maxTries {
-				s.Log.Error("an upload left in the in folder keeps failing: left alone until a restart, a person must look",
-					"user", user, "file", path.Join(InDir, e.Name), "tries", failed+1)
+			if t.notMoved == maxTries {
+				s.Log.Error("an upload left in the in folder cannot be moved out of it: left alone until a restart, a person must look",
+					"user", user, "file", path.Join(InDir, e.Name), "tries", t.failed)
 			}
 		case rejected:
 			report.Rejected++
+			delete(failures, id)
 		default:
 			report.Recorded++
+			delete(failures, id)
 		}
 	}
 	s.mu.Lock()
 	if s.tries == nil {
-		s.tries = map[string]map[string]int{}
+		s.tries = map[string]map[string]tries{}
 	}
-	s.tries[user] = tries
+	s.tries[user] = failures
 	s.mu.Unlock()
 	return errors.Join(errs...)
 }
@@ -178,27 +234,30 @@ func (s *Sweeper) resend(ctx context.Context, user string, e Entry, now time.Tim
 	if e.Size > limit {
 		return true, s.setAside(ctx, user, e, now, dirs, log, "larger than the intake accepts")
 	}
-	body, err := s.API.Download(ctx, user, file, limit)
+	// Streamed from SFTPGo to the archive, never more than the size listed: the sweeper holds a
+	// few kilobytes of a file, and a file that grew is left for a later sweep.
+	body, err := s.API.Open(ctx, user, file)
 	var status *StatusError
 	switch {
-	case errors.Is(err, ErrTooLarge):
-		return true, s.setAside(ctx, user, e, now, dirs, log, "larger than the intake accepts")
 	case errors.As(err, &status) && status.Status == 404:
 		return false, errGone // moved meanwhile, or a name SFTPGo's listing could not render
 	case err != nil:
 		return false, err
-	case int64(len(body)) != e.Size:
+	}
+	ref, size, err := s.Archive.Put(ctx, archive.Exactly(body, e.Size))
+	_ = body.Close()
+	switch {
+	case errors.Is(err, archive.ErrTooLarge), errors.Is(err, io.ErrUnexpectedEOF):
+		return false, errChanged // not the size listed: still being written, and nothing stored
+	case errors.Is(err, archive.ErrUnavailable):
+		return false, retry.Later(err) // the archive's failure: the user's other files would get it too
+	case err != nil:
+		return false, err
+	case size != e.Size:
 		return false, errChanged
 	}
-	ref, size, err := s.Archive.Put(ctx, bytes.NewReader(body))
-	if errors.Is(err, archive.ErrTooLarge) {
-		return true, s.setAside(ctx, user, e, now, dirs, log, "larger than the archive accepts")
-	}
-	if err != nil {
-		return false, err
-	}
 	u := Upload{User: user, Path: file, FileName: e.Name, Ref: ref, Size: size,
-		IdempotencyKey: uploadKey(user, file, body)}
+		IdempotencyKey: uploadKey(user, file, string(ref))}
 	id, err := s.Intake.Receive(ctx, u)
 	if errors.Is(err, ErrRejected) {
 		return true, s.setAside(ctx, user, e, now, dirs, log, "refused by the intake")
@@ -208,7 +267,7 @@ func (s *Sweeper) resend(ctx context.Context, user string, e Entry, now time.Tim
 	}
 	// Recorded: a failed move leaves the file for the next sweep, which gets the same message.
 	if err := s.moveTo(ctx, user, e, ProcessedDir, now, dirs); err != nil {
-		return false, fmt.Errorf("recorded as message %s, then: %w", id, err)
+		return false, fmt.Errorf("recorded as message %s, then %w: %w", id, errNotMoved, err)
 	}
 	log.Info("an upload left in the in folder is recorded", "messageId", id)
 	return false, nil
@@ -216,7 +275,7 @@ func (s *Sweeper) resend(ctx context.Context, user string, e Entry, now time.Tim
 
 func (s *Sweeper) setAside(ctx context.Context, user string, e Entry, now time.Time, dirs map[string]bool, log *slog.Logger, why string) error {
 	if err := s.moveTo(ctx, user, e, RejectedDir, now, dirs); err != nil {
-		return err
+		return fmt.Errorf("%s, then %w: %w", why, errNotMoved, err)
 	}
 	log.Error("an upload left in the in folder is set aside in "+RejectedDir, "reason", why)
 	return nil

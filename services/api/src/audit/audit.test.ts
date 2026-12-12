@@ -73,7 +73,7 @@ describe("the audit log", () => {
         name: "partner sftp",
         kind: "sftp-remote",
         partnerId: null,
-        settings: { host: "sftp.example.com", passwordSecret: "SFTP_PASSWORD" },
+        settings: { host: "sftp.example.com", password: { env: "SFTP_PASSWORD" } },
       })
     ).json();
     await call("PATCH", `/environments/test/endpoints/${endpoint.id}`, {
@@ -82,6 +82,7 @@ describe("the audit log", () => {
     });
     const page = await entries();
     expect(JSON.stringify(page)).not.toContain("example.com");
+    expect(JSON.stringify(page)).not.toContain("SFTP_PASSWORD");
     expect(page.items[0]).toMatchObject({
       action: "endpoint.update",
       environment: "test",
