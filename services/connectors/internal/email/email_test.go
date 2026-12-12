@@ -11,6 +11,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"math/big"
 	"net"
@@ -149,6 +150,33 @@ func startIMAP(t *testing.T, messages ...[]byte) (IMAPConfig, *imapmemserver.Use
 	}, user
 }
 
+// mime822 builds a mail from its MIME headers and body, with CRLF line ends.
+func mime822(from, id, headers, body string) []byte {
+	m := "From: " + from + "\nTo: edi@libredi.test\nSubject: orders\nMessage-ID: <" + id + ">\n" +
+		"MIME-Version: 1.0\n" + headers + "\n\n" + body
+	return []byte(strings.ReplaceAll(m, "\n", "\r\n"))
+}
+
+// multipartMixed joins parts (each its headers, a blank line and its body) into the body of a
+// multipart/mixed mail, and gives the Content-Type header that goes with it.
+func multipartMixed(parts ...string) (contentType, body string) {
+	var b strings.Builder
+	for _, part := range parts {
+		b.WriteString("--b0undary\n" + part + "\n")
+	}
+	b.WriteString("--b0undary--\n")
+	return `Content-Type: multipart/mixed; boundary="b0undary"`, b.String()
+}
+
+func mailboxCount(t *testing.T, u *imapmemserver.User, mailbox string) uint32 {
+	t.Helper()
+	st, err := u.Status(mailbox, &imap.StatusOptions{NumMessages: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return *st.NumMessages
+}
+
 func unseen(t *testing.T, u *imapmemserver.User, mailbox string) uint32 {
 	t.Helper()
 	st, err := u.Status(mailbox, &imap.StatusOptions{NumMessages: true, NumUnseen: true})
@@ -174,9 +202,11 @@ func TestIMAPPollKeepsAllowedAttachmentsOnce(t *testing.T) {
 	p.Deliver = func(context.Context, Received) error { return nil }
 	p.Rejected = func(from, _ string) { rejected = append(rejected, from) }
 
+	// The third mail, from an allowed sender whatever the case, holds no file: an error, not a
+	// silent success.
 	got, err := p.PollOnce(t.Context())
-	if err != nil {
-		t.Fatal(err)
+	if err == nil || !strings.Contains(err.Error(), "no file in the mail") {
+		t.Fatalf("got %v, want the error of a mail without a file", err)
 	}
 	if len(got) != 1 || got[0].Filename != "orders.edi" || got[0].MessageID != "1@partner.test" || a.Len() != 1 {
 		t.Fatalf("got %+v", got)
@@ -230,10 +260,159 @@ func TestIMAPPollMovesMessagesAndRetriesFailedDeliveries(t *testing.T) {
 	}
 }
 
+// Files are often not sent as attachments: as text with a name, inline with a file name, or
+// with an EDI type and no name (#422). They are taken with their bytes as sent; the text of the
+// mail and the pictures of its HTML body are not.
+func TestIMAPPollTakesFilesSentInlineOrAsText(t *testing.T) {
+	headers, body := multipartMixed(
+		"Content-Type: text/plain; charset=us-ascii\n\nPlease find our orders.",
+		"Content-Type: text/plain; charset=us-ascii; name=\"a.edi\"\n\nUNH+1+ORDERS'",
+		"Content-Type: application/octet-stream\nContent-Disposition: inline; filename=\"b.edi\"\n\nUNH+2+ORDERS'",
+		"Content-Type: application/EDIFACT\nContent-Disposition: inline\n\nUNH+3+ORDERS'",
+		"Content-Type: image/png; name=\"logo.png\"\nContent-Disposition: inline; filename=\"logo.png\"\n"+
+			"Content-ID: <logo@partner.test>\nContent-Transfer-Encoding: base64\n\niVBORw0KGgo=",
+	)
+	cfg, user := startIMAP(t,
+		mime822("orders@partner.test", "1@partner.test", headers, body),
+		// One part only, in ISO 8859-1 (UNOC): its bytes must not be converted.
+		mime822("orders@partner.test", "2@partner.test",
+			`Content-Type: text/plain; charset=iso-8859-1; name="c.edi"`, "UNH+4+ORDERS'NAD+BY+++Caf\xe9'"),
+	)
+	a := &archive.Memory{}
+	p, err := NewPoller("mailbox-1", cfg, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Archive, p.Leases, p.Owner = a, &lease.Memory{}, "r1"
+	p.Deliver = func(context.Context, Received) error { return nil }
+	got, err := p.PollOnce(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{}
+	for _, r := range got {
+		rc, err := a.Get(t.Context(), r.Ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(rc)
+		_ = rc.Close()
+		files[r.Filename] = string(b)
+	}
+	want := map[string]string{"a.edi": "UNH+1+ORDERS'", "b.edi": "UNH+2+ORDERS'", "": "UNH+3+ORDERS'",
+		"c.edi": "UNH+4+ORDERS'NAD+BY+++Caf\xe9'"}
+	if len(got) != len(want) || len(files) != len(want) {
+		t.Fatalf("got %d files %q, want %q", len(got), files, want)
+	}
+	for name, content := range want {
+		if files[name] != content {
+			t.Errorf("file %q: got %q, want %q", name, files[name], content)
+		}
+	}
+	if n := unseen(t, user, "INBOX"); n != 0 {
+		t.Fatalf("%d messages left unseen", n)
+	}
+}
+
+// A mail with no file goes to the error mailbox, with an error for the logs, instead of being
+// marked as done without a message (#422). So does a mail with a part that cannot be decoded, or
+// with too many files, and such a mail delivers none of its files.
+func TestIMAPPollSendsMailsItCannotTakeToTheErrorMailbox(t *testing.T) {
+	headers, body := multipartMixed(
+		"Content-Type: text/html; charset=utf-8\n\n<p>Orders follow.</p><img src=\"cid:logo@partner.test\">",
+		"Content-Type: image/png\nContent-Disposition: inline; filename=\"logo.png\"\n"+
+			"Content-ID: <logo@partner.test>\nContent-Transfer-Encoding: base64\n\niVBORw0KGgo=",
+	)
+	// The charset error of an unknown charset would hide the encoding error.
+	undecodable, undecodableBody := multipartMixed(
+		"Content-Type: application/octet-stream\nContent-Disposition: attachment; filename=\"good.edi\"\n\nUNH+1+ORDERS'",
+		"Content-Type: text/plain; charset=iso-8859-1; name=\"bad.edi\"\nContent-Transfer-Encoding: x-uuencode\n\nbegin 644",
+	)
+	many := make([]string, maxFilesPerMail+1)
+	for i := range many {
+		many[i] = fmt.Sprintf("Content-Type: text/plain; name=\"%d.edi\"\n\nUNH+%d+ORDERS'", i, i)
+	}
+	tooMany, tooManyBody := multipartMixed(many...)
+	cfg, user := startIMAP(t,
+		mime822("orders@partner.test", "1@partner.test", "Content-Type: text/plain; charset=us-ascii", "UNH+1+ORDERS'"),
+		mime822("orders@partner.test", "2@partner.test", headers, body),
+		mime822("orders@partner.test", "3@partner.test", undecodable, undecodableBody),
+		mime822("orders@partner.test", "4@partner.test", tooMany, tooManyBody),
+	)
+	if err := user.Create("Errors", nil); err != nil {
+		t.Fatal(err)
+	}
+	cfg.ErrorMailbox = "Errors"
+	p, err := NewPoller("mailbox-1", cfg, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Archive, p.Leases, p.Owner = &archive.Memory{}, &lease.Memory{}, "r1"
+	p.Deliver = func(context.Context, Received) error {
+		t.Error("nothing should be delivered")
+		return nil
+	}
+	got, err := p.PollOnce(t.Context())
+	if len(got) != 0 || err == nil {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	for _, want := range []string{"no file in the mail", `unknown transfer encoding "x-uuencode"`,
+		"101 files in the mail, over the limit of 100", "moved to Errors"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the error does not say %q: %v", want, err)
+		}
+	}
+	if n := mailboxCount(t, user, "Errors"); n != 4 {
+		t.Fatalf("%d messages in Errors, want 4", n)
+	}
+	if n := mailboxCount(t, user, "INBOX"); n != 0 {
+		t.Fatalf("%d messages left in INBOX", n)
+	}
+}
+
+func TestFilePart(t *testing.T) {
+	for _, c := range []struct {
+		headers string
+		name    string
+		ok      bool
+	}{
+		{"Content-Type: application/pdf\nContent-Disposition: attachment; filename=\"x.pdf\"", "x.pdf", true},
+		{"Content-Type: text/plain\nContent-Disposition: attachment", "", true},
+		{"Content-Type: application/octet-stream", "", true},
+		{"Content-Type: application/edi-x12\nContent-Disposition: inline", "", true},
+		{"Content-Type: Application/EDIFACT; name=\"o.edi\"", "o.edi", true},
+		{"Content-Type: text/plain; name=\"o.edi\"", "o.edi", true},
+		{"Content-Type: text/csv\nContent-Disposition: inline; filename=\"o.csv\"", "o.csv", true},
+		{"Content-Type: image/png\nContent-Disposition: attachment; filename=\"scan.png\"\nContent-ID: <s@x>", "scan.png", true},
+		{"Content-Type: text/plain; charset=utf-8", "", false},
+		{"Content-Type: text/html", "", false},
+		{"Content-Type: application/pdf\nContent-Disposition: inline", "", false},
+		{"Content-Type: image/png; name=\"logo.png\"\nContent-Disposition: inline\nContent-ID: <l@x>", "", false},
+		// Without a disposition, a picture is what go-message calls an attachment, as before.
+		{"Content-Type: image/png\nContent-ID: <l@x>", "", true},
+		// A disposition that does not parse gives no name: text without a name is not a file.
+		{"Content-Type: text/plain\nContent-Disposition: inline; filename=\"a b\"; broken", "", false},
+		{"Content-Type: application/octet-stream\nContent-Disposition: attachment; broken", "", true},
+	} {
+		r, err := gomail.CreateReader(bytes.NewReader(mime822("a@partner.test", "1@x", c.headers, "body")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		part, err := r.NextPart()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if name, ok := filePart(part); name != c.name || ok != c.ok {
+			t.Errorf("%q: got %q, %v, want %q, %v", c.headers, name, ok, c.name, c.ok)
+		}
+	}
+}
+
 type smtpBackend struct {
 	mu        sync.Mutex
 	messages  [][]byte
 	failFirst atomic.Int32
+	anonymous bool // accept mail without AUTH
 }
 
 func (b *smtpBackend) NewSession(*smtp.Conn) (smtp.Session, error) { return &smtpSession{b: b}, nil }
@@ -254,7 +433,7 @@ func (s *smtpSession) Auth(string) (sasl.Server, error) {
 	}), nil
 }
 func (s *smtpSession) Mail(string, *smtp.MailOptions) error {
-	if !s.authed {
+	if !s.authed && !s.b.anonymous {
 		return smtp.ErrAuthRequired
 	}
 	return nil
@@ -326,6 +505,53 @@ func TestSMTPSendRoundTrip(t *testing.T) {
 	got, err := p.PollOnce(t.Context())
 	if err != nil || len(got) != 1 || got[0].Ref != ref || got[0].Filename != "invoic.edi" {
 		t.Fatalf("got %+v, %v", got, err)
+	}
+}
+
+// quitDropper closes a connection when the client sends QUIT, without the 221 answer: a relay
+// that resets the connection, or times out, after it accepted the mail.
+type quitDropper struct{ net.Listener }
+
+func (l quitDropper) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return quitConn{c}, nil
+}
+
+type quitConn struct{ net.Conn }
+
+func (c quitConn) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	if bytes.HasPrefix(b[:n], []byte("QUIT")) {
+		_ = c.Conn.Close()
+		return 0, io.EOF
+	}
+	return n, err
+}
+
+// Once the relay accepted the mail, a failed QUIT must not send it again (#423).
+func TestSMTPAcceptedMailIsNotSentAgainWhenQuitFails(t *testing.T) {
+	be := &smtpBackend{anonymous: true}
+	srv := smtp.NewServer(be)
+	srv.Domain = "localhost"
+	ln, port := listen(t, nil)
+	go func() { _ = srv.Serve(quitDropper{ln}) }()
+	cfg := SMTPConfig{Server: Server{Host: "127.0.0.1", Port: port, TLS: TLSNone}, From: "Libredi <edi@libredi.test>"}
+	s, err := NewSender(cfg, env, &archive.Memory{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Retry = retry.Policy{MaxAttempts: 3, Initial: time.Millisecond, Max: time.Millisecond}
+	if _, err := s.Send(t.Context(), Mail{To: []string{"orders@partner.test"}, Subject: "invoice",
+		Text: "attached", MessageID: "inv-2@libredi.test"}); err != nil {
+		t.Fatalf("a mail the relay accepted failed on QUIT: %v", err)
+	}
+	be.mu.Lock()
+	defer be.mu.Unlock()
+	if len(be.messages) != 1 {
+		t.Fatalf("the relay received the mail %d times, want once", len(be.messages))
 	}
 }
 

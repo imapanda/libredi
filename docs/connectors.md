@@ -144,6 +144,17 @@ checks that the archive holds the object with that size. The idempotency key is
 removing it) gives one message. Only then is the remote file removed or moved, the
 drop-folder file moved to `done/`, or the mail flagged.
 
+From a mail of an allowed sender, an `imap` endpoint takes the attachments, the parts that have
+a file name (inline, or `text/plain; name="orders.edi"`, as EDI translators often send them) and
+the parts of an EDI type (`application/edifact`, `application/edi-x12`,
+`application/edi-consent`). It keeps their bytes as sent: a text part is not converted from its
+charset, so an interchange in ISO 8859-1 stays as it was. The text of the mail and the pictures
+of an HTML body (inline, with a `Content-ID`) are not files. A mail without any file is never
+consumed silently: it goes to `errorMailbox`, or is marked as seen when there is none, and is
+reported as a failed poll (`poll failed` in the logs, `libredi_connector_poll_errors_total`). So
+does a mail that does not parse, with a part in a transfer encoding that cannot be decoded, or
+with more than 100 files; such a mail delivers none of its files.
+
 The pollers and the SFTP gateway hook record files through one client
 (`services/connectors/internal/intake`), built on the Go client generated from
 `contracts/openapi/api.yaml`, so the request, the headers (bearer token, `traceparent`) and the
@@ -171,6 +182,10 @@ under its subject followed by `.txt`. The subject is the endpoint's `subject`, o
 file name without `.txt`. The file must be UTF-8 text of at most 256 KiB, with no control
 character but tab, line feed, carriage return and form feed; any other file fails at once,
 without a retry, with the code `NOT_TEXT`.
+
+A mail is sent once: when the relay has accepted it (its answer to the end of the data), an
+error that follows, such as a `QUIT` that fails because the relay closed the connection, is
+ignored instead of sending the mail again.
 
 ## Outbound destinations
 
