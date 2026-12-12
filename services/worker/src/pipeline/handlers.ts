@@ -528,7 +528,8 @@ export function createPipeline(dependencies: PipelineDependencies) {
       configuration: {
         flowId: flow.id,
         mappingVersionIds: flow.mappings.map((m) => `${m.name}@${m.version}`),
-        // The translator runs the mappings; it is built from the same release, with this engine.
+        // The engine of this worker's release: the translator that ran the mappings has the same
+        // one once every service runs that release (not during a rolling upgrade between two).
         engine: MAPPING_ENGINE,
       },
     });

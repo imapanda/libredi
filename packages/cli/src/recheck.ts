@@ -25,7 +25,7 @@ Exit status:
   1  a fixture of a promoted version fails, or a version is no longer a valid mapping
   2  the command line is wrong
   3  the API cannot be read: wrong URL, no token, or a token it refuses
-  4  something else went wrong
+  4  something else went wrong, such as the API failing (5xx)
 `;
 
 class UsageError extends Error {}
@@ -98,14 +98,15 @@ export async function recheck(argv: readonly string[], context: CliContext): Pro
       }
     }
   } catch (error) {
+    if (!(error instanceof ApiError)) throw error; // a bug: exit 4
     const why =
-      error instanceof ApiError
-        ? error.status === 0
-          ? "the API cannot be reached"
-          : `the API answered ${error.status}`
-        : reason(error);
+      error.status === 0 ? "the API cannot be reached" : `the API answered ${error.status}`;
     stderr(`libredi: ${plain(why)}\n`);
-    return EXIT.unreadable;
+    // A refusal or a wrong address is the caller's to fix (3); a failure of the instance is not (4).
+    return error.status >= 500 ? EXIT.failed : EXIT.unreadable;
+  }
+  if (promoted.length === 0) {
+    stderr("libredi: the instance has no promoted mapping version: is it the right one?\n");
   }
 
   const lines = [`Engine: ${MAPPING_ENGINE}. ${promoted.length} promoted mapping versions.`];

@@ -116,5 +116,23 @@ describe("libredi recheck", () => {
     });
     expect(refused.status).toBe(3);
     expect(refused.err).toContain("the API answered 401");
+    // A failure of the instance is not the caller's to fix.
+    const down = (async () =>
+      new Response(JSON.stringify({ type: "about:blank", title: "Unavailable", status: 503 }), {
+        status: 503,
+        headers: { "content-type": "application/problem+json" },
+      })) as typeof globalThis.fetch;
+    const failed = await cli(["recheck", "--api", "https://x.test/api"], {
+      env: { LIBREDI_API_TOKEN: TOKEN },
+      fetch: down,
+    });
+    expect(failed.status).toBe(4);
+    // An instance without a promoted version is said, in case it is the wrong one.
+    const empty = await cli(["recheck", "--api", "https://x.test/api"], {
+      env: { LIBREDI_API_TOKEN: TOKEN },
+      fetch,
+    });
+    expect(empty.status).toBe(0);
+    expect(empty.err).toContain("no promoted mapping version");
   });
 });

@@ -42,9 +42,11 @@ notes say which version to upgrade through first.
 4. **Check the promoted mappings against the new engine**, from the new version's checkout,
    with an API token of the running instance: `LIBREDI_API_TOKEN=<token> pnpm --filter
    @libredi/cli libredi recheck --api <url of its api>`. A promoted version is frozen but the
-   engine that runs it is not (the version of `jsonata` is in the release notes, and in the
-   history of each mapped message, `engine`). Every version must pass: one that fails would map
-   its messages differently after the upgrade; fix it in test and promote it again first.
+   engine that runs it is not: the version of `jsonata` is in the release notes, and each mapped
+   message records the engine of the worker's release (`engine` in the `detail` of its move to
+   `mapped`, in `api.transitions`). Every version must pass: one that fails would map its
+   messages differently after the upgrade; fix it in test and promote it again first. A release
+   that changes the engine is best upgraded all at once, not one service at a time.
 5. **Check the data against the new version**, with the stack of the current version still
    running: `scripts/check-upgrade.sh`. It runs the [checks before an upgrade](#checks-before-an-upgrade)
    of the new version on the database, reading only, and lists what that version would refuse.

@@ -246,7 +246,7 @@ Result: 1 of 2 promoted versions fail on jsonata 2.3.1: do not upgrade before th
 | 1 | A fixture of a promoted version fails, or a version is no longer a valid mapping |
 | 2 | The command line is wrong |
 | 3 | The API cannot be read: wrong URL, no token, or a token it refuses |
-| 4 | Something else went wrong |
+| 4 | Something else went wrong, such as the API failing (5xx) |
 
 ## `libredi convert`
 
