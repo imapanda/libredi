@@ -240,9 +240,14 @@ describe("scripts/install.sh", () => {
       LIBREDI_BACKUP_RECIPIENTS: keys,
     });
     expect(upgrade.status).toBe(0);
-    expect(upgrade.out).toContain(
+    // The files of the new version first, then its checks on the running stack, then the backup.
+    const steps = [
+      "would download https://github.com/imapanda/libredi/releases/download/v1.1.0/",
+      "would run the checks before an upgrade of the release v1.1.0",
       "Backing up Libredi v1.0.0 before replacing it with the release v1.1.0",
-    );
+    ].map((step) => upgrade.out.indexOf(step));
+    expect(steps.every((at) => at >= 0)).toBe(true);
+    expect([...steps].sort((a, b) => a - b)).toEqual(steps);
     expect(upgrade.out).toContain(
       `would run: scripts/backup.sh --recipients ${keys} --out backups/before-v1.1.0-`,
     );
@@ -297,7 +302,7 @@ describe("scripts/install.sh", () => {
     writeFileSync(join(source, "scripts/init-env.sh"), "exit 0\n");
     writeFileSync(
       join(source, "scripts/check-upgrade.sh"),
-      'echo "check $LIBREDI_STACK_DIR" >>"$CALLS"\nexit "${STUB_CHECK:-0}"\n',
+      'echo "check $LIBREDI_STACK_DIR" >>"$CALLS"\nexit "$STUB_CHECK"\n',
     );
     const installed = join(folder, "checked");
     mkdirSync(join(installed, "scripts"), { recursive: true });
@@ -321,6 +326,15 @@ describe("scripts/install.sh", () => {
     expect(down.err).toContain("cannot run the checks before an upgrade on the database");
     expect(down.calls.filter((call) => call.startsWith("backup"))).toEqual([]);
     expect(readFileSync(join(installed, ".libredi-install"), "utf8")).toContain("version=v1.0.0");
+
+    // Once they pass: the backup, then the files.
+    const passed = upgrade("0");
+    const order = passed.calls.filter((call) => /^(check|backup) /.test(call));
+    expect(order).toEqual([
+      `check ${installed}`,
+      expect.stringMatching(/^backup --plaintext --out /),
+    ]);
+    expect(existsSync(join(installed, "scripts/check-upgrade.sh"))).toBe(true);
   });
 
   it("takes up a run that failed after copying the files", () => {

@@ -146,12 +146,17 @@ fictitious data:
    commit `6175c0b` until there is one) in a worktree, and runs that version's own end-to-end
    test, which leaves its stack up with the messages of an order and a despatch.
 2. Its worker stops and the partner uploads one more order: its job waits in the queue.
-3. It builds the images of the checkout, backs up the running stack (encrypted and signed), and
-   starts the checkout on the same volumes and archive.
-4. It checks that every migration of the checkout is applied; that the messages, transitions,
-   audit log, archive objects and numbering of before are unchanged, row for row; that every
-   archive file of before is there, byte for byte; that the SFTP gateway kept its host key; that
-   the order that waited is delivered by the new worker; and that the queues end empty.
+3. It runs the [checks before an upgrade](#checks-before-an-upgrade) of the checkout on the old
+   data, fixes what they list as an operator would (the partner's GLN), and runs them again: they
+   must pass.
+4. It builds the images of the checkout, backs up the running stack (encrypted and signed), and
+   starts the checkout on the same volumes and archive, without its worker.
+5. It checks that every migration of the checkout is applied, and that the messages,
+   transitions, audit log, archive objects and numbering of before are unchanged, row for row.
+6. It imports the flow folders of before through the api (`libredi flow import`), then starts the
+   worker, and checks that every archive file of before is there, byte for byte; that the SFTP
+   gateway kept its host key; that the order that waited is delivered by the new worker; and that
+   the queues end empty.
 
 It takes about 20 minutes (two versions are built). CI runs it every week and on every pull
 request that adds a migration ([CI](ci-cd.md#upgrade-drill)).

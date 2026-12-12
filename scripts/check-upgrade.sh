@@ -1,8 +1,9 @@
 #!/bin/sh
 # Before an upgrade: lists what the version you upgrade to would refuse in the data of the one
 # that runs. Run it with the stack of the current version running and the code of the new version
-# checked out (docs/upgrades.md, "Running an upgrade"); install.sh --upgrade runs it for you. Each file of scripts/upgrade-checks/ is a
-# query that reads only; a row it returns is something to fix before starting the new version.
+# checked out (docs/upgrades.md, "Running an upgrade"); install.sh --upgrade runs it for you. Each
+# file of scripts/upgrade-checks/ is a query that reads only; a row it returns is something to fix
+# before starting the new version.
 #
 #   scripts/check-upgrade.sh
 #

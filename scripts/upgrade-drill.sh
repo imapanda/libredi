@@ -210,8 +210,8 @@ if [ "$checked" = 1 ]; then
   echo "The checks before the upgrade listed:"
   sed 's/^/  /' "$old/checks.log"
   query "INSERT INTO api.partner_identifiers (environment_id, partner_id, scheme, qualifier, value)
-    SELECT environment_id, id, 'gln', '14', '9520000000011' FROM api.partners WHERE id = 1
-    ON CONFLICT DO NOTHING" >/dev/null
+    SELECT environment_id, id, 'gln', '14', '9520000000011' FROM api.partners
+    WHERE name = 'Sample Retail' ON CONFLICT DO NOTHING" >/dev/null
   checked=0
   COMPOSE_PROJECT_NAME="$project" sh scripts/check-upgrade.sh >"$old/checks.log" 2>&1 || checked=$?
 fi
@@ -253,8 +253,10 @@ sed 's/^/  /' "$old/after"
 # The flow folders of the old version, imported through the api as docs/upgrades.md says ("Flows
 # from files to the database"), with the endpoints the flows deliver to, before the worker starts.
 query "INSERT INTO api.endpoints (environment_id, partner_id, name, kind)
-  SELECT 1, NULL, 'erp-orders', 'local-folder' WHERE NOT EXISTS (SELECT 1 FROM api.endpoints WHERE name = 'erp-orders')
-  UNION ALL SELECT 1, 1, 'partner-in', 'local-folder' WHERE NOT EXISTS (SELECT 1 FROM api.endpoints WHERE name = 'partner-in')" >/dev/null
+  SELECT p.environment_id, NULL, 'erp-orders', 'local-folder' FROM api.partners p
+  WHERE p.name = 'Sample Retail' AND NOT EXISTS (SELECT 1 FROM api.endpoints WHERE name = 'erp-orders')
+  UNION ALL SELECT p.environment_id, p.id, 'partner-in', 'local-folder' FROM api.partners p
+  WHERE p.name = 'Sample Retail' AND NOT EXISTS (SELECT 1 FROM api.endpoints WHERE name = 'partner-in')" >/dev/null
 libredi() { LIBREDI_API_TOKEN="$LIBREDI_ADMIN_TOKEN" node packages/cli/src/main.ts "$@"; }
 if ! { libredi flow import examples/flows/orders-to-csv/flow.yaml --api "http://127.0.0.1:$E2E_API_PORT" \
   --partner 'Sample Retail' --source sftp-gateway --destination erp-orders &&
