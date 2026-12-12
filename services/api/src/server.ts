@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import type { Server } from "node:http";
 import { fileURLToPath } from "node:url";
+import { FORWARDERS_VARIABLE, trustedForwarders } from "@libredi/service-kit";
 import type { FastifyServerOptions } from "fastify";
 import { buildApp, ShutdownSignal } from "./app.ts";
 import { InMemoryTokenRepository } from "./auth/repository.ts";
@@ -128,7 +129,10 @@ export async function createApiServer(
     }
   }
   const shutdown = new ShutdownSignal();
+  // Who may say the address of a client (the proxy, the MCP server): LIBREDI_TRUSTED_FORWARDERS.
+  const forwarders = trustedForwarders(env[FORWARDERS_VARIABLE]);
   const app = buildApp({
+    trustForwarder: (address) => forwarders.trusts(address),
     logger,
     shutdown,
     tokens,
@@ -144,6 +148,7 @@ export async function createApiServer(
     configuration,
     endpointSecrets,
   });
+  app.addHook("onClose", async () => forwarders.close());
   await app.ready();
   if (!(await tokens.hasActiveAdmin())) {
     app.log.warn("no admin API token: set LIBREDI_ADMIN_TOKEN (scripts/init-env.sh generates one)");
