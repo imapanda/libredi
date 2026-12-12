@@ -203,6 +203,7 @@ describe("the sealing keys", () => {
     ["a short key", `k1:${Buffer.alloc(16, 7).toString("base64")}`, "is not 32 bytes"],
     ["a key that is not base64", `k1:${"!".repeat(44)}`, "is not 32 bytes"],
     ["a key of zeros", `k1:${Buffer.alloc(32).toString("base64")}`, "is not a key"],
+    ["extra padding", `k1:${key(1)}==`, "is not 32 bytes"],
     ["an id given twice", `k1:${key(1)},k1:${key(2)}`, "given twice"],
     ["the same key under two ids", `k1:${key(1)},k2:${key(1)}`, "same key as another id"],
   ])("refuses private keys with %s", (_label, value, message) => {
@@ -216,6 +217,11 @@ describe("the sealing keys", () => {
     ["a key without an id", key(1), "id:base64key"],
     ["a short key", `k1:${Buffer.alloc(16, 7).toString("base64")}`, "is not 32 bytes"],
     ["a key of zeros", `k1:${Buffer.alloc(32).toString("base64")}`, "is not a key"],
+    [
+      "a key of low order",
+      `k1:${Buffer.from("e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800", "hex").toString("base64")}`,
+      "cannot be sealed to",
+    ],
   ])("refuses a public key with %s", (_label, value, message) => {
     expect(() => sealKeyFrom(value)).toThrow(message);
     expect(code(() => sealKeyFrom(value))).toBe("BAD_KEYRING");

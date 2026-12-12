@@ -470,7 +470,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "configuration"
         ],
         "summary": "Create an endpoint",
-        "description": "Settings never hold a secret: name it, and let the deployment provide it. Endpoints are\nconfigured in each environment, production included: promotion finds them by name.\nA setting whose name ends with `password`, `passphrase`, `secret`, `token`, `apiKey`,\n`privateKey` or `credentials` (in any case, at any depth) must be a reference,\n`{\"stored\": \"<field>\"}`, `{\"env\": \"NAME\"}` or `{\"file\": \"/path\"}`, or null: anything else\nis refused with 400, which names the setting and never its value. Every reader of the\nendpoint, a viewer included, reads its settings.\n",
+        "description": "Settings never hold a secret: name it, and let the deployment provide it. Endpoints are\nconfigured in each environment, production included: promotion finds them by name.\nA setting whose name's last word is `password`, `passwd`, `pwd`, `pass`, `passphrase`,\n`secret`, `token`, `credential(s)`, `authorization` or `key` (`apiKey`, `privateKey`, not\n`publicKey` or `hostKey`), split on camelCase, `_` and `-`, at any depth, must be a\nreference, `{\"stored\": \"<field>\"}`, `{\"env\": \"NAME\"}` or `{\"file\": \"/path\"}`, null or a\nboolean: anything else is refused with 400, which names the setting and never its value.\nSo are settings nested deeper than 16 levels. Every reader of the endpoint, a viewer\nincluded, reads its settings.\n",
         "x-libredi-role": "admin",
         "parameters": [
           {
@@ -572,7 +572,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "configuration"
         ],
         "summary": "Which secrets of an endpoint are stored",
-        "description": "The fields of the endpoint whose secret is stored, sealed (#397), with the master key that\nseals each and when an admin last set it. Never a value: the api cannot read them, sealed\nor not, and only the connectors open them when they connect.\n",
+        "description": "The fields of the endpoint whose secret is stored, sealed (#397), with the sealing key each\nis sealed to and when an admin last set it. Never a value: the api can neither read nor\nopen them, and only the connectors open them when they connect.\n",
         "x-libredi-role": "viewer",
         "parameters": [
           {
@@ -2607,7 +2607,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           },
           "keyId": {
             "type": "string",
-            "description": "The master key that seals it; another than the current one until a rewrap."
+            "description": "The sealing key it is sealed to; another than the current one until a rewrap."
           },
           "updatedAt": {
             "type": "string",

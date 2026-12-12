@@ -170,6 +170,7 @@ func TestKeyringRefusals(t *testing.T) {
 		"same key":      "a:" + good + ",b:" + good,
 		"no key":        "a:",
 		"non canonical": "a:" + good[:len(good)-2] + "B=",
+		"extra padding": "a:" + good + "==",
 	} {
 		k, err := ParseKeyring(value)
 		if err == nil || CodeOf(err) != CodeBadKeyring || k != nil {

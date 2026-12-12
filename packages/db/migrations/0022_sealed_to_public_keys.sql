@@ -7,7 +7,8 @@
 -- - Only lsec2 values may be stored from now on. Values sealed before (lsec1, under the master
 --   keys) stay, unchecked, but no longer open: set them again (docs/operations.md).
 -- - The connectors read a value with the environment of its endpoint, which is part of the
---   context it opens with.
+--   context it opens with. The api, which changes endpoints, can no longer move one to another
+--   environment nor rename an environment: what the context binds stays put.
 
 SET LOCAL ROLE libredi_owner;
 
@@ -52,7 +53,8 @@ AS $$
   FROM api.endpoint_secrets s
   JOIN api.endpoints e ON e.id = s.endpoint_id
   JOIN api.environments v ON v.id = e.environment_id
-  WHERE s.key_id <> p_current_key
+  -- A value of the former format does not open: it is stored again, never rewrapped.
+  WHERE s.key_id <> p_current_key AND s.sealed LIKE 'lsec2.%'
   ORDER BY s.endpoint_id, s.field
 $$;
 
@@ -67,3 +69,8 @@ BEGIN
   END LOOP;
 END
 $$;
+
+-- The api updates what an admin may change of an endpoint, never its environment, and no
+-- environment at all (the migrations create them).
+REVOKE UPDATE ON api.endpoints, api.environments FROM libredi_api;
+GRANT UPDATE (partner_id, name, kind, settings, enabled, updated_at) ON api.endpoints TO libredi_api;

@@ -57,9 +57,48 @@ export class PromotionRefused extends Error {
 
 const notFound = (what: string) => new ConfigurationError(404, `There is no ${what} with this id.`);
 
-/** A setting whose name says it holds a secret: `password`, `privateKey`, `webhookSecret`… */
-const SECRET_SETTING = /(?:password|passphrase|secret|token|apikey|privatekey|credentials?)$/i;
+/**
+ * The last word of a setting's name that says it holds a secret: `password`, `privateKey`,
+ * `apiKey`, `bearerToken`, `Authorization` (a header)… The name is split on camelCase, `_`, `-` and
+ * spaces. A boolean such as `requirePassword` holds none, and `tokenUrl` or `passwordFile` end with
+ * another word.
+ */
+const SECRET_WORDS = new Set([
+  "password",
+  "passwords",
+  "passwd",
+  "pwd",
+  "pass",
+  "passphrase",
+  "secret",
+  "secrets",
+  "token",
+  "tokens",
+  "credential",
+  "credentials",
+  "authorization",
+  "key",
+  "apikey",
+  "privatekey",
+]);
+/** Names ending with `key` that name no secret. */
+const PUBLIC_KEYS = new Set(["publickey", "hostkey"]);
+/** Deeper settings are refused: no endpoint needs them, and a check must not exhaust the stack. */
+const SETTINGS_DEPTH = 16;
 const SECRET_SOURCES = ["env", "file", "stored"] as const;
+
+const words = (name: string) =>
+  name
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((word) => word !== "");
+
+/** Whether a setting's name says it holds a secret. */
+export function namesASecret(name: string): boolean {
+  const all = words(name);
+  return SECRET_WORDS.has(all.at(-1) ?? "") && !PUBLIC_KEYS.has(all.slice(-2).join(""));
+}
 
 /** Whether a value is a reference to a secret: exactly one of env, file or stored, a name. */
 function isSecretReference(value: unknown): boolean {
@@ -76,27 +115,33 @@ function isSecretReference(value: unknown): boolean {
 /**
  * Refuses settings that hold a secret's value: the settings are answered to every reader of the
  * endpoint, a viewer included, so a secret is named by reference only (`{"stored": "password"}`,
- * `{"env": …}` or `{"file": …}`), at any depth. The message names the setting, never its value.
+ * `{"env": …}` or `{"file": …}`), at any depth, in objects and arrays. A setting named like a
+ * secret may also be null or a boolean (`requirePassword: true`). The message names the setting,
+ * never its value.
  */
-export function checkSettings(settings: Readonly<Record<string, unknown>>, path = ""): void {
-  for (const [name, value] of Object.entries(settings)) {
-    const at = path === "" ? name : `${path}.${name}`;
-    if (SECRET_SETTING.test(name) && value !== null && !isSecretReference(value)) {
-      throw new ConfigurationError(
-        400,
-        `The setting "${at}" holds a secret: name it by reference, {"stored": "<field>"} (set with PUT .../secrets/<field>), {"env": "NAME"} or {"file": "/run/secrets/name"}, never its value.`,
-      );
+export function checkSettings(settings: Readonly<Record<string, unknown>>): void {
+  const walk = (value: unknown, at: string, depth: number): void => {
+    if (depth > SETTINGS_DEPTH) {
+      throw new ConfigurationError(400, `The settings nest deeper than ${SETTINGS_DEPTH} levels.`);
     }
     if (Array.isArray(value)) {
-      value.forEach((item, index) => {
-        if (typeof item === "object" && item !== null && !Array.isArray(item)) {
-          checkSettings(item as Record<string, unknown>, `${at}[${index}]`);
-        }
-      });
-    } else if (typeof value === "object" && value !== null && !isSecretReference(value)) {
-      checkSettings(value as Record<string, unknown>, at);
+      for (const [index, item] of value.entries()) walk(item, `${at}[${index}]`, depth + 1);
+      return;
     }
-  }
+    if (typeof value !== "object" || value === null || isSecretReference(value)) return;
+    for (const [name, inner] of Object.entries(value)) {
+      const path = at === "" ? name : `${at}.${name}`;
+      const plain = inner === null || typeof inner === "boolean" || isSecretReference(inner);
+      if (namesASecret(name) && !plain) {
+        throw new ConfigurationError(
+          400,
+          `The setting "${path}" holds a secret: name it by reference, {"stored": "<field>"} (set with PUT .../secrets/<field>), {"env": "NAME"} or {"file": "/run/secrets/name"}, never its value.`,
+        );
+      }
+      walk(inner, path, depth + 1);
+    }
+  };
+  walk(settings, "", 0);
 }
 
 export interface NewFlowInput {

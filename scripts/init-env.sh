@@ -4,8 +4,8 @@
 # - .env, from .env.example, with random passwords for PostgreSQL and for the login roles of the
 #   api, the worker and the connectors, a first admin API token (libredi_<16 hex>_<43 base64url>, the
 #   format services/api/src/auth/tokens.ts reads), a random secret shared by the api and the
-#   connectors, a first master key of the endpoints' secrets, and the user and group the services
-#   run as;
+#   connectors, a first sealing key pair of the endpoints' secrets, and the user and group the
+#   services run as;
 # - in a .env made by an earlier version, the required settings it lacks, generated the same way
 #   (a setting it has is left as it is);
 # - the archive folder and the configuration folder, with a configuration of the connectors that

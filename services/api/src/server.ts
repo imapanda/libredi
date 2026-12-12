@@ -98,7 +98,8 @@ export async function createApiServer(
     fixtures,
     ...(storage === undefined ? {} : { repository: storage.configuration }),
   });
-  // The master keys of the secrets of the endpoints (#397): without them, storing one answers 503.
+  // The public sealing key of the secrets of the endpoints (#397): without it, storing one answers
+  // 503. The api has no private key: it cannot open what it seals.
   const endpointSecrets = new EndpointSecretService({
     configuration,
     repository: storage?.endpointSecrets,

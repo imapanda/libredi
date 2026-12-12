@@ -90,8 +90,8 @@ export interface AppOptions {
   /** Partners, endpoints, mappings and flows; in memory by default. */
   readonly configuration?: ConfigurationService;
   /**
-   * The sealed secrets of the endpoints (#397); in memory and without a master key by default, so
-   * that storing one answers 503.
+   * The sealed secrets of the endpoints (#397); in memory and without a public sealing key by
+   * default, so that storing one answers 503.
    */
   readonly endpointSecrets?: EndpointSecretService;
   /** More routes for the v1Routes plugin (tests use it for routes of their own). */

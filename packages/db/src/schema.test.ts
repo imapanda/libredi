@@ -577,6 +577,25 @@ describe.skipIf(TEST_DATABASE_URL === "")("the schema", () => {
       ).toBeNull();
     });
 
+    it("keeps what the context binds: the api cannot move an endpoint nor rename an environment", async () => {
+      expect(
+        await as(
+          "libredi_api",
+          "UPDATE api.endpoints SET name = 'renamed', settings = '{}' WHERE id = $1",
+          [endpoint],
+        ),
+      ).toBeNull();
+      expect(
+        await as(
+          "libredi_api",
+          "UPDATE api.endpoints SET environment_id = environment_id WHERE id = $1",
+          [endpoint],
+        ),
+      ).toBe("42501");
+      expect(await as("libredi_api", "UPDATE api.environments SET key = 'staging'")).toBe("42501");
+      expect(await as("libredi_api", "UPDATE api.environments SET name = 'Other'")).toBe("42501");
+    });
+
     it("refuses what is not a sealed value, or not a field", async () => {
       const put = (field: string, value: string) =>
         sqlState(() =>

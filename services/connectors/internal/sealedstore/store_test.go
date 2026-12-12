@@ -54,6 +54,13 @@ func TestOpenRefusesAnInvalidTargetBeforeTheDatabase(t *testing.T) {
 // database; roles are cluster-wide, so they are created if missing and never dropped.
 func testDatabase(t *testing.T) (admin *pgx.Conn, dbURL string) {
 	t.Helper()
+	return testDatabaseWith(t, nil)
+}
+
+// testDatabaseWith is testDatabase with between run after the endpoint_secrets migration and
+// before the next one: rows of the former format.
+func testDatabaseWith(t *testing.T, between func(admin *pgx.Conn)) (admin *pgx.Conn, dbURL string) {
+	t.Helper()
 	base := os.Getenv("LIBREDI_TEST_DATABASE_URL")
 	if base == "" {
 		t.Skip("LIBREDI_TEST_DATABASE_URL is not set")
@@ -97,7 +104,8 @@ func testDatabase(t *testing.T) (admin *pgx.Conn, dbURL string) {
 		GRANT USAGE ON SCHEMA connectors TO libredi_connectors;
 		SET ROLE libredi_owner;
 		CREATE TABLE api.environments (id smallint PRIMARY KEY, key text NOT NULL UNIQUE);
-		CREATE TABLE api.endpoints (id bigint PRIMARY KEY, environment_id smallint NOT NULL REFERENCES api.environments);
+		CREATE TABLE api.endpoints (id bigint PRIMARY KEY, environment_id smallint NOT NULL REFERENCES api.environments,
+			partner_id bigint, name text, kind text, settings jsonb, enabled boolean, updated_at timestamptz);
 		RESET ROLE;
 		INSERT INTO api.environments VALUES (1, 'test'), (2, 'production');
 		INSERT INTO api.endpoints VALUES (12, 1), (13, 1), (14, 2);`)
@@ -116,6 +124,9 @@ func testDatabase(t *testing.T) (admin *pgx.Conn, dbURL string) {
 		}
 		if _, err := admin.Exec(ctx, "BEGIN;\n"+string(migration)+"\nCOMMIT;"); err != nil {
 			t.Fatalf("migration %s: %v", files[0], err)
+		}
+		if name == "endpoint_secrets" && between != nil {
+			between(admin)
 		}
 	}
 	return admin, dbURL
@@ -352,5 +363,28 @@ func TestOnlyValuesSealedToAPublicKeyAreStored(t *testing.T) {
 	}
 	if got := keyIDOf(t, admin, 12, "password"); got != "k1" {
 		t.Errorf("key_id = %s", got)
+	}
+}
+
+func TestAValueOfTheFormerFormatIsNeverRewrapped(t *testing.T) {
+	old := "lsec1.2026-11." + strings.Repeat("A", 80) + "." + strings.Repeat("B", 40)
+	admin, dbURL := testDatabaseWith(t, func(admin *pgx.Conn) {
+		if _, err := admin.Exec(context.Background(), `INSERT INTO api.endpoint_secrets (endpoint_id, field, sealed) VALUES (12, 'password', $1)`, old); err != nil {
+			t.Fatal(err)
+		}
+	})
+	store := &Store{DB: connectorsPool(t, dbURL), Keyring: keyring(t, randomKey(t, "k1"))}
+	// It does not open: it is to be stored again.
+	if _, err := store.Open(t.Context(), "12", "password"); secret.CodeOf(err) != secret.CodeMalformed {
+		t.Errorf("Open: %v", err)
+	}
+	// A rotation does not try it: the run ends with nothing failed, and leaves it as it is.
+	report, err := store.RewrapAll(t.Context())
+	if err != nil || report.Rewrapped != 0 || len(report.Failed) != 0 {
+		t.Errorf("report = %+v, %v", report, err)
+	}
+	var stored string
+	if err := admin.QueryRow(t.Context(), `SELECT sealed FROM api.endpoint_secrets WHERE endpoint_id = 12`).Scan(&stored); err != nil || stored != old {
+		t.Errorf("the value changed: %v", err)
 	}
 }

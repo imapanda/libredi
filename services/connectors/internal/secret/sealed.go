@@ -93,7 +93,11 @@ func ParseKeyring(value string) (*Keyring, error) {
 		if !keyID.MatchString(id) {
 			return nil, sealErr(CodeBadKeyring, badList)
 		}
-		raw, err := base64.RawStdEncoding.Strict().DecodeString(strings.TrimRight(encoded, "="))
+		// The canonical encoding only, with or without its padding.
+		raw, err := base64.StdEncoding.Strict().DecodeString(encoded)
+		if err != nil {
+			raw, err = base64.RawStdEncoding.Strict().DecodeString(encoded)
+		}
 		if err != nil || len(raw) != keyBytes {
 			return nil, sealErr(CodeBadKeyring, "The sealing key %s is not 32 bytes in base64", id)
 		}

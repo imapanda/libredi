@@ -59,12 +59,6 @@ export interface Keyring {
   readonly keys: ReadonlyMap<string, Uint8Array>;
 }
 
-const canonicalBase64 = (text: string) => {
-  let end = text.length;
-  while (end > 0 && text[end - 1] === "=") end--;
-  return text.slice(0, end);
-};
-
 /** One `id:base64key` entry: a 32-byte key that is not all the same byte. */
 function keyEntry(entry: string, variable: string, what: string): [string, Buffer] {
   const at = entry.indexOf(":");
@@ -77,9 +71,11 @@ function keyEntry(entry: string, variable: string, what: string): [string, Buffe
     );
   }
   const key = Buffer.from(encoded, "base64");
+  // Only the canonical encoding, with or without its padding: no other text gives the same key.
+  const canonical = key.toString("base64");
   if (
     key.length !== KEY_BYTES ||
-    canonicalBase64(key.toString("base64")) !== canonicalBase64(encoded)
+    (encoded !== canonical && encoded !== canonical.replace(/=+$/, ""))
   ) {
     throw new SecretError("BAD_KEYRING", `The ${what} sealing key ${id} is not 32 bytes in base64`);
   }
@@ -110,7 +106,14 @@ export function sealKeyFrom(value: string | undefined): SealKey {
     );
   }
   const [id, publicKey] = keyEntry(value, "LIBREDI_SEAL_PUBLIC_KEY", "public");
-  return { id, publicKey: new Uint8Array(publicKey) };
+  const key = { id, publicKey: new Uint8Array(publicKey) };
+  // A key of low order would make every value open with a known secret: refused at start-up.
+  try {
+    seal(key, "a check of the public sealing key", "");
+  } catch {
+    throw new SecretError("BAD_KEYRING", `The public sealing key ${id} cannot be sealed to`);
+  }
+  return key;
 }
 
 /**
@@ -175,7 +178,9 @@ function dataKey(shared: Buffer, ephemeral: Uint8Array, recipient: Uint8Array, k
 const dataAad = (keyId: string, context: string) => `${PREFIX}\ndata\n${keyId}\n${context}`;
 
 function checkContext(context: string): void {
-  if (context.length === 0 || context.length > 512) {
+  // In characters (code points), as Go counts them.
+  const characters = [...context].length;
+  if (characters === 0 || characters > 512) {
     throw new RangeError(
       "The context names where the secret is stored, such as endpoint:<environment>:<id>:password",
     );

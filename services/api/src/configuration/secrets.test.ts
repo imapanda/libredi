@@ -13,7 +13,7 @@ import {
 } from "./secrets.ts";
 import { ConfigurationService } from "./service.ts";
 
-// Fictitious master keys, for tests only.
+// Fictitious private sealing keys, for tests only.
 const K1 = Buffer.from(Array.from({ length: 32 }, (_, i) => i + 1)).toString("base64");
 const K2 = Buffer.from(Array.from({ length: 32 }, (_, i) => 200 - i)).toString("base64");
 /** The connectors' private key, to check what the api sealed; the api has only SEAL_KEY. */
@@ -345,16 +345,28 @@ describe("the settings of an endpoint", () => {
     { password: VALUE },
     { imap: { password: VALUE } },
     { servers: [{ apiKey: VALUE }] },
+    { nested: [[{ pwd: VALUE }]] },
     { webhookSecret: 12 },
     { privateKey: { stored: "privateKey", env: "PW" } },
     { token: { value: VALUE } },
+    { headers: { Authorization: `Bearer ${VALUE}` } },
+    { headers: { "X-Api-Key": VALUE } },
+    { secretAccessKey: VALUE },
+    { accessKey: VALUE },
+    { bearer_token: VALUE },
+    { pass: VALUE },
+    { tokens: [VALUE] },
   ];
   const accepted = [
     { password: { stored: "password" } },
     { password: { env: "LIBREDI_ENDPOINT_PW" } },
     { privateKey: { file: "/run/secrets/key" } },
     { password: null },
+    { requirePassword: true },
     { host: "sftp.example.com", user: "edi", hostKeyFingerprint: "SHA256:fictitious" },
+    { hostKeyAlgorithms: ["ssh-ed25519"], keyId: "2026-12", publicKey: "ssh-ed25519 AAAA" },
+    { tokenUrl: "https://auth.example.com/token", passwordFile: "/run/secrets/pw" },
+    { passive: true, bypass: "proxy" },
   ];
 
   it("never hold a secret's value, at any depth: viewers read them", async () => {
@@ -372,6 +384,12 @@ describe("the settings of an endpoint", () => {
       });
     }
     expect(await configuration.listEndpoints("test")).toEqual([]);
+    // Settings nested too deep for a check are refused, not walked until the stack ends.
+    let deep: Record<string, unknown> = { host: "x" };
+    for (let level = 0; level < 40; level++) deep = { a: deep };
+    await expect(
+      configuration.createEndpoint("test", { name: "deep", kind: "sftp-remote", settings: deep }),
+    ).rejects.toMatchObject({ statusCode: 400 });
     for (const [index, settings] of accepted.entries()) {
       await configuration.createEndpoint("test", {
         name: `ok ${index}`,

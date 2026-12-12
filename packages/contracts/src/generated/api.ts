@@ -486,7 +486,7 @@ export interface EndpointSecret {
    */
   field: string;
   /**
-   * The master key that seals it; another than the current one until a rewrap.
+   * The sealing key it is sealed to; another than the current one until a rewrap.
    */
   keyId: string;
   updatedAt: string;
