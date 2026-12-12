@@ -97,7 +97,12 @@ describe("drafting a mapping from a specification", () => {
   it("offers the draft tools only with a drafts folder, and no tool that promotes", async () => {
     const names = (await client.listTools()).tools.map((tool) => tool.name);
     expect(names).toEqual(
-      expect.arrayContaining(["read_specification", "draft_mapping", "run_draft_fixtures"]),
+      expect.arrayContaining([
+        "read_specification",
+        "draft_mapping",
+        "run_draft_fixtures",
+        "draft_flow",
+      ]),
     );
     expect(
       names.filter((name) => /promote|promotion|production|publish|deploy/i.test(name)),
@@ -105,6 +110,7 @@ describe("drafting a mapping from a specification", () => {
     const readOnly = (await readOnlyClient.listTools()).tools.map((tool) => tool.name);
     expect(readOnly).not.toContain("draft_mapping");
     expect(readOnly).not.toContain("run_draft_fixtures");
+    expect(readOnly).not.toContain("draft_flow");
   });
 
   it("reads a specification page by page, between the markers of untrusted content", async () => {
@@ -280,5 +286,31 @@ describe("drafting a mapping from a specification", () => {
     expect(review).toContain("FAIL ");
     expect((await call(client, "run_draft_fixtures", { name: "by-hand" })).isError).toBe(true);
     expect((await call(client, "run_draft_fixtures", { name: "missing" })).isError).toBe(true);
+  });
+
+  it("saves a flow only around a draft it wrote, and only one that loads", async () => {
+    await writeFile(
+      join(inputs, "orders.csv.yaml"),
+      await readFile(`${repo}contracts/erp-formats/v1/examples/order-header-lines.csv.yaml`),
+    );
+    const missing = await call(client, "draft_flow", {
+      name: "missing",
+      title: "Nothing",
+      format: "orders.csv.yaml",
+    });
+    expect(missing.isError).toBe(true);
+    expect(missing.text).toContain("There is no draft missing written by draft_mapping.");
+    // A mapping of the ERP's side alone: no partner mapping, so no flow.
+    const content = await draft();
+    await call(client, "draft_mapping", { name: "erp-side", specification: SPEC, content });
+    const refused = await call(client, "draft_flow", {
+      name: "erp-side",
+      title: "ERP confirmations",
+      format: "orders.csv.yaml",
+    });
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toContain("The flow cannot be used:");
+    expect(await exists(join(draftsRoot, "erp-side", "flow.yaml"))).toBe(false);
+    expect(await exists(join(draftsRoot, "erp-side", "orders.csv.yaml"))).toBe(false);
   });
 });
