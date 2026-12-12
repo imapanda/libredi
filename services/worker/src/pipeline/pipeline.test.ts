@@ -550,3 +550,40 @@ describe("the flow of a message, as the api stores it (#452)", () => {
     });
   });
 });
+
+describe("the flow's expected parties, inbound", () => {
+  it("is off unless the flow lists parties: the order of the reference flow goes through", async () => {
+    flow = {
+      ...(await ordersFlow()),
+      parties: [{ function: "BY", identifiers: ["9520000000011"] }],
+    };
+    const id = await receive("examples/flows/orders-to-csv/fixtures/po-0100.edi");
+    await work(undefined, new MemoryFlows([flow]), true);
+    expect(store.messages.get(id)?.state).toBe("mapped");
+    expect(await deliveries()).toHaveLength(1);
+  });
+
+  it("refuses a message that names another buyer, before mapping it, by position only", async () => {
+    flow = {
+      ...(await ordersFlow()),
+      parties: [{ function: "BY", identifiers: ["9520000000097"], agency: "9" }],
+    };
+    const id = await receive("examples/flows/orders-to-csv/fixtures/po-0100.edi");
+    const translator = new LocalTranslator(archive);
+    await work(translator, new MemoryFlows([flow]), true);
+    expect(translator.calls).toBe(0);
+    expect(store.transitions.get(id)?.map((t) => `${t.from}>${t.to}`)).toEqual([
+      "received>parsed",
+      "parsed>failed",
+    ]);
+    const { error } = store.transitions.get(id)?.at(-1) ?? {};
+    expect(error).toMatchObject({
+      code: "UNEXPECTED_PARTY",
+      issueCount: 1,
+      issues: [{ code: "UNEXPECTED_PARTY", tag: "NAD", element: 2, component: 1, found: null }],
+    });
+    // Neither the buyer of the file nor the one expected is quoted.
+    expect(JSON.stringify(error)).not.toMatch(/952000000/);
+    expect(await deliveries()).toEqual([]);
+  });
+});

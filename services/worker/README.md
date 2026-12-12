@@ -65,6 +65,7 @@ destination endpoint.
 | A replay runs the versions recorded on it when it was replayed (`replay_mapping_version_ids`), not those of the flow | An operator who replays with a fixed version gets that version |
 | Production runs promoted versions only: a flow whose chain holds a draft or a retired version fails its messages; a replay may run a retired version it was given | Only a promotion, after the fixtures pass, freezes versions for production; a version is retired, not deleted, to be replayed with |
 | A flow that cannot run fails the message with `FLOW_NOT_CONFIGURED` and the reason, from the step it was at | A configuration error is visible in the console, and fixed by a person; no dead letter |
+| A flow that lists expected parties for its environment checks the NAD segments of each message: `MISSING_PARTY` or `UNEXPECTED_PARTY`, inbound before mapping, outbound before the interchange takes a reference | A message to or from the wrong party stops, by position only, with an entry in the audit log (migration `0025`) ([contracts/flow](../../contracts/flow/README.md#the-expected-parties)) |
 | Flows are kept in memory, and forgotten when the configuration changes | A trigger notifies `libredi_configuration` on each change (migration `0020`); each worker listens on a connection of its own. A flow is read again once it is a minute old in any case: a notification lost while the listener reconnected, or data a restore loaded, take effect within a minute |
 
 **Behind a connection pooler in transaction mode** (PgBouncer with `pool_mode = transaction`, the

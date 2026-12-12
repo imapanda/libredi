@@ -1,4 +1,9 @@
-import type { EnvelopeSettings, RegistryView, SentInterchange } from "@libredi/edifact";
+import type {
+  EnvelopeSettings,
+  PartyExpectation,
+  RegistryView,
+  SentInterchange,
+} from "@libredi/edifact";
 import type { CsvFormat, FixedWidthFormat, JsonFormat, XmlFormat } from "@libredi/erp-formats";
 import type { State, Transition } from "@libredi/lifecycle";
 import type { Mapping } from "@libredi/mapping";
@@ -182,6 +187,8 @@ export interface InboundFlow {
    * the connectors, back to the partner. Without it, no CONTRL is written.
    */
   readonly acknowledgements?: { readonly endpoint: string };
+  /** The parties each message must name (NAD), for this environment; no check without them. */
+  readonly parties?: readonly PartyExpectation[];
 }
 
 /** What the worker needs of an outbound flow: ERP files to one EDIFACT interchange. */
@@ -205,6 +212,8 @@ export interface OutboundFlow {
   readonly envelope: Omit<EnvelopeSettings, "reference" | "preparedAt">;
   /** The outbound endpoint of the connectors that sends the interchanges to the partner. */
   readonly endpoint: string;
+  /** The parties each message it writes must name (NAD), for this environment. */
+  readonly parties?: readonly PartyExpectation[];
 }
 
 export type Flow = InboundFlow | OutboundFlow;

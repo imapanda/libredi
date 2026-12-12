@@ -368,3 +368,18 @@ works in a database of its own, copied from a template.
   holding the counter a few milliseconds, then committing or rolling back: the committed references
   are 1 to n with no gap and no repeat, and the counter says n + 1. Also the prefix and width, and a
   number that does not fit.
+
+### The flows of the worker ([`0020`](migrations/0020_worker_flows.sql))
+
+- `api.worker_flow(flow, versions)` gives the worker, and only it, a flow as stored: its columns,
+  its settings, the names of its endpoints, and its mapping versions in order, or those given
+  (a replay's), in the order given (#452).
+- A statement trigger on `environments`, `endpoints`, `mappings`, `mapping_versions`, `flows` and
+  `flow_mappings` notifies `libredi_configuration` when a change commits: each worker forgets the
+  flows it keeps.
+
+### The parties of a message ([`0025`](migrations/0025_party_check_audit.sql))
+
+- A move to `failed` with `MISSING_PARTY` or `UNEXPECTED_PARTY` (the flow's expected parties,
+  `settings.parties`) writes `message.parties-refused` in `api.audit_log`, whoever records it: a
+  trigger on `api.transitions`, as for a refused sender (0019). Ids and the code only.

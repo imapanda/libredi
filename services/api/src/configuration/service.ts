@@ -1,3 +1,4 @@
+import { partiesProblem } from "@libredi/edifact";
 import {
   checkMappingDocument,
   documentSha256,
@@ -477,6 +478,7 @@ export class ConfigurationService {
 
   /** What a flow refers to exists, in its environment, and no other flow handles its message. */
   async #checkFlow(flow: Flow) {
+    this.#checkParties(flow.settings["parties"]);
     if ((await this.#repository.getPartner(flow.environment, flow.partnerId)) === undefined) {
       throw new ConfigurationError(
         400,
@@ -510,6 +512,27 @@ export class ConfigurationService {
         409,
         `Flow ${same.id} (${same.name}) already handles this message in ${flow.environment}.`,
       );
+    }
+  }
+
+  /**
+   * The expected parties of a flow (`settings.parties`), by environment: each list is one the
+   * worker can check, and each environment is one of the instance. Absent: no check.
+   */
+  #checkParties(parties: unknown) {
+    if (parties === undefined) return;
+    if (typeof parties !== "object" || parties === null || Array.isArray(parties)) {
+      throw new ConfigurationError(400, "settings.parties is an object, by environment.");
+    }
+    for (const [environment, list] of Object.entries(parties)) {
+      if (!this.#environments.some((known) => known.key === environment)) {
+        throw new ConfigurationError(
+          400,
+          `settings.parties names "${environment}", which is not an environment of this instance.`,
+        );
+      }
+      const problem = partiesProblem(list, `settings.parties.${environment}`);
+      if (problem !== undefined) throw new ConfigurationError(400, `${problem}.`);
     }
   }
 
