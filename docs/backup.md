@@ -89,7 +89,7 @@ then holds the password verifiers of the login roles in the clear.
   harmless (objects are never changed or reused). An object needed by the database is never
   missing, as long as files are archived before their records are written, as the
   [architecture](architecture.md#reliability-model) requires.
-- **`.env`** holds the database password and the master keys of the secrets. It is not in the
+- **`.env`** holds the database password and the private sealing keys of the secrets. It is not in the
   backup: keep a copy of it apart, as safely as the private key.
 - **S3 archives** are not copied by the script: use the versioning or replication of the bucket.
 - **Off the machine.** Copy the folder to another machine or a bucket (it is encrypted, so any

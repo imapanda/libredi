@@ -530,7 +530,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "configuration"
         ],
         "summary": "Create an endpoint",
-        "description": "Settings never hold a secret: name it, and let the deployment provide it. Endpoints are\nconfigured in each environment, production included: promotion finds them by name.\n",
+        "description": "Settings never hold a secret: name it, and let the deployment provide it. Endpoints are\nconfigured in each environment, production included: promotion finds them by name.\nA setting whose name's last word is `password`, `passwd`, `pwd`, `pass`, `passphrase`,\n`secret`, `token`, `credential(s)`, `authorization` or `key` (`apiKey`, `privateKey`, not\n`publicKey` or `hostKey`), split on camelCase, `_` and `-`, at any depth, must be a\nreference, `{\"stored\": \"<field>\"}`, `{\"env\": \"NAME\"}` or `{\"file\": \"/path\"}`, null or a\nboolean: anything else is refused with 400, which names the setting and never its value.\nSo are settings nested deeper than 16 levels. Every reader of the endpoint, a viewer\nincluded, reads its settings.\n",
         "x-libredi-role": "admin",
         "x-libredi-audit": "endpoint.create",
         "parameters": [
@@ -578,6 +578,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "configuration"
         ],
         "summary": "Change an endpoint",
+        "description": "The settings are checked as for a new endpoint: a secret is named by reference, never\ngiven (400).\n",
         "x-libredi-role": "admin",
         "x-libredi-audit": "endpoint.update",
         "parameters": [
@@ -633,7 +634,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "configuration"
         ],
         "summary": "Which secrets of an endpoint are stored",
-        "description": "The fields of the endpoint whose secret is stored, sealed (#397), with the master key that\nseals each and when an admin last set it. Never a value: the api cannot read them, sealed\nor not, and only the connectors open them when they connect.\n",
+        "description": "The fields of the endpoint whose secret is stored, sealed (#397), with the sealing key each\nis sealed to and when an admin last set it. Never a value: the api can neither read nor\nopen them, and only the connectors open them when they connect.\n",
         "x-libredi-role": "viewer",
         "parameters": [
           {
@@ -678,7 +679,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "configuration"
         ],
         "summary": "Store a secret of an endpoint, sealed",
-        "description": "Seals the value (envelope encryption under the current master key of\n`LIBREDI_MASTER_KEYS`, bound to `endpoint:<id>:<field>`) and stores it, replacing the one\nbefore. The value is in this request only: no answer, log or audit entry ever contains it.\nThe endpoint's settings name it as `{\"stored\": \"<field>\"}`; the connectors open it when\nthey connect, and read it again when they restart. 503 when the api has no master key.\n",
+        "description": "Seals the value to the public sealing key of `LIBREDI_SEAL_PUBLIC_KEY` (X25519 and\nAES-256-GCM, bound to `endpoint:<environment>:<id>:<field>`) and stores it, replacing the\none before. The api cannot open what it seals: only the connectors hold the private keys.\nThe value is in this request only: no answer, log or audit entry ever contains it. The\nendpoint's settings name it as `{\"stored\": \"<field>\"}`; the connectors open it when they\nconnect, and read it again when they restart. 503 when the api has no public sealing key.\n",
         "x-libredi-role": "admin",
         "x-libredi-audit": "endpoint-secret.set",
         "parameters": [
@@ -2731,7 +2732,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           },
           "keyId": {
             "type": "string",
-            "description": "The master key that seals it; another than the current one until a rewrap."
+            "description": "The sealing key it is sealed to; another than the current one until a rewrap."
           },
           "updatedAt": {
             "type": "string",
@@ -3460,6 +3461,32 @@ export const openapi: { readonly [key: string]: unknown } = {
           }
         }
       },
+      "MappingVersionRef": {
+        "type": "object",
+        "description": "A version of a mapping: its id in the configuration, the mapping it is a version of, the name of that mapping and the number of the version, as GET /mappings/{id}/versions/{version} reads it.",
+        "required": [
+          "versionId",
+          "mappingId",
+          "name",
+          "version"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "versionId": {
+            "type": "string"
+          },
+          "mappingId": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      },
       "MessageTransition": {
         "type": "object",
         "description": "A move of a message from one state to another, never changed afterwards.",
@@ -3470,6 +3497,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "component",
           "flowId",
           "mappingVersions",
+          "mappings",
           "error"
         ],
         "additionalProperties": false,
@@ -3516,9 +3544,16 @@ export const openapi: { readonly [key: string]: unknown } = {
           },
           "mappingVersions": {
             "type": "array",
-            "description": "The mapping versions the move ran with.",
+            "description": "The mapping versions the move ran with, as recorded: ids of the configuration, or names such as `orders-in@3` for a flow that is not stored.",
             "items": {
               "type": "string"
+            }
+          },
+          "mappings": {
+            "type": "array",
+            "description": "Those versions that are versions of the configuration, named, in order. A name such as `orders-in@3` of a flow that was not stored stays in `mappingVersions` only.",
+            "items": {
+              "$ref": "#/components/schemas/MappingVersionRef"
             }
           },
           "error": {
@@ -3662,6 +3697,7 @@ export const openapi: { readonly [key: string]: unknown } = {
         "required": [
           "version",
           "createdAt",
+          "mappings",
           "files"
         ],
         "additionalProperties": false,
@@ -3673,6 +3709,13 @@ export const openapi: { readonly [key: string]: unknown } = {
           "createdAt": {
             "type": "string",
             "format": "date-time"
+          },
+          "mappings": {
+            "type": "array",
+            "description": "The mapping versions that made these files, in the order they ran.",
+            "items": {
+              "$ref": "#/components/schemas/MappingVersionRef"
+            }
           },
           "files": {
             "type": "array",
@@ -3723,7 +3766,9 @@ export const openapi: { readonly [key: string]: unknown } = {
           "transitionsTruncated",
           "documents",
           "outputs",
-          "replays"
+          "replays",
+          "processedWith",
+          "replayedWith"
         ],
         "additionalProperties": false,
         "properties": {
@@ -3794,6 +3839,66 @@ export const openapi: { readonly [key: string]: unknown } = {
             "description": "The messages that replay this one, newest first, at most 100.",
             "items": {
               "$ref": "#/components/schemas/MessageReplayLink"
+            }
+          },
+          "processedWith": {
+            "description": "The flow and the mapping versions that mapped the message, from its last move to `mapped` (#452), even when that move is past the transitions given; null until it is mapped.",
+            "type": [
+              "object",
+              "null"
+            ],
+            "required": [
+              "flow",
+              "mappings",
+              "at"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "flow": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "description": "The flow of the message; its name is null once the flow is gone.",
+                "required": [
+                  "id",
+                  "name"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                }
+              },
+              "mappings": {
+                "type": "array",
+                "description": "The mapping versions, in the order they ran.",
+                "items": {
+                  "$ref": "#/components/schemas/MappingVersionRef"
+                }
+              },
+              "at": {
+                "type": "string",
+                "format": "date-time",
+                "description": "When the message was mapped."
+              }
+            }
+          },
+          "replayedWith": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "description": "For a replay, the mapping versions it was given when it was replayed, which it runs instead of those of its flow (empty when it was given none); null for a message that is not a replay.",
+            "items": {
+              "$ref": "#/components/schemas/MappingVersionRef"
             }
           }
         }
