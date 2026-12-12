@@ -254,12 +254,21 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 		if err != nil {
 			return nil, fmt.Errorf("sftpGateway: %w", err)
 		}
-		gatewayIntake := &sftpgateway.APIIntake{Client: in, Partners: g.Partners, Environment: cfg.GatewayEnvironment}
+		gatewayIntake := &sftpgateway.APIIntake{Client: in, Endpoints: g.Endpoints, Partners: g.Partners,
+			Environment: cfg.GatewayEnvironment}
 		s.hook = &sftpgateway.Hook{
 			Intake:   gatewayIntake,
 			Archive:  s.archive,
 			Username: g.Username,
 			Password: password,
+			Refused: func(user string, err error) {
+				if errors.Is(err, sftpgateway.ErrUnnamedUser) {
+					log.Error("an upload of an SFTPGo user that sftpGateway.endpoints does not name is refused: it stays in the user's in/ until the user is named, then the sweeper records it",
+						"user", user)
+					return
+				}
+				obs.LogError(context.Background(), log, "an upload is refused for good by the intake", err, "user", user)
+			},
 		}
 		if sw := g.Sweep; sw != nil {
 			if err := s.addSweeper(g, sw, gatewayIntake, getenv, leaser, owner); err != nil {

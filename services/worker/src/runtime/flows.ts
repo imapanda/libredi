@@ -1,6 +1,6 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { RegistryView } from "@libredi/edifact";
+import { partiesOf, type RegistryView } from "@libredi/edifact";
 import {
   LayoutError,
   loadCsvFormat,
@@ -188,11 +188,16 @@ export function flowOfRecord(
     return name;
   };
   connectorsEndpoint(endpoint, "its destination endpoint");
+  const { parties, problem: partiesProblem } = partiesOf(settings, record.environment);
+  if (partiesProblem !== undefined) {
+    throw problem(`its expected parties are not valid: ${partiesProblem}.`);
+  }
   const common = {
     id: record.id,
     registries,
     mappings,
     endpoint,
+    ...(parties === undefined ? {} : { parties }),
   };
   if (record.direction === "inbound") {
     let acknowledgements: { endpoint: string } | undefined;
