@@ -7,7 +7,8 @@ import { freshDatabase, sqlState, TEST_DATABASE_URL, type TestDatabase } from ".
 
 /*
  * The transactional outbox (#88): a move that triggers a job and the job are written together, or
- * not at all. The worker's moves are made through api.move_and_enqueue, as the worker role.
+ * not at all, through api.move_and_enqueue. No service calls it, nor api.record_transition (#558):
+ * they run here as their owner, and the worker's moves go through api.try_transition.
  */
 
 const job = (messageId: string, type = "message.parse") => ({
@@ -36,12 +37,12 @@ describe.skipIf(TEST_DATABASE_URL === "")("the outbox", () => {
     return rows[0]?.id as string;
   };
 
-  /** Runs `sql` as the worker in a transaction, committed or rolled back. */
-  const asWorker = async (sql: string, values: unknown[], commit = true) => {
+  /** Runs `sql` as `role` (the owner by default) in a transaction, committed or rolled back. */
+  const asRole = async (role: string, sql: string, values: unknown[], commit = true) => {
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
-      await client.query("SET LOCAL ROLE libredi_worker");
+      await client.query(`SET LOCAL ROLE ${role}`);
       const result = await client.query(sql, values);
       await client.query(commit ? "COMMIT" : "ROLLBACK");
       return result;
@@ -52,6 +53,10 @@ describe.skipIf(TEST_DATABASE_URL === "")("the outbox", () => {
       client.release();
     }
   };
+
+  const asOwner = (sql: string, values: unknown[], commit = true) =>
+    asRole("libredi_owner", sql, values, commit);
+  const asWorker = (sql: string, values: unknown[]) => asRole("libredi_worker", sql, values);
 
   const jobsIn = async (queue: string) =>
     (
@@ -96,7 +101,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the outbox", () => {
 
   it("records the move and sends its job in one call", async () => {
     const id = await message();
-    const { rows } = await asWorker(
+    const { rows } = await asOwner(
       "SELECT * FROM api.move_and_enqueue($1, 'received', 'parsed', 'worker', $2)",
       [id, job(id)],
     );
@@ -110,23 +115,31 @@ describe.skipIf(TEST_DATABASE_URL === "")("the outbox", () => {
     const id = await message();
     expect(
       await sqlState(() =>
-        asWorker("SELECT api.record_transition($1, 'received', 'parsed', 'worker')", [id]),
+        asOwner("SELECT api.record_transition($1, 'received', 'parsed', 'worker')", [id]),
       ),
     ).toBe("22023");
     expect(
       await sqlState(() =>
-        asWorker("SELECT * FROM api.move_and_enqueue($1, 'received', 'failed', 'worker', $2)", [
+        asOwner("SELECT * FROM api.move_and_enqueue($1, 'received', 'failed', 'worker', $2)", [
           id,
           job(id),
         ]),
       ),
     ).toBe("22023");
-    // The internal function is not the services'.
+    // The internal function is not the services', and neither are the two above (#558).
     expect(
       await sqlState(() =>
         asWorker("SELECT api.apply_transition($1, 'received', 'parsed', 'worker')", [id]),
       ),
     ).toBe("42501");
+    for (const call of [
+      "SELECT api.record_transition($1, 'received', 'parsed', 'worker')",
+      "SELECT * FROM api.move_and_enqueue($1, 'received', 'parsed', 'worker', $2)",
+    ]) {
+      expect(await sqlState(() => asWorker(call, call.includes("$2") ? [id, job(id)] : [id]))).toBe(
+        "42501",
+      );
+    }
   });
 
   it("refuses a job about another message, and sends nothing", async () => {
@@ -134,7 +147,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the outbox", () => {
     const other = await message();
     expect(
       await sqlState(() =>
-        asWorker("SELECT * FROM api.move_and_enqueue($1, 'received', 'parsed', 'worker', $2)", [
+        asOwner("SELECT * FROM api.move_and_enqueue($1, 'received', 'parsed', 'worker', $2)", [
           id,
           job(other),
         ]),
@@ -165,7 +178,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the outbox", () => {
               const id = ids[target] as string;
               const from = fault === "stale" ? "parsed" : "received";
               const about = fault === "wrong-message" ? (ids[(target + 1) % 4] as string) : id;
-              await asWorker(
+              await asOwner(
                 `SELECT * FROM api.move_and_enqueue($1, '${from}', 'parsed', 'worker', $2)`,
                 [id, job(about)],
                 fault !== "rollback",

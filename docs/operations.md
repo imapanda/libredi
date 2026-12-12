@@ -339,8 +339,9 @@ docker compose exec postgres psql -U libredi -d libredi -c "SELECT m.id, m.state
 
 **Send it again** (redrive), only for a message still `mapped`: `redrive` of `@libredi/queue`
 moves letters back to their queue as new jobs, with their attempts counted from 1, one transaction
-each, so a letter is either back or still dead. No command wraps it yet; for a letter of the
-connectors, the same in SQL, in one transaction:
+each, so a letter is either back or still dead. No command wraps it yet. The dead letters of
+`connectors_deliver` are the connectors' (since #558, the worker only sends to that queue): for a
+letter of the connectors, the same in SQL as the owner, in one transaction:
 
 ```bash
 docker compose exec postgres psql -U libredi -d libredi -v ON_ERROR_STOP=1 -c "BEGIN; SELECT pgmq.send('connectors_deliver', message->'message') FROM pgmq.q_connectors_deliver_dlq WHERE msg_id = 42; SELECT pgmq.delete('connectors_deliver_dlq', 42::bigint); COMMIT;"
