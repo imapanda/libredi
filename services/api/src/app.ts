@@ -122,6 +122,8 @@ function replayPolicy(configuration: ConfigurationService): ReplayPolicy {
         throw error;
       }
     },
+    flowMappings: async (environment, flowId) =>
+      (await configuration.listFlows(environment)).find((flow) => flow.id === flowId)?.mappings,
   };
 }
 

@@ -21,15 +21,19 @@ backs up holds no secret that opens its backups. Only the holder of a private ke
 age runs from the PostgreSQL image of the stack (`infra/postgres`), in a container with no network:
 there is nothing to install, and the version is the one CI tests.
 
-Make a key pair once, **on another machine than the server** (your laptop, the backup host):
+Make a key pair once, **on another machine than the server** (your laptop, the backup host), in a
+clone of Libredi (no `.env` is needed: the image is built alone, not by Compose):
 
 ```bash
-docker compose build postgres
+docker build --quiet --tag libredi-postgres infra/postgres
 docker run --rm --network none --user "$(id -u):$(id -g)" --volume "$PWD:/keys" \
   --entrypoint age-keygen libredi-postgres -o /keys/libredi-backup.key
 docker run --rm --network none --user "$(id -u):$(id -g)" --volume "$PWD:/keys:ro" \
   --entrypoint age-keygen libredi-postgres -y /keys/libredi-backup.key >libredi-backup.pub
 ```
+
+Without a clone, the published image of your release does the same: replace `libredi-postgres`
+with `ghcr.io/imapanda/libredi-postgres:<version>` (the `LIBREDI_VERSION` of the server's `.env`).
 
 - **`libredi-backup.pub`** (`age1...`) goes to the server, for example in
   `/etc/libredi/backup-recipients.txt`. Several lines are several keys, any of which opens the
@@ -167,9 +171,13 @@ docker compose up --wait
    folder, `--no-config` leaves it as it is. Run as root, the age key (`--identity`) must be
    readable by root: the container that decrypts has no capability to read another user's file.
 6. **The archive gets back the objects it lacks**, and the ones whose bytes no longer match their
-   name, each written under a temporary name and then renamed. The others are left alone: an
-   object never changes. If one cannot be written, the script says so and fails: run it again once
-   the cause is fixed.
+   name. The objects it has are checked in one pass; the others are hard-linked into place from a
+   staging folder beside the archive, in one pass too: a link appears whole, so no service reads
+   half an object, and 20,000 objects take seconds rather than minutes. A damaged one is linked
+   under a temporary name and renamed over it; where `objects/` is a file system of its own, which
+   a link cannot cross, each is copied under a temporary name and renamed. The others are left
+   alone: an object never changes. If one cannot be written, the script says so and fails: run it
+   again once the cause is fixed.
 
 To restore on a new machine:
 
