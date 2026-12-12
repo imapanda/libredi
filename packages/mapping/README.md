@@ -95,7 +95,7 @@ its heap over the same channel.
 
 ## Choices
 
-- **Expressions are compiled once** per mapping and per worker (the pool keeps the last 256 mappings
+- **Expressions are compiled once** per mapping and per worker (the pool keeps the last 32 mappings
   in each worker), then evaluated with the input, `$root`, `$lookups` and `$index` as bindings.
 - **The items of a `forEach` are mapped one after the other**, so that the error reported is always
   that of the first failing item. The reference evaluator maps them side by side; the output is the
@@ -107,6 +107,13 @@ its heap over the same channel.
 - **Time zones do not count.** `$toMillis` reads a timestamp without an offset
   (`2030-10-15T08:30:00`) as UTC; JSONata's own reads it in the time zone of the machine, so the
   translator and the browser preview would disagree. The other date functions already work in UTC.
+- **A date or a time that does not exist is refused** (#538). With a picture, `$toMillis` writes
+  the time back with that picture and fails when that does not give the timestamp again: JSONata
+  builds the time from the parts it read and lets them overflow (`20300231` would be 3 March).
+  Without a picture, it checks the parts against the calendar and computes the time itself, where
+  `Date.parse` moves `2030-02-31` to March in Node.js and gives `NaN` in Firefox.
+- **A number that JSON cannot hold** (`NaN`, infinity) fails its field, rather than coming out as
+  `null`.
 - **A field named `__proto__`** is a field like another (the output is built with
   `Object.fromEntries`). An output can therefore have own properties named `__proto__`,
   `constructor` or `prototype`: code that copies one into another object must define properties

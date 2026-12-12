@@ -122,7 +122,7 @@ Each result below was computed by the runner on the message above, with
 | Read a component | `BGM.e1.c1` | `"220"` |
 | Pick a repetition by its qualifier | `DTM[e1.c1 = "137"].e1.c2` | `"20301015"` |
 | Pick a party by its role | `SG2[NAD.e1 = "BY"].NAD.e2.c1` | `"9520000000011"` |
-| Turn a `102` date into ISO 8601 | `$fromMillis($toMillis(d, "[Y0001][M01][D01]"), "[Y0001]-[M01]-[D01]")` | `"2030-10-15"` for `d` = `"20301015"` |
+| Turn a `102` date into ISO 8601 | `$fromMillis($toMillis(d, "[Y0001][M01][D01]"), "[Y0001]-[M01]-[D01]")` | `"2030-10-15"` for `d` = `"20301015"`; `EXPRESSION_FAILED` for `"20301315"` |
 | The same, with substrings | `$substring(d, 0, 4) & "-" & $substring(d, 4, 2) & "-" & $substring(d, 6, 2)` | `"2030-10-15"` |
 | Translate a code | `$lookup($lookups.units, SG25[0].QTY[0].e1.c3)` | `"ST"` |
 | A default value | `CUX[0].e1.c2 ?? "EUR"` | `"EUR"` (no CUX) |
@@ -146,6 +146,13 @@ Pitfalls:
   rounding error cannot reach an invoice, or check them in a fixture.
 - **A comparison is between text.** `e1.c2 = 10` is false when `c2` is `"10"`: write
   `e1.c2 = "10"`, or `$number(e1.c2) = 10`.
+- **A date that does not exist fails the document.** `$toMillis` refuses `"20300231"` read with
+  `[Y0001][M01][D01]`, a 13th month or a `25:00`, with a picture or without one
+  (`EXPRESSION_FAILED`), where JSONata's own would move it to another day. A date in another
+  layout than the picture (`"2030-10-15"` for `[Y0001][M01][D01]`) gives nothing and the field is
+  left out: add `?? $error("...")` where it must be there.
+- **A two-digit year (`[Y01]`) is read in the 1900s**: `"301015"` gives 15 October 1930. Read the
+  century too (`[Y0001]`), or add it (`"20" & d`).
 - **A hyphen or a space in a name needs backticks**: `` `order-number` ``. Without them,
   `order-number` is a subtraction and gives nothing.
 - **A function without parentheses** (`$string` instead of `$string(x)`) is refused as output,
