@@ -14,8 +14,8 @@ catalog:
   "@modelcontextprotocol/client": 2.4.0
   "@modelcontextprotocol/server": 2.4.0
   "@seriousme/openapi-schema-validator": 2.12.0
-  "@tanstack/react-query": 5.108.4
-  "@tanstack/react-router": 1.170.46
+  "@tanstack/react-query": 5.108.6
+  "@tanstack/react-router": 1.171.0
   "@testing-library/dom": 10.4.2
   "@testing-library/react": 16.3.3
   "@testing-library/user-event": 14.6.14
