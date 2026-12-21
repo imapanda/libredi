@@ -308,7 +308,7 @@ services:
   # set it, 0.0.0.0 for partners to reach it. Several replicas need a TCP load balancer and shared
   # storage instead of this published port.
   sftp-gateway:
-    image: drakkan/sftpgo:v2.7.6-alpine@sha256:484f430b2115ec8e015644b1a5e54a5f5b8568f883cb5146e9043885f691d8f7
+    image: drakkan/sftpgo:v2.8.0-alpine@sha256:56feb64d0d037a343668c340f8d3a6fb87e9f773ac98e103ecbcaa06635365bd
     profiles: [sftp]
     <<: *service
     networks: [edge, db]
