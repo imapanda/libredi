@@ -8,7 +8,7 @@
 # and read https://github.com/pgmq/pgmq/blob/main/UPDATING.md. The unversioned SQL
 # install only supports a fresh database, so an existing one needs the upgrade scripts.
 
-FROM postgres:18.7-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
+FROM postgres:18.7-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
 LABEL org.opencontainers.image.title="libredi-postgres" \
       org.opencontainers.image.description="PostgreSQL with the pgmq job queue, for Libredi" \
       org.opencontainers.image.source="https://github.com/imapanda/libredi" \
