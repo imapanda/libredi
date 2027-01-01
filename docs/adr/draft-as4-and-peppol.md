@@ -50,8 +50,19 @@ its configuration generated from Libredi's partners and certificates.
   Oxalis-NG, run by that operator next to Libredi, under its own name. phoss AP does not start
   without a certificate of the Peppol PKI.
 
-Nothing was measured yet: a bench of two Holodeck stations and an independent Python station is
-written (`infra/as4-eval`, in its own pull request) and its results will be added here.
+Measured once, on 2027-01-01, with two Holodeck B2B stations and an independent Python station (the
+bench `infra/as4-eval`, [#735](https://github.com/imapanda/libredi/pull/735)):
+
+- it exchanged signed and encrypted messages both ways between its own stations and received from
+  the independent one; refused six kinds of bad message with nothing delivered; delivered a
+  duplicate once; recovered from a lost receipt and from a receiver stopped for a few seconds; and
+  delivered 200 orders exactly once;
+- **it does not tie a signature to the partner the message names, nor require encryption**, by its
+  own documentation. With certificates issued by a common authority, one partner could send in the
+  name of another. Libredi would have to add both checks; how was not studied;
+- a 50 MiB message failed with a heap of 384 MB, the size that suffices to OpenAS2; a larger heap
+  was not tried. Restarts during a transfer, and sending to the independent station, are not known
+  yet.
 
 Cost: about **10 days** with Holodeck B2B *(estimate, from the 8 days of ADR 13: a P-Mode carries
 more settings than an AS2 partnership, and the image, folders, results and supervision are the same
@@ -100,7 +111,7 @@ Scores from 0 to 5, higher is better, with today's knowledge:
 | Effort | 3 | 0 | 4 | 5 |
 | Security carried by Libredi | 3 | 1 | 4 | 5 |
 | Upkeep | 3 | 1 | 3 | 5 |
-| Shown to work today | 1: bench written, not run | 0 | 1: providers exist, none tried | — |
+| Shown to work today | 3: exchanges and refusals pass; large files and restarts not known | 0 | 1: providers exist, none tried | — |
 
 The two needs do not compete: **A answers "a partner wants AS4", C answers "a customer must reach
 Peppol"**.
@@ -112,8 +123,8 @@ Peppol"**.
    and what it builds (outbox folders, results, supervision, purge) is what option A would reuse.
 2. **When a customer must reach Peppol: option C**, with the provider that customer chooses.
 3. **When a partner asks for plain AS4: option A.** Which of the two candidates is decided that day,
-   on the bench and a scan of the versions of that day. If Holodeck B2B has a release with current
-   libraries by then, it is the cheaper one.
+   on the bench and a scan of the versions of that day. Holodeck B2B is the cheaper one only if it
+   has a release with current libraries by then, and if the two missing checks are easy to add.
 4. **Never option B.**
 5. **The Libredi project does not seek to become a Peppol Service Provider.** The hosted offer
    (milestone 10) is the one place where the question could come back: it would then be a decision
