@@ -106,8 +106,18 @@ func (c FTPConfig) Dialer(getenv func(string) string) (Dialer, error) {
 		}
 	}
 	addr := net.JoinHostPort(c.Host, strconv.Itoa(port))
-	return func(ctx context.Context) (Session, error) {
+	return func(ctx context.Context) (_ Session, err error) {
 		s := &ftpSession{}
+		// The library knows no context: a server that sends a byte now and then is never idle, and
+		// would hold the login for ever. It has twice the idle timeout in all (a greeting held back by
+		// a lookup of the client's name, then the exchanges), and less when ctx ends before.
+		stop := context.AfterFunc(ctx, func() { _ = s.Close() })
+		defer func() {
+			if !stop() && err != nil {
+				err = errors.Join(ctx.Err(), err)
+			}
+		}()
+		loginBy := time.Now().Add(2 * timeout)
 		// Every connection, control and data, goes through dialIdle: reads and writes have
 		// an idle timeout, and Close can shut them all at once. With a dial function, the
 		// library leaves TLS to it, except for the AUTH TLS upgrade of the control
@@ -118,6 +128,10 @@ func (c FTPConfig) Dialer(getenv func(string) string) (Dialer, error) {
 				return nil, err
 			}
 			first := s.track(conn)
+			if first {
+				conn.until.Store(loginBy.UnixNano())
+				s.control = conn
+			}
 			if tlsConfig == nil || (first && c.TLS != FTPImplicitTLS) {
 				return conn, nil
 			}
@@ -138,6 +152,7 @@ func (c FTPConfig) Dialer(getenv func(string) string) (Dialer, error) {
 			_ = s.Close()
 			return nil, err
 		}
+		s.control.until.Store(0) // logged in: only its silences are limited from now on
 		return s, nil
 	}, nil
 }
@@ -145,10 +160,11 @@ func (c FTPConfig) Dialer(getenv func(string) string) (Dialer, error) {
 // ftpSession closes its network connections directly instead of sending QUIT, which would
 // race with a RETR or STOR in progress on the same control connection.
 type ftpSession struct {
-	c     *ftp.ServerConn
-	mu    sync.Mutex
-	conns []net.Conn
-	done  bool
+	c       *ftp.ServerConn
+	control *idleConn // the control connection, set as it opens
+	mu      sync.Mutex
+	conns   []net.Conn
+	done    bool
 }
 
 // track records a new connection and reports whether it is the first (the control one).

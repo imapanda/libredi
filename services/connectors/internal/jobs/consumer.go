@@ -81,10 +81,13 @@ type Consumer struct {
 	mu      sync.Mutex
 	running map[*run]struct{}
 	slot    chan struct{} // a job finished, or stop: the loop looks again
-	stop    chan struct{}
-	halted  chan struct{} // closed when Stop has returned: completions still pending give up
-	loop    chan struct{} // closed when the loop has exited
-	started bool
+	claims  context.Context
+	// endClaims ends the claim under way, when Stop has waited for it long enough.
+	endClaims context.CancelFunc
+	stop      chan struct{}
+	halted    chan struct{} // closed when Stop has returned: completions still pending give up
+	loop      chan struct{} // closed when the loop has exited
+	started   bool
 }
 
 type run struct {
@@ -146,6 +149,7 @@ func NewConsumer(o Options) (*Consumer, error) {
 	}
 	c := &Consumer{o: o, running: map[*run]struct{}{}, slot: make(chan struct{}, 1),
 		stop: make(chan struct{}), halted: make(chan struct{}), loop: make(chan struct{})}
+	c.claims, c.endClaims = context.WithCancel(context.Background())
 	if o.Metrics != nil {
 		c.m = &jobMetrics{
 			total:    o.Metrics.Counter("libredi_jobs_total", "Jobs processed, by outcome: succeeded, retried or dead_lettered", "queue", "type", "outcome"),
@@ -190,11 +194,23 @@ func (c *Consumer) wake() {
 	}
 }
 
+// maxClaimBackoff is the longest wait between two claims while the queue cannot be read.
+const maxClaimBackoff = 10 * time.Second
+
+// claimBackoff is how long to wait after claims have failed `failures` times in a row: twice as
+// long each time from poll, 10 s at most, and half as much again at random, so that the replicas
+// do not come back together to a database that has just started.
+func claimBackoff(poll time.Duration, failures int) time.Duration {
+	d := min(poll<<min(failures-1, 10), max(poll, maxClaimBackoff))
+	return d + rand.N(d/2+1)
+}
+
 func (c *Consumer) takeJobs() {
 	defer close(c.loop)
-	ctx := context.Background()
+	ctx := c.claims
+	failures := 0 // rounds in a row in which a queue could not be read
 	for !c.stopping() {
-		claimed := 0
+		claimed, failed := 0, false
 		for _, q := range c.o.Queues {
 			free := c.o.Concurrency - c.Running()
 			if free <= 0 || c.stopping() {
@@ -202,14 +218,17 @@ func (c *Consumer) takeJobs() {
 			}
 			jobs, err := c.o.Queue.Claim(ctx, q, free, c.o.Lease)
 			if err != nil {
-				obs.LogError(ctx, c.o.Logger, "could not claim jobs", err, "queue", q)
+				failed = true
+				if !c.stopping() {
+					obs.LogError(ctx, c.o.Logger, "could not claim jobs", err, "queue", q, "failures", failures+1)
+				}
 				continue
 			}
 			for _, job := range jobs {
 				claimed++
 				if c.stopping() {
 					// Handed over while stopping: straight back, unrun.
-					_, _ = c.o.Queue.Release(ctx, job.Claim, 0)
+					_, _ = c.o.Queue.Release(context.WithoutCancel(ctx), job.Claim, 0)
 					continue
 				}
 				c.launch(job)
@@ -218,10 +237,18 @@ func (c *Consumer) takeJobs() {
 		if claimed > 0 && c.Running() < c.o.Concurrency {
 			continue
 		}
-		timer := time.NewTimer(c.o.Poll)
+		wait, freed := c.o.Poll, c.slot
+		if failed {
+			failures++
+			// A slot that frees does not cut this wait short: the queue is what is missing.
+			wait, freed = claimBackoff(c.o.Poll, failures), nil
+		} else {
+			failures = 0
+		}
+		timer := time.NewTimer(wait)
 		select {
 		case <-c.stop:
-		case <-c.slot:
+		case <-freed:
 		case <-timer.C:
 		}
 		timer.Stop()
@@ -540,8 +567,14 @@ func (c *Consumer) Stop(grace time.Duration) StopReport {
 	}
 	c.mu.Unlock()
 	if started {
+		// A claim under way is waited for, since it may bring jobs to hand back; not for long, when
+		// the database does not answer: the running jobs need the rest of the grace, and what it
+		// claimed comes back when its lease ends.
+		claiming := time.AfterFunc(grace/4, c.endClaims)
 		<-c.loop
+		claiming.Stop()
 	}
+	c.endClaims()
 	c.mu.Lock()
 	runs := make([]*run, 0, len(c.running))
 	for r := range c.running {
