@@ -238,11 +238,14 @@ not a pass: nothing was checked (3).
 Then it runs real documents, which take paths that fixtures do not (#638): in each environment the
 token has, the newest `--messages` messages (50 by default, 0 for none, 100 at most) of each state
 of a mapped message (`mapped`, `delivered`, `acknowledged`). Each of their documents goes again
-through the promoted versions that mapped it, up to its
+through the mappings that mapped it, up to its
 [canonical document](../../contracts/canonical/README.md#where-a-document-is-checked), which must be
-valid. A message that fails here would fail in production after the upgrade. Left out, and said so:
-messages mapped by a version since replaced or by a draft, documents that retention removed, and the
-promoted versions that none of these messages used. The lines quote at most 32 characters of a value
+valid. A mapping runs in the version that ran while it is promoted, else in its last promoted
+version: correct a mapping, promote it, and the same messages say whether it holds. A message that
+fails here would fail in production after the upgrade. Left out, and said so: messages whose mapping
+has no promoted version, documents that retention removed, those past the first 100 of a message,
+and the promoted versions that none of these messages used. When no message could be checked, a
+warning says that the result is of the fixtures only. The lines quote at most 32 characters of a value
 of a document: keep them as you keep the messages.
 
 ```text
@@ -252,7 +255,7 @@ FAIL mapping 2 version 1 (Order to CSV):
   FAIL first order
     extra: missing, expected "x"
   Result: 1 of 1 fixture fails.
-Messages: 61 documents of 58 messages mapped lately by promoted versions went through them again.
+Messages: 61 documents of 58 messages mapped lately went through the promoted versions again.
 FAIL message 5b0c7a52-3f0e-4c43-9d53-1d8f5a0c7e11 (production), document 1: CANONICAL_INVALID in issueDate: it is "25/10/2030", and must be a date written YYYY-MM-DD, or a date and a time with its UTC offset (RFC 3339) (contracts/canonical/v1/invoice.schema.json, rule anyOf)
 Result: 1 of 2 versions fail on jsonata 2.3.1: do not upgrade before they are fixed and promoted again.
 Result: 1 messages mapped lately would fail on this release: do not upgrade before their mappings are corrected and promoted again.

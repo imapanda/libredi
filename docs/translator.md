@@ -25,6 +25,10 @@ curl -s -X POST http://translator:8080/v1/mappings/run \
 # {"output":{"sha256":"184cbf75a2f1abb0caa61a4826725e4e7a4a267e0399aed59fbdd0226e953870","size":18}}
 ```
 
+For a mapping whose `flow` says it gives a canonical document, the answer also names the schema the
+output was checked against (`"canonical": {"documentType": "invoice", "schemaVersion": 1}`). The
+worker takes no canonical document without it.
+
 The call is **idempotent**: the output is named by its content, so repeating a call stores nothing
 new and answers the same reference. A caller that gets no answer, or a 503, sends it again, to any
 replica. The mapping runs in a worker thread of the replica's pool, with a time limit and a memory

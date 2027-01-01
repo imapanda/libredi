@@ -73,7 +73,11 @@ Since 1.0.0-rc.1, four changes ask something of an upgrade:
   after the upgrade, and its fixtures may not show it. `libredi recheck` (step 2 of a git checkout)
   runs the last messages of the instance through their mappings again and lists those this version
   would refuse. Correct the mappings it names, promote them, and run it until it passes. There is
-  no setting to keep the former behaviour.
+  no setting to keep the former behaviour. A flow whose mappings do not meet on one canonical
+  document (each `flow.direction` and `flow.canonical` in its place, as `libredi flow import`
+  requires) now fails its messages with `FLOW_NOT_CONFIGURED`; the recheck finds those too.
+  In a rolling upgrade, upgrade the translator before the worker: the new worker takes no canonical
+  document from a translator that does not check it, and tries again until it meets one that does.
 
 The [upgrade drill](#the-upgrade-drill) runs the senders check and fixes what it lists; it has no
 mailbox and does not run the recheck of the mappings.
@@ -123,9 +127,9 @@ the folder of the stack:
    worker's release (`engine` in the `detail` of its move to `mapped`, in `api.transitions`).
    Every version must pass: one that fails would map its messages differently after the upgrade;
    fix it in test and promote it again first. The command then runs the last messages of each
-   environment (50 in each state; `--messages` changes it) through the promoted versions that
-   mapped them, up to their canonical document, and lists those this version would refuse, and the
-   versions none of these messages used. A release that changes the engine is best upgraded
+   environment (50 in each state; `--messages` changes it) through the promoted versions of their
+   mappings, up to their canonical document, and lists those this version would refuse, and what it
+   could not check. A release that changes the engine is best upgraded
    all at once, not one service at a time.
 3. **Build its images**: `docker compose build`. Nothing restarts yet.
 4. **Stop the services that take files, then back up** with the scripts of the new version, which

@@ -3,6 +3,7 @@ import { CANONICAL_DOCUMENTS, loadCanonicalExample } from "./canonical.ts";
 import {
   CanonicalChecker,
   canonicalSide,
+  chainProblem,
   outputProblem,
   problemText,
   withCanonicalType,
@@ -143,14 +144,8 @@ describe("the check of a canonical document (#638)", () => {
     expect(check({ ...invoice, issueDate: "x".repeat(10_000) })?.message).toContain(
       `"${"x".repeat(32)}..."`,
     );
-    const named = check({ ...invoice, ["y".repeat(10_000)]: 1 });
-    expect(named?.path.length).toBeLessThan(210);
-    expect(JSON.stringify(named).length).toBeLessThan(500);
-  });
-
-  it("keeps nothing of the document it refused", () => {
-    expect(check({ ...invoice, lines: [] })).not.toBeNull();
-    expect(check(invoice)).toBeNull();
+    // A mapping can name a property after a value.
+    expect(check({ ...invoice, ["y".repeat(10_000)]: 1 })?.path).toBe(`["${"y".repeat(32)}..."]`);
   });
 
   it("refuses packages nested by the thousand in words, without overflowing", () => {
@@ -222,6 +217,55 @@ describe("the cost of the check", () => {
       return value;
     };
     expect(new CanonicalChecker().check("invoice", 1, freeze(structuredClone(invoice)))).toBeNull();
+  });
+});
+
+describe("the chain of a flow (#638)", () => {
+  const gives = { name: "gives", ...mapping("inbound") };
+  const reads = { name: "reads", ...mapping("outbound") };
+
+  it.each([
+    ["inbound", [gives]],
+    ["inbound", [gives, reads, reads]],
+    ["outbound", [reads]],
+    ["outbound", [gives, gives, reads]],
+  ] as const)("takes an %s flow whose mappings meet on one document", (direction, chain) => {
+    expect(chainProblem(direction, chain)).toBeNull();
+  });
+
+  it.each([
+    [
+      "an inbound flow that starts with a mapping that reads it",
+      "inbound",
+      [reads],
+      'mapping "reads" is outbound, and number 1 of an inbound flow gives the canonical document: its flow.direction must be inbound.',
+    ],
+    [
+      "an inbound flow with two mappings that give one",
+      "inbound",
+      [gives, gives],
+      'mapping "gives" is inbound, and number 2 of an inbound flow reads the canonical document: its flow.direction must be outbound.',
+    ],
+    [
+      "an outbound flow that ends with a mapping that gives it",
+      "outbound",
+      [gives, gives],
+      'mapping "gives" is inbound, and number 2 of an outbound flow reads the canonical document: its flow.direction must be outbound.',
+    ],
+    [
+      "mappings about two documents",
+      "outbound",
+      [{ name: "orders", ...mapping("inbound", "order") }, reads],
+      'mapping "orders" is about a canonical order (version 1), and mapping "reads" about invoice (version 1).',
+    ],
+    [
+      "a mapping that names no document",
+      "inbound",
+      [gives, { name: "bare" }],
+      'mapping "bare" names no canonical document (flow.canonical).',
+    ],
+  ] as const)("refuses %s", (_, direction, chain, problem) => {
+    expect(chainProblem(direction, chain)).toBe(problem);
   });
 });
 

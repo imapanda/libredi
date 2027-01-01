@@ -1,5 +1,6 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { chainProblem } from "@libredi/contracts/canonical-check";
 import { partiesOf, type RegistryView } from "@libredi/edifact";
 import {
   LayoutError,
@@ -153,6 +154,10 @@ export function flowOfRecord(
       versionId: stored.versionId,
     };
   });
+  if (record.direction === "inbound" || record.direction === "outbound") {
+    const chain = chainProblem(record.direction, mappings);
+    if (chain !== null) throw problem(chain);
+  }
   const unh = versionAndRelease(record.messageVersion);
   if (unh === undefined) {
     throw problem(

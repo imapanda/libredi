@@ -99,14 +99,14 @@ const hasProcessList = spawnSync("pgrep", ["-P", "1"]).status !== null;
 const seen = new Set<number>();
 const base = () => `http://127.0.0.1:${port}`;
 
-async function run(expression: string, input: Record<string, unknown> = {}) {
+async function run(expression: string, input: Record<string, unknown> = {}, flow?: object) {
   const archive = await FilesystemArchive.open(archiveDir);
   const stored = await archive.put(new TextEncoder().encode(JSON.stringify(input)));
   const response = await fetch(`${base()}/v1/mappings/run`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
-      mapping: { fields: { a: { expression } } },
+      mapping: { fields: { a: { expression } }, ...(flow === undefined ? {} : { flow }) },
       input: { sha256: stored.sha256 },
     }),
   });
@@ -123,6 +123,13 @@ describe("the bundled translator", () => {
     expect(readdirSync(join(folder, "dist")).sort()).toEqual(
       expect.arrayContaining(["main.js", "worker-process.js", "worker.js"]),
     );
+  });
+
+  it("checks a canonical output with the schemas of its bundle (#638)", async () => {
+    const canonical = { documentType: "invoice", schemaVersion: 1 };
+    const { response } = await run("1", {}, { direction: "inbound", canonical });
+    expect(response.status).toBe(422);
+    expect(await response.json()).toMatchObject({ code: "CANONICAL_INVALID" });
   });
 
   it.skipIf(!hasProcessList)(

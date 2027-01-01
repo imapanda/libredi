@@ -244,6 +244,20 @@ components:
         output:
           $ref: "#/components/schemas/ArchiveReference"
           description: The JSON document that the mapping produced, written to the archive.
+        canonical:
+          description: |
+            The canonical document `output` was checked against, and follows: given for a mapping
+            whose `flow` says it gives one, absent for the others. A caller that expects one and
+            does not read this has the answer of a translator that did not check it.
+          type: object
+          required: [documentType, schemaVersion]
+          properties:
+            documentType:
+              type: string
+              examples: [invoice]
+            schemaVersion:
+              type: integer
+              examples: [1]
     MappingErrorCode:
       description: |
         Why a mapping failed, as `@libredi/mapping` names it, or `CANONICAL_INVALID`: it ran, and

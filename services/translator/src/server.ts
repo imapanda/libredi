@@ -1,6 +1,11 @@
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { type Archive, ArchiveError } from "@libredi/archive";
-import { CANONICAL_INVALID, outputProblem, problemText } from "@libredi/contracts/canonical-check";
+import {
+  CANONICAL_INVALID,
+  canonicalSide,
+  outputProblem,
+  problemText,
+} from "@libredi/contracts/canonical-check";
 import { MappingError } from "@libredi/mapping";
 import { createMappingPool, type MappingPool } from "@libredi/mapping/pool";
 import { createHealthServer, errorDetails, errorFields, readLogLevel } from "@libredi/service-kit";
@@ -199,10 +204,13 @@ class Refusal extends Error {
 
 const UTF8 = new TextDecoder("utf-8", { fatal: true });
 
-async function runMapping(
-  app: App,
-  request: IncomingMessage,
-): Promise<{ sha256: string; size: number }> {
+/** What a mapping gave: its reference, and the schema it was checked against, if it has one. */
+interface RunMappingResponse {
+  readonly output: { readonly sha256: string; readonly size: number };
+  readonly canonical?: { readonly documentType: string; readonly schemaVersion: number };
+}
+
+async function runMapping(app: App, request: IncomingMessage): Promise<RunMappingResponse> {
   const contentType = request.headers["content-type"];
   if (contentType === undefined || !JSON_MEDIA_TYPE.test(contentType)) {
     throw new Refusal({
@@ -274,7 +282,13 @@ async function runMapping(
       position: null,
     });
   }
-  return storeOutput(archive, Buffer.from(JSON.stringify(output), "utf8"));
+  const stored = await storeOutput(archive, Buffer.from(JSON.stringify(output), "utf8"));
+  // Said in the answer: the worker takes no canonical document that was not checked, such as one
+  // of a translator of an earlier release during a rolling upgrade.
+  const canonical = canonicalSide(mapping);
+  if (canonical?.side !== "output") return { output: stored };
+  const { documentType, schemaVersion } = canonical;
+  return { output: stored, canonical: { documentType, schemaVersion } };
 }
 
 function routes(app: App) {
@@ -305,7 +319,7 @@ function routes(app: App) {
     }
     inFlight += 1;
     try {
-      sendJson(response, 200, { output: await runMapping(app, request) });
+      sendJson(response, 200, await runMapping(app, request));
     } catch (error) {
       const { problem, unexpected } =
         error instanceof Refusal ? { problem: error.problem, unexpected: false } : problemOf(error);

@@ -11,12 +11,18 @@ const example = fileURLToPath(
 );
 const TOKEN = "libredi_0000000000000001_fictitious-token-for-the-tests-only-xxxx";
 
+/** A document whose file the instance keeps damaged. */
+const NOT_JSON = Symbol("not JSON");
+
 /** A message of the instance: the versions that mapped it, and its documents, kept or not. */
 interface Message {
   readonly id: string;
   readonly environment?: string;
   readonly state?: string;
+  readonly direction?: "inbound" | "outbound";
   readonly mappedBy: readonly (readonly [mapping: string, version: number])[];
+  /** Retention removed it between the list and its history. */
+  readonly gone?: true;
   readonly documents: readonly { edifact?: unknown; canonical?: unknown; gone?: true }[];
 }
 
@@ -66,8 +72,9 @@ async function instance(
     if (url.pathname === "/api/messages") {
       const [environment, state] = ["environment", "state"].map((n) => url.searchParams.get(n));
       const items = messages
-        .filter((m) => (m.environment ?? "production") === environment)
-        .filter((m) => (m.state ?? "delivered") === state)
+        .filter((m) => m.state === "moving" || (m.environment ?? "production") === environment)
+        .filter((m) => m.state === "moving" || (m.state ?? "delivered") === state)
+        .map((m) => ({ id: m.id, direction: m.direction ?? "outbound" }))
         .slice(0, Number(url.searchParams.get("limit")));
       return json(200, { items, nextCursor: null });
     }
@@ -76,7 +83,7 @@ async function instance(
     const found = messages.find((m) => m.id === message);
     const shaOf = (position: number, form: string) =>
       `${position}${form === "edifact" ? "e" : "c"}`.padEnd(64, "0");
-    if (found !== undefined && what === "history") {
+    if (found !== undefined && what === "history" && !found.gone) {
       const form = (position: number, name: "edifact" | "canonical", value: unknown) =>
         value === undefined ? null : { sha256: shaOf(position, name), size: 1 };
       return json(200, {
@@ -93,7 +100,8 @@ async function instance(
     for (const [i, document] of (found?.documents ?? []).entries()) {
       for (const name of ["edifact", "canonical"] as const) {
         if (sha256 === shaOf(i + 1, name) && document.gone === undefined) {
-          return new Response(JSON.stringify(document[name]), {
+          const value = document[name];
+          return new Response(value === NOT_JSON ? "{" : JSON.stringify(value), {
             headers: { "content-type": "application/octet-stream" },
           });
         }
@@ -210,6 +218,7 @@ describe("libredi recheck", () => {
         id: "cccc",
         environment: "test",
         state: "mapped",
+        direction: "inbound",
         mappedBy: [["1", 2]],
         documents: [{ edifact: tree, canonical: { not: "read" } }],
       };
@@ -246,21 +255,83 @@ describe("libredi recheck", () => {
       );
     });
 
-    it("says what it left out, and what no message went through", async () => {
+    it("says what it left out, and that it checked no message", async () => {
       const orders = await mappingOf("orders-to-csv/orders.mapping.yaml");
       const input = { edifact: orders.fixtures[0]?.input };
+      const inbound = { direction: "inbound", mappedBy: [["1", 2]] } as const;
       const ran = await recheck(
         [
-          { id: "ffff", mappedBy: [["1", 1]], documents: [input] },
-          { id: "gggg", mappedBy: [["1", 2]], documents: [{ ...input, gone: true }] },
+          { ...inbound, id: "ffff", mappedBy: [["9", 1]], documents: [input] },
+          { ...inbound, id: "gggg", documents: [{ ...input, gone: true }, { canonical: {} }] },
+          { ...inbound, id: "hhhh", documents: [input], gone: true },
         ],
         { "1": orders, "2": orders },
       );
-      expect(ran.status).toBe(0);
+      expect([ran.status, ran.err]).toEqual([0, ""]);
       expect(ran.out).toContain("Messages: 0 documents of 1 messages");
-      expect(ran.out).toContain("Left out: 1 messages that no promoted version mapped.");
-      expect(ran.out).toContain("Left out: 1 documents the instance no longer keeps.");
+      expect(ran.out).toContain("Left out: 1 messages whose mappings have no promoted version.");
+      expect(ran.out).toContain(
+        "Left out: 3 documents or messages that the instance no longer keeps.",
+      );
       expect(ran.out).toMatch(/Not seen in these messages: mapping 2 version 2 \(.+\), checked on/);
+      expect(ran.out).toContain("Warning: no message could be checked");
+    });
+
+    it("runs a message of a replaced version through the promoted one: a corrected mapping passes", async () => {
+      const orders = await mappingOf("orders-to-csv/orders.mapping.yaml");
+      const message: Message = {
+        id: "iiii",
+        direction: "inbound",
+        // The retired version: the promoted one is 2.
+        mappedBy: [["1", 1]],
+        documents: [{ edifact: orders.fixtures[0]?.input }],
+      };
+      const ran = await recheck([message], { "1": orders });
+      expect(ran.status).toBe(0);
+      expect(ran.out).toContain("Messages: 1 documents of 1 messages");
+      expect(ran.out).not.toContain("Warning");
+    });
+
+    it("counts a message that moves between two lists once, and reads 100 of its documents", async () => {
+      const orders = await mappingOf("orders-to-csv/orders.mapping.yaml");
+      const document = { edifact: orders.fixtures[0]?.input };
+      const ran = await recheck(
+        [
+          {
+            id: "jjjj",
+            state: "moving",
+            direction: "inbound",
+            mappedBy: [["1", 2]],
+            documents: Array.from({ length: 103 }, () => document),
+          },
+        ],
+        { "1": orders },
+        "--timeout",
+        "20000",
+      );
+      // In the three lists of the two environments, which the instance of this test answers alike.
+      expect(ran.out).toContain("Messages: 100 documents of 1 messages");
+      expect(ran.out).toContain("Left out: 3 documents beyond the first 100 of their message.");
+    });
+
+    it("names the message whose file is damaged, and the chain that gives no canonical document", async () => {
+      const ordrsp = await mappingOf("csv-to-ordrsp/ordrsp.mapping.yaml");
+      const mappedBy = [["1", 2]] as const;
+      const ran = await recheck(
+        [
+          { id: "kkkk", mappedBy, documents: [{ canonical: NOT_JSON }] },
+          { id: "llll", mappedBy, direction: "inbound", documents: [{ edifact: {} }] },
+        ],
+        { "1": ordrsp },
+      );
+      expect(ran.status).toBe(1);
+      expect(ran.out).toContain(
+        "FAIL message kkkk (production), document 1: the document the instance keeps is not JSON",
+      );
+      expect(ran.out).toMatch(
+        /FAIL message llll \(production\): FLOW_NOT_CONFIGURED: mapping ".+" is outbound, and number 1 of an inbound flow gives the canonical document/,
+      );
+      expect(ran.out).toContain("Result: 2 messages mapped lately would fail");
     });
 
     it("leaves the messages alone with --messages 0, and takes at most a page", async () => {
@@ -268,6 +339,7 @@ describe("libredi recheck", () => {
       const ran = await recheck([], { "1": orders }, "--messages", "0");
       expect(ran.status).toBe(0);
       expect(ran.out).not.toContain("Messages:");
+      expect(ran.out).toContain("Warning: no message was checked (--messages 0)");
       expect(ran.calls).not.toContain("/api/messages");
       for (const wrong of ["101", "-1", "ten", "1.5", "007"]) {
         const refused = await recheck([], { "1": orders }, `--messages=${wrong}`);

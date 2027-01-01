@@ -38,9 +38,11 @@ export interface CanonicalProblem {
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-/** Characters of a value, a name and a path that a problem quotes (ADR 14 for the value). */
-const MOST_VALUE = 32;
-const MOST_NAME = 100;
+/**
+ * Characters that a problem quotes of a value, and of a name, which a mapping can take from a value
+ * (ADR 14), and of a path. No name of the schemas is as long.
+ */
+const MOST_QUOTED = 32;
 const MOST_PATH = 200;
 
 const cut = (text: string, most: number): string =>
@@ -50,7 +52,7 @@ const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 
 /** A property added to a path, as `diffJson` of @libredi/mapping writes it. */
 function member(path: string, key: string): string {
-  const name = cut(key, MOST_NAME);
+  const name = cut(key, MOST_QUOTED);
   if (!IDENTIFIER.test(name)) return `${path}[${JSON.stringify(name)}]`;
   return path === "" ? name : `${path}.${name}`;
 }
@@ -67,7 +69,7 @@ function pathOf(pointer: string): string {
 
 /** A value of the document as a problem quotes it, cut. */
 function shown(value: unknown): string {
-  if (typeof value === "string") return JSON.stringify(cut(value, MOST_VALUE));
+  if (typeof value === "string") return JSON.stringify(cut(value, MOST_QUOTED));
   if (Array.isArray(value)) return "a list";
   return isObject(value) ? "an object" : String(value);
 }
@@ -163,23 +165,25 @@ export class CanonicalChecker {
         schema: "contracts/canonical",
         path: "",
         rule: "schemaVersion",
-        message: `this release of Libredi has no version ${schemaVersion} of a canonical ${cut(documentType, MOST_NAME)}, so it cannot be checked`,
+        message: `this release of Libredi has no version ${schemaVersion} of a canonical ${cut(documentType, MOST_QUOTED)}, so it cannot be checked`,
       };
     }
     this.#checked++;
     const id = String((canonicalSchemas.documents[documentType] as { $id?: unknown }).$id);
     const schema = id.slice(id.indexOf("contracts/"));
+    let error: ErrorObject;
     try {
       if (validate(document)) return null;
-    } catch (error) {
+      // Of a failed choice (`anyOf`), the last error is the choice, after those of its branches.
+      error = validate.errors?.at(-1) as ErrorObject;
+    } catch (thrown) {
       // Packages hold packages: a document nested by the thousand overflows the stack.
-      if (!(error instanceof RangeError)) throw error;
+      if (!(thrown instanceof RangeError)) throw thrown;
       return { schema, path: "", rule: "depth", message: "it is nested too deeply to be checked" };
+    } finally {
+      // The validator is kept: what it holds of this document is not.
+      validate.errors = null;
     }
-    // Of a failed choice (`anyOf`), the last error is the choice, after those of its branches.
-    const error = validate.errors?.at(-1) as ErrorObject;
-    // The validator is kept: what it holds of this document is not.
-    validate.errors = null;
     const { params } = error as ErrorObject & { params: Record<string, unknown> };
     const at = pathOf(error.instancePath);
     const named = params["missingProperty"] ?? params["additionalProperty"];
@@ -257,6 +261,34 @@ export function inputProblem(
   const canonical = canonicalSide(mapping);
   if (canonical?.side !== "input") return null;
   return checker.check(canonical.documentType, canonical.schemaVersion, input);
+}
+
+/**
+ * Why the mappings of a flow, in the order they run, do not meet on one canonical document, or null
+ * when they do: inbound, the first gives it and the others read it; outbound, the last reads it and
+ * the others give it. The check follows what each mapping says of itself, so a flow whose mappings
+ * do not say this would run with a document that nothing checked.
+ */
+export function chainProblem(
+  direction: "inbound" | "outbound",
+  mappings: readonly { readonly name?: unknown }[],
+): string | null {
+  const meeting = direction === "inbound" ? 0 : mappings.length - 1;
+  const named = (index: number) => `mapping "${cut(String(mappings[index]?.name), 100)}"`;
+  const sides = mappings.map(canonicalSide);
+  const first = sides[meeting];
+  for (const [index, side] of sides.entries()) {
+    if (side === null) return `${named(index)} names no canonical document (flow.canonical).`;
+    // The partner's mapping and those of the ERP are on either side of the document.
+    const gives = (direction === "inbound") === (index === meeting);
+    if ((side.side === "output") !== gives) {
+      return `${named(index)} is ${side.side === "output" ? "inbound" : "outbound"}, and number ${index + 1} of an ${direction} flow ${gives ? "gives" : "reads"} the canonical document: its flow.direction must be ${gives ? "inbound" : "outbound"}.`;
+    }
+    if (side.documentType !== first?.documentType || side.schemaVersion !== first.schemaVersion) {
+      return `${named(index)} is about a canonical ${cut(side.documentType, MOST_QUOTED)} (version ${side.schemaVersion}), and ${named(meeting)} about ${cut(String(first?.documentType), MOST_QUOTED)} (version ${first?.schemaVersion}).`;
+    }
+  }
+  return null;
 }
 
 /** A problem in one line: what is wrong, then the schema and the rule that say so. */

@@ -133,9 +133,19 @@ describe("POST /v1/mappings/run", () => {
       expect(archive.files.size).toBe(stored);
     });
 
+    it("says in its answer what the output was checked against", async () => {
+      const response = await run(mapping, fixture.input);
+      expect(await response.json()).toEqual({
+        output: { sha256: expect.stringMatching(/^[0-9a-f]{64}$/), size: expect.any(Number) },
+        canonical: { documentType: "orderResponse", schemaVersion: 1 },
+      });
+    });
+
     it("is not checked when it says it gives something else, or nothing at all", async () => {
       const { flow, ...bare } = without("documentNumber") as unknown as { flow: object };
-      expect((await run(bare, fixture.input)).status).toBe(200);
+      const unchecked = await run(bare, fixture.input);
+      expect(unchecked.status).toBe(200);
+      expect(await unchecked.json()).not.toHaveProperty("canonical");
       const outbound = { ...bare, flow: { ...flow, direction: "outbound" } };
       expect((await run(outbound, fixture.input)).status).toBe(200);
     });

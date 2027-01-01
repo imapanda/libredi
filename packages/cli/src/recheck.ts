@@ -4,7 +4,7 @@ import { compileMapping, DEFAULT_LIMITS, MAPPING_ENGINE, MappingError } from "@l
 import { type CliContext, EXIT } from "./context.ts";
 import { type MappingDocument, readMapping } from "./mapping-file.ts";
 import { plain, reason } from "./plain.ts";
-import { recheckMessages, versionKey } from "./recheck-messages.ts";
+import { type PromotedVersion, recheckMessages } from "./recheck-messages.ts";
 import { runFixtures } from "./test-mapping.ts";
 
 /** Messages checked in each environment and state, unless the command says. */
@@ -18,9 +18,10 @@ promoted version is frozen, the engine is not: run it from the new release, agai
 about to be upgraded, before the upgrade. A version whose fixtures no longer pass would map its
 messages differently after the upgrade.
 
-Then the documents of the messages mapped lately go through the promoted versions that mapped them
+Then the documents of the messages mapped lately go through the promoted versions of their mappings
 again, up to their canonical document, which must be valid: real files take paths that fixtures do
-not. A message that fails here would fail in production after the upgrade.
+not. A message that fails here would fail in production after the upgrade. What is not checked is
+said.
 
 It reads the instance through its API and changes nothing.
 
@@ -161,7 +162,7 @@ export async function recheck(argv: readonly string[], context: CliContext): Pro
     `Engine: ${MAPPING_ENGINE}. ${promoted.length - retired} promoted and ${retired} retired mapping versions.`,
   ];
   let failing = 0;
-  const runnable = new Map<string, MappingDocument>();
+  const runnable: PromotedVersion[] = [];
   for (const { mappingId, version, status, document } of promoted) {
     let mapping: MappingDocument;
     try {
@@ -177,7 +178,7 @@ export async function recheck(argv: readonly string[], context: CliContext): Pro
       lines.push(`FAIL mapping ${mappingId} version ${version}: not a valid mapping: ${detail}`);
       continue;
     }
-    if (status === "promoted") runnable.set(versionKey(mappingId, version), mapping);
+    if (status === "promoted") runnable.push({ mappingId, version, mapping });
     const { lines: results, passed, total } = await runFixtures(mapping, options.timeoutMs);
     if (passed === total) {
       lines.push(
@@ -190,12 +191,18 @@ export async function recheck(argv: readonly string[], context: CliContext): Pro
     }
   }
   let refused = 0;
-  if (options.messages > 0) {
+  let unchecked = "";
+  if (options.messages === 0) {
+    unchecked = "no message was checked (--messages 0): this result is of the fixtures only";
+  } else {
     try {
       const { messages: most, timeoutMs } = options;
       const messages = await recheckMessages(api, runnable, { most, timeoutMs });
       lines.push(...messages.lines);
       refused = messages.failing;
+      if (messages.documents === 0) {
+        unchecked = "no message could be checked: this result is of the fixtures only";
+      }
     } catch (error) {
       return apiFailure(error, stderr);
     }
@@ -205,6 +212,7 @@ export async function recheck(argv: readonly string[], context: CliContext): Pro
       ? `Result: the fixtures of every promoted and retired version pass on ${MAPPING_ENGINE}.`
       : `Result: ${failing} of ${promoted.length} versions fail on ${MAPPING_ENGINE}: do not upgrade before they are fixed and promoted again.`,
   );
+  if (unchecked !== "") lines.push(`Warning: ${unchecked}.`);
   if (refused > 0) {
     lines.push(
       `Result: ${refused} messages mapped lately would fail on this release: do not upgrade before their mappings are corrected and promoted again.`,
