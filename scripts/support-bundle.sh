@@ -97,8 +97,10 @@ compose() { timeout "$limit" docker compose "$@"; }
 
 timeout "$limit" docker version >/dev/null 2>&1 ||
   fail "Docker does not answer: the bundle is redacted in a container (docs/troubleshooting.md#installing)"
-stack=$(compose config 2>"$work/error") ||
-  fail "Compose cannot read the stack of $repo: $(tail -n 1 "$work/error"). Send what scripts/diagnose.sh says instead"
+# Its error can end with the text it could not read, which can be a password: diagnose.sh names the
+# setting without that text.
+stack=$(compose config 2>/dev/null) ||
+  fail "Compose cannot read the stack of $repo: send what scripts/diagnose.sh says, which names the setting to fix"
 # The image of the api, which has Node.js: of its container, or else the one the settings name.
 image=""
 container=$(compose ps --all --quiet api 2>/dev/null | head -n 1)
@@ -125,7 +127,9 @@ secret_name='(PASSWORD|PASSWD|PASSPHRASE|SECRET|TOKEN|KEY|CREDENTIAL|DATABASE_UR
 {
   printf '%s\n' "$stack" | awk -v secret="$secret_name" '
     /^    [^ ]/ { environment = ($1 == "environment:"); next }
-    environment && /^      [^ ]/ && $1 ~ secret { sub(/^ *[^ ]+ ?/, ""); print }'
+    environment && /^      [^ ]/ && $1 ~ secret { sub(/^ *[^ ]+ ?/, ""); print }' |
+    # As the containers get them: `config` writes a $ as $$, and quotes as YAML does.
+    sed -e '/^"/{s/^"\(.*\)"$/\1/;s/\\\(["\\]\)/\1/g;}' -e "/^'/{s/^'\\(.*\\)'\$/\\1/;s/''/'/g;}" -e 's/\$\$/$/g'
   sed -n "s/^[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}\([A-Za-z_][A-Za-z0-9_]*\)=\(.*\)\$/\2 \3/p" .env 2>/dev/null |
     awk -v secret="$secret_name" '$1 ~ secret { sub(/^[^ ]+ /, ""); print }'
 } | tr -d '\r' | sed -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'\$/\\1/" >"$work/known/settings"

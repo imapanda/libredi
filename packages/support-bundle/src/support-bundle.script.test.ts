@@ -57,6 +57,8 @@ const PLANTED = {
   hookSecret: "whsec-correct-horse-battery",
   sftpgoApiKey: "3xampleApiKey.Zq8Lw2",
   overrideSecret: "only-in-the-override-81",
+  // Compose writes its $ twice and quotes it: what the services log is the value itself.
+  quotedSecret: `it's-$5-"zone"`,
   relayPassword: "relay-pass-of-alertmanager",
   jwt: `eyJ${"hbGciOi1".repeat(3)}.${"eyJzdWIi".repeat(3)}.${"SflKxwRJ".repeat(3)}`,
   sealed: `lsec2.k2.${"aB3".repeat(14)}.${"xY9".repeat(14)}`,
@@ -86,7 +88,9 @@ case "$*" in
   "version") [ -z "\${STUB_DOCKER_DOWN:-}" ]; exit ;;
   "version "*) echo "Docker: 28.5.1 (client), 28.5.1 (engine)"; exit ;;
   "compose version --short") echo 2.40.3; exit ;;
-  "compose config") cat "$WORLD/stack.yaml"; exit ;;
+  "compose config")
+    [ -z "\${STUB_BAD_ENV:-}" ] || { echo "$STUB_BAD_ENV" >&2; exit 1; }
+    cat "$WORLD/stack.yaml"; exit ;;
   "compose ps --all --quiet api") echo id-api; exit ;;
   "compose ps --all --format "*) cat "$WORLD/ps"; exit ;;
   "compose ps --quiet") echo id-api; exit ;;
@@ -259,6 +263,7 @@ beforeEach(() => {
       "  worker:",
       "    environment:",
       `      PARTNER_SECRET: ${PLANTED.overrideSecret}`,
+      `      QUOTED_SECRET: '${PLANTED.quotedSecret.replace("$", "$$$$").replace("'", "''")}'`,
       "networks:",
       "  db:",
       "    name: libredi_db",
@@ -393,6 +398,7 @@ describe("scripts/support-bundle.sh", () => {
     for (const [what, secret] of Object.entries(PLANTED)) {
       for (const spelling of [
         secret,
+        JSON.stringify(secret).slice(1, -1),
         encodeURIComponent(secret),
         Buffer.from(secret).toString("base64").replace(/=+$/, ""),
         Buffer.from(secret).toString("hex"),
@@ -497,6 +503,11 @@ describe("scripts/support-bundle.sh", () => {
       status: 1,
       err: expect.stringContaining("docker compose pull api"),
     });
+    // The error of Compose can end with the value it could not read.
+    const unread = bundle([], { STUB_BAD_ENV: `invalid format\n${PLANTED.partnerPassword}` });
+    expect(unread.status).toBe(1);
+    expect(unread.err).toContain("send what scripts/diagnose.sh says");
+    expect(unread.err).not.toContain(PLANTED.partnerPassword);
     rmSync(join(world, "argv"));
     for (const args of [
       ["--nope"],
