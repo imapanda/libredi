@@ -429,16 +429,22 @@ export const PromotionResult = z.strictObject({ flow: Flow, report: PromotionRep
 
 const Minutes = z.int().min(1).max(10080).nullable();
 
+/** The name of an outbound endpoint of the connectors, as `transport.deliver` takes it. */
+const AlertEndpoint = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,62}$/);
 export const AlertChannelView = z.discriminatedUnion("type", [
-  z.strictObject({ type: z.literal("email"), to: z.array(z.string()) }),
-  z.strictObject({ type: z.literal("webhook"), url: z.string(), secretSet: z.boolean() }),
+  z.strictObject({ type: z.literal("email"), to: z.array(z.string()), endpoint: z.string() }),
+  z.strictObject({ type: z.literal("webhook"), url: z.string(), endpoint: z.string() }),
 ]);
 export const AlertChannelInput = z.discriminatedUnion("type", [
-  z.strictObject({ type: z.literal("email"), to: z.array(z.string().max(254)).min(1).max(20) }),
+  z.strictObject({
+    type: z.literal("email"),
+    to: z.array(z.string().max(254)).min(1).max(20),
+    endpoint: AlertEndpoint,
+  }),
   z.strictObject({
     type: z.literal("webhook"),
     url: z.string().max(2000),
-    secret: z.string().min(32).max(200).optional(),
+    endpoint: AlertEndpoint,
   }),
 ]);
 export const AlertSettingsView = z.strictObject({
@@ -448,6 +454,8 @@ export const AlertSettingsView = z.strictObject({
   acknowledgementWithinMinutes: Minutes,
   consoleUrl: z.string(),
   channels: z.array(AlertChannelView),
+  /** When they were saved; null: never, the defaults, and the worker alerts from its file. */
+  savedAt: DateTime.nullable(),
 });
 export const AlertSettingsUpdate = z.strictObject({
   failed: z.boolean(),
@@ -456,7 +464,10 @@ export const AlertSettingsUpdate = z.strictObject({
   consoleUrl: z.string().max(2000),
   channels: z.array(AlertChannelInput).max(10),
 });
-export const AlertTestResult = z.strictObject({ id: z.string(), channels: z.int().min(1) });
+export const AlertTestResult = z.strictObject({
+  id: z.string().regex(/^[0-9a-f]{64}$/),
+  channels: z.int().min(1),
+});
 export const AlertIncidentKind = z.enum(["failed", "stuck", "missing-acknowledgement"]);
 export const AlertAcknowledgement = z.strictObject({
   at: DateTime,
@@ -520,6 +531,33 @@ export const EndpointTestResult = z.strictObject({
   ok: z.boolean(),
   durationMs: z.int().min(0),
   steps: z.array(EndpointTestStep),
+});
+
+// A partner's specification and samples, kept privately in test (#143).
+export const SpecificationName = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._ -]{0,199}$/);
+export const SpecificationKind = z.enum(["specification", "sample"]);
+export const SpecificationToIngest = z.strictObject({
+  name: SpecificationName,
+  kind: SpecificationKind,
+  partnerId: z.string().min(1).max(64).optional(),
+  content: z.string().min(1).max(5_600_000),
+  encoding: z.enum(["text", "base64"]).default("text"),
+});
+export const Specification = z.strictObject({
+  id: z.string(),
+  environment: z.string(),
+  name: z.string(),
+  kind: SpecificationKind,
+  partnerId: z.string().nullable(),
+  size: z.int().min(1),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  createdAt: DateTime,
+});
+export const SpecificationList = z.strictObject({ items: z.array(Specification) });
+export const SpecificationContent = z.strictObject({
+  specification: Specification,
+  encoding: z.enum(["text", "base64"]),
+  content: z.string(),
 });
 
 export const SampleToValidate = z.strictObject({
@@ -599,6 +637,10 @@ export const AuditAction = z.enum([
   "message.receive",
   "message.bulk-replay",
   "alert.acknowledge",
+  "message.refused",
+  "specification.ingest",
+  "specification.read",
+  "specification.delete",
 ]);
 export const AuditVia = z.enum(["api", "console", "mcp"]);
 export const AuditEntry = z.strictObject({

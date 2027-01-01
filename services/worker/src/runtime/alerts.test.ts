@@ -1,7 +1,8 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AlertSettings } from "@libredi/alerts";
+import { type AlertSettings, type Channel, channelKey, incidentId } from "@libredi/alerts";
+import { ArchiveError } from "@libredi/archive";
 import { migrate } from "@libredi/db";
 import { freshDatabase, TEST_DATABASE_URL, type TestDatabase } from "@libredi/db/testing";
 import type { Job, SqlClient } from "@libredi/queue";
@@ -13,12 +14,21 @@ import { MemoryArchive } from "../pipeline/memory.ts";
 import type { Archive } from "../pipeline/ports.ts";
 import {
   ALERT_ATTEMPTS,
+  ALERT_RETRY_MS,
+  type AlertRecord,
   AlertSettingsError,
+  ASKED_FAILURES,
+  ASKED_MS,
+  ASKED_READS,
   alertMessages,
   alertResult,
+  askedForAcknowledgement,
+  claimableNow,
   createAlertSweep,
   loadAlertSettings,
+  PgAlertStore,
   parseAlertSettings,
+  waitedForAcknowledgement,
 } from "./alerts.ts";
 
 /*
@@ -122,6 +132,151 @@ describe("the alert settings file", () => {
     } finally {
       await rm(folder, { recursive: true, force: true });
     }
+  });
+});
+
+/** An outbound interchange, as the worker builds it: UNB 0031 is 1 when it asks for a CONTRL. */
+const interchange = (reference: string, asks: boolean) =>
+  new TextEncoder().encode(
+    [
+      "UNA:+.? ",
+      `UNB+UNOC:3+9520000000035:14+9520000000011:14+301015:0830+${reference}${asks ? "++++1" : ""}`,
+      "UNH+1+DESADV:D:96A:UN:EAN005",
+      "BGM+351+DN-0001+9",
+      "UNT+3+1",
+      `UNZ+1+${reference}`,
+      "",
+    ].join("'\n"),
+  );
+
+describe("the acknowledgement an interchange asks for (#572)", () => {
+  /** The files of each message's latest output, as api.worker_output_files gives them. */
+  const files = new Map<string, string[]>();
+  let queries = 0;
+  const client = {
+    query: async (_text: string, values?: unknown[]) => {
+      queries++;
+      return { rows: (files.get(values?.[0] as string) ?? []).map((sha256) => ({ sha256 })) };
+    },
+  } as unknown as Parameters<typeof askedForAcknowledgement>[0];
+  const archive = new MemoryArchive();
+  const delivered = (id: string) => ({
+    id,
+    environment: "production" as const,
+    state: "delivered" as const,
+    since: new Date("2030-10-14T10:00:00Z"),
+  });
+
+  // The archive of the worker says NOT_FOUND for an object it does not have; a failing one throws.
+  const gone = "f".repeat(64);
+  const damaged = "d".repeat(64);
+  const broken = "e".repeat(64);
+  const store = {
+    put: (bytes: Uint8Array) => archive.put(bytes),
+    get: async (sha256: string) => {
+      if (sha256 === gone) throw new ArchiveError("NOT_FOUND", "no such object", sha256);
+      if (sha256 === damaged) throw new ArchiveError("CORRUPTED", "hash mismatch", sha256);
+      if (sha256 === broken) throw new Error("EIO: i/o error");
+      return archive.get(sha256);
+    },
+  };
+
+  it("reads UNB 0031 from the file sent, and keeps the alert when in doubt", async () => {
+    files.set("asks", [await archive.put(interchange("IC000101", true))]);
+    files.set("silent", [await archive.put(interchange("IC000102", false))]);
+    files.set("csv", [await archive.put(new TextEncoder().encode("H;PO-0100;2030-10-15\n"))]);
+    const cut = interchange("IC000103", true).subarray(0, 90);
+    files.set("cut", [await archive.put(cut)]);
+    files.set("gone", [gone]);
+    files.set("damaged", [damaged]);
+    files.set("broken", [broken]);
+    // Two interchanges in one file: the second asks.
+    const second = new Uint8Array([
+      ...interchange("IC000104", false),
+      ...interchange("IC000105", true).subarray(10),
+    ]);
+    files.set("second", [await archive.put(second)]);
+    expect(await askedForAcknowledgement(client, store, "asks")).toBe(true);
+    expect(await askedForAcknowledgement(client, store, "silent")).toBe(false);
+    expect(await askedForAcknowledgement(client, store, "csv")).toBe(false);
+    // Cut after its UNB: what the partner received still asked.
+    expect(await askedForAcknowledgement(client, store, "cut")).toBe(true);
+    expect(await askedForAcknowledgement(client, store, "gone")).toBe(true);
+    expect(await askedForAcknowledgement(client, store, "damaged")).toBe(true);
+    expect(await askedForAcknowledgement(client, store, "second")).toBe(true);
+    expect(await askedForAcknowledgement(client, store, "no output")).toBe(true);
+    await expect(askedForAcknowledgement(client, store, "broken")).rejects.toThrow("EIO");
+  });
+
+  it("leaves out the delivered messages that asked for nothing, and reads each file once", async () => {
+    const asked = new Map<string, boolean>();
+    const failed = { ...delivered("failed"), state: "failed" as const };
+    const messages = [failed, ...["asks", "silent", "csv", "gone"].map(delivered)];
+    queries = 0;
+    const first = await waitedForAcknowledgement(client, store, messages, asked);
+    expect(first).toEqual({
+      messages: [failed, delivered("asks"), delivered("gone")],
+      unchecked: 0,
+    });
+    expect(queries).toBe(4);
+    const again = await waitedForAcknowledgement(client, store, messages, asked);
+    expect(again.messages.map((message) => message.id)).toEqual(["failed", "asks", "gone"]);
+    expect(queries).toBe(4);
+  });
+
+  it("keeps the alert of a file it cannot read, and reads the others (#575 review)", async () => {
+    const asked = new Map<string, boolean>();
+    const messages = ["broken", "asks", "silent"].map(delivered);
+    const result = await waitedForAcknowledgement(client, store, messages, asked);
+    expect(result.messages.map((message) => message.id)).toEqual(["broken", "asks"]);
+    expect(result.unchecked).toBe(0);
+    expect(String(result.error)).toContain("EIO");
+    // Not kept: it is read again at the next sweep.
+    expect([...asked.keys()]).toEqual(["asks", "silent"]);
+  });
+
+  it("stops reading once the archive fails again and again, or the sweep has read long enough", async () => {
+    const down = Array.from({ length: ASKED_FAILURES }, (_, i) => delivered(`down${i}`));
+    for (const message of down) files.set(message.id, [broken]);
+    const stopped = await waitedForAcknowledgement(
+      client,
+      store,
+      [...down, delivered("asks")],
+      new Map(),
+    );
+    expect(stopped.messages).toHaveLength(ASKED_FAILURES);
+    expect(stopped.unchecked).toBe(1);
+    // A slow archive: the reading stops once ASKED_MS have passed in the sweep.
+    let now = 0;
+    const slow = await waitedForAcknowledgement(
+      client,
+      store,
+      ["asks", "silent"].map(delivered),
+      new Map(),
+      () => (now += ASKED_MS / 2 + 1),
+    );
+    expect(slow).toEqual({ messages: [delivered("asks")], unchecked: 1 });
+  });
+
+  it("lets a failure of the database through: the job is tried again", async () => {
+    const failing = {
+      query: async () => {
+        throw new Error("current transaction is aborted");
+      },
+    } as unknown as Parameters<typeof askedForAcknowledgement>[0];
+    await expect(
+      waitedForAcknowledgement(failing, store, [delivered("asks")], new Map()),
+    ).rejects.toThrow("current transaction is aborted");
+  });
+
+  it("reads a bounded number of files per sweep, and leaves the others for the next", async () => {
+    const many = Array.from({ length: ASKED_READS + 3 }, (_, i) => delivered(`m${i}`));
+    for (const message of many) files.set(message.id, files.get("silent") as string[]);
+    const asked = new Map<string, boolean>();
+    const first = await waitedForAcknowledgement(client, archive, many, asked);
+    expect(first).toEqual({ messages: [], unchecked: 3 });
+    const next = await waitedForAcknowledgement(client, archive, many, asked);
+    expect(next).toEqual({ messages: [], unchecked: 0 });
   });
 });
 
@@ -380,6 +535,139 @@ describe.skipIf(TEST_DATABASE_URL === "")("the alert sweep on PostgreSQL", () =>
     );
   });
 
+  it("uses the settings saved through the api over the file's, at the next sweep (#548)", async () => {
+    // The shape the api saves (services/api/src/storage/postgres.test.ts reads it back through
+    // api.worker_alert_settings): an entry of the file, without the environment or any secret.
+    const saved = {
+      failed: true,
+      stuckAfterMinutes: null,
+      acknowledgementWithinMinutes: 1440,
+      consoleUrl: "https://edi.example.org",
+      channels: [
+        { type: "email", to: ["night-desk@example.org"], endpoint: "saved-mail" },
+        { type: "webhook", url: "https://hooks.example.org/night", endpoint: "saved-hook" },
+      ],
+    };
+    const save = (value: unknown) =>
+      owner.query(
+        `INSERT INTO api.alert_settings (environment_id, settings) VALUES ($1, $2::jsonb)
+          ON CONFLICT (environment_id) DO UPDATE SET settings = EXCLUDED.settings`,
+        [environment, JSON.stringify(value)],
+      );
+    try {
+      await clear();
+      const now = Date.now() + 3 * 3_600_000;
+      await message(new Date(now - 3_600_000), new Date(now - 60_000));
+      await save(saved);
+      // No restart: the same handler, the file's settings in its options, reads the saved ones.
+      await sweep(new Date(now));
+      const sent = await deliveries();
+      expect(sent.length).toBeGreaterThan(0);
+      expect(new Set(sent.map((job) => job.payload["endpoint"]))).toEqual(
+        new Set(["saved-mail", "saved-hook"]),
+      );
+
+      // Settings this worker cannot use are logged, and the sweep falls back on the file's.
+      await clear();
+      await message(new Date(now - 3_600_000), new Date(now - 30_000));
+      await save({ ...saved, failed: "yes" });
+      await sweep(new Date(now + 60_000));
+      expect(new Set((await deliveries()).map((job) => job.payload["endpoint"]))).toEqual(
+        new Set(["alerts-mail", "alerts-hook"]),
+      );
+      expect(logs).toContainEqual(
+        expect.objectContaining({
+          level: "error",
+          environment: "production",
+          msg: expect.stringMatching(/saved through the api cannot be used/),
+          error: expect.stringMatching(/failed is true or false/),
+        }),
+      );
+    } finally {
+      await owner.query("DELETE FROM api.alert_settings");
+    }
+  });
+
+  it("sends a test alert asked through the api to each saved channel, once (#548)", async () => {
+    await clear();
+    const id = "7e".repeat(32);
+    await owner.query("INSERT INTO api.alert_tests (id, environment_id) VALUES ($1, $2)", [
+      id,
+      environment,
+    ]);
+    const now = new Date(Date.now() + 6 * 3_600_000);
+    // While the file's settings are used, the request waits: the api counted the saved channels.
+    await sweep(now);
+    expect(
+      (await owner.query("SELECT taken_at FROM api.alert_tests WHERE id = $1", [id])).rows[0]
+        .taken_at,
+    ).toBeNull();
+    // Saved through the api: the next sweep takes it.
+    await owner.query(
+      "INSERT INTO api.alert_settings (environment_id, settings) VALUES ($1, $2::jsonb)",
+      [
+        environment,
+        JSON.stringify({ ...example.environments.production, consoleUrl: example.consoleUrl }),
+      ],
+    );
+    try {
+      await sweep(new Date(now.getTime() + 60_000));
+    } finally {
+      await owner.query("DELETE FROM api.alert_settings");
+    }
+    const channels = settings.get("production")?.channels ?? [];
+    const tests = (await deliveries()).filter((job) =>
+      channels.some((channel) => job.messageId === alertDeliveryId(id, channel)),
+    );
+    // Through the connectors like any alert: one job per channel, to its endpoint.
+    expect(tests.map((job) => job.payload["endpoint"]).sort()).toEqual([
+      "alerts-hook",
+      "alerts-mail",
+    ]);
+    const email = tests.find((job) => job.payload["endpoint"] === "alerts-mail");
+    const text = new TextDecoder().decode(
+      await archive.get(email?.payload["archiveSha256"] as string),
+    );
+    expect(text).toMatch(/Production: a test alert\./);
+    expect(text).toMatch(/Nothing needs a person/);
+    const hook = tests.find((job) => job.payload["endpoint"] === "alerts-hook");
+    const event = JSON.parse(
+      new TextDecoder().decode(await archive.get(hook?.payload["archiveSha256"] as string)),
+    );
+    expect(event).toMatchObject({
+      type: "libredi.alert",
+      id,
+      kind: "test",
+      environment: "production",
+    });
+    expect(logs).toContainEqual(
+      expect.objectContaining({ msg: "test alert sent", alertId: id, channels: 2 }),
+    );
+    // Taken once: the next sweep sends it no more.
+    expect(
+      (await owner.query("SELECT taken_at FROM api.alert_tests WHERE id = $1", [id])).rows[0]
+        .taken_at,
+    ).not.toBeNull();
+    await clear();
+    await sweep(new Date(now.getTime() + 120_000));
+    expect(
+      (await deliveries()).filter((job) =>
+        channels.some((channel) => job.messageId === alertDeliveryId(id, channel)),
+      ),
+    ).toEqual([]);
+  });
+
+  it("lets the worker read the saved settings only through api.worker_alert_settings", async () => {
+    await expect(worker.query("SELECT settings FROM api.alert_settings")).rejects.toMatchObject({
+      code: "42501",
+    });
+    await expect(worker.query("SELECT id FROM api.alert_tests")).rejects.toMatchObject({
+      code: "42501",
+    });
+    const { rows } = await worker.query("SELECT api.worker_alert_settings('production') AS s");
+    expect(rows[0].s).toBeNull();
+  });
+
   it("sends nothing for an environment without channels, and the schedules sweep each environment every minute", async () => {
     await clear();
     const handler = createAlertSweep({ settings: new Map(), archive, log: () => {} });
@@ -437,6 +725,131 @@ describe.skipIf(TEST_DATABASE_URL === "")("the alert sweep on PostgreSQL", () =>
     }
   });
 
+  it("waits for the CONTRL of an outbound interchange that asked for one only (#572)", async () => {
+    // Delivered a day and a half ago; the delay of production is a day.
+    const sent = async (asks: boolean, reference: string): Promise<string> => {
+      const id = (
+        await owner.query(
+          "INSERT INTO api.messages (environment_id, direction, partner_id, received_at) VALUES ($1, 'outbound', $2, $3) RETURNING id",
+          [environment, partner, new Date(T0.getTime() - 40 * 3_600_000)],
+        )
+      ).rows[0].id as string;
+      let from = "received";
+      for (const to of ["parsed", "validated", "mapped", "delivered"]) {
+        await owner.query(
+          "SELECT api.try_transition($1, $2, $3, 'worker', NULL, NULL, NULL, NULL)",
+          [id, from, to],
+        );
+        from = to;
+      }
+      await owner.query("UPDATE api.transitions SET at = $2 WHERE message_id = $1", [
+        id,
+        new Date(T0.getTime() - 36 * 3_600_000),
+      ]);
+      const bytes = interchange(reference, asks);
+      const sha256 = await archive.put(bytes);
+      await owner.query(
+        "INSERT INTO api.archive_objects (sha256, size) VALUES (decode($1, 'hex'), $2) ON CONFLICT DO NOTHING",
+        [sha256, bytes.length],
+      );
+      const output = (
+        await owner.query(
+          "INSERT INTO api.outputs (message_id, version, mapping_version_ids) VALUES ($1, 1, '{}') RETURNING id",
+          [id],
+        )
+      ).rows[0].id;
+      await owner.query(
+        "INSERT INTO api.output_files (output_id, sha256, file_name) VALUES ($1, decode($2, 'hex'), $3)",
+        [output, sha256, `${reference}.edi`],
+      );
+      return id;
+    };
+    const asks = await sent(true, "IC000201");
+    const silent = await sent(false, "IC000202");
+    await sweep(T0);
+    // The incidents recorded, one key per channel: `<incident>:<channel>`.
+    const { rows } = await owner.query<{ key: string }>("SELECT key FROM worker.alert_sends");
+    const incidents = new Set(rows.map((row) => row.key.split(":")[0]));
+    const incident = (id: string) =>
+      incidentId("missing-acknowledgement", {
+        id,
+        environment: "production",
+        state: "delivered",
+        since: new Date(T0.getTime() - 36 * 3_600_000),
+      });
+    expect(incidents.has(incident(asks))).toBe(true);
+    expect(incidents.has(incident(silent))).toBe(false);
+  });
+
+  it("never lets alerts it cannot send hide a new incident, and says when a sweep is full (#605)", async () => {
+    // 101 messages failed an hour ago: two sweeps alert each on both channels.
+    const base = Date.now();
+    for (let i = 0; i < 101; i++) {
+      await message(new Date(base - 2 * 3_600_000), new Date(base - 3_600_000));
+    }
+    logs.length = 0;
+    await sweep(new Date(base));
+    expect(logs).toContainEqual(
+      expect.objectContaining({ level: "warn", waiting: expect.any(Number) }),
+    );
+    await sweep(new Date(base + 60_000));
+    // The webhook was down: each of its alerts failed until it was given up. The emails were sent.
+    const production = settings.get("production") as AlertSettings;
+    const hook = channelKey(
+      production.channels.find((channel) => channel.type === "webhook") as Channel,
+    );
+    await owner.query(
+      "UPDATE worker.alert_sends SET status = 'failed', attempts = 6 WHERE key LIKE '%:' || $1",
+      [hook],
+    );
+    // A new failure is alerted on both channels at the next sweep, whatever is behind it.
+    const failedAt = new Date(base + 90_000);
+    const fresh = await message(new Date(base + 80_000), failedAt);
+    await sweep(new Date(base + 120_000));
+    const id = incidentId("failed", {
+      id: fresh,
+      environment: "production",
+      state: "failed",
+      since: failedAt,
+    });
+    const { rows } = await owner.query<{ status: string }>(
+      "SELECT status FROM worker.alert_sends WHERE key LIKE $1 || ':%'",
+      [id],
+    );
+    expect(rows.map((row) => row.status)).toEqual(["sent", "sent"]);
+  });
+
+  it("leaves out of the batch exactly what the store would not claim (#605 review)", async () => {
+    const now = new Date("2030-10-20T10:00:00Z");
+    const ago = (ms: number) => new Date(now.getTime() - ms);
+    const states: [string, AlertRecord | undefined][] = [
+      ["never tried", undefined],
+      ["sent", { status: "sent", attempts: 1, at: ago(3_600_000) }],
+      ["due", { status: "failed", attempts: 1, at: ago(ALERT_RETRY_MS + 1_000) }],
+      ["due at the second", { status: "failed", attempts: 2, at: ago(ALERT_RETRY_MS) }],
+      ["not yet due", { status: "failed", attempts: 1, at: ago(ALERT_RETRY_MS - 1_000) }],
+      ["given up", { status: "failed", attempts: ALERT_ATTEMPTS, at: ago(3_600_000) }],
+    ];
+    const client = await worker.connect();
+    try {
+      for (const [name, record] of states) {
+        const key = `${"c".repeat(64)}:${name}`;
+        await client.query("BEGIN");
+        if (record !== undefined) {
+          await client.query(
+            "INSERT INTO worker.alert_sends (key, status, attempts, at) VALUES ($1, $2, $3, $4)",
+            [key, record.status, record.attempts, record.at],
+          );
+        }
+        const claimed = await new PgAlertStore(client).claim(key, now, ALERT_RETRY_MS);
+        await client.query("ROLLBACK");
+        expect([name, claimableNow(record, now)]).toEqual([name, claimed]);
+      }
+    } finally {
+      client.release();
+    }
+  });
+
   it("gives every alert the delivery id that the connectors' result names", () => {
     const channel = example.environments.production.channels[0] as {
       type: "email";
@@ -444,6 +857,57 @@ describe.skipIf(TEST_DATABASE_URL === "")("the alert sweep on PostgreSQL", () =>
       endpoint: string;
     };
     expect(alertDeliveryId("a".repeat(64), channel)).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-8/);
+  });
+});
+
+describe("a test alert no channel received", () => {
+  it("is logged as not sent, not as sent (#548)", async () => {
+    const logs: Record<string, unknown>[] = [];
+    const saved = {
+      failed: true,
+      stuckAfterMinutes: null,
+      acknowledgementWithinMinutes: null,
+      consoleUrl: "https://edi.example.org",
+      channels: [{ type: "email", to: ["edi-team@example.org"], endpoint: "alerts-mail" }],
+    };
+    // A sweep as the database answers it: saved settings, the lock, one test waiting, no message.
+    const client = {
+      query: async (sql: string) => {
+        if (sql.includes("worker_alert_settings")) return { rows: [{ settings: saved }] };
+        if (sql.includes("pg_try_advisory_xact_lock")) return { rows: [{ locked: true }] };
+        if (sql.includes("worker_take_alert_tests")) {
+          return { rows: [{ id: "5e".repeat(32), requested_at: new Date() }] };
+        }
+        return { rows: [] };
+      },
+    } as unknown as SqlClient;
+    // Every channel fails: the archive cannot keep the email.
+    const archive = {
+      put: async () => {
+        throw new Error("the archive's disk is full");
+      },
+    } as unknown as Archive;
+    const handler = createAlertSweep({ settings: new Map(), archive, log: (e) => logs.push(e) });
+    await handler(
+      {
+        type: "alerts.sweep",
+        version: 1,
+        environment: "production",
+        enqueuedAt: new Date().toISOString(),
+        payload: {},
+      },
+      client,
+    );
+    expect(logs).toContainEqual(
+      expect.objectContaining({
+        level: "error",
+        msg: "a test alert could not be sent to a channel",
+      }),
+    );
+    expect(logs).toContainEqual(
+      expect.objectContaining({ level: "warn", msg: "test alert not sent to any channel" }),
+    );
+    expect(logs.some((entry) => entry["msg"] === "test alert sent")).toBe(false);
   });
 });
 
@@ -463,8 +927,12 @@ describe("the metrics of the in-app alerts", () => {
       enqueuedAt: new Date().toISOString(),
       payload: {},
     };
-    // Without settings the sweep reads nothing: no client is needed.
-    await handler(job, {} as SqlClient);
+    // Without settings, saved through the api (#548) or in the file, the sweep reads only that
+    // nothing was saved.
+    const nothingSaved = {
+      query: async () => ({ rows: [{ settings: null }] }),
+    } as unknown as SqlClient;
+    await handler(job, nothingSaved);
     expect(registry.render()).toMatch(
       /libredi_alert_sweep_timestamp_seconds\{environment="test"\} \d+/,
     );

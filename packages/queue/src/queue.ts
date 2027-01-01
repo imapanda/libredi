@@ -593,7 +593,8 @@ export interface RedriveOptions {
 /**
  * Sends dead letters back to their queue, as new jobs with their attempts counted from 1 again,
  * once the cause is fixed. Each is moved in a transaction: it is either back in the queue or still
- * a dead letter. Returns how many were sent back.
+ * a dead letter. Returns how many were sent back. It reads the dead-letter queue: run it with the
+ * role of the queue's consumer or the owner, not one that only sends to the queue (#558).
  */
 export async function redrive(
   client: SqlClient,

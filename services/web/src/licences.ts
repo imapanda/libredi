@@ -7,7 +7,7 @@
  */
 
 /** The SFTPGo version of the image of the `sftp-gateway` service. */
-export const SFTPGO_VERSION = "v2.7.6";
+export const SFTPGO_VERSION = "v2.8.0";
 /** The Corresponding Source of that version, in SFTPGo's own repository. */
 export const SFTPGO_SOURCE = `https://github.com/drakkan/sftpgo/tree/${SFTPGO_VERSION}`;
 export const SFTPGO_LICENCE = `https://github.com/drakkan/sftpgo/blob/${SFTPGO_VERSION}/LICENSE`;

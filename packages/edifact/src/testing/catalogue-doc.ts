@@ -102,8 +102,8 @@ envelope, which is checked without a registry). \`expected\` and \`found\` are s
  */
 const PIPELINE = `## Refused before the checks
 
-The worker gives these codes to a file it refuses before it checks the file against the registries.
-The message fails at \`received\` and nothing reads its documents.
+The worker gives these codes to a file it refuses before it processes it. The message fails at
+\`received\` and nothing reads its documents.
 
 ### \`SENDER_NOT_PARTNER\`
 
@@ -123,6 +123,26 @@ What to do: If the partner sends under an identifier it was not given, add it to
 scheme, qualifier and value) and replay the message. Otherwise find out where the file came from
 before anything else.
 
+### \`SENDER_AMBIGUOUS\`
+
+**Another partner could own the sender of the interchange too.** Severity: error.
+
+A sender is a partner's when one of the partner's identifiers has its value and the same qualifier,
+or no qualifier (which takes any). One partner only of an environment may own a sender, or a file
+of one could pass for the other's: the api refuses to register two identifiers that one sender
+could carry. When identifiers recorded before it did name a sender for two partners (active or
+not), a file that gives that sender is refused, whichever of the two it came from, as a CONTRL is
+(\`CONTRL_SENDER_AMBIGUOUS\`). It sends no acknowledgement for the file, the audit log records the
+refusal (\`message.sender-refused\`), and neither partner is named.
+
+Message: The sender of interchange 1 of the file (UNB) is one that more than one partner of the
+environment could own: the file is not processed, and gets no acknowledgement. Give each partner
+identifiers of its own, each with its qualifier where two partners share a value.
+
+What to do: In *Partners*, find the partners with an identifier of that value: give each the
+qualifier it sends under, or remove the identifier from the one that does not send it. Then replay
+the message.
+
 ### \`TOO_MANY_MESSAGES\`
 
 **The file holds more messages than the worker processes in one file.** Severity: error.
@@ -140,6 +160,30 @@ send them in several files.
 
 What to do: Ask the partner to send its messages in several files, then tell the partner that this
 one was not processed.
+
+### \`INTERCHANGE_RECEIVED_ALREADY\`
+
+**Some interchanges of the file were received already.** Severity: error.
+
+An interchange is the same when its sender, recipient and control reference (UNB) are, in the
+environment, whatever file it comes in. A valid file whose interchanges were all received already
+is not processed: it is recorded as a \`duplicate\` of the first, and the audit log records it
+(\`message.duplicate-interchange\`). A file is processed whole, so one that repeats some of its
+interchanges among new ones, or holds the same one twice, fails with this code and claims none of
+them. The CONTRL of either rejects the interchanges received already with 26 (duplicate detected),
+and the new ones with the file, so that the partner knows. A file that failed its checks is not
+an original: the partner may send the same interchange again, corrected. One that failed later,
+at its mapping, is: once the flow is fixed, replay it. \`LibrediInterchangesReceivedAgain\` alerts
+on them ([operations](operations.md#interchanges-received-again)).
+
+Message: Some interchanges of the file were received already (interchange 1 was received already,
+in message 0192e4a8-0000-7000-8000-000000000001): a file is processed whole, so it is not
+processed, and its acknowledgement rejects them all, those received already as duplicates. Ask
+the partner to send its new interchanges again, in a file of their own.
+
+What to do: Ask the partner to send the new interchanges of the file again, in a file of their
+own. If the original was replayed or must be processed again, replay the original rather than the
+copy.
 `;
 
 export function catalogueMarkdown(): string {
