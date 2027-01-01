@@ -267,6 +267,16 @@ export const ISSUE_CATALOGUE = {
     hint: "Send a group only with the messages it carries, or leave the group out.",
     example: {},
   },
+  GROUPS_AND_MESSAGES_MIXED: {
+    layer: "envelope",
+    severity: "error",
+    title: "An interchange has messages both in groups and in none",
+    meaning:
+      "An interchange has at least one group (UNG to UNE) and at least one message outside any group. ISO 9735 allows one or the other: UNZ counts the groups when there are some, so no count would show that a message outside them was lost. Reported once per interchange, where the second kind begins.",
+    message: "The interchange has groups, and messages that are in none.",
+    hint: "Put every message in a group, or none.",
+    example: {},
+  },
   UNEXPECTED_SEGMENT: {
     layer: "envelope",
     severity: "error",
@@ -335,6 +345,17 @@ export const ISSUE_CATALOGUE = {
     message: "UNZ closes interchange {found}, but UNB opened interchange {expected}.",
     hint: "Write the interchange control reference of UNB (its fifth element) as the second element of UNZ.",
     example: { expected: "IC000001", found: "IC999999" },
+  },
+  INVALID_DATE_TIME: {
+    layer: "envelope",
+    severity: "warning",
+    title: "The date or the time of preparation is not one",
+    meaning:
+      "The date of preparation in UNB or UNG is not a day of the calendar written YYMMDD (CCYYMMDD in syntax version 4), or the time is not HHMM. Nothing of the messages depends on it, so the file is read.",
+    message:
+      "The {tag} segment has {found} for the {name} of preparation, which is not {expected}.",
+    hint: "Write the date as YYMMDD before syntax version 4 and as CCYYMMDD in it, and the time as HHMM.",
+    example: { tag: "UNB", name: "date", found: "20301015", expected: "YYMMDD" },
   },
   MISSING_MANDATORY_ELEMENT: {
     layer: "element",

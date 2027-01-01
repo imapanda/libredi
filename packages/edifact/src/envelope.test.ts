@@ -51,7 +51,7 @@ describe("a sound interchange", () => {
   });
 
   it("accepts syntax version 4 and several interchanges in one file", () => {
-    const v4 = file("UNB+UNOA:4+A:14+B:14+301015:0830+R4", UNH, BGM, "UNT+3+1", "UNZ+1+R4");
+    const v4 = file("UNB+UNOA:4+A:14+B:14+20301015:0830+R4", UNH, BGM, "UNT+3+1", "UNZ+1+R4");
     expect(codes(v4)).toEqual([]);
     const both = file(UNB, UNH, BGM, "UNT+3+1", "UNZ+1+REF1") + v4;
     const report = validate(bytesOf(both));
@@ -626,7 +626,8 @@ describe("the report, more", () => {
   });
 
   it("names the repetition of an element in which a character is not allowed", () => {
-    const text = `UNA:+.?*'\n${file(UNB.replace(":3", ":4"), UNH, BGM, "FTX+AAI+++OK*b:OK", "UNT+4+1", "UNZ+1+REF1")}`;
+    const v4 = UNB.replace(":3", ":4").replace("301015", "20301015");
+    const text = `UNA:+.?*'\n${file(v4, UNH, BGM, "FTX+AAI+++OK*b:OK", "UNT+4+1", "UNZ+1+REF1")}`;
     const [issue] = validate(bytesOf(text)).issues;
     expect(issue).toMatchObject({
       code: "INVALID_CHARACTER",

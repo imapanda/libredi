@@ -151,6 +151,25 @@ describe("the CONTRL the worker sends back", () => {
     expect(JSON.stringify(first?.reading.acknowledgements[0])).toContain('"29"');
   });
 
+  it("rejects at once an interchange, or a message, whose reference is longer than the syntax allows (#693)", async () => {
+    // 15 characters, where UNB and UNH have room for 14: the tables of the worker do too.
+    const text = new TextDecoder().decode(await read(ASKS));
+    for (const [from, to, code, where] of [
+      [/IC000112/g, "IC0000000000112", "39", { code: "39", segment: "UNB" }],
+      [/(UNH|UNT\+10)\+1(?=[+'])/g, "$1+M00000000000001", "39", { code: null }],
+    ] as const) {
+      const id = await receive(new TextEncoder().encode(text.replace(from, to)));
+      expect(store.transitions.get(id)?.map((t) => `${t.from}>${t.to}`)).toEqual([
+        "received>failed",
+      ]);
+      expect(store.transitions.get(id)?.[0]?.error).toMatchObject({ code: "VALUE_TOO_LONG" });
+      const last = (await contrls()).at(-1);
+      const [answer] = last?.reading.acknowledgements ?? [];
+      expect(answer).toMatchObject({ outcome: "rejected", ...where });
+      expect(JSON.stringify(answer)).toContain(`"${code}"`);
+    }
+  });
+
   it("rejects the whole interchange when one of its messages is wrong, as the file is not processed (#540)", async () => {
     // Two orders; the second has no qualifier in its DTM. The worker takes a file whole or not at
     // all, so the CONTRL must not accept the first order: it would never reach the ERP.

@@ -51,6 +51,7 @@ function interchangeLine(interchange: InterchangeSummary): string {
       : `syntax ${interchange.syntaxIdentifier}:${interchange.syntaxVersion ?? "?"}`,
     interchange.una ? "UNA string" : "no UNA string",
     interchange.acknowledgementRequest ? "acknowledgement requested" : null,
+    interchange.test ? "test interchange" : null,
     interchange.closed ? null : "no UNZ",
   ].filter((fact) => fact !== null);
   return [

@@ -377,10 +377,11 @@ which character it is (syntax 3 keeps a space there).
   ([registry](../../contracts/registry/README.md)). Neither the tokenizer nor the parser enforces
   it: reporting a repetition under syntax 3, or too many repetitions, is validation (#43 to #45).
   The serializer enforces the first half, because it is the service characters that decide it.
-- **The decimal mark** is the one of the UNA string in every version, or the point without one. Version
-  4 also lets a number use the other mark without saying so; such a number is refused
-  (`INVALID_DATA_TYPE`) and not guessed, because `1,500` would be read as one and a half where many
-  senders mean fifteen hundred.
+- **The decimal mark** is the one of the UNA string before version 4. In version 4, and without a UNA
+  string, a number may have a point or a comma. The mark that nobody declared is read unless it
+  could separate thousands: `1,5` is one and a half, and `1,500` is refused (`INVALID_DATA_TYPE`, with
+  a message that says why) rather than guessed, since the syntax forbids separators of thousands and
+  some senders write them.
 - **Service segments.** UNB, UNH, UNT, UNZ, UNG and UNE are the same in versions 3 and 4 as far as
   the engine goes; it reads S001 (identifier and version) from either. The segments that only
   version 4 has (UGH and UGT, UNO and UNP) are ordinary segments to the engine: they are in the
@@ -427,12 +428,20 @@ What is checked without a registry:
   character set of UNB and every value against it, values that are probably not in the set that UNB
   names and release characters that nothing needs (warnings, see [Character sets](#character-sets)),
   a message too large for the memory budget.
-- **The envelopes** (ISO 9735): the mandatory data of UNB, UNZ, UNG, UNE, UNH and UNT; the syntax
-  version (1 to 4, versions 1 and 2 being read as version 3); the number of segments in UNT (UNH and UNT included), of messages in UNE and
-  of messages (or of groups, when there are some) in UNZ; the control references that UNT, UNE and
-  UNZ repeat from UNH, UNG and UNB; a missing UNT, UNE, UNZ or UNB; a segment outside any message.
+- **The envelopes** (ISO 9735): the data of UNB, UNZ, UNG, UNE, UNH and UNT, below; the syntax version
+  (1 to 4, versions 1 and 2 being read as version 3); the number of segments in UNT (UNH and UNT
+  included), of messages in UNE and of messages (or of groups, when there are some) in UNZ; the
+  control references that UNT, UNE and UNZ repeat from UNH, UNG and UNB; a missing UNT, UNE, UNZ or
+  UNB; a segment outside any message; messages outside the groups of an interchange that has some.
   A count is compared as a number (`03` is 3) and one that is not a whole number is
   `INVALID_DATA_TYPE`.
+- **The data of the envelope segments** (`src/service-segments.ts`): what is mandatory (most of UNG is
+  not in version 4), and the length of each value: a control reference of 15 characters, or a sender
+  of 36, is an error (`VALUE_TOO_LONG`), and the CONTRL says it with what fits of the value. So is a
+  value where the segment has no place for it, or a repetition: it would be left out of what is read,
+  which for a name that holds a separator nobody released is its second half. What can be read all the
+  same is a warning: a date that is not one, or that is written as the other version writes it
+  (`INVALID_DATE_TIME`), and a flag that is not a digit.
 - **One cause, one issue**: when the file stops being readable, what is missing after the cut is not
   reported as well, and a composite that is missing is one issue, not one per component. Text taken
   from the file (a reference, a count) is cut after 32 characters and its control characters are
@@ -465,7 +474,7 @@ no registry describes is not checked and gets a `MESSAGE_NOT_CHECKED` warning (w
 - **Data elements** (`MISSING_MANDATORY_ELEMENT`, `INVALID_DATA_TYPE`, `VALUE_TOO_LONG`,
   `VALUE_TOO_SHORT`, `UNEXPECTED_ELEMENT`, `UNEXPECTED_COMPONENT`): for each position of a segment,
   a mandatory element or component that is empty, the type of each value (`n`: digits, with a minus
-  sign and one decimal mark, the one of the UNA string; `a`: letters; `an`: anything), and its
+  sign in front and one [decimal mark](#syntax-version-4); `a`: letters; `an`: anything), and its
   length in characters (digits only for a number; an escaped character counts once; in UNOW a
   character counts once, whatever its bytes). A composite that is empty is one issue, and a
   mandatory component is only needed where its composite is. An error on a simple data element has
@@ -586,7 +595,8 @@ each message (reference, identifier, action), `UNT`, `UNZ`.
   say who sent it or who it is for cannot be answered either (`"no_address"`). It is `rejected`
   all the same, and its `summary` is there to log.
 - It takes the service characters of the interchange answered, and its character set and syntax
-  version unless `characterSet` and `syntaxVersion` say otherwise; the date and time are UTC and
+  version unless `characterSet` and `syntaxVersion` say otherwise, and is marked as a test when the
+  interchange is one (`test`); the date and time are UTC and
   come from `now`; one line feed follows each segment, as in the corpus (`lineBreak`). Values taken
   from the interchange answered are copied as they came, with `?` for a character that the set of
   the CONTRL cannot hold. The `reference` of the CONTRL and `now` are checked: a reference that the

@@ -67,6 +67,11 @@ export interface ContrlOptions {
   readonly characterSet?: CharacterSet;
   /** Syntax version of the CONTRL. Default: that of the interchange answered, 3 if unknown. */
   readonly syntaxVersion?: "3" | "4";
+  /**
+   * Mark the CONTRL as a test (UNB 0035 is 1). Default: when the interchange answered is one, so
+   * that a partner never takes the answer to a test for a real one.
+   */
+  readonly test?: boolean;
   /** Answer an interchange whose UNB does not ask for an acknowledgement. Default false. */
   readonly always?: boolean;
   /** CR and LF after the UNA string and every segment. Default one LF, as in the corpus. */
@@ -216,7 +221,11 @@ function messageSegments(
   echo: (value: string) => string,
   refused: string | null = null,
 ): SegmentData[] {
-  const head: ElementData[] = [echo(summary.reference), summary.identifier.slice(0, 4).map(echo)];
+  const identifier = summary.identifier.slice(0, MOST_OF_IDENTIFIER.length);
+  const head: ElementData[] = [
+    echo(cut(summary.reference, MAX_REFERENCE)),
+    identifier.map((part, i) => echo(cut(part, MOST_OF_IDENTIFIER[i]))),
+  ];
   const bad = summary.errorCount > 0 ? summary.firstError : null;
   if (bad === null) {
     return [
@@ -243,6 +252,17 @@ function messageSegments(
   ];
 }
 
+const MAX_REFERENCE = 14;
+/** The most characters of the components of S002 and S003, and of the first four of S009. */
+const MOST_OF_PARTY = [35, 4, 35, 35];
+const MOST_OF_IDENTIFIER = [6, 3, 3, 3];
+
+/**
+ * What fits of a value of the interchange answered. One that is longer is an error, which the CONTRL
+ * tells; the CONTRL itself must not have it.
+ */
+const cut = (text: string, most = MAX_REFERENCE): string => [...text].slice(0, most).join("");
+
 const two = (n: number): string => String(n).padStart(2, "0");
 
 function dateAndTime(now: Date, version: "3" | "4"): [string, string] {
@@ -250,8 +270,6 @@ function dateAndTime(now: Date, version: "3" | "4"): [string, string] {
   const date = `${version === "4" ? year : year.slice(2)}${two(now.getUTCMonth() + 1)}${two(now.getUTCDate())}`;
   return [date, `${two(now.getUTCHours())}${two(now.getUTCMinutes())}`];
 }
-
-const MAX_REFERENCE = 14;
 
 /** The options are the caller's: a reference that cannot be written, or a date that is not one, is refused. */
 function checkOptions(
@@ -302,14 +320,15 @@ export function contrlData(
   const [date, time] = dateAndTime(options.now ?? new Date(), version);
   const outcome = options.rejected === true ? "rejected" : outcomeOf(summary);
   const echo = echoer(set, summary.separators);
-  const party = (parts: readonly string[]): string[] => parts.map(echo);
+  const party = (parts: readonly string[]): string[] =>
+    parts.slice(0, MOST_OF_PARTY.length).map((part, i) => echo(cut(part, MOST_OF_PARTY[i])));
 
   // The interchange: accepted, or rejected with the first thing that was wrong with it, if anything
   // was (a file not taken for a fault of another interchange, or of a message, rejects it as is).
   const uci: SegmentData = {
     tag: "UCI",
     elements: [
-      echo(summary.reference as string),
+      echo(cut(summary.reference as string, MAX_REFERENCE)),
       party(sender),
       party(recipient),
       ...(outcome !== "rejected"
@@ -347,6 +366,7 @@ export function contrlData(
           party(sender),
           [date, time],
           options.reference,
+          ...((options.test ?? summary.test) ? [[], "", "", "", "", "1"] : []),
         ],
       },
       ...body,

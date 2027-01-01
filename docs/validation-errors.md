@@ -293,6 +293,18 @@ Message: The group holds no message.
 
 What to do: Send a group only with the messages it carries, or leave the group out.
 
+#### `GROUPS_AND_MESSAGES_MIXED`
+
+**An interchange has messages both in groups and in none.** Severity: error.
+
+An interchange has at least one group (UNG to UNE) and at least one message outside any group. ISO
+9735 allows one or the other: UNZ counts the groups when there are some, so no count would show
+that a message outside them was lost. Reported once per interchange, where the second kind begins.
+
+Message: The interchange has groups, and messages that are in none.
+
+What to do: Put every message in a group, or none.
+
 #### `UNEXPECTED_SEGMENT`
 
 **A segment is where no segment can be.** Severity: error.
@@ -369,6 +381,19 @@ Message: UNZ closes interchange IC999999, but UNB opened interchange IC000001.
 
 What to do: Write the interchange control reference of UNB (its fifth element) as the second
 element of UNZ.
+
+#### `INVALID_DATE_TIME`
+
+**The date or the time of preparation is not one.** Severity: warning.
+
+The date of preparation in UNB or UNG is not a day of the calendar written YYMMDD (CCYYMMDD in
+syntax version 4), or the time is not HHMM. Nothing of the messages depends on it, so the file is
+read.
+
+Message: The UNB segment has 20301015 for the date of preparation, which is not YYMMDD.
+
+What to do: Write the date as YYMMDD before syntax version 4 and as CCYYMMDD in it, and the time
+as HHMM.
 
 ### Message structure
 

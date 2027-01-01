@@ -80,6 +80,10 @@ export const VALIDATION_GUIDE_FR: Record<IssueCode, Guide> = {
     title: "Un groupe ne contient aucun message",
     hint: "N’envoyer un groupe qu’avec les messages qu’il transporte, ou ne pas utiliser de groupe.",
   },
+  GROUPS_AND_MESSAGES_MIXED: {
+    title: "Un échange a des messages dans des groupes et d’autres hors de tout groupe",
+    hint: "Mettre tous les messages dans des groupes, ou aucun.",
+  },
   UNEXPECTED_SEGMENT: {
     title: "Un segment se trouve là où aucun segment ne peut être",
     hint: "Les segments autres que ceux de l’enveloppe se placent entre un UNH et son UNT. Déplacer le segment dans son message, ou le retirer.",
@@ -107,6 +111,10 @@ export const VALIDATION_GUIDE_FR: Record<IssueCode, Guide> = {
   UNZ_REFERENCE_MISMATCH: {
     title: "UNZ ferme un autre échange que celui ouvert par UNB",
     hint: "Écrire la référence de contrôle de l’échange de UNB (son cinquième élément) comme deuxième élément de UNZ.",
+  },
+  INVALID_DATE_TIME: {
+    title: "La date ou l’heure de préparation n’en est pas une",
+    hint: "Écrire la date sous la forme AAMMJJ avant la version 4 de la syntaxe et SSAAMMJJ dans celle-ci, et l’heure sous la forme HHMM.",
   },
   MISSING_MANDATORY_ELEMENT: {
     title: "Un élément ou un composant obligatoire est vide",

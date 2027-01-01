@@ -54,6 +54,11 @@ export interface InterchangeSummary {
   readonly una: boolean;
   /** UNB asks for an acknowledgement: its element 0031 is 1. */
   readonly acknowledgementRequest: boolean;
+  /**
+   * UNB says that the interchange is a test, of whatever kind: its element 0035 is there and is not
+   * 0. Its messages are not to be processed as real ones.
+   */
+  readonly test: boolean;
   readonly start: number;
   readonly end: number;
   /** The interchange was read to its UNZ. False for one that is cut off or has no UNZ. */
@@ -156,8 +161,10 @@ export class Summaries {
   note(draft: IssueDraft): void {
     const note = this.#noteOf(draft);
     // A missing UNT is found when the segment after the message arrives, and a missing UNE, UNZ
-    // or UNB when the interchange is over: they say whom they are about.
-    const about = this.#about(draft);
+    // or UNB when the interchange is over: they say whom they are about. That messages and groups
+    // are mixed is found at a message that has no fault of its own.
+    const about =
+      draft.code === "GROUPS_AND_MESSAGES_MIXED" ? this.#interchange : this.#about(draft);
     this.#count(about ?? this.#target, note);
   }
 
@@ -214,6 +221,7 @@ export class Summaries {
       separators,
       una,
       acknowledgementRequest: false,
+      test: false,
       start,
       end,
       closed: false,
@@ -244,7 +252,8 @@ export class Summaries {
       characterSet: interchange.characterSet,
       separators: interchange.separators,
       una: interchange.una !== null,
-      acknowledgementRequest: unb?.text(9) === "1",
+      acknowledgementRequest: unb?.excerpt(9, 1, MAX_KEPT_TEXT) === "1",
+      test: !["", "0"].includes(unb?.excerpt(11, 1, MAX_KEPT_TEXT) ?? ""),
       start: interchange.una?.start ?? item.start,
       end: item.end,
       closed: false,

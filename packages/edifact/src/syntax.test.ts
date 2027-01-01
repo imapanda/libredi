@@ -26,9 +26,10 @@ function file(
   options: { una?: string; syntax?: string; text?: string; after?: string; sender?: string } = {},
 ): string {
   const { una = "", syntax = "UNOA:3", text = "TEXT", after = "", sender = "S:14" } = options;
+  const date = /^\w+:4/.test(syntax) ? "20300101" : "300101";
   return [
     una,
-    `UNB+${syntax}+${sender}+R:14+300101:0830+REF1'`,
+    `UNB+${syntax}+${sender}+R:14+${date}:0830+REF1'`,
     "UNH+1+ORDERS:D:96A:UN'",
     "BGM+220+PO1+9'",
     `FTX+AAI+++${text}'`,
