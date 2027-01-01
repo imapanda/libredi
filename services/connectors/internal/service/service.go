@@ -325,7 +325,7 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 			checker := &certcheck.Checker{Targets: targets, Alerts: certcheck.LogAlerts{Log: log}, Environment: env,
 				ConsoleURL: console, Leases: leaser, Owner: owner, Log: log}
 			if s.metrics != nil {
-				checker.Expiry, checker.Untrusted = s.metrics.certDays, s.metrics.untrusted
+				checker.Expiry, checker.DaysLeft, checker.Untrusted = s.metrics.certExpiry, s.metrics.certDays, s.metrics.untrusted
 			}
 			s.checker = checker
 			s.pollers = append(s.pollers, func(ctx context.Context) { checker.Run(ctx, interval) })

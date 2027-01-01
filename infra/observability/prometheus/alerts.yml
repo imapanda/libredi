@@ -346,21 +346,19 @@ groups:
           description: "An upload whose hook call failed waits in their in folder. The connectors' log says why: a user without a folder on the gateway (SFTPGO_NO_IN_FOLDER), or the sweeper's account, its key or the connectors' address refused (SFTPGO_)."
           runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredisftpgatewayusersnotswept"
 
-      # The days left are checked every 12 hours by one replica at a time: the max is the latest.
+      # One replica at a time checks the certificates, every 12 hours. The time of the expiry, not the
+      # days left: a figure read long ago, by a replica that checks no more or from a server that no
+      # longer answers, is still right. After a renewal, the max is the new certificate.
       - alert: LibrediCertificateExpiring
-        expr: max by (endpoint, environment) (libredi_connector_certificate_days_left) < 10
+        expr: max by (endpoint, environment) (libredi_connector_certificate_expiry_timestamp_seconds) - time() < 10 * 86400
         for: 1h
         labels:
           severity: warning
         annotations:
           runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredicertificateexpiring"
-          summary: "The certificate of endpoint {{ $labels.endpoint }} ({{ $labels.environment }}) expires in {{ $value }} days"
+          summary: "The certificate of endpoint {{ $labels.endpoint }} ({{ $labels.environment }}) {{ if lt $value 0.0 }}has expired{{ else }}expires in {{ $value | humanizeDuration }}{{ end }}"
           description: "Once expired, every transfer with it is refused. Most renew by themselves well before: this one did not. Tell the partner."
 
-
-  # Storage and backups, from the files that scripts/check-storage.sh, backup.sh and
-  # verify-backup.sh write for the textfile collector of node_exporter (--metrics), scraped by the
-  # job libredi-host of prometheus.yml. See docs/backup.md#alerts.
   # The in-app alerts of @libredi/alerts, which the worker sweeps and the connectors send: when they
   # stop, these reach the operator through Alertmanager instead (docs/monitoring.md).
   - name: libredi-in-app-alerts
@@ -454,6 +452,9 @@ groups:
           summary: "Prometheus and Alertmanager of Libredi work"
           description: "This alert always fires. When its heartbeat stops, the machine, Docker, Prometheus or Alertmanager is down (docs/monitoring.md)."
 
+  # Storage and backups, from the files that scripts/check-storage.sh, backup.sh and
+  # verify-backup.sh write for the textfile collector of node_exporter (--metrics), scraped by the
+  # job libredi-host of prometheus.yml. See docs/backup.md#alerts.
   - name: libredi-storage-and-backups
     rules:
       - alert: LibrediStorageFilling

@@ -151,7 +151,8 @@ write_metrics() {
 # LibrediProbeFailing tells of a probe that failed: its message waits for nobody. The alerts of the
 # probes that failed are acknowledged, those of the runs before included (a message can fail once its
 # probe has given up on it), or LibrediMessagesFailed would stay on in the environment of the probe
-# once the chain is well again (#668). One incident by line, known by the name of its file.
+# once the chain is well again (#668). One incident by line, known by the name of its
+# file; and only those of the partner of the probe, whom its message names.
 acknowledge() {
   if ! curl --silent --show-error --fail --max-time 30 --config "$work/auth" --output "$work/alerts" \
     "$api/environments/$environment/alerts?limit=500"; then
@@ -161,8 +162,12 @@ acknowledge() {
   # shellcheck disable=SC1003 # a new line, in the replacement of sed
   tr -d '\n' <"$work/alerts" | sed 's/"incident"/\
 &/g' | grep '"kind": *"failed"' | grep '"fileName": *"probe-[0-9]\{10\}\.edi"' |
-    grep '"acknowledged": *null' | sed -n 's/^"incident": *"\([0-9a-f]\{64\}\)".*/\1/p' >"$work/incidents" || true
-  while read -r incident; do
+    grep '"acknowledged": *null' |
+    sed -n 's/^"incident": *"\([0-9a-f]\{64\}\)".*"messageId": *"\([0-9a-f-]*\)".*/\1 \2/p' \
+      >"$work/incidents" || true
+  while read -r incident message; do
+    curl --silent --fail --max-time 30 --config "$work/auth" --output "$work/probed" \
+      "$api/messages/$message" </dev/null && [ "$(field partnerId "$work/probed")" = "$partner" ] || continue
     curl --silent --show-error --fail --max-time 30 --config "$work/auth" --output /dev/null \
       --header "Content-Type: application/json" --data '{"note":"scripts/probe.sh"}' \
       "$api/environments/$environment/alerts/$incident/acknowledge" </dev/null ||

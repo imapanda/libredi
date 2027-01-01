@@ -13,8 +13,8 @@ and what to do when a token, a credential or a key leaks:
 > message by email or webhook ([alerts](#alerts)). Backups are encrypted, signed and checked, and a
 > restore drill runs every night in CI ([backups](#backups-and-restore)); `check-storage.sh` and
 > `check-postgres.sh` watch the disk, PostgreSQL and the queues. Retention runs every hour (#496),
-> and Alertmanager with a dead man's switch is an optional overlay (#498). In review: the upgrade
-> drill (#449).
+> and Alertmanager with a dead man's switch is an optional overlay (#498). The upgrade from the
+> previous release is drilled every week ([upgrades](upgrades.md#the-upgrade-drill)).
 
 ## Every day
 
@@ -406,7 +406,10 @@ The file:
   the channel) and the secret that signs the webhook ([connectors](connectors.md#endpoints)). Only
   the connectors reach the Internet.
 - `null` turns an alert off (`"stuckAfterMinutes": null`); a missing setting takes its default
-  (failed: true, stuck after 60 minutes, no acknowledgement alert). The worker refuses to start on
+  (failed: true, stuck after 60 minutes, no acknowledgement alert). `"failed": false`, saved in the
+  console or through the API, also silences the Prometheus alert
+  [LibrediMessagesFailed](runbook.md#libredimessagesfailed) in that environment: nobody is told of
+  a failed message any more. The worker refuses to start on
   a file it cannot use, and says every problem at once. The API refuses settings the same way
   (400, every problem); a saved row the worker cannot use (edited by hand) is logged at each sweep
   (`the alert settings saved through the api cannot be used`), and the file's entry is used.
@@ -453,7 +456,7 @@ once, and sends an alert of kind `test` through the connectors, like any alert.
   nobody is waiting for.
 
 The certificate and host key alerts of the connectors (#329) are in their logs and their
-gauge `libredi_connector_certificate_days_left` ([below](#a-certificate-or-a-host-key)), not in
+gauge `libredi_connector_certificate_expiry_timestamp_seconds` ([below](#a-certificate-or-a-host-key)), not in
 these emails yet.
 
 ## A queue that does not drain
@@ -925,7 +928,8 @@ earlier version again ([rolling back](upgrades.md#rolling-back)).
 On `main` (#329): the connectors check the certificate of every TLS endpoint (FTPS, SMTPS, IMAPS,
 HTTPS webhooks) and the host key of every SFTP server, every 12 hours. They alert 30, 7 and 1 days
 before expiry, on expiry, on an untrusted certificate and on a host key that is not the pinned one;
-the gauge `libredi_connector_certificate_days_left{endpoint,environment}` shows the days left.
+the gauge `libredi_connector_certificate_expiry_timestamp_seconds{endpoint,environment}` gives the time
+of the expiry, and the alert `LibrediCertificateExpiring` tells of it 10 days before.
 
 - **A partner's certificate expires**: ask the partner for the new one, and its date of change.
   Nothing to change on our side for a certificate signed by a trusted authority.

@@ -29,6 +29,8 @@ mkdirSync(bin);
 const metrics = join(folder, "metrics");
 mkdirSync(metrics);
 const ID = "0190f4a0-0000-7000-8000-000000000001";
+/** A message of another partner, whose file has the name of a probe. */
+const OTHER = "0190f4a0-0000-7000-8000-000000000002";
 const TOKEN = "libredi_0123456789abcdef_secret";
 
 // Records its arguments, its file of options and the file it sends; answers from STUB_INTAKE and
@@ -58,11 +60,12 @@ fi
 case "$last" in
   */alerts\\?limit=500) printf '%s' "\${STUB_ALERTS:-}" >"$out"; exit "\${STUB_LIST:-0}" ;;
   */acknowledge) exit "\${STUB_ACKNOWLEDGE:-0}" ;;
+  */messages/${OTHER}) printf '{"id":"${OTHER}","partnerId":"8","state":"failed"}' >"$out"; exit 0 ;;
 esac
 n=$(wc -l <"$CALLS")
 state=$(echo "$STUB_STATES" | tr ' ' '\\n' | sed -n "$((n - 1))p")
 [ -n "$state" ] || state=$(echo "$STUB_STATES" | tr ' ' '\\n' | tail -n 1)
-printf '{"id":"${ID}","state":"%s","error":{"code":"%s"}}' "$state" "\${STUB_CODE:-}" >"$out"
+printf '{"id":"${ID}","partnerId":"7","state":"%s","error":{"code":"%s"}}' "$state" "\${STUB_CODE:-}" >"$out"
 `,
 );
 chmodSync(join(bin, "curl"), 0o755);
@@ -179,6 +182,7 @@ describe("scripts/probe.sh", () => {
         item("d", "probe-1234567892.edi", { kind: "stuck", state: "mapped" }),
         // One that failed after its probe had given up on it.
         item("e", "probe-1234567893.edi"),
+        item("f", "probe-1234567894.edi", { messageId: OTHER }),
       ],
       truncated: false,
     });

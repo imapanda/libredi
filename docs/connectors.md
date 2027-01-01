@@ -499,8 +499,9 @@ subject (`endpointId`, `notAfter`, `daysLeft`, `hostKeyFingerprint`, a `link` to
 endpoint in the console) and the kinds
 `certificate-expiring`, `certificate-expired`, `certificate-untrusted` and
 `host-key-changed`; they are written as error log lines until
-the alerts of the platform take endpoint incidents. `libredi_connector_certificate_days_left`
-gives the days left per endpoint and environment.
+the alerts of the platform take endpoint incidents.
+`libredi_connector_certificate_expiry_timestamp_seconds` gives the time of the expiry per endpoint and
+environment, `libredi_connector_certificate_days_left` the days that were left at the last check.
 
 A transfer refused for the host key or the certificate (a poll, a delivery) does not wait for
 the next check: the service checks that endpoint at once, at most once a minute, and alerts.
@@ -612,7 +613,8 @@ The connectors follow the conventions of the TypeScript services (`docs/observab
 | `libredi_connector_files_too_large_total` | counter | `endpoint`, `environment` (alert `LibrediFilesSetAside`) |
 | `libredi_connector_files_quarantined_total` | counter | `endpoint`, `environment`, `code` (`FAILED`, `REFUSED`, `TOO_LARGE`, `MAIL`; alert `LibrediFilesSetAside`) |
 | `libredi_connector_mails_refused_total` | counter | `endpoint`, `environment`, `code` (`SENDER_NOT_ALLOWED`, `SENDER_NOT_AUTHENTICATED`; alert `LibrediMailsRefused` on the second) |
-| `libredi_connector_certificate_days_left` | gauge | `endpoint`, `environment` |
+| `libredi_connector_certificate_expiry_timestamp_seconds` | gauge | `endpoint`, `environment`: when the certificate expires, as the last check that reached the server read (alert `LibrediCertificateExpiring`) |
+| `libredi_connector_certificate_days_left` | gauge | `endpoint`, `environment`: the days that were left at that check |
 | `libredi_connector_endpoint_untrusted` | gauge | `endpoint`, `environment` (1 while its host key or certificate is refused) |
 | `libredi_connector_endpoint_disabled` | gauge | `endpoint`, `environment`: 1 for an endpoint left off at start, or whose polling stopped (alert `LibrediEndpointDisabled`) |
 | `libredi_connector_intake_refusals_total` | counter | `endpoint`, `environment`: files left at their source, at each poll, because the api refused the connectors rather than the file (alert `LibrediIntakeRefused`) |

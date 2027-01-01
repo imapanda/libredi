@@ -26,7 +26,7 @@ type serviceMetrics struct {
 	pollErrors, lastPoll, lastCleanPoll, interval *obs.Metric
 	tooLarge, quarantined, refused, disabled      *obs.Metric
 	intakeRefusals                                *obs.Metric
-	certDays, untrusted                           *obs.Metric
+	certExpiry, certDays, untrusted               *obs.Metric
 
 	// Of the sweeper of the SFTP gateway.
 	swept, sweepErrors, lastSweep, lastCleanSweep, sweepInterval, filesLeft, unswept *obs.Metric
@@ -56,7 +56,8 @@ func newServiceMetrics(r *obs.Registry, endpoints int) *serviceMetrics {
 		refused:        byEndpoint(r.Counter("libredi_connector_mails_refused_total", "Mails of a mailbox refused for their sender, by the code of the refusal", "endpoint", "environment", "code")),
 		disabled:       byEndpoint(r.Gauge("libredi_connector_endpoint_disabled", "1 for an endpoint left off: its configuration cannot be used, or its polling stopped on an error that only a person can fix", "endpoint", "environment")),
 		intakeRefusals: byEndpoint(r.Counter("libredi_connector_intake_refusals_total", "Files of an endpoint left at their source because the api refused the connectors rather than the file: their token, or what the configuration says", "endpoint", "environment")),
-		certDays:       byEndpoint(r.Gauge("libredi_connector_certificate_days_left", "Days before the TLS certificate of an endpoint expires", "endpoint", "environment")),
+		certExpiry:     byEndpoint(r.Gauge("libredi_connector_certificate_expiry_timestamp_seconds", "When the TLS certificate of an endpoint expires, as the last check that reached it read", "endpoint", "environment")),
+		certDays:       byEndpoint(r.Gauge("libredi_connector_certificate_days_left", "Days that were left, at the last check, before the TLS certificate of an endpoint expires", "endpoint", "environment")),
 		untrusted:      byEndpoint(r.Gauge("libredi_connector_endpoint_untrusted", "1 while the host key or the certificate of an endpoint is refused", "endpoint", "environment")),
 
 		swept:          r.Counter("libredi_sftp_gateway_swept_total", "Files a failed hook call left in an in folder of the SFTP gateway, by what the sweeper did: recorded, rejected (set aside for good) or failed (tried again)", "outcome"),

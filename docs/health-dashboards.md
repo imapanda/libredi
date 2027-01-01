@@ -55,9 +55,10 @@ From `@libredi/service-kit`, for every service, with the names of its documentat
 
 The worker counts its jobs on the same `libredi_jobs_total`, `libredi_job_wait_seconds` and
 `libredi_job_duration_seconds`, and reads `libredi_queue_depth` and
-`libredi_queue_oldest_message_age_seconds` every 30 seconds, for its queues `messages` and
-`worker_events`; the connectors, in Go, for theirs. A job dead-lettered before its handler ran
-(unreadable, or read too often) is counted with `type="unknown"`.
+`libredi_queue_oldest_message_age_seconds` every 30 seconds, for its queues `messages`,
+`worker_events`, `worker_schedules` and `worker_retention`; the connectors, in Go, for theirs. A
+job dead-lettered before its handler ran (unreadable, or read too often) is counted with
+`type="unknown"`.
 
 From the api, counted in the database every minute while `METRICS_PORT` is set
 (`services/api/src/metrics.ts`). Every replica of the api tells the same figures: take their `max`
@@ -73,11 +74,12 @@ by environment, never their `sum`.
 | `libredi_message_figures_timestamp_seconds` | | Alert when the api stops counting, or never counted since its start |
 | `libredi_api_token_next_expiry_timestamp_seconds` | | When the next API token expires, or expired in the last 7 days, among those not revoked and made for more than 30 days; 0 when none does. Alert 14 days before |
 
-These are the conditions of the in-app alerts of `@libredi/alerts` (failed, stuck, not
+These are close to the conditions of the in-app alerts of `@libredi/alerts` (failed, stuck, not
 acknowledged), told to Prometheus as well: they reach the operator through Alertmanager when the
-worker or the connectors, which send the in-app alerts, are down. One difference remains: the figures
-of acknowledgements also count the interchanges that asked for no CONTRL (#653). Without
-`METRICS_PORT` on the api, none of them is counted, and the alerts that read them stay silent.
+worker or the connectors, which send the in-app alerts, are down. One differs: the acknowledgements
+awaited also count the interchanges that did not ask for one, which the in-app alert leaves out
+(#653). Without `METRICS_PORT` on the api, none of them is counted, and the alerts that read them
+stay silent.
 
 From the connectors, by `endpoint` and `environment` (a name may be used in both); the whole list is
 in [connectors](connectors.md#observability):
@@ -89,7 +91,7 @@ in [connectors](connectors.md#observability):
 | `libredi_connector_delivery_errors_total`, `libredi_connector_files_delivered_total` | `endpoint`, `environment` | A destination that takes nothing |
 | `libredi_connector_files_quarantined_total`, `libredi_connector_files_too_large_total`, `libredi_sftp_gateway_swept_total` | `endpoint`, `environment`, `code`; `outcome` | Files set aside |
 | `libredi_connector_mails_refused_total` | `endpoint`, `environment`, `code` | Mails in the name of a partner that are not authenticated |
-| `libredi_connector_endpoint_disabled`, `libredi_connector_endpoint_untrusted`, `libredi_connector_certificate_days_left` | `endpoint`, `environment` | An endpoint that is off, refused, or whose certificate expires soon |
+| `libredi_connector_endpoint_disabled`, `libredi_connector_endpoint_untrusted`, `libredi_connector_certificate_expiry_timestamp_seconds` | `endpoint`, `environment` | An endpoint that is off, refused, or whose certificate expires soon |
 | `libredi_connector_intake_refusals_total` | `endpoint`, `environment` | The api refuses the connectors, not their files |
 
 From the worker, about the in-app alerts it sends (#457):
@@ -147,5 +149,5 @@ fails the test until it moves to the tables of live metrics.
 [runbook](runbook.md) (`runbook_url`).
 
 Not checked yet: the import into a real Grafana, and the alerts of the services against real
-series. The stack has no
-Prometheus or Grafana add-on; running them is a choice of the deployment.
+series. Prometheus and Alertmanager are an optional overlay, `compose.monitoring.yaml`
+([monitoring](monitoring.md)); Grafana is a choice of the deployment.

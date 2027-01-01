@@ -62,8 +62,9 @@ needs someone now, even at night; `warning` the same day.
 
 - **Means**: more than 10 % of the jobs of a queue, and several of them, are retried or
   dead-lettered, for 15 minutes.
-- **Confirm**: `docker compose logs --since 30m worker | grep '"job"'` (or `connectors`): the
-  error code of each failure, with its message id.
+- **Confirm**: `docker compose logs --since 30m worker | grep '"job"'`, or
+  `docker compose logs --since 30m connectors | grep '"jobId"'`: the error code of each failure,
+  with its message id.
 - **Do**: a partner server or the ERP down (the retries will pass once it is back: check it); a
   configuration error (an endpoint, a flow); a bug (the same error on every job: report it with
   the code and the message id).
@@ -204,7 +205,7 @@ names the endpoint and its environment, as `connectors.json` does.
 
 - **Means**: the TLS certificate of an endpoint expires within 10 days. Most renew by themselves
   well before: this one did not. Once expired, every transfer with it is refused.
-- **Confirm**: `libredi_connector_certificate_days_left`, or `openssl s_client -connect <host>:<port>
+- **Confirm**: `libredi_connector_certificate_expiry_timestamp_seconds`, or `openssl s_client -connect <host>:<port>
   </dev/null | openssl x509 -noout -enddate`.
 - **Do**: tell the partner, with the date; renew yours when the server is your own
   ([a certificate or a host key](operations.md#a-certificate-or-a-host-key)).
@@ -320,8 +321,8 @@ names the endpoint and its environment, as `connectors.json` does.
   translator, connectors, delivery) for 30 minutes, while the probe runs: messages are received
   but not processed or not delivered, even if every service answers.
 - **Confirm**: the mail of its cron job, or `scripts/probe.sh --partner <id>` by hand: it says
-  where the message stopped (its state, the code of its error) and its id; the console shows its
-  history. Each run acknowledges the alerts of the probes that failed, so that
+  where the message stopped (its state) and its id; the console shows its history, with the code
+  of its error. Each run acknowledges the alerts of the probes that failed, so that
   [LibrediMessagesFailed](#libredimessagesfailed) does not stay on after them.
 - **Do**: as the step says: [LibrediServiceDown](#librediservicedown) or
   [LibrediQueueStuck](#librediqueuestuck) for a step that does not move; a `failed` probe with a
