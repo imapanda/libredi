@@ -115,15 +115,21 @@ needs someone now, even at night; `warning` the same day.
 
 ### LibrediSftpGatewayUsersNotSwept
 
-- **Means**: for an hour, SFTPGo has refused the connectors' sweeper as one of the users of
-  `sftpGateway`, or has banned the connectors' address. Uploads still go through the hook; one whose
-  hook call fails waits in the user's `in/`.
-- **Confirm**: `docker compose logs connectors | grep SFTPGO_`: `SFTPGO_USER_REFUSED` names the user,
-  `SFTPGO_KEY_REFUSED` is the API key, `SFTPGO_ADDRESS_BANNED` a ban.
-- **Do**: create the user, give it `allow_api_key_auth`, or remove it from `connectors.json`
-  ([files left in in](sftp-gateway.md#files-left-in-in)); make a new API key. After a ban,
+- **Means**: for an hour, the connectors' sweeper has not been able to look at the files of one or
+  more users of `sftpGateway`. Uploads still go through the hook; one whose hook call fails waits in
+  the user's `in/`.
+- **Confirm**: `docker compose logs connectors | grep SFTPGO_`, which also names the user:
+  - `SFTPGO_NO_IN_FOLDER`: the gateway has no `in/` of this user: it is not created yet, or its home
+    folder is elsewhere;
+  - `SFTPGO_ACCOUNT_REFUSED`, `SFTPGO_KEY_REFUSED`: the sweeper's account or its API key, so every user;
+  - `SFTPGO_USER_REFUSED`: without an account, SFTPGo does not let the sweeper act as this user;
+  - `SFTPGO_ADDRESS_BANNED`: the defender has banned the connectors; `SFTPGO_FULL`: the gateway is at
+    its cap of connections, so every user.
+- **Do**: create the user (`scripts/sftp-gateway.sh user <name> --key <file>`), or remove it from
+  `connectors.json`; make [the account](sftp-gateway.md#the-sweepers-account) and its key again
+  (`scripts/sftp-gateway.sh sweeper`), then restart the connectors. After a ban,
   `docker compose restart sftp-gateway connectors` lifts it.
-- **Resolved when**: SFTPGo lets the sweeper look at every user
+- **Resolved when**: the sweeper looks at every user
   (`libredi_sftp_gateway_unswept_users` back at 0).
 
 ## Messages
