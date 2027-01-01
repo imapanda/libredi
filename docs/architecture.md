@@ -1,8 +1,8 @@
 # Architecture
 
-> Status: **as built on 12 December 2026**, the state of the release candidate v1.0.0-rc.1
-> ([production readiness](production-readiness.md)); what is still in review is in the open pull
-> requests.
+> Status: **as built for the release candidate v1.0.0-rc.1** (12 December 2026,
+> [production readiness](production-readiness.md)); what merged since is in the history of `main`,
+> and what is still in review in the open pull requests.
 > Decisions are recorded in [`docs/adr`](adr/); the decisions taken during the night of
 > 30 November are gathered in [ADR 12](adr/0012-message-flow-between-services.md), which this
 > page does not repeat.
@@ -62,7 +62,7 @@ Business rules live in the worker and in the mappings.
 | `web` | The console: sign-in, dashboard, messages and their detail, partners, endpoints, flows, tokens, the mapping editor. | #265, #295, #298, #307; the detail of a message (#431), replay (#370), audit log (#344), alert settings (#336), the connection test (#357), completion in the mapping editor (#337), differences before promotion (#333) |
 | `mcp` | MCP server for AI assistants, through the `api` with the caller's token. | The local server `libredi-mcp` (#223, #343); the service, with read tools and tools that try things in test, over Streamable HTTP behind an API token (#334, #366, #372), every call in the audit log (#345) |
 | `postgres` | State, configuration, queues (pgmq). | The M3 schema (#237, #318) with login roles per service (#430), the outbox (#251), pgmq, watched (#443) |
-| archive | Raw and rendered files, by SHA-256. | A shared folder, written by the api and the connectors (#310); the `@libredi/archive` package with filesystem and S3 backends (#229), and retention policies with a dry run (#241), which the worker applies every hour (#456) |
+| archive | Raw and rendered files, by SHA-256. | A shared folder, written by the api and the connectors (#310); the `@libredi/archive` package with filesystem and S3 backends (#229), and retention policies with a dry run (#241), which the worker applies every hour (#456, #496) |
 
 ## Communication
 
@@ -195,7 +195,7 @@ sequenceDiagram
    its mappings pass and no field of low confidence is left to review (#295).
 10. **Retention** per environment, with a dry run (#241, in `@libredi/archive`): the worker sweeps
     each environment every hour, reports what is past its retention and, once told to, removes the
-    messages and then the files that no message refers to any more (#456).
+    messages and then the files that no message refers to any more (#456, #496).
 
 ## Scaling rules every service follows
 

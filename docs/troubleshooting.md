@@ -10,7 +10,7 @@ from what you see. For the meaning of every validation code, see the
 
 | You see | Cause | Fix |
 | --- | --- | --- |
-| `ERR_PNPM_UNSUPPORTED_ENGINE` on `pnpm install` | Another major version of Node.js or pnpm than the pinned ones (`engine-strict`) | Install Node.js 26.13.1 and pnpm 12.15.0, as `.nvmrc` and `package.json` pin them ([development](development.md#prerequisites)) |
+| `ERR_PNPM_UNSUPPORTED_ENGINE` on `pnpm install` | Another major version of Node.js or pnpm than the pinned ones (`engine-strict`) | Install Node.js 26.14.0 and pnpm 12.15.0, as `.nvmrc` and `package.json` pin them ([development](development.md#prerequisites)) |
 | `sh: tsc: not found`, `vitest: not found` | The install stopped before the end | Fix the error of `pnpm install` and run it again |
 | A dependency newer than a week is not installed | `minimumReleaseAge`: pnpm ignores versions published less than 7 days ago | Wait, or pin the older version; this cooldown is a protection, not a fault |
 | `required variable LIBREDI_UID is missing a value: LIBREDI_UID is missing from .env, run scripts/init-env.sh`, or the same for `LIBREDI_API_DB_PASSWORD` and the other passwords, when starting Compose | No `.env` (Compose stops at the first required variable it reads), or a `.env` from before the login roles of the services | `scripts/init-env.sh` |

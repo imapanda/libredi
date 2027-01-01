@@ -7,10 +7,10 @@ stack (the clone, or the folder of `scripts/install.sh`). Who holds each key, wh
 and what to do when a token, a credential or a key leaks:
 [security operations](security-operations.md).
 
-> **Where the stack stands (12 December 2026).** Files are received, archived and recorded as
-> messages (SFTP gateway, mailboxes, remote servers, `POST /messages`), then taken by the worker
-> through parsing, validation, mapping and delivery (#316, #319), on the database schema of the
-> release (#237, #318), with its queues, dead letters, replay and CONTRL.
+> **Where the stack stands (v1.0.0-rc.1, 12 December 2026).** Files are received, archived and
+> recorded as messages (SFTP gateway, mailboxes, remote servers, `POST /messages`), then taken by
+> the worker through parsing, validation, mapping and delivery (#316, #319), on the database
+> schema of the release (#237, #318), with its queues, dead letters, replay and CONTRL.
 
 ## Every day
 
