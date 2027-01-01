@@ -94,7 +94,7 @@ describe("the known values", () => {
       ["hunter22x", "abc1"].flatMap(secretsOf),
       [
         { kind: "partner", value: "Acme Corp" },
-        { kind: "partner", value: "Soci\u00e9t\u00e9 Exemple" },
+        { kind: "partner", value: "Björk Müller" },
       ],
       SALT,
     );
@@ -105,9 +105,9 @@ describe("the known values", () => {
       expect(some.replace(`${form}.edi`)).toMatch(/^\[partner-[12]\]\.edi$/);
     }
     for (const form of ["NFC", "NFD"]) {
-      expect(some.has("Soci\u00e9t\u00e9 Exemple".normalize(form))).toBe(true);
+      expect(some.has("Björk Müller".normalize(form))).toBe(true);
     }
-    expect(some.has("SOCIETE EXEMPLE")).toBe(true);
+    expect(some.has("BJORK MULLER")).toBe(true);
   });
 
   it("does not take a word of every bundle, or a count, for a name", () => {
