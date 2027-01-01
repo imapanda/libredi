@@ -435,13 +435,13 @@ What is checked without a registry:
   UNB; a segment outside any message; messages outside the groups of an interchange that has some.
   A count is compared as a number (`03` is 3) and one that is not a whole number is
   `INVALID_DATA_TYPE`.
-- **The data of the envelope segments** (`src/service-segments.ts`): what is mandatory (most of UNG is
-  not in version 4), and the length of each value: a control reference of 15 characters, or a sender
-  of 36, is an error (`VALUE_TOO_LONG`), and the CONTRL says it with what fits of the value. So is a
-  value where the segment has no place for it, or a repetition: it would be left out of what is read,
-  which for a name that holds a separator nobody released is its second half. What can be read all the
-  same is a warning: a date that is not one, or that is written as the other version writes it
-  (`INVALID_DATE_TIME`), and a flag that is not a digit.
+- **The data of the envelope segments** (`src/service-segments.ts`): what is mandatory (most of UNG
+  is not in version 4), and the length of each value: a control reference of 15 characters, or a
+  sender of 36, is an error (`VALUE_TOO_LONG`), and the CONTRL says it with what fits of the value.
+  So is a value where the segment has no place for it, or a repetition: it would be left out of
+  what is read, which for a name that holds a separator nobody released is its second half. What
+  can be read all the same is a warning: a date that is not one, or that is written as the other
+  version writes it (`INVALID_DATE_TIME`), and a flag that is not a digit.
 - **One cause, one issue**: when the file stops being readable, what is missing after the cut is not
   reported as well, and a composite that is missing is one issue, not one per component. Text taken
   from the file (a reference, a count) is cut after 32 characters and its control characters are
