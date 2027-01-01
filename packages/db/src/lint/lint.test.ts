@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { type Migration, readMigrations } from "../migrate.ts";
 import { ALLOWED } from "./allowed.ts";
-import { describeFinding, type Finding, lintMigrations, RULES } from "./rules.ts";
+import { lintMigrations } from "./lint.ts";
+import { describeFinding, type Finding, RULES } from "./rules.ts";
 import { OTHER_SAMPLES, SIZE_SAMPLES } from "./samples.ts";
 
 const MERGED = await readMigrations();
@@ -82,6 +83,25 @@ describe("the rules", () => {
     ).toMatchObject([{ line: 2, rule: "large-index", object: "a" }]);
   });
 
+  it.each(["DROP FUNCTION api.f(integer);", "DROP FUNCTION api.f;", "DROP SCHEMA api CASCADE;"])(
+    "take a function made again after %s for a new one, open to everyone",
+    async (drop) => {
+      const make = `CREATE FUNCTION api.f(int) RETURNS int LANGUAGE sql SECURITY DEFINER
+        SET search_path = pg_catalog, pg_temp AS 'SELECT 1';`;
+      const close = "REVOKE ALL ON FUNCTION api.f(int) FROM PUBLIC;";
+      const files = [`${make} ${close}`, drop, make].map((sql, i) => ({
+        version: NEXT + i,
+        name: `step_${i}`,
+        sql,
+        checksum: "",
+      }));
+      const findings = await lintMigrations([...MERGED, ...files]);
+      expect(findings.filter((f) => f.version === NEXT + 2)).toMatchObject([
+        { rule: "excess-grant", object: "api.f, open to PUBLIC," },
+      ]);
+    },
+  );
+
   it("count a lock taken by hand as held until the end", async () => {
     const validate = "ALTER TABLE api.messages VALIDATE CONSTRAINT short;";
     expect(await lint(`LOCK TABLE api.messages IN ROW SHARE MODE; ${validate}`)).toEqual([]);
@@ -148,6 +168,7 @@ ${INDEX}`);
     "-- lint: allow big-index: 6 s on 2,000,000 rows of api.messages",
     "-- lint allow large-index: 6 s on 2,000,000 rows of api.messages",
     "-- lint: allow large-index: it is quick",
+    "-- lint: allow large-index: 0 s on 10 rows of api.messages",
     "-- lint: allow large-index: 6 s on 2,000,000 rows of api.transitions",
   ])("is refused when it is badly written: %s", async (comment) => {
     const findings = await lint(`${comment}\n${INDEX}`);

@@ -72,7 +72,7 @@ previous release start after them.
 A statement that is safe all the same says why, in a comment above it that the reviewer reads with
 it. The reason goes on in the comment lines that follow; an allowance that allows nothing is
 refused too. About a large table, the reason gives the time it takes, measured on
-[a database of a year](#a-database-of-a-year), in this form:
+[a database of a year](#a-database-of-a-year) (100,000 rows at least), in this form:
 `<seconds> s on <rows> rows of <table>`.
 
 ```sql

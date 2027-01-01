@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /*
- * Lints the migrations of this package and, when files are given, each of them as the next
- * migration, so that one can be checked under any name before it has its number:
+ * Lints the migrations of this package and, when files are given, those files after them, in the
+ * order given, so that a migration can be checked under any name before it has its number:
  *
  *   pnpm --filter @libredi/db lint:migrations
  *   pnpm --filter @libredi/db lint:migrations path/to/add_index.sql
@@ -11,7 +11,8 @@
 import { readFile } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 import { MIGRATIONS, type Migration, readMigrations } from "../migrate.ts";
-import { describeFinding, lintMigrations } from "./rules.ts";
+import { lintMigrations } from "./lint.ts";
+import { describeFinding } from "./rules.ts";
 
 const migrations: Migration[] = await readMigrations();
 for (const argument of process.argv.slice(2).filter((word) => word !== "--")) {
