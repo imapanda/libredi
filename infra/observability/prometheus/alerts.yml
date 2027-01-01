@@ -67,8 +67,14 @@ groups:
           summary: "More than 10 % of the jobs of {{ $labels.queue }} fail"
           description: "Read the logs of the worker: each failed job is logged with its message id."
 
+      # A counter's series appears at its first job: at 1 for the first dead letter of a type, which
+      # increase() cannot see (no sample before it). The second branch fires for a series that was
+      # not there 15 minutes ago.
       - alert: LibrediJobsDeadLettered
-        expr: sum by (queue, type) (increase(libredi_jobs_total{outcome="dead_lettered"}[15m])) > 0
+        expr: >-
+          sum by (queue, type) (increase(libredi_jobs_total{outcome="dead_lettered"}[15m])) > 0
+          or sum by (queue, type) (libredi_jobs_total{outcome="dead_lettered"}
+            unless libredi_jobs_total{outcome="dead_lettered"} offset 15m)
         labels:
           severity: warning
         annotations:

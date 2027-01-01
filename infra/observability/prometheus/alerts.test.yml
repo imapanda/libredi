@@ -91,6 +91,28 @@ tests:
             exp_annotations:
               summary: "Jobs of type message.map in messages failed on their last attempt"
               description: "They will not be retried: read the logs of the worker, fix the cause, and replay the messages."
+
+  # The counter of a type has no series before its first dead letter: it appears at 1.
+  - name: the first dead letter of a type alerts, though its series appears at 1
+    interval: 1m
+    input_series:
+      - series: 'libredi_jobs_total{service="worker",queue="worker_events",type="transport.result",outcome="dead_lettered"}'
+        values: '_x10 1x40'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: LibrediJobsDeadLettered
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: LibrediJobsDeadLettered
+        exp_alerts:
+          - exp_labels: { severity: warning, queue: worker_events, type: transport.result }
+            exp_annotations:
+              summary: "Jobs of type transport.result in worker_events failed on their last attempt"
+              description: "They will not be retried: read the logs of the worker, fix the cause, and replay the messages."
+      - eval_time: 45m
+        alertname: LibrediJobsDeadLettered
+        exp_alerts: []
+
   - name: a service with no replica left is down, and the watchdog always fires
     interval: 1m
     input_series:
