@@ -1,6 +1,7 @@
-import type { Node, RangeVar, VariableSetStmt } from "libpg-query";
+import type { Node, RangeVar, ScanToken, TypeName, VariableSetStmt } from "libpg-query";
 import { hasSqlDetails, loadModule, parsePlPgSQLSync, parseSync, scanSync } from "libpg-query";
 import type { Migration } from "../migrate.ts";
+import { COST_FORM, measuredCosts } from "../migration-cost.ts";
 import { ALLOWED, type Allowance } from "./allowed.ts";
 import { BOUNDED_TABLES, FIRST_RELEASE, LEAST_PRIVILEGE } from "./tables.ts";
 
@@ -13,7 +14,7 @@ import { BOUNDED_TABLES, FIRST_RELEASE, LEAST_PRIVILEGE } from "./tables.ts";
  * The rules are few, and each says something that is true of the statement. Whether it matters is
  * the author's answer, written above the statement and reviewed with it:
  *
- *   -- lint: allow large-index: 6 s on 2,000,000 messages, measured with scripts/...
+ *   -- lint: allow large-index: 6 s on 2,000,000 rows of api.messages, the services stopped
  *   CREATE INDEX messages_by_name ON api.messages (file_name);
  *
  * What the linter cannot read (SQL built at run time, the body of a function a migration calls) is
@@ -44,9 +45,8 @@ export const RULES = {
   "contract-step":
     "takes away what the previous release may still use: stop using it in one release, take it away in the next (docs/upgrades.md)",
   "unchecked-sql": "runs SQL that the linter cannot read: say what it does",
-  syntax: "is not SQL that PostgreSQL 18 reads",
-  allowance:
-    "is not an allowance of the statement below it: `-- lint: allow <rule>: <reason>`, for a rule that finds something there",
+  syntax: "is what PostgreSQL 18 answers to it",
+  allowance: `allows nothing in the statement below it: write \`-- lint: allow <rule>: <reason>\` for a rule that finds something there and, when it is about a large table, give the time it takes, "${COST_FORM}"`,
 } as const;
 
 export type Rule = keyof typeof RULES;
@@ -58,7 +58,7 @@ export interface Finding {
   readonly rule: Rule;
   /** What it is about: a table, an index, a function. */
   readonly object: string;
-  /** The large table the statement reads or writes whole, when it does. */
+  /** The large table the statement reads or writes whole, when it does: the reason times it. */
   readonly table?: string;
   /** Why the author, or allowed.ts, says it is safe. Absent: the migration is refused. */
   readonly allowed?: string;
@@ -88,11 +88,14 @@ const INNER_FUNCTIONS = new Set([
   "api.grant_send",
 ]);
 
-/** The functions of api made for the worker, besides the `worker_` ones (0032). */
-const WORKER_FUNCTIONS = new Set(["api.try_transition", "api.allocate_flow_reference"]);
+/** The functions of api made for the worker, which no other service calls (0032). */
+const isForTheWorker = (name: string): boolean =>
+  name.startsWith("api.worker_") ||
+  name === "api.try_transition" ||
+  name === "api.allocate_flow_reference";
 
 /** Functions a migration calls whose effect is known: they make a queue, or open one to a role. */
-const KNOWN_CALLS = new Set([
+const KNOWN_CALLS: ReadonlySet<string> = new Set([
   "pgmq.create",
   "pgmq.enable_notify_insert",
   "api.grant_queue",
@@ -100,7 +103,58 @@ const KNOWN_CALLS = new Set([
 ]);
 
 /** Functions that give every row of a statement the same value: a default that rewrites nothing. */
-const SAME_FOR_EVERY_ROW = new Set(["now", "transaction_timestamp", "statement_timestamp"]);
+const SAME_FOR_EVERY_ROW: ReadonlySet<string> = new Set([
+  "now",
+  "transaction_timestamp",
+  "statement_timestamp",
+  "current_setting",
+  "make_interval",
+  "jsonb_build_object",
+  "jsonb_build_array",
+  "lower",
+  "upper",
+]);
+
+/** Statements that neither hold a large table for long nor take anything away. */
+const HARMLESS: ReadonlySet<string> = new Set([
+  "CommentStmt",
+  "CompositeTypeStmt",
+  "CreateDomainStmt",
+  "CreateEnumStmt",
+  "CreateSeqStmt",
+  "CreateStatsStmt",
+  "ViewStmt",
+]);
+
+/** Changes of a table that touch its definition only, and are done in an instant. */
+const HARMLESS_CHANGES: ReadonlySet<string> = new Set([
+  "AT_AddColumn",
+  "AT_AddConstraint",
+  "AT_AddIdentity",
+  "AT_AlterConstraint",
+  "AT_ChangeOwner",
+  "AT_ColumnDefault",
+  "AT_DisableTrig",
+  "AT_DropColumn",
+  "AT_DropConstraint",
+  "AT_DropExpression",
+  "AT_DropIdentity",
+  "AT_DropNotNull",
+  "AT_EnableAlwaysTrig",
+  "AT_EnableTrig",
+  "AT_ResetOptions",
+  "AT_ResetRelOptions",
+  "AT_SetCompression",
+  "AT_SetIdentity",
+  "AT_SetNotNull",
+  "AT_SetOptions",
+  "AT_SetRelOptions",
+  "AT_SetStatistics",
+  "AT_SetStorage",
+]);
+
+/** ShareLock in lockdefs.h: this mode of LOCK TABLE and the stronger ones stop the writes. */
+const SHARE_LOCK = 5;
 
 const DROPPED_WITH_DATA_OR_USE: ReadonlySet<string> = new Set([
   "OBJECT_TABLE",
@@ -137,14 +191,17 @@ export async function lintMigrations(
   allowed: readonly Allowance[] = ALLOWED,
 ): Promise<Finding[]> {
   await loadModule();
-  const functions = new Set<string>();
-  const findings = migrations.flatMap((migration) => lintMigration(migration, functions));
+  const known: Known = { tables: new Set(), functions: new Set() };
+  const findings = migrations.flatMap((migration) => lintMigration(migration, known));
   const used = new Set<Allowance>();
   const judged = findings.map((finding) => {
     if (finding.allowed !== undefined) return finding;
     const allowance = allowed.find(
       (a) =>
-        a.version === finding.version && a.rule === finding.rule && a.object === finding.object,
+        a.version === finding.version &&
+        a.rule === finding.rule &&
+        a.object === finding.object &&
+        explains(finding, a.reason),
     );
     if (allowance === undefined) return finding;
     used.add(allowance);
@@ -164,7 +221,13 @@ export async function lintMigrations(
   return judged;
 }
 
-function lintMigration(migration: Migration, functions: Set<string>): Finding[] {
+/** What the migrations read so far have made: tables by name, functions with their arguments. */
+interface Known {
+  readonly tables: Set<string>;
+  readonly functions: Set<string>;
+}
+
+function lintMigration(migration: Migration, known: Known): Finding[] {
   const bytes = Buffer.from(migration.sql);
   const lineAt = (offset: number) => bytes.subarray(0, offset).toString().split("\n").length;
   const findings: Finding[] = [];
@@ -178,29 +241,27 @@ function lintMigration(migration: Migration, functions: Set<string>): Finding[] 
     });
 
   let statements: { node: Node; start: number; end: number }[];
+  let comments: Comment[];
   try {
+    const { tokens } = scanSync(migration.sql);
+    comments = allowances(tokens, lineAt);
+    const lastWord = tokens.findLast((token) => token.tokenName !== "SQL_COMMENT")?.end ?? 0;
     statements = (parseSync(migration.sql).stmts ?? []).flatMap((raw) => {
       const start = raw.stmt_location ?? 0;
       // The last statement has no length when nothing ends it.
-      const end = raw.stmt_len === undefined ? bytes.length : start + raw.stmt_len;
+      const end = raw.stmt_len === undefined ? lastWord : start + raw.stmt_len;
       return raw.stmt === undefined ? [] : [{ node: raw.stmt, start, end }];
     });
   } catch (error) {
-    const position = hasSqlDetails(error) ? (error.sqlDetails?.cursorPosition ?? 0) : 0;
-    const message = error instanceof Error ? error.message : String(error);
-    return [
-      {
-        version: migration.version,
-        migration: migration.name,
-        line: lineAt(position),
-        rule: "syntax",
-        object: message,
-      },
-    ];
+    // The position of an error is in characters, from 1; those of the tree are in bytes.
+    const position = hasSqlDetails(error) ? (error.sqlDetails?.cursorPosition ?? 1) : 1;
+    const before = [...migration.sql].slice(0, position - 1);
+    const line = before.filter((character) => character === "\n").length + 1;
+    add(line, { rule: "syntax", object: message(error) });
+    return findings;
   }
 
-  const comments = allowances(migration.sql, lineAt);
-  const scope = new Scope(migration.version, functions);
+  const scope = new Scope(migration.version, known);
   // What the file revokes counts for the whole file: a function is made, then closed to everyone.
   for (const { node } of statements) scope.readAhead(node);
   for (const { node, start, end } of statements) {
@@ -209,7 +270,9 @@ function lintMigration(migration: Migration, functions: Set<string>): Finding[] 
     const unused = new Set(before);
     const source = bytes.subarray(start, end).toString();
     for (const found of scope.lint(node, source)) {
-      const allowance = before.find((comment) => comment.rule === found.rule);
+      const allowance = before.find(
+        (comment) => comment.rule === found.rule && explains(found, comment.reason),
+      );
       if (allowance !== undefined) unused.delete(allowance);
       add(lineAt(start), found, allowance?.reason);
     }
@@ -218,6 +281,13 @@ function lintMigration(migration: Migration, functions: Set<string>): Finding[] 
   for (const comment of comments) add(comment.line, misplaced(comment));
   return findings;
 }
+
+/** Whether a reason says enough: how long, when it is about going through a large table. */
+const explains = (found: Found, reason: string): boolean =>
+  found.table === undefined || measuredCosts(reason).some((cost) => cost.table === found.table);
+
+const message = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
 
 const misplaced = (comment: Comment): Found => ({
   rule: "allowance",
@@ -229,11 +299,11 @@ const misplaced = (comment: Comment): Found => ({
  * the comment lines below it. A `-- lint:` that says anything else is kept without a rule, so that
  * a typing error is a finding and not an allowance that silently does nothing.
  */
-function allowances(sql: string, lineAt: (offset: number) => number): Comment[] {
+function allowances(tokens: readonly ScanToken[], lineAt: (offset: number) => number): Comment[] {
   const found: { line: number; end: number; rule: string; reason: string }[] = [];
   let open = false;
   let lastLine = -1;
-  for (const token of scanSync(sql).tokens) {
+  for (const token of tokens) {
     if (token.tokenName !== "SQL_COMMENT") {
       open = false;
       continue;
@@ -241,7 +311,7 @@ function allowances(sql: string, lineAt: (offset: number) => number): Comment[] 
     const line = lineAt(token.start);
     const text = token.text.replace(/^--\s*/, "").trim();
     const last = found.at(-1);
-    if (/^lint\b/i.test(text)) {
+    if (/^lint(:|\s+allow\b)/i.test(text)) {
       const match = /^lint: allow ([a-z-]+): (.+)$/.exec(text);
       const rule = match?.[1] ?? "";
       const known = Object.hasOwn(RULES, rule) && rule !== "syntax" && rule !== "allowance";
@@ -268,17 +338,17 @@ type Found = Pick<Finding, "rule" | "object" | "table">;
 /** One migration: what it has made so far, and what was there before it. */
 class Scope {
   readonly #version: number;
-  /** The functions there before this migration, then those it makes. */
-  readonly #functions: Set<string>;
+  readonly #known: Known;
+  /** The tables and functions this migration makes. */
   readonly #created = new Set<string>();
   /** The functions the file closes to PUBLIC. */
   readonly #closed = new Set<string>();
   /** The tables an earlier statement of this migration holds a strong lock on. */
   readonly #locked = new Set<string>();
 
-  constructor(version: number, functions: Set<string>) {
+  constructor(version: number, known: Known) {
     this.#version = version;
-    this.#functions = functions;
+    this.#known = known;
   }
 
   /** Nothing is there yet when a migration of the first release runs. */
@@ -288,7 +358,17 @@ class Scope {
 
   /** Whether something named here was there before the migration, for the previous release to use. */
   #existed(name: string): boolean {
-    return this.#populated && !this.#created.has(name);
+    if (!this.#populated || this.#created.has(name)) return false;
+    // A function named without its arguments.
+    return ![...this.#created].some((made) => made.startsWith(`${name}(`));
+  }
+
+  #createTable(range: RangeVar | undefined, ifNotExists: boolean | undefined): void {
+    const table = tableName(range);
+    // IF NOT EXISTS leaves the table that is there as it is, with its rows.
+    if (ifNotExists === true && this.#known.tables.has(table)) return;
+    this.#known.tables.add(table);
+    this.#created.add(table);
   }
 
   #large(table: string): boolean {
@@ -300,21 +380,18 @@ class Scope {
     const { is_grant, grantees, objtype, objects } = node.GrantStmt;
     if (is_grant === true || !roles(grantees).includes("PUBLIC")) return;
     if (!FUNCTIONS.has(objtype ?? "")) return;
-    for (const name of names(objects)) this.#closed.add(name);
+    for (const object of objects ?? []) this.#closed.add(signature(object));
   }
 
   lint(node: Node, source: string): Found[] {
     if ("CreateStmt" in node) {
-      this.#created.add(tableName(node.CreateStmt.relation));
+      this.#createTable(node.CreateStmt.relation, node.CreateStmt.if_not_exists);
       return [];
     }
     if ("CreateTableAsStmt" in node) {
-      this.#created.add(tableName(node.CreateTableAsStmt.into?.rel));
-      return this.#reads(node.CreateTableAsStmt.query);
-    }
-    if ("CreateSchemaStmt" in node) {
-      this.#created.add(node.CreateSchemaStmt.schemaname ?? "");
-      return [];
+      const { into, query, if_not_exists } = node.CreateTableAsStmt;
+      this.#createTable(into?.rel, if_not_exists);
+      return into?.skipData === true ? [] : this.#reads(query);
     }
     if ("IndexStmt" in node) {
       const { concurrent, relation, idxname } = node.IndexStmt;
@@ -335,17 +412,22 @@ class Scope {
       if (concurrent === true) {
         found.push({ rule: "outside-transaction", object: "DROP INDEX CONCURRENTLY" });
       }
-      for (const name of names(objects)) {
-        if (FUNCTIONS.has(removeType ?? "")) this.#functions.delete(name);
-        if (!DROPPED_WITH_DATA_OR_USE.has(removeType ?? "") || !this.#existed(name)) continue;
-        found.push({ rule: "contract-step", object: name });
+      for (const object of objects ?? []) {
+        const key = signature(object);
+        const existed = this.#existed(key);
+        // What is made again under the same name is new: it has lost its privileges, or its rows.
+        for (const made of [this.#known.functions, this.#known.tables]) made.delete(key);
+        if (!DROPPED_WITH_DATA_OR_USE.has(removeType ?? "") || !existed) continue;
+        found.push({ rule: "contract-step", object: nameOf(object) });
       }
       return found;
     }
     if ("RenameStmt" in node) {
       const { renameType, relation, object, subname } = node.RenameStmt;
-      const name = relation === undefined ? names([object]).join() : tableName(relation);
-      if (!RENAMED_IN_USE.has(renameType ?? "") || !this.#existed(name)) return [];
+      const named = object === undefined ? (subname ?? "") : nameOf(object);
+      const name = relation === undefined ? named : tableName(relation);
+      const key = object === undefined ? name : signature(object);
+      if (!RENAMED_IN_USE.has(renameType ?? "") || !this.#existed(key)) return [];
       return [
         {
           rule: "contract-step",
@@ -355,11 +437,13 @@ class Scope {
     }
     if ("AlterObjectSchemaStmt" in node) {
       const { relation, object } = node.AlterObjectSchemaStmt;
-      const name = relation === undefined ? names([object]).join() : tableName(relation);
-      return this.#existed(name) ? [{ rule: "contract-step", object: name }] : [];
+      const key = object === undefined ? tableName(relation) : signature(object);
+      if (!this.#existed(key)) return [];
+      return [{ rule: "contract-step", object: object === undefined ? key : nameOf(object) }];
     }
     if ("TruncateStmt" in node) {
-      return names(node.TruncateStmt.relations)
+      return (node.TruncateStmt.relations ?? [])
+        .map(nameOf)
         .filter((name) => this.#existed(name))
         .map((object) => ({ rule: "contract-step", object }));
     }
@@ -375,9 +459,14 @@ class Scope {
     if ("GrantStmt" in node) return this.#grant(node.GrantStmt);
     if ("GrantRoleStmt" in node) {
       const { is_grant, granted_roles, grantee_roles } = node.GrantRoleStmt;
-      if (is_grant !== true || this.#version <= LEAST_PRIVILEGE) return [];
       const granted = (granted_roles ?? []).map(text).join(", ");
-      return [{ rule: "excess-grant", object: `${granted} to ${roles(grantee_roles).join(", ")}` }];
+      const to = roles(grantee_roles);
+      if (is_grant !== true) {
+        const inUse = this.#populated && to.some((role) => SERVICES.has(role));
+        return inUse ? [{ rule: "contract-step", object: `${granted} of ${to.join(", ")}` }] : [];
+      }
+      if (this.#version <= LEAST_PRIVILEGE) return [];
+      return [{ rule: "excess-grant", object: `${granted} to ${to.join(", ")}` }];
     }
     if ("AlterDefaultPrivilegesStmt" in node) {
       const { action } = node.AlterDefaultPrivilegesStmt;
@@ -386,6 +475,10 @@ class Scope {
       return [{ rule: "excess-grant", object: `the default privileges of ${to}` }];
     }
     if ("VariableSetStmt" in node) {
+      // Names would no longer say their schema, and the linter would not know their tables.
+      if (node.VariableSetStmt.name === "search_path" && this.#populated) {
+        return [{ rule: "unchecked-sql", object: "SET search_path" }];
+      }
       const ms = lockTimeoutMs(node.VariableSetStmt);
       const tooLong = ms !== undefined && (ms === 0 || ms > LONGEST_LOCK_TIMEOUT_MS);
       return tooLong ? [{ rule: "lock-timeout", object: source.replaceAll(/\s+/g, " ") }] : [];
@@ -405,11 +498,19 @@ class Scope {
         (param) => "DefElem" in param && param.DefElem.defname === "concurrently",
       );
       if (concurrently) return [{ rule: "outside-transaction", object }];
+      const table = tableName(relation);
+      if (relation !== undefined && !this.#large(table)) return [];
       return this.#populated ? [{ rule: "large-index", object }] : [];
     }
     if ("ClusterStmt" in node) {
       const table = tableName(node.ClusterStmt.relation);
       return this.#large(table) ? [{ rule: "table-rewrite", object: table, table }] : [];
+    }
+    if ("LockStmt" in node) {
+      const { relations, mode } = node.LockStmt;
+      if ((mode ?? 0) < SHARE_LOCK) return [];
+      for (const relation of relations ?? []) this.#locked.add(nameOf(relation));
+      return [];
     }
     if ("DoStmt" in node) return this.#block(source);
     if ("InsertStmt" in node) {
@@ -421,12 +522,14 @@ class Scope {
       "SelectStmt" in node ||
       "UpdateStmt" in node ||
       "DeleteStmt" in node ||
-      "MergeStmt" in node ||
-      "CallStmt" in node
+      "MergeStmt" in node
     ) {
       return this.#reads(node);
     }
-    return [];
+    // A statement without a rule is not taken for a safe one.
+    const kind = Object.keys(node)[0] ?? "";
+    if (HARMLESS.has(kind) || !this.#populated) return [];
+    return [{ rule: "unchecked-sql", object: kind.replace(/Stmt$/, "") }];
   }
 
   /** The large tables a statement reads or changes, and the functions it calls that do who knows what. */
@@ -440,12 +543,16 @@ class Scope {
         // Without a schema, it is a name the statement itself gives (WITH, a trigger's tables).
         if (range.schemaname === undefined) return;
         const table = tableName(range);
-        if (!range.schemaname.startsWith("pg_") && this.#large(table)) tables.add(table);
+        const isCatalog = /^(pg_|information_schema$)/.test(range.schemaname);
+        if (!isCatalog && this.#large(table)) tables.add(table);
       }
       if (key === "FuncCall") {
         const call = ((value as { funcname?: Node[] }).funcname ?? []).map(text);
         const name = call.join(".");
-        if (call.length > 1 && call[0] !== "pg_catalog" && !KNOWN_CALLS.has(name)) calls.add(name);
+        // A name without a schema is PostgreSQL's own: the search_path of a migration has none of
+        // ours. set_config may change that, and the limit to the wait for a lock.
+        const isOurs = call.length > 1 && call[0] !== "pg_catalog" && !KNOWN_CALLS.has(name);
+        if (isOurs || call.at(-1) === "set_config") calls.add(name);
       }
     });
     return [
@@ -466,7 +573,7 @@ class Scope {
     const held = strong || this.#locked.has(table);
     for (const node of statement.cmds ?? []) {
       if (!("AlterTableCmd" in node)) continue;
-      const { subtype, name, def } = node.AlterTableCmd;
+      const { subtype, name, def, newowner } = node.AlterTableCmd;
       if (subtype === "AT_ValidateConstraint") {
         // Alone, it lets reads and writes go on. After a stronger lock, it reads under that one.
         if (large && held) {
@@ -479,9 +586,17 @@ class Scope {
       }
       if (subtype === "AT_AddColumn" && existed && def !== undefined && "ColumnDef" in def) {
         const object = `${table}.${def.ColumnDef.colname}`;
-        found.push(...addColumn(def.ColumnDef, large).map((rule) => ({ rule, object, table })));
+        for (const rule of addColumn(def.ColumnDef, large)) {
+          found.push({ rule, object, ...(large ? { table } : {}) });
+        }
+      }
+      if (subtype === "AT_ChangeOwner" && SERVICES.has(newowner?.rolename ?? "")) {
+        found.push({ rule: "excess-grant", object: `${table} to ${newowner?.rolename}` });
       }
       if (!large) continue;
+      if (!HARMLESS_CHANGES.has(subtype ?? "") && !REWRITES.has(subtype ?? "")) {
+        found.push({ rule: "unchecked-sql", object: `${table} ${subtype}`, table });
+      }
       if (REWRITES.has(subtype ?? "")) {
         const object = name === undefined ? table : `${table}.${name}`;
         found.push({ rule: "table-rewrite", object, table });
@@ -500,18 +615,29 @@ class Scope {
     return found;
   }
 
-  #createFunction(statement: { funcname?: Node[]; options?: Node[] }): Found[] {
+  #createFunction(statement: {
+    funcname?: Node[];
+    parameters?: Node[];
+    options?: Node[];
+  }): Found[] {
     const object = (statement.funcname ?? []).map(text).join(".");
-    const isNew = !this.#functions.has(object);
-    this.#functions.add(object);
-    if (isNew) this.#created.add(object);
+    const inputs = (statement.parameters ?? []).flatMap((node) => {
+      if (!("FunctionParameter" in node)) return [];
+      const { mode, argType } = node.FunctionParameter;
+      return mode === "FUNC_PARAM_OUT" || mode === "FUNC_PARAM_TABLE" ? [] : [typeName(argType)];
+    });
+    const key = `${object}(${inputs.join()})`;
+    const isNew = !this.#known.functions.has(key);
+    this.#known.functions.add(key);
+    if (isNew) this.#created.add(key);
     if (!isDefiner(statement.options)) return [];
     const found: Found[] = [];
     const path = searchPath(statement.options);
     if (path === undefined || !isFixed(path)) found.push({ rule: "definer-search-path", object });
     // PostgreSQL lets everyone run a new function; one that is replaced keeps its privileges. (Until
     // 0032, some files closed theirs in a DO block: observe.test.ts checks what they left.)
-    if (isNew && !this.#closed.has(object) && this.#version > LEAST_PRIVILEGE) {
+    const isClosed = this.#closed.has(key) || this.#closed.has(object);
+    if (isNew && !isClosed && this.#version > LEAST_PRIVILEGE) {
       found.push({ rule: "excess-grant", object: `${object}, open to PUBLIC,` });
     }
     return found;
@@ -527,13 +653,13 @@ class Scope {
     grant_option?: boolean;
   }): Found[] {
     const to = roles(statement.grantees);
-    const named = names(statement.objects);
+    const named = (statement.objects ?? []).map(nameOf);
     const object = named.join(", ");
     const services = to.filter((role) => SERVICES.has(role));
     if (statement.is_grant !== true) {
-      const inUse = named.filter(
-        (name) => this.#existed(name) && !(this.#functions.has(name) && this.#created.has(name)),
-      );
+      const inUse = (statement.objects ?? [])
+        .filter((one) => this.#existed(signature(one)))
+        .map(nameOf);
       if (services.length === 0 || inUse.length === 0) return [];
       return [{ rule: "contract-step", object: inUse.join(", ") }];
     }
@@ -557,10 +683,7 @@ class Scope {
           return schema === own && !privileges.includes("create");
         if (!isFunction) return schema === own;
         if (INNER_FUNCTIONS.has(name)) return false;
-        if (service === "libredi_worker" && schema === "api") {
-          return name.startsWith("api.worker_") || WORKER_FUNCTIONS.has(name);
-        }
-        return schema === own;
+        return isForTheWorker(name) ? service === "libredi_worker" : schema === own;
       };
       if (!named.every(fits)) return [excess];
     }
@@ -580,7 +703,13 @@ class Scope {
         found.push(opaque);
       }
     };
-    walk(parsePlPgSQLSync(source), (key, value) => {
+    let body: unknown;
+    try {
+      body = parsePlPgSQLSync(source);
+    } catch (error) {
+      return [{ rule: "syntax", object: message(error) }];
+    }
+    walk(body, (key, value) => {
       if (key === "PLpgSQL_stmt_commit" || key === "PLpgSQL_stmt_rollback") {
         found.push({ rule: "outside-transaction", object: "COMMIT or ROLLBACK in DO" });
       }
@@ -598,8 +727,10 @@ class Scope {
       }
     });
     if (!this.#populated) return found.filter((one) => one.rule !== "unchecked-sql");
-    // Said once for the block, however many statements it builds.
-    return found.filter((one, i) => one !== opaque || found.indexOf(opaque) === i);
+    // Said once for the block, however many of its statements do it.
+    return found.filter(
+      (one, i) => found.findIndex((f) => f.rule === one.rule && f.object === one.object) === i,
+    );
   }
 }
 
@@ -622,18 +753,19 @@ const REWRITES: ReadonlySet<string> = new Set([
   "AT_SetUnLogged",
   "AT_SetAccessMethod",
   "AT_SetTableSpace",
-  "AT_AddIdentity",
 ]);
 
+const SERIAL = /^(small|big)?serial[248]?$/;
+
 /** What adding a column does to the rows there already. */
-function addColumn(column: { typeName?: unknown; constraints?: Node[] }, large: boolean): Rule[] {
+function addColumn(column: { typeName?: TypeName; constraints?: Node[] }, large: boolean): Rule[] {
   const constraints = (column.constraints ?? []).flatMap((node) =>
     "Constraint" in node ? [node.Constraint] : [],
   );
   const find = (type: string) => constraints.find((constraint) => constraint.contype === type);
   const value = find("CONSTR_DEFAULT");
   const generated = find("CONSTR_GENERATED");
-  const serial = /serial/.test(JSON.stringify(column.typeName));
+  const serial = SERIAL.test(typeName(column.typeName));
   const filled = value !== undefined || generated !== undefined || serial;
   const rules = new Set<Rule>();
   // It cannot even be added to a table with one row.
@@ -674,19 +806,21 @@ function lockTimeoutMs(statement: VariableSetStmt): number | undefined {
   if (argument === undefined || !("A_Const" in argument)) return 0;
   const constant = argument.A_Const as { ival?: { ival?: number }; sval?: { sval?: string } };
   if (constant.sval === undefined) return constant.ival?.ival ?? 0;
-  const match = /^\s*(\d+)\s*(ms|s|min|h|d)?\s*$/.exec(constant.sval.sval ?? "");
-  const unit = { ms: 1, s: 1000, min: 60_000, h: 3_600_000, d: 86_400_000 }[match?.[2] ?? "ms"];
-  // What it does not read counts as no limit.
-  return match === null ? 0 : Number(match[1]) * (unit ?? 1);
+  const match = /^\s*(\d+(?:\.\d+)?)\s*(us|ms|s|min|h|d)?\s*$/.exec(constant.sval.sval ?? "");
+  const unit = { us: 0.001, ms: 1, s: 1000, min: 60_000, h: 3_600_000, d: 86_400_000 }[
+    match?.[2] ?? "ms"
+  ];
+  // What it does not read counts as no limit, and so does what PostgreSQL may round to 0.
+  const ms = match === null ? 0 : Number(match[1]) * (unit ?? 1);
+  return ms < 1 ? 0 : ms;
 }
 
 const isDefiner = (options: readonly Node[] | undefined): boolean =>
-  (options ?? []).some(
-    (option) =>
-      "DefElem" in option &&
-      option.DefElem.defname === "security" &&
-      JSON.stringify(option.DefElem.arg).includes("true"),
-  );
+  (options ?? []).some((option) => {
+    if (!("DefElem" in option) || option.DefElem.defname !== "security") return false;
+    const { arg } = option.DefElem;
+    return arg !== undefined && "Boolean" in arg && arg.Boolean.boolval === true;
+  });
 
 /** The search_path a function sets, as its schemas; [] when it takes one it does not say. */
 function searchPath(options: readonly Node[] | undefined): string[] | undefined {
@@ -723,18 +857,28 @@ function roles(grantees: readonly Node[] | undefined): string[] {
 const tableName = (range: RangeVar | undefined): string =>
   [range?.schemaname, range?.relname].filter((part) => part !== undefined).join(".");
 
-/** The objects a statement names: tables, functions (without their arguments), schemas. */
-function names(objects: readonly (Node | undefined)[] | undefined): string[] {
-  return (objects ?? []).map((object) => {
-    if (object === undefined) return "";
-    if ("RangeVar" in object) return tableName(object.RangeVar);
-    if ("ObjectWithArgs" in object)
-      return (object.ObjectWithArgs.objname ?? []).map(text).join(".");
-    if ("List" in object) return (object.List.items ?? []).map(text).join(".");
-    if ("TypeName" in object) return (object.TypeName.names ?? []).map(text).join(".");
-    return text(object);
-  });
+/** What a statement names: a table, a function (without its arguments), a schema. */
+function nameOf(object: Node): string {
+  if ("RangeVar" in object) return tableName(object.RangeVar);
+  if ("ObjectWithArgs" in object) return (object.ObjectWithArgs.objname ?? []).map(text).join(".");
+  if ("List" in object) return (object.List.items ?? []).map(text).join(".");
+  if ("TypeName" in object) return (object.TypeName.names ?? []).map(text).join(".");
+  return text(object);
 }
+
+/** The same, a function with its arguments when it gives them: two may have one name. */
+function signature(object: Node): string {
+  const name = nameOf(object);
+  if (!("ObjectWithArgs" in object) || object.ObjectWithArgs.args_unspecified === true) return name;
+  const inputs = (object.ObjectWithArgs.objargs ?? []).map((node) =>
+    "TypeName" in node ? typeName(node.TypeName) : "",
+  );
+  return `${name}(${inputs.join()})`;
+}
+
+/** A type without its schema: the parser writes `bigint` and `int8` alike, as pg_catalog.int8. */
+const typeName = (type: TypeName | undefined): string =>
+  `${(type?.names ?? []).map(text).at(-1) ?? ""}${type?.arrayBounds === undefined ? "" : "[]"}`;
 
 const text = (node: Node): string => {
   if ("String" in node) return node.String.sval ?? "";

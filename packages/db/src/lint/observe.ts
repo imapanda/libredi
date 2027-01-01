@@ -20,19 +20,27 @@ export interface Observation {
 
 const SCHEMAS = ["api", "worker", "connectors", "pgmq"];
 
-/** The mode of VALIDATE CONSTRAINT, which nothing that a migration reads with takes. */
+/**
+ * The mode of VALIDATE CONSTRAINT on its table, and on the one a foreign key refers to: neither
+ * stops a service.
+ */
 const VALIDATING = "ShareUpdateExclusiveLock";
+const REFERRED_TO = "RowShareLock";
 
 /** The modes that stop the writes of a table, or its reads too. */
-const BLOCKING = ["ShareLock", "ShareRowExclusiveLock", "ExclusiveLock", "AccessExclusiveLock"];
+const BLOCKING: ReadonlySet<string> = new Set([
+  "ShareLock",
+  "ShareRowExclusiveLock",
+  "ExclusiveLock",
+  "AccessExclusiveLock",
+]);
 
 interface TableRow {
   oid: number;
   name: string;
   file: string;
   scans: string;
-  blocked: boolean;
-  validating: boolean;
+  locks: string[];
 }
 
 /**
@@ -44,13 +52,11 @@ async function tables(client: pg.Client): Promise<Map<number, TableRow>> {
   const { rows } = await client.query<TableRow>(
     `SELECT c.oid::integer AS oid, n.nspname || '.' || c.relname AS name,
         pg_relation_filenode(c.oid)::text AS file, pg_stat_get_xact_numscans(c.oid)::text AS scans,
-        EXISTS (SELECT FROM pg_locks l WHERE l.pid = pg_backend_pid() AND l.relation = c.oid
-          AND l.granted AND l.mode = ANY($2)) AS blocked,
-        EXISTS (SELECT FROM pg_locks l WHERE l.pid = pg_backend_pid() AND l.relation = c.oid
-          AND l.granted AND l.mode = $3) AS validating
+        ARRAY(SELECT l.mode FROM pg_locks l WHERE l.pid = pg_backend_pid() AND l.granted
+          AND l.relation = c.oid) AS locks
       FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
       WHERE c.relkind = 'r' AND n.nspname = ANY($1)`,
-    [SCHEMAS, BLOCKING, VALIDATING],
+    [SCHEMAS],
   );
   return new Map(rows.map((row) => [row.oid, row]));
 }
@@ -63,17 +69,22 @@ export async function observe(client: pg.Client, sql: string): Promise<Observati
   const before = await tables(client);
   await client.query(sql);
   const after = await tables(client);
+  const validates = [...after.values()].some((table) => table.locks.includes(VALIDATING));
   const rewritten: string[] = [];
   const readWhole: string[] = [];
   const blocked: string[] = [];
   for (const [oid, was] of before) {
     const is = after.get(oid);
     if (is === undefined) continue;
+    const isBlocked = is.locks.some((mode) => BLOCKING.has(mode));
+    const isValidated =
+      !isBlocked &&
+      (is.locks.includes(VALIDATING) || (validates && is.locks.includes(REFERRED_TO)));
     const isRewritten = is.file !== was.file;
-    const isRead = Number(is.scans) > Number(was.scans) && (is.blocked || !is.validating);
+    const isRead = Number(is.scans) > Number(was.scans) && !isValidated;
     if (isRewritten) rewritten.push(was.name);
     if (isRead) readWhole.push(was.name);
-    if ((isRewritten || isRead) && is.blocked) blocked.push(was.name);
+    if ((isRewritten || isRead) && isBlocked) blocked.push(was.name);
   }
   return { rewritten, readWhole, blocked };
 }

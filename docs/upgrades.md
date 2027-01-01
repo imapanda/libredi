@@ -237,8 +237,8 @@ applied file recorded.
   way to apply a file.)
 - **No long wait for a lock.** Everything that uses a table waits behind a migration that waits for
   its strong lock. The runner gives each migration 5 seconds per lock (`lock_timeout`); one that
-  times out has changed nothing and can be run again. A migration may set its own limit, 10 seconds
-  at most.
+  times out has changed nothing and can be run again. A migration may set its own limit, which the
+  linter keeps to 10 seconds.
 - **No large backfill in a migration.** Copying or recomputing data for millions of rows is a job
   of the worker, in batches, after the migration has added what it fills.
 - **States and codes are data.** A new state of the message lifecycle, or a new environment, is a

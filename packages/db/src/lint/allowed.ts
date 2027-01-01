@@ -48,7 +48,8 @@ export const ALLOWED: readonly Allowance[] = [
     version: 27,
     rule: "large-index",
     object: "messages_partner_recorded",
-    reason: "TO MEASURE",
+    reason:
+      "1.35 s on 2,081,612 rows of api.messages, with recorded_at set on all of them, where an upgrade has it on none",
   },
   {
     version: 28,

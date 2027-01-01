@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { MIGRATIONS, migrate, readMigrations } from "../migrate.ts";
+import { measuredCosts } from "../migration-cost.ts";
 import { freshDatabase, TEST_DATABASE_URL, type TestDatabase, withClient } from "../testing.ts";
 import { type Observation, observe } from "./observe.ts";
 import { type Finding, lintMigrations } from "./rules.ts";
@@ -38,7 +39,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the linter, against what PostgreSQL d
 
   it.each(SIZE_SAMPLES)("$rule: $name reads or rewrites a large table", async (sample) => {
     const seen = await run(sample.refused);
-    const large = sample.refused.includes("api.transitions") ? "api.transitions" : "api.messages";
+    const large = sample.table ?? "api.messages";
     if (sample.rule === "table-rewrite") expect(seen.rewritten).toContain(large);
     else expect(seen.readWhole).toContain(large);
     // A change of rows locks the rows; the others stop every write of the table.
@@ -71,7 +72,23 @@ describe.skipIf(TEST_DATABASE_URL === "")("the linter, against what PostgreSQL d
     }
   });
 
-  it("sees what the linter cannot read, until its reason names the table", async () => {
+  it("lets a foreign key be validated, on both its tables", async () => {
+    await withClient(database.url, (client) =>
+      client.query(
+        `ALTER TABLE api.documents ADD CONSTRAINT again FOREIGN KEY (message_id)
+          REFERENCES api.messages NOT VALID`,
+      ),
+    );
+    try {
+      expect(costly(await run("ALTER TABLE api.documents VALIDATE CONSTRAINT again"))).toEqual([]);
+    } finally {
+      await withClient(database.url, (client) =>
+        client.query("ALTER TABLE api.documents DROP CONSTRAINT again"),
+      );
+    }
+  });
+
+  it("sees what the linter cannot read, until its reason times it", async () => {
     const sql = `DO $$ BEGIN EXECUTE format('UPDATE %s SET file_name = NULL', 'api.messages'); END $$`;
     const tables = costly(await run(sql));
     expect(tables).toEqual(["api.messages"]);
@@ -86,7 +103,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the linter, against what PostgreSQL d
     };
     expect(await explained("-- lint: allow unchecked-sql: a small update")).toEqual(tables);
     expect(
-      await explained("-- lint: allow unchecked-sql: empties a column of api.messages, 9 s"),
+      await explained("-- lint: allow unchecked-sql: 90 s on 2,000,000 rows of api.messages"),
     ).toEqual([]);
   });
 
@@ -120,8 +137,29 @@ describe.skipIf(TEST_DATABASE_URL === "")("the linter, against what PostgreSQL d
       await rm(folder, { recursive: true, force: true });
     }
   });
+});
 
-  it("leaves no function of its owner with names its caller can choose, or open to everyone", async () => {
+describe.skipIf(TEST_DATABASE_URL === "")("the database that the migrations leave", () => {
+  let database: TestDatabase;
+  beforeAll(async () => {
+    database = await freshDatabase();
+    await migrate({ connection: database.url });
+  }, 60_000);
+  afterAll(async () => {
+    await database?.drop();
+  });
+
+  it("has every table that the linter takes for a small one", async () => {
+    const { rows } = await withClient(database.url, (client) =>
+      client.query<{ missing: string }>(
+        "SELECT t AS missing FROM unnest($1::text[]) AS t WHERE to_regclass(t) IS NULL",
+        [[...BOUNDED_TABLES.keys()]],
+      ),
+    );
+    expect(rows).toEqual([]);
+  });
+
+  it("has no function of its owner with names its caller can choose, or open to everyone", async () => {
     const { rows } = await withClient(database.url, (client) =>
       client.query<{ name: string }>(
         `SELECT p.oid::regprocedure::text AS name
@@ -134,7 +172,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the linter, against what PostgreSQL d
     expect(rows).toEqual([]);
   });
 
-  it("leaves each queue with one service that reads its jobs", async () => {
+  it("gives each queue one service that reads its jobs", async () => {
     const { rows } = await withClient(database.url, (client) =>
       client.query<{ queue: string; readers: string[] }>(
         `SELECT m.queue_name AS queue, array(
@@ -151,14 +189,14 @@ describe.skipIf(TEST_DATABASE_URL === "")("the linter, against what PostgreSQL d
 });
 
 /**
- * The tables that no finding of the migration names. SQL that the linter could not read names
- * none: its author says in the reason which large tables it goes through.
+ * The tables that no finding of the migration is about. SQL that the linter could not read names
+ * none: its author gives in the reason the time it takes on each large table.
  */
 function unexplained(findings: readonly Finding[], tables: readonly string[]): string[] {
+  const timed = findings
+    .filter((finding) => finding.rule === "unchecked-sql")
+    .flatMap((finding) => measuredCosts(finding.allowed ?? "").map((cost) => cost.table));
   return tables.filter(
-    (table) =>
-      !findings.some(
-        (f) => f.table === table || (f.rule === "unchecked-sql" && f.allowed?.includes(table)),
-      ),
+    (table) => !timed.includes(table) && !findings.some((f) => f.table === table),
   );
 }

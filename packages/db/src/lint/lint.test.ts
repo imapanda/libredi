@@ -19,7 +19,7 @@ describe("the migrations of this package", () => {
     expect(refused.map(describeFinding)).toEqual([]);
   });
 
-  it("are explained for what the linter finds, and nothing else", async () => {
+  it("have no explanation left over from something the linter does not find", async () => {
     const stale = {
       version: 34,
       rule: "table-rewrite",
@@ -75,6 +75,21 @@ describe("the rules", () => {
     }
   });
 
+  it("keep a table for the old one it is when IF NOT EXISTS made nothing", async () => {
+    expect(
+      await lint(`CREATE TABLE IF NOT EXISTS api.messages (id uuid);
+        CREATE INDEX a ON api.messages (id);`),
+    ).toMatchObject([{ line: 2, rule: "large-index", object: "a" }]);
+  });
+
+  it("count a lock taken by hand as held until the end", async () => {
+    const validate = "ALTER TABLE api.messages VALIDATE CONSTRAINT short;";
+    expect(await lint(`LOCK TABLE api.messages IN ROW SHARE MODE; ${validate}`)).toEqual([]);
+    expect(
+      await lint(`LOCK TABLE api.messages IN SHARE ROW EXCLUSIVE MODE; ${validate}`),
+    ).toMatchObject([{ rule: "one-step-constraint", object: "api.messages.short" }]);
+  });
+
   it("take a table that nobody has sized for a large one", async () => {
     const made = {
       version: NEXT,
@@ -97,23 +112,27 @@ describe("the rules", () => {
 
 describe("an allowance", () => {
   const INDEX = "CREATE INDEX by_name ON api.messages (file_name);";
+  const ALLOW = "-- lint: allow large-index: 6 s on 2,000,000 rows of api.messages";
 
   it("explains the statement below it, on as many lines as it takes", async () => {
     expect(
       await lint(`-- Why the index is there.
--- lint: allow large-index: 6 s on 2,000,000 messages,
+-- lint: allow large-index: 6 s on 2,000,000 rows of api.messages,
 -- with the services stopped
 ${INDEX}`),
     ).toMatchObject([
-      { rule: "large-index", allowed: "6 s on 2,000,000 messages, with the services stopped" },
+      {
+        rule: "large-index",
+        allowed: "6 s on 2,000,000 rows of api.messages, with the services stopped",
+      },
     ]);
   });
 
   it("does not reach another statement, nor another rule", async () => {
-    const findings = await lint(`-- lint: allow large-index: measured
+    const findings = await lint(`${ALLOW}
 SELECT 1;
 ${INDEX}
--- lint: allow table-rewrite: measured
+-- lint: allow table-rewrite: 6 s on 2,000,000 rows of api.messages
 ${INDEX}`);
     expect(findings.map((f) => [f.line, f.rule, f.allowed])).toEqual([
       [1, "allowance", undefined],
@@ -126,13 +145,33 @@ ${INDEX}`);
   it.each([
     "-- lint: allow large-index",
     "-- lint: allow large-index:",
-    "-- lint: allow big-index: measured",
-    "-- lint allow large-index: measured",
+    "-- lint: allow big-index: 6 s on 2,000,000 rows of api.messages",
+    "-- lint allow large-index: 6 s on 2,000,000 rows of api.messages",
+    "-- lint: allow large-index: it is quick",
+    "-- lint: allow large-index: 6 s on 2,000,000 rows of api.transitions",
   ])("is refused when it is badly written: %s", async (comment) => {
     const findings = await lint(`${comment}\n${INDEX}`);
     expect(findings.map((f) => [f.rule, f.allowed])).toEqual([
       ["large-index", undefined],
       ["allowance", undefined],
+    ]);
+  });
+
+  it("belongs to the statement below it, even after a last one without a semicolon", async () => {
+    const findings = await lint(`CREATE INDEX by_name ON api.messages (file_name)\n${ALLOW}`);
+    expect(findings.map((f) => [f.rule, f.allowed])).toEqual([
+      ["large-index", undefined],
+      ["allowance", undefined],
+    ]);
+  });
+
+  it("is not read into an ordinary comment", async () => {
+    expect(await lint("-- lint-free, and linted by hand\nSELECT 1;")).toEqual([]);
+  });
+
+  it("gives the line of an error, whatever the characters before it", async () => {
+    expect(await lint("SELECT 'éééééééééééééééé';\nSELECT 1;\nALTER x;")).toMatchObject([
+      { line: 3, rule: "syntax" },
     ]);
   });
 

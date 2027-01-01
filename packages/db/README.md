@@ -26,9 +26,9 @@ const { applied, unknown } = await migrate({ connection: process.env.LIBREDI_DAT
 - **One transaction per file**: a migration that fails leaves nothing behind, and the runner stops
   there. (A statement that cannot run in a transaction, such as `CREATE INDEX CONCURRENTLY`, would
   need a file marked as such; none needs it yet.)
-- **No long wait for a lock**: each statement of a migration waits 5 seconds at most for a lock,
-  since every query of a table queues behind a migration that waits for it. The migration may set
-  a limit of its own (`SET LOCAL lock_timeout`).
+- **No long wait for a lock**: a migration waits 5 seconds at most for each lock it takes, since
+  every query of a table queues behind a migration that waits for it. The migration may set a limit
+  of its own (`SET LOCAL lock_timeout`).
 - **Several replicas at once**: the runner holds a PostgreSQL advisory lock while it works. The
   first replica applies what is missing; the others wait (at most 5 minutes by default), then find
   nothing left to do. Each migration is applied once, and the database never sees two runners.
@@ -60,9 +60,9 @@ grammar of PostgreSQL 18 in WebAssembly) and refuses:
 | `lock-timeout` | No limit to the wait for a lock, or one over 10 seconds |
 | `outside-transaction` | What cannot run in the migration's transaction (`CONCURRENTLY`, `VACUUM`) or ends it (`COMMIT`) |
 | `definer-search-path` | A `SECURITY DEFINER` function without a fixed `search_path` that ends with `pg_temp` |
-| `excess-grant` | More than a service's own work takes (`0032`): a table outside its schema, a function that only functions call, `ALL`, anything to `PUBLIC`, a new `SECURITY DEFINER` function left open to everyone |
-| `contract-step` | A table, column or function dropped, renamed or emptied, or a right taken from a service, that the previous release may still use |
-| `unchecked-sql` | SQL built at run time, or a function called, that the linter cannot read |
+| `excess-grant` | More than a service's own work takes (`0032`): a table outside its schema, a function that only functions call, one of the worker's for another service, `ALL`, a role, a table to own, anything to `PUBLIC`, a new `SECURITY DEFINER` function left open to everyone |
+| `contract-step` | A table, column, function or schema dropped, renamed or emptied, or a right taken from a service, that the previous release may still use. It does not see what only narrows a table: a dropped index or constraint, a new check |
+| `unchecked-sql` | What the linter cannot judge: SQL built at run time, a function or procedure called, another `search_path`, and any statement it has no rule for |
 
 A large table is any table that was there before the migration, except those that
 [`src/lint/tables.ts`](src/lint/tables.ts) lists with what bounds them. The migrations of the first
@@ -70,11 +70,12 @@ release (up to `0021`) only ever run on an empty database: the rules about size 
 previous release start after them.
 
 A statement that is safe all the same says why, in a comment above it that the reviewer reads with
-it. The reason goes on in the comment lines that follow; an allowance that allows nothing is
-refused too.
+it. About a large table, the reason gives the time it takes, as `<seconds> s on <rows> rows of
+<table>`, measured on [a database of a year](#a-database-of-a-year). It goes on in the comment
+lines that follow; an allowance that allows nothing is refused too.
 
 ```sql
--- lint: allow large-index: 6 s on 2,000,000 messages, with the services stopped
+-- lint: allow large-index: 6 s on 2,000,000 rows of api.messages, with the services stopped
 CREATE INDEX messages_by_name ON api.messages (file_name);
 ```
 
@@ -82,13 +83,14 @@ The migrations merged before the linter cannot change: their reasons are in
 [`src/lint/allowed.ts`](src/lint/allowed.ts). To check a migration before it has its number:
 
 ```bash
-pnpm --filter @libredi/db lint:migrations "$PWD/add_index.sql"
+pnpm --filter @libredi/db lint:migrations path/to/add_index.sql
 ```
 
 The linter reads the text; `src/lint/observe.test.ts` checks it against PostgreSQL. Every sample of
 a rule about size runs there: what the linter refuses must read or rewrite the large table, and the
 form it accepts must not. Each migration since the first release runs there too, and a large table
-that it goes through without a finding fails the test, SQL built at run time included.
+that it rewrites, or reads in a sequential scan, without a finding fails the test, SQL built at run
+time included. (A table read whole through an index is not seen there.)
 
 ## Roles and schemas
 

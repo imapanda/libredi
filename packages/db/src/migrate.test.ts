@@ -155,8 +155,8 @@ describe.skipIf(TEST_DATABASE_URL === "")("migrate, on PostgreSQL", () => {
     await writeFile(
       join(migrations, file(LAST + 2, "waits")),
       `SET LOCAL lock_timeout = '100ms';
-       CREATE TABLE worker.before_the_wait (id int);
-       ALTER TABLE api.messages ADD COLUMN late int;\n`,
+        CREATE TABLE worker.before_the_wait (id int);
+        ALTER TABLE api.messages ADD COLUMN late int;\n`,
     );
     await withClient(database.url, async (reader) => {
       expect((await reader.query("SELECT lock_timeout FROM worker.limits")).rows).toEqual([

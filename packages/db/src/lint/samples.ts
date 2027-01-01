@@ -12,11 +12,13 @@ export interface Sample {
   readonly refused: string;
   /** The same intent, as the rule asks. */
   readonly accepted?: string;
+  /** The large table it goes through, when it is not api.messages. */
+  readonly table?: string;
 }
 
 const definer = (path: string, close = "REVOKE ALL ON FUNCTION api.worker_x() FROM PUBLIC;") =>
   `CREATE FUNCTION api.worker_x() RETURNS integer LANGUAGE sql SECURITY DEFINER ${path} AS 'SELECT 1';
-   ${close}`;
+  ${close}`;
 const FIXED = "SET search_path = pg_catalog, pg_temp";
 
 /** Rules about what a statement costs on a table of millions of rows. */
@@ -50,6 +52,7 @@ export const SIZE_SAMPLES: readonly Sample[] = [
   {
     rule: "table-rewrite",
     name: "another type",
+    table: "api.transitions",
     refused: "ALTER TABLE api.transitions ALTER COLUMN login_role TYPE varchar(100)",
     accepted: "ALTER TABLE api.transitions ADD COLUMN login varchar(100)",
   },
@@ -134,6 +137,12 @@ export const OTHER_SAMPLES: readonly Sample[] = [
   { rule: "lock-timeout", name: "a long limit", refused: "SET LOCAL lock_timeout = '5min'" },
   { rule: "lock-timeout", name: "the server's limit", refused: "RESET lock_timeout" },
   {
+    rule: "lock-timeout",
+    name: "a limit that PostgreSQL may round to none",
+    refused: "SET LOCAL lock_timeout = '400us'",
+    accepted: "SET LOCAL lock_timeout = '1.5s'",
+  },
+  {
     rule: "outside-transaction",
     name: "an index built concurrently",
     refused: "CREATE INDEX CONCURRENTLY by_name ON api.messages (file_name)",
@@ -178,6 +187,24 @@ export const OTHER_SAMPLES: readonly Sample[] = [
     name: "a function of its owner that everyone may run",
     refused: definer(FIXED, ""),
     accepted: definer(FIXED),
+  },
+  {
+    rule: "excess-grant",
+    name: "a second function of the same name that everyone may run",
+    refused: `${definer(FIXED)}
+      CREATE FUNCTION api.worker_x(text) RETURNS integer LANGUAGE sql SECURITY DEFINER ${FIXED}
+        AS 'SELECT 1'`,
+  },
+  {
+    rule: "excess-grant",
+    name: "a function of the worker for the api",
+    refused: "GRANT EXECUTE ON FUNCTION api.worker_flow(bigint, bigint[]) TO libredi_api",
+  },
+  {
+    rule: "excess-grant",
+    name: "a table that becomes a service's",
+    refused: "ALTER TABLE api.messages OWNER TO libredi_api",
+    accepted: "ALTER TABLE api.messages OWNER TO libredi_owner",
   },
   {
     rule: "excess-grant",
@@ -250,6 +277,39 @@ export const OTHER_SAMPLES: readonly Sample[] = [
     accepted: "REVOKE ALL ON api.partners FROM PUBLIC",
   },
   {
+    rule: "contract-step",
+    name: "a schema renamed",
+    refused: "ALTER SCHEMA worker RENAME TO workers",
+  },
+  {
+    rule: "contract-step",
+    name: "a role taken from a service",
+    refused: "REVOKE pg_monitor FROM libredi_api",
+  },
+  { rule: "unchecked-sql", name: "a procedure", refused: "CALL api.backfill()" },
+  {
+    rule: "unchecked-sql",
+    name: "a statement without a rule",
+    refused: "COPY api.messages TO STDOUT",
+    accepted: "COMMENT ON TABLE api.messages IS 'A file received or made'",
+  },
+  {
+    rule: "unchecked-sql",
+    name: "a change of a large table without a rule",
+    refused: "ALTER TABLE api.messages ATTACH PARTITION api.y DEFAULT",
+    accepted: "ALTER TABLE api.messages ALTER COLUMN file_name SET STATISTICS 500",
+  },
+  {
+    rule: "unchecked-sql",
+    name: "names that no longer say their schema",
+    refused: "SET LOCAL search_path = api",
+  },
+  {
+    rule: "unchecked-sql",
+    name: "a setting changed by a function",
+    refused: "DO $$ BEGIN PERFORM set_config('lock_timeout', '0', true); END $$",
+  },
+  {
     rule: "unchecked-sql",
     name: "SQL built at run time",
     refused: "DO $$ BEGIN EXECUTE format('DROP TABLE %I', 'x'); END $$",
@@ -261,5 +321,10 @@ export const OTHER_SAMPLES: readonly Sample[] = [
     refused: "SELECT api.worker_take_alert_tests('test')",
     accepted: "SELECT pgmq.create('a_queue')",
   },
-  { rule: "syntax", name: "a typing error", refused: "ALTER TABEL api.messages ADD x text" },
+  { rule: "syntax", name: "half a statement", refused: "ALTER TABLE api.messages ADD COLUMN" },
+  {
+    rule: "syntax",
+    name: "half a statement in a DO block",
+    refused: "DO $$ BEGIN UPDATE api.messages SET; x := ; END $$",
+  },
 ];
