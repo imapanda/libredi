@@ -36,14 +36,80 @@ func (e Entry) Regular() bool { return e.Mode&0x8F280000 == 0 }
 // Dir reports whether the entry is a folder.
 func (e Entry) Dir() bool { return e.Mode&0x80000000 != 0 }
 
-// StatusError is an answer of SFTPGo other than 2xx. Its text holds the status only: the
-// body could quote a path.
+// StatusError is an answer of SFTPGo other than 2xx. Its text holds the status and what was
+// refused only: the body could quote a path.
 type StatusError struct {
-	Op     string
-	Status int
+	Op      string
+	Status  int
+	Refused refusal
 }
 
-func (e *StatusError) Error() string { return fmt.Sprintf("sftpgo: %s: HTTP %d", e.Op, e.Status) }
+func (e *StatusError) Error() string {
+	if e.Refused != notRefused {
+		return fmt.Sprintf("sftpgo: %s: HTTP %d: %s", e.Op, e.Status, e.Refused)
+	}
+	return fmt.Sprintf("sftpgo: %s: HTTP %d", e.Op, e.Status)
+}
+
+// Code is the errorCode of the logs (obs.Coder).
+func (e *StatusError) Code() string {
+	return map[refusal]string{userRefused: "SFTPGO_USER_REFUSED", keyRefused: "SFTPGO_KEY_REFUSED",
+		addressBanned: "SFTPGO_ADDRESS_BANNED"}[e.Refused]
+}
+
+// refusal is what SFTPGo refuses of a call, before it looks at the folders: the defender of the
+// gateway counts the first two against the address of the caller, and answers the third once it
+// banned the address (docs/sftp-gateway.md).
+type refusal int
+
+const (
+	notRefused    refusal = iota
+	userRefused           // SFTPGo has no such user, or the user does not let an API key act as it
+	keyRefused            // the API key
+	addressBanned         // the address of the connectors
+)
+
+func (r refusal) String() string {
+	return [...]string{"not refused", "the user is refused", "the API key is refused", "the address is banned"}[r]
+}
+
+// refusalIn reads the refusal in an answer of SFTPGo (v2.8.0: internal/httpd, checkAPIKeyAuth and
+// checkConnection). A 401 whose text is another one is taken for the user's.
+func refusalIn(status int, body []byte) refusal {
+	var answer struct {
+		Error string `json:"error"`
+	}
+	_ = json.Unmarshal(body, &answer)
+	says := func(text string) bool { return strings.Contains(strings.ToLower(answer.Error), text) }
+	switch {
+	case status == http.StatusForbidden && says("address is blocked"):
+		return addressBanned
+	case status == http.StatusUnauthorized && says("user associated"):
+		return userRefused
+	case (status == http.StatusBadRequest || status == http.StatusUnauthorized || status == http.StatusForbidden) && says("api key"):
+		return keyRefused
+	case status == http.StatusUnauthorized:
+		return userRefused
+	}
+	return notRefused
+}
+
+// refusalOf is the refusal an error holds, if any: of errors joined, the gravest.
+func refusalOf(err error) refusal {
+	switch e := err.(type) {
+	case nil:
+		return notRefused
+	case *StatusError:
+		return e.Refused
+	case interface{ Unwrap() []error }:
+		worst := notRefused
+		for _, inner := range e.Unwrap() {
+			worst = max(worst, refusalOf(inner))
+		}
+		return worst
+	}
+	return refusalOf(errors.Unwrap(err))
+}
 
 func (a *API) client() *http.Client {
 	if a.Client != nil {
@@ -69,9 +135,9 @@ func (a *API) call(ctx context.Context, op, user, method, path string, query url
 		return nil, fmt.Errorf("sftpgo: %s: %w", op, err)
 	}
 	if resp.StatusCode/100 != 2 {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 		_ = resp.Body.Close()
-		return nil, &StatusError{Op: op, Status: resp.StatusCode}
+		return nil, &StatusError{Op: op, Status: resp.StatusCode, Refused: refusalIn(resp.StatusCode, body)}
 	}
 	return resp, nil
 }
