@@ -63,6 +63,8 @@ describe("the address of a list", () => {
         other: "1",
       }),
     ).toEqual({ state: "failed", partner: "17", to: "2026-12-01" });
+    // A day that does not exist is none, not the one a browser makes of it.
+    expect(messagesSearch({ from: "2026-02-31", to: "2028-02-29" })).toEqual({ to: "2028-02-29" });
     expect(environmentSearch({ environment: "production" })).toEqual({ environment: "production" });
   });
 });
@@ -272,10 +274,10 @@ describe("an error at night", () => {
     await user.type(screen.getByLabelText("API token"), api.add("reader", "viewer"));
     await user.click(screen.getByRole("button", { name: "Sign in" }));
     expect(
-      await screen.findByRole("rowheader", { name: "Bakery" }, { timeout: 5_000 }),
+      await screen.findByRole("rowheader", { name: "Bakery" }, { timeout: 8_000 }),
     ).toBeTruthy();
     expect(refused).toBe(2);
-  }, 10_000);
+  }, 15_000);
 
   it("retries what a wait can change, and no longer than a person would wait", () => {
     const answer = (status: number, seconds?: number) =>
@@ -284,8 +286,13 @@ describe("an error at night", () => {
     expect([0, 2, 3].map((count) => retries(count, answer(429, 5)))).toEqual([true, true, false]);
     expect(retries(0, answer(429, 3_600))).toBe(false);
     expect(retries(0, answer(409))).toBe(false);
-    expect(retryDelay(0, answer(429, 5), 0.5)).toBe(5_250);
-    expect([0, 1, 2].map((count) => retryDelay(count, answer(503)))).toEqual([1_000, 2_000, 4_000]);
+    expect([0, 1].map((random) => retryDelay(0, answer(429, 5), random))).toEqual([5_000, 7_500]);
+    expect([0, 1, 2].map((count) => retryDelay(count, answer(500), 0))).toEqual([
+      1_000, 2_000, 4_000,
+    ]);
+    // Neither an hour asked by an api in trouble, nor no wait at all.
+    expect(retryDelay(0, answer(503, 3_600), 0)).toBe(30_000);
+    expect(retryDelay(0, answer(429, 0), 0)).toBe(1_000);
   });
 
   it("says in a form which of its lists did not come", async () => {

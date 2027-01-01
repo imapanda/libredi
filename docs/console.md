@@ -344,10 +344,10 @@ expiry dates, and whether they are revoked.
 - **Create a token**: a name (who or what uses it), a role, and how many days it lasts (90 if left
   empty). The token is shown **once**: *Copy the token*, give it to its user, then *I have copied
   it*. Only a hash of it is kept.
-- **Replace** a token before it expires, or to change a secret: a new one is made with the same name,
-  role and environments, for 90 days, and shown once. The old one works for 24 hours more, the time
-  to give the new one to its user, and is then refused (`POST /tokens/{id}/rotation`). Copy the new
-  one before you replace another: it is shown once.
+- **Replace** a token before it expires, or to change a secret: a new one is made with the same
+  name, role and environments, for as many days, and shown once. The old one works for 24 hours
+  more, the time to give the new one to its user, and is then refused
+  (`POST /tokens/{id}/rotation`). Copy the new one before you replace another: it is shown once.
 - **Revoke** a token that is no longer used, or that may have leaked. The last active admin token
   cannot be revoked.
 - A lost admin token: `scripts/new-admin-token.sh` writes a new bootstrap token

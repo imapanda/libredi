@@ -213,6 +213,7 @@ export function FlowForm({
       : needsOf(
           {
             ...flowFields(draft),
+            environment,
             direction: draft.direction,
             messageVersion: draft.messageVersion.trim(),
             settings: read.settings,

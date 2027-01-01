@@ -188,6 +188,31 @@ describe("a flow and its form (#734)", () => {
       ],
       [1, { settings: { format: format(1) } }, "partner-in"],
       [1, { acknowledgement: "contrl" }, "partner-in"],
+      [
+        0,
+        {
+          acknowledgement: "contrl",
+          settings: { format: format(0), acknowledgements: { endpoint: "Partner in" } },
+        },
+        "erp-orders",
+      ],
+      [0, { settings: { format: format(0), parties: "the buyer" } }, "erp-orders"],
+      ...[
+        { syntax: {} },
+        { syntax: { identifier: "UNOC", version: "3" } },
+        { lineBreak: "cr" },
+        { lineBreak: "none" },
+        { recipient: {} },
+      ].map((change): [number, object, string] => [
+        1,
+        {
+          settings: {
+            format: format(1),
+            envelope: { ...(imported(1).settings["envelope"] as object), ...change },
+          },
+        },
+        "partner-in",
+      ]),
     ];
     for (const [index, change, endpoint] of cases) {
       const flow = { ...imported(index), ...change };

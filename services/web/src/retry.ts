@@ -17,10 +17,13 @@ export function retries(count: number, error: unknown): boolean {
   return !(error.status >= 400 && error.status < 500) && count < 2;
 }
 
-/** As long as the answer says, a little apart from the other reads that wait too. */
+/**
+ * As long as a 429 or a 503 says, within what a page waits, or else a second, two, four. Spread over
+ * half as much again, so that the consoles refused together do not come back together.
+ */
 export function retryDelay(count: number, error: unknown, random = Math.random()): number {
-  const asked = error instanceof ApiError ? error.retryAfterSeconds : undefined;
-  return asked === undefined
-    ? Math.min(1_000 * 2 ** count, 30_000)
-    : asked * 1_000 + Math.round(random * 500);
+  const limited = error instanceof ApiError && [429, 503].includes(error.status);
+  const asked = limited ? error.retryAfterSeconds : undefined;
+  const seconds = Math.min(Math.max(asked ?? 2 ** count, 1), MOST_SECONDS);
+  return Math.round(seconds * 1_000 * (1 + random / 2));
 }

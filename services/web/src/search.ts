@@ -1,5 +1,6 @@
 import type { Components } from "@libredi/contracts/api";
 import { ENVIRONMENTS, type EnvironmentKey } from "./EnvironmentSelect.tsx";
+import { localDay, localMidnight } from "./local-midnight.ts";
 
 /*
  * What an address says after its `?`: the environment and the filters of a list, so that a list can
@@ -48,10 +49,11 @@ const oneOf = <T extends string>(values: readonly T[], value: unknown): T | unde
   values.find((candidate) => candidate === value);
 const text = (value: unknown, pattern: RegExp): string | undefined =>
   typeof value === "string" && pattern.test(value) ? value : undefined;
-const day = (value: unknown) =>
-  text(value, /^\d{4}-\d{2}-\d{2}$/) !== undefined && !Number.isNaN(Date.parse(String(value)))
-    ? String(value)
-    : undefined;
+/** A day that exists: the browser would read 31 February as one of March. */
+const day = (value: unknown): string | undefined => {
+  const given = text(value, /^\d{4}-\d{2}-\d{2}$/);
+  return given !== undefined && localDay(localMidnight(given)) === given ? given : undefined;
+};
 /** Without the names that have no value: an address says only what was chosen. */
 const given = <T extends object>(search: T) =>
   Object.fromEntries(Object.entries(search).filter(([, value]) => value !== undefined)) as {

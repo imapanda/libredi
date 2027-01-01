@@ -145,12 +145,14 @@ describe("the focus, when a form opens, closes or is saved (#593)", () => {
 
   it("a token replaced shows the new one, and the old one works for a while", async () => {
     vi.spyOn(globalThis, "confirm").mockReturnValue(true);
-    const { user } = await open("/tokens", (api) => {
-      api.add("erp import", "operator", ["test"]);
+    const { api, user } = await open("/tokens", (given) => {
+      given.add("erp import", "operator", ["test"]);
     });
     await user.click(await button("Replace the token “erp import”"));
     await focused(await screen.findByRole("heading", { name: "Token created" }));
     // Another would take the place of this secret, which is shown once.
+    expect(vi.mocked(globalThis.confirm).mock.lastCall?.[0]).toContain("for as long (days: 90)");
+    expect(api.config.rotations).toEqual([{ expiresInDays: 90 }]);
     const own = screen.getByRole("button", { name: "Replace the token “root”" });
     expect((own as HTMLButtonElement).disabled).toBe(true);
     await user.click(screen.getByRole("button", { name: "I have copied it" }));

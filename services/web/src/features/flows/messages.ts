@@ -47,6 +47,9 @@ export const flowsEn = {
     "the name of its destination endpoint is not one the connectors take: lowercase letters, digits, dots, dashes and underscores",
   "flowForm.need.envelope": "it has no envelope: the sender and the recipient of its interchanges",
   "flowForm.need.acknowledgements": "it sends CONTRLs, and has no endpoint for them",
+  "flowForm.need.acknowledgementName":
+    "the name of the endpoint of its CONTRLs is not one the connectors take: lowercase letters, digits, dots, dashes and underscores",
+  "flowForm.need.parties": "the parties it expects (settings.parties) are not valid",
   "flowForm.problem.formatYaml": "The ERP format is not valid YAML or JSON.",
   "flowForm.problem.formatKind":
     "The ERP format does not say what it is: format is csv, fixed-width, json or xml.",

@@ -41,6 +41,9 @@ export const flowsFr: FlowsMessages = {
   "flowForm.need.envelope":
     "il n’a pas d’enveloppe\u00A0: l’expéditeur et le destinataire de ses interchanges",
   "flowForm.need.acknowledgements": "il envoie des CONTRL, et n’a pas de point d’échange pour eux",
+  "flowForm.need.acknowledgementName":
+    "le nom du point d’échange de ses CONTRL n’est pas de ceux que prennent les connecteurs\u00A0: lettres minuscules, chiffres, points, tirets et tirets bas",
+  "flowForm.need.parties": "les parties qu’il attend (settings.parties) ne sont pas valides",
   "flowForm.problem.formatYaml": "Le format de l’ERP n’est pas du YAML ou du JSON valide.",
   "flowForm.problem.formatKind":
     "Le format de l’ERP ne dit pas lequel il est\u00A0: format vaut csv, fixed-width, json ou xml.",

@@ -1,4 +1,5 @@
 import type { Components } from "@libredi/contracts/api";
+import { partiesOf } from "@libredi/edifact";
 import { parse, stringify } from "yaml";
 
 /*
@@ -18,6 +19,8 @@ const textOf = (value: unknown): string => (typeof value === "string" ? value : 
 
 /** What the connectors take as the name of an endpoint (contracts/jobs, transport.deliver). */
 const ENDPOINT_NAME = /^[a-z0-9][a-z0-9._-]{0,62}$/;
+/** After each segment of what is sent; absent is none. */
+const LINE_BREAKS = [undefined, "none", "lf", "crlf"] as const;
 const FORMATS = ["csv", "fixed-width", "json", "xml"] as const;
 
 /** What the worker needs of a flow and does not find, as `flowOfRecord` says it. */
@@ -30,6 +33,8 @@ export const FLOW_NEEDS = [
   "destinationName",
   "envelope",
   "acknowledgements",
+  "acknowledgementName",
+  "parties",
 ] as const;
 export type FlowNeed = (typeof FLOW_NEEDS)[number];
 
@@ -37,6 +42,7 @@ export type FlowNeed = (typeof FLOW_NEEDS)[number];
 export function needsOf(
   flow: Pick<
     Flow,
+    | "environment"
     | "direction"
     | "messageVersion"
     | "acknowledgement"
@@ -55,6 +61,8 @@ export function needsOf(
   const destination =
     flow.destinationEndpointId === null ? undefined : endpointName(flow.destinationEndpointId);
   const acknowledgements = settings["acknowledgements"];
+  const contrl = !outbound && flow.acknowledgement === "contrl";
+  const contrlTo = isObject(acknowledgements) ? textOf(acknowledgements["endpoint"]) : "";
   const missing: Record<FlowNeed, boolean> = {
     mapping: flow.mappings.length === 0,
     version: !/^[A-Z0-9]{1,3}\.?[0-9]{2}[A-Z]$/.test(flow.messageVersion),
@@ -68,13 +76,15 @@ export function needsOf(
       !(
         isObject(envelope) &&
         isObject(envelope["syntax"]) &&
+        typeof envelope["syntax"]["identifier"] === "string" &&
+        typeof envelope["syntax"]["version"] === "number" &&
+        LINE_BREAKS.some((known) => known === envelope["lineBreak"]) &&
         party(envelope["sender"]) &&
         party(envelope["recipient"])
       ),
-    acknowledgements:
-      !outbound &&
-      flow.acknowledgement === "contrl" &&
-      !(isObject(acknowledgements) && textOf(acknowledgements["endpoint"]) !== ""),
+    acknowledgements: contrl && contrlTo === "",
+    acknowledgementName: contrl && contrlTo !== "" && !ENDPOINT_NAME.test(contrlTo),
+    parties: partiesOf(settings, flow.environment).problem !== undefined,
   };
   return FLOW_NEEDS.filter((need) => missing[need]);
 }
@@ -160,12 +170,13 @@ export function flowDraft(flow: Flow | undefined): FlowDraft {
     })),
     format: isObject(settings["format"]) ? stringify(settings["format"]) : "",
     syntaxIdentifier: textOf(syntax["identifier"]) || EMPTY.syntaxIdentifier,
-    syntaxVersion: String(syntax["version"] ?? EMPTY.syntaxVersion),
+    syntaxVersion: Number(syntax["version"]) === 4 ? "4" : EMPTY.syntaxVersion,
     senderId: textOf(part("sender")["id"]),
     senderQualifier: qualifier(part("sender"), EMPTY.senderQualifier),
     recipientId: textOf(part("recipient")["id"]),
     recipientQualifier: qualifier(part("recipient"), EMPTY.recipientQualifier),
-    lineBreak: textOf(envelope?.["lineBreak"]),
+    // "none" is what an absent one means.
+    lineBreak: textOf(envelope?.["lineBreak"]).replace("none", ""),
   };
 }
 

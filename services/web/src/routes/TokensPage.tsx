@@ -11,6 +11,13 @@ const ALL_ENVIRONMENTS: readonly Environment[] = ["test", "production"];
 
 const ROLES: readonly Role[] = ["viewer", "operator", "admin"];
 
+/** How many days a token was made for, which the one that replaces it gets too. */
+function lifetime({ createdAt, expiresAt }: ApiToken): number {
+  if (expiresAt === null) return 90;
+  const days = Math.round((Date.parse(expiresAt) - Date.parse(createdAt)) / 86_400_000);
+  return Math.min(Math.max(days, 1), 3_650);
+}
+
 function status(token: ApiToken, now: number): "active" | "retiring" | "revoked" | "expired" {
   if (token.revokedAt !== null) return "revoked";
   if (token.expiresAt !== null && Date.parse(token.expiresAt) <= now) return "expired";
@@ -51,7 +58,8 @@ function TokensAdmin() {
   // Same name, role and environments, and a day for both to work: a program changes its token
   // without a gap, and nobody has to remember what the old one could do.
   const rotate = useMutation({
-    mutationFn: (id: string) => api.rotateToken({ params: { id }, body: {} }),
+    mutationFn: (token: ApiToken) =>
+      api.rotateToken({ params: { id: token.id }, body: { expiresInDays: lifetime(token) } }),
     onSuccess: ({ token, secret }) => {
       setRevoked(undefined);
       setCreated({ id: token.id, name: token.name, secret });
@@ -142,9 +150,9 @@ function TokensAdmin() {
                           onClick={() => {
                             const question = t(
                               token.id === me.id ? "tokens.rotateOwn" : "tokens.rotateConfirm",
-                              { name: token.name },
+                              { name: token.name, days: lifetime(token) },
                             );
-                            if (globalThis.confirm(question)) rotate.mutate(token.id);
+                            if (globalThis.confirm(question)) rotate.mutate(token);
                           }}
                         >
                           {t("tokens.rotate")}
