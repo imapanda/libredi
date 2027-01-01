@@ -6,8 +6,6 @@ import { expectNoViolation, expectStateWithin, openPage, signIn } from "./suppor
  * first-run guide up to a delivered message, the alert settings, a token. Fictitious data only.
  */
 
-test.describe.configure({ mode: "serial" });
-
 test.beforeEach(async ({ page }) => {
   await signIn(page);
 });
@@ -96,8 +94,54 @@ test("the first-run guide takes an empty installation to a delivered message", a
   await openPage(page, "Dashboard");
   await expect(step.getByRole("heading", { name: "Promotion to production" })).toBeVisible();
   await step.getByRole("link", { name: "Review and promote" }).click();
-  await expect(page.getByText("Every fixture passes", { exact: false })).toBeVisible();
+  // Production has the ERP's endpoint, not the partner's: the checks say what to create there.
+  await expect(
+    page.getByText(`Production has no endpoint named "${GUIDE_ENDPOINT}": create it there first.`),
+  ).toBeVisible();
+  await expect(page.getByRole("button", { name: "Promote to production" })).toBeDisabled();
   await expectNoViolation(page, "the promotion of a flow");
+});
+
+test("a flow is created with what the worker needs, and changed", async ({ page }) => {
+  await openPage(page, "Flows");
+  await page.getByRole("button", { name: "New flow" }).click();
+  const form = page.getByRole("form", { name: "New flow" });
+  const needs = form.getByText("The worker cannot run this flow yet:");
+  await expect(needs).toBeVisible();
+  await form.getByLabel("Name", { exact: true }).fill("Invoices of the second retailer");
+  await form.getByLabel("Partner", { exact: true }).selectOption({ label: "Second Retail" });
+  await form.getByLabel("Direction").selectOption({ label: "Outbound" });
+  await form.getByLabel("Message type").fill("INVOIC");
+  await form.getByLabel("Destination endpoint").selectOption({ label: "partner-in" });
+  const step = (number: number) => form.getByRole("group", { name: `Mapping ${number}` });
+  await step(1).getByLabel("Mapping", { exact: true }).selectOption({ index: 1 });
+  await form.getByRole("button", { name: "Add a mapping" }).click();
+  await expect(step(2).getByLabel("Mapping", { exact: true })).toBeFocused();
+  await step(2).getByLabel("Mapping", { exact: true }).selectOption({ index: 2 });
+  await form
+    .getByLabel("Take it from a file")
+    .setInputFiles("examples/flows/csv-to-desadv/despatch.csv.yaml");
+  await expect(form.getByLabel("ERP format (YAML or JSON)")).toHaveValue(/format: csv/);
+  await form.getByLabel("Sender: your identifier").fill("9520000000035");
+  await form.getByLabel("Recipient: the partner's identifier").fill("9520000000028");
+  await expect(needs).toHaveCount(0);
+  await expectNoViolation(page, "the form of an outbound flow");
+  await form.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText("“Invoices of the second retailer” is saved.")).toBeFocused();
+
+  const edit = page.getByRole("button", {
+    name: "Change the flow “Invoices of the second retailer”",
+  });
+  await edit.click();
+  const change = page.getByRole("form", { name: /^Change the flow/ });
+  await expect(change.getByLabel("Sender: your identifier")).toHaveValue("9520000000035");
+  await expect(step(2)).toHaveCount(0);
+  await expect(change.getByRole("group", { name: "Mapping 2" })).toBeVisible();
+  await change.getByLabel("Validation").selectOption({ label: "Lenient validation" });
+  await change.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByRole("row", { name: /Invoices of the second retailer/ })).toContainText(
+    "Lenient validation",
+  );
 });
 
 test("the alert settings of an environment are saved, and kept", async ({ page }) => {
