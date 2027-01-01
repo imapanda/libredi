@@ -8,8 +8,9 @@
 // POST /messages/archived) with an idempotency key derived from the user, the path, the
 // content and the time of SFTPGo's event. It answers 2xx only once the intake
 // recorded the message; only then does the next action of the rule move the file to
-// "in/.processed". On any other answer the file stays in "in", where the Sweeper finds it, and
-// asks the api first whether it has it: an upload produces one message, even with retries.
+// "in/.processed". On any other answer the rule moves the file to "in/.waiting", under the time of
+// its event and its name, where the Sweeper finds it and sends it with the same key: an upload
+// produces one message, even with retries.
 // The same file uploaded again, under the same name, is another upload: the api records it as a
 // duplicate of the first (#579).
 package sftpgateway
@@ -221,7 +222,7 @@ func (h *Hook) readUpload(ctx context.Context, body io.Reader, contentType strin
 				if err != nil {
 					return Upload{}, http.StatusBadRequest
 				}
-				when = "event:" + strconv.FormatUint(nanoseconds, 10)
+				when = eventAt(nanoseconds)
 			}
 		case FieldFile:
 			// One file, after the user and the path, as SFTPGo sends them: nothing is archived
@@ -262,12 +263,16 @@ func (h *Hook) readUpload(ctx context.Context, body io.Reader, contentType strin
 
 // uploadKey is the idempotency key of an upload: the user, the path, the content, by its SHA-256
 // in hexadecimal (its archive reference), and when: what tells this upload from the same file
-// uploaded again (#579). The hook has the time of SFTPGo's event, the sweeper only the time of the
-// file, so their keys differ: the sweeper asks the api first for the message of the hook.
+// uploaded again (#579). The hook has the time of SFTPGo's event, and so has the sweeper for a file
+// of WaitingDir, by its name: one key. For a file left in the in folder itself, it has only the time
+// of the file, so the keys differ: it asks the api first for the message of the hook.
 func uploadKey(user, path, sha256Hex, when string) string {
 	key := sha256.Sum256([]byte(user + "\x00" + path + "\x00" + sha256Hex + "\x00" + when))
 	return "sftp:" + hex.EncodeToString(key[:])
 }
+
+// eventAt is the "when" of an event of SFTPGo, by its time in nanoseconds.
+func eventAt(nanoseconds uint64) string { return "event:" + strconv.FormatUint(nanoseconds, 10) }
 
 // calledAt is the "when" of a call of the hook whose rule does not send the event's time.
 func calledAt(t time.Time) string { return "call:" + strconv.FormatInt(t.UnixNano(), 10) }
