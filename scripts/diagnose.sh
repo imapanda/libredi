@@ -85,8 +85,18 @@ report() {
   shown=1
   if [ -n "$json" ] || { [ -n "$quiet" ] && [ "$1" = pass ]; }; then shown=""; fi
   LC_ALL=C LEVEL=$1 CHECK=$2 FOUND=$3 NEXT=${4:-} SHOWN=$shown awk -v results="$work/results" -v c1="$c1" -v bidi="$bidi" '
+    # Bytes that are not UTF-8 would make a JSON document that no program reads.
+    function utf8(s,   out) {
+      while (match(s, /[\200-\377]/)) {
+        out = out substr(s, 1, RSTART - 1); s = substr(s, RSTART)
+        if (match(s, /^([\302-\337][\200-\277]|[\340-\357][\200-\277][\200-\277]|[\360-\364][\200-\277][\200-\277][\200-\277])/)) {
+          out = out substr(s, 1, RLENGTH); s = substr(s, RLENGTH + 1)
+        } else { out = out "?"; s = substr(s, 2) }
+      }
+      return out s
+    }
     function text(s) {
-      gsub(/[\t\n]+/, " ", s); gsub(/[\001-\037\177]/, "", s); gsub(c1, "", s); gsub(bidi, "", s)
+      gsub(/[\t\n]+/, " ", s); gsub(/[\001-\037\177]/, "", s); s = utf8(s); gsub(c1, "", s); gsub(bidi, "", s)
       sub(/^ +/, "", s); sub(/ +$/, "", s)
       return s
     }
@@ -136,10 +146,18 @@ if ! bounded version --format '{{.Server.Version}}' >/dev/null 2>"$work/error"; 
     "sudo systemctl status docker, and check that $(id -un) is in the group docker (docs/troubleshooting.md#installing)"
   finish
 fi
+# What Compose says it cannot read, without the values: an error of its own ends with the text that
+# it could not interpolate, which can be a password.
+compose_error() {
+  grep -o -m 1 -e 'required variable [A-Za-z0-9_]* is missing a value' \
+    -e 'invalid interpolation format for [A-Za-z0-9_.-]*' -e 'yaml: line [0-9]*' \
+    -e '[^ "/]*\.ya\{0,1\}ml: no such file or directory' "$1" 2>/dev/null ||
+    echo "docker compose config --quiet says why"
+}
 # The stack as Compose resolves it, .env and override files included. It holds the passwords: kept
 # in this shell, never written or printed.
 if ! stack=$(compose config 2>"$work/error"); then
-  report fail settings "Compose cannot read the stack of $repo: $(tail -n 1 "$work/error")" \
+  report fail settings "Compose cannot read the stack of $repo: $(compose_error "$work/error")" \
     "fix .env or compose.override.yaml; scripts/init-env.sh adds the settings a version needs"
   finish
 fi
@@ -161,7 +179,8 @@ printf '%s\n' "$stack" | awk '
       print order[i] "|" image[order[i]] "|" substr(line, 2)
     }
   }' >"$work/expected"
-# The value of a variable of a service, as its container would get it.
+# The value of a variable of a service, as its container would get it: `config` writes a $ as $$,
+# and quotes a text that YAML would take for something else.
 variable() {
   printf '%s\n' "$stack" | awk -v service="$1" -v wanted="$2:" '
     /^[a-z]/ { top = $1; next }
@@ -169,7 +188,11 @@ variable() {
     top == "services:" && current == service && /^    [^ -]/ { key = $1; next }
     top == "services:" && current == service && key == "environment:" && $1 == wanted {
       sub(/^ *[^ ]+ ?/, ""); print; exit
-    }' | sed -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'\$/\\1/"
+    }' | sed -e '/^"/{s/^"\(.*\)"$/\1/;s/\\\(["\\]\)/\1/g;}' -e "/^'/{s/^'\\(.*\\)'\$/\\1/;s/''/'/g;}" -e 's/\$\$/$/g'
+}
+# The same, as the running container got it.
+running() {
+  bounded inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$1" 2>/dev/null | sed -n "s/^$2=//p" | head -n 1
 }
 runs() { grep -q "^$1|" "$work/expected"; }
 
@@ -191,17 +214,22 @@ fi
 
 # One line for each container:
 # service|id|state|image name|image id|settings|networks|restarts|killed for memory
-containers=$(compose ps --all --quiet 2>/dev/null || true)
+listed=1
+containers=$(compose ps --all --quiet 2>/dev/null) || listed=""
 : >"$work/containers"
 if [ -n "$containers" ]; then
   # shellcheck disable=SC2016,SC2086 # a template of Go, a list of ids
   bounded inspect --format '{{index .Config.Labels "com.docker.compose.service"}}|{{.Id}}|{{.State.Status}}|{{.Config.Image}}|{{.Image}}|{{index .Config.Labels "com.docker.compose.config-hash"}}|{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}|{{.RestartCount}}|{{.State.OOMKilled}}' \
-    $containers 2>/dev/null | sort >"$work/containers" || true
+    $containers >"$work/inspected" 2>/dev/null || listed=""
+  sort "$work/inspected" >"$work/containers"
 fi
 # The first container of a service that runs.
 container() { awk -F '|' -v s="$1" '$1 == s && $3 == "running" { print $2; exit }' "$work/containers"; }
 
-if [ ! -s "$work/containers" ]; then
+if [ -z "$listed" ]; then
+  report fail images "the containers could not be listed within $limit s: their images, settings and networks are not checked" \
+    "docker compose ps --all; give Docker more time with CHECK_STACK_TIMEOUT=60 scripts/diagnose.sh"
+elif [ ! -s "$work/containers" ]; then
   report fail images "no container of this stack exists" "docker compose up --detach --wait"
 else
   wrong=""
@@ -319,14 +347,20 @@ while IFS= read -r line; do
     [A-Z]*) part=$line ;;
   esac
 done <"$work/stack"
-[ -n "$found" ] || report fail services "scripts/check-stack.sh said nothing: $(tail -n 1 "$work/stack")" "scripts/check-stack.sh"
+# Its last line counts the problems, or says there are none: without it, it stopped on the way.
+if [ -z "$found" ] || ! tail -n 1 "$work/stack" | grep -q -e '^OK: ' -e '^[0-9][0-9]* problems need a person$'; then
+  report fail services "scripts/check-stack.sh did not end, and some parts are not checked: $(tail -n 1 "$work/stack")" "scripts/check-stack.sh"
+fi
 
 postgres=$(container postgres)
 database=""
 if [ -n "$postgres" ] && bounded exec "$postgres" pg_isready --username=libredi --dbname=libredi >/dev/null 2>&1; then
   database=1
 fi
-if [ -n "$database" ]; then
+if [ -z "$database" ]; then
+  report fail postgresql "PostgreSQL does not answer: the migrations, the roles of the services and the alert channels are not checked" \
+    "docker compose ps postgres; docker compose logs --tail 50 postgres (docs/operations.md#postgresql)"
+else
   # Its queues are check-stack.sh's already.
   status=0
   timeout "$((limit * 3))" scripts/check-postgres.sh >"$work/postgres" 2>&1 || status=$?
@@ -434,7 +468,11 @@ if [ -n "$database" ]; then
   }
   for service in api worker connectors; do
     runs "$service" || continue
-    url=$(variable "$service" LIBREDI_DATABASE_URL)
+    # As the service that runs got it, or else as it would.
+    id=$(container "$service")
+    url=""
+    [ -z "$id" ] || url=$(running "$id" LIBREDI_DATABASE_URL)
+    url=${url:-$(variable "$service" LIBREDI_DATABASE_URL)}
     url=${url#*://}
     # Set by an override to another server than the stack's: not this check's to try.
     case "$url" in *@postgres:5432/libredi) ;; *) continue ;; esac
@@ -442,10 +480,23 @@ if [ -n "$database" ]; then
     login "$service" "${credentials%%:*}" "pg_has_role(current_user, 'libredi_$service', 'MEMBER')" libredi \
       "${credentials#*:}" "docker compose up --detach --wait: migrate sets the password of .env again (docs/security-operations.md#when-to-change-what)"
   done
+  # Nothing sets these two again: changed in .env and not in the database, they stop the next start
+  # of the stack (migrate logs in as the owner) or of the gateway. So the ones of .env are tried.
+  if runs migrate; then
+    url=$(variable migrate LIBREDI_DATABASE_URL)
+    url=${url#*://}
+    credentials=${url%@*}
+    case "$url" in
+      *@postgres:5432/libredi)
+        login owner "${credentials%%:*}" true libredi "${credentials#*:}" \
+          "set the same POSTGRES_PASSWORD in the database and in .env before the next start (docs/security-operations.md#when-to-change-what)"
+        ;;
+    esac
+  fi
   if runs sftp-gateway; then
     login sftp-gateway "$(variable sftp-gateway SFTPGO_DATA_PROVIDER__USERNAME)" true \
       "$(variable sftp-gateway SFTPGO_DATA_PROVIDER__NAME)" "$(variable sftp-gateway SFTPGO_DATA_PROVIDER__PASSWORD)" \
-      "set the same SFTPGO_DB_PASSWORD in .env and in the database (docs/security-operations.md#when-to-change-what)"
+      "set the same SFTPGO_DB_PASSWORD in the database and in .env (docs/security-operations.md#when-to-change-what)"
   fi
 fi
 
@@ -470,6 +521,8 @@ done <"$work/containers"
 synchronised=$(timedatectl show --property=NTPSynchronized --value 2>/dev/null || true)
 if [ -n "$apart" ]; then
   report fail clocks "clocks apart from this machine's:$apart" "set the time of the machine that runs Docker, and restart Docker"
+elif [ "$compared" -eq 0 ]; then
+  report warn clocks "no container told its time: their clocks are not checked" "docker compose ps"
 elif [ "$synchronised" = no ]; then
   report warn clocks "the clock of this machine is not synchronised" "sudo timedatectl set-ntp true, or your own NTP client"
 elif [ "$synchronised" = yes ]; then
@@ -600,15 +653,20 @@ else
   # their own network: `level, endpoint, what was found, what to do`, separated by tabs.
   status=0
   timeout 180 docker exec "$connectors" /connectors check-endpoints >"$work/endpoints" 2>/dev/null </dev/null || status=$?
-  awk -F "$tab" 'NF == 4 && ($1 == "pass" || $1 == "warn" || $1 == "fail")' "$work/endpoints" >"$work/tested"
+  # Each comes as soon as its endpoint answers: by name, two runs compare.
+  awk -F "$tab" 'NF == 4 && ($1 == "pass" || $1 == "warn" || $1 == "fail")' "$work/endpoints" | sort -t "$tab" -k 2 >"$work/tested"
   if [ -s "$work/tested" ]; then
-    while IFS= read -r line; do
-      name=$(printf '%s' "$line" | cut -f 2)
-      report "$(printf '%s' "$line" | cut -f 1)" "endpoint $name" "$(printf '%s' "$line" | cut -f 3)" "$(printf '%s' "$line" | cut -f 4)"
+    # Only the last field can be empty, so a tab can separate them here.
+    while IFS="$tab" read -r level name found next; do
+      report "$level" "endpoint $name" "$found" "$next"
     done <"$work/tested"
   elif [ "$status" -eq 0 ]; then
     report warn endpoints "the connectors have no endpoint and no intake: nothing is taken in or delivered" "docs/install.md#first-partner-over-sftp"
-  else
+  fi
+  if [ "$status" -eq 124 ]; then
+    report fail endpoints "stopped after 180 s: the endpoints that are not above were not tested" \
+      "docker compose exec connectors /connectors check-endpoints, without a limit"
+  elif [ "$status" -gt 2 ] || { [ "$status" -ne 0 ] && [ ! -s "$work/tested" ]; }; then
     report fail endpoints "the connectors could not test their endpoints (exit $status)" "docker compose logs --tail 50 connectors"
   fi
   # An alert goes through an endpoint of the connectors, named by its channel: one they do not have
@@ -616,10 +674,18 @@ else
   if [ "$status" -le 1 ] && [ -n "$database" ]; then
     cut -f 2 "$work/tested" >"$work/names"
     : >"$work/channels"
+    unread=""
     echo "SELECT e.key, c ->> 'endpoint' FROM api.alert_settings s JOIN api.environments e ON e.id = s.environment_id, jsonb_array_elements(CASE WHEN jsonb_typeof(s.settings -> 'channels') = 'array' THEN s.settings -> 'channels' ELSE '[]' END) AS c" |
-      query >>"$work/channels" || true
-    saved=$(echo "SELECT e.key FROM api.alert_settings s JOIN api.environments e ON e.id = s.environment_id" | query || true)
-    if [ -r "$config/alerts/alerts.json" ] && command -v jq >/dev/null 2>&1; then
+      query >>"$work/channels" || unread="the alert settings saved on the console could not be read"
+    saved=$(echo "SELECT e.key FROM api.alert_settings s JOIN api.environments e ON e.id = s.environment_id" | query) ||
+      unread="the alert settings saved on the console could not be read"
+    if [ ! -r "$config/alerts/alerts.json" ]; then
+      :
+    elif ! command -v jq >/dev/null 2>&1; then
+      unread="$config/alerts/alerts.json is not checked: it takes jq"
+    elif ! jq -e . "$config/alerts/alerts.json" >/dev/null 2>&1; then
+      unread="$config/alerts/alerts.json is not valid JSON"
+    else
       jq -r '.environments // {} | to_entries[] | .key as $e | (.value.channels // [])[] | "\($e)|\(.endpoint)"' \
         "$config/alerts/alerts.json" 2>/dev/null | while IFS='|' read -r environment endpoint; do
         printf '%s\n' "$saved" | grep -qxF "$environment" || printf '%s|%s\n' "$environment" "$endpoint"
@@ -633,6 +699,8 @@ else
     if [ -n "$unknown" ]; then
       report fail "alert channels" "the alerts are sent through endpoints that the connectors do not have:$unknown" \
         "add them to connectors.json, with that name and environment (docs/operations.md#alerts)"
+    elif [ -n "$unread" ]; then
+      report warn "alert channels" "$unread" "sudo apt install jq, or: docker compose logs worker | grep 'alert settings' (docs/operations.md#alerts)"
     elif [ -s "$work/channels" ]; then
       report pass "alert channels" "every channel of the alerts names an endpoint of the connectors"
     else

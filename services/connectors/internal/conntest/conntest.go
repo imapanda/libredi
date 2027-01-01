@@ -73,6 +73,7 @@ var messages = map[string]string{
 	"PERMISSION_DENIED":     "The account may not do this in the folder.",
 	"LIST_FAILED":           "The folder could not be listed.",
 	"WRITE_FAILED":          "A test file could not be written and removed.",
+	"SESSION_REFUSED":       "The server answers, and refuses the session.",
 }
 
 // ErrBadRequest means the request does not describe a testable endpoint (a 400).
@@ -235,8 +236,10 @@ func connectFailure(ctx context.Context, err error) string {
 	return timeoutOr(ctx, "CONNECT_FAILED")
 }
 
+// timeoutOr is TIMEOUT once the time of ctx has run out. A connection has the deadline of ctx, and
+// can fail a moment before ctx itself says so.
 func timeoutOr(ctx context.Context, code string) string {
-	if ctx.Err() != nil {
+	if deadline, ok := ctx.Deadline(); ctx.Err() != nil || (ok && !time.Now().Before(deadline)) {
 		return "TIMEOUT"
 	}
 	return code

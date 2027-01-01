@@ -9,7 +9,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -63,13 +65,21 @@ func startRelay(t *testing.T, notAfter time.Time) (int, string) {
 func byName(t *testing.T, cfg *service.Config, opener Opener) map[string]Check {
 	t.Helper()
 	found := map[string]Check{}
-	for _, c := range CheckConfigured(t.Context(), cfg, env, opener) {
+	// Not under a lock: the race detector fails the test if two are reported at once.
+	CheckConfigured(t.Context(), cfg, env, opener, func(c Check) {
 		if _, twice := found[c.Name]; twice {
 			t.Errorf("two checks for %s", c.Name)
 		}
 		found[c.Name] = c
-	}
+	})
 	return found
+}
+
+// everyOpener opens the same password for every endpoint, and counts.
+type everyOpener struct{}
+
+func (everyOpener) Open(context.Context, string, string) ([]byte, error) {
+	return []byte(password), nil
 }
 
 func want(t *testing.T, found map[string]Check, name, level, text string) {
@@ -257,9 +267,12 @@ func TestTheIntakeTokenIsChecked(t *testing.T) {
 // The api refuses a file that comes through an endpoint it does not have (422), and the connectors
 // set it aside: the names must match before the first file.
 func TestTheEndpointsFilesComeThroughMustBeInTheAPI(t *testing.T) {
+	var mu sync.Mutex
 	asked := map[string]int{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
 		asked[r.URL.Path]++
+		mu.Unlock()
 		switch r.URL.Path {
 		case "/auth/me":
 			_ = json.NewEncoder(w).Encode(map[string]any{"role": "operator", "environments": []string{"test", "production"}})
@@ -290,6 +303,8 @@ func TestTheEndpointsFilesComeThroughMustBeInTheAPI(t *testing.T) {
 	want(t, found, "intake/test", Pass, "takes the connectors' token")
 	want(t, found, "intake/production", Fail, "no endpoint of these names in production, and refuses their files: sftp-wholesale")
 	// One question for each environment, whatever the number of endpoints.
+	mu.Lock()
+	defer mu.Unlock()
 	for path, n := range asked {
 		if n != 1 {
 			t.Errorf("%s asked %d times", path, n)
@@ -297,14 +312,171 @@ func TestTheEndpointsFilesComeThroughMustBeInTheAPI(t *testing.T) {
 	}
 }
 
-func TestACheckThatIsStoppedEnds(t *testing.T) {
-	ln := listen(t) // accepts, and never answers
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	checks := CheckConfigured(ctx, &service.Config{Endpoints: []service.Endpoint{{Name: "silent", Kind: service.KindSFTP, Environment: "test",
-		SFTP: &remote.SFTPConfig{Host: "127.0.0.1", Port: port(ln), User: "edi", Password: secret.Ref{Env: "PW"}, HostKeyFingerprint: "SHA256:AAAA"},
-		Push: &service.PushConfig{Dir: "/"}}}}, env, nil)
-	if len(checks) != 1 || checks[0].Level != Fail || !strings.Contains(checks[0].Message, "TIMEOUT") {
-		t.Errorf("checks = %+v", checks)
+// Each transport, with an endpoint as the install guide and docs/connectors.md write them.
+func TestEveryTransportPasses(t *testing.T) {
+	sftpPort, fingerprint := startSFTP(t)
+	ftpPort, ftpCA := startFTPS(t)
+	imapPort, imapCA := startIMAP(t)
+	relayPort, relayCA := startRelay(t, time.Now().Add(90*24*time.Hour))
+	pw := secret.Ref{Stored: "password"}
+	poll := &service.PollConfig{Interval: service.Duration(time.Minute), Dir: "/"}
+	mailbox := email.Server{Host: "127.0.0.1", Port: imapPort, User: "edi", Password: pw, CAFile: imapCA}
+	dir := t.TempDir()
+	found := byName(t, &service.Config{Endpoints: []service.Endpoint{
+		{Name: "sftp", ID: "1", Kind: service.KindSFTP, Environment: "test", Poll: poll,
+			SFTP: &remote.SFTPConfig{Host: "127.0.0.1", Port: sftpPort, User: "edi", Password: pw, HostKeyFingerprint: fingerprint}},
+		{Name: "ftp", ID: "2", Kind: service.KindFTP, Environment: "test", Poll: poll,
+			FTP: &remote.FTPConfig{Host: "127.0.0.1", Port: ftpPort, User: "edi", Password: pw, CAFile: ftpCA}},
+		// poll.dir means nothing for a mailbox, and service.Load takes it.
+		{Name: "imap", ID: "3", Kind: service.KindIMAP, Environment: "test", Poll: poll,
+			IMAP: &email.IMAPConfig{Server: mailbox, AllowedSenders: []string{"@partner.test"}, AuthServID: "mx.test"}},
+		{Name: "imap-unchecked", ID: "4", Kind: service.KindIMAP, Environment: "test", Poll: poll,
+			IMAP: &email.IMAPConfig{Server: mailbox, AllowedSenders: []string{"@partner.test"}, RequireAuthentication: email.AuthNone}},
+		{Name: "smtp", ID: "5", Kind: service.KindSMTP, Environment: "test",
+			SMTP: &service.SMTPEndpoint{SMTPConfig: email.SMTPConfig{From: "edi@libredi.test",
+				Server: email.Server{Host: "127.0.0.1", Port: relayPort, User: "edi", Password: pw, CAFile: relayCA}}}},
+		{Name: "smtp-open", Kind: service.KindSMTP, Environment: "test",
+			SMTP: &service.SMTPEndpoint{SMTPConfig: email.SMTPConfig{From: "edi@libredi.test",
+				Server: email.Server{Host: "127.0.0.1", Port: relayPort, CAFile: relayCA}}}},
+		{Name: "folder", Kind: service.KindFolder, Environment: "test", Poll: poll, Folder: &dropfolder.Config{Dir: dir}},
+	}}, everyOpener{})
+	want(t, found, "test/sftp", Pass, "sftp answers")
+	want(t, found, "test/ftp", Pass, "ftp answers (dns, tcp, tls, authentication, list)")
+	want(t, found, "test/imap", Pass, "imap answers (dns, tcp, tls, authentication, list)")
+	want(t, found, "test/imap-unchecked", Warn, "not checked (requireAuthentication: none)")
+	want(t, found, "test/smtp", Pass, "smtp answers (dns, tcp, tls, authentication)")
+	want(t, found, "test/smtp-open", Pass, "smtp answers (dns, tcp, tls, session)")
+	want(t, found, "test/folder", Pass, "folder answers")
+}
+
+// answers accepts every connection, says greeting, again every so often when again is set, and
+// never says anything else.
+func answers(t *testing.T, greeting string, again time.Duration) int {
+	t.Helper()
+	ln := listen(t)
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer func() { _ = conn.Close() }()
+				if greeting != "" {
+					_, _ = io.WriteString(conn, greeting)
+				}
+				if again == 0 {
+					_, _ = io.Copy(io.Discard, conn)
+					return
+				}
+				for {
+					time.Sleep(again)
+					if _, err := io.WriteString(conn, greeting); err != nil {
+						return
+					}
+				}
+			}()
+		}
+	}()
+	return port(ln)
+}
+
+func TestARelayThatRefusesTheSessionIsNotAWrongPassword(t *testing.T) {
+	smtpTo := func(name string, p int, user string) service.Endpoint {
+		server := email.Server{Host: "127.0.0.1", Port: p, TLS: email.TLSNone, User: user}
+		return service.Endpoint{Name: name, Kind: service.KindSMTP, Environment: "test",
+			SMTP: &service.SMTPEndpoint{SMTPConfig: email.SMTPConfig{From: "edi@libredi.test", Server: server}}}
+	}
+	found := byName(t, &service.Config{Endpoints: []service.Endpoint{
+		smtpTo("closed", answers(t, "554 5.7.1 not from your address\r\n", 0), ""),
+	}}, nil)
+	want(t, found, "test/closed", Fail, "refuses the session (session, SESSION_REFUSED)")
+}
+
+// A partner that is down often accepts the connection and never answers, or answers each command
+// late: a check ends in its time all the same, whatever the transport.
+func TestACheckEndsInItsTime(t *testing.T) {
+	silent := answers(t, "", 0)
+	// A greeting of many lines, each within the idle timeout, that never ends.
+	late := answers(t, "220-welcome\r\n", 50*time.Millisecond)
+	stuck := opensNothing{}
+	pw := secret.Ref{Env: "PW"}
+	server := email.Server{Host: "127.0.0.1", Port: silent, User: "edi", Password: pw}
+	push := &service.PushConfig{Dir: "/"}
+	cfg := &service.Config{Endpoints: []service.Endpoint{
+		{Name: "sftp", Kind: service.KindSFTP, Environment: "test", Push: push,
+			SFTP: &remote.SFTPConfig{Host: "127.0.0.1", Port: silent, User: "edi", Password: pw, HostKeyFingerprint: "SHA256:AAAA"}},
+		{Name: "ftp", Kind: service.KindFTP, Environment: "test", Push: push,
+			FTP: &remote.FTPConfig{Host: "127.0.0.1", Port: silent, User: "edi", Password: pw, TLS: remote.FTPPlaintext}},
+		{Name: "ftp-late", Kind: service.KindFTP, Environment: "test", Push: push,
+			FTP: &remote.FTPConfig{Host: "127.0.0.1", Port: late, User: "edi", Password: pw, TLS: remote.FTPPlaintext}},
+		{Name: "imap", Kind: service.KindIMAP, Environment: "test", Poll: &service.PollConfig{},
+			IMAP: &email.IMAPConfig{Server: server, AllowedSenders: []string{"@partner.test"}, AuthServID: "mx.test"}},
+		{Name: "smtp", Kind: service.KindSMTP, Environment: "test",
+			SMTP: &service.SMTPEndpoint{SMTPConfig: email.SMTPConfig{From: "edi@libredi.test", Server: server}}},
+		// The database, not the partner, does not answer.
+		{Name: "webhook", ID: "7", Kind: service.KindWebhook, Environment: "test",
+			Webhook: &webhook.Config{URL: "https://127.0.0.1:1/", Secret: secret.Ref{Stored: "secret"}}},
+	}}
+	found, done := map[string]Check{}, make(chan struct{})
+	go func() {
+		defer close(done)
+		checker{timeout: 400 * time.Millisecond, total: 30 * time.Second}.run(t.Context(), cfg, env, stuck, func(c Check) { found[c.Name] = c })
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the checks did not end")
+	}
+	for _, name := range []string{"sftp", "ftp", "ftp-late", "imap", "smtp"} {
+		want(t, found, "test/"+name, Fail, "TIMEOUT")
+	}
+	want(t, found, "test/webhook", Fail, "not available to the connectors")
+}
+
+// opensNothing is a database that accepts the question and never answers it.
+type opensNothing struct{}
+
+func (opensNothing) Open(ctx context.Context, _, _ string) ([]byte, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// 500 partners, most of them down: the check says something of each, and what it found before its
+// time ran out.
+func TestManyEndpointsAllGetACheck(t *testing.T) {
+	silent, dir := answers(t, "", 0), t.TempDir()
+	cfg := &service.Config{}
+	for i := range 500 {
+		e := service.Endpoint{Name: "partner-" + strconv.Itoa(i), Kind: service.KindSFTP, Environment: "test", Push: &service.PushConfig{Dir: "/"},
+			SFTP: &remote.SFTPConfig{Host: "127.0.0.1", Port: silent, User: "edi", Password: secret.Ref{Env: "PW"}, HostKeyFingerprint: "SHA256:AAAA"}}
+		if i < 10 {
+			e = service.Endpoint{Name: e.Name, Kind: service.KindFolder, Environment: "test", Folder: &dropfolder.Config{Dir: dir}}
+		}
+		cfg.Endpoints = append(cfg.Endpoints, e)
+	}
+	count := map[string]int{}
+	started := time.Now()
+	checker{timeout: 200 * time.Millisecond, total: time.Second}.run(t.Context(), cfg, env, nil, func(c Check) {
+		switch {
+		case c.Level == Pass:
+			count["pass"]++
+		case strings.Contains(c.Message, "TIMEOUT"):
+			count["timeout"]++
+		case strings.Contains(c.Message, "ran out"):
+			count["not tested"]++
+		default:
+			t.Errorf("%s: %s", c.Name, c.Message)
+		}
+	})
+	if count["pass"] != 10 || count["timeout"] == 0 || count["not tested"] == 0 || count["pass"]+count["timeout"]+count["not tested"] != 500 {
+		t.Errorf("checks: %v", count)
+	}
+	if took := time.Since(started); took > 10*time.Second {
+		t.Errorf("the checks took %s", took)
+	}
+	// With the times of CheckConfigured, every one of 500 silent partners is tested.
+	if rounds := (500 + checkedAtOnce - 1) / checkedAtOnce; time.Duration(rounds)*checkTimeout > allChecksIn {
+		t.Errorf("%d rounds of %s do not fit in %s", rounds, checkTimeout, allChecksIn)
 	}
 }

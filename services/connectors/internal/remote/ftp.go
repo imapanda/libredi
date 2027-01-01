@@ -128,6 +128,10 @@ func (c FTPConfig) Dialer(getenv func(string) string) (Dialer, error) {
 		} else if c.TLS == FTPImplicitTLS {
 			options = append(options, ftp.DialWithTLS(tlsConfig))
 		}
+		// The idle timeout starts again at every answer: a server that gives each one late would
+		// hold the login past ctx.
+		stop := context.AfterFunc(ctx, func() { _ = s.Close() })
+		defer stop()
 		conn, err := ftp.Dial(addr, options...)
 		if err != nil {
 			_ = s.Close()

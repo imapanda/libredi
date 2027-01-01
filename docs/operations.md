@@ -120,8 +120,9 @@ scripts/diagnose.sh --backups /backups
 Everything a command can check on the machine itself: run it at the end of an install, an upgrade
 or a restore, when something is wrong and you do not know what, and before asking for help. It runs
 `check-stack.sh` (above), [`check-postgres.sh`](#postgresql) and [`check-storage.sh`](#storage), then
-checks what they do not. It takes longer than `check-stack.sh` (seconds, and up to ten for a partner's
-server that does not answer) and connects to the partners' servers: keep `check-stack.sh` for cron.
+checks what they do not. It connects to the partners' servers and takes longer than
+`check-stack.sh`: seconds when all is well, and up to three minutes when hundreds of partners do not
+answer (each has 9 seconds, 32 at a time). Keep `check-stack.sh` for cron.
 
 One line for each check: `pass`, `warn` or `fail`, what was checked, what was found and, after an
 arrow, what to do:
@@ -144,7 +145,8 @@ fail  endpoint production/acme-sftp: The server refused the credentials (authent
 | `postgresql`, `storage` | A volume past 90 %, or that cannot be measured; connections, transactions, transaction ids and WAL past their bounds, and a volume past 80 %, are warnings |
 | `migrations` | A migration of this version is not applied, was applied with another text, or the database has one of a newer version |
 | `databases set aside` | A warning: a restore left the databases it replaced, or did not end. They take disk until you drop them |
-| `role api`, `role worker`, `role connectors`, `role sftp-gateway` | The role of a service cannot log in with the password of its settings, or lost its rights: a service keeps its open connections for a while after its password stopped working |
+| `role api`, `role worker`, `role connectors` | The role of a service cannot log in with the password the service runs with, or lost its rights: a service keeps its open connections for a while after its password stopped working |
+| `role owner`, `role sftp-gateway` | `POSTGRES_PASSWORD` or `SFTPGO_DB_PASSWORD` of `.env` is not the one of the database: the next start of the stack, or of the gateway, would fail |
 | `clocks` | A container's clock is more than 2 seconds from the machine's (the machine's clock not synchronised: a warning) |
 | `proxy`, `https` | A route does not answer; the certificate of `LIBREDI_DOMAIN` is refused, or has less than a tenth of its life left (a quarter: a warning; Caddy renews at a third) |
 | `sftp` | The gateway does not answer on its port, or does not present a host key of `config/sftp-host-keys`, [which you record once](install.md#first-partner-over-sftp) (no record: a warning) |
@@ -152,7 +154,9 @@ fail  endpoint production/acme-sftp: The server refused the credentials (authent
 | `endpoint intake/<environment>` | The api refuses the connectors' token, or it may not act on an environment whose files they take in (it ends within 30 days: a warning); or the api has no endpoint of the name those files come through, and refuses them |
 | `alert channels` | The alerts of an environment go through an endpoint that the connectors do not have (no channel at all: a warning) |
 
-It exits 1 when a check failed, 0 otherwise. `--quiet` prints only the warnings and the failures,
+It exits 1 when a check failed, 0 otherwise, 2 on a wrong option. A check that could not be made says
+so, as a warning or a failure, never as a pass; a call to Docker or PostgreSQL gives up after 20
+seconds (`CHECK_STACK_TIMEOUT`). `--quiet` prints only the warnings and the failures,
 `--skip-endpoints` connects to no partner, and `--json` writes one document for a program:
 `schemaVersion` (1), `at`, `version` (`LIBREDI_VERSION`), `status`, `counts`, and `checks`, each with
 `check`, `status`, `message` and `next` (null when there is nothing to do). It changes nothing, and

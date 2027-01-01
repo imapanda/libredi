@@ -191,6 +191,16 @@ func (s *Sender) build(ctx context.Context, m Mail) ([]byte, string, error) {
 	return buf.Bytes(), id, nil
 }
 
+// loginRefused is an error of the login itself, its text unchanged: errors.Is(err, ErrLogin) tells
+// it from a server that refuses the session before or after it.
+type loginRefused struct{ error }
+
+func (e loginRefused) Unwrap() error      { return e.error }
+func (loginRefused) Is(target error) bool { return target == ErrLogin }
+
+// ErrLogin marks a submission server that does not take the credentials, or any credentials.
+var ErrLogin = errors.New("smtp: the login was refused")
+
 // connect opens a session as a submission needs it: TLS as configured, and logged in when the
 // endpoint has a user. release ends it, and with ctx so does the connection under it.
 func (s *Sender) connect(ctx context.Context) (client *smtp.Client, release func(), err error) {
@@ -225,7 +235,7 @@ func (s *Sender) connect(ctx context.Context) (client *smtp.Client, release func
 	if c.User != "" {
 		if err := client.Auth(sasl.NewPlainClient("", c.User, s.password)); err != nil {
 			release()
-			return nil, nil, err
+			return nil, nil, loginRefused{err}
 		}
 	}
 	return client, release, nil

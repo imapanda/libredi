@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -209,6 +210,7 @@ func TestCheckEndpoints(t *testing.T) {
 			return ""
 		}, &out)
 		lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
+		slices.Sort(lines) // each comes as soon as its endpoint answers
 		for _, line := range lines {
 			if line != "" && strings.Count(line, "\t") != 3 {
 				t.Errorf("not four fields: %q", line)
@@ -226,7 +228,7 @@ func TestCheckEndpoints(t *testing.T) {
 	}
 	missing := strings.Replace(strings.Replace(folder, `"erp"`, `"gone"`, 1), dir, dir+"/gone", 1)
 	code, lines := check(`{"archiveDir": "/archive", "endpoints": [` + folder + `,` + missing + `]}`)
-	if code != 1 || len(lines) != 2 || !strings.HasPrefix(lines[1], "fail\ttest/gone\t") {
+	if code != 1 || len(lines) != 2 || !strings.HasPrefix(lines[0], "fail\ttest/gone\t") {
 		t.Errorf("a missing folder: exit code %d, %q", code, lines)
 	}
 	// Every problem of the configuration, on one line.
