@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { fileURLToPath } from "node:url";
-import { ArchiveError, sha256Of } from "@libredi/archive";
+import { type Archive, ArchiveError, sha256Of } from "@libredi/archive";
 import { MappingError } from "@libredi/mapping";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { parse } from "yaml";
@@ -321,6 +321,7 @@ describe("a replica that cannot do the work", () => {
     const gone = () =>
       Promise.reject(Object.assign(new Error("the volume is gone"), { code: "EIO" }));
     const failing = archiveWith({
+      stat: async () => ({ size: 2 }),
       // biome-ignore lint/correctness/useYield: it fails before it gives a byte
       read: async function* () {
         throw Object.assign(new Error("the volume is gone"), { code: "EIO" });
@@ -354,7 +355,7 @@ describe("a replica that cannot do the work", () => {
   describe("while a call to its archive hangs", () => {
     const working = memoryArchive();
     /** An archive whose volume stops answering once `hanging` is true. */
-    const hangs = (operation: "read" | "put") => {
+    const hangs = (operation: "stat" | "read" | "put") => {
       let hanging = true;
       let release!: () => void;
       const gate = new Promise<void>((resolve) => {
@@ -364,21 +365,19 @@ describe("a replica that cannot do the work", () => {
         };
       });
       const wait = () => (hanging ? gate : Promise.resolve());
-      const archive = archiveWith(
-        operation === "read"
-          ? {
-              async *read(sha256) {
-                await wait();
-                yield* working.read(sha256);
-              },
-            }
-          : { put: (content, options) => wait().then(() => working.put(content, options)) },
-        working,
-      );
+      const late: Pick<Archive, "stat" | "read" | "put"> = {
+        stat: (sha256) => wait().then(() => working.stat(sha256)),
+        async *read(sha256) {
+          await wait();
+          yield* working.read(sha256);
+        },
+        put: (content, options) => wait().then(() => working.put(content, options)),
+      };
+      const archive = archiveWith({ [operation]: late[operation] }, working);
       return { archive, release };
     };
 
-    it.each(["read", "put"] as const)("(a %s) answers 503 in time", async (operation) => {
+    it.each(["stat", "read", "put"] as const)("(a %s) answers 503 in time", async (operation) => {
       quiet();
       const { archive, release } = hangs(operation);
       const replica = await startReplica(archive, { archiveTimeoutMs: 100, maxInFlight: 1 });
@@ -408,6 +407,7 @@ describe("a replica that cannot do the work", () => {
       quiet();
       let read = 0;
       const archive = archiveWith({
+        stat: async () => ({ size: 1_000 }),
         // A volume that gives a little at a time, for ever.
         async *read() {
           for (;;) {
@@ -449,6 +449,7 @@ describe("a replica that cannot do the work", () => {
   it("answers 500 when a file of the archive is damaged", async () => {
     quiet();
     const archive = archiveWith({
+      stat: async () => ({ size: 2 }),
       // The service reads a stream: the archive checks the address when the stream ends.
       // biome-ignore lint/correctness/useYield: it fails as a damaged object does, before the end
       read: async function* (sha256) {
@@ -599,6 +600,156 @@ describe("a replica that cannot do the work", () => {
       expect((await post(replica, body(sha256))).status).toBe(200);
     } finally {
       release();
+      await replica.stop();
+    }
+  });
+});
+
+describe("the turn of a document", () => {
+  const body = (mapping: unknown, sha256: string) => json({ mapping, input: { sha256 } });
+  const endless = one("($f := function($n){ $f($n) }; $f(1))");
+  const settled = () => new Promise((resolve) => setTimeout(resolve, 50));
+
+  /** An archive in which the reading of some files waits until the test lets it go. */
+  function gated(holds: (size: number) => boolean) {
+    const working = memoryArchive();
+    const reads: string[] = [];
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    const archive = archiveWith(
+      {
+        async *read(sha256) {
+          reads.push(sha256);
+          if (holds((await working.stat(sha256))?.size ?? 0)) await gate;
+          yield* working.read(sha256);
+        },
+      },
+      working,
+    );
+    return { working, archive, reads, open };
+  }
+
+  it("comes soon, however many documents another flow has sent before", {
+    timeout: 20_000,
+  }, async () => {
+    const archive = memoryArchive();
+    const replica = await startReplica(archive, { poolSize: 1, timeoutMs: 50, maxInFlight: 100 });
+    let flood: Promise<unknown>[] = [];
+    try {
+      const { sha256 } = await archive.put(encode({}));
+      let before = 0;
+      flood = Array.from({ length: 20 }, () =>
+        post(replica, body(endless, sha256)).then(() => {
+          before += 1;
+        }),
+      );
+      await settled();
+      const response = await post(replica, body(one("1"), sha256));
+      expect(response.status).toBe(200);
+      // Those that had a place already, and one or two more: never the twenty.
+      expect(before).toBeLessThan(10);
+    } finally {
+      await replica.stop();
+      await Promise.allSettled(flood);
+    }
+  });
+
+  it("does not wait for large files: they never have all the places", async () => {
+    const { working, archive, open } = gated((size) => size > 1000);
+    const replica = await startReplica(archive, { poolSize: 2, maxInFlight: 100 });
+    try {
+      const large = await working.put(encode({ text: "x".repeat(600_000) }));
+      const small = await working.put(encode({}));
+      const files = Array.from({ length: 8 }, () => post(replica, body(one("1"), large.sha256)));
+      await settled();
+      for (let i = 0; i < 10; i++) {
+        expect((await post(replica, body(one("1"), small.sha256))).status).toBe(200);
+      }
+      open();
+      for (const response of await Promise.all(files)) expect(response.status).toBe(200);
+    } finally {
+      open();
+      await replica.stop();
+    }
+  });
+
+  it("is waited for without the file, and given up when the caller leaves", async () => {
+    const { working, archive, reads, open } = gated(() => true);
+    const replica = await startReplica(archive, { poolSize: 1, maxInFlight: 100 });
+    try {
+      const { sha256 } = await working.put(encode({}));
+      const callers = Array.from({ length: 10 }, () => {
+        const caller = new AbortController();
+        const answer = fetch(`${replica.base}/v1/mappings/run`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: body(one("1"), sha256),
+          signal: caller.signal,
+        }).then(
+          ({ status }) => status,
+          () => "left",
+        );
+        return { caller, answer };
+      });
+      await vi.waitFor(() => expect(replica.app.places.waiting).toBe(8));
+      // One worker, and two places: what maps, and what is read meanwhile.
+      expect(reads).toHaveLength(2);
+      for (const { caller } of callers) caller.abort();
+      await vi.waitFor(() => expect(replica.app.places.waiting).toBe(0));
+      open();
+      await vi.waitFor(() => expect(replica.app.places.taken).toBe(0));
+      expect(reads).toHaveLength(2);
+      expect((await post(replica, body(one("1"), sha256))).status).toBe(200);
+      for (const { answer } of callers) expect(await answer).toBe("left");
+    } finally {
+      open();
+      await replica.stop();
+    }
+  });
+
+  it("is a 503 when it does not come in time", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const { working, archive, open } = gated(() => true);
+    const replica = await startReplica(archive, { poolSize: 1, maxWaitMs: 100 });
+    try {
+      const { sha256 } = await working.put(encode({}));
+      const first = [1, 2].map(() => post(replica, body(one("1"), sha256)));
+      await vi.waitFor(() => expect(replica.app.places.taken).toBe(2));
+      const response = await post(replica, body(one("1"), sha256));
+      expect(response.status).toBe(503);
+      expect(response.headers.get("retry-after")).toBe("1");
+      expect(await response.json()).toMatchObject({
+        type: "urn:libredi:problem:overloaded",
+        detail: "This replica is busy, and the call has waited as long as it may.",
+      });
+      open();
+      for (const answer of first) expect((await answer).status).toBe(200);
+    } finally {
+      open();
+      vi.restoreAllMocks();
+      await replica.stop();
+    }
+  });
+
+  it("runs the mapping it came with, whatever a worker has kept of another with its name", async () => {
+    const archive = memoryArchive();
+    const replica = await startReplica(archive, { poolSize: 1 });
+    try {
+      const { sha256 } = await archive.put(encode({ n: 2 }));
+      const version = (expression: string) => ({ name: "orders", version: 3, ...one(expression) });
+      for (const [expression, result] of [
+        ["n + 1", 3],
+        ["n * 10", 20],
+        ["n + 1", 3],
+      ] as const) {
+        const answer = await post(replica, body(version(expression), sha256));
+        const { output } = (await answer.json()) as { output: { sha256: string } };
+        const stored = new TextDecoder().decode(archive.files.get(output.sha256));
+        expect(JSON.parse(stored)).toEqual({ a: result });
+      }
+    } finally {
       await replica.stop();
     }
   });

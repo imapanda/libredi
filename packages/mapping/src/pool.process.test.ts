@@ -193,6 +193,39 @@ describe("the whole memory of a worker process", () => {
   });
 });
 
+describe("the time of a document", () => {
+  it.runIf(linux)(
+    "is what the processor gives it: a machine that stops for a while costs it nothing",
+    {
+      timeout: 20_000,
+    },
+    async () => {
+      const slow = pool({ size: 1, limits: { timeoutMs: 200 } });
+      await slow.run(one("1"), {});
+      const [pid] = started as [number];
+      // The worker is not run for three times its limit, as on a machine with too much to do.
+      const document = slow.run(one("$count([1..1000].$string($))"), {});
+      process.kill(pid, "SIGSTOP");
+      await new Promise((resolve) => setTimeout(resolve, 900));
+      process.kill(pid, "SIGCONT");
+      expect(await document).toEqual({ a: 1000 });
+      expect(started).toHaveLength(1);
+    },
+  );
+
+  it.runIf(linux)("does not last for ever by the clock: the document is given back", async () => {
+    const stopped = pool({ size: 1, limits: { timeoutMs: 50 }, longestMs: 300 });
+    await stopped.run(one("1"), {});
+    const document = stopped.run(one("2"), {});
+    process.kill(started[0] as number, "SIGSTOP");
+    await expect(document).rejects.toMatchObject({
+      code: "WORKER_FAILED",
+      message: "The machine did not give the document its time within 300 ms.",
+    });
+    expect(await stopped.run(one("2"), {})).toEqual({ a: 2 });
+  });
+});
+
 describe("the places of a pool", () => {
   it("are all free again after documents that had to be stopped, and no process is left", {
     timeout: 30_000,

@@ -76,8 +76,11 @@ function parseJson(bytes: Uint8Array): unknown {
   }
 }
 
-/** What a worker does with each job, a thread or a process alike. */
-export function createHandler(limits: Limits): Handler {
+/**
+ * What a worker does with each job, a thread or a process alike. `spent`: the time of a processor it
+ * has used so far, in milliseconds.
+ */
+export function createHandler(limits: Limits, spent: () => number): Handler {
   const cache = new Map<string, CompiledMapping>();
   const compiled = (job: Job): CompiledMapping => {
     let mapping = cache.get(job.key);
@@ -91,7 +94,7 @@ export function createHandler(limits: Limits): Handler {
         cache.delete(key);
         expressions -= oldest.expressions;
       }
-      mapping = compileMapping(source, limits);
+      mapping = compileMapping(source, limits, spent);
     } else {
       cache.delete(job.key);
     }

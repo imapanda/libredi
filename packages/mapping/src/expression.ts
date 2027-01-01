@@ -1,4 +1,5 @@
 import jsonata from "jsonata";
+import type { Allowance } from "./allowance.ts";
 import { toMillisUtc } from "./dates.ts";
 import { MappingError, overLimit, toMappingError } from "./errors.ts";
 import {
@@ -38,8 +39,7 @@ export const RUN = " run";
 
 /** One document being mapped, as the hook of its evaluations finds it, bound to {@link RUN}. */
 export interface Run {
-  /** When its time is over, as `Date.now()` gives it. */
-  readonly deadline: number;
+  readonly time: Allowance;
   readonly scale: Scale;
   /** The document has failed: what JSONata still evaluates of it must stop. */
   over: boolean;
@@ -268,7 +268,7 @@ export function compileExpression(
   ): void => {
     const run = runOf(environment);
     if (run.over) throw new Error("The document has already failed.");
-    if (Date.now() > run.deadline) throw overLimit("timeoutMs", limits);
+    if (run.time.isOver()) throw overLimit("timeoutMs", limits);
     if (typeof result === "string") {
       if (result.length > limits.maxStringLength) throw overLimit("maxStringLength", limits);
     } else if (typeof result === "object" && result !== null && weighed.has(node)) {

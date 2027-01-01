@@ -31,6 +31,24 @@ export class InputTooLargeError extends Error {
   }
 }
 
+/**
+ * The size of a file, or the error that reading it would give: not in the archive, or larger than
+ * `maxBytes`.
+ */
+export async function sizeOf(archive: Archive, sha256: string, maxBytes: number): Promise<number> {
+  let found: { size: number } | undefined;
+  try {
+    found = await archive.stat(sha256);
+  } catch (error) {
+    throw failure(error);
+  }
+  if (found === undefined) {
+    throw new ArchiveError("NOT_FOUND", `The archive has no object ${sha256}`, sha256);
+  }
+  if (found.size > maxBytes) throw new InputTooLargeError(maxBytes);
+  return found.size;
+}
+
 /** What went wrong in the archive, as an error the service knows how to answer. */
 function failure(error: unknown): unknown {
   return error instanceof ArchiveError ||

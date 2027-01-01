@@ -9,7 +9,7 @@ import { Worker } from "node:worker_threads";
 import { type LimitName, MappingError, type MappingErrorCode, overLimit } from "./errors.ts";
 import type { Mapping } from "./evaluate.ts";
 import { DEFAULT_LIMITS, type Limits } from "./limits.ts";
-import { residentBytes, stopFirst } from "./resident.ts";
+import { processorMs, residentBytes, stopFirst } from "./resident.ts";
 import type {
   HeapReply,
   HeapRequest,
@@ -40,6 +40,14 @@ export interface PoolOptions {
    * that does not end, such as a regular expression that backtracks. Default 100.
    */
   readonly graceMs?: number;
+  /**
+   * Longest a document may be in a worker by the clock, in milliseconds. `timeoutMs` counts the time
+   * the processor gives to a document, where the system says it (a process, on Linux), so that a
+   * machine with too much to do does not fail the documents it is slow on. Past this, the document
+   * fails with `WORKER_FAILED`, to be sent again when the machine is free. Default: 10 times
+   * `timeoutMs`.
+   */
+  readonly longestMs?: number;
   /**
    * Most documents waiting for a worker; one more is refused with `BUSY` at once, so that a flood
    * of slow documents cannot hold the memory of the caller. Default: no limit.
@@ -160,6 +168,8 @@ interface Runner {
   compiledMappings(): Promise<number>;
   /** The whole memory of the worker, in bytes, where it has one of its own and the system says. */
   residentBytes?(): number | undefined;
+  /** The time of a processor the worker has used, in milliseconds, likewise. */
+  processorMs?(): number | undefined;
 }
 
 /** What V8 writes when a process runs out of heap. */
@@ -276,6 +286,7 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
   const memoryMb = options.memoryMb ?? 128;
   const residentMb = options.residentMb ?? processMemoryMb(memoryMb);
   const graceMs = options.graceMs ?? 100;
+  const longestMs = options.longestMs ?? limits.timeoutMs * 10;
   const maxQueue = options.maxQueue ?? Number.POSITIVE_INFINITY;
   const isolation = options.isolation ?? "thread";
   const idleMs = options.idleMs ?? (isolation === "process" ? 30_000 : 0);
@@ -341,7 +352,7 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
   };
 
   /** Removes a worker that cannot go on and fails its document; another one takes its place. */
-  const discard = (slot: Slot, error: MappingError): void => {
+  const discard = (slot: Slot, error: MappingError, mayRunAgain = true): void => {
     if (!slots.delete(slot)) return;
     clearTimeout(slot.idleTimer);
     clearTimeout(slot.startTimer);
@@ -351,7 +362,7 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
     // itself may have been killed from outside.
     const doubt =
       error.code === "WORKER_FAILED" || (error.code === "OUT_OF_MEMORY" && slot.given > 1);
-    if (doubt && pending !== undefined && !pending.alone && !closed) {
+    if (mayRunAgain && doubt && pending !== undefined && !pending.alone && !closed) {
       pending.alone = true;
       queue.unshift(pending);
     } else {
@@ -496,6 +507,7 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
       heapUsed: () => ask(heapAsked, "heap"),
       compiledMappings: () => ask(statsAsked, { stats: true }),
       residentBytes: () => (child.pid === undefined ? undefined : residentBytes(child.pid)),
+      processorMs: () => (child.pid === undefined ? undefined : processorMs(child.pid)),
     };
   };
 
@@ -548,9 +560,22 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
   };
 
   const arm = (slot: Slot): void => {
-    slot.timer = setTimeout(() => {
-      discard(slot, overLimit("timeoutMs", limits));
-    }, limits.timeoutMs + graceMs);
+    const since = performance.now();
+    const before = slot.worker.processorMs?.();
+    const look = () => {
+      const now = slot.worker.processorMs?.();
+      const left =
+        before === undefined || now === undefined ? 0 : limits.timeoutMs - (now - before);
+      if (left <= 0) {
+        discard(slot, overLimit("timeoutMs", limits));
+      } else if (performance.now() - since < longestMs) {
+        slot.timer = setTimeout(look, left + graceMs);
+      } else {
+        const message = `The machine did not give the document its time within ${longestMs} ms.`;
+        discard(slot, failure("WORKER_FAILED", message), false);
+      }
+    };
+    slot.timer = setTimeout(look, limits.timeoutMs + graceMs);
     if (slot.worker.residentBytes === undefined) return;
     slot.watch = setInterval(() => {
       if ((slot.worker.residentBytes?.() ?? 0) > residentMb * 1024 * 1024) {

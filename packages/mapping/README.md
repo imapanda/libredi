@@ -42,7 +42,7 @@ Each limit has a name, a setting of `limits` that can lower or raise it. The err
 
 | Limit | Default | What it bounds | Code |
 | --- | --- | --- | --- |
-| `timeoutMs` | 1,000 ms | One document, all its fields together. Checked after every step of an evaluation | `TIMEOUT` |
+| `timeoutMs` | 1,000 ms | One document, all its fields together. Checked after every step of an evaluation. In a pool, the time of a processor: see below | `TIMEOUT` |
 | `maxDepth` | 500 | Nested evaluations: about 100 levels of a recursive function | `TOO_DEEP` |
 | `maxSequence` | 1,000,000 | The items of a list, ranges `[1..n]` included | `TOO_LONG` |
 | `maxPadLength` | 100,000 | The characters that `$pad` adds | `TOO_LONG` |
@@ -99,6 +99,13 @@ cause: it runs again, once, in a new worker. It costs memory:
 about 100 MiB of resident memory per process against about 55 MiB per thread once a worker has
 mapped a few hundred orders of 80 lines, and 0 to 13 % of the throughput (see [the
 translator](../../docs/translator.md#workers-in-processes)).
+
+**The time is the processor's.** `TIMEOUT` is for good: its caller does not send the document again. So
+a worker, and the pool of processes that watches it from outside (on Linux), count what a processor
+spent on the document once its time on the clock is over: a machine with too much to do fails no
+document for being slow. One that has not had its time after `longestMs` (10 times `timeoutMs`)
+fails with `WORKER_FAILED`, to be sent again. In the browser, and for a thread seen from outside, the
+clock decides.
 
 **A file stays a file.** `runJson(mappingSource(mapping), bytes)` is `run` for a document that is JSON
 in UTF-8: the worker reads it and writes the output, within the limits, and the process of the pool

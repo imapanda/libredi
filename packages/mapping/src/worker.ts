@@ -5,7 +5,10 @@ import { createHandler, isStatsRequest, type Job, type StatsRequest } from "./se
 
 export type { Job, Reply, StatsReply, StatsRequest } from "./serve.ts";
 
-const handler = createHandler(workerData as Limits);
+const handler = createHandler(workerData as Limits, () => {
+  const { user, system } = process.threadCpuUsage();
+  return (user + system) / 1000;
+});
 
 parentPort?.on("message", async (message: Job | StatsRequest) => {
   if (isStatsRequest(message)) {

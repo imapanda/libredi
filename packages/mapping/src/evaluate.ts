@@ -1,3 +1,4 @@
+import { Allowance } from "./allowance.ts";
 import { MappingError, overLimit, toMappingError } from "./errors.ts";
 import { compileExpression, type Expression, functionsFor, RUN, type Run } from "./expression.ts";
 import { DEFAULT_LIMITS, type Limits } from "./limits.ts";
@@ -184,9 +185,14 @@ function measure(value: unknown, field: string, budget: Budget, limits: Limits):
  * the evaluation rules of contracts/mapping/README.md, as the reference evaluator of
  * `@libredi/contracts` states them. The limits are checked between two steps of an evaluation, and
  * the size of every value is bounded so that a step ends: all but a regular expression that
- * backtracks, which is stopped only by the worker pool of `@libredi/mapping/pool`.
+ * backtracks, which is stopped only by the worker pool of `@libredi/mapping/pool`. `spent` gives the
+ * time of a processor used so far, for the time limit to count that one: see {@link Allowance}.
  */
-export function compileMapping(mapping: Mapping, limits: Limits = DEFAULT_LIMITS): CompiledMapping {
+export function compileMapping(
+  mapping: Mapping,
+  limits: Limits = DEFAULT_LIMITS,
+  spent?: () => number,
+): CompiledMapping {
   const { expressions } = checkShape(mapping, limits);
   const functions = functionsFor(limits);
   const root = compileFields(mapping.fields, "", (source, field) =>
@@ -203,7 +209,7 @@ export function compileMapping(mapping: Mapping, limits: Limits = DEFAULT_LIMITS
 
     async runToJson(input) {
       const run: Run = {
-        deadline: Date.now() + limits.timeoutMs,
+        time: new Allowance(limits.timeoutMs, spent),
         scale: new Scale(limits),
         over: false,
       };
@@ -216,7 +222,7 @@ export function compileMapping(mapping: Mapping, limits: Limits = DEFAULT_LIMITS
         index: number,
       ): Promise<unknown> => {
         try {
-          if (Date.now() > run.deadline) throw overLimit("timeoutMs", limits);
+          if (run.time.isOver()) throw overLimit("timeoutMs", limits);
           const bindings = { root: input, lookups, index, [RUN]: run };
           return (await expression.evaluate(context, bindings)) ?? undefined;
         } catch (thrown) {

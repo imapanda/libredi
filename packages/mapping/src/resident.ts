@@ -21,6 +21,27 @@ export function residentBytes(pid: number): number | undefined {
   return kib === undefined ? undefined : Number(kib) * 1024;
 }
 
+/** Clock ticks a second in /proc/<pid>/stat: 100 on every processor Linux runs Node.js on. */
+const TICKS_PER_SECOND = 100;
+
+/**
+ * The time of a processor a process has used, in milliseconds, to 10 ms; undefined when it is gone or
+ * the system does not say.
+ */
+export function processorMs(pid: number): number | undefined {
+  let stat: string;
+  try {
+    stat = readFileSync(`/proc/${pid}/stat`, "latin1");
+  } catch {
+    return undefined;
+  }
+  // After the name of the program, which is in brackets and may hold anything: utime and stime are
+  // the 14th and 15th fields, so the 12th and 13th of those.
+  const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+  const ticks = Number(fields[11]) + Number(fields[12]);
+  return Number.isFinite(ticks) ? (ticks * 1000) / TICKS_PER_SECOND : undefined;
+}
+
 /**
  * Names a process as the first one to stop when the container runs out of memory. Without it, the
  * kernel takes the largest, which can be the service with every other document it holds.

@@ -378,6 +378,17 @@ describe("compileMapping", () => {
     });
   });
 
+  it("counts the time the processor spent, once the time on the clock is over", async () => {
+    const limits = { ...DEFAULT_LIMITS, timeoutMs: 20 };
+    const long = { fields: { n: { expression: "$count([1..200000].$string($))" } } };
+    let spent = 0;
+    await expect(compileMapping(long, limits).run({})).rejects.toMatchObject({ code: "TIMEOUT" });
+    // A processor that did nothing for this document in all that time.
+    expect(await compileMapping(long, limits, () => spent).run({})).toEqual({ n: 200_000 });
+    const counting = compileMapping(long, limits, () => (spent += 15));
+    await expect(counting.run({})).rejects.toMatchObject({ code: "TIMEOUT" });
+  });
+
   it("quotes at most 500 characters of what an expression failed on", async () => {
     const long = { v: "x".repeat(100_000) };
     const failed = await compileMapping({ fields: { n: { expression: "$number(v)" } } })

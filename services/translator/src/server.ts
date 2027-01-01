@@ -8,10 +8,12 @@ import {
   directoryArchive,
   InputTooLargeError,
   readInput,
+  sizeOf,
   storeOutput,
   withinTime,
 } from "./archive.ts";
-import { type Config, MAX_REQUEST_BYTES, readConfig } from "./config.ts";
+import { type Config, LONGEST_MS, MAX_REQUEST_BYTES, readConfig } from "./config.ts";
+import { CallerLeftError, FairPlaces, NoPlaceError } from "./places.ts";
 import { type Problem, sendJson, sendProblem } from "./problem.ts";
 import { BodyTooLargeError, parseRunMappingRequest, readBody } from "./request.ts";
 
@@ -21,6 +23,7 @@ export const SERVICE = "translator";
 export interface App {
   readonly archive: Archive | undefined;
   readonly pool: MappingPool;
+  readonly places: FairPlaces;
   readonly config: Config;
   close(): Promise<void>;
 }
@@ -32,6 +35,7 @@ export function createApp(config: Config, archive?: Archive): App {
   const pool = createMappingPool({
     size: config.poolSize,
     limits: { timeoutMs: config.timeoutMs },
+    longestMs: Math.min(config.timeoutMs * 10, LONGEST_MS),
     memoryMb: config.memoryMb,
     isolation: config.isolation,
     idleMs: config.idleMs,
@@ -49,10 +53,21 @@ export function createApp(config: Config, archive?: Archive): App {
       archive ??
       (config.archiveDir === undefined ? undefined : directoryArchive(config.archiveDir)),
     pool,
+    // Twice the workers: while one maps, the next document of each is read, and the last one written.
+    places: new FairPlaces({
+      places: config.poolSize * 2,
+      large: Math.max(1, config.poolSize - 1),
+      maxWaitMs: config.maxWaitMs,
+    }),
     config,
     close: () => pool.close(),
   };
 }
+
+/** A document of this size takes about 100 ms of a worker, where most take a few. */
+const LARGE_BYTES = 512 * 1024;
+/** What a document costs a worker, in milliseconds, as far as its size says (ADR 11). */
+const costOf = (bytes: number): number => 2 + bytes * 0.00018;
 
 const JSON_MEDIA_TYPE = /^application\/json\s*(;.*)?$/i;
 const TRACEPARENT = /^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$/;
@@ -85,8 +100,23 @@ function logFailure(problem: Problem, request: IncomingMessage, error?: unknown)
   }
 }
 
+const overloaded = (detail: string): Problem => ({
+  type: "overloaded",
+  title: "Overloaded",
+  status: 503,
+  detail,
+  retryAfter: 1,
+});
+
 /** What went wrong in a call, as the problem to answer with. */
 function problemOf(error: unknown): { problem: Problem; unexpected: boolean } {
+  if (error instanceof NoPlaceError) {
+    const detail =
+      error.reason === "waited"
+        ? "This replica is busy, and the call has waited as long as it may."
+        : "This replica is stopping: try another one.";
+    return { unexpected: false, problem: overloaded(detail) };
+  }
   if (error instanceof BodyTooLargeError) {
     return {
       unexpected: false,
@@ -171,16 +201,7 @@ function problemOf(error: unknown): { problem: Problem; unexpected: boolean } {
       };
     }
     if (error.code === "BUSY") {
-      return {
-        unexpected: false,
-        problem: {
-          type: "overloaded",
-          title: "Overloaded",
-          status: 503,
-          detail: error.message,
-          retryAfter: 1,
-        },
-      };
+      return { unexpected: false, problem: overloaded(error.message) };
     }
     if (error.code === "INVALID_INPUT") {
       return {
@@ -225,13 +246,15 @@ class Refusal extends Error {
 
 /**
  * One call. The document stays a file here: a worker, which has limits, reads it and writes its
- * output, and this process, which has every other call, only carries the bytes. `held` receives the
- * calls to the archive, which may outlast the answer.
+ * output, and this process, which has every other call, only carries the bytes, once it is the turn
+ * of the document. `held` receives the calls to the archive, which may outlast the answer. `left` is
+ * aborted when the caller is gone: what was not started for it is not.
  */
 async function runMapping(
   app: App,
   request: IncomingMessage,
   held: Promise<unknown>[],
+  left: AbortSignal,
 ): Promise<{ sha256: string; size: number }> {
   const contentType = request.headers["content-type"];
   if (contentType === undefined || !JSON_MEDIA_TYPE.test(contentType)) {
@@ -264,11 +287,24 @@ async function runMapping(
   }
   const { mapping, input } = parsed.value;
   const { maxInputBytes, archiveTimeoutMs } = app.config;
-  const bytes = await withinTime(archiveTimeoutMs, held, (signal) =>
-    readInput(archive, input.sha256, maxInputBytes, signal),
+  // Its size first: what it may cost decides its turn, and nothing is read before that.
+  const size = await withinTime(archiveTimeoutMs, held, () =>
+    sizeOf(archive, input.sha256, maxInputBytes),
   );
-  const output = await app.pool.runJson(mapping, bytes);
-  return withinTime(archiveTimeoutMs, held, () => storeOutput(archive, output));
+  const leave = await app.places.enter(
+    { key: mapping.key, cost: costOf(size), large: size > LARGE_BYTES },
+    left,
+  );
+  try {
+    const bytes = await withinTime(archiveTimeoutMs, held, (signal) =>
+      readInput(archive, input.sha256, maxInputBytes, signal),
+    );
+    if (left.aborted) throw new CallerLeftError();
+    const output = await app.pool.runJson(mapping, bytes);
+    return await withinTime(archiveTimeoutMs, held, () => storeOutput(archive, output));
+  } finally {
+    void Promise.allSettled(held).then(leave);
+  }
 }
 
 function routes(app: App) {
@@ -288,20 +324,20 @@ function routes(app: App) {
       return true;
     }
     if (inFlight >= app.config.maxInFlight) {
-      sendProblem(response, {
-        type: "overloaded",
-        title: "Overloaded",
-        status: 503,
-        detail: "This replica is busy: try again, on another replica if there is one.",
-        retryAfter: 1,
-      });
+      sendProblem(
+        response,
+        overloaded("This replica is busy: try again, on another replica if there is one."),
+      );
       return true;
     }
     inFlight += 1;
     const held: Promise<unknown>[] = [];
+    const caller = new AbortController();
+    response.once("close", () => caller.abort());
     try {
-      sendJson(response, 200, { output: await runMapping(app, request, held) });
+      sendJson(response, 200, { output: await runMapping(app, request, held, caller.signal) });
     } catch (error) {
+      if (error instanceof CallerLeftError) return true;
       const { problem, unexpected } =
         error instanceof Refusal ? { problem: error.problem, unexpected: false } : problemOf(error);
       if (problem.status >= 500) {

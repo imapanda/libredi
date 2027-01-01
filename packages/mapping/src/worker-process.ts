@@ -11,7 +11,11 @@ import {
   type StatsRequest,
 } from "./serve.ts";
 
-const handler = createHandler(JSON.parse(process.env["LIBREDI_MAPPING_LIMITS"] ?? "") as Limits);
+const limits = JSON.parse(process.env["LIBREDI_MAPPING_LIMITS"] ?? "") as Limits;
+const handler = createHandler(limits, () => {
+  const { user, system } = process.cpuUsage();
+  return (user + system) / 1000;
+});
 
 process.on("message", async (message: Job | HeapRequest | StatsRequest) => {
   if (message === "heap") {

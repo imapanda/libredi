@@ -52,6 +52,7 @@ export const testConfig = (changes: Partial<Config> = {}): Config => ({
   isolation: "thread",
   idleMs: 0,
   maxInFlight: 16,
+  maxWaitMs: 5000,
   maxInputBytes: 1_000_000,
   ...changes,
 });

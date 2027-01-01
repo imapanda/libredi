@@ -60,18 +60,18 @@ translator that stays unavailable makes the promotion answer 503 with the reason
 | --- | --- | --- |
 | `PORT` | `8080` | Port to listen on |
 | `ARCHIVE_DIR` | none | Directory of the archive, opened at the first mapping. Without it, or while it cannot be opened, `/healthz` answers and mappings are 503 |
-| `TRANSLATOR_POOL_SIZE` | cores of the container | Workers: documents mapped at the same time |
+| `TRANSLATOR_POOL_SIZE` | cores of the container, as far as its memory goes | Workers: documents mapped at the same time, 1 to 64 |
 | `TRANSLATOR_ISOLATION` | `process` | `process`: each worker is a process of its own; `thread`: a worker thread, lighter, for mappings you trust |
 | `TRANSLATOR_IDLE_MS` | `30000` | A worker that has had nothing to do for this long is stopped (0 keeps it); the next document starts another |
-| `TRANSLATOR_TIMEOUT_MS` | `1000` | Most time for one document, 10 to 25000; a worker that does not end is stopped |
+| `TRANSLATOR_TIMEOUT_MS` | `1000` | Most time of a processor for one document, 10 to 25000; a worker that does not end is stopped |
 | `TRANSLATOR_MEMORY_MB` | `128` | Most heap of one worker, 16 to 2048; the worker as a whole may take 160 MiB more |
 | `TRANSLATOR_ARCHIVE_TIMEOUT_MS` | `10000` | Most time for one read or one write of the archive, 10 to 25000 |
-| `TRANSLATOR_MAX_IN_FLIGHT` | 8 × pool size | Calls held at once, running or waiting for a worker, 1 to 1024; the next one is a 503 |
+| `TRANSLATOR_MAX_IN_FLIGHT` | 32 × pool size | Calls held at once, running or waiting for their turn, 1 to 1024; the next one is a 503 |
+| `TRANSLATOR_MAX_WAIT_MS` | `5000` | Longest a call waits for its turn, up to 25000; then it is a 503 |
 | `TRANSLATOR_MAX_INPUT_BYTES` | 8 MiB | Largest input read from the archive, at most 64 MiB |
 
 A wrong value, or one out of its bounds, stops the service at start. The times stay under the 30 s
-after which the worker gives a call up and sends it again. The pool has 1 to 64 workers. The request
-body is limited to 1 MiB.
+after which the worker gives a call up and sends it again. The request body is limited to 1 MiB.
 
 ## What a document cannot do
 
@@ -82,7 +82,8 @@ in a 422 that says not to send it again.
 
 | The document | What stops it | Answer |
 | --- | --- | --- |
-| takes too long, between two steps or in a single one that nothing can interrupt | The service stops the worker 100 ms after `TRANSLATOR_TIMEOUT_MS`, with a signal that cannot be caught | `TIMEOUT`, `timeoutMs` |
+| takes too long, between two steps or in a single one that nothing can interrupt | The service stops the worker 100 ms after `TRANSLATOR_TIMEOUT_MS`, with a signal that cannot be caught. What counts is the time of a processor, so that a busy machine does not fail the documents it is slow on | `TIMEOUT`, `timeoutMs` |
+| has not had that time after ten times as long by the clock (25 s at most) | The service gives it back: the machine is the cause | 503 `worker-failed`, to be sent again |
 | fills the heap | V8, at `TRANSLATOR_MEMORY_MB`; the process that ends is the worker | `OUT_OF_MEMORY`, `memoryMb` |
 | takes memory outside the heap, which V8 does not limit: nesting, a regular expression, a text encoded | The service, which looks at the resident memory of a worker every 25 ms and stops it past `TRANSLATOR_MEMORY_MB` + 160 MiB. Behind it, the container: the kernel stops a worker first, never the service | `OUT_OF_MEMORY`, `residentMb` |
 | recurses, or builds lists, texts or an output without end | The limits of [`@libredi/mapping`](../packages/mapping/README.md#what-a-mapping-cannot-do) | `TOO_DEEP`, `TOO_LONG` and the name of the limit |
@@ -128,9 +129,8 @@ What it costs, measured on 2026-12-01 (Node.js 26.13.1, AMD EPYC 9R45, 4 workers
 (`pnpm --filter @libredi/mapping bench -- --seconds=3 --workers=4 --isolation=thread|process`. Two runs
 on a shared machine move by several per cent either way: read the throughput as "0 to 13 % less", and
 the memory as "about twice".) In ordinary use a replica takes about 100 MiB for each worker plus 85 MiB for the
-service: with 2 cores, as in `compose.yaml`, about 300 MiB. Size its container for the worst, with
-every worker at its limit: 288 MiB each (`TRANSLATOR_MEMORY_MB` + 160) plus 190 MiB for the service,
-which is the 768 MiB of `compose.yaml` for 2 workers. A third one needs 288 MiB more.
+service: with 2 cores, as in `compose.yaml`, about 300 MiB. [Capacity](#capacity-and-overload) says
+what it takes at its worst.
 
 **Idle workers are stopped.** A process held for nothing is memory held for nothing, and an idle
 replica is measured against the budget of 150 MiB (ADR 10). So a worker that has had nothing to do
@@ -139,15 +139,54 @@ a pause pays the start of a process, a few tens of milliseconds; a replica that 
 never pays it. `TRANSLATOR_IDLE_MS=0` keeps the workers, and `TRANSLATOR_ISOLATION=thread` is for a
 replica that only runs mappings of its own.
 
+## Capacity and overload
+
+**How many documents at once.** One for each core: a mapping does nothing but compute, so more would
+only share the same cores and hold more memory. And no more than fit in the memory of the container
+with every worker at its limit, or the kernel would stop workers and fail documents that did nothing
+wrong:
+
+```text
+memory = 192 MiB for the service + workers × (TRANSLATOR_MEMORY_MB + 160 MiB)
+```
+
+With the defaults that is 768 MiB for 2 workers, the figures of `compose.yaml`, and 288 MiB more for each
+other worker. `TRANSLATOR_POOL_SIZE` follows from the two limits of the container unless it is set; the
+service writes its capacity at start (`"msg":"capacity"`), as a warning when the setting needs more
+memory than there is. The service's own 192 MiB are 85 at rest and the bytes of the documents that
+have a place (twice the workers: one in each worker, and one being read or written), each held two or
+three times on its way to a worker.
+
+**What happens beyond.** A call waits for its turn with its mapping only: its file is not read before.
+It is refused with a 503 and `Retry-After` when the replica already holds `TRANSLATOR_MAX_IN_FLIGHT`
+calls, or once it has waited `TRANSLATOR_MAX_WAIT_MS`, so that its caller tries another replica, or
+later, rather than wait for an answer that would come too late. A call whose caller has left is
+dropped, and its file is never read.
+
+**Whose turn it is.** The flows share the time of the workers, a flow being told by its mapping: the
+next place goes to the one that has used the least. A flow that sends ten thousand documents, or
+documents that each run to the time limit, makes its own wait; a document of another flow goes before
+them, after the documents that already have a place. And large files (more than 512 KiB) never have
+every worker: with two workers or more, one is always there for the small ones, of the same flow too.
+
+| A small document waits at most for | With 2 workers and the default limits |
+| --- | --- |
+| the documents that had their place before it: one in each worker, one behind it | about 2 s if all of them run to the time limit, a few milliseconds otherwise |
+
+**What is kept between calls.** Each worker keeps the last 32 mappings compiled, 2,000 expressions
+in all. They are named by the SHA-256 of their content, not by their name or version: a new version of a
+mapping is another mapping, and an old one can never answer for it.
+
+`services/translator/src/places.test.ts` checks the turns, and `services/translator/src/mappings.test.ts`
+the same through the service, with a flood, large files, callers that leave and a wait that is too long.
+
 ## Scaling
 
 A replica keeps nothing between calls: the mapping comes with the request, the files are in the
 archive, and each replica compiles a mapping the first time it sees it and keeps it in the cache of
 its workers. Any replica gives the same answer for the same call
 (`services/translator/src/mappings.test.ts` checks it), so throughput grows with
-`docker compose up --scale translator=N` and a caller that is refused (503) tries another one.
-A replica holds a bounded number of calls, so that when it is saturated it says so quickly,
-instead of queuing without end. The measurement of throughput against the number of replicas is
+`docker compose up --scale translator=N` and a caller that is refused (503) tries another one. The measurement of throughput against the number of replicas is
 the work of the scaling and failure tests of milestone 3 and of the per-service budgets
 ([#183](https://github.com/imapanda/libredi/issues/183)).
 
