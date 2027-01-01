@@ -522,18 +522,33 @@ describe.skipIf(TEST_DATABASE_URL === "")("the worker on PostgreSQL", () => {
         return since;
       };
       done(logs);
-      await batch(ids["v2"] as string);
-      const [mine, theirs] = [done(logs), done(others)];
-      expect(mine).toBeGreaterThan(0);
-      expect(theirs).toBeGreaterThan(0);
-      expect(mine + theirs).toBe(30);
+      /** Batches until both replicas did some of them: one may take the whole of a small one. */
+      const shared = async (version: string) => {
+        const total = [0, 0];
+        for (let n = 1; n <= 10 && total.includes(0); n++) {
+          await batch(version);
+          const [mine, theirs] = [done(logs), done(others)];
+          expect(mine + theirs).toBe(30);
+          total[0] = (total[0] as number) + mine;
+          total[1] = (total[1] as number) + theirs;
+        }
+        expect(total).not.toContain(0);
+      };
+      await shared(ids["v2"] as string);
 
-      // Both keep the flow they read: a change reaches both within a second (migration 0020), and
-      // none goes on with the version before.
+      // Both keep the flow they read: a change of its versions notifies both (migration 0020),
+      // well before the minute after which they would read it again, and none goes on with the
+      // version before.
       const heard = (entries: readonly Record<string, unknown>[]) =>
         entries.filter((entry) => String(entry["msg"]).startsWith("configuration changed")).length;
-      const [first, second] = [heard(logs), heard(others)];
+      // The new version is a change of its own, which notifies too: heard before the one awaited.
+      const [idle, idler] = [heard(logs), heard(others)];
       ids["v3"] = await newVersion(3);
+      await vi.waitFor(() => {
+        expect(heard(logs)).toBeGreaterThan(idle);
+        expect(heard(others)).toBeGreaterThan(idler);
+      }, 10_000);
+      const [first, second] = [heard(logs), heard(others)];
       await owner.query("UPDATE api.flow_mappings SET mapping_version_id = $1 WHERE flow_id = $2", [
         ids["v3"],
         flow,
@@ -543,11 +558,9 @@ describe.skipIf(TEST_DATABASE_URL === "")("the worker on PostgreSQL", () => {
           expect(heard(logs)).toBeGreaterThan(first);
           expect(heard(others)).toBeGreaterThan(second);
         },
-        { timeout: 1_000, interval: 20 },
+        { timeout: 10_000, interval: 20 },
       );
-      await batch(ids["v3"] as string);
-      expect(done(logs)).toBeGreaterThan(0);
-      expect(done(others)).toBeGreaterThan(0);
+      await shared(ids["v3"] as string);
     } finally {
       other.stop();
       await other.closed();

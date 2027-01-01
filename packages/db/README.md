@@ -20,7 +20,7 @@ import { migrate } from "@libredi/db";
 const { applied, unknown } = await migrate({ connection: process.env.LIBREDI_DATABASE_URL });
 ```
 
-- **Plain SQL files** in [`migrations/`](migrations), named `_name.sql` and applied in the
+- **Plain SQL files** in [`migrations/`](migrations), named `NNNN_name.sql` and applied in the
   order of their number. Plain SQL is what a reviewer, a DBA and a service written in another
   language (connectors, in Go) all read, and it uses everything PostgreSQL has.
 - **One transaction per file**: a migration that fails leaves nothing behind, and the runner stops

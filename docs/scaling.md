@@ -48,7 +48,7 @@ memory is **per replica: N replicas let N times as much pass**.
 | `worker` | The flows read, for a minute at most | See above |
 | `worker` | `LIBREDI_WORKER_CONCURRENCY` jobs at a time (4) | N × 4 jobs, and N × 12 connections ([connections](operations.md#connections)) |
 | `worker` | The clean-up of the temporary files of the archive, every hour | Each replica does it: the second finds nothing to remove |
-| `translator` | Mappings at a time and waiting (8 per process of its pool), compiled mappings | N × each. A full replica answers 503, and the job is tried again |
+| `translator` | Mappings at a time and waiting (8 per worker of its pool, which has one per CPU), compiled mappings | N × each. A full replica answers 503, and the job is tried again |
 | `connectors` | Deliveries at once: 4 (`deliver.concurrency`), of which 2 to one endpoint (`deliver.perEndpoint`) | N × 2 connections to one partner's server: with a partner that allows few sessions, set `deliver.perEndpoint` to what it allows divided by N |
 | `connectors` | The files seen at the last poll of an endpoint: a file is taken once two polls in a row found it unchanged | The replica that polled an endpoint last keeps it, see below |
 | `connectors` | The checks of certificates and host keys, every 12 hours | Each replica checks, as each serves its own gauges; an alert may come once from each |
