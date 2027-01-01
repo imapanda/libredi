@@ -1,5 +1,7 @@
 #!/usr/bin/env node
+import { fstatSync } from "node:fs";
 import { EXIT } from "./context.ts";
+import { writeWhole } from "./output.ts";
 import { plain, reason } from "./plain.ts";
 import { run } from "./run.ts";
 
@@ -12,9 +14,16 @@ async function readStdin(): Promise<Uint8Array> {
   return new Uint8Array(all.buffer, all.byteOffset, all.byteLength);
 }
 
+const STDOUT = 1;
+const toFile = fstatSync(STDOUT).isFile();
+
 /** Writes to standard output, and resolves when the reader has taken what is queued. */
-function write(text: string | Uint8Array): Promise<void> {
-  return new Promise((resolve, reject) => {
+async function write(text: string | Uint8Array): Promise<void> {
+  if (toFile) {
+    writeWhole(STDOUT, text);
+    return;
+  }
+  await new Promise<void>((resolve, reject) => {
     const stdout = process.stdout;
     const failed = (error: Error): void => reject(error);
     stdout.once("error", failed);

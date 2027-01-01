@@ -279,6 +279,11 @@ and, outbound, the envelope it names. The direction is that of the flow.
 - The output goes to standard output, or to `--output`: a file, or, for a format of several files,
   a folder, which must exist, where each keeps its name. Bytes are written as they are: a CSV in
   Windows-1252 stays Windows-1252.
+- An ERP that takes the files of the folder of `--output` never finds half of one: each file is
+  written whole under a hidden name (`.libredi-….tmp`), then takes its own, and when one of several
+  files cannot be written, none is replaced. Only a device, a pipe, a file of another owner or with
+  a second name, and a file whose folder takes no new file are written in their place. On standard
+  output, a file cut by a full disk is there, and the status is 4.
 
 ```bash
 # An order from a distributor to the CSV of the ERP.
