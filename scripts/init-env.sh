@@ -31,8 +31,12 @@ if [ "$uid" = 0 ]; then
 fi
 
 umask 077
-trap 'rm -f .env.new' EXIT
-trap 'rm -f .env.new; exit 130' INT TERM
+# The file the settings are written to: .env, or, while it is first made, a file beside it that
+# takes its name once it has every secret. A run stopped halfway leaves no .env, and the next one
+# starts again: a .env with half of its secrets would pass for the one of an installation.
+env=.env
+trap 'rm -f .env.new ".env.making.$$"' EXIT
+trap 'rm -f .env.new ".env.making.$$"; exit 130' INT TERM HUP
 # A private sealing key of the endpoints' secrets, for the connectors: an X25519 private key, 32
 # random bytes in standard base64, named after the month (docs/operations.md, the sealing keys).
 seal_private_key() { printf '%s:%s' "$(date +%Y-%m)" "$(head -c 32 /dev/urandom | base64 | tr -d '\n')"; }
@@ -53,18 +57,18 @@ seal_public_key() {
 # through its environment (ENVIRON), never on a command line, which ps shows to every user;
 # printf is a builtin of the shell.
 put() {
-  if grep -q "^$1=" .env; then
+  if grep -q "^$1=" "$env"; then
     NAME=$1 VALUE=$2 awk 'index($0, ENVIRON["NAME"] "=") == 1 {
       print ENVIRON["NAME"] "=" ENVIRON["VALUE"]
       next
     }
-    { print }' .env >.env.new
+    { print }' "$env" >.env.new
     # Renamed, never copied over: a full disk or a stop halfway leaves .env whole.
-    mv .env.new .env
+    mv .env.new "$env"
   else
     # A .env edited by hand may not end with a new line: the setting must not join the last one.
-    [ -z "$(tail -c 1 .env)" ] || echo >>.env
-    printf '%s=%s\n' "$1" "$2" >>.env
+    [ -z "$(tail -c 1 "$env")" ] || echo >>"$env"
+    printf '%s=%s\n' "$1" "$2" >>"$env"
   fi
 }
 
@@ -74,7 +78,8 @@ if [ ! -e .env ]; then
   token_id=$(hex 8)
   # 33 random bytes give 44 base64 characters without padding; the token keeps 43 (256 bits).
   token_secret=$(head -c 33 /dev/urandom | base64 | tr -d '\n' | tr '+/' '-_' | cut -c 1-43)
-  cp .env.example .env
+  env=.env.making.$$
+  cp .env.example "$env"
   put POSTGRES_PASSWORD "$(hex 24)"
   put LIBREDI_API_DB_PASSWORD "$(hex 24)"
   put LIBREDI_WORKER_DB_PASSWORD "$(hex 24)"
@@ -85,6 +90,18 @@ if [ ! -e .env ]; then
   put CONNECTORS_API_SECRET "$(hex 32)"
   put LIBREDI_SEAL_PRIVATE_KEYS "$seal_private"
   put LIBREDI_SEAL_PUBLIC_KEY "$seal_public"
+  # A command that failed inside a value leaves it empty: no .env then.
+  for name in POSTGRES_PASSWORD LIBREDI_API_DB_PASSWORD LIBREDI_WORKER_DB_PASSWORD \
+    LIBREDI_CONNECTORS_DB_PASSWORD LIBREDI_ADMIN_TOKEN CONNECTORS_API_SECRET LIBREDI_SEAL_PRIVATE_KEYS; do
+    grep -Eq "^$name=.{32,}$" "$env" || {
+      echo "Could not make $name (/dev/urandom, od, base64): no .env was created." >&2
+      exit 1
+    }
+  done
+  # Another run may have made one meanwhile, and a service started with its passwords.
+  [ ! -e .env ] || { echo ".env appeared while this was making one: kept. Run this again." >&2; exit 1; }
+  mv "$env" .env
+  env=.env
   echo "Created .env with random passwords (PostgreSQL and the services' login roles), a first admin API token (LIBREDI_ADMIN_TOKEN), the connectors' service secret (CONNECTORS_API_SECRET), a sealing key pair of the endpoints' secrets (LIBREDI_SEAL_PRIVATE_KEYS: keep a copy apart from the backups; LIBREDI_SEAL_PUBLIC_KEY), and LIBREDI_UID=$uid, LIBREDI_GID=$gid."
   [ -n "$seal_public" ] || echo "Without openssl, LIBREDI_SEAL_PUBLIC_KEY is empty: set it to what 'docker compose run --rm --no-deps connectors seal-public-key' prints."
 else
@@ -97,6 +114,8 @@ else
     put "$1" "$2"
     echo "Added $1 to .env."
   }
+  # Empty in a copy of .env.example: nothing can have started with it.
+  add POSTGRES_PASSWORD "$(hex 24)"
   add LIBREDI_API_DB_PASSWORD "$(hex 24)"
   add LIBREDI_WORKER_DB_PASSWORD "$(hex 24)"
   add LIBREDI_CONNECTORS_DB_PASSWORD "$(hex 24)"
