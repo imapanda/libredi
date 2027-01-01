@@ -178,6 +178,13 @@ export function firstUnencodable(text: string, encoding: TextEncoding): number {
   return -1;
 }
 
+/** Why an encoding cannot write a text that a format always writes, if it cannot. */
+export function unwritableProblem(text: string, encoding: TextEncoding): string | undefined {
+  const bad = firstUnencodable(text, encoding);
+  if (bad >= 0) return `holds ${describeCharacter(text, bad)}, which ${encoding} cannot write`;
+  return undefined;
+}
+
 /** The byte of a character in an encoding of one byte per character, or undefined. */
 function singleByte(code: number, encoding: SingleByte): number | undefined {
   if (code === 0) return undefined;
@@ -185,6 +192,18 @@ function singleByte(code: number, encoding: SingleByte): number | undefined {
   const byte = BYTES[encoding].get(code);
   if (byte !== undefined) return byte;
   return code >= 0xa0 && code <= 0xff && !DIFFERENT[encoding].has(code) ? code : undefined;
+}
+
+/** Characters of a part of a text, as people count them, without a copy of it. */
+export function charactersBetween(text: string, start: number, end: number): number {
+  let count = 0;
+  for (let index = start; index < end; index++) {
+    const code = text.charCodeAt(index);
+    // The second half of a pair belongs to the character before it.
+    const paired = code >= 0xdc00 && code <= 0xdfff && index > start;
+    if (!paired) count++;
+  }
+  return count;
 }
 
 /** A character as people read it in an error message: the character and its code point. */

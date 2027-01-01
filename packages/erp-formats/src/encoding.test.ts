@@ -1,6 +1,13 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { decode, encode, firstUnencodable, refuseBomLike, type TextEncoding } from "./encoding.ts";
+import {
+  charactersBetween,
+  decode,
+  encode,
+  firstUnencodable,
+  refuseBomLike,
+  type TextEncoding,
+} from "./encoding.ts";
 import { FormatError } from "./errors.ts";
 import { bytes } from "./test-support.ts";
 
@@ -100,6 +107,19 @@ describe("encodings", () => {
         },
       ),
       { numRuns: 1000 },
+    );
+  });
+});
+
+describe("charactersBetween", () => {
+  it("counts characters as people do, in a part of a text", () => {
+    expect(charactersBetween("a😀é", 0, 4)).toBe(3);
+    expect(charactersBetween("a😀é", 1, 3)).toBe(1);
+    expect(charactersBetween("a😀é", 4, 4)).toBe(0);
+    fc.assert(
+      fc.property(fc.string({ unit: "grapheme" }), (text) => {
+        expect(charactersBetween(text, 0, text.length)).toBe([...text].length);
+      }),
     );
   });
 });

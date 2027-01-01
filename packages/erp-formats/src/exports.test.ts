@@ -563,6 +563,10 @@ describe("fixed width", () => {
     const columns = [{ ...A, width: 3 }];
     const format = fixed(columns, { blankLines: "skip" });
     expect(format.read("x  \n\n   \ny  \n\r\n")).toEqual([{ lines: [{ a: "x" }, { a: "y" }] }]);
+    // Longer than any record, and still a line that holds nothing.
+    expect(format.read(`x  \n${" ".repeat(100)}\ny  \n`)).toEqual([
+      { lines: [{ a: "x" }, { a: "y" }] },
+    ]);
     expect(message(() => fixed(columns).read("x  \n\n"))).toContain(
       "line 2, character 1, byte 4: is empty",
     );

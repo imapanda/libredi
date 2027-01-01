@@ -128,6 +128,14 @@ describe("an order with its lines, in an envelope", () => {
     );
   });
 
+  it("refuses a file without the array of its documents, which is not an empty one", () => {
+    const format = json({ ...order, unknown: "ignore" });
+    expect(format.read('{"version":2,"data":{"sender":"E","orders":null}}')).toEqual([]);
+    expect(message(() => format.read('{"version":2,"data":{"sender":"E","order":[]}}'))).toBe(
+      "file f.json, line 1, character 1, byte 0: has no data/orders, where the format has its documents",
+    );
+  });
+
   it("names the place of an error in the file", () => {
     const format = json(order);
     expect(
@@ -296,6 +304,21 @@ describe("reading a described JSON file", () => {
     ["", "line 1, character 1, byte 0: is the end of the file, and the format reads an object"],
   ])("refuses %j, which is not what the format says", (content, expected) => {
     expect(message(() => small().read(content))).toContain(expected);
+  });
+
+  it("refuses a name that comes twice in an object that it leaves out too", () => {
+    const format = small({ unknown: "ignore" });
+    expect(message(() => format.read('{"a":"1","x":{"y":1,"y":2}}'))).toContain(
+      "/x/y: comes a second time in the same object",
+    );
+    expect(message(() => format.read('{"x":1,"x":2}'))).toContain("/x: comes a second time");
+  });
+
+  it("refuses to write a document without rows, of which nothing would be left", () => {
+    const format = small({ layout: "lines", rows: { source: "rows" } });
+    expect(message(() => format.write({ rows: [] }))).toBe(
+      "document 1, rows: has no rows: nothing of the document would be in the file",
+    );
   });
 
   it("takes null, an empty text and a missing property as no value", () => {
@@ -519,6 +542,21 @@ describe("a described JSON format, round trip", () => {
 
 describe("a JSON format that describes its documents", () => {
   it.each<[string, object, string]>([
+    [
+      "a constant that loses digits",
+      { fields: [{ path: "v", value: 1e21 }] },
+      "/fields/0/value is a number that loses digits: give it as a text, in quotes",
+    ],
+    [
+      "a constant that no file can have",
+      { fields: [{ path: "v", value: "a\u0000" }] },
+      "/fields/0/value holds U+0000 (NUL), which utf-8 cannot write",
+    ],
+    [
+      "blank lines in a file that is not of lines",
+      { layout: "array", blankLines: "skip", fields: [A] },
+      "/blankLines is for JSON Lines: layout: lines",
+    ],
     [
       "a name that is empty",
       { fields: [{ path: "a//b", field: "a" }] },

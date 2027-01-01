@@ -1,10 +1,12 @@
 import {
+  charactersBetween,
   decode,
   describeCharacter,
   encode,
   firstUnencodable,
   refuseBomLike,
   type TextEncoding,
+  unwritableProblem,
 } from "./encoding.ts";
 import { FormatError, type Position, shown } from "./errors.ts";
 import {
@@ -248,6 +250,8 @@ function cellProblems(format: CsvFormat, file: CsvFile, column: Column): [string
   ];
   for (const [key, text] of texts) {
     if (text === undefined) continue;
+    const unwritable = unwritableProblem(text, format.encoding);
+    if (unwritable !== undefined) problems.push([key, unwritable]);
     if (format.trimValues && trimSpaces(text) !== text) {
       problems.push([key, "starts or ends with a space, which a reader drops (trimValues)"]);
     }
@@ -511,7 +515,7 @@ export function* readCsvRecords(
   const at = (index: number, line: number, lineStart: number): Position => ({
     file: file.name,
     line,
-    character: [...text.slice(lineStart, index)].length + 1,
+    character: charactersBetween(text, lineStart, index) + 1,
     offset: offsetOf(index),
   });
   const byName = file.columnsByName;

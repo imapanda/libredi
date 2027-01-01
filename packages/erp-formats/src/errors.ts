@@ -60,6 +60,10 @@ export function shown(text: string): string {
     : JSON.stringify(text);
 }
 
+/** A name of an XML or a JSON file in the place of an error, cut when it is long. */
+export const shownName = (name: string): string =>
+  name.length > 60 ? `${name.slice(0, 57)}...` : name;
+
 /** One problem of a format configuration: the JSON Pointer of the offending value and why. */
 export interface LayoutProblem {
   path: string;

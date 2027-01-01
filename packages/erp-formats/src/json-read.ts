@@ -1,5 +1,5 @@
-import { decode } from "./encoding.ts";
-import { FormatError, type Position } from "./errors.ts";
+import { charactersBetween, decode } from "./encoding.ts";
+import { FormatError, type Position, shownName } from "./errors.ts";
 import type { DescribedJson, JsonField, JsonFormat } from "./json.ts";
 import type { ReadLimits } from "./records.ts";
 import {
@@ -48,6 +48,8 @@ class JsonReader {
   /** The names and numbers that lead to the value being read. */
   readonly #path: (string | number)[] = [];
   #index = 0;
+  /** Whether the array of the documents is in the file. */
+  #held = false;
 
   constructor(
     format: JsonFormat & DescribedJson,
@@ -74,7 +76,13 @@ class JsonReader {
       this.#space();
       const start = this.#index;
       if (layout === "document") this.#item(document as Plan<JsonField>);
-      else this.#node(plan.node, fileItem);
+      else {
+        this.#node(plan.node, fileItem);
+        // Without it there are no documents, which would look like a file that has none.
+        if (!this.#held) {
+          this.#fail(`has no ${this.#format.wrapper}, where the format has its documents`, start);
+        }
+      }
       fileItem.finish(() => this.#position(start));
       this.#space();
       if (this.#index < this.#text.length) this.#fail("holds something after its end");
@@ -126,6 +134,7 @@ class JsonReader {
   /** Reads the value at the index, as the format describes it. */
   #node(node: PlanNode<JsonField>, item: ItemReader<JsonField>): void {
     const first = this.#text[this.#index];
+    if (node.record?.isDocument) this.#held = true;
     if (node.field) this.#field(node.field, item);
     // Null where an object or an array is expected: it holds no value.
     else if (first === "n") this.#scalar();
@@ -143,9 +152,8 @@ class JsonReader {
     }
   }
 
-  /** The properties of an object, each at most once and each one that the format describes. */
+  /** The properties of an object, each one that the format describes. */
   #properties(node: PlanNode<JsonField>, item: ItemReader<JsonField>): void {
-    const seen = new Set<PlanNode<JsonField>>();
     this.#object((name, at) => {
       const child = node.children.get(name);
       this.#path.push(name);
@@ -158,8 +166,6 @@ class JsonReader {
         }
         this.#skip();
       } else {
-        if (seen.has(child)) this.#fail("comes a second time in the same object", at);
-        seen.add(child);
         this.#node(child, item);
       }
       this.#path.pop();
@@ -215,12 +221,19 @@ class JsonReader {
   #object(property: (name: string, at: number) => void): void {
     this.#inside(() => {
       if (this.#take("}")) return;
+      // In what is left out too: which of two values a tool would keep is nobody's guess.
+      const names = new Set<string>();
       do {
         this.#space();
         const at = this.#index;
         if (this.#text[at] !== '"')
           this.#fail(`is ${this.#what()} where a property name should be`);
         const name = this.#string();
+        if (names.has(name)) {
+          this.#path.push(name);
+          this.#fail("comes a second time in the same object", at);
+        }
+        names.add(name);
         this.#space();
         if (!this.#take(":")) this.#fail(`is ${this.#what()} where ":" should be`);
         this.#space();
@@ -382,14 +395,16 @@ class JsonReader {
     return {
       file: this.#file,
       line,
-      character: [...text.slice(lineStart, index)].length + 1,
+      character: charactersBetween(text, lineStart, index) + 1,
       offset: this.#offsetOf(index),
       // A JSON Pointer (RFC 6901).
       ...(this.#path.length === 0
         ? {}
         : {
             node: this.#path
-              .map((step) => `/${String(step).replaceAll("~", "~0").replaceAll("/", "~1")}`)
+              .map(
+                (step) => `/${shownName(String(step)).replaceAll("~", "~0").replaceAll("/", "~1")}`,
+              )
               .join(""),
           }),
     };
