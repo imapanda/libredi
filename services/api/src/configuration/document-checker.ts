@@ -25,9 +25,9 @@ export interface MappingCheckerOptions {
   readonly processUrl?: URL;
   /** Longest a check may take, in milliseconds, once the process has started. Default 10 000. */
   readonly timeoutMs?: number;
-  /** Most heap of the process, in MiB. Default 384. */
+  /** Most heap of the process, in MiB. Default 256: it is in the container of the api. */
   readonly memoryMb?: number;
-  /** Documents that may wait for the process. Default 4. */
+  /** Documents that may wait for the process, where a small one takes milliseconds. Default 20. */
   readonly maxPending?: number;
   /** How long the process is kept without work, in milliseconds. Default 10 000. */
   readonly idleMs?: number;
@@ -85,7 +85,7 @@ export class MappingChecker {
   }
 
   #run(work: Work): Promise<unknown> {
-    if (this.#queue.length >= (this.#options.maxPending ?? 4)) {
+    if (this.#queue.length >= (this.#options.maxPending ?? 20)) {
       return Promise.reject(new MappingChecksBusy());
     }
     return new Promise((resolve, reject) => {
@@ -130,7 +130,7 @@ export class MappingChecker {
     this.#ready = false;
     const script = this.#options.processUrl ?? new URL("./document-worker.ts", import.meta.url);
     const child = fork(fileURLToPath(script), [], {
-      execArgv: [`--max-old-space-size=${this.#options.memoryMb ?? 384}`],
+      execArgv: [`--max-old-space-size=${this.#options.memoryMb ?? 256}`],
       // Nothing of the environment of the api, which has secrets.
       env: {},
       serialization: "advanced",

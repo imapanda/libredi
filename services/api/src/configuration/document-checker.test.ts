@@ -79,6 +79,22 @@ describe("MappingChecker", { timeout: 60_000 }, () => {
     expect(await checker.readYaml("b: 2")).toEqual({ b: 2 });
   });
 
+  it("reads the largest file there is a place for, with many short lines, in its memory", async () => {
+    const checker = checkerWith();
+    const lines = Array.from({ length: 80_000 }, (_, i) => `  k${i}: v`).join("\n");
+    const table = `t:\n${lines}\n`;
+    expect(table.length).toBeGreaterThan(900_000);
+    expect(table.length).toBeLessThan(1024 * 1024);
+    expect(Object.keys(((await checker.readYaml(table)) as { t: object }).t)).toHaveLength(80_000);
+  });
+
+  it("takes twenty documents at the same moment", async () => {
+    const checker = checkerWith();
+    await expect(
+      Promise.all(Array.from({ length: 20 }, () => checker.check(document))),
+    ).resolves.toHaveLength(20);
+  });
+
   it("refuses more documents than may wait, and those left when it closes", async () => {
     const checker = new MappingChecker({ maxPending: 1 });
     const first = checker.readYaml(QUADRATIC).catch((error: unknown) => error);

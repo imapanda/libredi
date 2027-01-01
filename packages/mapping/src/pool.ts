@@ -1,7 +1,7 @@
 import { fork } from "node:child_process";
 import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
-import { createRequire } from "node:module";
+import nodeModule from "node:module";
 import { availableParallelism } from "node:os";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -188,7 +188,10 @@ function confinement(processUrl: URL | undefined): string[] {
     processUrl === undefined
       ? [
           fileURLToPath(new URL("..", import.meta.url)),
-          dirname(realpathSync(createRequire(import.meta.url).resolve("jsonata/package.json"))),
+          // Not by its name alone: a bundle may declare `createRequire` in its banner, as the api's.
+          dirname(
+            realpathSync(nodeModule.createRequire(import.meta.url).resolve("jsonata/package.json")),
+          ),
         ]
       : [realPath(fileURLToPath(processUrl))];
   return [

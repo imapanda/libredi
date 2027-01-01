@@ -216,7 +216,7 @@ On `main`:
   code from text (the permission model of Node.js). The translator does so by default, stopping them
   after 30 s without work (#381), and so does the api for the fixtures of a promotion, a minute for
   a mapping at most, and for the mapping runs in test. The api also reads and checks a new mapping
-  in a process of its own, with 10 s and 384 MiB, 1 MiB of YAML at most.
+  in a process of its own, with 10 s and 256 MiB, 1 MiB of YAML at most.
 - **Queues**: jobs are taken with leases and fenced by the attempt read, poison and stuck jobs are
   given up to a dead-letter queue (#300, #312), and the chaos test kills consumers of the queue
   under load and checks that no job is lost or applied twice (#293, closing #101).
