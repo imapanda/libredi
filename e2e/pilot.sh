@@ -86,6 +86,8 @@ pilot_servers() {
   # The network of the partners' servers, allowed as a range: an FTP server allowed by its name
   # answers with an address for its data connections, which the guard refuses (#676).
   pilot_range=$(docker network inspect "${project}_egress" --format '{{(index .IPAM.Config 0).Subnet}}')
+  # The run's folder is writable by any user (scripts/e2e-compose.sh): not its keys.
+  chmod -R go-w "$config/secrets" "$work/pilot/ftp-server" "$work/pilot/libredi.pub"
   HOST_KEY="$pilot_host_key" RANGE="$pilot_range" node -e "
     const { readFileSync, writeFileSync } = require('node:fs');
     const file = '$config/connectors/connectors.json';
@@ -115,6 +117,11 @@ pilot_message() {
     ORDER BY received_at DESC, id DESC LIMIT 1"
 }
 pilot_recorded() { [ -n "$(pilot_message "$@")" ]; }
+# pilot_not_recorded <file name>: counted, so that a query that fails is not taken for none.
+pilot_not_recorded() {
+  [ "$(query "SELECT count(*) FROM api.messages WHERE file_name = '$1' OR file_name LIKE '%/$1'")" = 0 ] ||
+    pilot_fail "$1 was recorded, or the database did not answer"
+}
 pilot_state() { query "SELECT state FROM api.messages WHERE id = '$1'"; }
 pilot_is() { [ "$(pilot_state "$1")" = "$2" ]; }
 # pilot_reached <message id> <state>: fails at once when the message failed instead.
@@ -199,7 +206,7 @@ pilot_despatch() {
   pilot_until 60 "the despatch $5 of $4 delivered" pilot_reached "$pilot_id" delivered
   pilot_ref=$(pilot_sent "$pilot_id")
   produced "pilot/$1/in/$pilot_ref.edi" >"$work/pilot/desadv.edi"
-  grep -q "^UNB+UNOC:3+9520000000035:14+$3:14+.*+$pilot_ref+" "$work/pilot/desadv.edi" ||
+  grep -q "^UNB+UNOC:3+9520000000035:14+$3:14+[0-9:]*+$pilot_ref++++1'" "$work/pilot/desadv.edi" ||
     pilot_fail "$pilot_ref.edi is not the interchange $pilot_ref to $3 that asks for a CONTRL"
   grep -q "^BGM+351+DES-$4-$5+9'" "$work/pilot/desadv.edi" || pilot_fail "$pilot_ref.edi is not the despatch DES-$4-$5"
 }
@@ -285,7 +292,7 @@ pilot_refused() {
   pilot_operator=$(post tokens '{"name":"e2e-operator","role":"operator","environments":["test"],"expiresInDays":1}' | field secret)
   # pilot_replay <message id> <idempotency key>: the new message's id.
   pilot_replay() {
-    curl --silent --show-error --fail-with-body --header "Authorization: Bearer $pilot_operator" \
+    printf 'Authorization: Bearer %s\n' "$pilot_operator" | curl --silent --show-error --fail-with-body --header @- \
       --header 'content-type: application/json' --header "Idempotency-Key: $2" \
       --data '{"reason":"Corrected with the partner"}' \
       "$pilot_console/environments/test/messages/$1/replay" | field id
@@ -318,7 +325,7 @@ pilot_invalid() {
   pilot_until 30 "the negative CONTRL of PS0003" pilot_answered pilot/sftp/in PS0003
   pilot_contrl "pilot/sftp/in/$(pilot_answers pilot/sftp/in PS0003)" PS0003 4
   pilot_gone "erp/pilot/orders/orders-$pilot_id.csv" || pilot_fail "The ERP received the invalid order"
-  # The history has where the error is: the segment and the data element at fault.
+  # The history has where the error is: the segment and the data element at fault (LIN 1082).
   call "$pilot_console/messages/$pilot_id/history" >"$work/pilot/history.json"
   node -e "
     const text = JSON.stringify(JSON.parse(require('node:fs').readFileSync('$work/pilot/history.json', 'utf8')));
@@ -380,18 +387,22 @@ pilot_sizes() {
   { cat "$work/pilot/limit.edi"; echo; } >"$work/pilot/over.edi"
   pilot_put pilot/sftp/out po-PS-over.edi "$work/pilot/over.edi"
   # A poll is every 2 s, and a file is taken once two in a row saw it.
-  pilot_until 60 "the larger file reported" pilot_reported_large pilot-sftp
+  pilot_until 60 "the larger file reported" pilot_reported_large pilot-sftp $((pilot_limit + 1))
   pilot_exists pilot/sftp/out/po-PS-over.edi || pilot_fail "The file over the limit left the partner's server"
-  pilot_recorded po-PS-over.edi && pilot_fail "The file over the limit was recorded"
+  pilot_not_recorded po-PS-over.edi
   rm -f "$work/pilot/sftp/out/po-PS-over.edi"
   # On the SFTP gateway the partner pushes: the upload is whole, then refused.
   printf '%s\n' "put $work/pilot/over.edi in/over-limit.edi" | partner_sftp
   pilot_until 60 "the upload over the limit in in/.rejected" pilot_rejected over-limit.edi
-  pilot_recorded over-limit.edi && pilot_fail "The upload over the limit was recorded"
+  pilot_not_recorded over-limit.edi
+  compose logs --no-color --no-log-prefix connectors | grep -q '"reason":"larger than the intake accepts"' ||
+    pilot_fail "The connectors did not report the upload over the limit"
   echo "OK: a file at the size limit goes through whole; one byte more is refused and reported, on a partner's server and on the SFTP gateway."
 }
+# pilot_reported_large <endpoint> <size>: the error the connectors log once for such a file.
 pilot_reported_large() {
-  compose logs --no-color --no-log-prefix connectors | grep '"level":"error"' | grep "\"$1\"" | grep -qi 'large\|limit'
+  compose logs --no-color --no-log-prefix connectors | grep '"level":"error"' | grep "\"endpoint\":\"$1\"" |
+    grep '"msg":"a file over the maximum of its endpoint is left at its source"' | grep -q "\"size\":$2[,}]"
 }
 pilot_rejected() { printf '%s\n' 'ls -1 in/.rejected' | partner_sftp 2>/dev/null | grep -q "$1"; }
 
@@ -417,7 +428,7 @@ pilot_daily_limit() {
   pilot_until 90 "the other partner's order recorded" pilot_recorded po-PS-6.edi
   pilot_until 60 "the other partner's order delivered" pilot_reached "$(pilot_message po-PS-6.edi)" delivered
   pilot_exists pilot/ftp/out/po-PF-7.edi || pilot_fail "The file over the daily limit left the partner's server"
-  pilot_recorded po-PF-7.edi && pilot_fail "The file over the daily limit was recorded"
+  pilot_not_recorded po-PF-7.edi
   echo "  The next file waits on its server, the audit log says why, and the other partner goes on."
 
   echo "The operator raises the limit..."
@@ -429,7 +440,12 @@ pilot_daily_limit() {
   echo "OK: a partner at its daily limit keeps its next file on its server, and it goes through once the limit is raised."
 }
 pilot_limit_audited() {
-  call "$api/audit?environment=test&action=message.refused" | grep -q 'PARTNER_DAILY_FILES_REACHED'
+  call "$api/audit?environment=test&action=message.refused" >"$work/pilot/refusals.json"
+  ENDPOINT=$(query "SELECT id FROM api.endpoints WHERE environment_id = 1 AND name = 'pilot-ftp'") node -e "
+    const { items } = JSON.parse(require('node:fs').readFileSync('$work/pilot/refusals.json', 'utf8'));
+    process.exit(items.some((entry) => JSON.stringify(entry).includes('PARTNER_DAILY_FILES_REACHED') &&
+      JSON.stringify(entry).includes('\"' + process.env.ENDPOINT + '\"')) ? 0 : 1);
+  "
 }
 
 # --- 7. Production ------------------------------------------------------------------------------
@@ -461,7 +477,9 @@ pilot_production() {
   pilot_until 90 "the production despatch recorded" pilot_recorded des-prod-1.csv 2
   pilot_id=$(pilot_message des-prod-1.csv 2)
   pilot_until 60 "the production despatch delivered" pilot_reached "$pilot_id" delivered
-  produced "pilot/sftp/in-production/$(pilot_sent "$pilot_id").edi" >"$work/pilot/desadv.edi"
+  # Production's own numbers: 1 for the CONTRL above, 2 for this despatch.
+  [ "$(pilot_sent "$pilot_id")" = 2 ] || pilot_fail "The production despatch is numbered $(pilot_sent "$pilot_id"), not 2"
+  produced pilot/sftp/in-production/2.edi >"$work/pilot/desadv.edi"
   pilot_answer pilot/sftp/out-production PP1
   pilot_until 60 "the production despatch acknowledged" pilot_reached "$pilot_id" acknowledged
   [ "$(pilot_count "m.environment_id = 1")" = "$pilot_test_before" ] || pilot_fail "Production's files were recorded in test"
@@ -470,36 +488,80 @@ pilot_production() {
 
 # --- The accounts ------------------------------------------------------------------------------
 
-# Every file of the scenarios against what the api recorded, then every file the folders received
-# against the deliveries recorded: nothing lost, nothing twice, nothing that nobody recorded.
+# Every file of the scenarios against what the api recorded, state by state, then every file the
+# folders received against the deliveries recorded and the deliveries made: nothing lost, nothing
+# twice, nothing that nobody recorded.
 pilot_accounts() {
   echo
   echo "The accounts of the scenarios..."
   pilot_until 60 "the queues empty" pilot_idle
   pilot_endpoints="e.name IN ('pilot-sftp', 'pilot-ftp', 'erp-pilot-despatch', 'erp-ftp-despatch')"
+  # What each scenario leaves, and nothing else: one that did not run would be missing here. The
+  # partners' CONTRL are the messages acknowledged of their servers.
+  cat >"$work/pilot/expected-states" <<END
+production erp-pilot-despatch acknowledged 1
+production pilot-sftp acknowledged 1
+production pilot-sftp delivered 1
+test erp-ftp-despatch acknowledged 1
+test erp-pilot-despatch acknowledged 2
+test erp-pilot-despatch failed 1
+test pilot-ftp acknowledged 1
+test pilot-ftp delivered 3
+test pilot-sftp acknowledged 3
+test pilot-sftp delivered 4
+test pilot-sftp duplicate 1
+test pilot-sftp failed 1
+END
   query "SELECT en.key || ' ' || e.name || ' ' || m.state || ' ' || count(*) FROM api.messages m
     JOIN api.endpoints e ON e.id = m.endpoint_id JOIN api.environments en ON en.id = m.environment_id
-    WHERE $pilot_endpoints GROUP BY 1, en.key, e.name, m.state ORDER BY 1" | sed 's/^/  /'
+    WHERE $pilot_endpoints GROUP BY en.key, e.name, m.state" | LC_ALL=C sort >"$work/pilot/states"
+  pilot_same "messages by state" expected-states states
   # What was sent, one message each, but for the two that make none: the same bytes again, and the
   # file over the limit.
-  grep -v -x -e po-PS-again.edi -e po-PS-over.edi "$work/pilot/sent" | sort >"$work/pilot/sent-names"
+  grep -v -x -e po-PS-again.edi -e po-PS-over.edi "$work/pilot/sent" | LC_ALL=C sort >"$work/pilot/sent-names"
   query "SELECT regexp_replace(m.file_name, '^.*/', '') FROM api.messages m JOIN api.endpoints e ON e.id = m.endpoint_id
-    WHERE m.replay_of IS NULL AND ($pilot_endpoints)" | sort >"$work/pilot/recorded-in"
-  cmp "$work/pilot/sent-names" "$work/pilot/recorded-in" ||
-    { diff "$work/pilot/sent-names" "$work/pilot/recorded-in" >&2; pilot_fail "The files sent are not those recorded"; }
+    WHERE m.replay_of IS NULL AND ($pilot_endpoints)" | LC_ALL=C sort >"$work/pilot/recorded-in"
+  pilot_same "files sent and recorded" sent-names recorded-in
+  pilot_not_recorded po-PS-over.edi
+  pilot_not_recorded over-limit.edi
   # What the api recorded as delivered, content and name, against what the folders hold.
   query "SELECT encode(f.sha256, 'hex') || ' ' || f.file_name FROM api.output_files f
     JOIN api.outputs o ON o.id = f.output_id JOIN api.messages m ON m.id = o.message_id
     JOIN api.endpoints e ON e.id = m.endpoint_id
-    WHERE f.delivered_at IS NOT NULL AND ($pilot_endpoints)" | sort >"$work/pilot/recorded-out"
+    WHERE f.delivered_at IS NOT NULL AND ($pilot_endpoints)" | LC_ALL=C sort >"$work/pilot/recorded-out"
   as_root sh -c 'cd /w && find pilot/sftp/in pilot/sftp/in-production pilot/ftp/in erp/pilot/orders erp/pilot/orders-production erp/ftp/orders -type f ! -name "*.contrl.edi" -exec sha256sum {} +' |
-    sed 's| .*/| |' | sort >"$work/pilot/found-out"
-  cmp "$work/pilot/recorded-out" "$work/pilot/found-out" ||
-    { diff "$work/pilot/recorded-out" "$work/pilot/found-out" >&2; pilot_fail "The files delivered are not those recorded"; }
-  # What a partner sent is taken from its server, and nothing of the ERP waits.
-  pilot_left=$(as_root sh -c 'cd /w && find pilot/sftp/out pilot/sftp/out-production pilot/ftp/out -type f; ls erp/pilot/despatch/*.csv erp/pilot/despatch-production/*.csv erp/ftp/despatch/*.csv 2>/dev/null')
+    sed 's| .*/| |' | LC_ALL=C sort >"$work/pilot/found-out"
+  pilot_same "files delivered and recorded" recorded-out found-out
+  # Our CONTRL, one for each interchange that asked: where, which interchange, accepted (7) or
+  # refused (4), with 26 for one received already.
+  cat >"$work/pilot/expected-contrl" <<END
+ftp/in PF0001 7
+sftp/in PS0001 7
+sftp/in PS0003 4
+sftp/in PS0003 4 26
+sftp/in PS0003 7
+sftp/in-production PS0001 7
+END
+  as_root sh -c 'cd /w/pilot && grep "^UCI+" sftp/in/*.contrl.edi sftp/in-production/*.contrl.edi ftp/in/*.contrl.edi' |
+    sed "s|/[^/]*:UCI+\([^+]*\)+[^+]*+[^+]*+\([0-9]*\)+*\([0-9]*\).*| \1 \2 \3|; s| *\$||" | LC_ALL=C sort >"$work/pilot/contrl"
+  pilot_same "CONTRL to the partners" expected-contrl contrl
+  # Deliveries made, as the connectors count them: one sent again with the same bytes under the
+  # same name leaves the folders as they were, but is one more here.
+  pilot_made=$(compose logs --no-color --no-log-prefix connectors | grep '"msg":"delivered"' |
+    grep -c '"endpoint":"\(pilot-sftp\|pilot-ftp\|erp-pilot-orders\|erp-ftp-orders\)"')
+  pilot_due=$(($(wc -l <"$work/pilot/found-out") + $(wc -l <"$work/pilot/contrl")))
+  [ "$pilot_made" = "$pilot_due" ] || pilot_fail "$pilot_made deliveries were made for $pilot_due files"
+  # What a partner sent is taken from its server, and nothing of the ERP waits or was set aside:
+  # what the connectors took is in done/.
+  pilot_left=$(as_root sh -c 'cd /w && find pilot/sftp/out pilot/sftp/out-production pilot/ftp/out erp/pilot/despatch erp/pilot/despatch-production erp/ftp/despatch -type f ! -path "*/done/*"')
   [ -z "$pilot_left" ] || pilot_fail "Files left behind: $pilot_left"
-  echo "OK: the accounts match: $(wc -l <"$work/pilot/sent-names") files received, each one message; $(wc -l <"$work/pilot/found-out") files delivered, each recorded once; none left behind."
+  echo "OK: the accounts match: $(wc -l <"$work/pilot/sent-names") files received, each one message in the state expected; $pilot_due files delivered, $(wc -l <"$work/pilot/contrl") of them CONTRL, each once; none left behind."
+}
+# pilot_same <what> <expected> <got>: two sorted lists of the run's folder, neither empty.
+pilot_same() {
+  [ -s "$work/pilot/$2" ] && cmp -s "$work/pilot/$2" "$work/pilot/$3" && return 0
+  diff "$work/pilot/$2" "$work/pilot/$3" >&2 || true
+  pilot_fail "Not as expected (above: < expected, > found): $1"
 }
 pilot_idle() {
   [ "$(query "SELECT (SELECT count(*) FROM pgmq.q_messages) + (SELECT count(*) FROM pgmq.q_worker_events) + (SELECT count(*) FROM pgmq.q_connectors_deliver)")" = 0 ]
