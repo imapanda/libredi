@@ -48,6 +48,40 @@ export class EnvironmentMissing extends Error {
 export const isRowId = (id: string): boolean =>
   /^[1-9][0-9]{0,18}$/.test(id) && BigInt(id) <= 9_223_372_036_854_775_807n;
 
+/** How PostgreSQL refuses a change for another made at the same moment. */
+const CONCURRENT = new Set([
+  "23505", // unique_violation
+  "40001", // serialization_failure
+  "40P01", // deadlock_detected
+]);
+/** Times a change is tried while others are made at the same moment. */
+const TRANSACTION_ATTEMPTS = 5;
+
+/** lock_not_available: a lock waited for longer than lock_timeout. */
+const LOCK_NOT_AVAILABLE = "55P03";
+/** Longest a change of the partners of an environment waits for the others. */
+export const PARTNERS_LOCK_TIMEOUT_MS = 5_000;
+
+/** The partners of an environment are being changed by others, for longer than a caller waits. */
+export class PartnersBusy extends Error {
+  override readonly name = "PartnersBusy";
+  readonly statusCode = 503;
+  readonly expose = true;
+  readonly retryAfterSeconds = 5;
+  constructor(environment: string) {
+    super(`The partners of ${environment} are being changed by others: try again in a moment.`);
+  }
+}
+
+/** A change that others made at the same moment kept in the way of, each time it was tried. */
+export class ConcurrentChange extends Error {
+  override readonly name = "ConcurrentChange";
+  readonly statusCode = 409;
+  constructor() {
+    super("The configuration is being changed by others at the same moment: try again.");
+  }
+}
+
 /** Whether a number can be one of a version, an integer column: another one names none (#580). */
 const isVersionNumber = (version: number): boolean =>
   Number.isSafeInteger(version) && version >= 1 && version <= 2_147_483_647;
@@ -81,18 +115,37 @@ const versionInfo = (row: VersionRow): MappingVersionInfo => ({
 
 export class PgConfigurationRepository implements ConfigurationRepository {
   readonly #pool: pg.Pool;
+  readonly #lockTimeoutMs: number;
   readonly #current = new AsyncLocalStorage<pg.PoolClient>();
 
-  constructor(pool: pg.Pool) {
+  constructor(pool: pg.Pool, options: { readonly lockTimeoutMs?: number } = {}) {
     this.#pool = pool;
+    this.#lockTimeoutMs = options.lockTimeoutMs ?? PARTNERS_LOCK_TIMEOUT_MS;
   }
 
   #db(): pg.Pool | pg.PoolClient {
     return this.#current.getStore() ?? this.#pool;
   }
 
+  /**
+   * Two changes at the same moment may each find that nothing stands in the way, such as two
+   * mappings of one name or two versions of one number: the database takes the first and refuses
+   * the second. The second is then done again, and finds what the first one wrote: it answers as
+   * it would have a moment later.
+   */
   async transaction<T>(work: () => Promise<T>): Promise<T> {
     if (this.#current.getStore() !== undefined) return work();
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await this.#once(work);
+      } catch (error) {
+        if (!CONCURRENT.has(String((error as { code?: unknown }).code))) throw error;
+        if (attempt === TRANSACTION_ATTEMPTS) throw new ConcurrentChange();
+      }
+    }
+  }
+
+  async #once<T>(work: () => Promise<T>): Promise<T> {
     const client = await this.#pool.connect();
     try {
       await client.query("BEGIN");
@@ -111,16 +164,25 @@ export class PgConfigurationRepository implements ConfigurationRepository {
    * A lock of the transaction on the partners of an environment (an advisory lock, released at
    * COMMIT or ROLLBACK): a second registration waits, then reads what the first wrote. Outside a
    * transaction it would end at once, so it is refused there, as an environment that does not
-   * exist is: nothing would be locked.
+   * exist is: nothing would be locked. Each waits with a connection of the pool: past
+   * PARTNERS_LOCK_TIMEOUT_MS, it gives it back and says so (PartnersBusy, #655).
    */
   async lockPartners(environment: string): Promise<void> {
     const client = this.#current.getStore();
     if (client === undefined) throw new Error("the partners are locked inside a transaction only");
-    const result = await client.query(
-      "SELECT pg_advisory_xact_lock(hashtext('api.partners'), e.id) FROM api.environments e WHERE e.key = $1",
-      [environment],
-    );
-    if (result.rowCount === 0) throw new EnvironmentMissing(environment);
+    await client.query("SELECT set_config('lock_timeout', $1, true)", [`${this.#lockTimeoutMs}ms`]);
+    let found: { rowCount: number | null };
+    try {
+      found = await client.query(
+        "SELECT pg_advisory_xact_lock(hashtext('api.partners'), e.id) FROM api.environments e WHERE e.key = $1",
+        [environment],
+      );
+    } catch (error) {
+      if ((error as { code?: unknown }).code !== LOCK_NOT_AVAILABLE) throw error;
+      throw new PartnersBusy(environment);
+    }
+    await client.query("SET LOCAL lock_timeout = DEFAULT");
+    if (found.rowCount === 0) throw new EnvironmentMissing(environment);
   }
 
   async nextId(): Promise<string> {
@@ -339,17 +401,14 @@ export class PgConfigurationRepository implements ConfigurationRepository {
     return row === undefined ? undefined : { ...versionInfo(row), document: row.document };
   }
 
-  async saveVersion(version: MappingVersion) {
-    // A promoted or retired version is frozen by a trigger (0002): only its status may change.
-    // The document as written goes in as text, cast to json, which keeps it (migration 0033): a
-    // parameter takes the type of its first use, and a jsonb one would come in jsonb's order.
+  async addVersion(version: MappingVersion) {
+    // An insertion alone: of two versions numbered the same at the same moment, the second is
+    // refused and numbered again (transaction), never written over the first. The document as
+    // written goes in as text, cast to json, which keeps it (migration 0033): a parameter takes
+    // the type of its first use, and a jsonb one would come in jsonb's order.
     await this.#db().query(
       `INSERT INTO api.mapping_versions (mapping_id, version, document, written_document, sha256, status, created_at, promoted_at)
-        VALUES ($1::bigint, $2, $3::text::jsonb, $3::text::json, decode($4, 'hex'), $5, $6, $7)
-        ON CONFLICT (mapping_id, version) DO UPDATE SET status = $5, promoted_at = $7,
-          document = CASE WHEN api.mapping_versions.status = 'draft' THEN $3::text::jsonb ELSE api.mapping_versions.document END,
-          written_document = CASE WHEN api.mapping_versions.status = 'draft' THEN $3::text::json ELSE api.mapping_versions.written_document END,
-          sha256 = CASE WHEN api.mapping_versions.status = 'draft' THEN decode($4, 'hex') ELSE api.mapping_versions.sha256 END`,
+        VALUES ($1::bigint, $2, $3::text::jsonb, $3::text::json, decode($4, 'hex'), $5, $6, $7)`,
       [
         version.mappingId,
         version.version,
@@ -359,6 +418,14 @@ export class PgConfigurationRepository implements ConfigurationRepository {
         version.createdAt,
         version.promotedAt,
       ],
+    );
+  }
+
+  async promoteVersion(mappingId: string, version: number, at: Date) {
+    await this.#db().query(
+      `UPDATE api.mapping_versions SET status = 'promoted', promoted_at = $3
+        WHERE mapping_id = $1::bigint AND version = $2 AND status = 'draft'`,
+      [mappingId, version, at],
     );
   }
 

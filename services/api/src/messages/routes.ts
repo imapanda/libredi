@@ -215,7 +215,8 @@ const NOTE_EVERY_MS = 60_000;
  * too large, 429 with Retry-After for a rate or a quota. The first refusal of a partner for a
  * reason in a minute is noted, a warning in the log and an entry in the audit log, with the codes
  * and ids only; the next ones of that minute are not, or a partner at its limit, and the connectors
- * that try its files again, would fill the audit log the limit protects.
+ * that try its files again, would fill the audit log the limit protects. Undefined: refused, and
+ * the answer is given.
  */
 async function limited<T>(
   request: FastifyRequest,
@@ -224,13 +225,14 @@ async function limited<T>(
   log: AuditLog | undefined,
   noted: Map<string, number>,
   work: () => Promise<T>,
-): Promise<T | FastifyReply> {
+): Promise<T | undefined> {
   try {
     return await work();
   } catch (error) {
     if (error instanceof PartnerBusy) {
       reply.header("retry-after", String(error.retryAfterSeconds));
-      return sendProblem(request, reply, 503, { detail: error.message });
+      sendProblem(request, reply, 503, { detail: error.message });
+      return undefined;
     }
     if (!(error instanceof PartnerLimitReached)) throw error;
     const key = JSON.stringify([environment, error.partnerId, error.code]);
@@ -265,7 +267,9 @@ async function limited<T>(
     if (error.retryAfterSeconds !== undefined) {
       reply.header("retry-after", String(error.retryAfterSeconds));
     }
-    return sendProblem(request, reply, error.statusCode, { detail: error.message });
+    // Never the reply itself: awaited, it is undefined once it is sent.
+    sendProblem(request, reply, error.statusCode, { detail: error.message });
+    return undefined;
   }
 }
 
@@ -440,7 +444,7 @@ export function registerMessageRoutes(
             bytes,
           }),
         );
-        if (!("message" in result)) return result;
+        if (result === undefined) return reply;
         request.log.info(
           {
             messageId: result.message.id,
@@ -493,7 +497,7 @@ export function registerMessageRoutes(
           traceparent: traceparentOf(request.traceContext),
         }),
       );
-      if (!("message" in result)) return result;
+      if (result === undefined) return reply;
       request.log.info(
         { messageId: result.message.id, state: result.message.state, replayed: result.replayed },
         "archived message recorded",

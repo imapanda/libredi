@@ -1,14 +1,9 @@
-import { mkdtemp, rm } from "node:fs/promises";
-import type { AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { migrate } from "@libredi/db";
-import { freshDatabase, TEST_DATABASE_URL, type TestDatabase } from "@libredi/db/testing";
+import { TEST_DATABASE_URL } from "@libredi/db/testing";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { ConfigurationService } from "../configuration/service.ts";
-import { type ApiServer, createApiServer } from "../server.ts";
 import { PgConfigurationRepository } from "./configuration.ts";
+import { type Answer, startTestApi, type TestApi } from "./testing.ts";
 
 /*
  * What a client sends and PostgreSQL would refuse is a client error, never a 500 (#580), and the
@@ -16,7 +11,6 @@ import { PgConfigurationRepository } from "./configuration.ts";
  * wires it, connected as libredi_api, called over HTTP. Skipped without LIBREDI_TEST_DATABASE_URL.
  */
 
-const ADMIN_TOKEN = `libredi_0123456789abcdef_${"s".repeat(43)}`;
 /** U+0000, which PostgreSQL refuses in text and in jsonb. */
 const NUL = "\u0000";
 /** Half of a surrogate pair: jsonb refuses it, and UTF-8 has no form for it. */
@@ -44,45 +38,9 @@ const nested = (depth: number, value: unknown = 1) =>
 const nestedJson = (depth: number) => `${'{"a":'.repeat(depth)}1${"}".repeat(depth)}`;
 
 describe.skipIf(TEST_DATABASE_URL === "")("client input on PostgreSQL", () => {
-  let database: TestDatabase;
-  let owner: pg.Pool;
-  let archive: string;
-  let api: ApiServer;
-  let base = "";
-  let logged: string[] = [];
+  let api: TestApi;
   const ids = { partner: "", productionPartner: "", endpoint: "", mapping: "", flow: "" };
-
-  interface Answer {
-    readonly status: number;
-    // biome-ignore lint/suspicious/noExplicitAny: the JSON of any route
-    readonly body: any;
-  }
-  const call = async (
-    method: string,
-    path: string,
-    body?: unknown,
-    headers: Record<string, string> = {},
-  ): Promise<Answer> => {
-    const bytes = body instanceof Uint8Array;
-    const response = await fetch(`${base}${path}`, {
-      method,
-      headers: {
-        authorization: `Bearer ${ADMIN_TOKEN}`,
-        ...(body === undefined
-          ? {}
-          : { "content-type": bytes ? "application/octet-stream" : "application/json" }),
-        ...headers,
-      },
-      ...(body === undefined
-        ? {}
-        : { body: bytes || typeof body === "string" ? (body as string) : JSON.stringify(body) }),
-    });
-    const text = await response.text();
-    return {
-      status: response.status,
-      body: text === "" || !text.startsWith("{") ? text : JSON.parse(text),
-    };
-  };
+  const call: TestApi["call"] = (...request) => api.call(...request);
   const created = async (path: string, body: unknown): Promise<string> => {
     const answer = await call("POST", path, body);
     expect(answer.status, `${path}: ${JSON.stringify(answer.body)}`).toBe(201);
@@ -91,27 +49,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("client input on PostgreSQL", () => {
   const file = (text: string) => new TextEncoder().encode(text);
 
   beforeAll(async () => {
-    database = await freshDatabase();
-    await migrate({ connection: database.url });
-    owner = new pg.Pool({ connectionString: database.url, max: 2 });
-    await owner.query(
-      "INSERT INTO api.environments (key, name, is_production) VALUES ('test', 'Test', false), ('production', 'Production', true)",
-    );
-    archive = await mkdtemp(join(tmpdir(), "libredi-client-input-"));
-    const url = new URL(database.url);
-    url.searchParams.set("options", "-c role=libredi_api");
-    api = await createApiServer(
-      {
-        LIBREDI_DATABASE_URL: url.toString(),
-        LIBREDI_ARCHIVE_DIR: archive,
-        LIBREDI_ADMIN_TOKEN: ADMIN_TOKEN,
-        LIBREDI_API_DATABASE_CONNECTIONS: "4",
-      },
-      { level: "error", stream: { write: (line: string) => void logged.push(line) } },
-    );
-    await new Promise<void>((resolve) => api.server.listen(0, "127.0.0.1", resolve));
-    base = `http://127.0.0.1:${(api.server.address() as AddressInfo).port}`;
-
+    api = await startTestApi();
     ids.partner = await created("/environments/test/partners", { name: "Sample Retail" });
     ids.productionPartner = await created("/environments/production/partners", {
       name: "Sample Retail",
@@ -133,15 +71,9 @@ describe.skipIf(TEST_DATABASE_URL === "")("client input on PostgreSQL", () => {
       mappings: [{ mappingId: ids.mapping, version: 1 }],
     });
   });
-  afterAll(async () => {
-    await new Promise((resolve) => api?.server.close(resolve));
-    await api?.close();
-    await owner?.end();
-    await database?.drop();
-    if (archive !== undefined) await rm(archive, { recursive: true, force: true });
-  });
+  afterAll(() => api?.close());
   beforeEach(() => {
-    logged = [];
+    api.logged.length = 0;
   });
 
   /** Refused with one of `statuses`, as a problem, and nothing logged as a failure of the api. */
@@ -154,7 +86,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("client input on PostgreSQL", () => {
       title: expect.any(String),
       detail: expect.any(String),
     });
-    expect(logged, what).toEqual([]);
+    expect(api.logged, what).toEqual([]);
   };
 
   describe("a partner that is not one of the environment (#580)", () => {
@@ -301,6 +233,39 @@ describe.skipIf(TEST_DATABASE_URL === "")("client input on PostgreSQL", () => {
     });
   });
 
+  it("answers two changes made at the same moment as if one came after the other", async () => {
+    const t = "/environments/test";
+    const twice = (method: string, path: string, body: unknown, times = 6) =>
+      Promise.all(Array.from({ length: times }, () => call(method, path, body)));
+    for (let round = 0; round < 5; round++) {
+      const flow = {
+        partnerId: ids.partner,
+        name: `Race ${round}`,
+        direction: "outbound",
+        messageType: "INVOIC",
+        messageVersion: `R${round}`,
+        mappings: [],
+      };
+      for (const [path, body] of [
+        ["/mappings", { name: `race ${round}` }],
+        [`${t}/partners`, { name: `race ${round}` }],
+        [`${t}/endpoints`, { name: `race ${round}`, kind: "local-folder" }],
+        [`${t}/flows`, flow],
+      ] as const) {
+        const answers = await twice("POST", path, body);
+        // One is made; the others are refused, as the second of two would be.
+        expect(answers.map((answer) => answer.status).sort(), path).toEqual([
+          201, 409, 409, 409, 409, 409,
+        ]);
+      }
+    }
+    // Versions are numbered one after the other, none is lost.
+    const mapping = await created("/mappings", { name: "race of versions" });
+    const versions = await twice("POST", `/mappings/${mapping}/versions`, { document: MAPPING }, 4);
+    expect(versions.map((answer) => answer.body.version).sort()).toEqual([1, 2, 3, 4]);
+    expect(api.logged).toEqual([]);
+  });
+
   it("takes a time with its offset, and finds the same messages as in UTC (#582)", async () => {
     const received = await call(
       "POST",
@@ -333,7 +298,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("client input on PostgreSQL", () => {
 
   it("counts in GET /usage what the database holds, per day, environment and direction (#582)", async () => {
     // Before 2000, so that the other tests of this file count for nothing here.
-    await owner.query(
+    await api.owner.query(
       `INSERT INTO api.archive_objects (sha256, size) SELECT decode(repeat(x, 32), 'hex'), 1000
         FROM unnest(ARRAY['a1', 'a2', 'a3', 'a4']) x`,
     );
@@ -344,7 +309,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("client input on PostgreSQL", () => {
       extra: { state?: string; duplicateOf?: string; replayOf?: string; direction?: string } = {},
     ) =>
       (
-        await owner.query(
+        await api.owner.query(
           `INSERT INTO api.messages (environment_id, direction, file_sha256, received_at, state, duplicate_of, replay_of)
             SELECT id, $2, decode(repeat($3, 32), 'hex'), $4, $5, $6, $7 FROM api.environments WHERE key = $1
             RETURNING id`,
@@ -360,7 +325,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("client input on PostgreSQL", () => {
         )
       ).rows[0].id as string;
     // One flow each way, so that the messages have what the database asks of them.
-    await owner.query("ALTER TABLE api.messages DISABLE TRIGGER USER");
+    await api.owner.query("ALTER TABLE api.messages DISABLE TRIGGER USER");
     try {
       const first = await message("test", "a1", "1999-06-01T00:00:00Z", { state: "delivered" });
       await message("test", "a1", "1999-06-01T23:59:59.999Z", {
@@ -376,7 +341,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("client input on PostgreSQL", () => {
       await message("production", "a3", "1999-06-02T00:00:00Z", { direction: "outbound" });
       await message("production", "a4", "1999-06-03T00:00:00Z");
     } finally {
-      await owner.query("ALTER TABLE api.messages ENABLE TRIGGER USER");
+      await api.owner.query("ALTER TABLE api.messages ENABLE TRIGGER USER");
     }
     const report = await call("GET", "/usage?from=1999-05-31&to=1999-06-02");
     expect(report.status).toBe(200);
@@ -451,7 +416,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("client input on PostgreSQL", () => {
     // What the database gives the repository for each call, in bytes of JSON.
     let bytes = 0;
     let queries = 0;
-    const pool = new pg.Pool({ connectionString: database.url, max: 1 });
+    const pool = new pg.Pool({ connectionString: api.database.url, max: 1 });
     const counting = {
       query: async (sql: string, values: unknown[]) => {
         const result = await pool.query(sql, values);

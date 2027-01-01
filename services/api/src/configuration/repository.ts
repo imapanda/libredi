@@ -19,7 +19,8 @@ export interface ConfigurationRepository {
   /**
    * Inside a transaction: takes the partners of an environment until it ends, so that what it
    * checks of them (names, identifiers) still holds when it writes. Two registrations at the same
-   * moment are taken one after the other.
+   * moment are taken one after the other. Hold it for reads and writes only, never for work whose
+   * length someone else decides (#655); one that waits too long for it is refused (503).
    */
   lockPartners(environment: string): Promise<void>;
   nextId(): Promise<string>;
@@ -44,7 +45,10 @@ export interface ConfigurationRepository {
   /** One version without its document: whether there is one, and its status. */
   getVersionInfo(mappingId: string, version: number): Promise<MappingVersionInfo | undefined>;
   getVersion(mappingId: string, version: number): Promise<MappingVersion | undefined>;
-  saveVersion(version: MappingVersion): Promise<void>;
+  /** Adds a version: its number is taken by no other (of two at the same moment, one is refused). */
+  addVersion(version: MappingVersion): Promise<void>;
+  /** Freezes a draft: production may run it from `at` on. A version that is no draft stays as it is. */
+  promoteVersion(mappingId: string, version: number, at: Date): Promise<void>;
 
   listFlows(environment: string): Promise<Flow[]>;
   getFlow(environment: string, id: string): Promise<Flow | undefined>;
@@ -133,8 +137,14 @@ export class InMemoryConfigurationRepository implements ConfigurationRepository 
   async getVersion(mappingId: string, version: number) {
     return this.#versions.get(JSON.stringify([mappingId, version]));
   }
-  async saveVersion(version: MappingVersion) {
+  async addVersion(version: MappingVersion) {
     this.#versions.set(JSON.stringify([version.mappingId, version.version]), version);
+  }
+
+  async promoteVersion(mappingId: string, version: number, at: Date) {
+    const found = await this.getVersion(mappingId, version);
+    if (found?.status !== "draft") return;
+    await this.addVersion({ ...found, status: "promoted", promotedAt: at });
   }
 
   async listFlows(environment: string) {

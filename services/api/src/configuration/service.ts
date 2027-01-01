@@ -543,7 +543,7 @@ export class ConfigurationService {
         createdAt: this.#now(),
         promotedAt: null,
       };
-      await this.#repository.saveVersion(version);
+      await this.#repository.addVersion(version);
       return version;
     });
   }
@@ -678,30 +678,17 @@ export class ConfigurationService {
   }
 
   /**
-   * The gate of a promotion: runs the fixtures of every mapping version of the flow's chain, and
-   * finds production's endpoints and partner by name. Changes nothing. A partner that production
-   * does not have yet is carried over by the promotion, with its identifiers, unless one of them
-   * already names another partner of production.
+   * The part of the gate that can take long: runs the fixtures of every mapping version of a
+   * flow's chain. Outside any transaction and any lock (#655): a translator that does not answer
+   * must hold up nobody else. What it says of a version holds for good, since the document of a
+   * version never changes. A version that is not there has no check: {@link #gate} says so.
    */
-  async #gate(source: string, target: string, flow: Flow) {
-    const problems: string[] = [];
+  async #runFixtures(flow: Flow): Promise<MappingCheck[]> {
     const checks: MappingCheck[] = [];
-    const versions: MappingVersion[] = [];
     for (const step of flow.mappings) {
       const version = await this.#repository.getVersion(step.mappingId, step.version);
       const mapping = await this.#repository.getMapping(step.mappingId);
-      if (version === undefined || mapping === undefined) {
-        problems.push(`Mapping ${step.mappingId} has no version ${step.version}.`);
-        continue;
-      }
-      versions.push(version);
-      // A promotion freezes drafts; a retired version stays retired, and production runs none
-      // (#452): it would fail every message of the flow there.
-      if (version.status === "retired") {
-        problems.push(
-          `Mapping "${mapping.name}" version ${version.version} is retired: chain a version that is not.`,
-        );
-      }
+      if (version === undefined || mapping === undefined) continue;
       const fields = (version.document["fields"] ?? {}) as Parameters<
         typeof lowConfidenceFields
       >[0];
@@ -712,6 +699,36 @@ export class ConfigurationService {
         fixtures: withFixtureChecks(version.document, await this.#fixtures.run(version.document)),
         lowConfidence: lowConfidenceFields(fields),
       });
+    }
+    return checks;
+  }
+
+  /**
+   * The gate of a promotion, from the fixtures already run: finds the versions of the flow's chain,
+   * and production's endpoints and partner by name. Changes nothing. A partner that production
+   * does not have yet is carried over by the promotion, with its identifiers, unless one of them
+   * already names another partner of production.
+   */
+  async #gate(source: string, target: string, flow: Flow, checks: readonly MappingCheck[]) {
+    const problems: string[] = [];
+    const versions: MappingVersionInfo[] = [];
+    for (const step of flow.mappings) {
+      const version = await this.#repository.getVersionInfo(step.mappingId, step.version);
+      const check = checks.find(
+        (done) => done.mappingId === step.mappingId && done.version === step.version,
+      );
+      if (version === undefined || check === undefined) {
+        problems.push(`Mapping ${step.mappingId} has no version ${step.version}.`);
+        continue;
+      }
+      versions.push(version);
+      // A promotion freezes drafts; a retired version stays retired, and production runs none
+      // (#452): it would fail every message of the flow there.
+      if (version.status === "retired") {
+        problems.push(
+          `Mapping "${check.name}" version ${version.version} is retired: chain a version that is not.`,
+        );
+      }
     }
     if (flow.mappings.length === 0) problems.push("The flow has no mapping.");
 
@@ -784,14 +801,15 @@ export class ConfigurationService {
     const target = this.#production().key;
     const flow = await this.#repository.getFlow(source, id);
     if (flow === undefined) throw notFound("flow");
-    return (await this.#gate(source, target, flow)).report;
+    return (await this.#gate(source, target, flow, await this.#runFixtures(flow))).report;
   }
 
   /**
    * Promotes a test flow to production: runs the gate, and refuses (PromotionRefused, nothing
    * changed) when a fixture fails, a field has low confidence or production lacks an endpoint the
    * flow uses. Otherwise freezes the versions and writes the production flow, replacing the one
-   * that handles the same message.
+   * that handles the same message. The fixtures run first, before the transaction and its lock on
+   * production's partners (#655); the rest of the gate runs under them, on what is there then.
    */
   async promoteFlow(
     environment: string,
@@ -799,18 +817,27 @@ export class ConfigurationService {
   ): Promise<{ flow: Flow; report: PromotionReport }> {
     const source = this.#editable(environment);
     const target = this.#production().key;
+    const asked = await this.#repository.getFlow(source, id);
+    if (asked === undefined) throw notFound("flow");
+    const checks = await this.#runFixtures(asked);
     return this.#repository.transaction(async () => {
       // The promotion may carry the partner into production, checked against its partners there.
       await this.#repository.lockPartners(target);
       const flow = await this.#repository.getFlow(source, id);
       if (flow === undefined) throw notFound("flow");
-      const gate = await this.#gate(source, target, flow);
+      if (JSON.stringify(flow.mappings) !== JSON.stringify(asked.mappings)) {
+        throw new ConfigurationError(
+          409,
+          "The mappings of the flow changed while its fixtures ran: check it, then promote it again.",
+        );
+      }
+      const gate = await this.#gate(source, target, flow, checks);
       if (!gate.report.passed) throw new PromotionRefused(gate.report);
 
       const now = this.#now();
       for (const version of gate.versions) {
         if (version.status === "draft") {
-          await this.#repository.saveVersion({ ...version, status: "promoted", promotedAt: now });
+          await this.#repository.promoteVersion(version.mappingId, version.version, now);
         }
       }
       let partnerId: string;

@@ -1133,8 +1133,7 @@ export interface PostgresStorageOptions {
   readonly statementTimeoutMs?: number;
   /**
    * Longest a transaction may stay open and idle before PostgreSQL ends its session: one left
-   * open by a fault would hold its locks. Above the longest route, since a promotion keeps its
-   * transaction open while the fixtures run. None by default.
+   * open by a fault would hold its locks. Above the longest route. None by default.
    */
   readonly idleInTransactionTimeoutMs?: number;
   /**

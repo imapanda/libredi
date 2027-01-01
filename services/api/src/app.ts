@@ -4,6 +4,7 @@ import { openapi } from "@libredi/contracts/openapi";
 import { errorDetails, errorFields } from "@libredi/service-kit";
 import Fastify, {
   type FastifyInstance,
+  type FastifyReply,
   type FastifyServerOptions,
   type RouteOptions,
 } from "fastify";
@@ -32,7 +33,7 @@ import {
 } from "./limits.ts";
 import { IntakeService, type ReplayPolicy } from "./messages/intake.ts";
 import { registerMessageRoutes } from "./messages/routes.ts";
-import { registerProblemHandlers, sendProblem } from "./problem.ts";
+import { refusePath, registerProblemHandlers, sendProblem } from "./problem.ts";
 import { type ReadinessCheck, runChecks } from "./readiness.ts";
 import { EMPTY_LIBRARY } from "./samples/library.ts";
 import { registerSampleRoutes } from "./samples/routes.ts";
@@ -143,6 +144,12 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
     bodyLimit: limits.bodyBytes,
     genReqId: requestIdOf,
     requestIdHeader: false,
+    // A path that no route can read: the hooks do not run, so the answer gets here what they add.
+    frameworkErrors: (error, request, reply) => {
+      reply.header("x-request-id", request.id);
+      protect(reply);
+      refusePath(error, request, reply);
+    },
     // The client address is the one the reverse proxy forwards: only the forwarders of the
     // deployment are believed (by default the private networks and this host), so a client cannot
     // choose the address it is limited by.
@@ -167,12 +174,7 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
   // Every answer of the api is data, a partner's file included: nothing in it may run, be read
   // as another type, be framed or be read by another site, whatever proxy is in front.
   app.addHook("onSend", async (_request, reply, payload) => {
-    reply.header("x-content-type-options", "nosniff");
-    reply.header("content-security-policy", "default-src 'none'; frame-ancestors 'none'; sandbox");
-    reply.header("cross-origin-resource-policy", "same-origin");
-    // Partner data and configuration: kept by no cache, the browser's included, unless a route
-    // says otherwise.
-    if (!reply.hasHeader("cache-control")) reply.header("cache-control", "no-store");
+    protect(reply);
     return payload;
   });
 
@@ -216,6 +218,16 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
     }),
   );
   return app;
+}
+
+/** The headers of every answer, whatever it holds. */
+function protect(reply: FastifyReply): void {
+  reply.header("x-content-type-options", "nosniff");
+  reply.header("content-security-policy", "default-src 'none'; frame-ancestors 'none'; sandbox");
+  reply.header("cross-origin-resource-policy", "same-origin");
+  // Partner data and configuration: kept by no cache, the browser's included, unless a route
+  // says otherwise.
+  if (!reply.hasHeader("cache-control")) reply.header("cache-control", "no-store");
 }
 
 /** Liveness, readiness and the contract: no authentication, and served during shutdown. */

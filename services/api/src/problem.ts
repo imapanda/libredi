@@ -42,6 +42,20 @@ function validationIssues(error: ZodError, location: Location): ValidationIssue[
   }));
 }
 
+/**
+ * A path that Fastify refuses before it finds a route: percent-encoding that is no text, or a part
+ * longer than any id. A problem document, as every error; without the path, which it would quote.
+ */
+export function refusePath(error: FastifyError, request: FastifyRequest, reply: FastifyReply) {
+  const status = error.statusCode ?? 500;
+  return sendProblem(request, reply, status, {
+    detail:
+      status === 414
+        ? "A part of the path is longer than any id of the api."
+        : "The path is not a URL the api reads.",
+  });
+}
+
 /** Every error leaves the service as a problem document; server errors hide their details. */
 export function registerProblemHandlers(app: FastifyInstance): void {
   app.setNotFoundHandler((request, reply) => sendProblem(request, reply, 404));

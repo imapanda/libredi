@@ -8,7 +8,12 @@ import { InMemoryTokenRepository } from "../auth/repository.ts";
 import { TokenService } from "../auth/service.ts";
 import { IntakeService } from "../messages/intake.ts";
 import { MemoryIntakeArchive, MemoryProcessingQueue } from "../messages/ports.ts";
-import { checkMappingDocument, FixturesBusy, PooledFixtureRunner } from "./mappings.ts";
+import {
+  checkMappingDocument,
+  type FixtureRunner,
+  FixturesBusy,
+  PooledFixtureRunner,
+} from "./mappings.ts";
 import { InMemoryConfigurationRepository } from "./repository.ts";
 import { ConfigurationService, PromotionRefused } from "./service.ts";
 import { TranslatorFixtureRunner } from "./translator.ts";
@@ -125,7 +130,7 @@ async function testFlow(service: ConfigurationService, document = mappingDocumen
  */
 export function describeConfigurationService(
   name: string,
-  makeService: () => Promise<ConfigurationService>,
+  makeService: (options?: { fixtures?: FixtureRunner }) => Promise<ConfigurationService>,
 ) {
   describe(`ConfigurationService ${name}`, () => {
     it("numbers the versions of a mapping", async () => {
@@ -315,6 +320,78 @@ export function describeConfigurationService(
       const again = await service.promoteFlow("test", flow.id);
       expect(again.flow.id).toBe(promoted.id);
       expect((await service.listFlows("production"))[0]?.validation).toBe("lenient");
+    });
+
+    it("holds up nobody while the fixtures of a promotion run (#655)", async () => {
+      // A translator that does not answer, until it is let go.
+      let letGo = () => {};
+      const answered = new Promise<void>((resolve) => {
+        letGo = resolve;
+      });
+      let started = () => {};
+      const running = new Promise<void>((resolve) => {
+        started = resolve;
+      });
+      const service = await makeService({
+        fixtures: {
+          run: async () => {
+            started();
+            await answered;
+            return [{ name: "one line", passed: true, differences: [], error: null }];
+          },
+        },
+      });
+      const { flow } = await testFlow(service);
+      const promotion = service.promoteFlow("test", flow.id);
+      await running;
+      // Neither production's partners nor its endpoints wait for it.
+      const late = await service.createPartner("production", { name: "Registered meanwhile" });
+      await service.updatePartner("production", late.id, { active: false });
+      await service.createEndpoint("production", { name: "meanwhile", kind: "local-folder" });
+      letGo();
+      expect((await promotion).report.passed).toBe(true);
+    });
+
+    it("checks again, once the fixtures ran, what may have changed meanwhile (#655)", async () => {
+      let meanwhile = async () => {};
+      const once = (change: () => Promise<unknown>) => {
+        meanwhile = async () => {
+          meanwhile = async () => {};
+          await change();
+        };
+      };
+      const service = await makeService({
+        fixtures: {
+          run: async () => {
+            await meanwhile();
+            return [{ name: "one line", passed: true, differences: [], error: null }];
+          },
+        },
+      });
+      const { flow, mapping, partner } = await testFlow(service);
+      const taken = [{ scheme: "other" as const, qualifier: "", value: "TAKEN" }];
+      // A partner that production does not have: the promotion carries it there.
+      await service.updatePartner("test", partner.id, { name: "New", identifiers: taken });
+      // Production registers, meanwhile, another partner under the identifier of the flow's.
+      once(() => service.createPartner("production", { name: "First come", identifiers: taken }));
+      const refusal = await service.promoteFlow("test", flow.id).catch((error: unknown) => error);
+      expect(refusal).toBeInstanceOf(PromotionRefused);
+      expect((refusal as PromotionRefused).report.problems).toEqual([
+        expect.stringContaining('already names partner "First come" in production'),
+      ]);
+      // The chain of the flow changes, meanwhile, to a version whose fixtures did not run.
+      await service.createVersion(mapping.id, mappingDocument());
+      once(() =>
+        service.updateFlow("test", flow.id, {
+          mappings: [{ mappingId: mapping.id, version: 2 }],
+        }),
+      );
+      await expect(service.promoteFlow("test", flow.id)).rejects.toMatchObject({
+        statusCode: 409,
+        message: expect.stringMatching(/changed while its fixtures ran/),
+      });
+      expect(await service.listFlows("production")).toEqual([]);
+      expect((await service.getVersion(mapping.id, 1)).status).toBe("draft");
     });
 
     it.each([
@@ -509,14 +586,14 @@ export function describeConfigurationService(
   });
 }
 
-describeConfigurationService("in memory", async () => new ConfigurationService());
+describeConfigurationService("in memory", async (options) => new ConfigurationService(options));
 
 describe("the promotion of a flow whose chain holds a retired version (#452)", () => {
   it("is refused: production runs no retired version", async () => {
     const repository = new InMemoryConfigurationRepository();
     const service = new ConfigurationService({ repository });
     const { flow, mapping, version } = await testFlow(service);
-    await repository.saveVersion({
+    await repository.addVersion({
       ...version,
       status: "retired",
       promotedAt: new Date("2030-10-15T08:00:00Z"),

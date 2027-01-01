@@ -4,8 +4,10 @@ import { UsageReport } from "../schemas.ts";
 import type { ZodTypeProvider } from "../zod.ts";
 import { addCounters, DAY_MS, dayOf, dayStart, type UsageReader, ZERO } from "./meter.ts";
 
+/** The first day a report takes: the calendar has no year 0. */
+const FIRST_DAY = "0001-01-01";
 /** A day of the calendar: `2026-02-31` is none (#582), where Date would read 3 March. */
-const Day = z.iso.date();
+const Day = z.iso.date().refine((day) => day >= FIRST_DAY, `A day is ${FIRST_DAY} or later.`);
 const Query = z.strictObject({ from: Day.optional(), to: Day.optional() });
 
 /** Longest period of a report, in days. */
@@ -32,7 +34,9 @@ export function registerUsageRoutes(
     async (request) => {
       const to = request.query.to ?? dayOf(now());
       const end = dayStart(to).getTime();
-      const from = request.query.from ?? dayOf(new Date(end - 29 * DAY_MS));
+      const from =
+        request.query.from ??
+        dayOf(new Date(Math.max(end - 29 * DAY_MS, dayStart(FIRST_DAY).getTime())));
       const span = (end - dayStart(from).getTime()) / DAY_MS + 1;
       if (Number.isNaN(span) || span < 1 || span > MAX_DAYS) {
         throw new InvalidPeriod(
