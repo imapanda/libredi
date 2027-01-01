@@ -40,12 +40,13 @@ repo=$(cd "$(dirname "$0")/.." && pwd)
 
 usage() {
   cat >&2 <<'EOF'
-Usage: scripts/rotate.sh database-passwords
-       scripts/rotate.sh service-secret
-       scripts/rotate.sh connectors-token [--token-file <file>]
-       scripts/rotate.sh sealing-keys [--finish --old-keys-kept]
-       scripts/rotate.sh backup-key --recipients <file> (--add <file> | --remove <public key> --backups <folder>)
-       scripts/rotate.sh sftp-host-keys --prepare | --switch | --cancel | --back
+Usage: scripts/rotate.sh <what>
+  scripts/rotate.sh database-passwords
+  scripts/rotate.sh service-secret
+  scripts/rotate.sh connectors-token [--token-file <file>]
+  scripts/rotate.sh sealing-keys [--finish --old-keys-kept]
+  scripts/rotate.sh backup-key --recipients <file> (--add <file> | --remove <public key> --backups <folder>)
+  scripts/rotate.sh sftp-host-keys --prepare | --switch | --cancel | --back
 EOF
 }
 wrong() {

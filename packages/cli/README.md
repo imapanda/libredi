@@ -230,14 +230,14 @@ libredi recheck --api <url> [--timeout <ms>] [--allow-http]
 
 Runs again the fixtures of every **promoted** mapping version an instance stores, and of every
 **retired** one (replays run them), on the engine of this release (`jsonata` of the catalog, named
-in the first line). A promoted version is frozen, the
-engine is not: run it from the new release, against the instance about to be upgraded, before the
-upgrade ([upgrades](../../docs/upgrades.md#running-an-upgrade)). It reads the mappings through the
-API (`--api`, or `LIBREDI_API_URL`) with the token of `LIBREDI_API_TOKEN` (any role), and changes
-nothing. The token goes over https, or over http to this machine; `--allow-http` sends it over http to
-another machine, for a private network you trust. Drafts are left out: they run in test only. A fixture fails as with `libredi test`, also
-when the fixture itself is invalid (`FIXTURE_INVALID`). An instance with no promoted version is
-not a pass: nothing was checked (3).
+in the first line). A promoted version is frozen, the engine is not: run it from the new release,
+against the instance about to be upgraded, before the upgrade
+([upgrades](../../docs/upgrades.md#running-an-upgrade)). It reads the mappings through the API
+(`--api`, or `LIBREDI_API_URL`) with the token of `LIBREDI_API_TOKEN` (any role), and changes
+nothing. The token goes over https, or over http to this machine; `--allow-http` sends it over http
+to another machine, for a private network you trust. Drafts are left out: they run in test only. A
+fixture fails as with `libredi test`, also when the fixture itself is invalid (`FIXTURE_INVALID`).
+An instance with no promoted version is not a pass: nothing was checked (3).
 
 ```text
 Engine: jsonata 2.3.1. 2 promoted and 0 retired mapping versions.

@@ -266,12 +266,13 @@ key=$(echo '{"name":"libredi-sweep","scope":2}' | call apikeys | jq -er .key) &&
   printf '%s' "$key" >config/secrets/sftpgo-api-key
 ```
 
-The intake token expires in a year: note the date, and rotate it before
-([operations](operations.md#api-tokens)). The connectors record each file in the environment of
-its endpoint, with this one token: once endpoints serve production too, the token must be allowed
-both, `"environments":["test","production"]` (a new token, then the old one revoked). The sweeper's
-key does not expire: it acts as every user that allows it, so keep it with the connectors' secrets
-and change it with them ([security operations](security-operations.md#when-to-change-what)).
+The intake token expires in a year: note the date, and rotate it before (`scripts/rotate.sh
+connectors-token`, [rotations](security-operations.md#rotations)). The connectors record each file
+in the environment of its endpoint, with this one token: once endpoints serve production too, the
+token must be allowed both, `"environments":["test","production"]` (a new token, then the old one
+revoked). The sweeper's key does not expire: it acts as every user that allows it, so keep it with
+the connectors' secrets and change it with them ([security
+operations](security-operations.md#when-to-change-what)).
 
 Then `config/connectors/connectors.json` says which partner each SFTPGo user is, and where the
 results go ([connectors](connectors.md)):

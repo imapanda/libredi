@@ -92,8 +92,8 @@ before the rotation: without them, a restore of one brings back secrets that not
 `--finish` asks you to say that you did (`--old-keys-kept`).
 
 **A new backup key**, from the start: make the key pair on another machine than the server
-([backup](backup.md#the-keys)), copy its public key to the server, `--add` it, make a backup, check that
-backup with the new private key where that key is (`verify-backup.sh --identity`), and only then
+([backup](backup.md#the-keys)), copy its public key to the server, `--add` it, make a backup, check
+that backup with the new private key where that key is (`verify-backup.sh --identity`), and only then
 `--remove` the old one. Keep the old private key as long as the backups made with it.
 
 **An api token of a program** has its own rotation, with a grace period in which both work
@@ -114,8 +114,8 @@ programs refuse to connect until they take the new one. So it is done on a date 
    > On 12 March at 10:00 (Paris time), the SFTP server edi.example.org, port 2022, changes its host
    > keys. Nothing else changes: same address, same user, same key of yours. From that time, your
    > program will say that the host key changed. Check that it shows one of these fingerprints, and
-   > accept it: `SHA256:…` (ED25519), `SHA256:…` (ECDSA), `SHA256:…` (RSA). If it shows another one, do
-   > not connect, and call us.
+   > accept it: `SHA256:…` (ED25519), `SHA256:…` (ECDSA), `SHA256:…` (RSA). If it shows another one,
+   > do not connect, and call us.
 
    If the old keys may have leaked, do not wait: say so, switch at once, and ask them not to connect
    before they have the new fingerprint.

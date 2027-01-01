@@ -140,6 +140,7 @@ fail  endpoint production/acme-sftp: The server refused the credentials (authent
 | `installation` | The last `install.sh` did not end, or the files and the images of `.env` are two versions |
 | `images` | A container runs another image than the one the settings name (an image pulled since: a warning) |
 | `settings`, `restarts` | Warnings: `.env` or the Compose files changed since a container started; a container stopped by itself three times or more, or for lack of memory |
+| `rotation` | A warning: a rotation of `scripts/rotate.sh` was stopped before its end. Running it again finishes it |
 | `networks` | A container is not on a network it needs (on one it should not be on: a warning). The networks keep the services apart: the translator must not reach PostgreSQL |
 | `services`, `database`, `queues`, `messages`, `scheduler`, `alerts`, `backups` | What `check-stack.sh` reports. A message that `failed` is a warning here: it waits for a person, and the installation works |
 | `postgresql`, `storage` | A volume past 90 %, or that cannot be measured; connections, transactions, transaction ids and WAL past their bounds, and a volume past 80 %, are warnings |
@@ -1045,6 +1046,15 @@ curl -s -H "Authorization: Bearer $ADMIN_TOKEN" http://127.0.0.1:8080/api/tokens
 curl -s -X DELETE -H "Authorization: Bearer $ADMIN_TOKEN" http://127.0.0.1:8080/api/tokens/<id>
 ```
 
+**The connectors' own token** (`intake.token`) has a command: `scripts/rotate.sh connectors-token`
+gives them a new one, checks that the api takes it from them, then revokes the old one
+([rotations](security-operations.md#rotations)).
+
+**The answer of a rotation is lost** (a cut connection): the new secret is gone, and the old token
+still works until the end of the grace period but is not rotated twice (409). Before then, create a
+token with the same role and environments, and revoke the one whose secret was lost, which the
+console lists under the same name.
+
 A token is created with `POST /api/tokens` (`{"name":…,"role":…,"environments":[…],
 "expiresInDays":…}`), or on the console's *API tokens* page. The last active admin token cannot be
 revoked, and the bootstrap token of `.env` is not rotated: create a named admin token instead.
@@ -1086,7 +1096,9 @@ the command below prints it).
   an id that says when, such as `2030-12`. Its public key, for the api, is what the connectors
   print once the private key is first in their list:
   `docker compose run --rm --no-deps connectors seal-public-key`.
-- **Rotation**:
+- **Rotation**: `scripts/rotate.sh sealing-keys` does it, and goes on from where it was if it is
+  stopped ([rotations](security-operations.md#rotations)). What it does, for an installation that is
+  not one of Compose:
   1. Put the new private key first and keep the old ones after it:
      `LIBREDI_SEAL_PRIVATE_KEYS=2030-12:<new>,2030-06:<old>`, and set
      `LIBREDI_SEAL_PUBLIC_KEY` to what `connectors seal-public-key` prints. Values sealed before
@@ -1099,7 +1111,8 @@ the command below prints it).
      meanwhile is kept, already sealed to the new key. Run it again until it rewraps nothing.
   4. Check that no value names the old key: the *Secrets* panel (or
      `GET .../endpoints/<id>/secrets`) gives the key of each. Then remove the old private key from
-     `LIBREDI_SEAL_PRIVATE_KEYS` and restart the connectors.
+     `LIBREDI_SEAL_PRIVATE_KEYS` and restart the connectors. Keep a copy of it apart for as long as
+     you keep the backups made before: their stored secrets open with it only.
 - **The private keys are in `.env`, not in the backups**: a backup without its keys cannot open
   its secrets. Keep them apart from the backups, as safely. A lost key means storing every secret
   again. The public key is not a secret.

@@ -41,8 +41,10 @@ with `ghcr.io/imapanda/libredi-postgres:<version>` (the `LIBREDI_VERSION` of the
 - **`libredi-backup.key`** never goes to the server. Keep it in a password manager and on paper in a
   safe: **without it, no backup can be restored.** Give it to `verify-backup.sh` and
   `restore.sh` only when they run.
-- **Rotation**: add the new public key to the file, then remove the old one once you no longer need
-  the backups made with it. Old backups still open with the old private key.
+- **Rotation**: `scripts/rotate.sh backup-key --recipients <file> --add <new public key file>`, which
+  tries the key before the night does; then a backup, checked with the new private key; then
+  `--remove <old public key> --backups <folder>` ([rotations](security-operations.md#rotations)). Old
+  backups still open with the old private key: keep it as long as you keep them.
 - **Post-quantum keys**: since age 1.4 (the image of PostgreSQL from January 2027), `age-keygen`
   makes post-quantum keys (`age1pq1...`, a longer line), and `age` warns each time it encrypts to
   a key made before (`age1...` without `pq`), as `backup.sh` then does: a backup that such a key

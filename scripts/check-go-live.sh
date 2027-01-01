@@ -425,7 +425,7 @@ SQL
       + [ ((($gateway.partners // {}) | keys) + (($gateway.endpoints // {}) | keys) + (($gateway.environments // {}) | keys)
             + ($gateway.sweep.users // []) | unique)[] as $user | ($gateway.environments[$user] // $default) as $env
         | {label: "\($user) (SFTP)", env: $env,
-           partner: (($gateway.partners[$user] // $owner[$env + "/" + ($gateway.endpoints[$user] // "sftp-gateway")] // "") | tostring)} ]
+            partner: (($gateway.partners[$user] // $owner[$env + "/" + ($gateway.endpoints[$user] // "sftp-gateway")] // "") | tostring)} ]
       as $source
     | if ($source | length) == 0 then "note|no endpoint polls and the gateway has no user: the connectors take nothing in"
       else
