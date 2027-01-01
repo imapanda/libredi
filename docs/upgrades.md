@@ -176,9 +176,9 @@ migrations, `migrate` sets the environments and the login roles; if that fails, 
 migrations are applied, and the earlier version cannot go on with that database: run it again.
 
 **When it would take long**: an index or a check on a table that grows with the traffic reads it
-whole, and nothing can write to that table until the end of the upgrade. `migrate` estimates that time from the one
-its author measured and from the rows of your database. Over 60 seconds, it refuses to start, and
-says the time and what to set to accept it, in `.env` or for one start:
+whole, and nothing can write to that table until the end of the upgrade. `migrate` estimates that
+time from the one its author measured and from the rows of your database. Over 60 seconds, it
+refuses to start, and says the time and what to set to accept it, in `.env` or for one start:
 
 ```bash
 LIBREDI_MIGRATE_MAX_WAIT_SECONDS=300 docker compose up --wait
