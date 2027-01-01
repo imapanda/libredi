@@ -604,8 +604,8 @@ segment and what to do (#335); the codes and what to do are in
    **A replay answers the partner nothing** (#606): the partner sent the file once, and had its
    CONTRL when it was read, accepted or rejected. Only a file that was refused before it was answered
    (an unknown sender, no flow, a step that stopped) gets its CONTRL from the first replay that reads
-   it. A rejected file that passes once replayed is still rejected for the partner: tell it, or ask it
-   to send the interchange again.
+   it. A rejected file that passes once replayed is still rejected for the partner: tell it, or ask
+   it to send the interchange again.
 
    **Which versions a replay runs** (#452): exactly those recorded on it when it was replayed
    (`replay_mapping_version_ids`), whatever the flow chains by the time it runs, a retired version

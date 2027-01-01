@@ -697,7 +697,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
     const refusedInterchange = (interchange: InterchangeSummary) =>
       repeated?.has(interchange.index + 1) === true ? "26" : null;
     // First without numbers: only the interchanges that will be answered take one.
-    const answers = (given: Acknowledged) =>
+    const answers = (given: Pick<Acknowledged, "summary" | "contrl">) =>
       given.contrl !== null && !isAcknowledgement(given.summary);
     const asked = acknowledge(bytes, {
       reference: "PROVISIONAL",

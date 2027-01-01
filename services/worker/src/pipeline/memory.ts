@@ -157,7 +157,7 @@ export class MemoryMessageStore implements MessageStore {
   }
 
   /** Whether the interchange of an outbound message asked for a CONTRL, by message. */
-  readonly asked = new Map<string, boolean>();
+  readonly acknowledgementRequested = new Map<string, boolean>();
 
   async setSent(
     _client: unknown,
@@ -167,7 +167,7 @@ export class MemoryMessageStore implements MessageStore {
   ): Promise<void> {
     const message = this.messages.get(id);
     if (message !== undefined) this.messages.set(id, { ...message, sent });
-    this.asked.set(id, acknowledgementRequested);
+    this.acknowledgementRequested.set(id, acknowledgementRequested);
   }
 
   /** The CONTRLs written for each inbound message, with what became of their delivery. */

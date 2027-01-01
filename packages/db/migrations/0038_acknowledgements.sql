@@ -16,6 +16,7 @@ ALTER TABLE api.interchanges ADD COLUMN acknowledgement_requested boolean;
 -- outstanding is read from the index alone, whatever the history: the metrics count it every minute.
 -- Of the messages delivered before this migration, it is not known whether they asked: null.
 ALTER TABLE api.interchanges ADD COLUMN acknowledgement_awaited_since timestamptz;
+-- lint: allow large-index: 0.2 s on 2,000,000 rows of api.interchanges, of which it holds none yet
 CREATE INDEX interchanges_acknowledgement_awaited
   ON api.interchanges (environment_id, acknowledgement_awaited_since)
   WHERE acknowledgement_awaited_since IS NOT NULL;
@@ -91,6 +92,8 @@ GRANT SELECT ON api.acknowledgements TO libredi_api;
 
 -- As in 0009, with whether the interchange asks for a CONTRL. A worker of the previous version gives
 -- six arguments during a rolling upgrade: not known, as before.
+-- lint: allow contract-step: made again below, and the six arguments of the previous release still
+-- call it
 DROP FUNCTION api.worker_record_sent(uuid, text, text, text, text, text);
 CREATE FUNCTION api.worker_record_sent(
   p_message_id uuid,
@@ -223,6 +226,8 @@ GRANT EXECUTE ON FUNCTION api.worker_record_acknowledgements_received(uuid, json
 -- As in 0021, without the messages whose interchange asked for no CONTRL (#653), and with whether
 -- the others did: null when it is not known, and the worker then reads the file sent (#572). The
 -- result of the function changes, so it is made again, with the same grants.
+-- lint: allow contract-step: made again below with the same arguments, and a column the previous
+-- release, which names those it reads, leaves out
 DROP FUNCTION api.worker_alert_messages(text, timestamptz, boolean, timestamptz, timestamptz);
 CREATE FUNCTION api.worker_alert_messages(
   p_environment text, p_received_after timestamptz, p_failed boolean,
