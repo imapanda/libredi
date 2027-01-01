@@ -249,9 +249,9 @@ runs out of files in about a month while three quarters of its space is free.** 
 make the archive's file system with more inodes (`mkfs.ext4 -i 4096`), or use XFS (which allocates
 them as it goes). An archive in S3 would have no such limit: `@libredi/archive` has the driver, and
 no service can be configured with it yet. `scripts/check-storage.sh` measures both, and
-`LibrediStorageOutOfFiles` alerts at 80 % of the files ([operations](operations.md#storage)). Larger orders (a typical one is about 10 KB) take more space
-and the same number of files. Nothing is purged yet
-([#456](https://github.com/imapanda/libredi/issues/456)).
+`LibrediStorageOutOfFiles` alerts at 80 % of the files ([operations](operations.md#storage)). Larger
+orders (a typical one is about 10 KB) take more space and the same number of files. Nothing is
+purged yet ([#456](https://github.com/imapanda/libredi/issues/456)).
 
 ### Flows read from the database (2026-12-12)
 

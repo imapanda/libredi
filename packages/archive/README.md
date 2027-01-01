@@ -158,9 +158,9 @@ await applyRetention(plan, archive, { dryRun: false });
 - `planRetention` touches nothing. A file is in `removals` when every record that refers to it is
   past its retention and none is on legal hold; records of an environment with no policy keep
   their files, with a warning, and so does a policy shorter than the defaults.
-- `applyRetention` is a dry run unless `dryRun: false` is given. It removes eight files at a time. It goes on when one file cannot be
-  removed and lists it in `failed`; a file already gone counts as `missing`, so a plan can be
-  applied twice.
+- `applyRetention` is a dry run unless `dryRun: false` is given. It removes eight files at a time.
+  It goes on when one file cannot be removed and lists it in `failed`; a file already gone counts as
+  `missing`, so a plan can be applied twice.
 - Removing is the only change an archive allows after a write: the backends implement
   `RemovableArchive.remove`, and nothing but retention calls it.
 
