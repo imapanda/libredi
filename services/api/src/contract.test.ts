@@ -235,6 +235,8 @@ describe("each route acts only on the environments of its token (#274)", () => {
     readonly path: string;
     readonly inPath: boolean;
     readonly role: Role;
+    /** The least role in production, when the contract sets a higher one there. */
+    readonly productionRole: Role | undefined;
     readonly besides: readonly TokenEnvironment[];
   }
   // The operations that name an environment in their path or their query, as the contract says.
@@ -243,6 +245,7 @@ describe("each route acts only on the environments of its token (#274)", () => {
       const operation = item[method] as {
         parameters?: { name: string; in: string }[];
         "x-libredi-role"?: Role;
+        "x-libredi-production-role"?: Role;
         "x-libredi-environments"?: TokenEnvironment[];
         "x-libredi-environment-filter"?: boolean;
       };
@@ -254,6 +257,7 @@ describe("each route acts only on the environments of its token (#274)", () => {
           path,
           inPath: parameter.in === "path",
           role: operation["x-libredi-role"] as Role,
+          productionRole: operation["x-libredi-production-role"],
           besides: operation["x-libredi-environments"] ?? [],
         },
       ];
@@ -298,8 +302,11 @@ describe("each route acts only on the environments of its token (#274)", () => {
         const needed = new Set([environment, ...operation.besides]);
         for (const role of ROLES) {
           for (const set of SETS) {
-            const allowed =
-              roleAllows(role, operation.role) && [...needed].every((e) => set.includes(e));
+            const least =
+              environment === "production" && operation.productionRole !== undefined
+                ? operation.productionRole
+                : operation.role;
+            const allowed = roleAllows(role, least) && [...needed].every((e) => set.includes(e));
             const response = await app.inject({
               method: operation.method as "GET",
               url,
