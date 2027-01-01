@@ -679,43 +679,77 @@ describe.skipIf(TEST_DATABASE_URL === "")("the retention sweep on PostgreSQL", (
       "SELECT * FROM api.worker_retention_apply('production', NULL, '{}', '{}', 10)",
     );
 
-    // The worker says once a sweep that its policy is under the floor, and removes nothing.
+    // A policy under the floor: the worker says so at each sweep and removes no message; the files
+    // already out of the database, planned for removal, still go.
     await owner.query("DELETE FROM api.retention_floors");
+    const productionId = (
+      await owner.query("SELECT id FROM api.environments WHERE key = 'production'")
+    ).rows[0].id as number;
+    const productionPartner = (
+      await owner.query(
+        "INSERT INTO api.partners (environment_id, name) VALUES ($1, 'Sample Retail') RETURNING id",
+        [productionId],
+      )
+    ).rows[0].id as number;
+    const expired = await message(3 * 365, {
+      environmentId: productionId,
+      partner: productionPartner,
+    });
+    const { sha256: planned } = await archive.put(
+      new TextEncoder().encode("a file already out of the database"),
+    );
+    await owner.query(
+      "INSERT INTO worker.archive_removals (sha256, environment, planned_at) VALUES ($1, 'production', now() - interval '2 hours')",
+      [planned],
+    );
     const short = loadRetentionPolicy({
       schemaVersion: 1,
       environments: { production: { default: "P2Y" } },
     });
-    const said: Record<string, unknown>[] = [];
-    const handler = createRetentionSweep({
-      policy: short,
-      apply: true,
-      archive,
-      log: (entry) => said.push(entry),
+    const underFloor = async (apply: boolean) => {
+      const said: Record<string, unknown>[] = [];
+      const handler = createRetentionSweep({
+        policy: short,
+        apply,
+        archive,
+        log: (entry) => said.push(entry),
+      });
+      const client = await worker.connect();
+      try {
+        await client.query("BEGIN");
+        await handler(
+          {
+            type: "retention.sweep",
+            version: 1,
+            environment: "production",
+            enqueuedAt: new Date().toISOString(),
+            payload: {},
+          },
+          client,
+        );
+        await client.query("COMMIT");
+      } finally {
+        client.release();
+      }
+      return said;
+    };
+    const refused = expect.objectContaining({
+      level: "error",
+      msg: expect.stringContaining("floor"),
+      floor: "6 years",
     });
-    const client = await worker.connect();
-    try {
-      await client.query("BEGIN");
-      await handler(
-        {
-          type: "retention.sweep",
-          version: 1,
-          environment: "production",
-          enqueuedAt: new Date().toISOString(),
-          payload: {},
-        },
-        client,
-      );
-      await client.query("COMMIT");
-    } finally {
-      client.release();
-    }
-    expect(said).toEqual([
-      expect.objectContaining({
-        level: "error",
-        msg: expect.stringContaining("floor"),
-        floor: "6 years",
-      }),
+    // A dry run says it, and reports nothing under a policy the database refuses.
+    expect(await underFloor(false)).toEqual([refused]);
+    expect(await underFloor(true)).toEqual([
+      refused,
+      expect.objectContaining({ msg: "retention applied", messagesRemoved: 0, filesRemoved: 1 }),
     ]);
+    expect(await messages()).toContain(expired);
+    expect(await inArchive(planned)).toBe(false);
+    const { rows: applied } = await owner.query(
+      "SELECT 1 FROM api.audit_log WHERE action = 'retention.apply' AND entity_id = 'production'",
+    );
+    expect(applied).toEqual([]);
   });
 
   it("takes only the durations of a policy, each kept to the floor from any day of reception", async () => {
@@ -777,6 +811,51 @@ describe.skipIf(TEST_DATABASE_URL === "")("the retention sweep on PostgreSQL", (
       { floor: "31 days", allowed: false },
     ]);
     expect(await check("nowhere", "P2M", [], [])).toEqual([]);
+    // At most 200 message types, whatever durations they have.
+    const types = Array.from({ length: 201 }, (_, i) => `TYPE${i}`);
+    await expect(
+      apply(
+        "P2M",
+        types,
+        types.map(() => "P2M"),
+      ),
+    ).rejects.toThrow(/at least the floor/);
+    await apply(
+      "P2M",
+      types.slice(0, 200),
+      types.slice(0, 200).map(() => "P2M"),
+    );
+    // A floor of months and days, from every day of reception: a month and a day from the 1st of
+    // March is 32 days.
+    await owner.query(
+      "UPDATE api.retention_floors SET floor = interval '1 mon 1 day' WHERE environment_id = (SELECT id FROM api.environments WHERE key = 'floors')",
+    );
+    await expect(apply("P31D")).rejects.toThrow(/at least the floor/);
+    await apply("P32D");
+    // Every change of the floor is in the audit log, with the floor before and after.
+    await owner.query(
+      "DELETE FROM api.retention_floors WHERE environment_id = (SELECT id FROM api.environments WHERE key = 'floors')",
+    );
+    const { rows: changes } = await owner.query(
+      "SELECT action, actor_kind, details FROM api.audit_log WHERE entity_type = 'environment' AND entity_id = 'floors' ORDER BY id",
+    );
+    expect(changes).toEqual([
+      {
+        action: "retention.floor-set",
+        actor_kind: "user",
+        details: { before: null, after: "31 days" },
+      },
+      {
+        action: "retention.floor-set",
+        actor_kind: "user",
+        details: { before: "31 days", after: "1 mon 1 day" },
+      },
+      {
+        action: "retention.floor-removed",
+        actor_kind: "user",
+        details: { before: "1 mon 1 day", after: null },
+      },
+    ]);
     // The helpers are the owner's: the worker reaches them through its two functions only.
     await expect(
       worker.query("SELECT api.retention_keeps_to('P1D', interval '1 day')"),
@@ -819,16 +898,49 @@ describe.skipIf(TEST_DATABASE_URL === "")("the retention sweep on PostgreSQL", (
         client.release();
       }
       const { rows } = await owner.query(
-        "SELECT action, actor_kind, actor FROM api.audit_log WHERE entity_type = 'message' AND entity_id = $1 ORDER BY id",
+        "SELECT action, actor_kind, actor, details ->> 'role' AS role FROM api.audit_log WHERE entity_type = 'message' AND entity_id = $1 ORDER BY id",
         [held],
       );
       const operator = (await owner.query("SELECT session_user AS name")).rows[0].name as string;
+      // The person the api names, and the role that called, which shows the api spoke for them.
+      const api_ = "libredi_test_retention_api";
       expect(rows).toEqual([
-        { action: "message.legal-hold", actor_kind: "token", actor: "compliance-officer" },
-        { action: "message.legal-hold-lifted", actor_kind: "token", actor: "compliance-officer" },
-        { action: "message.legal-hold", actor_kind: "token", actor: "compliance-officer" },
-        { action: "message.legal-hold-lifted", actor_kind: "user", actor: operator },
+        {
+          action: "message.legal-hold",
+          actor_kind: "token",
+          actor: "compliance-officer",
+          role: api_,
+        },
+        {
+          action: "message.legal-hold-lifted",
+          actor_kind: "token",
+          actor: "compliance-officer",
+          role: api_,
+        },
+        {
+          action: "message.legal-hold",
+          actor_kind: "token",
+          actor: "compliance-officer",
+          role: operator,
+        },
+        {
+          action: "message.legal-hold-lifted",
+          actor_kind: "user",
+          actor: operator,
+          role: operator,
+        },
       ]);
+      // A person the api cannot name is refused, as is a hold that is neither set nor lifted.
+      for (const [kind, actor, hold] of [
+        ["service", "worker", true],
+        ["token", "", true],
+        ["token", "x".repeat(201), true],
+        ["token", "compliance-officer", null],
+      ] as const) {
+        await expect(
+          api.query("SELECT api.set_legal_hold('test', $1, $2, $3, $4)", [held, hold, kind, actor]),
+        ).rejects.toThrow(/a legal hold is set or lifted by a user, a token or an MCP client/);
+      }
       // Each role has its own functions: the worker sets no hold, the api removes nothing.
       await expect(
         worker.query("SELECT api.set_legal_hold('test', $1, true, 'user', 'someone')", [held]),

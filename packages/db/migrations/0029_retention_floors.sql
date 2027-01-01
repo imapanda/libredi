@@ -8,13 +8,44 @@ SET LOCAL ROLE libredi_owner;
 -- passes its policy to api.worker_retention_apply, and a worker that is no longer itself must not
 -- reach younger messages than this. Without a row: 6 years where the environment is_production (the
 -- default of contracts/retention for documents it does not name), a day elsewhere. Neither the api
--- nor the worker may read or write it: the schema api gives no privilege by default.
+-- nor the worker may write it, or read the table: the schema api gives no privilege by default.
+-- The worker learns the floor of its environment through api.worker_retention_floor_check only.
 CREATE TABLE api.retention_floors (
   environment_id smallint PRIMARY KEY REFERENCES api.environments,
   floor interval NOT NULL CHECK (floor >= interval '1 day'),
   set_at timestamptz NOT NULL DEFAULT now(),
   set_by text NOT NULL DEFAULT session_user
 );
+
+-- Every change of a floor, in the audit log: who (the database role), and the floor before and
+-- after. set_at and set_by follow the last change.
+CREATE FUNCTION api.audit_retention_floor() RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  environment_key text;
+BEGIN
+  IF TG_OP = 'UPDATE' OR TG_OP = 'INSERT' THEN
+    NEW.set_at := now();
+    NEW.set_by := left(session_user::text, 200);
+  END IF;
+  SELECT e.key INTO environment_key FROM api.environments e
+  WHERE e.id = coalesce(NEW.environment_id, OLD.environment_id);
+  INSERT INTO api.audit_log (environment_id, actor_kind, actor, action, entity_type, entity_id,
+    details)
+  VALUES (coalesce(NEW.environment_id, OLD.environment_id), 'user', left(session_user::text, 200),
+    CASE WHEN TG_OP = 'DELETE' THEN 'retention.floor-removed' ELSE 'retention.floor-set' END,
+    'environment', environment_key,
+    jsonb_build_object('before', CASE WHEN TG_OP = 'INSERT' THEN NULL ELSE OLD.floor::text END,
+      'after', CASE WHEN TG_OP = 'DELETE' THEN NULL ELSE NEW.floor::text END));
+  RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
+END
+$$;
+REVOKE ALL ON FUNCTION api.audit_retention_floor() FROM PUBLIC;
+CREATE TRIGGER audit_retention_floor BEFORE INSERT OR UPDATE OR DELETE ON api.retention_floors
+  FOR EACH ROW EXECUTE FUNCTION api.audit_retention_floor();
 
 -- The floor of an environment: what its owner set, or the default above. Null for an environment
 -- the database does not have.
@@ -35,7 +66,8 @@ REVOKE ALL ON FUNCTION api.retention_floor(text) FROM PUBLIC;
 -- any day of four years, a cycle of leap years: a message's retention counts from its reception,
 -- in UTC, and a month from the 31st, or a year from the 29th of February, is shorter than from
 -- another day. Compared from now only, '1 mon -29 days' would pass a floor of a day and remove a
--- message received on the 31st at once.
+-- message received on the 31st at once. (The cycle is that of 2024 to 2027: it knows nothing of
+-- the year 2100, which has no 29th of February, a day at most on durations of days.)
 CREATE FUNCTION api.retention_keeps_to(p_duration text, p_floor interval) RETURNS boolean
 LANGUAGE plpgsql STABLE
 SET search_path = pg_catalog, pg_temp
@@ -54,7 +86,8 @@ REVOKE ALL ON FUNCTION api.retention_keeps_to(text, interval) FROM PUBLIC;
 
 -- Whether a policy keeps to a floor: its default, unless it has none (it then keeps what it does
 -- not name), and one duration for each message type, each keeping to the floor. The same answer
--- for the worker's check before a sweep and for the removal itself.
+-- for the worker's check before a sweep and for the removal itself. At most 200 message types, and
+-- each distinct duration checked once: what the worker passes costs the database little.
 CREATE FUNCTION api.retention_policy_allowed(
   p_floor interval, p_default text, p_types text[], p_retentions text[]
 )
@@ -64,10 +97,11 @@ SET search_path = pg_catalog, pg_temp
 AS $$
   SELECT p_floor IS NOT NULL
     AND cardinality(p_types) IS NOT DISTINCT FROM cardinality(p_retentions)
+    AND coalesce(cardinality(p_retentions), 0) <= 200
     AND (p_default IS NULL OR api.retention_keeps_to(p_default, p_floor))
     AND NOT EXISTS (
-      SELECT 1 FROM unnest(p_retentions) AS r(retention)
-      WHERE NOT api.retention_keeps_to(r.retention, p_floor))
+      SELECT 1 FROM (SELECT DISTINCT r.retention FROM unnest(p_retentions) AS r(retention)) AS d
+      WHERE NOT api.retention_keeps_to(d.retention, p_floor))
 $$;
 REVOKE ALL ON FUNCTION api.retention_policy_allowed(interval, text, text[], text[]) FROM PUBLIC;
 
@@ -179,9 +213,10 @@ END
 $$;
 -- A legal hold that the api sets or lifts, for a person (`p_actor`, as the api's audit log names
 -- one, of kind user, token or mcp): the audit entry of api.audit_legal_hold names that person
--- rather than the api's role. The api says who asks, as for the entries it writes itself. Returns
--- null when the environment has no such message, false when it was already so, true when it
--- changed.
+-- rather than the api's role. The api says who asks, as for the entries it writes itself: the
+-- entry also records the role that called (`details.role`), so that it shows the api spoke for
+-- that person. Returns null when the environment has no such message, false when it was already
+-- so, true when it changed.
 CREATE FUNCTION api.set_legal_hold(
   p_environment text, p_message_id uuid, p_hold boolean, p_actor_kind text, p_actor text
 )
@@ -220,20 +255,23 @@ REVOKE ALL ON FUNCTION api.set_legal_hold(text, uuid, boolean, text, text) FROM 
 GRANT EXECUTE ON FUNCTION api.set_legal_hold(text, uuid, boolean, text, text) TO libredi_api;
 
 -- The audit entry of a hold, set or lifted: the person api.set_legal_hold names, or else the
--- database role that changed it (an operator's UPDATE).
+-- database role that changed it (an operator's UPDATE); and always the role of the session, in
+-- `details.role`. Only the owner and api.set_legal_hold may change the column: an operator who
+-- sets the two settings by hand is trusted as the owner is, and the role still shows who it was.
 CREATE OR REPLACE FUNCTION api.audit_legal_hold() RETURNS trigger
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
 BEGIN
-  INSERT INTO api.audit_log (environment_id, actor_kind, actor, action, entity_type, entity_id)
+  INSERT INTO api.audit_log (environment_id, actor_kind, actor, action, entity_type, entity_id,
+    details)
   VALUES (NEW.environment_id,
     coalesce(nullif(current_setting('libredi.legal_hold_actor_kind', true), ''), 'user'),
     coalesce(nullif(current_setting('libredi.legal_hold_actor', true), ''),
       left(session_user::text, 200)),
     CASE WHEN NEW.legal_hold THEN 'message.legal-hold' ELSE 'message.legal-hold-lifted' END,
-    'message', NEW.id::text);
+    'message', NEW.id::text, jsonb_build_object('role', left(session_user::text, 200)));
   RETURN NULL;
 END
 $$;

@@ -332,15 +332,19 @@ with `CONTRL_SENDER_NOT_PARTNER` (0017).
 From the production review of `0021`:
 
 - `api.retention_floors`: the shortest retention of an environment, which only the database
-  owner sets. Without a row, 6 years where `is_production`, a day elsewhere.
+  owner sets, each change written in the audit log (`retention.floor-set`,
+  `retention.floor-removed`, with the floor before and after). Without a row, 6 years where
+  `is_production`, a day elsewhere.
   `api.worker_retention_apply` refuses a policy under it, whatever the worker passes: each
   duration must have the form of `contracts/retention` (a whole number of years, months or days)
   and keep to the floor from any day of reception (a month from the 31st is shorter than from the
-  1st). `api.worker_retention_floor_check` gives the same answer, so that the worker says so
-  before a sweep.
+  1st), and a policy has 200 message types at most. `api.worker_retention_floor_check` gives the
+  same answer, so that the worker says so before a sweep and removes no message; the files
+  already planned for removal still go.
 - `api.set_legal_hold(environment, message, hold, actor kind, actor)` sets or lifts a hold for the
-  api, which may not update the column itself; the audit entry names that person. An operator's
-  `UPDATE` is still audited, under its database role.
+  api, which may not update the column itself; the audit entry names that person, as the api
+  says, and the role that called (`details.role`). An operator's `UPDATE` is still audited, under
+  its database role.
 - A policy without a default is compared on the types it names only.
 
 ## What the load test of PR #201 changed

@@ -555,11 +555,17 @@ What a sweep that applies does:
   file says: the worker that applies it cannot go below what the database's owner set. Without a
   floor, 6 years in an environment marked as production (`is_production`), a day elsewhere. To
   keep production shorter, which the law of your country may allow, the owner sets the floor; the
-  worker says `the retention policy is shorter than the floor` and removes nothing until then:
+  worker says `the retention policy is shorter than the floor` at each sweep and removes no message
+  until then (the files already planned for removal still go):
 
   ```bash
-  docker compose exec postgres psql -U libredi -d libredi -c "INSERT INTO api.retention_floors (environment_id, floor) SELECT id, interval '3 years' FROM api.environments WHERE key = 'production' ON CONFLICT (environment_id) DO UPDATE SET floor = EXCLUDED.floor, set_at = now(), set_by = session_user;"
+  docker compose exec postgres psql -U libredi -d libredi -c "INSERT INTO api.retention_floors (environment_id, floor) SELECT id, interval '3 years' FROM api.environments WHERE key = 'production' ON CONFLICT (environment_id) DO UPDATE SET floor = EXCLUDED.floor;"
   ```
+
+  Each change of a floor writes an entry in the audit log (`retention.floor-set`,
+  `retention.floor-removed`), with the database role and the floor before and after. An
+  installation of 1.0.0-rc.1 whose production policy is under 6 years (1.0.0-rc.1 refused only
+  under a year) keeps its messages after the upgrade until its owner sets that floor.
 
 - It writes one entry in the audit log (`retention.apply`, by the `worker`): how many messages
   and files, received from when to when, and the policy.
@@ -575,7 +581,8 @@ What a sweep that applies does:
   with it (`keptForDuplicates`).
 - A message on **legal hold** stays, with its files, whatever its age. Setting or lifting a hold
   writes an entry in the audit log (`message.legal-hold`, `message.legal-hold-lifted`): the person,
-  when the api sets it (`api.set_legal_hold`), or the database role of an operator's `UPDATE`.
+  when the api sets it (`api.set_legal_hold`), or the database role of an operator's `UPDATE`; and
+  always the role of the session (`details.role`), which shows when the api spoke for a person.
   Hold one, or every message of a partner, until the hold is lifted:
 
   ```bash

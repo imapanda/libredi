@@ -162,21 +162,23 @@ export function createRetentionSweep(options: RetentionSweepOptions) {
     );
     if (lock[0]?.locked !== true) return;
     // The floor that the database owner sets (api.retention_floors): a policy under it is refused,
-    // said once a sweep, and nothing is removed.
+    // said at each sweep, and no message is removed. The files already out of the database, planned
+    // for removal, still go: no floor applies to them.
     const { rows: floors } = await client.query<{ floor: string; allowed: boolean }>(
       "SELECT floor, allowed FROM api.worker_retention_floor_check($1, $2, $3, $4)",
       [environment, parameters.default, parameters.types, parameters.retentions],
     );
     const floor = floors[0];
+    // No row: the database has no such environment. The schedules sweep each environment the
+    // worker knows, and an installation may have only one of them: nothing to do, nothing to say.
     if (floor === undefined) return;
     if (!floor.allowed) {
       options.log({
         level: "error",
-        msg: "the retention policy is shorter than the floor of its environment, which the database owner sets (api.retention_floors): nothing is removed",
+        msg: "the retention policy is shorter than the floor of its environment, which the database owner sets (api.retention_floors): no message is removed",
         environment,
         floor: floor.floor,
       });
-      return;
     }
     const policyArguments = [
       environment,
@@ -186,6 +188,7 @@ export function createRetentionSweep(options: RetentionSweepOptions) {
     ];
 
     if (!options.apply) {
+      if (!floor.allowed) return;
       const { rows } = await client.query<{
         expired: string;
         on_hold: string;
@@ -251,11 +254,14 @@ export function createRetentionSweep(options: RetentionSweepOptions) {
       }
     }
 
-    const { rows } = await client.query<{ messages: number; files: number; kept: number }>(
-      "SELECT * FROM api.worker_retention_apply($1, $2, $3, $4, $5)",
-      [...policyArguments, Math.min(perJob, SWEEP_MESSAGES)],
-    );
-    const applied = rows[0] ?? { messages: 0, files: 0, kept: 0 };
+    const applied = { messages: 0, files: 0, kept: 0 };
+    if (floor.allowed) {
+      const { rows } = await client.query<{ messages: number; files: number; kept: number }>(
+        "SELECT * FROM api.worker_retention_apply($1, $2, $3, $4, $5)",
+        [...policyArguments, Math.min(perJob, SWEEP_MESSAGES)],
+      );
+      Object.assign(applied, rows[0] ?? {});
+    }
     // More is due when a part was full of what could go: the next job takes it, in a transaction
     // of its own. Messages that stayed (for a duplicate, or moved meanwhile) start no follow-up.
     const continuation = Number(job.payload["continuation"] ?? 0);
