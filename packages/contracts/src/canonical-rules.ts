@@ -1,4 +1,4 @@
-import type { Adjustment, DespatchAdvice, Invoice, Tax } from "./generated/canonical-v1.ts";
+import type { DespatchAdvice, Invoice, Tax, TaxSubtotal } from "./generated/canonical-v1.ts";
 
 /*
  * What a JSON Schema cannot say of a canonical document: that its parts agree. The check of a
@@ -54,7 +54,9 @@ function plus(a: Exact, b: Exact, sign: 1n | -1n = 1n): Exact {
 
 const size = ({ units, scale }: Exact): Exact => ({ units: units < 0n ? -units : units, scale });
 const over = (a: Exact, b: Exact): boolean => plus(a, b, -1n).units > 0n;
-const isWhole = ({ units, scale }: Exact): boolean => units % 10n ** BigInt(scale) === 0n;
+/** Whether a number has more decimals than `decimals`, zeros at its end apart. */
+const isFiner = ({ units, scale }: Exact, decimals: number): boolean =>
+  scale > decimals && units % 10n ** BigInt(scale - decimals) !== 0n;
 
 /** An exact number as a person reads an amount: two decimals, or more where it has them. */
 function written(value: Exact): string {
@@ -67,28 +69,62 @@ function written(value: Exact): string {
   return `${value.units < 0n ? "-" : ""}${whole}.${fraction}`;
 }
 
+/** `halves` times half the smallest unit of a currency of `decimals` decimals. */
+const halfUnits = (halves: number, decimals: number): Exact => ({
+  units: 5n * BigInt(halves) * (decimals === 0 ? 10n : 1n),
+  scale: Math.max(decimals + 1, CENTS),
+});
+
 /**
- * Amounts added up, with how far from the sum a total may be. Amounts of two decimals at most are
- * added exactly. Each finer one (a line of 12.3456) may have been rounded to the cent before its
- * sender added it, and so may the total: half a cent each.
+ * Amounts added up, with how far from the sum a total may be. Amounts of the decimals of their
+ * currency are added exactly. Each finer one (a line of 12.3456) may have been rounded before its
+ * sender added it, and so may the total: half a unit each.
  */
 class Sum {
   #total = ZERO;
-  #finer = 0n;
+  #finer = 0;
+  readonly #decimals: number;
+
+  constructor(decimals: number) {
+    this.#decimals = decimals;
+  }
 
   add(value: Exact, sign: 1n | -1n = 1n): this {
-    if (value.scale > CENTS) this.#finer++;
+    if (isFiner(value, this.#decimals)) this.#finer++;
     this.#total = plus(this.#total, value, sign);
     return this;
   }
 
   /** What `given` says instead of the sum, or null when it agrees. */
   refuses(given: string): string | null {
-    const value = exact(given);
-    const margin: Exact =
-      this.#finer === 0n ? ZERO : { units: 5n * (this.#finer + 1n), scale: CENTS + 1 };
-    return over(size(plus(value, this.#total, -1n)), margin) ? written(this.#total) : null;
+    const margin = this.#finer === 0 ? ZERO : halfUnits(this.#finer + 1, this.#decimals);
+    return over(size(plus(exact(given), this.#total, -1n)), margin) ? written(this.#total) : null;
   }
+}
+
+/** The decimals of the last currency asked for: a worker sees the same one again and again. */
+let lastCurrency = { code: "EUR", decimals: CENTS };
+
+/**
+ * The decimals that the amounts of an invoice are rounded to: two, three for a currency of
+ * thousandths such as the Tunisian dinar, none for one without a smaller unit, such as the CFP
+ * franc, when its totals have none either. The currency says so, not the amounts: 100.00 euros is
+ * no less exact than 100.01.
+ */
+function decimalsOf(invoice: Invoice): number {
+  const { currency, totals, taxSubtotals } = invoice;
+  if (lastCurrency.code !== currency) {
+    const format = new Intl.NumberFormat("en", { style: "currency", currency });
+    const { maximumFractionDigits = CENTS } = format.resolvedOptions();
+    lastCurrency = { code: currency, decimals: maximumFractionDigits };
+  }
+  if (lastCurrency.decimals > 0) return Math.max(CENTS, lastCurrency.decimals);
+  const whole = (amount: string) => !isFiner(exact(amount), 0);
+  const { netTotal, taxTotal, grossTotal } = totals;
+  return [netTotal, taxTotal, grossTotal].every(whole) &&
+    taxSubtotals.every((one) => whole(one.taxableAmount) && whole(one.taxAmount))
+    ? 0
+    : CENTS;
 }
 
 /**
@@ -106,52 +142,80 @@ function rateOf(tax: Tax): string | null {
 const shownTax = (tax: Tax): string =>
   tax.rate === undefined ? tax.category : `${tax.category} at ${tax.rate} %`;
 
-/** What an invoice taxes at one rate: the lines and adjustments of that rate, added up. */
+/** What an invoice taxes at one rate: the lines and adjustments of that rate. */
 interface Taxed {
   readonly sum: Sum;
-  /** How many amounts: a sender may have rounded the tax of each. */
-  count: number;
+  /** Each amount with its sign, a discount negative. */
+  readonly amounts: Exact[];
   /** The first place of that rate, to point at when no subtotal has it. */
   readonly path: string;
   readonly tax: Tax;
 }
 
-/** How far from its base times its rate a tax may be, and why it is not. */
-function refusedTax(
-  taxableAmount: string,
-  taxAmount: string,
-  rate: string,
-  count: number,
-  cents: number,
-): string | null {
-  const base = exact(taxableAmount);
-  const percent = exact(rate);
-  const due: Exact = { units: base.units * percent.units, scale: base.scale + percent.scale + 2 };
-  // Half a unit for each amount whose tax was rounded before it was added, and for the total.
-  const margin: Exact = { units: 5n * BigInt(count + 1), scale: cents + 1 };
-  return over(size(plus(exact(taxAmount), due, -1n)), margin) ? written(due) : null;
+/** The tax of an amount, exactly. */
+const taxOn = (amount: Exact, percent: Exact): Exact => ({
+  units: amount.units * percent.units,
+  scale: amount.scale + percent.scale + 2,
+});
+
+/** The taxes of each amount, rounded one by one, then added: halves away from zero, or cut. */
+function taxedOneByOne(amounts: readonly Exact[], percent: Exact, decimals: number) {
+  let rounded = 0n;
+  let truncated = 0n;
+  for (const amount of amounts) {
+    const { units, scale } = taxOn(amount, percent);
+    const unit = 10n ** BigInt(scale - decimals);
+    truncated += units / unit;
+    rounded += (units + (units < 0n ? -unit : unit) / 2n) / unit;
+  }
+  const exactly = (units: bigint): Exact =>
+    decimals < CENTS
+      ? { units: units * 100n, scale: CENTS }
+      : { units, scale: Math.max(CENTS, decimals) };
+  return [exactly(rounded), exactly(truncated)];
 }
 
-const signOf = (adjustment: Adjustment): 1n | -1n => (adjustment.kind === "charge" ? 1n : -1n);
+/** Most halves of a unit that a tax may differ by, when its amounts do not explain more. */
+const MOST_HALVES = 10;
+
+/**
+ * What the tax of a rate should be, when the one given is not it; null when it agrees. A sender
+ * computes it on the base and rounds it once, or for some parts of the invoice: half a unit for each
+ * amount and for the total, five units at most. Or it rounds the tax of every line and adds
+ * them, which ten thousand lines of 0.33 take further: then it is that sum, which is computed.
+ */
+function refusedTax(
+  subtotal: TaxSubtotal,
+  amounts: readonly Exact[] | null,
+  lines: number,
+  decimals: number,
+): string | null {
+  const percent = exact(subtotal.rate ?? "0");
+  const given = exact(subtotal.taxAmount);
+  const due = taxOn(exact(subtotal.taxableAmount), percent);
+  // Nothing is rounded at a rate of zero.
+  if (percent.units === 0n) return given.units === 0n ? null : written(due);
+  const off = (from: Exact) => size(plus(given, from, -1n));
+  // Without the amounts of the rate, the lines are all that bounds the rounding.
+  const halves = amounts === null ? lines + 1 : Math.min(amounts.length + 1, MOST_HALVES);
+  if (!over(off(due), halfUnits(halves, decimals))) return null;
+  const oneByOne = amounts === null ? [] : taxedOneByOne(amounts, percent, decimals);
+  if (oneByOne.some((sum) => off(sum).units === 0n)) return null;
+  return written(due);
+}
 
 /** The totals of an invoice against its lines, and its tax per rate against the lines' rates. */
 function invoiceDisagreement(invoice: Invoice): Disagreement | null {
   const { lines, adjustments = [], taxSubtotals, totals } = invoice;
-  const net = new Sum();
+  const decimals = decimalsOf(invoice);
+  const net = new Sum(decimals);
   const taxed = new Map<string, Taxed>();
   // The same, by category and by rate as written: a document writes few, for all its lines.
   const asWritten = new Map<string, Map<string | undefined, Taxed>>();
-  // Whether every amount says its rate: if one does not, the base of a rate is not known.
-  let attributed = true;
-  const add = (
-    of: Tax | undefined,
-    amount: string,
-    sign: 1n | -1n,
-    list: "lines" | "adjustments",
-    index: number,
-  ) => {
-    const value = exact(amount);
-    net.add(value, sign);
+  // Whether everything says its rate: if something does not, the base of a rate is not known.
+  let attributed = taxSubtotals.every((subtotal) => rateOf(subtotal) !== null);
+  const add = (of: Tax | undefined, value: Exact, list: "lines" | "adjustments", index: number) => {
+    net.add(value);
     if (of === undefined) {
       attributed = false;
       return;
@@ -164,8 +228,8 @@ function invoiceDisagreement(invoice: Invoice): Disagreement | null {
         return;
       }
       found = taxed.get(rate) ?? {
-        sum: new Sum(),
-        count: 0,
+        sum: new Sum(decimals),
+        amounts: [],
         path: `${list}[${index}].tax`,
         tax: of,
       };
@@ -173,15 +237,16 @@ function invoiceDisagreement(invoice: Invoice): Disagreement | null {
       const rates = asWritten.get(of.category) ?? new Map<string | undefined, Taxed>();
       asWritten.set(of.category, rates.set(of.rate, found));
     }
-    found.sum.add(value, sign);
-    found.count++;
+    found.sum.add(value);
+    found.amounts.push(value);
   };
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    if (line !== undefined) add(line.tax, line.lineAmount, 1n, "lines", i);
+    if (line !== undefined) add(line.tax, exact(line.lineAmount), "lines", i);
   }
-  for (const [i, adjustment] of adjustments.entries()) {
-    add(adjustment.tax, adjustment.amount, signOf(adjustment), "adjustments", i);
+  for (const [i, { kind, amount, tax }] of adjustments.entries()) {
+    const { units, scale } = exact(amount);
+    add(tax, { units: kind === "charge" ? units : -units, scale }, "adjustments", i);
   }
 
   const netTotal = net.refuses(totals.netTotal);
@@ -193,22 +258,13 @@ function invoiceDisagreement(invoice: Invoice): Disagreement | null {
     };
   }
 
-  // A currency without decimals, such as the CFP franc, rounds its taxes to the unit.
-  const amounts = [totals.netTotal, totals.taxTotal, totals.grossTotal];
-  for (const { taxableAmount, taxAmount } of taxSubtotals) amounts.push(taxableAmount, taxAmount);
-  const cents = amounts.every((amount) => isWhole(exact(amount))) ? 0 : CENTS;
-
-  const taxTotal = new Sum();
+  const taxTotal = new Sum(decimals);
   const rates = new Map<string, number>();
   for (const [i, subtotal] of taxSubtotals.entries()) {
     const at = `taxSubtotals[${i}]`;
     taxTotal.add(exact(subtotal.taxAmount));
     const rate = rateOf(subtotal);
-    if (rate === null) {
-      attributed = false;
-      continue;
-    }
-    const first = rates.get(rate);
+    const first = rates.get(rate ?? "standard");
     if (first !== undefined) {
       return {
         path: at,
@@ -216,25 +272,25 @@ function invoiceDisagreement(invoice: Invoice): Disagreement | null {
         message: `it is ${shownTax(subtotal)}, as taxSubtotals[${first}] is: there is one entry per category and rate`,
       };
     }
-    rates.set(rate, i);
+    rates.set(rate ?? "standard", i);
+    if (rate === null) continue;
     const found = taxed.get(rate);
     if (attributed) {
-      const base = (found?.sum ?? new Sum()).refuses(subtotal.taxableAmount);
+      const base = (found?.sum ?? new Sum(decimals)).refuses(subtotal.taxableAmount);
       if (base !== null) {
+        const what =
+          found === undefined
+            ? `no line and no adjustment is ${shownTax(subtotal)}`
+            : `the lines and adjustments ${shownTax(subtotal)} make ${base}`;
         return {
           path: `${at}.taxableAmount`,
           rule: "taxableAmount",
-          message: `it is ${subtotal.taxableAmount}, and the lines and adjustments ${shownTax(subtotal)} make ${base}`,
+          message: `it is ${subtotal.taxableAmount}, and ${what}`,
         };
       }
     }
-    const due = refusedTax(
-      subtotal.taxableAmount,
-      subtotal.taxAmount,
-      subtotal.rate ?? "0",
-      found?.count ?? lines.length,
-      cents,
-    );
+    const amounts = attributed ? (found?.amounts ?? []) : null;
+    const due = refusedTax(subtotal, amounts, lines.length, decimals);
     if (due !== null) {
       return {
         path: `${at}.taxAmount`,
@@ -244,27 +300,25 @@ function invoiceDisagreement(invoice: Invoice): Disagreement | null {
     }
   }
   if (attributed) {
-    for (const [rate, { path, tax: of }] of taxed) {
+    for (const [rate, { path, tax }] of taxed) {
       if (rates.has(rate)) continue;
       return {
         path,
         rule: "subtotalOfEachRate",
-        message: `it is ${shownTax(of)}, and no entry of taxSubtotals is`,
+        message: `it is ${shownTax(tax)}, and no entry of taxSubtotals is`,
       };
     }
   }
 
+  const sumOf = (...values: readonly (string | undefined)[]) =>
+    values.reduce((sum, value) => sum.add(exact(value ?? "0")), new Sum(decimals));
   const sums: [name: "taxTotal" | "grossTotal" | "payableAmount", sum: Sum, what: string][] = [
     ["taxTotal", taxTotal, "the taxes per rate make"],
-    [
-      "grossTotal",
-      new Sum().add(exact(totals.netTotal)).add(exact(totals.taxTotal)),
-      "the net total and the tax make",
-    ],
+    ["grossTotal", sumOf(totals.netTotal, totals.taxTotal), "the net total and the tax make"],
     [
       "payableAmount",
-      new Sum().add(exact(totals.grossTotal)).add(exact(totals.prepaidAmount ?? "0"), -1n),
-      "the gross total less what was prepaid makes",
+      sumOf(totals.grossTotal, totals.roundingAmount).add(exact(totals.prepaidAmount ?? "0"), -1n),
+      "the gross total, less what was prepaid, with its rounding, makes",
     ],
   ];
   for (const [name, sum, what] of sums) {
@@ -317,12 +371,16 @@ function despatchDisagreement(advice: DespatchAdvice): Disagreement | null {
 }
 
 /**
- * The first disagreement in a document that is valid against its schema, or null. A type without
- * an entry has no rule but its schema.
+ * The first disagreement in a document that is valid against the schema of its type, or null. A
+ * type that is not here has no rule but its schema.
  */
-export const canonicalRules: {
-  readonly [documentType: string]: (document: never) => Disagreement | null;
-} = {
-  invoice: invoiceDisagreement,
-  despatchAdvice: despatchDisagreement,
-};
+export function disagreementOf(documentType: string, document: unknown): Disagreement | null {
+  switch (documentType) {
+    case "invoice":
+      return invoiceDisagreement(document as Invoice);
+    case "despatchAdvice":
+      return despatchDisagreement(document as DespatchAdvice);
+    default:
+      return null;
+  }
+}

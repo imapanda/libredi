@@ -92,22 +92,27 @@ the place, and the name of the rule. Amounts are added exactly, never as binary 
 | Invoice | `oneSubtotalPerRate` | `taxSubtotals` has one entry per category and rate (`5.5` and `5.50` are one) |
 | Invoice | `taxableAmount` | The lines and the adjustments of a rate make the `taxableAmount` of its entry |
 | Invoice | `subtotalOfEachRate` | Every rate of a line or of an adjustment has its entry |
-| Invoice | `taxAmount` | The `taxAmount` of an entry is its base times its rate, give or take half a cent for each amount of that rate and for the total: some senders round the tax of each line |
+| Invoice | `taxAmount` | The `taxAmount` of an entry is its base times its rate, give or take its rounding (below); at a rate of zero, nothing |
 | Invoice | `taxTotal` | The taxes of the entries make `totals.taxTotal` |
 | Invoice | `grossTotal` | `netTotal` and `taxTotal` make `grossTotal` |
-| Invoice | `payableAmount` | `grossTotal`, less `prepaidAmount`, makes `payableAmount` |
+| Invoice | `payableAmount` | `grossTotal`, less `prepaidAmount`, plus `roundingAmount`, makes `payableAmount` |
 | Despatch advice | `lineNumber` | When it has packages, each line has a number of its own |
 | Despatch advice | `packedLine` | The packages hold lines that the document has |
 
-- **Rounding.** Amounts of two decimals are added exactly. A finer one (a line of `12.345`) may have
-  been rounded before it was added: half a cent for each, and for the total. An invoice whose
-  amounts all are whole numbers, as in CFP francs, rounds its taxes to the unit.
-- **A rate that is not given.** When an adjustment has no `tax`, or a `standard` one no `rate`, the
+- **Rounding of amounts.** Amounts of two decimals are added exactly. A finer one (a line of `12.345`)
+  may have been rounded before it was added: half a cent for each, and for the total.
+- **Rounding of taxes.** Half a cent for each amount of the rate and for the total, five cents at
+  most. Or exactly the tax of each line, rounded to the nearest cent or cut, then added: a thousand
+  lines of 0.33 at 20 % make 70.00 or 60.00 that way, and 66.00 at once. All three are taken, and
+  68.00 is not.
+- **Currencies.** The cent is the smallest unit of the currency: a thousandth for the Tunisian
+  dinar, and the franc for the CFP franc, when the totals have no decimals. The currency decides,
+  not the amounts: 100.00 euros is as exact as 100.01.
+- **A rate that is not given.** When an adjustment has no `tax`, or a `standard` tax no `rate`, the
   base of each rate is not known: `taxableAmount` and `subtotalOfEachRate` are not checked, the
   others are.
 - **What is not checked**: that a line's amount is its quantity times its price (prices are often
-  rounded), that line numbers differ in a document without packages, and that an amount rounded for
-  payment in cash agrees: a `payableAmount` rounded to 0.05 is refused.
+  rounded), and that line numbers differ in a document without packages.
 
 ## Versioning
 

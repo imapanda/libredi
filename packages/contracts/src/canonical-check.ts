@@ -1,6 +1,6 @@
 import Ajv2020, { type ErrorObject, type ValidateFunction } from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
-import { canonicalRules } from "./canonical-rules.ts";
+import { disagreementOf } from "./canonical-rules.ts";
 import { canonicalSchemas } from "./generated/canonical-schemas.ts";
 
 /*
@@ -182,14 +182,13 @@ export class CanonicalChecker {
     let error: ErrorObject;
     try {
       if (validate(document)) {
-        const disagreement = Object.hasOwn(canonicalRules, documentType)
-          ? canonicalRules[documentType]?.(document as never)
-          : null;
-        return disagreement ? { schema, ...disagreement } : null;
+        const disagreement = disagreementOf(documentType, document);
+        return disagreement === null ? null : { schema, ...disagreement };
       }
       // Of a failed choice (`anyOf`), the last error is the choice, after those of its branches; of
       // a condition (`if`), it only says that the condition applied.
-      error = validate.errors?.findLast(({ keyword }) => keyword !== "if") as ErrorObject;
+      const errors = validate.errors ?? [];
+      error = (errors.findLast(({ keyword }) => keyword !== "if") ?? errors[0]) as ErrorObject;
     } catch (thrown) {
       // Packages hold packages: a document nested by the thousand overflows the stack.
       if (!(thrown instanceof RangeError)) throw thrown;

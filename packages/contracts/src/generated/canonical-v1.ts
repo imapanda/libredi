@@ -384,13 +384,14 @@ export interface Invoice {
    */
   taxSubtotals: [TaxSubtotal, ...TaxSubtotal[]];
   /**
-   * `netTotal` adds the lines and the adjustments, without tax; `grossTotal` adds the tax; `payableAmount` is the gross total minus `prepaidAmount`.
+   * `netTotal` adds the lines and the adjustments, without tax; `grossTotal` adds the tax; `payableAmount` is the gross total minus `prepaidAmount`, plus `roundingAmount`: what was added to pay a round amount, such as 0.02 to pay in coins of 0.05, or taken off when it is negative.
    */
   totals: {
     netTotal: Decimal;
     taxTotal: Decimal;
     grossTotal: Decimal;
     prepaidAmount?: Decimal;
+    roundingAmount?: Decimal;
     payableAmount: Decimal;
   };
 }

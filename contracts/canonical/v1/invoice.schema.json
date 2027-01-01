@@ -79,13 +79,14 @@
       }
     },
     "totals": {
-      "description": "`netTotal` adds the lines and the adjustments, without tax; `grossTotal` adds the tax; `payableAmount` is the gross total minus `prepaidAmount`.",
+      "description": "`netTotal` adds the lines and the adjustments, without tax; `grossTotal` adds the tax; `payableAmount` is the gross total minus `prepaidAmount`, plus `roundingAmount`: what was added to pay a round amount, such as 0.02 to pay in coins of 0.05, or taken off when it is negative.",
       "type": "object",
       "properties": {
         "netTotal": { "$ref": "common.schema.json#/$defs/decimal" },
         "taxTotal": { "$ref": "common.schema.json#/$defs/decimal" },
         "grossTotal": { "$ref": "common.schema.json#/$defs/decimal" },
         "prepaidAmount": { "$ref": "common.schema.json#/$defs/decimal" },
+        "roundingAmount": { "$ref": "common.schema.json#/$defs/decimal" },
         "payableAmount": { "$ref": "common.schema.json#/$defs/decimal" }
       },
       "required": ["netTotal", "taxTotal", "grossTotal", "payableAmount"],

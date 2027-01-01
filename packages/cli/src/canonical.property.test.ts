@@ -69,60 +69,65 @@ function writer(flow: Flow): { documentType: string; write: (document: Json) => 
   };
 }
 
-describe.each(names)("the flow %s, given random canonical documents", (name) => {
-  let subject: ReturnType<typeof writer>;
-  beforeAll(async () => {
-    subject = writer(await loadFlow(`${folder}${name}/flow.yaml`));
-  });
+// 150 documents through a mapping and back: seconds on a busy machine.
+describe.each(names)(
+  "the flow %s, given random canonical documents",
+  { timeout: 60_000 },
+  (name) => {
+    let subject: ReturnType<typeof writer>;
+    beforeAll(async () => {
+      subject = writer(await loadFlow(`${folder}${name}/flow.yaml`));
+    });
 
-  /*
-   * A flow may ask for more than the canonical document does: a code it has no name for, a GLN its
-   * ERP needs. It then refuses the document in words, which the operator reads. Anything else is a
-   * bug: another exception, or an EDIFACT message that is not valid.
-   */
-  it("writes an ordinary document, or says what the flow lacks in it", async () => {
-    let written = 0;
-    await fc.assert(
-      fc.asyncProperty(
-        canonicalDocuments(subject.documentType, { values: "ordinary" }),
-        async (document) => {
-          try {
-            const output = await subject.write(document);
-            // Outbound: the errors of the EDIFACT message it wrote.
-            if (!name.endsWith("-to-csv")) expect(output).toEqual([]);
-            written++;
-          } catch (error) {
-            if (error instanceof FormatError) {
-              expect(error.message).toContain("is required but missing");
-            } else {
-              expect(error).toMatchObject({ name: "MappingError", code: "EXPRESSION_FAILED" });
+    /*
+     * A flow may ask for more than the canonical document does: a code it has no name for, a GLN its
+     * ERP needs. It then refuses the document in words, which the operator reads. Anything else is a
+     * bug: another exception, or an EDIFACT message that is not valid.
+     */
+    it("writes an ordinary document, or says what the flow lacks in it", async () => {
+      let written = 0;
+      await fc.assert(
+        fc.asyncProperty(
+          canonicalDocuments(subject.documentType, { values: "ordinary" }),
+          async (document) => {
+            try {
+              const output = await subject.write(document);
+              // Outbound: the errors of the EDIFACT message it wrote.
+              if (!name.endsWith("-to-csv")) expect(output).toEqual([]);
+              written++;
+            } catch (error) {
+              if (error instanceof FormatError) {
+                expect(error.message).toContain("is required but missing");
+              } else {
+                expect(error).toMatchObject({ name: "MappingError", code: "EXPRESSION_FAILED" });
+              }
             }
-          }
-        },
-      ),
-      { numRuns: 150 },
-    );
-    // Not a test of refusals: every flow writes a fifth of them at least, and most flows all.
-    expect(written).toBeGreaterThan(5);
-  });
+          },
+        ),
+        { numRuns: 150 },
+      );
+      // Not a test of refusals: every flow writes a fifth of them at least, and most flows all.
+      expect(written).toBeGreaterThan(5);
+    });
 
-  it("writes any valid document or refuses it in words, never with another failure", async () => {
-    await fc.assert(
-      fc.asyncProperty(canonicalDocuments(subject.documentType), async (document) => {
-        try {
-          await subject.write(document);
-        } catch (error) {
-          const expected = [MappingError, FormatError, DocumentError, SerializeError];
-          expect(
-            expected.some((kind) => error instanceof kind),
-            String(error),
-          ).toBe(true);
-        }
-      }),
-      { numRuns: 60 },
-    );
-  });
-});
+    it("writes any valid document or refuses it in words, never with another failure", async () => {
+      await fc.assert(
+        fc.asyncProperty(canonicalDocuments(subject.documentType), async (document) => {
+          try {
+            await subject.write(document);
+          } catch (error) {
+            const expected = [MappingError, FormatError, DocumentError, SerializeError];
+            expect(
+              expected.some((kind) => error instanceof kind),
+              String(error),
+            ).toBe(true);
+          }
+        }),
+        { numRuns: 60 },
+      );
+    });
+  },
+);
 
 describe("the formats that write a canonical document as it is", () => {
   const types = ["order", "orderResponse", "despatchAdvice", "invoice"];

@@ -143,7 +143,10 @@ function addedUp(invoice: Json, amounts: readonly number[], rates: readonly numb
     taxTotal += due;
     return { ...tax, taxableAmount: cents(base), taxAmount: cents(due) };
   });
-  const gross = cents(net + taxTotal);
+  // What was prepaid and the rounding of the payment are those of the document, when it has them.
+  const { prepaidAmount, roundingAmount } = invoice["totals"] as Json;
+  const paid = prepaidAmount === undefined ? undefined : BigInt(at(amounts, 3));
+  const rounding = roundingAmount === undefined ? undefined : BigInt(at(amounts, 4) % 5);
   return {
     ...invoice,
     lines,
@@ -152,8 +155,10 @@ function addedUp(invoice: Json, amounts: readonly number[], rates: readonly numb
     totals: {
       netTotal: cents(net),
       taxTotal: cents(taxTotal),
-      grossTotal: gross,
-      payableAmount: gross,
+      grossTotal: cents(net + taxTotal),
+      ...(paid === undefined ? {} : { prepaidAmount: cents(paid) }),
+      ...(rounding === undefined ? {} : { roundingAmount: cents(rounding) }),
+      payableAmount: cents(net + taxTotal - (paid ?? 0n) + (rounding ?? 0n)),
     },
   };
 }

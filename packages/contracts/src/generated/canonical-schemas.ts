@@ -889,7 +889,7 @@ export const canonicalSchemas: {
           }
         },
         "totals": {
-          "description": "`netTotal` adds the lines and the adjustments, without tax; `grossTotal` adds the tax; `payableAmount` is the gross total minus `prepaidAmount`.",
+          "description": "`netTotal` adds the lines and the adjustments, without tax; `grossTotal` adds the tax; `payableAmount` is the gross total minus `prepaidAmount`, plus `roundingAmount`: what was added to pay a round amount, such as 0.02 to pay in coins of 0.05, or taken off when it is negative.",
           "type": "object",
           "properties": {
             "netTotal": {
@@ -902,6 +902,9 @@ export const canonicalSchemas: {
               "$ref": "common.schema.json#/$defs/decimal"
             },
             "prepaidAmount": {
+              "$ref": "common.schema.json#/$defs/decimal"
+            },
+            "roundingAmount": {
               "$ref": "common.schema.json#/$defs/decimal"
             },
             "payableAmount": {
